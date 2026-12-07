@@ -1776,7 +1776,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   /** The artifact id this DO serves: the name it was addressed by. */
   private artifactId(): string {
-    const name = this.ctx.id.name;
+    const name =
+      this.ctx.id.name ?? this.ctx.storage.kv.get<string>("wordsArtifactId");
     if (!name) throw new Error("ArtifactRuntime needs a named id");
     return name;
   }
@@ -2078,7 +2079,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
         : null
       : await this.ctx.storage.get<string>("pushRecipient");
     if (recipient) return this.runPush(recipient);
-    await this.syncWords(1);
+    if (this.wordsPending()) {
+      await this.armAt(this.now() + 60_000);
+      await this.syncWords(1);
+    }
     const sockets = this.ctx.getWebSockets();
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
@@ -2414,6 +2418,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.commentRate.set(k, n);
   }
 
+  // Arm before the comment transaction: a reset after the local commit must not
+  // leave a dirty row waiting for another request. A cold alarm may have no id.name.
+  private async prepareWordMutation(): Promise<void> {
+    this.ensureSchema();
+    if (this.ctx.id.name && !this.ctx.storage.kv.get("wordsArtifactId"))
+      this.ctx.storage.kv.put("wordsArtifactId", this.ctx.id.name);
+    await this.armAt(this.now() + 60_000);
+  }
+
   private async indexedWords<T>(result: T): Promise<T> {
     await this.syncWords();
     return result;
@@ -2430,13 +2443,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
   private async syncWords(maxBatches = 11): Promise<void> {
     if (!this.wordsPending()) return;
     await this.ctx.blockConcurrencyWhile(async () => {
-      await this.armAt(this.now() + 60_000);
       try {
         await flushWords(this.sql, this.env.DB, this.artifactId(), maxBatches);
       } catch (error) {
         // The authoritative comment already committed. A retry of add/reply would duplicate it.
         logError("user_words_index_failed", error, {
-          artifactId: this.artifactId(),
+          objectId: this.ctx.id.toString(),
         });
       }
     });
@@ -2449,6 +2461,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
         after,
       )
       .toArray();
+    if (!rows.length && !this.wordsPending()) return null;
+    await this.prepareWordMutation();
     this.ctx.storage.transactionSync(() => {
       for (const row of rows)
         this.sql.exec(
@@ -2577,7 +2591,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** A new thread with its root comment. `rate`: "u:{id}" or "ip:{key}"; `counted`: commentsTake already took it. */
-  commentsAdd(a: {
+  async commentsAdd(a: {
     actor: StoredActor;
     rate: string;
     counted?: boolean;
@@ -2592,7 +2606,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     participants?: StoredParticipant[];
   }): Promise<StoredThread> {
     this.checkBody(a.body, a.allowEmpty);
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       if (!a.counted) this.countComment(a.rate);
       const t = insertThread(this.sql, this.iso(), a);
@@ -2604,7 +2618,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** A reply. It never reopens a resolved thread. At most COMMENTS_MAX_REPLIES a thread (409 conflict). */
-  commentsReply(a: {
+  async commentsReply(a: {
     threadId: string;
     actor: StoredActor;
     rate: string;
@@ -2618,7 +2632,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     request?: { commentId: string; key: string; sessionKey?: string };
   }): Promise<StoredComment> {
     this.checkBody(a.body, a.allowEmpty);
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       if (!threadExists(this.sql, a.threadId)) fail("not_found", "Not found");
       if (replyCount(this.sql, a.threadId) >= COMMENTS_MAX_REPLIES)
@@ -2673,7 +2687,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * once the thread is resolved (the ask is closed); bad_request for an
    * option the ask does not have. The answer may be changed until then.
    */
-  commentsAnswer(a: {
+  async commentsAnswer(a: {
     threadId: string;
     commentId: string;
     by: StoredActor;
@@ -2695,7 +2709,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     unchanged: boolean;
     decided: boolean;
   }> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
@@ -2892,7 +2906,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.indexedWords(out);
   }
 
-  commentsPass(
+  async commentsPass(
     a: PassAskBody & {
       threadId: string;
       commentId: string;
@@ -2900,7 +2914,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       rate: string;
     },
   ): Promise<StoredComment> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
@@ -2961,13 +2975,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * is the ask's own user; conflict once closed; already_decided once the
    * decider picked; bad_request when the asker already decides.
    */
-  commentsTakeBack(a: {
+  async commentsTakeBack(a: {
     threadId: string;
     commentId: string;
     by: StoredActor;
     rate: string;
   }): Promise<StoredComment> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
       const r = askRow(this.sql, a.threadId, a.commentId);
@@ -3005,14 +3019,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * once it has a decision; idempotent; `replacedBy` names the card on another
    * artifact that replaces it. Returns the comment as then stored and whether it changed.
    */
-  commentsWithdraw(a: {
+  async commentsWithdraw(a: {
     threadId: string;
     commentId: string;
     by: StoredActor;
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
   }): Promise<{ comment: StoredComment; changed: boolean }> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
       let changed: boolean;
@@ -3149,7 +3163,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * the bound spent: none in a resolved thread, `exclude` (already reached by
    * the same comment) skipped, a cap per thread.
    */
-  commentsThreadReplyTake(a: {
+  async commentsThreadReplyTake(a: {
     threadId: string;
     at: string;
     exclude: string[];
@@ -3157,7 +3171,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** #2733: hold every other person's participant for this comment in the same step (fail closed). */
     hold?: { commentId: string; author: string };
   }): Promise<StoredParticipant[]> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() =>
       takeThreadReply(
         this.sql,
@@ -3175,8 +3189,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #2733: lets go of the holds a reply took up front, for the agents the service may deliver to. */
-  commentsUnhold(a: { commentId: string; keys: string[] }): Promise<void> {
-    this.ensureSchema();
+  async commentsUnhold(a: {
+    commentId: string;
+    keys: string[];
+  }): Promise<void> {
+    await this.prepareWordMutation();
     this.ctx.storage.transactionSync(() =>
       releaseHeldTargets(this.sql, a.commentId, a.keys),
     );
@@ -3237,16 +3254,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #2175: marks the targets the hub withdrew and gives back their spends. */
-  commentsTargetsWithdraw(a: {
+  async commentsTargetsWithdraw(a: {
     threadId: string;
     key: string;
     targets: { commentId: string; kind: "mention" | "asker" | "reply" }[];
-  }): void {
-    this.ensureSchema();
+  }): Promise<void> {
+    await this.prepareWordMutation();
     this.ctx.storage.transactionSync(() =>
       withdrawTargets(this.sql, a.threadId, a.key, a.targets),
     );
     this.broadcastComments();
+    return this.syncWords();
   }
 
   /**
@@ -3383,7 +3401,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * an edit in the gap is never delivered). Returns what to send, including
    * targets a crashed earlier allow left "releasing" (resumable).
    */
-  commentsRelease(a: {
+  async commentsRelease(a: {
     threadId: string;
     commentId: string;
     owner: string;
@@ -3393,7 +3411,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     keys: ReturnType<typeof heldOf>;
     comment: StoredComment | null;
   }> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       const ok = releaseHeld(
         this.sql,
@@ -3418,8 +3436,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #2577: the notices went out; the held rows of these keys are gone. */
-  commentsFinishHeld(a: { commentId: string; keys: string[] }): Promise<void> {
-    this.ensureSchema();
+  async commentsFinishHeld(a: {
+    commentId: string;
+    keys: string[];
+  }): Promise<void> {
+    await this.prepareWordMutation();
     this.ctx.storage.transactionSync(() =>
       finishHeld(this.sql, a.commentId, a.keys),
     );
@@ -3493,7 +3514,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */
-  commentsEdit(a: {
+  async commentsEdit(a: {
     threadId: string;
     commentId: string;
     by: { kind: "user" | "guest"; ref: string };
@@ -3509,7 +3530,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     guestShare?: boolean;
   }): Promise<StoredComment> {
     this.checkBody(a.body);
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
@@ -3588,7 +3609,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * Deletes a comment: its author, or a moderator (the route decides, from
    * the caller's level). A guest's root with replies keeps a placeholder.
    */
-  commentsDelete(a: {
+  async commentsDelete(a: {
     threadId: string;
     commentId: string;
     by: { kind: "user" | "guest"; ref: string } | null;
@@ -3597,7 +3618,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     rate?: string;
     guestShare?: boolean;
   }): Promise<{ root: boolean }> {
-    this.ensureSchema();
+    await this.prepareWordMutation();
     const out = this.ctx.storage.transactionSync(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
@@ -3652,9 +3673,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** #3461: bulk-imports copied threads into a fresh copy (no rate limit, no notices). */
-  commentsImport(threads: ImportThread[]): Promise<void> {
-    if (threads.length === 0) return Promise.resolve();
-    this.ensureSchema();
+  async commentsImport(threads: ImportThread[]): Promise<void> {
+    if (threads.length === 0) return;
+    await this.prepareWordMutation();
     this.ctx.storage.transactionSync(() => {
       importThreads(this.sql, threads);
     });
