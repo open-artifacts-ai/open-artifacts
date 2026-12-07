@@ -17,7 +17,11 @@ import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
-import { hasArtifactVersion, loadPdfExportRow } from "../page-reads/index.js";
+import {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+} from "../page-reads/index.js";
 import { decodeBase64 } from "../util/base64.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { readVersionFile } from "./artifacts.js";
@@ -358,6 +362,49 @@ export async function renderPdfExport(
   const flags = await runtimeFlags(env, flagUserOf(viewerCaller), ctx);
   if (!flags[PDF_EXPORT_FLAG]) throw notFound();
 
+  return await renderVersionPdf(env, viewerCaller, row, params, now, o);
+}
+
+/** Internal renderer for a completed signing request. The public download capability
+ * and its separate pdf_export rollout remain enforced by renderPdfExport. */
+export async function renderSigningVersionPdf(
+  env: Env,
+  caller: Caller,
+  id: string,
+  version: number,
+): Promise<Uint8Array> {
+  await authorize(env, caller, id, "view");
+  const row = await loadPdfExportRow(env, id, version);
+  if (!row || row.deleted_at != null) throw notFound();
+  const result = await renderVersionPdf(
+    env,
+    caller,
+    row,
+    {
+      id,
+      version,
+      format: "Letter",
+      landscape: false,
+    },
+    Date.now(),
+    {},
+  );
+  return result.bytes;
+}
+
+async function renderVersionPdf(
+  env: Env,
+  viewerCaller: Caller,
+  row: PdfExportRow,
+  params: {
+    id: string;
+    version: number;
+    format: PdfPageFormat;
+    landscape: boolean;
+  },
+  now: number,
+  o: { totalMs?: number; navigationMs?: number },
+): Promise<{ bytes: Uint8Array; filename: string }> {
   const filename = pdfFilename(row.title);
   const artifactFormat = row.vformat ?? row.format;
 
@@ -469,14 +516,22 @@ async function printToPdf(
   totalMs: number,
   navigationMs: number,
   ready: string | null,
-  captureValue: string,
+  captureValue: string | null,
   paperFormat: PdfPageFormat,
   landscape: boolean,
 ): Promise<Uint8Array> {
-  const capture = {
-    scope: url.slice(0, url.lastIndexOf("/") + 1),
-    value: captureValue,
-  };
+  const capture =
+    captureValue === null
+      ? null
+      : {
+          scope: url.slice(0, url.lastIndexOf("/") + 1),
+          value: captureValue,
+        };
+  // The certificate is standalone generated HTML. It has no network scope or credentials.
+  const allowed = (requestUrl: string) =>
+    capture
+      ? isAllowedPdfFetchUrl(requestUrl, capture.scope)
+      : requestUrl === url;
   let cdp: Cdp | null = null;
   let done = false;
   const timers: ReturnType<typeof setTimeout>[] = [];
@@ -537,7 +592,7 @@ async function printToPdf(
     c.on("Fetch.requestPaused", (p, sid) => {
       const targetSid = sid ?? s;
       const reqUrl = (p.request as { url?: string } | undefined)?.url ?? "";
-      if (!isAllowedPdfFetchUrl(reqUrl, capture.scope)) {
+      if (!allowed(reqUrl)) {
         if (
           targetSid === s &&
           p.frameId === target &&
@@ -555,7 +610,7 @@ async function printToPdf(
         return;
       }
       const params =
-        targetSid === s && reqUrl.startsWith(capture.scope)
+        capture && targetSid === s && reqUrl.startsWith(capture.scope)
           ? captureContinue(p, target, capture)
           : { requestId: p.requestId };
       void c.send("Fetch.continueRequest", params, targetSid).catch(() => {});
@@ -624,8 +679,7 @@ async function printToPdf(
     const { frameTree } = await c.send<{
       frameTree: { frame: { url: string } };
     }>("Page.getFrameTree", {}, s);
-    if (!isAllowedPdfFetchUrl(frameTree.frame.url, capture.scope))
-      throw offHost();
+    if (!allowed(frameTree.frame.url)) throw offHost();
 
     const paper = PDF_PAPER_INCHES[paperFormat];
     const { data } = await c.send<{ data: string }>(
@@ -651,4 +705,26 @@ async function printToPdf(
     for (const t of timers) clearTimeout(t);
     await (cdp as Cdp | null)?.close();
   }
+}
+
+/** Use the same isolated CDP renderer and paper settings for the sealed certificate. */
+export async function printCertificateHtml(
+  env: Env,
+  html: string,
+): Promise<Uint8Array> {
+  if (!env.BROWSER)
+    throw new ApiError(
+      "not_configured",
+      "Certificate PDF rendering requires a browser binding.",
+    );
+  return printToPdf(
+    env.BROWSER,
+    `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+    PDF_RENDER.totalMs,
+    PDF_RENDER.navigationMs,
+    'document.readyState === "complete"',
+    null,
+    "Letter",
+    false,
+  );
 }

@@ -56,6 +56,9 @@ const TOOLS = [
   "set_visibility",
   "delete_artifact",
   "download_pdf",
+  "request_signatures",
+  "signing_status",
+  "withdraw_signature_request",
   "undelete_artifact",
   "artifact_data_get",
   "artifact_data_list",
@@ -141,6 +144,97 @@ describe("MCP tools over PAT", () => {
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(10);
       expect(t.inputSchema.type).toBe("object");
+    }
+  });
+
+  it("refuses all e-signing tools with the flag off, before any request is written", async () => {
+    const { id } = await publishMd(client, "Terms");
+    for (const [name, args] of [
+      [
+        "request_signatures",
+        {
+          id,
+          parties: [{ name: "Recipient", email: "recipient@example.org" }],
+        },
+      ],
+      ["signing_status", { id }],
+      ["withdraw_signature_request", { id, requestId: newId() }],
+    ] as const) {
+      const result = await tool(client, name, args);
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("artifacts.esigning is disabled");
+    }
+    const row = await env.DB.prepare(
+      "select count(*) as n from signature_requests where artifact_id = ?",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(row?.n).toBe(0);
+  });
+
+  it("requests signatures from the selected version's HTML, reads version-scoped status and withdraws idempotently", async () => {
+    const enabled = await connect(ownerPat, {
+      env: E({ FLAG_OVERRIDES: "artifacts.esigning=true" }),
+    });
+    try {
+      const html =
+        '<div data-oa-sign data-sign-name="Lee &amp; Co" data-sign-email="LEE@EXAMPLE.ORG" data-sign-role="buyer"></div>';
+      const { id } = sc<{ id: string }>(
+        await tool(enabled, "publish_artifact", {
+          title: "Agreement",
+          format: "html",
+          content: html,
+        }),
+      );
+      await tool(enabled, "publish_artifact", {
+        id,
+        format: "html",
+        content: "<p>Different agreement</p>",
+      });
+      const { request } = sc<{ request: { id: string } }>(
+        await tool(enabled, "request_signatures", { id, version: 1 }),
+      );
+      expect(request).toMatchObject({
+        version: 1,
+        status: "pending",
+        parties: [
+          { name: "Lee & Co", email: "lee@example.org", role: "buyer" },
+        ],
+      });
+      expect(sc(await tool(enabled, "signing_status", { id }))).toMatchObject({
+        version: 2,
+        requests: [],
+      });
+      expect(
+        sc(await tool(enabled, "signing_status", { id, version: 1 })),
+      ).toMatchObject({
+        requests: [
+          {
+            id: request.id,
+            status: "pending",
+            hasCertificate: false,
+            verificationUrl: null,
+          },
+        ],
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(
+          sc(
+            await tool(enabled, "withdraw_signature_request", {
+              id,
+              requestId: request.id,
+            }),
+          ),
+        ).toMatchObject({ request: { id: request.id, status: "withdrawn" } });
+      }
+      const row = await env.DB.prepare(
+        "select count(*) as n from signature_events where request_id = ? and event_type = 'request.withdrawn'",
+      )
+        .bind(request.id)
+        .first<{ n: number }>();
+      expect(row?.n).toBe(1);
+    } finally {
+      await enabled.close();
     }
   });
 

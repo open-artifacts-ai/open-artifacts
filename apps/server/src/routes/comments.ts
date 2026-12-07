@@ -39,6 +39,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
+import { signingInviteDecision } from "../esigning/confirm.js";
 import { runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
@@ -930,6 +931,15 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
+    const sendInvites = await signingInviteDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+    );
     const out = await answerAsk(
       c.env,
       id,
@@ -948,6 +958,22 @@ export function mountComments(app: AppType): void {
       },
       raw.data.reason,
     );
+    if (sendInvites) {
+      // The recipient list is the original server-authored body. An edited
+      // list can never authorize delivery to the original recipients.
+      const answer = out.ask?.answer;
+      if (
+        out.editedAt ||
+        !answer?.typed ||
+        !answer.yes ||
+        answer.optionId !== pick
+      )
+        throw new ApiError(
+          "conflict",
+          "The original signing confirmation card requires your direct approval.",
+        );
+      return c.json({ ...out, invitations: await sendInvites() });
+    }
     return c.json(out);
   });
 

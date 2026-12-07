@@ -25,6 +25,7 @@ import { z } from "zod";
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
+export const ESIGNING_FLAG = "artifacts.esigning" as const;
 export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 
 export const RUNTIME_FLAGS = [
@@ -37,7 +38,7 @@ export const RUNTIME_FLAGS = [
   "artifacts.streams",
   "asks.phase2",
   FLAG_SLUG_URLS,
-  "artifacts.esigning",
+  ESIGNING_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -59,7 +60,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "artifacts.streams": false,
   "asks.phase2": false,
   "artifacts.slug_urls": false,
-  "artifacts.esigning": false,
+  [ESIGNING_FLAG]: false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -73,7 +74,7 @@ export const RuntimeFlagsSchema = z.object({
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
-  "artifacts.esigning": z.boolean(),
+  [ESIGNING_FLAG]: z.boolean(),
 });
 
 /** `key` names a runtime flag. */

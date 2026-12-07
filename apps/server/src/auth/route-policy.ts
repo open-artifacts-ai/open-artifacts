@@ -119,11 +119,16 @@ export async function enforce(
   /** The request is a write (not GET/HEAD): hosted billing's plan 403 applies. */
   write = true,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  disabledMessage?: string,
 ): Promise<void> {
   if (!p) throw notFound();
   if (p.runtimeFlag) {
     const flags = await runtimeFlags(env, flagUserOf(who), ctx);
-    if (!flags[p.runtimeFlag]) throw notFound();
+    if (flags[p.runtimeFlag] !== true) {
+      throw disabledMessage
+        ? new ApiError("not_found", disabledMessage)
+        : notFound();
+    }
   }
   if ("public" in p || "signed" in p) return;
   if ("artifact" in p) {
@@ -340,7 +345,15 @@ export async function enforceMcpTool(
 ): Promise<void> {
   if (!p) throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
   const id = (args as { id?: unknown } | undefined)?.id;
-  await enforce(p, c, env, () => (typeof id === "string" ? id : ""));
+  await enforce(
+    p,
+    c,
+    env,
+    () => (typeof id === "string" ? id : ""),
+    true,
+    undefined,
+    p.runtimeFlag && `Feature ${p.runtimeFlag} is disabled on this instance.`,
+  );
   // #1218: no general tool writes a memory item. After enforce, so an
   // inaccessible id has already got the uniform 404.
   if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {

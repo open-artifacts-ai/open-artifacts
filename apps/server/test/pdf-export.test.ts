@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId, R } from "@oa/shared";
+import { PDFDocument } from "pdf-lib";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { contentApp } from "../src/content/app.js";
@@ -11,6 +12,10 @@ import {
   signDownload,
 } from "../src/content/signing.js";
 import type { Env } from "../src/env.js";
+import {
+  createSignatureRequest,
+  signSignatureRequest,
+} from "../src/esigning/service.js";
 import { createServer } from "../src/mcp/server.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
@@ -50,6 +55,7 @@ const FAKE_PDF = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
 const FAKE_PDF_B64 = btoa(String.fromCharCode(...FAKE_PDF));
 
 type FakeBrowserOpts = {
+  pdfData?: string;
   /** Override URL reported by Page.getFrameTree or trigger off-origin nav. */
   offOriginRedirect?: string;
   /** Fail launch with status. */
@@ -239,7 +245,7 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
               });
               break;
             case "Page.printToPDF":
-              reply({ data: FAKE_PDF_B64 });
+              reply({ data: opts.pdfData ?? FAKE_PDF_B64 });
               break;
             case "Browser.close":
               closed++;
@@ -1164,4 +1170,72 @@ describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
       new TextDecoder().decode(rawPdf),
     );
   });
+});
+
+it("delivers the immutable signed document and sealed certificate PDFs, retrying a failed completion without signing twice", async () => {
+  const page = await PDFDocument.create();
+  page.addPage();
+  const fake = makeFakeBrowser({ pdfData: await page.saveAsBase64() });
+  const sent: EmailMessageBuilder[] = [];
+  let refuse = true;
+  const targetEnv: Env = {
+    ...(env as Env),
+    ENVIRONMENT: "dev",
+    FLAG_OVERRIDES: "artifacts.esigning=true",
+    BROWSER: fake.binding,
+    EMAIL_FROM: "sender@example.com",
+    EMAIL: {
+      send: async (message) => {
+        if (refuse) throw new Error("transport unavailable");
+        sent.push(message as EmailMessageBuilder);
+        return { messageId: newId() };
+      },
+    },
+  };
+  const pub = await publish(
+    targetEnv,
+    owner,
+    { title: "An agreement", format: "html", content: "<h1>Signed terms</h1>" },
+    null,
+  );
+  const request = await createSignatureRequest(targetEnv, owner, pub.id, {
+    parties: [{ name: "A Signer", email: owner.email, role: "signer" }],
+  });
+  const sign = () =>
+    signSignatureRequest(
+      targetEnv,
+      owner,
+      "google",
+      pub.id,
+      request.id,
+      { consentAccepted: true, typedLegalName: "A <Signer>" },
+      {},
+    );
+  await expect(sign()).rejects.toThrow("signature request is complete");
+  refuse = false;
+  expect((await sign()).completed).toBe(true);
+  expect((await sign()).completed).toBe(true);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.to).toBe(owner.email);
+  const attachments = sent[0]?.attachments ?? [];
+  expect(attachments.map((a) => a.filename)).toEqual([
+    "An agreement - signed.pdf",
+    "certificate-of-completion.pdf",
+  ]);
+  const pages = await Promise.all(
+    attachments.map(async (a) =>
+      (await PDFDocument.load(a.content as Uint8Array)).getPageCount(),
+    ),
+  );
+  expect(pages).toEqual([2, 1]);
+  const certNav = fake.calls.find(
+    (c) =>
+      c.method === "Page.navigate" && String(c.params.url).startsWith("data:"),
+  );
+  expect(decodeURIComponent(String(certNav?.params.url))).toContain(
+    "A &lt;Signer&gt;",
+  );
+  expect(decodeURIComponent(String(certNav?.params.url))).toContain(
+    request.contentHash,
+  );
 });
