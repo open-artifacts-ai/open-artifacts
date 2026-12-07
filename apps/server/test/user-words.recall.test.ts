@@ -321,19 +321,25 @@ describe("recall by meaning", () => {
     await decide(id, row, {
       ownWords: { text: "bandaids on top of bandaids" },
     });
-    // Not drained: the old vector (Wide hero) must not answer, keyword finds the new words.
+    // Not drained: the old vector (Wide hero) must not answer, keyword finds the new words once.
     const before = await find(c, { artifactId: id, q: "design" });
     expect(before.entries).toEqual([]);
-    expect(
-      (await find(c, { artifactId: id, q: "bandaids" })).entries[0],
-    ).toMatchObject({
-      text: "bandaids on top of bandaids",
-    });
+    expect((await find(c, { artifactId: id, q: "bandaids" })).entries).toEqual([
+      expect.objectContaining({
+        commentId: row.commentId,
+        kind: "own_words_answer",
+        text: "bandaids on top of bandaids",
+      }),
+    ]);
     await drain();
     const after = await find(c, { artifactId: id, q: "patching things" });
-    expect(after.entries[0]).toMatchObject({
-      text: "bandaids on top of bandaids",
-    });
+    expect(after.entries).toEqual([
+      expect.objectContaining({
+        commentId: row.commentId,
+        kind: "own_words_answer",
+        text: "bandaids on top of bandaids",
+      }),
+    ]);
   });
 
   it("4b: an edited answer with the same key drops its old vector before the drain (original answer re-check)", async () => {

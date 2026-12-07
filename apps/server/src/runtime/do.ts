@@ -135,7 +135,11 @@ import {
   SKEW_MS,
   socketIndexStub,
 } from "./presence.js";
-import { flushWords, installWordTriggers } from "./user-words.js";
+import {
+  flushWords,
+  installWordTriggers,
+  markLegacyOwnWordsMirrors,
+} from "./user-words.js";
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -2530,6 +2534,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   async backfillWords(after: number): Promise<number | null> {
+    this.ensureSchema();
+    if (after === 0) {
+      this.ctx.storage.transactionSync(() =>
+        markLegacyOwnWordsMirrors(this.sql),
+      );
+    }
     const rows = this.sql
       .exec<{ id: string; thread_id: string; n: number }>(
         "select id, thread_id, rowid as n from comments where rowid > ? order by rowid limit 20",
@@ -2552,6 +2562,20 @@ export class ArtifactRuntime extends DurableObject<Env> {
     await this.syncWords(8);
     if (this.wordsPending()) return rows.at(-1)?.n ?? after;
     return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
+  }
+
+  async dedupLegacyMirrors(): Promise<{ marked: number; complete: boolean }> {
+    this.ensureSchema();
+    const marked = this.ctx.storage.transactionSync(() =>
+      markLegacyOwnWordsMirrors(this.sql),
+    );
+    // A retry may mark nothing while an earlier frame still owns dirty work.
+    // The existing eight-flush frame stays within 40 physical D1 statements.
+    await this.syncWords(8);
+    return {
+      marked,
+      complete: this.wordPreparing === 0 && !this.wordsPending(),
+    };
   }
 
   /** The events sockets learn only how many threads are open: no text, ids or names. */
@@ -3637,23 +3661,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "A card that approves an action can't be edited. Withdraw it and post a new card.",
         );
       const now = this.iso();
-      if (who.typed && a.typed !== true) {
-        const { typed: _typed, ...rest } = who;
-        this.sql.exec(
-          "update comments set author = ? where id = ?",
-          JSON.stringify(rest),
-          a.commentId,
-        );
-      }
-      // #2577: an edit after an allow is new words, not what was allowed: the
-      // request goes back to held (masked, and delivered only on a new allow).
       const before = this.sql
         .exec<{ body: string }>(
           "select body from comments where id = ?",
           a.commentId,
         )
         .toArray()[0]?.body;
-      if (before !== a.body.trim())
+      const bodyChanged = before !== a.body.trim();
+      const dropTyped = who.typed && a.typed !== true;
+      const dropMirror = who.ownWordsMirror && bodyChanged;
+      if (dropTyped || dropMirror) {
+        const next: StoredActor = { ...who };
+        if (dropTyped) delete next.typed;
+        if (dropMirror) delete next.ownWordsMirror;
+        this.sql.exec(
+          "update comments set author = ? where id = ?",
+          JSON.stringify(next),
+          a.commentId,
+        );
+      }
+      // #2577: an edit after an allow is new words, not what was allowed: the
+      // request goes back to held (masked, and delivered only on a new allow).
+      if (bodyChanged)
         this.sql.exec(
           "update comment_targets set state = 'held' where comment_id = ? and kind = 'held' and state = 'allowed'",
           a.commentId,
@@ -3821,6 +3850,7 @@ type RpcMethods =
   | "commentsEdit"
   | "commentsDelete"
   | "backfillWords"
+  | "dedupLegacyMirrors"
   | "commentsImport"
   | "destroy";
 

@@ -216,6 +216,7 @@ export {
   scopeCapStatements,
   scopeFullRefusal,
 } from "./memory-cap.js";
+export { dedupLegacyUserWords } from "./user-words.js";
 export {
   memoryPredicate,
   refuseMemoryWrite,
