@@ -53,6 +53,7 @@ import type { ManifestEntry } from "../services/manifest.js";
 import { outsideAddress, outsideSharingOn } from "../services/outside.js";
 import { MAX_SHARES } from "../services/shares.js";
 import { requireSpaces } from "../services/spaces.js";
+import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
 import { thumbnailType } from "../services/thumbs.js";
 import { utf8Encoder } from "../util/text.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -520,6 +521,10 @@ export async function copyPage(
         "conflict",
         "The space changed while copying. Please try again.",
       );
+    }
+
+    if (await isSlugUrlsEnabled(env, who, ctx)) {
+      await assignArtifactSlug(env, user.id, newArtifactId, title);
     }
 
     // Copy comments if requested AND comments are on for the original artifact.

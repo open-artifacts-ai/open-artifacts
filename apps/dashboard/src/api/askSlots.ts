@@ -1,11 +1,20 @@
 // The contract is the artifact jp3RtzkygV1sijvM, section 2: the asks this
 // viewer may see in the page's `[data-oa-ask]` slots, filtered by the server.
-import { type AskSlot, AskSlotListSchema, AskSlotSchema, R } from "@oa/shared";
+import {
+  type AskSlot,
+  AskSlotListSchema,
+  AskSlotSchema,
+  LIVE_ASK_SEEN_MAX,
+  LiveAskListPageSchema,
+  R,
+} from "@oa/shared";
 import {
   type QueryClient,
+  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useRef } from "react";
 import { ApiClientError, api } from "./client";
 
 export { type AskSlot, AskSlotSchema };
@@ -90,3 +99,111 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
     },
   });
 };
+
+export function useLiveAsks(
+  artifactId: string,
+  marker: import("../viewer/bridge").ReportedAskSlot,
+  visit: string,
+  requestGroups: number,
+  seen: { current: string[] },
+) {
+  const list = marker.kind === "list";
+  const cutoff = useRef<string | null>(null);
+  type Cursor = { older: number | null; newer: number | null; asOf?: string };
+  const first: Cursor = { older: 0, newer: 0 };
+  return useInfiniteQuery({
+    queryKey: [
+      ...askSlotsKey(artifactId),
+      list ? "list" : "references",
+      list ? visit : null,
+      marker.agent,
+      marker.page,
+      marker.person,
+      marker.pins,
+    ],
+    retry: false,
+    gcTime: 0,
+    initialPageParam: first,
+
+    queryFn: async ({
+      signal,
+      pageParam,
+    }): Promise<{
+      items: AskSlot[];
+      olderCount: number;
+      next: Cursor | undefined;
+    }> => {
+      const params = new URLSearchParams({
+        view: list ? "list" : "references",
+      });
+      if (list) {
+        if (marker.pins?.length) params.set("pins", marker.pins.join(","));
+        if (marker.agent) params.set("agent", marker.agent);
+        if (marker.page) params.set("page", marker.page);
+        if (marker.person) params.set("person", marker.person);
+        if (seen.current.length)
+          params.set(
+            "seen",
+            seen.current.slice(0, LIVE_ASK_SEEN_MAX).join(","),
+          );
+        const read = () =>
+          api.get(
+            `${R.askSlots(artifactId)}?${params}`,
+            LiveAskListPageSchema,
+            signal,
+            { cache: "no-store" },
+          );
+        // Read at most one older and one newer batch per loaded page. Both
+        // cursors survive Show more, even when arrivals outpace polling.
+        const items: AskSlot[] = [];
+        let older: number | null = null;
+        let newer: number | null = null;
+        let asOf = pageParam.asOf;
+        const before = cutoff.current;
+        if (pageParam.older !== null) {
+          params.set("offset", String(pageParam.older));
+          if (before) params.set("before", before);
+          const page = await read();
+          items.push(...page.items);
+          older = page.nextOffset;
+          cutoff.current ??= page.asOf ?? null;
+        }
+        const olderCount = items.length;
+        if (before && pageParam.newer !== null) {
+          params.delete("before");
+          if (asOf) params.set("before", asOf);
+          params.set("after", before);
+          params.set("offset", String(pageParam.newer));
+          const delta = await read();
+          items.push(...delta.items);
+          newer = delta.nextOffset;
+          asOf ??= delta.asOf;
+        }
+        return {
+          items,
+          olderCount,
+          next:
+            older !== null || newer !== null
+              ? { older, newer, asOf }
+              : undefined,
+        };
+      }
+      const items = await api.get(
+        `${R.askSlots(artifactId)}?${params}`,
+        AskSlotListSchema,
+        signal,
+        { cache: "no-store" },
+      );
+      return { items, olderCount: items.length, next: undefined };
+    },
+    getNextPageParam: (last) => last.next,
+    refetchInterval: (q) =>
+      Math.max(
+        5000,
+        3000 *
+          requestGroups *
+          (q.state.data?.pages.length ?? 1) *
+          (list && cutoff.current ? 2 : 1),
+      ),
+  });
+}

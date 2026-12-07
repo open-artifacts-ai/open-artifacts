@@ -52,12 +52,6 @@ const ALLOWED: readonly Site[] = [
       "the caller's own page share on a hit; folder rows come through the merged level SQL",
   },
   {
-    file: "services/user-words.ts",
-    contains: "left join shares on shares.artifact_id=artifacts.id",
-    reason:
-      "the caller's own page share for levelSql on their decisions; folder rows come through the merged level SQL",
-  },
-  {
     file: "services/spaces.ts",
     contains: "delete from shares",
     reason: "write path: a page leaving a space drops its page shares",

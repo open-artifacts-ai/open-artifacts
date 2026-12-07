@@ -17,6 +17,8 @@ export const ASK_SLOT_NOTE_MAX = 280;
 export const ASK_SLOTS_MAX = 20;
 /** Distinct home pages read for one response, so one page cannot fan out over the instance. */
 export const ASK_SLOT_HOMES_MAX = 10;
+/** Maximum answered rows retained by a live list for one visit. */
+export const LIVE_ASK_SEEN_MAX = 100;
 
 export const AskSlotKeySchema = z.string().regex(ASK_SLOT_KEY);
 
@@ -46,6 +48,11 @@ export type AskSlot = z.infer<typeof AskSlotSchema>;
 
 /** GET /artifacts/:id/ask-slots: the slots this viewer may see, [] when none. */
 export const AskSlotListSchema = z.array(AskSlotSchema);
+export const LiveAskListPageSchema = z.object({
+  items: AskSlotListSchema,
+  asOf: z.string().optional(),
+  nextOffset: z.number().int().nonnegative().nullable(),
+});
 export type AskSlotList = z.infer<typeof AskSlotListSchema>;
 
 /** PUT /artifacts/:id/ask-slots/:key body (#2536): place an existing ask in a page's slot. */

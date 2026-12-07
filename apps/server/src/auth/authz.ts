@@ -495,6 +495,13 @@ export function firstThumbnailEligible(
 export const capOfCaller = (c: Caller): CapReason | null =>
   c.kind === "user" ? (c.cap ?? null) : null;
 
+/** Internal agent names are visible only to uncapped team members (#1822). */
+export function canReadAgentNames(c: Caller): boolean {
+  return (
+    c.kind === "user" && isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
+  );
+}
+
 /**
  * Whether `actor` may act on an org owner or admin: members.manageAdmins
  * under the actor's cap (the uncapped owner only, #475). A member without a

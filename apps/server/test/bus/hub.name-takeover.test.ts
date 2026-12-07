@@ -303,7 +303,7 @@ describe("a person-chosen session name is never a role (#3933)", () => {
     },
   );
 
-  it("a second agent_up of the newcomer files no second proposal", async () => {
+  it("replayed agent_up sends one confirmation address to each session for one proposal", async () => {
     const s = await scene();
     const hub = await hubOf();
     const role = uniq("Manager");
@@ -314,10 +314,59 @@ describe("a person-chosen session name is never a role (#3933)", () => {
     expect(await reg(s.d, ref, role, s.n)).toBe(`${role}-2`);
     expect(await reg(s.d, ref, role, s.n)).toBe(`${role}-2`);
     await fence(s.d);
-    expect(await asks(ref)).toHaveLength(1);
+    const pending = (await hub.listRoleProposals()).proposals.filter(
+      (p) => p.name === role && p.status === "pending",
+    );
+    expect(pending).toHaveLength(1);
+    const url = `http://app.localhost/agents/roles?proposal=${pending[0]?.id}`;
+    for (const to of [ref, s.holderRef])
+      expect(said(s.d, to)).toEqual([expect.stringContaining(url)]);
     expect(await roleCount(s.n)).toBe(1);
     s.d.close();
   });
+
+  it.each(["expired", "rejected"] as const)(
+    "re-registration after a proposal is %s stays silent until the session explicitly asks again",
+    async (outcome) => {
+      const s = await scene();
+      const hub = await hubOf();
+      const role = uniq("Manager");
+      expect(
+        (await hub.putRole(s.n, role, await agentIdOf(s.holderRef))).ok,
+      ).toBe(true);
+      const ref = uniq("new");
+      const route = await reg(s.d, ref, role, s.n);
+      const initial = (await hub.listRoleProposals()).proposals.find(
+        (p) => p.name === role,
+      );
+      if (!initial) throw new Error("Missing role proposal");
+      if (outcome === "expired") {
+        await setClock(Date.parse(initial.expiresAt));
+        expect(
+          (await hub.listRoleProposals()).expired.map((p) => p.proposalId),
+        ).toContain(initial.id);
+      } else {
+        expect(
+          await hub.decideRoleProposalById(initial.id, "reject"),
+        ).toMatchObject({
+          reason: "rejected",
+        });
+      }
+      expect(await reg(s.d, ref, role, s.n)).toBe(route);
+      expect(await asks(ref)).toHaveLength(0);
+      for (const to of [ref, s.holderRef])
+        expect(said(s.d, to)).toHaveLength(1);
+      expect(await rename(s.d, ref, role)).toBe(route);
+      await fence(s.d);
+      expect(await asks(ref)).toHaveLength(1);
+      for (const to of [ref, s.holderRef]) {
+        const notices = said(s.d, to);
+        expect(notices).toHaveLength(2);
+        expect(notices[1]).not.toBe(notices[0]);
+      }
+      s.d.close();
+    },
+  );
 
   it("away holder: the same pending flow, no reclaim; its mail and role stay", async () => {
     const s = await scene();

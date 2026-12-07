@@ -79,6 +79,7 @@ import {
   refuseMemoryCaps,
   refuseMemoryShape,
 } from "../services/memory-shape.js";
+import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
@@ -473,6 +474,10 @@ export async function publishNative(
   let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** Existing owner/title/slug for main rename redirect semantics. */
+  let prevOwnerId = user.id;
+  let prevTitle: string | null = null;
+  let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
   if (input.id === undefined) {
@@ -528,6 +533,9 @@ export async function publishNative(
           { path: "folderId", reason: "use_move" },
         );
       create = false;
+      prevOwnerId = a.ownerId;
+      prevTitle = a.title;
+      prevSlug = a.slug;
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
       if (a.doc === 1) throw useEditDoc();
       if (asDoc) throw notConvertible();
@@ -1101,6 +1109,19 @@ export async function publishNative(
             "An upload was already used. Create a new one with create_upload.",
           );
     throw notFound();
+  }
+  if (create) {
+    if (await isSlugUrlsEnabled(env, user, ctx)) {
+      await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
+    }
+  } else if (
+    input.title !== undefined &&
+    input.title !== prevTitle &&
+    (prevSlug || (await isSlugUrlsEnabled(env, user, ctx)))
+  ) {
+    await assignArtifactSlug(env, prevOwnerId, id, input.title, {
+      recordRedirectFrom: prevSlug,
+    });
   }
   agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that

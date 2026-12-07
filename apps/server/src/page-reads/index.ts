@@ -27,7 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
-export { ERASE_USER_WORDS_SQL } from "./decisions.js";
+export { listAskCandidates, readableAskHomes } from "./ask-list.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
@@ -54,6 +54,7 @@ export {
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "./chat.js";
+export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
@@ -211,3 +212,16 @@ export {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
+export {
+  assignArtifactSlug,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
+  ownerHandleOf,
+  pickRestoreSlug,
+  type PublicPageOg,
+  publicOgForPage,
+  type ResolvedSlugTarget,
+  resolveSlugTarget,
+} from "./slugs.js";

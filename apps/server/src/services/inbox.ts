@@ -1,5 +1,5 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
-import { roleCardText, viewerPath } from "@oa/shared";
+import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
@@ -471,7 +471,7 @@ export async function roleItems(env: Env, caller: Me): Promise<InboxItem[]> {
       actor: null,
       role: card,
       text: roleCardText(card, now),
-      href: "/agents/roles",
+      href: roleCardPath(card.proposalId),
       createdAt,
       readAt: null,
     }),

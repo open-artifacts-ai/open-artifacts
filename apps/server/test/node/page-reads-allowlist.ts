@@ -58,7 +58,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [0c79ce6e250b] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "ROUTE_POLICY [a74b5c78c899] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
       "TOOL_POLICY [78e316b8f707] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
     },
@@ -375,7 +375,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [912b458e0eaa] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
-      'TOOL_DEFS [a5dbb9e758a6] export const TOOL_DEFS = [ { name: "design_create", i...': 14,
+      'TOOL_DEFS [320407e53785] export const TOOL_DEFS = [ { name: "design_create", i...': 14,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,
@@ -1045,13 +1045,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     units: {
       "<imports>": 1,
       backfillUserWords: 4,
-      keywordScore: 2,
-      wordScope: 6,
-      selectHits: 13,
-      recentKeywordHits: 5,
-      meaningHits: 6,
-      rankedHits: 9,
-      listUserDecisions: 3,
     },
   },
   "site/app.ts": {

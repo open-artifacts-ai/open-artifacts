@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openCodeLinkHello } from "@oa/bus-adapter-opencode";
 import { markLive } from "@oa/bus-daemon";
 import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
@@ -154,6 +155,7 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         "@oa/bus-adapter-claude-code/artifacts-proxy"
       );
       await startArtifactsProxy({
+        openCodeHello: openCodeLinkHello,
         home: ctx.home,
         ...(cmd.hub ? { instance: cmd.hub } : {}),
       });
