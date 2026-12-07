@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.372.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.371.0...v0.372.0) (2026-12-07)
+
+
+### Features
+
+* **esigning:** Slice 3 MCP tools, confirm ask-card gate, and completion PDFs (Refs [#4005](https://github.com/open-artifacts-ai/open-artifacts/issues/4005)) ([#4092](https://github.com/open-artifacts-ai/open-artifacts/issues/4092)) ([5eb047c](https://github.com/open-artifacts-ai/open-artifacts/commit/5eb047cfbfa1722ae813cf812e34c7b462f69543))
+
 ## [0.371.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.370.0...v0.371.0) (2026-12-07)
 
 
