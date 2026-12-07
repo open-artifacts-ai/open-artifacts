@@ -27,6 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
@@ -153,6 +154,14 @@ export {
   WIDEN_MAX_PAGES,
   widenBounds,
 } from "./confirm-effect.js";
+export {
+  MERGE_UNDO_MAX_ITEMS,
+  MERGE_UNDO_TTL_MS,
+  type MergeFolderServiceResult,
+  mergeFolder,
+  type UndoMergeServiceResult,
+  undoMergeFolder,
+} from "./folder-merge.js";
 export { moveArtifactFolder, moveFolder } from "./folder-move.js";
 export {
   deleteFolderShare,
@@ -160,6 +169,12 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  AUTO_FILE_MIN_SCORE,
+  deriveSuggestedFolderName,
+  resolveFolderPath,
+  suggestFolders,
+} from "./folder-suggest.js";
 export {
   CLOSE_MATCHES,
   ensureMemoryRoot,
@@ -183,4 +198,3 @@ export {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
-export { listUserDecisions } from "./decisions.js";
