@@ -20,6 +20,15 @@ export const CodexAgentSchema = z.strictObject({
   proposedName: z.string().min(1).max(200),
   sentName: z.string().max(200).optional(),
   busName: z.string().min(1).max(200),
+  // Only replay a handover against the same independently resolved target.
+  handover: z
+    .strictObject({
+      scope: z.string().regex(/^[a-f0-9]{64}$/),
+      replaces: AgentRefSchema.optional(),
+      inheritedName: z.literal(true).optional(),
+      nameChosen: z.literal(true).optional(),
+    })
+    .optional(),
 });
 export type CodexAgent = z.infer<typeof CodexAgentSchema>;
 

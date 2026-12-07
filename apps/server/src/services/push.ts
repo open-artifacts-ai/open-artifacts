@@ -16,6 +16,7 @@ import {
   type PushSubscriptionPatchBody,
   type PushSubscriptions,
   type PushTestResult,
+  roleCardPath,
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
@@ -625,7 +626,7 @@ export function pushPayload(
   const href = isPermissionPush(lead)
     ? "/agents"
     : isRolePush(lead)
-      ? `/agents/roles?proposal=${encodeURIComponent(lead.key.slice(ROLE_PUSH_PREFIX.length))}`
+      ? roleCardPath(lead.key.slice(ROLE_PUSH_PREFIX.length))
       : lead.thread_id
         ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
         : viewerPath(lead.artifact_id);
