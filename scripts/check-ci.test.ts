@@ -423,7 +423,7 @@ describe("ci.yml", () => {
     // Four shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
     const SHARDS = [1, 2, 3, 4];
-    expect(job["timeout-minutes"]).toBe(15);
+    expect(job["timeout-minutes"]).toBe(25);
     expect(job.strategy["fail-fast"]).toBe(false);
     // Browsers and their OS deps come baked into the image, pinned by digest:
     // no apt step, so a slow Ubuntu mirror can't eat the job's budget (#462).

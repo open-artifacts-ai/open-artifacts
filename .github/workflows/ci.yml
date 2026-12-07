@@ -549,8 +549,9 @@ jobs:
     env:
       PLAYWRIGHT_IMAGE_VERSION: 1.64.1
       E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 4 }}
-    # A shard of four well under 12 min (15 allowed); the pull request smoke is a few.
-    timeout-minutes: 15
+    # In the merge queue, shard 1 runs Playwright (~11 min) and the packages/ui
+    # Vitest browser tests (~3.5 min). Allow room for setup and slower runs.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -629,7 +630,7 @@ jobs:
       - name: Real-server suite with spaces on (local wrangler dev)
         if: ${{ !cancelled() && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh spaces
-      # Not sharded (about a minute together): shard 1 only.
+      # Both browser checks run in full on shard 1.
       - name: UI real-browser checks (axe contrast, focus)
         if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh ui
