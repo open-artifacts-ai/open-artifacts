@@ -13,7 +13,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server as NetServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   ADAPTER_CAPS,
@@ -55,7 +54,9 @@ const tempDirs: string[] = [];
 const openServers: NetServer[] = [];
 
 function makeTempDir(prefix = "oa-fhp-"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  // Keep ordinary sockets below FreeHand's 96-byte fallback threshold, even
+  // when the host TMPDIR is long. The fallback test supplies its own long home.
+  const dir = mkdtempSync(join(realpathSync("/tmp"), prefix));
   tempDirs.push(dir);
   return dir;
 }
@@ -1166,6 +1167,10 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       freehandPersistent: {
         ...fxA.persistent,
         platform: "darwin",
+        listeningUnixSockets: (pid) =>
+          pid === fxA.daemonPid
+            ? [{ path: fxA.sockPath, macVerifiedListener: true }]
+            : [],
         procEnv: () => null,
       },
     };
@@ -1997,6 +2002,8 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
         freehandPersistent: {
           ...persistent,
           platform: "darwin",
+          listeningUnixSockets: (pid) =>
+            pid === daemonB ? [{ path: sockB, macVerifiedListener: true }] : [],
           procEnv: () => null,
         },
       }),
