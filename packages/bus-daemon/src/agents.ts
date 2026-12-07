@@ -37,6 +37,8 @@ export type AgentRecord = {
    * lists `mailbox`, until the hub answers.
    */
   replaces?: string;
+  /** A verified Codex pane successor keeps its inherited address through the first automatic title. */
+  inheritedCodexName?: true;
   /**
    * #1822: the hashes of the proofs this session's `oa-bus mcp-proof` helper
    * sent, oldest first, at most LINK_HASHES_MAX (#1984: a later run must not

@@ -4,7 +4,7 @@ import { logWarn } from "../log.js";
 /**
  * Recall by meaning over a user's recorded words (list_user_decisions with q).
  * This module owns the model, its settings, the metadata index list and the
- * queue drain. The ranking lives in user-words.ts.
+ * queue drain. The authorized search lives in page-reads/decisions.ts.
  *
  * Request and response shape (Cloudflare Workers AI model page and changelog,
  * 2026-11-12, checked 2026-12-04): env.AI.run(model, { input: string[],
@@ -540,4 +540,39 @@ export async function meaningIds(
   } finally {
     clearTimeout(timer);
   }
+}
+
+type Ranked = {
+  at: string;
+  artifactId: string;
+  commentId: string;
+  kind: string;
+};
+const hitKey = (h: Ranked) => `${h.artifactId}|${h.commentId}|${h.kind}`;
+
+/**
+ * Reciprocal rank fusion: score = sum of 1 / (k + rank) over the lists an
+ * item is in (rank from 1). Ties go newest first, then artifact, comment and
+ * kind descending, so the order is stable.
+ */
+export function fuseRanks<T extends Ranked>(lists: T[][], k = 60): T[] {
+  const score = new Map<string, { item: T; score: number }>();
+  for (const list of lists)
+    list.forEach((item, index) => {
+      const key = hitKey(item);
+      const entry = score.get(key) ?? { item, score: 0 };
+      entry.score += 1 / (k + index + 1);
+      score.set(key, entry);
+    });
+  const cmp = (a: string, b: string) => (a === b ? 0 : a < b ? 1 : -1);
+  return [...score.values()]
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        cmp(a.item.at, b.item.at) ||
+        cmp(a.item.artifactId, b.item.artifactId) ||
+        cmp(a.item.commentId, b.item.commentId) ||
+        cmp(a.item.kind, b.item.kind),
+    )
+    .map((e) => e.item);
 }

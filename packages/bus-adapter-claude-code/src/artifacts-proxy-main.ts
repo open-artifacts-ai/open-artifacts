@@ -9,6 +9,7 @@ import { connectDaemon } from "@oa/bus-ipc";
 import {
   ArtifactsMcpProxy,
   originOf,
+  type ResolveSessionDeps,
   readMachineCredential,
   readSafeMachineToken,
   resolveArtifactsLinkSession,
@@ -23,7 +24,11 @@ import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
  * and forwards MCP tool calls to `<instance>/mcp`.
  */
 export async function startArtifactsProxy(
-  opts: { instance?: string; home?: string } = {},
+  opts: {
+    instance?: string;
+    home?: string;
+    openCodeHello?: ResolveSessionDeps["openCodeHello"];
+  } = {},
 ): Promise<void> {
   const home = opts.home ?? busHome();
   const initial = readMachineCredential(home);
@@ -66,7 +71,12 @@ export async function startArtifactsProxy(
         ? Promise.reject(new Error(problem))
         : connectDaemon({ path: socket, hello });
     },
-    resolveSession: (meta) => resolveArtifactsLinkSession(meta, { home }),
+    resolveSession: (meta, onKind) =>
+      resolveArtifactsLinkSession(meta, {
+        home,
+        onKind,
+        openCodeHello: opts.openCodeHello,
+      }),
   });
   const instructions = await proxy
     .hello(AbortSignal.timeout(3000))

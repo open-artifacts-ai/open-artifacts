@@ -438,7 +438,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       tokens: store,
       random: () => Buffer.alloc(32, 0xab),
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f, hello) => {
           if (f.type === "link_proof" && f.hash) {
             bound.push({
@@ -534,7 +534,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
 
     const sharedConnect = fakeDaemonClient({
-      caps: [ADAPTER_CAPS.link],
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       onRequest: async (f, hello) => {
         if (f.type === "link_proof" && f.hash) {
           boundByRef.set(hello.agent_ref, f.hash);
@@ -637,7 +637,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
 
     const connect = fakeDaemonClient({
-      caps: [ADAPTER_CAPS.link],
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       onRequest: async () => ({
         v: 1,
         id: "1",
@@ -657,7 +657,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "sess-1",
         pid: 100,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { session_id: "sess-1" },
       },
     };
@@ -728,7 +728,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "conv-1",
         pid: 4242,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { proc_start: "s1" },
       },
     };
@@ -760,7 +760,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       instance: "https://artifacts.example.com",
       tokens: store,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async () => ({
           v: 1,
           id: "1",
@@ -785,7 +785,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       linkMs: 100,
       proofMs: 50,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: () => new Promise(() => {}),
         onClose: () => {
           closedHung += 1;
@@ -801,6 +801,47 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(closedHung).toBe(1);
   });
 
+  it.each(["opencode", "cyberstrike"])(
+    "forwards the %s plugin's per-call proof only with machine auth",
+    async (host) => {
+      const home = makeTmpDir();
+      const native = Buffer.alloc(32, 3).toString("base64url");
+      for (const token of ["oa_machine_test", undefined]) {
+        const proxy = new ArtifactsMcpProxy({
+          instance: "https://artifacts.example.com",
+          tokens: new SingleFlightTokenStore({ getToken: () => token }),
+          connect: () => {
+            throw new Error("v1 already owns the session connection");
+          },
+          resolveSession: (meta, onKind) =>
+            resolveArtifactsLinkSession(meta, {
+              onKind,
+              home,
+              ppid: 21,
+              proc: () => ({ name: host, ppid: 1 }),
+            }),
+          fetch: async (_url, init) => {
+            const headers = new Headers(init?.headers);
+            return jsonRpcResponse({
+              proof: headers.get(LINK_PROOF_HEADER),
+              kind: headers.get(LINK_KIND_HEADER),
+              args: JSON.parse(String(init?.body)).params.arguments,
+            });
+          },
+        });
+        const args = { title: "sample", _oa_agent_proof: native };
+        expect(
+          await proxy.call({ name: "publish_artifact", arguments: args }),
+        ).toEqual({
+          proof: token ? native : null,
+          kind: token ? host : null,
+          args: { title: "sample" },
+        });
+        expect(args._oa_agent_proof).toBe(native);
+      }
+    },
+  );
+
   it("resolves Codex, Antigravity, FreeHand, and Claude Code sessions (and fails closed on ambiguous/subagent calls)", async () => {
     const dir = makeTmpDir();
 
@@ -814,8 +855,10 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       { pid: 200, ppid: 100, proc: () => null },
     );
     expect(codexOk?.key).toBe("codex:thread-1");
-    expect(codexOk?.hello.kind).toBe("codex");
-    expect(codexOk?.hello.caps).toContain(ADAPTER_CAPS.link);
+    expect(codexOk?.hello?.kind).toBe("codex");
+    expect(codexOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     const codexExec = await resolveArtifactsLinkSession(
       {
@@ -890,8 +933,10 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       cwd: "/tmp/claude",
     });
     expect(claudeOk?.key).toBe("claude:claude-sess-7001");
-    expect(claudeOk?.hello.kind).toBe("claude-code");
-    expect(claudeOk?.hello.caps).toContain(ADAPTER_CAPS.link);
+    expect(claudeOk?.hello?.kind).toBe("claude-code");
+    expect(claudeOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     // FreeHand: resolves FREEHAND_SESSION
     const fhHome = join(dir, "freehand-home");
@@ -914,8 +959,10 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       userHome: dir,
     });
     expect(fhOk?.key).toBe("freehand:fh-sess-1");
-    expect(fhOk?.hello.kind).toBe("freehand");
-    expect(fhOk?.hello.caps).toContain(ADAPTER_CAPS.link);
+    expect(fhOk?.hello?.kind).toBe("freehand");
+    expect(fhOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
   });
 
   it("refuses Antigravity subagents (root_conversation_id mismatch or omitted conversation_id) and mixed harness _meta", async () => {
@@ -1064,7 +1111,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       cwd: "/tmp/inner",
     });
     expect(nestedInAgy?.key).toBe("claude:claude-inner");
-    expect(nestedInAgy?.hello.kind).toBe("claude-code");
+    expect(nestedInAgy?.hello?.kind).toBe("claude-code");
 
     // Headless `claude -p` (entrypoint: sdk-cli) inside Antigravity MUST return undefined
     // rather than hijacking the outer Antigravity identity!
@@ -1121,7 +1168,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       cwd: "/tmp/inner",
     });
     expect(nestedInFh?.key).toBe("claude:claude-inner");
-    expect(nestedInFh?.hello.kind).toBe("claude-code");
+    expect(nestedInFh?.hello?.kind).toBe("claude-code");
   });
 
   it("never dials the daemon or sends proof/kind headers when machine token is absent, and enforces origin + async linkMs cap", async () => {
@@ -1142,7 +1189,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "sess-1",
         pid: 100,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { session_id: "sess-1" },
       },
     };
@@ -1157,7 +1204,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: async (h) => {
         connectCalls += 1;
         return fakeDaemonClient({
-          caps: [ADAPTER_CAPS.link],
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
           onRequest: async () => ({
             v: 1,
             id: "1",
@@ -1183,6 +1230,27 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(connectCalls).toBe(0);
     expect(sentHeaders).toEqual([{ auth: null, proof: null, kind: null }]);
 
+    const request = vi.fn();
+    const oldDaemon = new ArtifactsMcpProxy({
+      instance: "https://instance-b.example",
+      tokens: new SingleFlightTokenStore({ getToken: () => "machine" }),
+      resolveSession: () => session,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link],
+        onRequest: request,
+      }),
+      fetch: async (_url, init) =>
+        jsonRpcResponse({
+          kind: new Headers(init?.headers).get(LINK_KIND_HEADER),
+          proof: new Headers(init?.headers).get(LINK_PROOF_HEADER),
+        }),
+    });
+    expect(await oldDaemon.call({ name: "publish_artifact" })).toEqual({
+      kind: "claude-code",
+      proof: null,
+    });
+    expect(request).not.toHaveBeenCalled();
+
     // 2. Origin is always sent in link_proof request; bound: false omits proof but sends LINK_KIND_HEADER
     const seenOrigins: Array<string | undefined> = [];
     const seenOriginHeaders: Array<{
@@ -1195,7 +1263,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         getToken: () => "oa_machine_11111111111111111111111111111111",
       }),
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f) => {
           seenOrigins.push(f.origin);
           return { v: 1, id: "1", type: "link_proofed", bound: false };
@@ -1224,7 +1292,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       }),
       linkMs: 50,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async () => ({
           v: 1,
           id: "1",
@@ -1283,6 +1351,33 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     expect(nonDescendant).toBeUndefined();
 
+    const daemonDeps = {
+      pid: 901,
+      ppid: 900,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      proc: (p: number) =>
+        p === 900 ? { ppid: 1, name: "/usr/bin/python3.12" } : null,
+    };
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ...daemonDeps,
+        persistentFreehand: async (pid) => pid === 900,
+      }),
+    ).toMatchObject({
+      key: "freehand:fh-desktop",
+      hello: {
+        pid: 901,
+        attest: { session_id: "fh-desktop" },
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      },
+    });
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ...daemonDeps,
+        persistentFreehand: async () => false,
+      }),
+    ).toBeUndefined();
+
     let connectCalls = 0;
     const sentHeaders: Array<{ proof: string | null; kind: string | null }> =
       [];
@@ -1294,7 +1389,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: async (h) => {
         connectCalls += 1;
         return fakeDaemonClient({
-          caps: [ADAPTER_CAPS.link],
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
           onRequest: async () => ({
             v: 1,
             id: "1",
@@ -1337,8 +1432,10 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       userHome: dir,
     });
     expect(desktopDescendant?.key).toBe("freehand:fh-desktop");
-    expect(desktopDescendant?.hello.kind).toBe("freehand");
-    expect(desktopDescendant?.hello.caps).toContain(ADAPTER_CAPS.link);
+    expect(desktopDescendant?.hello?.kind).toBe("freehand");
+    expect(desktopDescendant?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     // (b2) PID-less FreeHand Web session (fh.pid === undefined) still resolves to freehand
     const webDir = join(fhHome, "sessions", "fh-web");
@@ -1359,7 +1456,9 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       userHome: dir,
     });
     expect(webSession?.key).toBe("freehand:fh-web");
-    expect(webSession?.hello.kind).toBe("freehand");
-    expect(webSession?.hello.caps).toContain(ADAPTER_CAPS.link);
+    expect(webSession?.hello?.kind).toBe("freehand");
+    expect(webSession?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
   });
 });

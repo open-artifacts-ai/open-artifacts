@@ -58,6 +58,9 @@ export const RoleCardSchema = z.object({
 });
 export type RoleCard = z.infer<typeof RoleCardSchema>;
 
+export const roleCardPath = (proposalId: string): string =>
+  `/agents/roles?proposal=${encodeURIComponent(proposalId)}`;
+
 /** #3314: plain-English summary of what moves to the successor on handover. */
 export function roleTransferText(t: RoleTransferCounts): string {
   const plural = (n: number, one: string, many: string) =>

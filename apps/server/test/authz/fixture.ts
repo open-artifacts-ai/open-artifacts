@@ -547,7 +547,9 @@ export async function buildWorld(): Promise<World> {
         name: string;
       }>()
     ).results.map((r) => r.name);
-  const artCols = (await cols("artifacts")).filter((c) => c !== "id");
+  const artCols = (await cols("artifacts")).filter(
+    (c) => c !== "id" && c !== "slug",
+  );
   const verCols = (await cols("versions")).filter((c) => c !== "artifact_id");
   const shareCols = (await cols("shares")).filter((c) => c !== "artifact_id");
   const clone = async (art: ArtifactName, o: CloneOpts = {}) => {

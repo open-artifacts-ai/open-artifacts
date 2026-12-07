@@ -862,7 +862,20 @@ export async function restoreFolder(
     out = await env.DB.batch([
       prep(
         env,
-        q`update artifacts set deleted_at = null, deleted_via = null, updated_at = ${now}
+        q`update artifacts set
+            deleted_at = null,
+            deleted_via = null,
+            updated_at = ${now},
+            slug = case
+              when slug is not null and exists (
+                select 1 from artifacts live
+                where live.owner_id = artifacts.owner_id
+                  and live.slug = artifacts.slug
+                  and live.deleted_at is null
+                  and live.id <> artifacts.id
+              ) then null
+              else slug
+            end
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}`,
       ),
       prep(

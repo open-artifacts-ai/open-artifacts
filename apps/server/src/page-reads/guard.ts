@@ -92,7 +92,7 @@ export async function recheck(
  * and this statement is seen too: the predicate and the caller's state come
  * from one statement.
  */
-function sameUserSql(c: Caller): SQL {
+export function sameUserSql(c: Caller): SQL {
   if (c.kind !== "user") return sql`1`;
   const flags = capsReads(c.cap)
     ? sql``
