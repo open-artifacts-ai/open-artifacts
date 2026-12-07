@@ -29,6 +29,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "resolve_comment",
   "withdraw_ask",
   "edit_comment",
+  "react_to_comment",
   "place_ask",
   "remove_ask_slot",
   "bus_role_propose",

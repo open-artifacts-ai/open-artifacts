@@ -510,6 +510,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     "comments.write",
     { anon401: COMMENT },
   ),
+  // #3999: toggle a curated emoji reaction on a comment (signed-in non-guest).
+  [`POST ${ARTS}/comments/:threadId/:commentId/reactions`]: art(
+    "comments.write",
+    { anon401: COMMENT },
+  ),
   [`GET ${ARTS}/agents`]: art("comments.read"),
   // #2770: the people an owner or editor may @mention; everyone else gets none (handler).
   [`POST ${ARTS}/mention-candidates`]: art("comments.write"),
@@ -886,6 +891,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   resolve_comment: art("comments.write"),
   withdraw_ask: art("comments.write"),
   edit_comment: art("comments.write"),
+  react_to_comment: art("comments.write"),
   place_ask: art("publish"),
   remove_ask_slot: art("publish"),
   list_spaces: { user: "the caller's own publishable spaces" },

@@ -157,6 +157,12 @@ describe("enforcement", () => {
         commentId: "AAAAAAAAAAAAAAAA",
         ...(name === "edit_comment" ? { body: "hi" } : {}),
       });
+    if (name === "react_to_comment")
+      Object.assign(args, {
+        threadId: "AAAAAAAAAAAAAAAA",
+        commentId: "AAAAAAAAAAAAAAAA",
+        emoji: "👍",
+      });
     if (name === "place_ask")
       Object.assign(args, {
         key: "probe",

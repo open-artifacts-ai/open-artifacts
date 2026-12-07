@@ -1,8 +1,9 @@
-import { stripNameControls } from "@oa/shared";
+import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
 import type { Env } from "../env.js";
 import type {
   LatestActivity,
   StoredActor,
+  StoredComment,
   StoredList,
   StoredThread,
 } from "../runtime/comments-store.js";
@@ -77,6 +78,47 @@ export async function setThreadStatus<T>(
   const page = pageOf(proof, "comments.write");
   const t = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
   return release(env, page, proof, t, present);
+}
+
+/** #3999: toggle a comment reaction (comments.write) and release the updated comment after rechecks. */
+export async function toggleCommentReactionInStore<T>(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    rate?: string;
+  },
+  present: (comment: StoredComment) => Promise<T>,
+): Promise<{ comment: T; added: boolean }> {
+  const page = pageOf(proof, "comments.write");
+  const out = await storeCall(() => runtimeStub(env, page).toggleReaction(a));
+  const comment = await release(env, page, proof, out.comment, present);
+  return { comment, added: out.added };
+}
+
+/** #3999: idempotently set a comment reaction (comments.write) and release the updated comment after rechecks. */
+export async function setCommentReactionInStore<T>(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    active: boolean;
+    rate?: string;
+  },
+  present: (comment: StoredComment) => Promise<T>,
+): Promise<{ comment: T; added: boolean; changed: boolean }> {
+  const page = pageOf(proof, "comments.write");
+  const out = await storeCall(() => runtimeStub(env, page).setReaction(a));
+  const comment = await release(env, page, proof, out.comment, present);
+  return { comment, added: out.added, changed: out.changed };
 }
 
 /**

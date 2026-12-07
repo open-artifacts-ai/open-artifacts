@@ -126,6 +126,7 @@ Only an artifact's creator can share it, change its visibility, or delete it.
 - `resolve_comment`: marks a thread resolved, or reopens it with `resolved: false`.
 - `withdraw_ask`: withdraws an ask you posted, while it has no decision. The card stays in the thread as Withdrawn, takes no more picks, and nobody is notified. An answered ask can't be withdrawn: post a new one. To replace an ask, pass `replaces` on the new `ask` (an ask id on the same artifact, or `{ artifactId, threadId, commentId }` for one on another artifact you can edit); `withdraw_ask` with `replacedBy` finishes a replace across artifacts if its last step failed.
 - `edit_comment`: edits the text of your own comment. An ask's question and options can't be edited once posted: withdraw it and post a new one.
+- `react_to_comment`: adds or removes a curated emoji reaction on a comment (`👍`, `👀`, `✅`, `🎉`, `❤️`, `🚀`, `🤔`, `👎`). Useful for acknowledging a comment without posting a reply.
 - `place_ask`: shows an existing ask (from the same artifact or another artifact you can read) in a `[data-oa-ask="<key>"]` slot on an artifact you can edit. Never copies the ask and never widens access to its home artifact: viewers without access to the home artifact see an empty slot. Up to 20 slots per artifact; reusing a `key` updates that slot. Refuses withdrawn or replaced asks.
 - `remove_ask_slot`: removes a placed ask from a `[data-oa-ask="<key>"]` slot on an artifact you can edit, without affecting the ask on its home artifact.
 

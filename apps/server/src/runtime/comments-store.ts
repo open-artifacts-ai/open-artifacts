@@ -2,6 +2,8 @@ import {
   type Anchor,
   type AskOption,
   COMMENT_BODY_MAX,
+  COMMENT_REACTION_EMOJIS,
+  type CommentReactionEmoji,
   newId,
 } from "@oa/shared";
 import {
@@ -68,6 +70,12 @@ create table if not exists comment_reply_notices (
 create table if not exists comment_limits (
   id integer primary key check (id = 1), day integer not null, n integer not null
 );
+create table if not exists comment_reactions (
+  comment_id text not null, thread_id text not null, actor_key text not null,
+  actor_name text not null, emoji text not null, created_at text not null,
+  primary key (comment_id, actor_key, emoji)
+);
+create index if not exists comment_reactions_thread_comment on comment_reactions (thread_id, comment_id);
 `;
 
 /**
@@ -199,6 +207,13 @@ export type StoredTarget = {
   away?: true;
 };
 
+export type StoredReactionRow = {
+  actorKey: string;
+  actorName: string;
+  emoji: CommentReactionEmoji;
+  createdAt: string;
+};
+
 export type StoredComment = {
   id: string;
   body: string;
@@ -221,6 +236,8 @@ export type StoredComment = {
   held?: { key: string; owner: string; state: string; way: string }[];
   /** #2577: the request this reply answers, as verified when it was written (comment_targets kind "askedby"): `commentId` the asking comment in the same thread, `userId` its author. */
   askedBy?: { commentId: string; userId: string };
+  /** #3999: emoji reactions on this comment; absent when empty. */
+  reactions?: StoredReactionRow[];
 };
 
 /** #2577: an agent of another person, as a held delivery needs it: its roster key, name, owner and bus namespace. */
@@ -709,6 +726,33 @@ function attachExtras(
   for (const c of comments)
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
       if (m.state === "queued" && away.has(`${c.id}\n${m.key}`)) m.away = true;
+  // #3999: attach reactions ordered by creation time.
+  const allowedEmojis: ReadonlySet<string> = new Set(COMMENT_REACTION_EMOJIS);
+  for (const r of sql.exec<{
+    comment_id: string;
+    actor_key: string;
+    actor_name: string;
+    emoji: string;
+    created_at: string;
+  }>(
+    `select comment_id, actor_key, actor_name, emoji, created_at
+     from comment_reactions
+     where thread_id in (select value from json_each(?))
+     order by created_at asc, actor_key asc`,
+    ids,
+  )) {
+    const c = byId.get(r.comment_id);
+    if (!c || !allowedEmojis.has(r.emoji)) continue;
+    c.reactions = [
+      ...(c.reactions ?? []),
+      {
+        actorKey: r.actor_key,
+        actorName: r.actor_name,
+        emoji: r.emoji as CommentReactionEmoji,
+        createdAt: r.created_at,
+      },
+    ];
+  }
 }
 
 /** `c` with its ask and mentions read back. */
@@ -1816,6 +1860,7 @@ export function deleteExtras(
   );
   sql.exec(`delete from comment_asks where ${col} = ?`, v);
   sql.exec(`delete from comment_targets where ${col} = ?`, v);
+  sql.exec(`delete from comment_reactions where ${col} = ?`, v);
 }
 
 /** Written answers can be extended even on action asks. A fixed risky pick stays fixed. */

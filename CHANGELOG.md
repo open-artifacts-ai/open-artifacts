@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.370.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.369.0...v0.370.0) (2026-12-07)
+
+
+### Features
+
+* **comments:** emoji reactions and react_to_comment MCP tool (Slice 2A) ([#4026](https://github.com/open-artifacts-ai/open-artifacts/issues/4026)) ([f577e7c](https://github.com/open-artifacts-ai/open-artifacts/commit/f577e7ccc5133c91fc9e864c9c89dd2b7d37c60e))
+
 ## [0.369.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.5...v0.369.0) (2026-12-07)
 
 

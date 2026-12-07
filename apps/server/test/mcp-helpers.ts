@@ -51,6 +51,7 @@ export const TOOLS = [
   "list_user_decisions",
   "get_comment_picture",
   "add_comment",
+  "react_to_comment",
   "resolve_comment",
   "withdraw_ask",
   "edit_comment",

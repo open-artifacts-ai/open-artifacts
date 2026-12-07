@@ -122,7 +122,9 @@ export { storeCall } from "./store-call.js";
 export {
   loadAuditAskThreads,
   readCommentThreads,
+  setCommentReactionInStore,
   setThreadStatus,
+  toggleCommentReactionInStore,
 } from "./threads.js";
 export { readableTitles } from "./titles.js";
 export {

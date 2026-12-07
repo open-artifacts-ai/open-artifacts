@@ -76,6 +76,7 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // reference is persisted on the withdrawn card, so it is a target too.
   withdraw_ask: { targets: ["id", "replacedBy.artifactId"] },
   edit_comment: { targets: ["id"] },
+  react_to_comment: { targets: ["id"] },
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
   remove_ask_slot: { targets: ["id"] },
@@ -210,6 +211,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
     { targets: ["param.id", "body.replacedBy.artifactId"] },
+  "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions": {
+    targets: ID,
+  },
   "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
   "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
     targets: ID,
