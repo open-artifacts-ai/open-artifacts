@@ -3,6 +3,8 @@
 // Quonfig flag `artifacts.slug_urls`.
 import { env } from "cloudflare:workers";
 import {
+  DESIGN_CREATE_PATH,
+  DesignCommitSchema,
   isValidSlug,
   type Member,
   newId,
@@ -645,5 +647,51 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     );
     expect(rCopy.status).toBe(200);
     expect(((await rCopy.json()) as { id: string }).id).toBe(copy.id);
+  });
+
+  it("assigns independent slugs through native Design creation and copy", async () => {
+    const enabled = {
+      ...ON,
+      FLAG_OVERRIDES: "artifacts.slug_urls=true,design.enabled=true",
+    };
+    const title = `Native Card ${tag}`;
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      alice.cookie,
+      { method: "POST", body: { title, requestId: newId() } },
+      enabled,
+    );
+    expect(created.status).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const copied = await api(
+      app,
+      R.copyArtifact(id),
+      alice.cookie,
+      { method: "POST", body: { title } },
+      enabled,
+    );
+    expect(copied.status).toBe(201);
+    const copy = (await copied.json()) as { id: string; format: string };
+    expect(copy.format).toBe("design");
+    for (const [artifactId, slug] of [
+      [id, slugify(title)],
+      [copy.id, `${slugify(title)}-2`],
+    ]) {
+      expect(
+        await env.DB.prepare(
+          "select native_design, slug from artifacts where id = ?",
+        )
+          .bind(artifactId)
+          .first(),
+      ).toEqual({ native_design: 1, slug });
+      const resolved = await req(
+        `/api/v1/resolve-slug/${handleA}/${slug}`,
+        enabled,
+        alice.cookie,
+      );
+      expect(resolved.status).toBe(200);
+      expect(((await resolved.json()) as { id: string }).id).toBe(artifactId);
+    }
   });
 });
