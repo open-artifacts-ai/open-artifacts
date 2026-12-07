@@ -659,7 +659,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
       app,
       DESIGN_CREATE_PATH,
       alice.cookie,
-      { method: "POST", body: { title, requestId: newId() } },
+      { method: "POST", body: { title, requestId: crypto.randomUUID() } },
       enabled,
     );
     expect(created.status).toBe(201);
