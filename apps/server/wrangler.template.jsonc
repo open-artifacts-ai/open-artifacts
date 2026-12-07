@@ -37,8 +37,7 @@
       { "name": "USER_PRESENCE", "class_name": "UserPresence" },
       { "name": "DIRECTORY_SYNC", "class_name": "DirectorySync" },
       { "name": "BUS_HUB", "class_name": "BusHub" },
-      { "name": "DOC_ROOM", "class_name": "DocRoom" },
-      { "name": "STREAM_HUB", "class_name": "StreamHub" }
+      { "name": "DOC_ROOM", "class_name": "DocRoom" }
     ]
   },
   "migrations": [
