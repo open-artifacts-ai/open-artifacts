@@ -110,6 +110,8 @@ export const BUS_CAPS = {
    * older hub's strict decoder refuses it).
    */
   nameChosen: "name_chosen",
+  /** agent_up may carry the local title independently of its routing address. */
+  sessionName: "session_name",
   /**
    * Confirmed acks (#2198): a mail `ack` from a socket listing it is answered
    * by `acked {msg_id}` once the hub has durably settled the receipt, or, for
