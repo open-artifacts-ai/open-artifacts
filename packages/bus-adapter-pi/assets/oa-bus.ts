@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
@@ -1371,9 +1371,42 @@ export const retryDelayMs = (refusals: number): number =>
 
 type OwnerReader = () => Link | undefined;
 
+// Darwin ps flattens argv and lsof lists all text mappings. Use the system
+// Ruby's standard Fiddle library to read the executable vnode path and argv.
+const darwinProcessInfo = String.raw`
+require "fiddle/import"
+module Darwin
+  extend Fiddle::Importer
+  dlload "/usr/lib/libSystem.B.dylib"
+  extern "int proc_pidpath(int, void*, unsigned int)"
+  extern "int sysctl(int*, unsigned int, void*, size_t*, void*, size_t)"
+end
+pid = Integer(ARGV.fetch(0))
+path = "\0" * 4096 # PROC_PIDPATHINFO_MAXSIZE
+abort unless Darwin.proc_pidpath(pid, path, path.bytesize) > 0
+mib = [1, 49, pid].pack("i!*") # CTL_KERN, KERN_PROCARGS2, pid
+size = [0].pack("J")
+abort unless Darwin.sysctl(mib, 3, nil, size, nil, 0) == 0
+data = "\0" * size.unpack1("J")
+abort unless Darwin.sysctl(mib, 3, data, size, nil, 0) == 0
+data = data.byteslice(0, size.unpack1("J"))
+argc = data.unpack1("i!")
+# Skip argc, the saved exec path, and its NUL padding. Copy exactly argc
+# terminated strings, preserving boundaries and excluding the environment.
+offset = data.index("\0", 4) or abort
+offset += 1 while data.getbyte(offset) == 0
+start = offset
+abort unless argc && argc > 0
+argc.times { offset = (data.index("\0", offset) or abort) + 1 }
+STDOUT.binmode
+STDOUT.write(path.byteslice(0, path.index("\0") + 1), data.byteslice(start, offset - start))
+`;
+
+type NodeRuntime = { raw: string; canonical: string };
+
 /** Verify the OS parent and the file open on that child's fd, never its claimed ref. */
 export async function childHoldsMarker(
-  runtime: () => Promise<string>,
+  runtime: () => Promise<NodeRuntime>,
   origin: string,
   pid: number,
   fd: number,
@@ -1427,7 +1460,7 @@ export async function childHoldsMarker(
             args.length === argv.length && args.every((v, i) => v === argv[i]),
         ) &&
         readlinkSync(`/proc/${pid}/fd/${fd}`) === canonicalMarker &&
-        realpathSync(`/proc/${pid}/exe`) === (await runtime())
+        realpathSync(`/proc/${pid}/exe`) === (await runtime()).canonical
       );
     }
     if (process.platform !== "darwin") return false;
@@ -1437,45 +1470,43 @@ export async function childHoldsMarker(
       { timeout: 1000 },
     );
     if (Number(parent.trim()) !== process.pid) return false;
-    const { stdout: argv } = await run(
-      "/bin/ps",
-      ["-ww", "-o", "args=", "-p", String(pid)],
-      { timeout: 1000 },
+    if (!lstatSync(marker).isFile()) return false;
+    const { stdout } = await run(
+      "/usr/bin/ruby",
+      ["--disable=gems", "-e", darwinProcessInfo, String(pid)],
+      { timeout: 1000, env: { LC_ALL: "C" }, encoding: "buffer" },
     );
-    // ps can report the launcher's bare argv[0]. The first txt mapping
-    // identifies the executable independently of that caller-controlled name.
-    const { stdout: mappings } = await run(
-      "/usr/sbin/lsof",
-      ["-a", "-p", String(pid), "-d", "txt", "-Fn"],
-      { timeout: 1000 },
-    );
-    const fields = mappings.split("\n");
-    const firstText = fields.indexOf("ftxt");
-    if (firstText < 0 || !fields[firstText + 1]?.startsWith("n")) return false;
-    const executable = fields[firstText + 1].slice(1);
-    if (!isAbsolute(executable)) return false;
+    const [executable, argv0, ...args] = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    })
+      .decode(stdout)
+      .split("\0");
     const expected = await runtime();
-    if (realpathSync(executable) !== expected) return false;
-    const command = argv.trim();
     if (
-      !allowed.some((args) => {
-        const suffix = ` ${args.join(" ")}`;
-        if (!command.endsWith(suffix)) return false;
-        const exe = command.slice(0, -suffix.length);
-        return (
-          exe === "node" ||
-          exe === basename(expected) ||
-          (isAbsolute(exe) && realpathSync(exe) === expected)
-        );
-      })
+      executable !== expected.canonical ||
+      ![
+        "node",
+        basename(expected.canonical),
+        expected.raw,
+        expected.canonical,
+      ].includes(argv0) ||
+      args.pop() !== "" ||
+      !allowed.some(
+        (candidate) =>
+          candidate.length === args.length &&
+          candidate.every((value, i) => value === args[i]),
+      )
     )
       return false;
     const { stdout: files } = await run(
       "/usr/sbin/lsof",
-      ["-a", "-p", String(pid), "-d", String(fd), "-Fn"],
-      { timeout: 1000 },
+      ["-a", "-p", String(pid), "-d", String(fd), "-F0fn"],
+      { timeout: 1000, encoding: "buffer" },
     );
-    return files.split("\n").includes(`n${canonicalMarker}`);
+    return files.equals(
+      Buffer.from(`p${pid}\0\nf${fd}\0n${canonicalMarker}\0\n`),
+    );
   } catch {
     return false;
   }
@@ -1541,14 +1572,17 @@ function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader) {
       owners.size === 1 ? owners.values().next().value?.() : undefined;
     // The launcher resolves Node using the recorded path, PATH, then fallbacks.
     // Ask it once so a binary merely named node cannot stand in for our runtime.
-    let node: Promise<string> | undefined;
+    let node: Promise<NodeRuntime> | undefined;
     const runtime = () => {
       node ??= promisify(execFile)(
         join(home(), "bin", "node"),
         ["-p", "process.execPath"],
         { timeout: 1500 },
       )
-        .then(({ stdout }) => realpathSync(stdout.trim()))
+        .then(({ stdout }) => {
+          const raw = stdout.replace(/\n$/, "");
+          return { raw, canonical: realpathSync(raw) };
+        })
         .catch((err: unknown) => {
           node = undefined;
           throw err;
