@@ -5107,6 +5107,171 @@ describe("agent list loads on composer focus", () => {
       within(settledMenu).queryByRole("option", { name: /Cedar Exit/ }),
     ).toBeNull();
   });
+
+  it("shows Loading… instead of 'No one called' while initial /agents fetch is in flight, then shows Product once resolved (#3855)", async () => {
+    const product: ArtifactAgent = {
+      key: "role:r1:product",
+      name: "Product",
+      online: true,
+      state: "online",
+      product: "Claude Code",
+      machine: "MacBook",
+    };
+
+    let releaseAgents = () => {};
+    const pendingAgents = new Promise<void>((resolve) => {
+      releaseAgents = resolve;
+    });
+    let candidatesHits = 0;
+    let agentsHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentsHits++;
+        await pendingAgents;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () => {
+        candidatesHits++;
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@Prod", selectionStart: 5 } });
+
+    // Wait for both requests to be in flight / candidates to settle.
+    await waitFor(() => expect(agentsHits).toBeGreaterThan(0));
+    await waitFor(() => expect(candidatesHits).toBeGreaterThan(0));
+
+    // Even after people candidates settled with [], the picker must show
+    // Loading… and NEVER "No one called" while /agents is still pending.
+    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    expect(loadingMenu).toBeInTheDocument();
+    expect(loadingMenu).toHaveAttribute("aria-busy", "true");
+    expect(loadingMenu).toHaveTextContent("Loading…");
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+
+    // Once /agents resolves, Product appears and Loading… disappears.
+    releaseAgents();
+    const resolvedMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    expect(
+      await within(resolvedMenu).findByRole("option", { name: /Product/ }),
+    ).toBeInTheDocument();
+    expect(resolvedMenu).not.toHaveAttribute("aria-busy");
+    expect(within(resolvedMenu).queryByText("Loading…")).toBeNull();
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+  });
+
+  it("shows Loading… on @ reopen while waitingForFreshAgents and only shows 'No one called' after resolution when unmatched (#3855)", async () => {
+    const product: ArtifactAgent = {
+      key: "role:r1:product",
+      name: "Product",
+      online: true,
+      state: "online",
+    };
+
+    let agentsHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        agentsHits++;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@Prod", selectionStart: 5 } });
+    expect(
+      await within(c).findByRole("option", { name: /Product/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirst = agentsHits;
+
+    // Close picker and defer the fresh /agents fetch on reopen.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefresh = () => {};
+    const pendingRefresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let candidatesHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentsHits++;
+        await pendingRefresh;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () => {
+        candidatesHits++;
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+
+    // Reopen with "@Nope": while fresh /agents is in flight, must show Loading…,
+    // NEVER "No one called".
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@Nope", selectionStart: 5 } });
+
+    await waitFor(() => expect(agentsHits).toBeGreaterThan(hitsAfterFirst));
+    await waitFor(() => expect(candidatesHits).toBeGreaterThan(0));
+
+    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    expect(loadingMenu).toBeInTheDocument();
+    expect(loadingMenu).toHaveAttribute("aria-busy", "true");
+    expect(loadingMenu).toHaveTextContent("Loading…");
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+
+    // Only after the fresh /agents list resolves does "No one called" appear.
+    releaseRefresh();
+    expect(
+      await within(c).findByText('No one called "Nope" here'),
+    ).toBeInTheDocument();
+    expect(within(c).queryByText("Loading…")).toBeNull();
+  });
+
+  it("MentionMenu renders Loading… when loading is true and 'No one called' when false (#3855)", () => {
+    const { container, rerender } = render(
+      <MentionMenu
+        id="m-3855"
+        matches={[]}
+        active={0}
+        query="Prod"
+        loading
+        onPick={() => {}}
+      />,
+    );
+    const loadingEl = container.querySelector("[data-oa-picker-loading]");
+    expect(loadingEl).toBeInTheDocument();
+    expect(loadingEl).toHaveAttribute("aria-busy", "true");
+    expect(loadingEl).toHaveTextContent("Loading…");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByText(/No one called/)).toBeNull();
+
+    rerender(
+      <MentionMenu
+        id="m-3855"
+        matches={[]}
+        active={0}
+        query="Prod"
+        loading={false}
+        onPick={() => {}}
+      />,
+    );
+    const lb = screen.getByRole("listbox");
+    expect(lb).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText('No one called "Prod" here')).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
 });
 
 describe("round 3 copy", () => {

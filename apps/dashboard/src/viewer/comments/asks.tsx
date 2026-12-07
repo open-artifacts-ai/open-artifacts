@@ -3174,6 +3174,7 @@ export function MentionMenu({
   recentCount = 0,
   active,
   query,
+  loading = false,
   onPick,
   onMentionOwner,
   unnamedCount = 0,
@@ -3188,6 +3189,8 @@ export function MentionMenu({
   active: number;
   /** The typed query after `@`, for the empty-match message (#3376). */
   query?: string;
+  /** #3855: true while agents or people are still loading, so the empty state never flashes "No one called …". */
+  loading?: boolean;
   onPick: (a: ArtifactAgent) => void;
   /** #2577 gap 5: fallback when clicking "Mention <owner> instead" if the person isn't in `all`/`matches`. */
   onMentionOwner?: (owner: string) => void;
@@ -3475,6 +3478,35 @@ export function MentionMenu({
   );
   const sessionFrom =
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
+  const isLoading = matches.length === 0 && loading;
+  const menuClassName = pos
+    ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+    : anchorRef
+      ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+      : "rounded-md border border-border bg-background";
+  const menuStyle = pos
+    ? {
+        ...(pos.top !== undefined ? { top: pos.top } : {}),
+        ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+        left: pos.left,
+        width: pos.width,
+        maxHeight: pos.maxHeight,
+      }
+    : undefined;
+  if (isLoading) {
+    return (
+      <div
+        id={id}
+        aria-live="polite"
+        aria-busy="true"
+        data-oa-picker-loading=""
+        className={menuClassName}
+        style={menuStyle}
+      >
+        <p className={`p-2 ${TXT} ${MUTED}`}>Loading…</p>
+      </div>
+    );
+  }
   return (
     <div
       id={id}
@@ -3484,24 +3516,8 @@ export function MentionMenu({
           ? "Agents and people"
           : "Agents on this page"
       }
-      className={
-        pos
-          ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-          : anchorRef
-            ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-            : "rounded-md border border-border bg-background"
-      }
-      style={
-        pos
-          ? {
-              ...(pos.top !== undefined ? { top: pos.top } : {}),
-              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
-              left: pos.left,
-              width: pos.width,
-              maxHeight: pos.maxHeight,
-            }
-          : undefined
-      }
+      className={menuClassName}
+      style={menuStyle}
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
