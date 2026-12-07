@@ -10,7 +10,10 @@ for (const width of [1280, 800, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
       await page.getByRole("button", { name: /asks? for you$/ }).click();
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
+      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
+        width >= 960 ? 2 : 1,
+      );
       const question = "Which pricing table goes on the landing page?";
       const comment = page
         .locator("[data-comment]")

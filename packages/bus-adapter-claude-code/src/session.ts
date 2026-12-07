@@ -270,6 +270,12 @@ export function sessionHello(
   session: ClaudeSession,
   pid: number,
   cwd: string,
+  caps: string[] = [
+    ADAPTER_CAPS.mailbox,
+    ADAPTER_CAPS.pending,
+    ADAPTER_CAPS.follow,
+    ADAPTER_CAPS.reach,
+  ],
 ): Hello {
   return Hello.parse({
     v: 1,
@@ -281,12 +287,7 @@ export function sessionHello(
     pid,
     cwd,
     proposed_name: fitName(session.name, 64) || undefined,
-    caps: [
-      ADAPTER_CAPS.mailbox,
-      ADAPTER_CAPS.pending,
-      ADAPTER_CAPS.follow,
-      ADAPTER_CAPS.reach,
-    ],
+    caps,
     attest: {
       session_id: session.sessionId,
       socket_path: session.socketPath ?? undefined,

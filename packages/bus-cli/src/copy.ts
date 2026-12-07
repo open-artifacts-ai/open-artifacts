@@ -410,6 +410,20 @@ export function copy(
       warn("The daemon stops when you log out (systemd lingering is off)."),
       next("Run loginctl enable-linger $USER to keep it running."),
     ],
+    watchFallback: (code: "EMFILE" | "ENOSPC", active: boolean) => {
+      const cause =
+        code === "EMFILE"
+          ? "inotify instances exhausted"
+          : "inotify watch limit reached";
+      return [
+        warn(
+          active
+            ? `File watching fell back to polling (${code}: ${cause}).`
+            : `File watching is unavailable (${code}: ${cause}).`,
+        ),
+        next("Fix: sudo sysctl fs.inotify.max_user_instances=1024"),
+      ];
+    },
     daemonInTheWay: (socket: string, pid: number) => {
       const head = `Another daemon is still running (pid ${pid}) on `;
       return [
