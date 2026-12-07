@@ -214,6 +214,7 @@ import {
   liveClaudeSessions,
 } from "./liveness/claude.ts";
 import {
+  type FreeHandPersistentDeps,
   freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
@@ -594,8 +595,14 @@ export type DaemonDeps = {
     uncertainFile?: string;
   };
   freehand?: FreeHandTransportDeps & {
+    /** Seam for walking caller/lock-holder process ancestry. */
+    ancestors?: (pid: number) => number[];
     /** Seam for checking which candidate PID holds `<sessionDir>/.state/session.lock`. */
     lockHolder?: (sessionDir: string, candidates: number[]) => number | null;
+    /** Seam for listing all PIDs actively holding `<sessionDir>/.state/session.lock`. */
+    lockHolders?: (sessionDir: string) => number[] | null;
+    /** OS inspection seams for detached `freehand mcp _daemon` verification. */
+    persistent?: FreeHandPersistentDeps;
   };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
@@ -4694,7 +4701,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 // The dir liveness reads: a session is attested where it is seen.
                 sessionsDir: claudeSessions.dir,
                 openSessions: openCodeSessionsFor,
-                ancestors: oc.ancestors,
+                ancestors:
+                  h.kind === "freehand"
+                    ? (deps.freehand?.ancestors ?? oc.ancestors)
+                    : oc.ancestors,
                 comm: oc.comm,
                 codex: codexCheck,
                 ...(deps.freehand?.freehandHome !== undefined
@@ -4718,6 +4728,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ...(deps.freehand?.lockHolder !== undefined
                   ? { freehandLockHolder: deps.freehand.lockHolder }
                   : {}),
+                ...(deps.freehand?.lockHolders !== undefined
+                  ? { freehandLockHolders: deps.freehand.lockHolders }
+                  : {}),
+                freehandPersistent: {
+                  busHome: home(),
+                  ...(deps.freehand?.persistent ?? {}),
+                },
               }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
