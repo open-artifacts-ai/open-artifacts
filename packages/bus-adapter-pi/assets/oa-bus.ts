@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
@@ -1389,16 +1389,23 @@ export async function childHoldsMarker(
       realpathSync(dirname(marker)),
       basename(marker),
     );
-    const entries = [
-      join(home(), "bin", "dist", "index.js"),
-      join(home(), "bin", "oa-bus.js"),
-    ];
+    const rawHome = home();
+    const homes =
+      process.platform === "darwin"
+        ? [...new Set([rawHome, realpathSync(rawHome)])]
+        : [rawHome];
+    const entries = homes.flatMap((dir) => [
+      join(dir, "bin", "dist", "index.js"),
+      join(dir, "bin", "oa-bus.js"),
+    ]);
     const flags = [
       [],
       ["--instance", origin],
-      ["--home", home()],
-      ["--home", home(), "--instance", origin],
-      ["--instance", origin, "--home", home()],
+      ...homes.flatMap((dir) => [
+        ["--home", dir],
+        ["--home", dir, "--instance", origin],
+        ["--instance", origin, "--home", dir],
+      ]),
     ];
     const allowed = entries.flatMap((entry) =>
       [["mcp-artifacts"], ["mcp", "open-artifacts"]].flatMap((cmd) =>
@@ -1435,19 +1442,30 @@ export async function childHoldsMarker(
       ["-ww", "-o", "args=", "-p", String(pid)],
       { timeout: 1000 },
     );
-    const { stdout: comm } = await run(
-      "/bin/ps",
-      ["-ww", "-o", "comm=", "-p", String(pid)],
+    // ps can report the launcher's bare argv[0]. The first txt mapping
+    // identifies the executable independently of that caller-controlled name.
+    const { stdout: mappings } = await run(
+      "/usr/sbin/lsof",
+      ["-a", "-p", String(pid), "-d", "txt", "-Fn"],
       { timeout: 1000 },
     );
+    const fields = mappings.split("\n");
+    const firstText = fields.indexOf("ftxt");
+    if (firstText < 0 || !fields[firstText + 1]?.startsWith("n")) return false;
+    const executable = fields[firstText + 1].slice(1);
+    if (!isAbsolute(executable)) return false;
+    const expected = await runtime();
+    if (realpathSync(executable) !== expected) return false;
+    const command = argv.trim();
     if (
-      realpathSync(comm.trim()) !== (await runtime()) ||
       !allowed.some((args) => {
         const suffix = ` ${args.join(" ")}`;
-        if (!argv.trim().endsWith(suffix)) return false;
-        const exe = argv.trim().slice(0, -suffix.length);
+        if (!command.endsWith(suffix)) return false;
+        const exe = command.slice(0, -suffix.length);
         return (
-          exe === "node" || realpathSync(exe) === realpathSync(comm.trim())
+          exe === "node" ||
+          exe === basename(expected) ||
+          (isAbsolute(exe) && realpathSync(exe) === expected)
         );
       })
     )
