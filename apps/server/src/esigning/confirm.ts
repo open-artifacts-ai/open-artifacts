@@ -130,6 +130,11 @@ export async function signingInviteDecision(
   if (typeof pick !== "string" || !pick.startsWith(SEND_PREFIX)) return;
   const requestId = pick.slice(SEND_PREFIX.length);
   if (!isId(requestId)) return;
+  if (
+    (await runtimeFlags(env, flagUserOf(callerOf(user))))[ESIGNING_FLAG] !==
+    true
+  )
+    throw new ApiError("not_found", "Not found");
   const row = await env.DB.prepare(
     `SELECT r.owner_id, r.status FROM signature_events e JOIN signature_requests r ON r.id = e.request_id
      WHERE e.id = ? AND e.event_type = 'request.confirmation_requested'
@@ -143,11 +148,6 @@ export async function signingInviteDecision(
       "conflict",
       "This card has no matching signature request. Refresh the request before confirming.",
     );
-  if (
-    (await runtimeFlags(env, flagUserOf(callerOf(user))))[ESIGNING_FLAG] !==
-    true
-  )
-    throw new ApiError("not_found", "Not found");
   if (!interactive || !user || row.owner_id !== user.id)
     throw new ApiError(
       "human_session_required",

@@ -13,6 +13,8 @@ import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { escapeHtml } from "../mcp/template.js";
 import {
+  COMPLETION_ATTACHMENT_BYTES,
+  PdfAttachmentTooLarge,
   pdfFilename,
   printCertificateHtml,
   renderSigningVersionPdf,
@@ -33,12 +35,22 @@ export async function checkInviteEligibility(
 ): Promise<void> {
   await enabled(env, user);
   if (!emailEnabled(env)) return;
-  const tier = planOfMember(user)?.tier ?? planOf(env.PLAN);
-  if (tier !== "free") return;
+  const plan = planOfMember(user);
+  const tier = plan?.tier ?? planOf(env.PLAN);
+  const unpaidTrial =
+    (tier === "solo" || tier === "trial") &&
+    !plan?.hasCustomer &&
+    !plan?.soloCheckedOut;
+  if (tier !== "free" && !unpaidTrial) return;
   const row = await env.DB.prepare("SELECT created_at FROM users WHERE id = ?")
     .bind(user.id)
-    .first<{ created_at: number }>();
-  if (!row || row.created_at > Date.now() - FREE_SIGNING_MIN_AGE_MS) {
+    .first<{ created_at: number | null }>();
+  if (
+    typeof row?.created_at !== "number" ||
+    !Number.isFinite(row.created_at) ||
+    row.created_at <= 0 ||
+    row.created_at > Date.now() - FREE_SIGNING_MIN_AGE_MS
+  ) {
     throw new ApiError(
       "forbidden",
       "Free accounts can send signing invitations 24 hours after account creation.",
@@ -95,9 +107,7 @@ async function deliver(
       kind: kind === "invite" ? "signing_invite" : "signing_complete",
       instance: undefined,
       outcome,
-      ...(kind === "invite"
-        ? { artifactId: request.artifactId }
-        : { caps: [] }),
+      artifactId: kind === "invite" ? request.artifactId : undefined,
     });
     const status = sent ? "sent" : outcome.timedOut ? "unknown" : "failed";
     await env.DB.prepare(`
@@ -136,11 +146,11 @@ export async function dispatchInvites(
   }));
 }
 
-/** Include the exact canonical payload alongside its Ed25519 seal, so the certificate
- * contains all fields required to verify the immutable signed version offline. */
-export function certificateHtml(
+/** Large manifests stay in the embedded certificate.json and at the certificate URL. */
+function certificateHtml(
   c: CertificateResponse,
   request: SignatureRequestDto,
+  certificateUrl: string,
 ) {
   const rows = request.parties
     .map(
@@ -153,7 +163,7 @@ export function certificateHtml(
 <h1>Certificate of Completion</h1><p>${escapeHtml(request.title)} · Version ${c.version}</p>
 <p>Completed ${escapeHtml(request.completedAt ?? "")}</p><p>Document SHA-256: ${escapeHtml(c.contentHash)}</p>
 <h2>Signers</h2><ul>${rows}</ul><h2>Ed25519 seal</h2><p>Key: ${escapeHtml(c.kid)}</p><pre>${escapeHtml(c.signature)}</pre>
-<h2>Signed certificate payload</h2><pre>${escapeHtml(c.canonicalPayload)}</pre></html>`;
+<h2>Signed certificate payload</h2><pre>${c.canonicalPayload.length <= 8192 ? escapeHtml(c.canonicalPayload) : `<a href="${escapeHtml(certificateUrl)}">Download full signed JSON</a>`}</pre></html>`;
 }
 
 export async function completionAttachments(
@@ -163,27 +173,51 @@ export async function completionAttachments(
   certificate: CertificateResponse,
 ): Promise<EmailAttachment[]> {
   await enabled(env, user);
-  const original = await renderSigningVersionPdf(
-    env,
-    callerOf(user),
-    request.artifactId,
-    request.version,
-  );
-  const certBytes = await printCertificateHtml(
-    env,
-    certificateHtml(certificate, request),
-  );
-  const { PDFDocument } = await import("pdf-lib");
-  const signed = await PDFDocument.load(original);
-  const cert = await PDFDocument.load(certBytes);
-  for (const page of await signed.copyPages(cert, cert.getPageIndices()))
-    signed.addPage(page);
-  // Preserve the exact signed JSON, including whitespace and Unicode, for offline verification.
+  // The envelope includes both the canonical string and its parsed representation.
+  // Cap the input before serializing it or passing it to pdf-lib.
+  if (certificate.canonicalPayload.length > 256 * 1024) return [];
   const envelope = new TextEncoder().encode(JSON.stringify(certificate));
-  for (const pdf of [signed, cert])
-    await pdf.attach(envelope, "certificate.json", {
-      mimeType: "application/json",
-    });
+  if (envelope.byteLength > COMPLETION_ATTACHMENT_BYTES) return [];
+  let original: Uint8Array;
+  let certBytes: Uint8Array;
+  try {
+    original = await renderSigningVersionPdf(
+      env,
+      callerOf(user),
+      request.artifactId,
+      request.version,
+    );
+    certBytes = await printCertificateHtml(
+      env,
+      certificateHtml(certificate, request, certificateLink(env, request)),
+    );
+  } catch (error) {
+    if (error instanceof PdfAttachmentTooLarge) return [];
+    throw error;
+  }
+  if (
+    original.byteLength + certBytes.byteLength + envelope.byteLength >
+    COMPLETION_ATTACHMENT_BYTES
+  )
+    return [];
+  const { PDFDocument } = await import("pdf-lib");
+  const cert = await PDFDocument.load(certBytes);
+  const signed = await PDFDocument.load(original, { ignoreEncryption: true });
+  const jsonOptions = { mimeType: "application/json" };
+  await cert.attach(envelope, "certificate.json", jsonOptions);
+  let documentBytes = original;
+  if (!signed.isEncrypted) {
+    for (const page of await signed.copyPages(cert, cert.getPageIndices()))
+      signed.addPage(page);
+    await signed.attach(envelope, "certificate.json", jsonOptions);
+    documentBytes = await signed.save();
+  }
+  const certificateBytes = await cert.save();
+  if (
+    documentBytes.byteLength + certificateBytes.byteLength >
+    COMPLETION_ATTACHMENT_BYTES
+  )
+    return [];
   const attachment = (
     filename: string,
     content: Uint8Array,
@@ -194,9 +228,18 @@ export async function completionAttachments(
     content,
   });
   return [
-    attachment(pdfFilename(`${request.title} - signed`), await signed.save()),
-    attachment("certificate-of-completion.pdf", await cert.save()),
+    attachment(
+      pdfFilename(
+        signed.isEncrypted ? request.title : `${request.title} - signed`,
+      ),
+      documentBytes,
+    ),
+    attachment("certificate-of-completion.pdf", certificateBytes),
   ];
+}
+
+function certificateLink(env: Env, request: SignatureRequestDto) {
+  return `${appOrigin(env)}/api/v1/artifacts/${request.artifactId}/signatures/${request.id}/certificate`;
 }
 
 export async function dispatchCompletion(
@@ -208,14 +251,18 @@ export async function dispatchCompletion(
   await enabled(env, user);
   let attachments: Promise<EmailAttachment[]> | undefined;
   const title = oneLine(request.title, 150);
-  const text = `Everyone has signed "${title}" (version ${request.version}). The signed document and Certificate of Completion are attached.`;
+  const text = `Everyone has signed "${title}" (version ${request.version}).`;
   return deliver(env, user, request, "completion", async () => {
     attachments ??= completionAttachments(env, user, request, certificate);
+    const files = await attachments;
+    const documentUrl =
+      appOrigin(env) + viewerPath(request.artifactId, request.version);
+    const certUrl = certificateLink(env, request);
     return {
       subject: `Signing completed: ${title}`,
-      text,
-      html: `<p>${escapeHtml(text)}</p>`,
-      attachments: await attachments,
+      text: `${text}\n\nSigned document: ${documentUrl}\nCertificate of Completion: ${certUrl}`,
+      html: `<p>${escapeHtml(text)}</p><p><a href="${escapeHtml(documentUrl)}">Signed document</a> · <a href="${escapeHtml(certUrl)}">Certificate of Completion</a></p>`,
+      attachments: files,
     };
   });
 }

@@ -649,6 +649,18 @@ export async function getSignatureCertificate(
   };
 }
 
+async function requireConfirmedInvitation(env: Env, requestId: string) {
+  const awaitingConfirmation = await env.DB.prepare(
+    `SELECT 1 FROM signature_events WHERE request_id = ?1
+     AND event_type = 'request.confirmation_requested'
+     AND NOT EXISTS (SELECT 1 FROM signature_events WHERE request_id = ?1 AND event_type = 'request.confirmed')`,
+  )
+    .bind(requestId)
+    .first();
+  if (awaitingConfirmation)
+    throw new ApiError("conflict", "The invitation has not been confirmed.");
+}
+
 export async function signSignatureRequest(
   env: Env,
   user: Member,
@@ -706,15 +718,7 @@ export async function signSignatureRequest(
     );
   }
 
-  const awaitingConfirmation = await env.DB.prepare(
-    `SELECT 1 FROM signature_events WHERE request_id = ?1
-     AND event_type = 'request.confirmation_requested'
-     AND NOT EXISTS (SELECT 1 FROM signature_events WHERE request_id = ?1 AND event_type = 'request.confirmed')`,
-  )
-    .bind(requestId)
-    .first();
-  if (awaitingConfirmation)
-    throw new ApiError("conflict", "The invitation has not been confirmed.");
+  await requireConfirmedInvitation(env, requestId);
 
   // Validate & load signing keyset BEFORE mutating DB so a missing/bad SIGNING_KEYS_JSON
   // can never leave a request wedged with all parties signed and no certificate.
@@ -964,6 +968,11 @@ export async function declineSignatureRequest(
   requestId: string,
   input: DeclineRequestInput,
 ): Promise<{ request: SignatureRequestDto }> {
+  if (!isInteractiveAuthMethod(authMethod))
+    throw new ApiError(
+      "human_session_required",
+      "Declining requires an interactive human browser session.",
+    );
   const who = callerOf(user);
   await authorize(env, who, artifactId, "view");
 
@@ -987,6 +996,7 @@ export async function declineSignatureRequest(
       "Your email address is not an invited signer on this signature request",
     );
   }
+  await requireConfirmedInvitation(env, requestId);
   if (party.status !== "pending") {
     throw new ApiError(
       "conflict",

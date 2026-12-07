@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId, R } from "@oa/shared";
 import { PDFDocument } from "pdf-lib";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { contentApp } from "../src/content/app.js";
 import { PRINT_STYLE_TAG } from "../src/content/inject.js";
 import {
@@ -11,24 +12,38 @@ import {
   signContentPrefix,
   signDownload,
 } from "../src/content/signing.js";
+import {
+  MAX_EMAILS_PER_DAY,
+  MAX_EMAILS_PER_RECIPIENT_PER_DAY,
+  MAX_EMAILS_PER_USER_PER_DAY,
+} from "../src/email/send.js";
 import type { Env } from "../src/env.js";
 import {
+  dispatchCompletion,
+  dispatchInvites,
+} from "../src/esigning/delivery.js";
+import {
   createSignatureRequest,
+  getSignatureCertificate,
   signSignatureRequest,
 } from "../src/esigning/service.js";
 import { createServer } from "../src/mcp/server.js";
 import { patch, publish, softDelete } from "../src/services/artifacts.js";
 import { createSealedFolder } from "../src/services/folders.js";
 import {
+  COMPLETION_ATTACHMENT_BYTES,
   isAllowedPdfFetchUrl,
   PDF_EXPORT_TTL_SEC,
   PDF_PAPER_INCHES,
   pdfFilename,
+  printCertificateHtml,
   signPdfExportToken,
   verifyPdfExportToken,
 } from "../src/services/pdf-export.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { sha256Hex } from "../src/util/crypto.js";
+import encryptedBlank from "./fixtures/encrypted-blank.pdf.b64?raw";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -245,7 +260,18 @@ function makeFakeBrowser(opts: FakeBrowserOpts = {}) {
               });
               break;
             case "Page.printToPDF":
-              reply({ data: opts.pdfData ?? FAKE_PDF_B64 });
+              reply(
+                m.params?.transferMode === "ReturnAsStream"
+                  ? { stream: "pdf" }
+                  : { data: opts.pdfData ?? FAKE_PDF_B64 },
+              );
+              break;
+            case "IO.read":
+              reply({
+                data: opts.pdfData ?? FAKE_PDF_B64,
+                base64Encoded: true,
+                eof: true,
+              });
               break;
             case "Browser.close":
               closed++;
@@ -1177,12 +1203,13 @@ it("delivers the immutable signed document and sealed certificate PDFs, retrying
   page.addPage();
   const fake = makeFakeBrowser({ pdfData: await page.saveAsBase64() });
   const sent: EmailMessageBuilder[] = [];
-  let refuse = true;
+  let refuse = false;
   const targetEnv: Env = {
     ...(env as Env),
     ENVIRONMENT: "dev",
     FLAG_OVERRIDES: "artifacts.esigning=true",
     BROWSER: fake.binding,
+    PLAN: "paid",
     EMAIL_FROM: "sender@example.com",
     EMAIL: {
       send: async (message) => {
@@ -1201,6 +1228,9 @@ it("delivers the immutable signed document and sealed certificate PDFs, retrying
   const request = await createSignatureRequest(targetEnv, owner, pub.id, {
     parties: [{ name: "A Signer", email: owner.email, role: "signer" }],
   });
+  expect((await dispatchInvites(targetEnv, request, owner)).sent).toBe(1);
+  sent.length = 0;
+  refuse = true;
   const sign = () =>
     signSignatureRequest(
       targetEnv,
@@ -1213,6 +1243,28 @@ it("delivers the immutable signed document and sealed certificate PDFs, retrying
     );
   await expect(sign()).rejects.toThrow("signature request is complete");
   refuse = false;
+  const setCount = (key: string, count: number) =>
+    targetEnv.DB.prepare(
+      "INSERT OR REPLACE INTO counters (key, n, day) VALUES (?, ?, ?)",
+    )
+      .bind(key, count, new Date().toISOString().slice(0, 10))
+      .run();
+  const caps = [
+    ["email:*", MAX_EMAILS_PER_DAY],
+    [`email:${owner.id}`, MAX_EMAILS_PER_USER_PER_DAY],
+    [
+      `email:to:${await sha256Hex(owner.email.toLowerCase())}`,
+      MAX_EMAILS_PER_RECIPIENT_PER_DAY,
+    ],
+  ] as const;
+  const renders = fake.calls.length;
+  for (const [key, cap] of caps) {
+    await setCount(key, cap);
+    await expect(sign()).rejects.toThrow("signature request is complete");
+    expect(sent).toHaveLength(0);
+    expect(fake.calls).toHaveLength(renders);
+    await setCount(key, 1);
+  }
   expect((await sign()).completed).toBe(true);
   expect((await sign()).completed).toBe(true);
   expect(sent).toHaveLength(1);
@@ -1238,4 +1290,134 @@ it("delivers the immutable signed document and sealed certificate PDFs, retrying
   expect(decodeURIComponent(String(certNav?.params.url))).toContain(
     request.contentHash,
   );
+});
+
+it.each([
+  "encrypted",
+  "oversized original",
+  "oversized total",
+  "oversized payload",
+] as const)(
+  "delivers completed mail for an %s PDF or certificate",
+  async (scenario) => {
+    const encrypted = encryptedBlank.replace(/\s/g, "");
+    const on = {
+      ...(env as Env),
+      ENVIRONMENT: "dev" as const,
+      FLAG_OVERRIDES: "artifacts.esigning=true",
+    };
+    const account = await login(`pdf-completion-${newId()}@example.com`);
+    const signer = await getUser(on, account.userId);
+    if (!signer) throw new Error("Missing test signer");
+    const pub = await publish(
+      on,
+      signer,
+      {
+        title: "Protected agreement",
+        format: "pdf",
+        files: { "agreement.pdf": { base64: encrypted } },
+        entry: "agreement.pdf",
+      },
+      null,
+    );
+    const pending = await createSignatureRequest(on, signer, pub.id, {
+      parties: [{ name: "Signer", email: signer.email, role: "signer" }],
+    });
+    const { request } = await signSignatureRequest(
+      on,
+      signer,
+      "google",
+      pub.id,
+      pending.id,
+      { consentAccepted: true, typedLegalName: "Signer" },
+      {},
+    );
+    const certificate = await getSignatureCertificate(
+      on,
+      callerOf(signer),
+      pub.id,
+      request.id,
+    );
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    const fake = makeFakeBrowser({ pdfData: await pdf.saveAsBase64() });
+    const message = vi.fn(async (_m: EmailMessageBuilder) => ({
+      messageId: newId(),
+    }));
+    const read = vi.fn(
+      async () => new ArrayBuffer(COMPLETION_ATTACHMENT_BYTES),
+    );
+    const size =
+      scenario === "oversized original"
+        ? COMPLETION_ATTACHMENT_BYTES + 1
+        : COMPLETION_ATTACHMENT_BYTES;
+    const FILES =
+      scenario === "oversized original" || scenario === "oversized total"
+        ? ({
+            get: async () => ({
+              size,
+              body: new ReadableStream(),
+              arrayBuffer: read,
+            }),
+          } as unknown as R2Bucket)
+        : on.FILES;
+    const deliveryEnv: Env = {
+      ...on,
+      FILES,
+      BROWSER: fake.binding,
+      EMAIL_FROM: "sender@example.com",
+      EMAIL: { send: message } as unknown as SendEmail,
+    };
+    if (scenario === "encrypted")
+      certificate.canonicalPayload = "<".repeat(100_000);
+    if (scenario === "oversized payload")
+      certificate.canonicalPayload = "x".repeat(300 * 1024);
+    expect(
+      (await dispatchCompletion(deliveryEnv, signer, request, certificate))
+        .sent,
+    ).toBe(1);
+    const mail = message.mock.calls[0]?.[0];
+    expect(mail?.text).toContain(`/a/${pub.id}/v/1`);
+    expect(mail?.html).toContain(`/signatures/${request.id}/certificate`);
+    if (scenario === "encrypted") {
+      const navigation = fake.calls.find((c) => c.method === "Page.navigate");
+      const html = decodeURIComponent(String(navigation?.params.url));
+      expect(html).toContain(`/signatures/${request.id}/certificate`);
+      expect(html.length).toBeLessThan(8192);
+      const attachments = mail?.attachments ?? [];
+      expect(attachments).toHaveLength(2);
+      expect(attachments[0]?.content).toEqual(
+        Uint8Array.from(atob(encrypted), (c) => c.charCodeAt(0)),
+      );
+      expect(
+        (
+          await PDFDocument.load(attachments[1]?.content as Uint8Array)
+        ).getPageCount(),
+      ).toBe(1);
+    } else {
+      expect(mail?.attachments ?? []).toHaveLength(0);
+      if (scenario !== "oversized total") {
+        expect(read).not.toHaveBeenCalled();
+        expect(fake.calls).toHaveLength(0);
+      }
+    }
+  },
+);
+
+it("opens the shared browser budget circuit on a certificate launch 429 and blocks the next launch", async () => {
+  const limited = makeFakeBrowser({ launchStatus: 429 });
+  await expect(
+    printCertificateHtml(
+      envFlagOn({ BROWSER: limited.binding }),
+      "<p>certificate</p>",
+    ),
+  ).rejects.toMatchObject({ code: "rate_limited" });
+  const fetch = vi.fn();
+  await expect(
+    printCertificateHtml(
+      envFlagOn({ BROWSER: { fetch } as unknown as Fetcher }),
+      "<p>retry</p>",
+    ),
+  ).rejects.toThrow("budget exhausted");
+  expect(fetch).not.toHaveBeenCalled();
 });
