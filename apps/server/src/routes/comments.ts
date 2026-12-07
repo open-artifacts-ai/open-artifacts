@@ -7,6 +7,7 @@ import {
   COMMENT_KEY_RE,
   type CommentThread,
   isId,
+  LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
@@ -26,6 +27,7 @@ import {
   caller,
   callerOf,
   canCtx,
+  canReadAgentNames,
   capOfCaller,
   interactiveSession,
   meetsLevel,
@@ -36,11 +38,16 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { readCapped } from "../http/body.js";
+import { runtimeFlags } from "../flags/index.js";
+import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
-import { authorizePage } from "../page-reads/index.js";
+import {
+  authorizePage,
+  listAskCandidates,
+  readableAskHomes,
+} from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
@@ -99,7 +106,7 @@ const AGENTS = `${ART}/agents`;
 const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = JSON_BODY_MAX;
 
 /** Thread and comment ids are ids; anything else is not a resource. */
 const idParam = (c: Context<AppEnv>, name: string): string => {
@@ -316,6 +323,128 @@ const bad = (issues: { path: PropertyKey[] }[]): never => {
   throw new ApiError("bad_request", "Invalid request body", issues);
 };
 
+function placerOf(
+  pin: { placedAgent: string | null; placedBy: string | null },
+  names: Map<string, string>,
+  who: ReturnType<typeof requestCaller>,
+) {
+  const name = names.get(pin.placedBy ?? "");
+  if (!pin.placedAgent) return name ? { name } : undefined;
+  return canReadAgentNames(who)
+    ? { name: pin.placedAgent, agent: pin.placedAgent }
+    : { name: name ? `${name}'s agent` : "An agent" };
+}
+
+/** Hydrate one bounded batch from canonical threads, then recheck access before release. */
+async function liveAskList(
+  c: Context<AppEnv>,
+  id: string,
+  who: ReturnType<typeof requestCaller>,
+  userId: string,
+) {
+  const asOf = c.req.query("before") ?? new Date().toISOString();
+  const after = c.req.query("after");
+  const offset = Number(c.req.query("offset") ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new ApiError("bad_request", "Invalid list offset");
+  const seen = (c.req.query("seen") ?? "")
+    .split(",", LIVE_ASK_SEEN_MAX)
+    .filter(isId);
+  const keys = (c.req.query("pins") ?? "").split(",").slice(0, 20);
+  const placements = keys.some(Boolean) ? await slotsOfPage(c.env, id) : [];
+  const pins = keys.flatMap((key) => placements.filter((s) => s.key === key));
+  const names = await userDisplayNames(
+    c.env,
+    pins.map((p) => p.placedBy ?? "").filter(Boolean),
+  );
+  const candidates = await listAskCandidates(c.env, who, {
+    before: asOf,
+    after,
+    person: c.req.query("person") || userId,
+    agent: c.req.query("agent"),
+    page: c.req.query("page"),
+    seen,
+    offset,
+    pins: pins.map((p) => p.commentId),
+  });
+  const items: AskSlot[] = [];
+  for (const [i, row] of candidates.slice(0, 10).entries()) {
+    try {
+      const proof = await authorizePage(
+        c.env,
+        who,
+        row.homeArtifactId,
+        "comments.read",
+      );
+      if (proof.artifact.comments !== 1) continue;
+      const { viewer } = await identity(
+        c,
+        row.homeArtifactId,
+        false,
+        modOf(who, proof.level, proof.artifact),
+      );
+      const thread = (
+        await listThread(
+          c.env,
+          row.homeArtifactId,
+          { ...viewer, owner: meetsLevel(proof.level, "owner") },
+          row.threadId,
+          row.commentId,
+        )
+      ).threads[0];
+      const comment = thread?.comments.find(
+        (entry) => entry.id === row.commentId,
+      );
+      const ask = comment?.ask;
+      if (
+        !ask ||
+        ask.withdrawn ||
+        ask.replacedBy ||
+        ((ask.closed || ask.answer || ask.signoffState === "ready") &&
+          !seen.includes(row.commentId))
+      )
+        continue;
+      const pin = pins.find(
+        (p) =>
+          p.homeArtifactId === row.homeArtifactId &&
+          p.commentId === row.commentId,
+      );
+      const placer = pin && placerOf(pin, names, who);
+      items.push({
+        ...(pin?.note && { note: pin.note }),
+        ...(placer && { placer }),
+        key: `row-${offset + i}`,
+        home: {
+          artifactId: row.homeArtifactId,
+          title: proof.artifact.title,
+        },
+        threadId: row.threadId,
+        commentId: row.commentId,
+        ask,
+        author: comment.author,
+      });
+    } catch (e) {
+      if (
+        !(
+          e instanceof ApiError &&
+          (e.code === "not_found" || e.code === "forbidden")
+        )
+      )
+        throw e;
+    }
+  }
+  const visible = await readableAskHomes(c.env, who, [
+    id,
+    ...items.map((s) => s.home.artifactId),
+  ]);
+  if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+  return c.json({
+    items: items.filter((s) => visible.has(s.home.artifactId)),
+    asOf,
+    nextOffset: candidates.length > 10 ? offset + 10 : null,
+  });
+}
+
 export function mountComments(app: AppType): void {
   app.get(COMMENTS, async (c) => {
     const {
@@ -367,6 +496,16 @@ export function mountComments(app: AppType): void {
   // out, never masked, and so is every slot of a signed-out visitor's page.
   app.get(ASK_SLOTS, async (c) => {
     const { id, who } = await open(c, "comments.read");
+    const view = c.req.query("view");
+    const live = view === "list" || view === "references";
+    if (live) {
+      c.header("Cache-Control", "private, no-store");
+      if (
+        !c.var.user ||
+        !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.phase2"]
+      )
+        throw new ApiError("not_found", "Not found");
+    }
     if (!c.var.user) return c.json([]);
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).
     if (
@@ -378,18 +517,22 @@ export function mountComments(app: AppType): void {
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
-    c.header("Cache-Control", "private, max-age=5");
+    const cacheable = !live && canReadAgentNames(who);
+    if (!cacheable) c.header("Cache-Control", "private, no-store");
+    else c.header("Cache-Control", "private, max-age=5");
     // #3504: keep 5 s per-viewer caching for normal reads (#2536), while
     // honoring explicit client cache bypass (`Cache-Control: no-cache` /
     // `no-store`) so a post-mutation refresh landing on a different Worker
     // isolate never returns that isolate's separately primed stale cache.
     const reqCc = (c.req.header("cache-control") ?? "").toLowerCase();
     const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
-    const cached = bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
+    const cached =
+      !cacheable || bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
     if (cached !== null) return c.json(cached);
+    if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
-      setCachedAskSlots(id, c.var.user.id, []);
+      if (cacheable) setCachedAskSlots(id, c.var.user.id, []);
       return c.json([]);
     }
     const placerNames = await userDisplayNames(
@@ -483,11 +626,13 @@ export function mountComments(app: AppType): void {
         }
         if (ask.withdrawn) {
           const next = ask.withdrawn.replacedBy;
-          if (!next) break;
-          homeId = next.artifactId;
-          threadId = next.threadId;
-          commentId = next.commentId;
-          continue;
+          if (!next && view !== "references") break;
+          if (next) {
+            homeId = next.artifactId;
+            threadId = next.threadId;
+            commentId = next.commentId;
+            continue;
+          }
         }
         resolved = {
           homeId,
@@ -500,9 +645,7 @@ export function mountComments(app: AppType): void {
         break;
       }
       if (!resolved) continue;
-      const placerName =
-        row.placedAgent ||
-        (row.placedBy ? placerNames.get(row.placedBy) : undefined);
+      const placer = placerOf(row, placerNames, who);
       out.push({
         key: row.key,
         home: { artifactId: resolved.homeId, title: resolved.title },
@@ -511,19 +654,20 @@ export function mountComments(app: AppType): void {
         ask: resolved.ask,
         author: resolved.author,
         ...(row.note ? { note: row.note } : {}),
-        ...(placerName
-          ? {
-              placer: {
-                name: placerName,
-                ...(row.placedAgent ? { agent: row.placedAgent } : {}),
-              },
-            }
-          : {}),
+        ...(placer && { placer }),
       });
     }
     // Key order, so a page's slots read the same way every time.
     out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    setCachedAskSlots(id, c.var.user.id, out);
+    if (live) {
+      const visible = await readableAskHomes(c.env, who, [
+        id,
+        ...out.map((s) => s.home.artifactId),
+      ]);
+      if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+      return c.json(out.filter((s) => visible.has(s.home.artifactId)));
+    }
+    if (cacheable) setCachedAskSlots(id, c.var.user.id, out);
     return c.json(out);
   });
 
@@ -909,7 +1053,13 @@ export function mountComments(app: AppType): void {
   // #2770, #3376: who can be @mentioned: any member who can comment on the page
   // may search readers of the page. Guests and outside members name no one.
   app.post(`${ART}/mention-candidates`, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const user = c.var.user;
     if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
@@ -917,6 +1067,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
+    let onAsk: string[] | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -931,11 +1082,16 @@ export function mountComments(app: AppType): void {
         viewer,
         pass.threadId,
         pass.commentId,
+        { withPassMembers: pass.rows },
       );
       const ask = result.threads[0]?.comments.find(
         (row) => row.id === pass.commentId,
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      if (pass.rows) {
+        if (!ask.canPass) return c.json({ items: [] });
+        onAsk = ask.passWithin ?? result.passMembers ?? [];
+      }
       passWithin = ask.passWithin;
     }
     return c.json(
@@ -947,7 +1103,22 @@ export function mountComments(app: AppType): void {
         raw.data.q,
         undefined,
         pass?.threadId ?? raw.data.threadId,
-        pass ? { within: passWithin } : undefined,
+        pass
+          ? {
+              within: passWithin,
+              onAsk,
+              ownerId: artifact.ownerId,
+              sharedSpace:
+                !proof.personal && artifact.spaceId
+                  ? {
+                      spaceId: artifact.spaceId,
+                      allMembersEdit:
+                        proof.allMembersRole === "editor" ||
+                        proof.allMembersRole === "manager",
+                    }
+                  : undefined,
+            }
+          : undefined,
         raw.data.decidersOnly,
       ),
     );

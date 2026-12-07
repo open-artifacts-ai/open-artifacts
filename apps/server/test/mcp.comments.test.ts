@@ -33,7 +33,10 @@ import {
 } from "../src/services/follows.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { projectWords } from "../src/services/user-word-projection.js";
-import { backfillUserWords } from "../src/services/user-words.js";
+import {
+  backfillUserWords,
+  listUserDecisions,
+} from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { listenEachOther } from "./held-listens.js";
 import { api, login } from "./helpers.js";
@@ -176,13 +179,107 @@ describe("comment tools over MCP", () => {
     expect(await find(reader.client)).toEqual([
       expect.objectContaining({ text: "My own saffron note" }),
     ]);
+    const forgedRank = `r.${btoa(JSON.stringify({ o: 0, userId: owner.userId }))}`;
+    const page = async (q: string | undefined, cursor: string) =>
+      sc<{ entries: { text: string }[]; nextCursor: string | null }>(
+        await tool(reader.client, "list_user_decisions", {
+          artifactId: id,
+          q,
+          cursor,
+        }),
+      );
+    const forgedKey = `9999-12-31T23:59:59.999Z|${id}|zzz|typed_comment`;
+    for (const result of [
+      await page("saffron", forgedRank),
+      await page(undefined, forgedKey),
+    ])
+      expect(result.entries.map((e) => e.text)).toEqual([
+        "My own saffron note",
+      ]);
     await deleteShare(E, owner.member, id, reader.email);
+    for (const result of [
+      await page("saffron", forgedRank),
+      await page(undefined, forgedKey),
+    ])
+      expect(result).toMatchObject({ entries: [], nextCursor: null });
     expect(await find(reader.client)).toEqual([]);
     await api(app, R.artifact(id), owner.cookie, {
       method: "PATCH",
       body: { comments: false },
     });
     expect(await find(owner.client)).toEqual([]);
+  });
+
+  it("searches only guest-visible comment text and picked option labels", async () => {
+    const id = await pub({ visibility: "private" });
+    await putShare(E, owner.member, id, {
+      email: reader.email,
+      role: "editor",
+    });
+    await follow(
+      E,
+      owner.userId,
+      { namespace: "ns/m", name: "privatehandle" },
+      id,
+    );
+    const roster = (await (
+      await api(app, R.artifactAgents(id), reader.cookie)
+    ).json()) as { key: string; name: string }[];
+    const agent = roster.find((a) => a.name.startsWith("privatehandle"));
+    if (!agent) throw new Error("Missing test agent");
+    const mention = "@privatehandle";
+    const added = await api(app, comments(id), reader.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: `Consult ${mention}`,
+        mentions: [{ key: agent.key }],
+      },
+    });
+    expect(added.status, await added.clone().text()).toBe(201);
+    const card = sc<{ threadId: string; commentId: string }>(
+      await tool(reader.client, "add_comment", {
+        id,
+        body: "Review",
+        ask: {
+          question: "Who reviews?",
+          options: [
+            { id: "pick", label: `Choose ${mention}` },
+            { id: "skip", label: "Skip" },
+          ],
+          to: [{ key: "me" }, { key: agent.key }],
+        },
+      }),
+    );
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(id, card.threadId, card.commentId),
+          reader.cookie,
+          {
+            method: "POST",
+            body: { optionId: "pick" },
+          },
+        )
+      ).status,
+    ).toBe(200);
+    const search = (member: Member, q: string) =>
+      listUserDecisions(E, { kind: "user", user: member }, null, {
+        artifactId: id,
+        q,
+      });
+    expect((await search(reader.member, "privateh")).entries).toHaveLength(2);
+    const guest = { ...reader.member, role: "guest" } as const;
+    expect((await search(guest, "privateh")).entries).toEqual([]);
+    const masked = (await search(guest, "agent")).entries;
+    expect(masked).toHaveLength(2);
+    expect(masked).toContainEqual(
+      expect.objectContaining({ text: "Consult @agent" }),
+    );
+    expect(masked).toContainEqual(
+      expect.objectContaining({ optionLabel: "Choose @agent" }),
+    );
   });
 
   it("hides typed words after trashing a page or leaving its shared space", async () => {
@@ -1201,7 +1298,7 @@ describe("add_comment with an ask (#1535)", () => {
     ]);
   });
 
-  it("0070 -> 0077 skipped-upgrade and concurrent backfill never leave legacy mirror duplicates (#3882)", async () => {
+  it("0070 -> 0079 skipped-upgrade and concurrent backfill never leave legacy mirror duplicates (#3882)", async () => {
     const findOn = async (artifactId: string) =>
       sc<{
         entries: {
@@ -1280,7 +1377,7 @@ describe("add_comment with an ask (#1535)", () => {
       return { id, ask };
     };
 
-    // Case 1: skipped 0070 -> 0077 upgrade (user_words is empty for this page;
+    // Case 1: skipped 0070 -> 0079 upgrade (user_words is empty for this page;
     // backfillWords(0) must mark legacy mirrors before projecting so no duplicate is ever written).
     const skipped = await makeLegacyPage("Ship saffron on Thursday", false);
     expect(await findOn(skipped.id)).toHaveLength(0);
@@ -1307,7 +1404,7 @@ describe("add_comment with an ask (#1535)", () => {
     expect(await findOn(alreadyProjected.id)).toHaveLength(2);
     expect(await findOn(pendingBackfill.id)).toHaveLength(0);
 
-    // Seed both markers as 0077 does when user_words_backfill is still in flight.
+    // Seed both markers as 0079 does when user_words_backfill is still in flight.
     // Position the backfill cursor right before pendingBackfill so one tick finishes it.
     await env.DB.prepare(
       "insert or replace into settings(key,value) values ('user_words_backfill', ?), ('user_words_mirror_backfill', '')",

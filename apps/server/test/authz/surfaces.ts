@@ -1126,6 +1126,68 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/chat`],
     read((id) => `${A(id)}/chat`, 200),
   ),
+  // #4005: Legal E-Signing on Open Artifacts.
+  rest(
+    "signatures list",
+    "view",
+    [`GET ${ARTS}/signatures`],
+    read((id) => `${A(id)}/signatures`, 200),
+  ),
+  rest(
+    "signatures create",
+    "publish",
+    [`POST ${ARTS}/signatures`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature certificate",
+    "view",
+    [`GET ${ARTS}/signatures/:requestId/certificate`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/signatures/${BAD}/certificate`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature sign",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/sign`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/sign`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature decline",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/decline`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/decline`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature withdraw",
+    "delete",
+    [`POST ${ARTS}/signatures/:requestId/withdraw`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/withdraw`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   rest(
     "chat post",
     "comments.write",
@@ -1453,6 +1515,11 @@ export const SURFACES: readonly Surface[] = [
   mcp("rename_folder", "folder.write", folderTool("rename_folder"), "data"),
   mcp("trash_folder", "folder.write", folderTool("trash_folder"), "data"),
   mcp("restore_folder", "folder.write", folderTool("restore_folder"), "data"),
+  mcp(
+    "suggest_folder",
+    "reach",
+    tool("suggest_folder", () => ({ title: "Roadmap" })),
+  ),
   mcp(
     "list_versions",
     "versions",
@@ -1880,6 +1947,10 @@ export type OrgReal = {
   publicArtifactId: string;
   /** #1499: a live folder in the caller's My Artifacts (a placeholder if they cannot make one). */
   folderId: string;
+  /** #1499: a second live folder in the caller's My Artifacts, used as a merge target. */
+  mergeTargetFolderId: string;
+  /** #1499: a signed merge undo token for the caller's My Artifacts. */
+  mergeUndoToken: string;
   /** #1499: a trashed folder in the caller's My Artifacts. */
   trashedFolderId: string;
   /** #1499: a live folder in the caller's My Artifacts with a share row for probe-share@example.com. */
@@ -2810,6 +2881,21 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  "POST /api/v1/folders/suggest": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { title: "Roadmap" } }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/merge/undo": {
+    refuse: invalid(),
+    real: {
+      needs: ["mergeUndoToken"],
+      req: (r) => ({ path: "", body: { undoToken: r.mergeUndoToken } }),
+      allow: ok(200),
+    },
+  },
   "PATCH /api/v1/folders/:id": {
     refuse: invalid(),
     real: {
@@ -2842,6 +2928,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       req: (r) => ({
         path: `/api/v1/folders/${r.folderId}/move`,
         body: { parentId: null },
+      }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/merge": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId", "mergeTargetFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/merge`,
+        body: { targetFolderId: r.mergeTargetFolderId },
       }),
       allow: ok(200),
     },
@@ -3119,6 +3216,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me/sign-in-methods", U, [200]],
   ["DELETE /api/v1/me/sign-in-methods/:provider", U],
   ["GET /api/v1/me/inbox", U, [200]],
+  ["GET /api/v1/me/decisions", U, [200, 404]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],
@@ -3166,12 +3264,15 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // no session is refused 401).
   ["GET /api/v1/folders", U, [200]],
   ["POST /api/v1/folders", U],
+  ["POST /api/v1/folders/suggest", U],
+  ["POST /api/v1/folders/merge/undo", U],
   ["GET /api/v1/folders/:id", U, [404]],
   ["PATCH /api/v1/folders/:id", U],
   ["GET /api/v1/folders/:id/children", U, [404]],
   ["POST /api/v1/folders/:id/trash", U],
   ["POST /api/v1/folders/:id/restore", U],
   ["POST /api/v1/folders/:id/move", U],
+  ["POST /api/v1/folders/:id/merge", U],
   ["GET /api/v1/folders/:id/shares", U, [404]],
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],
@@ -3430,6 +3531,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /auth/unsubscribe/shares",
   "POST /auth/logout",
   "GET /auth/dev-login",
+  // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
+  "GET /.well-known/oa-signing.json",
   "ALL /__test/*",
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",
@@ -3480,6 +3583,10 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /a/:id",
   "GET /a/:id/full",
   "GET /a/:id/v/:v",
+  // #3997 Slice 2: flag-gated slugged artifact URLs; handler enforces view authz
+  // before 308 or shell (covered by slug-urls.test.ts).
+  "GET /:atHandle{@[^/]+}/:slug",
+  "GET /api/v1/resolve-slug/:handle/:slug",
   "GET /*",
   "HEAD /*",
 ];

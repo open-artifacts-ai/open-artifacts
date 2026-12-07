@@ -51,6 +51,7 @@ import { HeldCard } from "./HeldNotice";
 import { heldRequestId } from "./held";
 import {
   askComment,
+  askQuestion,
   backText,
   bellName,
   bellState,
@@ -749,7 +750,7 @@ function Row({
     "cursor-pointer border-0 bg-transparent p-0 text-left text-inherit no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset";
   const title = (
     <>
-      {x.text}
+      {x.kind === "ask" ? askQuestion(x) : x.text}
       {isUnread && !away && (
         <>
           <span

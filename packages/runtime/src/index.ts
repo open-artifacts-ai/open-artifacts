@@ -609,7 +609,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       )
       .catch(() => {});
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
-  if (!bridge.raw && kind === "html")
+  if (!bridge.raw && (kind === "html" || kind === "markdown"))
     void loadSchemas()
       .then((s) => s.createAskSlots?.(bridge, opts.signal))
       .catch(() => {});

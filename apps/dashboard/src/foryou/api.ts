@@ -11,7 +11,6 @@ import {
   type InboxMutes,
   InboxMutesSchema,
   type Me,
-  MeSchema,
   type NotificationPrefs,
   NotificationPrefsSchema,
   R,
@@ -25,6 +24,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { DashboardMeSchema } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
 import { toast } from "../layout/toast";
@@ -61,7 +61,7 @@ export function flatInbox(d: InfiniteData<Inbox, unknown>): Inbox | undefined {
 export const useInboxCounts = (enabled: boolean) =>
   useQuery({
     queryKey: qk.me,
-    queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+    queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
     enabled,
     // Focus always asks again; the app's other /me reads keep their 60 s.
     staleTime: 0,

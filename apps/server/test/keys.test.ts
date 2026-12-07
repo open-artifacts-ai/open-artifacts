@@ -46,6 +46,7 @@ describe("deriveKey", () => {
       "oa:glink-cookie",
       "oa:audit-cursor",
       "oa:confirm-token",
+      "oa:folder-merge-undo",
       "oa:comment-unsub",
       "oa:setup-remind-off",
       "oa:share-optout",

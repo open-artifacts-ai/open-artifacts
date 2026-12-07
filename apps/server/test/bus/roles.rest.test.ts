@@ -142,6 +142,7 @@ describe("roles REST (#1296)", () => {
       [
         "agentId",
         "freedAt",
+        "holderLinked",
         "holderName",
         "id",
         "lastHolderName",

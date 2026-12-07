@@ -146,12 +146,18 @@ describe("the handover card (#3132)", () => {
     expect(proposal.action).toBe("repoint");
     // Live holder.
     let box = await inboxOf(s.who.cookie);
-    expect(box.counts.needsYou).toBe(0);
-    expect((await decide(s.who.cookie, proposal.id)).status).toBe(404);
+    expect(box.counts.needsYou).toBe(1);
+    expect(box.needsYou[0]?.role?.holder?.state).toBe("live");
+    expect(
+      ((await (await api(app, R.me, s.who.cookie)).json()) as Me).inbox
+        ?.needsYou,
+    ).toBe(1);
+    const listed = (await (
+      await api(app, R.busRoles, s.who.cookie)
+    ).json()) as BusRoles;
+    expect(listed.proposals.map((p) => p.id)).toContain(proposal.id);
     const ordinary = await s.propose("unheld");
-    expect((await inboxOf(s.who.cookie)).needsYou.map((i) => i.id)).toEqual([
-      `role:${ordinary.proposal.id}`,
-    ]);
+    expect((await inboxOf(s.who.cookie)).counts.needsYou).toBe(2);
     expect(
       (await decide(s.who.cookie, ordinary.proposal.id, "reject")).status,
     ).toBe(200);
@@ -162,7 +168,7 @@ describe("the handover card (#3132)", () => {
       kind: "role",
       level: "needs_you",
       artifact: null,
-      href: "/agents/roles",
+      href: `/agents/roles?proposal=${proposal.id}`,
       role: {
         proposalId: proposal.id,
         action: "repoint",
@@ -225,7 +231,6 @@ describe("the handover card (#3132)", () => {
   it("Yes moves the role to the asking session and audits confirmed and moved; it is single use", async () => {
     const s = await setup();
     const { proposal } = await s.propose();
-    await makeAway(s);
     const r = await decide(s.who.cookie, proposal.id, "confirm");
     expect(r.status).toBe(200);
     const body = (await r.json()) as {

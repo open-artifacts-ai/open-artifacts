@@ -260,7 +260,24 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       clients,
     });
     expect(s2.identityId).toBeTruthy();
-    const animal2 = faceOf(s2.identityId as string);
+    // #3876: pin s2's identity_id to one whose faceOf() differs from animal1
+    // so the handover assertion never flakes on a random face collision.
+    let s2IdentityId = "id-3452-holder-2-0";
+    for (let i = 0; i < 64; i++) {
+      const candidate = `id-3452-holder-2-${i}`;
+      if (faceOf(candidate).id !== animal1.id) {
+        s2IdentityId = candidate;
+        break;
+      }
+    }
+    await runInDurableObject(hub, (_hub, state) => {
+      state.storage.sql.exec(
+        "update agents set identity_id = ? where id = ?",
+        s2IdentityId,
+        s2.agentId,
+      );
+    });
+    const animal2 = faceOf(s2IdentityId);
     expect(animal2).not.toEqual(animal1);
 
     expect(

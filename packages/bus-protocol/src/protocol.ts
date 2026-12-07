@@ -321,6 +321,14 @@ export const LINK_WHY_HEADER = "X-OA-Agent-Link-Why";
 export const LINK_WHY_VALUES = ["not_added", "revoked"] as const;
 export const LinkProofReasonSchema = z.enum(LINK_WHY_VALUES);
 export type LinkProofReason = z.infer<typeof LinkProofReasonSchema>;
+/**
+ * #3995: non-secret header `oa-bus mcp-artifacts` sends when it identified a
+ * linkable interactive harness session (`claude-code`, `antigravity`,
+ * `freehand`, `codex`) so the server can scope `must-link` per
+ * `machine:<id>:<kind>` without locking out unrelated unlinked harnesses or
+ * headless callers on the same machine. Stripped before MCP handlers run.
+ */
+export const LINK_KIND_HEADER = "X-OA-Agent-Link-Kind";
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);

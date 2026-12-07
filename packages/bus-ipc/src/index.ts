@@ -1,6 +1,8 @@
 export {
   BRIEF_RULES,
   BUS_CMD,
+  LINK_KIND_HEADER,
+  LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
   LINK_WHY_HEADER,
   type LinkProofReason,

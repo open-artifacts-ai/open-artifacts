@@ -1,8 +1,5 @@
 // P3 T16: builds the matrix world described in expect.ts (workerd only).
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   OPTOUT_CHECK_PATH,
@@ -20,12 +17,16 @@ import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
-import { makeFolder, trashFolder } from "../../src/services/folders.js";
+import {
+  makeFolder,
+  mergeFolder,
+  trashFolder,
+} from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
-import { fetchAndWait } from "../helpers.js";
+import { createTrackedExecutionContext, fetchAndWait } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
   ARTIFACTS,
@@ -105,9 +106,9 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // #1499: the folder surfaces are runtime-flagged off in production; the
-  // authz matrix proves every folder route's policy with the flag on.
-  FLAG_OVERRIDES: "folders.enabled=true",
+  // #1499, #4005: runtime-flagged surfaces are off in production; the
+  // authz matrix proves every route's policy with the flags on.
+  FLAG_OVERRIDES: "folders.enabled=true,artifacts.esigning=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -170,8 +171,7 @@ export const io: ProbeIO = {
       return fetchAndWait(worker as never, new Request(req, { headers: h }), E);
     // Writable, as the platform's are: the MCP route sets ctx.props to the
     // OAuth grant's.
-    const ctx = createExecutionContext();
-    Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
+    const ctx = createTrackedExecutionContext(PROPS, true);
     const r = await worker.fetch(
       new Request(req, { headers: h }) as never,
       E as never,
@@ -543,7 +543,9 @@ export async function buildWorld(): Promise<World> {
         name: string;
       }>()
     ).results.map((r) => r.name);
-  const artCols = (await cols("artifacts")).filter((c) => c !== "id");
+  const artCols = (await cols("artifacts")).filter(
+    (c) => c !== "id" && c !== "slug",
+  );
   const verCols = (await cols("versions")).filter((c) => c !== "artifact_id");
   const shareCols = (await cols("shares")).filter((c) => c !== "artifact_id");
   const clone = async (art: ArtifactName, o: CloneOpts = {}) => {
@@ -757,6 +759,34 @@ export async function buildWorld(): Promise<World> {
     // make one (no session, or the cap refuses) hold a placeholder: their
     // writes stop at the gate or the folder's 404.
     folderId: (who) => makeOwnFolder(who, false),
+    mergeTargetFolderId: (who) => makeOwnFolder(who, false),
+    mergeUndoToken: async (who) => {
+      if (!TRAITS[who].session) return "a.b";
+      const member = await getUser(E, u(who));
+      if (!member) return "a.b";
+      try {
+        const src = await makeFolder(E, member, { name: uniq("mx-msrc") });
+        const dst = await makeFolder(E, member, { name: uniq("mx-mdst") });
+        const prev = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id },
+          { interactive: true },
+        );
+        if (!("preview" in prev) || !prev.confirmToken) return "a.b";
+        const res = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id, confirmToken: prev.confirmToken },
+          { interactive: true },
+        );
+        return "undoToken" in res && res.undoToken ? res.undoToken : "a.b";
+      } catch {
+        return "a.b";
+      }
+    },
     trashedFolderId: (who) => makeOwnFolder(who, true),
     sharedFolderId: async (who) => {
       const id = await makeOwnFolder(who, false);

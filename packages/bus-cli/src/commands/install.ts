@@ -47,6 +47,7 @@ import { fetchSkillText, installSkill } from "../steps/skill.ts";
 import { checkSteps, runSteps, type Step } from "../steps/step.ts";
 import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
 import { LoginFailed, login } from "./login.ts";
+import { provisionSshHosts, type SshExec } from "./ssh-install.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
 export const CODE_RETRY_MS = [2000, 4000, 8000];
@@ -70,6 +71,10 @@ export type InstallOpts = {
   habits?: HabitsMode;
   /** #3531: --menubar or --no-menubar: macOS menu-bar icon preference. */
   menubar?: boolean;
+  /** #3995: --ssh host1,host2: provision remote Linux/macOS hosts from this signed-in machine. */
+  ssh?: string[];
+  /** Test seam for SSH execution. */
+  sshExec?: SshExec;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -665,6 +670,20 @@ async function installRun(
     return 1;
   }
   if (opts.habits) return habitsCommand(opts.habits, realCtx);
+  if (opts.ssh && opts.ssh.length > 0) {
+    const json = Boolean(opts.json);
+    const ctx: Ctx = json ? { ...realCtx, stdout: realCtx.stderr } : realCtx;
+    say(ctx, ctx.copy.header(ctx.version), "");
+    const res = await provisionSshHosts(opts.ssh, ctx, {
+      ...(opts.hub ? { hub: opts.hub } : {}),
+      ...(opts.noOpen !== undefined ? { noOpen: opts.noOpen } : {}),
+      ...(opts.sshExec ? { sshExec: opts.sshExec } : {}),
+    });
+    if (json) {
+      realCtx.stdout.write(`${JSON.stringify(res)}\n`);
+    }
+    return res.ok ? 0 : 1;
+  }
   if (opts.menubar === true && !isMacPlatform(realCtx.platform)) {
     sayErr(realCtx, realCtx.copy.menubarMacOnly());
     return 1;

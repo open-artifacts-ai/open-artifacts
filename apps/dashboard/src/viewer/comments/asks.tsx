@@ -13,11 +13,7 @@ import type {
   MentionDelivery,
   CommentPictureRef as PictureRef,
 } from "@oa/shared";
-import {
-  ASK_PASS_REASON_MAX,
-  PRESENCE_PALETTE_SIZE,
-  viewerPath,
-} from "@oa/shared";
+import { PRESENCE_PALETTE_SIZE, viewerPath } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
@@ -32,7 +28,6 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
-  usePassAsk,
   useReaskSplit,
   useTakeBackAsk,
 } from "../../api/comments";
@@ -62,6 +57,7 @@ import {
   optionsWithOwn,
   textOf,
 } from "./ownWords";
+import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
 import { isPersonKey, isRoleKey, useMentionCandidates } from "./people";
 import { OptionPicture } from "./pictures/view";
@@ -1312,142 +1308,6 @@ function ReaskSplit({
   );
 }
 
-function PassAsk({
-  artifactId,
-  threadId,
-  commentId,
-  ask,
-}: {
-  artifactId: string;
-  threadId: string;
-  commentId: string;
-  ask: NonNullable<CommentT["ask"]>;
-}) {
-  const pass = usePassAsk(artifactId);
-  const [passing, setPassing] = useState(false);
-  const [search, setSearch] = useState("");
-  const [passTo, setPassTo] = useState("");
-  const [reason, setReason] = useState("");
-  const candidates = useMentionCandidates(
-    artifactId,
-    search,
-    passing,
-    threadId,
-    commentId,
-  );
-  const choices = candidates.items.filter(
-    (p) =>
-      p.id &&
-      p.id !== ask.decider?.id &&
-      (!ask.passWithin || ask.passWithin.includes(p.id)),
-  );
-  const recipient = choices.find((p) => p.id === passTo);
-  return (
-    <>
-      {passing ? (
-        <form
-          className="grid gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!recipient?.id || pass.isPending) return;
-            pass.reset();
-            pass.mutate(
-              {
-                thread: threadId,
-                comment: commentId,
-                passTo: recipient.id,
-                reason,
-                expectedMoves: ask.handoffs?.length ?? 0,
-              },
-              {
-                onSuccess: () => {
-                  setPassing(false);
-                  setSearch("");
-                  setPassTo("");
-                  setReason("");
-                },
-              },
-            );
-          }}
-        >
-          <label>
-            Who should decide?
-            <input
-              className="block rounded border p-1"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPassTo("");
-              }}
-              placeholder="Search by name"
-            />
-          </label>
-          {ask.passWithin && (
-            <p className={TXT}>
-              This ask has ten people. Choose someone already on it.
-            </p>
-          )}
-          <select
-            aria-label="New decider"
-            value={passTo}
-            onChange={(e) => setPassTo(e.target.value)}
-          >
-            <option value="">Choose an editor</option>
-            {choices.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <label>
-            Why (optional)
-            <input
-              className="block rounded border p-1"
-              maxLength={ASK_PASS_REASON_MAX}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </label>
-          <div>
-            <Button
-              type="submit"
-              size="xs"
-              disabled={!recipient || pass.isPending}
-            >
-              Pass to {recipient?.name ?? "teammate"}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="link"
-              onClick={() => setPassing(false)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      ) : (
-        <Button
-          type="button"
-          size="xs"
-          variant="link"
-          onClick={() => {
-            pass.reset();
-            setPassing(true);
-          }}
-        >
-          Not mine to decide
-        </Button>
-      )}{" "}
-      {pass.error && (
-        <p role="alert" className={TXT}>
-          {pass.error.message}
-        </p>
-      )}
-    </>
-  );
-}
-
 /** The ask on a comment: question, options, recommendation, and the answer buttons for those it is addressed to. */
 export function AskBlock({
   artifactId,
@@ -1776,6 +1636,11 @@ export function AskBlock({
   const remaining = OWN_WORDS_MAX - (answerWords ? answerWords.length + 1 : 0);
   const weighing = ask.role === "weigh";
   const decider = ask.decider;
+  const latestMove = ask.handoffs?.at(-1);
+  const passed =
+    !ask.closed && !ask.answer && latestMove && !latestMove.takeBack
+      ? latestMove
+      : undefined;
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
@@ -2078,7 +1943,26 @@ export function AskBlock({
             <Markdown body={ask.question} />
           </div>
           {body && <AskContext c={c} body={body} />}
-          {decider &&
+          {passed && decider && !risky && (
+            <div className="pass-who" data-ask-decider="">
+              <span>
+                <PassFace person={decider} small />
+                <strong className="truncate" title={decider.name}>
+                  {decider.name}
+                </strong>{" "}
+                decides
+              </span>
+              <span>
+                <PassFace person={passed.from} small />
+                <span className="truncate" title={passed.from.name}>
+                  {passed.from.name}
+                </span>{" "}
+                can weigh in
+              </span>
+            </div>
+          )}
+          {!passed &&
+            decider &&
             !risky &&
             (deciderLine || chosenLine || weighers.length > 0) && (
               <div
@@ -2537,18 +2421,6 @@ export function AskBlock({
               )}
             </div>
           )}
-          {ask.handoffs?.map((move) => (
-            <div
-              key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
-              className={TXT}
-            >
-              {move.takeBack
-                ? `${move.to.name} took the decision back`
-                : `${move.from.name} passed this to ${move.to.name}`}{" "}
-              · {versionDate(move.at)}
-              {move.reason && <p>{move.reason}</p>}
-            </div>
-          ))}
           {ask.canPass && !risky && !(askCardsV2 && ownDecided) && (
             <PassAsk
               key={ask.handoffs?.length ?? 0}
@@ -2695,6 +2567,26 @@ export function AskBlock({
           </div>
         </div>
       )}
+      {ask.handoffs?.map((move) => (
+        <div
+          className="pass-history"
+          key={`${move.from.id ?? move.from.name}:${move.to.id ?? move.to.name}:${move.at}`}
+        >
+          <div className="pass-event">
+            <PassFace person={move.takeBack ? move.to : move.from} small />
+            <span>
+              {move.takeBack
+                ? `${move.to.name} took the decision back`
+                : `${move.from.name} passed this to ${move.to.name}`}{" "}
+              ·{" "}
+              <time dateTime={move.at} title={exactDate(move.at)}>
+                {clockTime(move.at)}
+              </time>
+            </span>
+          </div>
+          {move.reason && <p>{move.reason}</p>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -3174,6 +3066,7 @@ export function MentionMenu({
   recentCount = 0,
   active,
   query,
+  loading = false,
   onPick,
   onMentionOwner,
   unnamedCount = 0,
@@ -3188,6 +3081,8 @@ export function MentionMenu({
   active: number;
   /** The typed query after `@`, for the empty-match message (#3376). */
   query?: string;
+  /** #3855: true while agents or people are still loading, so the empty state never flashes "No one called …". */
+  loading?: boolean;
   onPick: (a: ArtifactAgent) => void;
   /** #2577 gap 5: fallback when clicking "Mention <owner> instead" if the person isn't in `all`/`matches`. */
   onMentionOwner?: (owner: string) => void;
@@ -3475,6 +3370,35 @@ export function MentionMenu({
   );
   const sessionFrom =
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
+  const isLoading = matches.length === 0 && loading;
+  const menuClassName = pos
+    ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+    : anchorRef
+      ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+      : "rounded-md border border-border bg-background";
+  const menuStyle = pos
+    ? {
+        ...(pos.top !== undefined ? { top: pos.top } : {}),
+        ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
+        left: pos.left,
+        width: pos.width,
+        maxHeight: pos.maxHeight,
+      }
+    : undefined;
+  if (isLoading) {
+    return (
+      <div
+        id={id}
+        aria-live="polite"
+        aria-busy="true"
+        data-oa-picker-loading=""
+        className={menuClassName}
+        style={menuStyle}
+      >
+        <p className={`p-2 ${TXT} ${MUTED}`}>Loading…</p>
+      </div>
+    );
+  }
   return (
     <div
       id={id}
@@ -3484,24 +3408,8 @@ export function MentionMenu({
           ? "Agents and people"
           : "Agents on this page"
       }
-      className={
-        pos
-          ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-          : anchorRef
-            ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-            : "rounded-md border border-border bg-background"
-      }
-      style={
-        pos
-          ? {
-              ...(pos.top !== undefined ? { top: pos.top } : {}),
-              ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
-              left: pos.left,
-              width: pos.width,
-              maxHeight: pos.maxHeight,
-            }
-          : undefined
-      }
+      className={menuClassName}
+      style={menuStyle}
     >
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
