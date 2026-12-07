@@ -7,6 +7,7 @@ import {
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
+import { capOfCaller } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -275,7 +276,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           artifact,
           v,
           path,
-          contentViewer(env, user.id, t.sessionEpoch),
+          contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
       const what =

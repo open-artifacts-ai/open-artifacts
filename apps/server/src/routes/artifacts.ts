@@ -20,6 +20,7 @@ import {
   authorize,
   caller,
   callerOf,
+  capOfCaller,
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
@@ -310,9 +311,10 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
+    const who = caller(c);
     const { artifact: a, sealed } = await authorize(
       c.env,
-      caller(c),
+      who,
       id,
       "content.mint",
     );
@@ -341,8 +343,7 @@ export function mountArtifacts(app: AppType): void {
         expiresAt: null,
         version: v,
       });
-    // Bound to the viewer (every install): the content host re-checks
-    // their status and epoch on every file (P3 T11).
+    // Bind the minting session's read cap as well as the viewer and epoch.
     const { prefix, exp } = await signContent(
       c.env,
       id,
@@ -350,7 +351,12 @@ export function mountArtifacts(app: AppType): void {
       Date.now(),
       LIMITS.signedUrlTtlSec,
       "frame",
-      contentViewer(c.env, c.var.user?.id, c.var.sessionEpoch),
+      contentViewer(
+        c.env,
+        c.var.user?.id,
+        c.var.sessionEpoch,
+        capOfCaller(who),
+      ),
     );
     return c.json({
       url: `${origin}${prefix}__view`,
