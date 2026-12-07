@@ -19,6 +19,7 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { dedupLegacyUserWords } from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import {
   commentedKey,
@@ -65,7 +66,7 @@ export async function scanFirstComments(
   try {
     const { results: marks } = await stmt(
       env.DB,
-      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill')",
+      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill')",
     )
       .bind(
         FIRST_COMMENT_SCAN_DONE_KEY,
@@ -79,6 +80,13 @@ export async function scanFirstComments(
     if (words)
       await backfillUserWords(env, words).catch((error) =>
         logWarn("user_words_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
+    const mirrorDedup = mark("user_words_mirror_backfill");
+    if (words === undefined && mirrorDedup !== undefined)
+      await dedupLegacyUserWords(env, mirrorDedup).catch((error) =>
+        logWarn("user_words_mirror_backfill_failed", {
           code: error instanceof Error ? error.name : "error",
         }),
       );

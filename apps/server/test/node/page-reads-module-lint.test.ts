@@ -100,6 +100,7 @@ const API = [
   "commenterPathSql",
   "createSealedFolder",
   "createSealedPage",
+  "dedupLegacyUserWords",
   "deleteFolderShare",
   "deleteTransferredSlugRedirectsStmt",
   "deriveSuggestedFolderName",

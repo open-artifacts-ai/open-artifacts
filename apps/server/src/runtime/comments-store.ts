@@ -96,6 +96,8 @@ export type StoredActor = {
   /** Set only on a directly inserted browser comment; old imports preserved typed. */
   typedHere?: true;
   origin?: "copy";
+  /** #3882: mirror reply written by answerAsk for an own-words decision; already indexed as own_words_answer. */
+  ownWordsMirror?: true;
 };
 
 /**
@@ -2138,7 +2140,12 @@ export function importThreads(
       t.activityAt,
     );
     for (const c of t.comments) {
-      const { typed: _typed, typedHere: _typedHere, ...attribution } = c.author;
+      const {
+        typed: _typed,
+        typedHere: _typedHere,
+        ownWordsMirror: _ownWordsMirror,
+        ...attribution
+      } = c.author;
       sql.exec(
         `insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at)
          values (?, ?, ?, ?, ?, null, ?)`,

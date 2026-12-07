@@ -14,13 +14,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { dedupLegacyUserWords } from "../src/page-reads/index.js";
 import { insertComment } from "../src/runtime/comments-store.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { flushWords } from "../src/runtime/user-words.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   installDelivery,
   type NoticeDelivery,
 } from "../src/services/bus-delivery.js";
+import { scanFirstComments } from "../src/services/first-comment-scan.js";
 import {
   CHANGED_WINDOW_MS,
   FANOUT_MAX,
@@ -824,13 +827,24 @@ describe("add_comment with an ask (#1535)", () => {
     expect((await find({ since: found[0]?.at })).entries).toHaveLength(1);
     await decide(first, { ownWords: { text: "Use saffron instead" } });
     expect((await find({ q: "Wide hero" })).entries).toEqual([]);
-    expect((await find({ q: "saffron" })).entries).toContainEqual(
+    expect((await find({ q: "saffron" })).entries).toEqual([
       expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
         kind: "own_words_answer",
         text: "Use saffron instead",
         yes: false,
       }),
-    );
+    ]);
+    expect((await find()).entries).toEqual([
+      expect.objectContaining({
+        commentId: first.commentId,
+        threadId: first.threadId,
+        kind: "own_words_answer",
+        text: "Use saffron instead",
+        yes: false,
+      }),
+    ]);
     const group = await postAsk({
       shape: "signoff",
       question: "Launch review?",
@@ -881,6 +895,652 @@ describe("add_comment with an ask (#1535)", () => {
     );
     expect(removed.ok).toBe(true);
     expect((await find({ q: "saffron" })).entries).toEqual([]);
+  });
+
+  it("lists an own-words answer once in listing and search while keeping plain typed comments (#3882)", async () => {
+    const id = await pub();
+    const ask = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Please pick a rollout cadence",
+        ask: {
+          question: "Which rollout cadence?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "fast", label: "Fast" },
+            { id: "slow", label: "Slow" },
+          ],
+        },
+      }),
+    );
+    const answer = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship cardamom on Friday" } },
+      },
+    );
+    expect(answer.status).toBe(200);
+    const answeredAt = (
+      (await answer.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(answeredAt).toBeTruthy();
+
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          question: string | null;
+          text: string | null;
+          yes: boolean;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Listing and search each return exactly one entry (own_words_answer), not a duplicate typed_comment.
+    const expectedAnswer = [
+      expect.objectContaining({
+        commentId: ask.commentId,
+        threadId: ask.threadId,
+        kind: "own_words_answer",
+        question: "Which rollout cadence?",
+        text: "Ship cardamom on Friday",
+        yes: false,
+      }),
+    ];
+    expect(await find()).toEqual(expectedAnswer);
+    expect(await find({ q: "cardamom" })).toEqual(expectedAnswer);
+
+    // Extending the own-words answer still yields one own_words_answer entry.
+    const addendum = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          addToAnswer: answeredAt,
+          ownWords: { text: "After staging passes" },
+        },
+      },
+    );
+    expect(addendum.status).toBe(200);
+    const expectedExtended = [
+      expect.objectContaining({
+        commentId: ask.commentId,
+        threadId: ask.threadId,
+        kind: "own_words_answer",
+        question: "Which rollout cadence?",
+        text: "Ship cardamom on Friday\nAfter staging passes",
+        yes: false,
+      }),
+    ];
+    expect(await find()).toEqual(expectedExtended);
+    expect(await find({ q: "staging" })).toEqual(expectedExtended);
+
+    // Model pre-fix legacy state in the DO: strip ownWordsMirror from both per-chunk
+    // mirror replies and flush dirty_words into D1 so both duplicate typed_comment rows exist.
+    const stub = env.ARTIFACT_RUNTIME.get(env.ARTIFACT_RUNTIME.idFromName(id));
+    await runInDurableObject(stub, async (_instance, state) => {
+      const mirrors = state.storage.sql
+        .exec<{ id: string; author: string }>(
+          "select id, author from comments where thread_id = ? and id <> ?",
+          ask.threadId,
+          ask.commentId,
+        )
+        .toArray();
+      expect(mirrors).toHaveLength(2);
+      for (const m of mirrors) {
+        const author = JSON.parse(m.author) as Record<string, unknown>;
+        delete author.ownWordsMirror;
+        state.storage.sql.exec(
+          "update comments set author = ? where id = ?",
+          JSON.stringify(author),
+          m.id,
+        );
+      }
+      await flushWords(state.storage.sql, env.DB, id, 11);
+    });
+    // Before the legacy backfill runs, both pre-fix mirror replies appear as duplicates.
+    expect(await find()).toHaveLength(3);
+
+    // Running the one-shot legacy mirror backfill marks them in the DO and deletes
+    // both duplicate typed_comment rows from D1 (and keeps them gone across backfills).
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_mirror_backfill','')",
+    ).run();
+    await dedupLegacyUserWords(E, "");
+    expect(await find()).toEqual(expectedExtended);
+    expect(await find({ q: "cardamom" })).toEqual(expectedExtended);
+    expect(await find({ q: "staging" })).toEqual(expectedExtended);
+    await runtimeStub(E, id).backfillWords(0);
+    expect(await find()).toEqual(expectedExtended);
+
+    // Plain typed comments (both a reply in the same thread and a separate thread) still appear.
+    const reply = await api(
+      app,
+      R.commentReplies(id, ask.threadId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: "Separate cardamom follow-up in thread" },
+      },
+    );
+    expect(reply.status).toBe(201);
+    const note = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: {
+        body: "Standalone cardamom note on page",
+        anchor: { kind: "note" },
+      },
+    });
+    expect(note.status).toBe(201);
+
+    const listed = await find();
+    expect(listed).toHaveLength(3);
+    expect(listed.map((e) => [e.kind, e.text])).toEqual([
+      ["typed_comment", "Standalone cardamom note on page"],
+      ["typed_comment", "Separate cardamom follow-up in thread"],
+      ["own_words_answer", "Ship cardamom on Friday\nAfter staging passes"],
+    ]);
+
+    const searched = await find({ q: "cardamom" });
+    expect(searched).toHaveLength(3);
+    expect(searched.map((e) => e.kind).sort()).toEqual([
+      "own_words_answer",
+      "typed_comment",
+      "typed_comment",
+    ]);
+  });
+
+  it("keeps plain typed comments with matching text posted before an ask or as a later follow-up (#3882)", async () => {
+    const id = await pub();
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Case 1: plain root comment posted BEFORE an agent replies with an ask in the same thread.
+    const rootRes = await api(app, comments(id), owner.cookie, {
+      method: "POST",
+      body: { body: "Ship it", anchor: { kind: "note" } },
+    });
+    expect(rootRes.status).toBe(201);
+    const rootThread = (await rootRes.json()) as {
+      id: string;
+      comments: { id: string }[];
+    };
+    const rootCommentId = rootThread.comments[0]?.id ?? "";
+    expect(rootCommentId).toBeTruthy();
+
+    const askReply = sc<{ commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        threadId: rootThread.id,
+        body: "Confirm launch?",
+        ask: {
+          question: "Should we launch now?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+        },
+      }),
+    );
+    const ans1 = await api(
+      app,
+      R.commentAnswer(id, rootThread.id, askReply.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship it" } },
+      },
+    );
+    expect(ans1.status).toBe(200);
+    const ans1At = (
+      (await ans1.json()) as { ask?: { answer?: { at?: string } } }
+    ).ask?.answer?.at;
+    expect(ans1At).toBeTruthy();
+    // Extend via addToAnswer so own_words_answer is multi-line ("Ship it\nAfter staging passes").
+    const ans1Ext = await api(
+      app,
+      R.commentAnswer(id, rootThread.id, askReply.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          addToAnswer: ans1At,
+          ownWords: { text: "After staging passes" },
+        },
+      },
+    );
+    expect(ans1Ext.status).toBe(200);
+    const shipEntries = await find({ q: "ship" });
+    expect(shipEntries).toHaveLength(2);
+    expect(shipEntries.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [rootCommentId, "typed_comment", "Ship it"],
+        [
+          askReply.commentId,
+          "own_words_answer",
+          "Ship it\nAfter staging passes",
+        ],
+      ]),
+    );
+
+    // Case 2: immediate genuine follow-up reply in the same thread with matching short text ("Wait").
+    const ask2 = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Ready to deploy?",
+        ask: {
+          question: "Deploy now?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "go", label: "Go" },
+            { id: "hold", label: "Hold" },
+          ],
+        },
+      }),
+    );
+    const ans2 = await api(
+      app,
+      R.commentAnswer(id, ask2.threadId, ask2.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Wait" } },
+      },
+    );
+    expect(ans2.status).toBe(200);
+
+    const followupRes = await api(
+      app,
+      R.commentReplies(id, ask2.threadId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: "Wait" },
+      },
+    );
+    expect(followupRes.status).toBe(201);
+    const followup = (await followupRes.json()) as { id: string };
+
+    // Running legacy mirror dedup must not touch either the pre-ask root comment
+    // or the immediate post-fix plain follow-up reply.
+    const dedup = await runtimeStub(E, id).dedupLegacyMirrors();
+    expect(dedup.marked).toBe(0);
+    expect(dedup.complete).toBe(true);
+
+    const waitEntries = await find({ q: "wait" });
+    expect(waitEntries).toHaveLength(2);
+    expect(waitEntries.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [ask2.commentId, "own_words_answer", "Wait"],
+        [followup.id, "typed_comment", "Wait"],
+      ]),
+    );
+  });
+
+  it("indexes a mirror reply once edited to different text (#3882)", async () => {
+    const id = await pub();
+    const ask = sc<{ threadId: string; commentId: string }>(
+      await tool(owner.client, "add_comment", {
+        id,
+        body: "Pick a release day",
+        ask: {
+          question: "Which release day?",
+          to: [{ key: "me" }],
+          options: [
+            { id: "tue", label: "Tuesday" },
+            { id: "wed", label: "Wednesday" },
+          ],
+        },
+      }),
+    );
+    const answer = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { ownWords: { text: "Ship nutmeg on Tuesday" } },
+      },
+    );
+    expect(answer.status).toBe(200);
+
+    const listRes = (await (
+      await api(app, comments(id), owner.cookie)
+    ).json()) as CommentList;
+    const thread = listRes.threads.find((t) => t.id === ask.threadId);
+    const mirror = thread?.comments.find(
+      (c) => c.id !== ask.commentId && c.body === "Ship nutmeg on Tuesday",
+    );
+    expect(mirror?.id).toBeTruthy();
+    const mirrorId = mirror?.id ?? "";
+
+    const find = async (filters: object = {}) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId: id,
+          ...filters,
+        }),
+      ).entries;
+
+    // Before editing, only the own_words_answer appears.
+    expect(await find()).toHaveLength(1);
+    expect(await find({ q: "nutmeg" })).toHaveLength(1);
+
+    // Editing with identical text keeps ownWordsMirror so it stays deduplicated.
+    const noopEdit = await api(
+      app,
+      R.comment(id, ask.threadId, mirrorId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { body: "Ship nutmeg on Tuesday" },
+      },
+    );
+    expect(noopEdit.status).toBe(200);
+    expect(await find()).toHaveLength(1);
+
+    // Editing to different text strips ownWordsMirror and indexes it as a typed_comment.
+    const edited = await api(
+      app,
+      R.comment(id, ask.threadId, mirrorId),
+      owner.cookie,
+      {
+        method: "PATCH",
+        body: { body: "Actually ship cinnamon on Wednesday" },
+      },
+    );
+    expect(edited.status).toBe(200);
+
+    const all = await find();
+    expect(all).toHaveLength(2);
+    expect(all.map((e) => [e.commentId, e.kind, e.text])).toEqual(
+      expect.arrayContaining([
+        [ask.commentId, "own_words_answer", "Ship nutmeg on Tuesday"],
+        [mirrorId, "typed_comment", "Actually ship cinnamon on Wednesday"],
+      ]),
+    );
+    expect(await find({ q: "cinnamon" })).toEqual([
+      expect.objectContaining({
+        commentId: mirrorId,
+        threadId: ask.threadId,
+        kind: "typed_comment",
+        text: "Actually ship cinnamon on Wednesday",
+      }),
+    ]);
+  });
+
+  it("0070 -> 0079 skipped-upgrade and concurrent backfill never leave legacy mirror duplicates (#3882)", async () => {
+    const findOn = async (artifactId: string) =>
+      sc<{
+        entries: {
+          commentId: string;
+          threadId: string;
+          kind: string;
+          text: string | null;
+        }[];
+      }>(
+        await tool(owner.client, "list_user_decisions", {
+          artifactId,
+        }),
+      ).entries;
+
+    // Helper: create a page with a legacy (pre-fix) own-words answer whose mirror reply
+    // lacks `ownWordsMirror: true` in DO storage.
+    const makeLegacyPage = async (answerText: string, projectToD1: boolean) => {
+      const id = await pub();
+      const ask = sc<{ threadId: string; commentId: string }>(
+        await tool(owner.client, "add_comment", {
+          id,
+          body: "Confirm release?",
+          ask: {
+            question: "Release now?",
+            to: [{ key: "me" }],
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+          },
+        }),
+      );
+      const ans = await api(
+        app,
+        R.commentAnswer(id, ask.threadId, ask.commentId),
+        owner.cookie,
+        {
+          method: "POST",
+          body: { ownWords: { text: answerText } },
+        },
+      );
+      expect(ans.status).toBe(200);
+
+      const stub = env.ARTIFACT_RUNTIME.get(
+        env.ARTIFACT_RUNTIME.idFromName(id),
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        const mirrors = state.storage.sql
+          .exec<{ id: string; author: string }>(
+            "select id, author from comments where thread_id = ? and id <> ?",
+            ask.threadId,
+            ask.commentId,
+          )
+          .toArray();
+        expect(mirrors).toHaveLength(1);
+        for (const m of mirrors) {
+          const author = JSON.parse(m.author) as Record<string, unknown>;
+          delete author.ownWordsMirror;
+          state.storage.sql.exec(
+            "update comments set author = ? where id = ?",
+            JSON.stringify(author),
+            m.id,
+          );
+        }
+        if (projectToD1) {
+          await flushWords(state.storage.sql, env.DB, id, 11);
+        } else {
+          state.storage.sql.exec("delete from dirty_words");
+        }
+      });
+      if (!projectToD1) {
+        await env.DB.prepare("delete from user_words where artifact_id = ?")
+          .bind(id)
+          .run();
+      }
+      return { id, ask };
+    };
+
+    // Case 1: skipped 0070 -> 0079 upgrade (user_words is empty for this page;
+    // backfillWords(0) must mark legacy mirrors before projecting so no duplicate is ever written).
+    const skipped = await makeLegacyPage("Ship saffron on Thursday", false);
+    expect(await findOn(skipped.id)).toHaveLength(0);
+    await runtimeStub(E, skipped.id).backfillWords(0);
+    expect(await findOn(skipped.id)).toEqual([
+      expect.objectContaining({
+        commentId: skipped.ask.commentId,
+        threadId: skipped.ask.threadId,
+        kind: "own_words_answer",
+        text: "Ship saffron on Thursday",
+      }),
+    ]);
+
+    // Case 2: concurrent / mid-flight user_words_backfill + user_words_mirror_backfill via scanFirstComments.
+    // Page A already has a pre-fix duplicate projected in D1; Page B is not yet backfilled.
+    const alreadyProjected = await makeLegacyPage(
+      "Ship turmeric on Friday",
+      true,
+    );
+    const pendingBackfill = await makeLegacyPage(
+      "Ship ginger on Saturday",
+      false,
+    );
+    expect(await findOn(alreadyProjected.id)).toHaveLength(2);
+    expect(await findOn(pendingBackfill.id)).toHaveLength(0);
+
+    // Seed both markers as 0079 does when user_words_backfill is still in flight.
+    // Position the backfill cursor right before pendingBackfill so one tick finishes it.
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_backfill', ?), ('user_words_mirror_backfill', '')",
+    )
+      .bind(JSON.stringify({ artifactId: pendingBackfill.id, after: 0 }))
+      .run();
+
+    // Tick 1: runs user_words_backfill (which also deduplicates pendingBackfill) and MUST NOT
+    // run or delete user_words_mirror_backfill while user_words_backfill was active.
+    await scanFirstComments(E, 8, async () => new Map());
+    const afterTick1 = await env.DB.prepare(
+      "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+    ).all<{ key: string }>();
+    expect(afterTick1.results.map((r) => r.key)).toContain(
+      "user_words_mirror_backfill",
+    );
+    expect(await findOn(pendingBackfill.id)).toEqual([
+      expect.objectContaining({
+        commentId: pendingBackfill.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship ginger on Saturday",
+      }),
+    ]);
+
+    // Drain any remaining user_words_backfill ticks if other test artifacts sort after pendingBackfill,
+    // then run dedup ticks until both markers are gone.
+    for (let i = 0; i < 60; i++) {
+      const markers = await env.DB.prepare(
+        "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+      ).all<{ key: string }>();
+      if (markers.results.length === 0) break;
+      await scanFirstComments(E, 8, async () => new Map());
+    }
+
+    const remaining = await env.DB.prepare(
+      "select key from settings where key in ('user_words_backfill', 'user_words_mirror_backfill')",
+    ).all<{ key: string }>();
+    expect(remaining.results).toHaveLength(0);
+    expect(await findOn(alreadyProjected.id)).toEqual([
+      expect.objectContaining({
+        commentId: alreadyProjected.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship turmeric on Friday",
+      }),
+    ]);
+    expect(await findOn(pendingBackfill.id)).toEqual([
+      expect.objectContaining({
+        commentId: pendingBackfill.ask.commentId,
+        kind: "own_words_answer",
+        text: "Ship ginger on Saturday",
+      }),
+    ]);
+
+    // A full dirty queue needs more than one eight-flush frame, even when
+    // the next frame finds that the legacy mirror is already marked.
+    const queued = await makeLegacyPage("Queued mirror answer", true);
+    const queuedStub = env.ARTIFACT_RUNTIME.get(
+      env.ARTIFACT_RUNTIME.idFromName(queued.id),
+    );
+    const genuineIds = Array.from({ length: 9 }, () => newId());
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const mirror = state.storage.sql
+        .exec<{ author: string; created_at: string }>(
+          "select author, created_at from comments where thread_id = ? and id <> ?",
+          queued.ask.threadId,
+          queued.ask.commentId,
+        )
+        .toArray()[0]!;
+      for (const [n, id] of genuineIds.entries())
+        state.storage.sql.exec(
+          "insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at) values (?,?,?,?,?,null,null)",
+          id,
+          queued.ask.threadId,
+          `Mirror queue genuine ${n}`,
+          mirror.author,
+          mirror.created_at,
+        );
+    });
+    const cursor =
+      (await env.DB.prepare(
+        "select max(artifact_id) as id from user_words where kind='own_words_answer' and artifact_id < ?",
+      )
+        .bind(queued.id)
+        .first<string>("id")) ?? "";
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_mirror_backfill', ?)",
+    )
+      .bind(cursor)
+      .run();
+    const marker = () =>
+      env.DB.prepare(
+        "select value from settings where key='user_words_mirror_backfill'",
+      ).first<string>("value");
+
+    await dedupLegacyUserWords(E, cursor);
+    expect(await marker()).toBe(cursor);
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const dirty = state.storage.sql
+        .exec<{ n: number }>("select count(*) as n from dirty_words")
+        .toArray()[0]!.n;
+      expect(dirty).toBeGreaterThan(0);
+    });
+    await dedupLegacyUserWords(E, cursor);
+    const advanced = await marker();
+    if (advanced !== null) expect(advanced >= queued.id).toBe(true);
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const dirty = state.storage.sql
+        .exec<{ n: number }>("select count(*) as n from dirty_words")
+        .toArray()[0]!.n;
+      expect(dirty).toBe(0);
+    });
+    const projected = await env.DB.prepare(
+      "select kind, text from user_words where artifact_id = ?",
+    )
+      .bind(queued.id)
+      .all<{ kind: string; text: string }>();
+    expect(
+      projected.results.filter(
+        (r) => r.kind === "typed_comment" && r.text === "Queued mirror answer",
+      ),
+    ).toHaveLength(0);
+    expect(
+      projected.results.filter(
+        (r) =>
+          r.kind === "own_words_answer" && r.text === "Queued mirror answer",
+      ),
+    ).toHaveLength(1);
+    expect(
+      projected.results.filter(
+        (r) =>
+          r.kind === "typed_comment" &&
+          r.text.startsWith("Mirror queue genuine "),
+      ),
+    ).toHaveLength(9);
   });
 
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {

@@ -37,7 +37,7 @@ export function projectWords(c: StoredComment): Word[] {
   const visible = (actor: StoredActor) =>
     isTyped(actor) &&
     !c.held?.some((h) => h.state === "held" && h.owner === actor.ref);
-  if (visible(c.author) && c.body)
+  if (visible(c.author) && !c.author.ownWordsMirror && c.body)
     rows.push({
       kind: "typed_comment",
       userId: c.author.ref,
