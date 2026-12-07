@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.365.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.0...v0.365.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* remove erased users from the Decisions index ([#4061](https://github.com/open-artifacts-ai/open-artifacts/issues/4061)) ([8b755cc](https://github.com/open-artifacts-ai/open-artifacts/commit/8b755cca1a1186241791b196037e67f0bcecbc5b))
+
 ## [0.365.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.5...v0.365.0) (2026-12-07)
 
 
