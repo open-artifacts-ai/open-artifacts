@@ -1,8 +1,15 @@
 // The contract is the artifact jp3RtzkygV1sijvM, section 2: the asks this
 // viewer may see in the page's `[data-oa-ask]` slots, filtered by the server.
-import { type AskSlot, AskSlotListSchema, AskSlotSchema, R } from "@oa/shared";
+import {
+  type AskSlot,
+  AskSlotListSchema,
+  AskSlotSchema,
+  LiveAskListPageSchema,
+  R,
+} from "@oa/shared";
 import {
   type QueryClient,
+  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -90,3 +97,60 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
     },
   });
 };
+
+export function useLiveAsks(
+  artifactId: string,
+  marker: import("../viewer/bridge").ReportedAskSlot,
+  visit: string,
+  requestGroups: number,
+  seen: { current: string[] },
+) {
+  const list = marker.kind === "list";
+  return useInfiniteQuery({
+    queryKey: [
+      ...askSlotsKey(artifactId),
+      list ? "list" : "references",
+      list ? visit : null,
+      marker.agent,
+      marker.page,
+      marker.person,
+      marker.pins,
+    ],
+    retry: false,
+    gcTime: 0,
+    initialPageParam: 0,
+
+    queryFn: async ({
+      signal,
+      pageParam,
+    }): Promise<{ items: AskSlot[]; nextOffset: number | null }> => {
+      const params = new URLSearchParams({
+        view: list ? "list" : "references",
+      });
+      if (list) {
+        if (marker.pins?.length) params.set("pins", marker.pins.join(","));
+        if (marker.agent) params.set("agent", marker.agent);
+        if (marker.page) params.set("page", marker.page);
+        if (marker.person) params.set("person", marker.person);
+        if (seen.current.length) params.set("seen", seen.current.join(","));
+        params.set("offset", String(pageParam));
+        return api.get(
+          `${R.askSlots(artifactId)}?${params}`,
+          LiveAskListPageSchema,
+          signal,
+          { cache: "no-store" },
+        );
+      }
+      const items = await api.get(
+        `${R.askSlots(artifactId)}?${params}`,
+        AskSlotListSchema,
+        signal,
+        { cache: "no-store" },
+      );
+      return { items, nextOffset: null };
+    },
+    getNextPageParam: (last) => last.nextOffset ?? undefined,
+    refetchInterval: (q) =>
+      Math.max(5000, 3000 * requestGroups * (q.state.data?.pages.length ?? 1)),
+  });
+}

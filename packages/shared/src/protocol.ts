@@ -51,7 +51,8 @@ export const PROTOCOL_ELEMENT_VERSIONS = 10;
 export const PROTOCOL_COMMENT_ENTRY = 11;
 /** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
 export const PROTOCOL_BLOCK_ANCHORS = 12;
-export const PROTOCOL_VERSION = PROTOCOL_BLOCK_ANCHORS;
+export const PROTOCOL_LIVE_ASKS = 13;
+export const PROTOCOL_VERSION = PROTOCOL_LIVE_ASKS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -370,6 +371,14 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           key: z.string().regex(ASK_SLOT_KEY),
+          kind: z.enum(["reference", "list"]).optional(),
+          pins: z
+            .array(z.string().regex(ASK_SLOT_KEY))
+            .max(ASK_SLOTS_MAX)
+            .optional(),
+          person: z.string().max(64).optional(),
+          agent: z.string().max(128).optional(),
+          page: z.string().max(64).optional(),
           rect: z.strictObject({
             x: z.number().finite().min(-100_000).max(100_000),
             y: z.number().finite().min(-100_000).max(100_000),

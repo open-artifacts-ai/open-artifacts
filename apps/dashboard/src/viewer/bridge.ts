@@ -59,6 +59,10 @@ export type AskSlotRect = {
   width: number;
   height: number;
 };
+export type ReportedAskSlot = Extract<
+  ArtifactToShell,
+  { type: "ask.slots" }
+>["slots"][number];
 type Viewer = { email: string; name: string | null };
 type Theme = "light" | "dark";
 
@@ -131,7 +135,7 @@ export interface BridgeOptions {
   /** A pointer went down in the frame (outside the runtime's own button). */
   onCommentAway?: () => void;
   /** #2426 B: where the page's `[data-oa-ask]` slots are, in frame-viewport pixels (a frame that said protocol 8 or more). */
-  onAskSlots?: (slots: { key: string; rect: AskSlotRect }[]) => void;
+  onAskSlots?: (slots: ReportedAskSlot[]) => void;
   onCommentPin?: (
     pin: Exclude<
       Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],

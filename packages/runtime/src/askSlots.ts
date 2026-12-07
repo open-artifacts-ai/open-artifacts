@@ -8,6 +8,22 @@ export const SLOTS_MAX = 20;
 export const SLOT_H_MAX = 2000;
 const KEY = /^[a-z0-9-]{1,64}$/;
 const SEL = "[data-oa-ask]";
+export const SHELL_LIVE_ASKS = 13;
+const LIVE_SEL =
+  '[data-oa-ask-ref],[data-oa-ask-list],a[href^="#oa-ask-"],a[href^="#oa-list-"]';
+function marker(el: HTMLElement) {
+  if (el.hasAttribute("data-oa-ask-list") || el.matches('a[href^="#oa-list-"]'))
+    return {
+      kind: "list" as const,
+      key: el.dataset.oaAskList ?? el.getAttribute("href")?.slice(9),
+    };
+  if (el.hasAttribute("data-oa-ask-ref") || el.matches('a[href^="#oa-ask-"]'))
+    return {
+      kind: "reference" as const,
+      key: el.dataset.oaAskRef ?? el.getAttribute("href")?.slice(8),
+    };
+  return { key: el.dataset.oaAsk };
+}
 
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : 0));
@@ -32,8 +48,14 @@ export function createAskSlots(
   const find = (): [string, HTMLElement][] => {
     const seen = new Set<string>();
     const out: [string, HTMLElement][] = [];
-    for (const el of Array.from(document.querySelectorAll<HTMLElement>(SEL))) {
-      const key = el.getAttribute("data-oa-ask") ?? "";
+    for (const el of Array.from(
+      document.querySelectorAll<HTMLElement>(
+        (bridge.shellProtocol?.() ?? 0) >= SHELL_LIVE_ASKS
+          ? `${SEL},${LIVE_SEL}`
+          : SEL,
+      ),
+    )) {
+      const key = marker(el).key ?? "";
       if (!KEY.test(key) || seen.has(key)) continue;
       seen.add(key);
       out.push([key, el]);
@@ -53,7 +75,13 @@ export function createAskSlots(
   };
   const size = (el: HTMLElement, h: number) => {
     const px = `${h}px`;
-    set(el, "display", "block");
+    const ref = marker(el).kind === "reference";
+    set(el, "display", ref ? "inline-block" : "block");
+    if (ref) {
+      set(el, "width", h ? "min(30ch, 100%)" : "0");
+      set(el, "vertical-align", "middle");
+      set(el, "visibility", "hidden");
+    }
     set(el, "box-sizing", "border-box");
     set(el, "height", px);
     set(el, "min-height", px);
@@ -62,7 +90,7 @@ export function createAskSlots(
     if (h === 0) {
       for (const p of ["padding", "margin", "border-width"]) set(el, p, "0");
     }
-    el.setAttribute("data-oa-ask-sized", String(h));
+    if (el.dataset.oaAskSized !== String(h)) el.dataset.oaAskSized = String(h);
   };
 
   /**
@@ -94,8 +122,21 @@ export function createAskSlots(
     if ((bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
     const list = slots.map(([key, el]) => {
       const r = el.getBoundingClientRect();
+      const { kind } = marker(el);
+      const filter = (value: string | undefined, max: number) =>
+        value?.slice(0, max);
       return {
         key,
+        ...(kind && { kind }),
+        ...(kind === "list" && {
+          pins: el.dataset.oaPins
+            ?.split(",")
+            .filter((k) => KEY.test(k))
+            .slice(0, SLOTS_MAX),
+          person: filter(el.dataset.oaPerson, 64),
+          agent: filter(el.dataset.oaAgent, 128),
+          page: filter(el.dataset.oaPage, 64),
+        }),
         rect: {
           x: clamp(r.left, -100_000, 100_000),
           y: clamp(r.top, -100_000, 100_000),
@@ -144,7 +185,18 @@ export function createAskSlots(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-oa-ask", "style", "class"],
+      attributeFilter: [
+        "data-oa-ask",
+        "data-oa-ask-ref",
+        "data-oa-ask-list",
+        "href",
+        "data-oa-pins",
+        "data-oa-person",
+        "data-oa-agent",
+        "data-oa-page",
+        "style",
+        "class",
+      ],
     });
   };
   watchDocument();

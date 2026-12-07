@@ -27,6 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export { listAskCandidates, readableAskHomes } from "./ask-list.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {

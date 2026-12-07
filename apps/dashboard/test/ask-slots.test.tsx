@@ -16,7 +16,9 @@ type Opts = {
   iframe: HTMLIFrameElement;
   url: string;
   onHello: () => void;
-  onAskSlots?: (s: { key: string; rect: Rect }[]) => void;
+  onAskSlots?: (
+    s: { key: string; rect: Rect; kind?: "reference" | "list" }[],
+  ) => void;
 };
 const opts: Opts[] = [];
 const setAskSlotSize = vi.fn();
@@ -674,6 +676,52 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       }),
     );
   };
+
+  it("shows a live chip and list only in the shell, and clears both on a denied refresh", async () => {
+    enablePhase2();
+    let allowed = true;
+    const homeSlot = slot("gate", {
+      home: { artifactId: HOME, title: "Runbook" },
+    });
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) =>
+        allowed
+          ? HttpResponse.json(
+              new URL(request.url).searchParams.get("view") === "list"
+                ? { items: [homeSlot], nextOffset: null }
+                : [homeSlot],
+            )
+          : HttpResponse.json([], { status: 403 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([
+        { key: "gate", kind: "reference", rect: R1 },
+        { key: "all", kind: "list", rect: R1 },
+      ]),
+    );
+    const chip = await screen.findByRole("button", {
+      name: "◷ Ask · waiting on Me",
+    });
+    expect(chip.textContent).not.toContain("Ship it");
+    fireEvent.click(chip);
+    expect(
+      screen.getByRole("region", { name: "Ask details" }),
+    ).toHaveTextContent("Ship it Friday?");
+    expect(screen.getByRole("region", { name: "Live asks" })).toHaveTextContent(
+      "Ship it Friday?",
+    );
+    allowed = false;
+    act(() => events.emitComments(OWNED, 0));
+    await waitFor(() =>
+      expect(screen.queryByText("Ship it Friday?")).toBeNull(),
+    );
+    expect(
+      screen.getByRole("button", { name: "An ask you can't open" }),
+    ).toBeDisabled();
+  });
 
   it("renders interactive option buttons on a cross-page placed card, posts to home thread, and refreshes immediately", async () => {
     enablePhase2();

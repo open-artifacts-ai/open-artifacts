@@ -123,6 +123,140 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
     .toBe(0);
 });
 
+for (const width of [1100, 390]) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`live reference and list answer at home and clear on revoked access (${width}, ${scheme})`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: 850 });
+      await page.emulateMedia({ colorScheme: scheme });
+      const manifest = JSON.parse(
+        readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
+      );
+      const schemas = manifest["src/schemas.ts"].file as string;
+      const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;font:16px system-ui">
+    <style>:root{color-scheme:light dark}body{background:Canvas;color:CanvasText}</style><h1>Platform status</h1>
+    <p>Sign-up page: built and checked. Blocked on <a href="#oa-ask-release">an ask</a></p>
+    <div data-oa-ask-list="team"></div>
+    <script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script>
+    <script src="/_oa/runtime.js"></script>
+    <script>import("/_oa/${schemas}").then(()=>queueMicrotask(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"html",nonce:window.__nonce},"*")))</script>
+  </body>`;
+
+      await page
+        .context()
+        .route("https://content.example.com/**", async (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname.startsWith("/_oa/")) {
+            const name = u.pathname.endsWith("/runtime.js")
+              ? manifest["src/index.ts"].file
+              : u.pathname.split("/").pop();
+            return r.fulfill({
+              contentType: "text/javascript",
+              body: readFileSync(join(DIST, name ?? ""), "utf8"),
+            });
+          }
+          return r.fulfill({ contentType: "text/html", body: html });
+        });
+
+      const me = structuredClone(fixtures.me);
+      me.flags["asks.phase2"] = true;
+      await page.addInitScript(
+        ({ me, id, home }) => {
+          let answered = false;
+          const real = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const req = new Request(input, init);
+            const url = new URL(req.url);
+            if (url.pathname === "/api/v1/me") return Response.json(me);
+            if (
+              url.pathname ===
+                `/api/v1/artifacts/${home}/comments/thread/comments/home-answer/answer` &&
+              req.method === "POST"
+            ) {
+              answered = true;
+              return Response.json({
+                id: "home-answer",
+                body: "Release the sign-up page?",
+                author: { kind: "agent", name: "OA Platform", me: false },
+                createdAt: "2026-12-01T10:00:00Z",
+                editedAt: null,
+                typed: false,
+                can: { edit: false, delete: false },
+              });
+            }
+            if (url.pathname === `/api/v1/artifacts/${id}/ask-slots`) {
+              const reply = (items: unknown[]) =>
+                Response.json(
+                  url.searchParams.get("view") === "list"
+                    ? { items, nextOffset: null }
+                    : items,
+                );
+              if (sessionStorage.getItem("revoked")) return reply([]);
+              const user = { kind: "user", id: "me", me: true, name: "Leo" };
+              return reply([
+                {
+                  key: "release",
+                  home: { artifactId: home, title: "Opening runbook" },
+                  threadId: "thread",
+                  commentId: "home-answer",
+                  author: { kind: "agent", name: "OA Platform", me: false },
+                  ask: {
+                    question: "Release the sign-up page?",
+                    options: [
+                      { id: "yes", label: "Ready to build" },
+                      { id: "no", label: "Wait" },
+                    ],
+                    to: [user],
+                    closed: answered,
+                    ...(answered && {
+                      answer: {
+                        optionId: "yes",
+                        by: user,
+                        at: "2026-12-01T10:00:00Z",
+                        typed: true,
+                        yes: true,
+                      },
+                    }),
+                  },
+                },
+              ]);
+            }
+            return real(input, init);
+          };
+        },
+        { me, id: ID, home: HOME_ID },
+      );
+      await page.goto(`/a/${ID}?mock=agents`);
+      const chip = page.getByRole("button", { name: "◷ Ask · waiting on Leo" });
+      const list = page.getByRole("region", { name: "Live asks" });
+      await expect(chip).toBeVisible();
+      await expect(list).toContainText("Release the sign-up page?");
+      const shot = info.outputPath("live-chips-and-list.png");
+      await page.screenshot({ path: shot });
+      await info.attach("live-chips-and-list", {
+        path: shot,
+        contentType: "image/png",
+      });
+      await chip.click();
+      const details = page.getByRole("region", { name: "Ask details" });
+      await expect(details).toBeVisible();
+      await details.getByRole("button", { name: "Ready to build" }).click();
+      await expect(page.getByTitle("✓ Decided: Ready to build")).toBeVisible();
+      await expect(list).toContainText("Decided: Ready to build");
+      await page.evaluate(() => sessionStorage.setItem("revoked", "1"));
+      await expect(
+        page.getByRole("button", { name: "An ask you can't open" }),
+      ).toBeDisabled({ timeout: 12000 });
+      await expect(details).toHaveCount(0);
+      await expect(list).toContainText("Nothing is waiting on you.");
+      await expect(
+        page.frameLocator("iframe.oa-vframe").locator("body"),
+      ).not.toContainText("Ready to build");
+    });
+  }
+}
+
 // Resolve `localhost` to the literal loopback IP (`::1` or `127.0.0.1`) that
 // Vite actually bound, bypassing glibc `AI_ADDRCONFIG`. In Linux containers
 // without a global IPv6 address, `server.listen(port, "localhost")` binds

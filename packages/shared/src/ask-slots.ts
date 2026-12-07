@@ -46,6 +46,10 @@ export type AskSlot = z.infer<typeof AskSlotSchema>;
 
 /** GET /artifacts/:id/ask-slots: the slots this viewer may see, [] when none. */
 export const AskSlotListSchema = z.array(AskSlotSchema);
+export const LiveAskListPageSchema = z.object({
+  items: AskSlotListSchema,
+  nextOffset: z.number().int().nonnegative().nullable(),
+});
 export type AskSlotList = z.infer<typeof AskSlotListSchema>;
 
 /** PUT /artifacts/:id/ask-slots/:key body (#2536): place an existing ask in a page's slot. */

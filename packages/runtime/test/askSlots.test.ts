@@ -205,3 +205,22 @@ describe("ask slots in the frame", () => {
     expect(bad.style.getPropertyValue("height")).toBe("");
   });
 });
+
+it("negotiates live marker support and only sends public keys, filters and geometry", () => {
+  document.body.innerHTML =
+    '<p>Waiting on <a href="#oa-ask-release">context</a></p><div data-oa-ask-list="team" data-oa-person="*"></div>';
+  proto = 12;
+  start();
+  frames();
+  expect(lastSlots() ?? []).toEqual([]);
+  proto = 13;
+  fromShell({ type: "shell.protocol", protocol: 13 });
+  frames();
+  expect(lastSlots()).toMatchObject([
+    { key: "release", kind: "reference" },
+    { key: "team", kind: "list", person: "*" },
+  ]);
+  fromShell({ type: "ask.slotSize", key: "release", h: 24 });
+  expect(document.querySelector("a")?.style.display).toBe("inline-block");
+  expect(document.body.textContent).toBe("Waiting on context");
+});

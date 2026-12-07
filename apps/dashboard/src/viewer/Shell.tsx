@@ -38,8 +38,8 @@ import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
 import {
-  type AskSlotRect,
   createBridge,
+  type ReportedAskSlot,
   type ScrollPos,
   type WelcomeGreet,
 } from "./bridge";
@@ -306,9 +306,7 @@ function Viewer({
     });
   const bridge = useRef<Bridge | null>(null);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
-  const [askSlots, setAskSlots] = useState<
-    { key: string; rect: AskSlotRect }[]
-  >([]);
+  const [askSlots, setAskSlots] = useState<ReportedAskSlot[]>([]);
   const setAskSlotSize = useCallback(
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
