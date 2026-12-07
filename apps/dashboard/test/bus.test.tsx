@@ -2414,6 +2414,16 @@ describe("Settings › Agents › Who can reach your agents", () => {
     withBus();
     const sent = calls("PUT");
     const held = agentNamed("oa-manager");
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: fixtures.busAgents.map((a) =>
+            a.id === held.id ? { ...a, sessionName: "OA Session" } : a,
+          ),
+        }),
+      ),
+    );
     mount("/settings/agents");
     fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
     const d = await screen.findByRole("dialog", { name: "Add a role" });
@@ -2427,13 +2437,14 @@ describe("Settings › Agents › Who can reach your agents", () => {
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
       await screen.findByRole("option", {
-        name: /oa-manager.*leo-work.*holds manager/,
+        name: /OA Session.*leo-work.*holds manager/,
       }),
     );
+    expect(d).toHaveTextContent("manager becomes vacant.");
     fireEvent.click(within(d).getByRole("button", { name: "Add role" }));
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(
-      "Replace manager with backend on this session?",
+      "Replace manager with backend on OA Session?",
     );
     expect(sent).toHaveLength(0);
     fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
@@ -2488,7 +2499,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     fireEvent.click(within(d).getByRole("button", { name: "Save" }));
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(
-      "Replace reviewer with manager on this session?",
+      "Replace reviewer with manager on oa-design?",
     );
     fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
     await waitFor(() =>

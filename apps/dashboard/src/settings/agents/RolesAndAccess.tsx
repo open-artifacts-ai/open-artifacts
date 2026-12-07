@@ -32,7 +32,7 @@ import {
   useDeleteBusRole,
   usePutBusRole,
 } from "../../api/queries";
-import { shortDate } from "../../bus/format";
+import { roleHolderLabel, shortDate } from "../../bus/format";
 import { shortName } from "../../bus/namespaces";
 import { RoleCard } from "../../bus/RoleCard";
 import { holderOption, RoleHolder } from "../../bus/RoleHolder";
@@ -124,32 +124,32 @@ function RoleDialog({
     (a) =>
       a.state === "live" && ns !== null && (a.namespace === ns || a.global),
   );
-  const ok =
-    name.trim() !== "" && ns !== null && holders.some((a) => a.id === holder);
+  const selected = holders.find((a) => a.id === holder);
+  const targetName = name.trim();
+  const ok = targetName !== "" && ns !== null && selected !== undefined;
+  const heldRole =
+    selected && roles.find((r) => r.agentId === selected.id && !r.autoName);
+  const replacedRole =
+    heldRole &&
+    (role
+      ? heldRole.id !== role.id
+      : heldRole.namespace !== ns ||
+        heldRole.name.toLowerCase() !== targetName.toLowerCase())
+      ? heldRole
+      : undefined;
+  const sessionLabel = roleHolderLabel(heldRole, selected);
   const save = async (forceReplace = false) => {
     if (!ok) return;
-    const targetName = name.trim();
-    if (!forceReplace) {
-      const held = roles.find(
-        (r) =>
-          r.agentId === holder &&
-          !r.autoName &&
-          (role
-            ? r.id !== role.id
-            : r.namespace !== ns ||
-              r.name.toLowerCase() !== targetName.toLowerCase()),
-      );
-      if (held) {
-        setConfirmReplace(held.name);
-        return;
-      }
+    if (replacedRole && !forceReplace) {
+      setConfirmReplace(replacedRole.name);
+      return;
     }
     setError(null);
     try {
       await put.mutateAsync({
         namespace: ns,
         name: targetName,
-        agentId: holder,
+        agentId: selected.id,
         ...(forceReplace ? { replace: true } : {}),
       });
       onClose();
@@ -224,7 +224,7 @@ function RoleDialog({
             </span>
             <OptionSelect
               label="Held by"
-              value={holder}
+              value={selected?.id ?? null}
               disabled={ns === null}
               placeholder={
                 ns === null
@@ -234,6 +234,11 @@ function RoleDialog({
               options={holders.map((a) => holderOption(a, roles))}
               onChange={setHolder}
             />
+            {replacedRole && (
+              <p className={`m-0 ${muted}`}>
+                {replacedRole.name} becomes vacant.
+              </p>
+            )}
             {ns !== null && holders.length === 0 && (
               <p className={`m-0 ${muted}`}>
                 No agent is open in this namespace.
@@ -251,10 +256,10 @@ function RoleDialog({
         <ConfirmDialog
           open
           onClose={() => setConfirmReplace(null)}
-          title={`Replace ${confirmReplace} with ${name.trim()} on this session?`}
+          title={`Replace ${confirmReplace} with ${name.trim()} on ${sessionLabel}?`}
           body={
             <p>
-              {confirmReplace} becomes vacant. This session will hold{" "}
+              {confirmReplace} becomes vacant. {sessionLabel} will hold{" "}
               {name.trim()} instead.
             </p>
           }
@@ -582,6 +587,7 @@ function HolderBadge({ r, holder }: { r: BusRole; holder?: BusAgent }) {
   return (
     <StatusBadge
       status={held && holder?.state === "live" ? "Live" : "Offline"}
+      wrap={held}
       text={held ? <RoleHolder role={r} agent={holder} /> : "Vacant"}
     />
   );

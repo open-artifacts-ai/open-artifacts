@@ -39,9 +39,8 @@ export function roleHolderLabel(role?: BusRole, agent?: BusAgent): string {
       ? undefined
       : (agent?.name ?? role?.holderName));
   if (name && name.toLowerCase() !== roleName?.toLowerCase()) return name;
-  const app =
-    agent ??
-    (role?.kind ? { kind: role.kind, product: role.product } : undefined);
+  const kind = role?.kind ?? role?.awayKind;
+  const app = agent ?? (kind ? { kind, product: role?.product } : undefined);
   const fallback = app && appName(app);
   return fallback && fallback.toLowerCase() !== roleName?.toLowerCase()
     ? fallback

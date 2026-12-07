@@ -48,6 +48,9 @@ it("uses the Roles payload without a roster, and hides private or repeated routi
   expect(roleHolderLabel({ ...role, sessionName: "OA Product" })).toBe(
     "OA Product",
   );
+  expect(
+    roleHolderLabel({ ...role, kind: undefined, awayKind: "antigravity" }),
+  ).toBe("Antigravity");
   expect(roleHolderLabel(role)).toBe("Antigravity");
   expect(
     roleHolderLabel({
@@ -243,6 +246,12 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
       },
     ];
 
+    rolesFixture.splice(1, 0, {
+      ...rolesFixture[3]!,
+      id: "BrNew00000000005",
+      name: "Research",
+      namespace: "another-project",
+    });
     const putPayloads: unknown[] = [];
     server.use(
       http.get(`*${R.busAgents}`, () =>
@@ -275,9 +284,17 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", { name: "Roles list" });
+    const list = await screen.findByRole("list", {
+      name: "Roles in open-artifacts",
+    });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
+    expect(list).not.toHaveTextContent("open-artifacts");
+    const other = screen.getByRole("list", {
+      name: "Roles in another-project",
+    });
+    expect(within(other).getAllByRole("listitem")).toHaveLength(1);
+    expect(other).toHaveTextContent("Research");
 
     // Status dots: live, away, vacant
     expect(list.querySelectorAll('[data-role-status="live"]').length).toBe(2);
@@ -571,7 +588,7 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     expect(restoreAlert.textContent).toContain("That name is taken");
 
     // Free failure keeps dialog open and surfaces inline error alert
-    const list = screen.getByRole("list", { name: "Roles list" });
+    const list = screen.getByRole("list", { name: "Roles in open-artifacts" });
     fireEvent.click(within(list).getByRole("button", { name: "Free" }));
     const freeDialog = await screen.findByRole("alertdialog", {
       name: "Free Manager?",
@@ -876,7 +893,9 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", { name: "Roles list" });
+    const list = await screen.findByRole("list", {
+      name: "Roles in open-artifacts",
+    });
     const row = within(list).getByRole("listitem");
     // While /api/v1/bus/agents is pending, must NOT claim Live
     expect(row.querySelector('[data-role-status="live"]')).toBeNull();
@@ -922,7 +941,9 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", { name: "Roles list" });
+    const list = await screen.findByRole("list", {
+      name: "Roles in open-artifacts",
+    });
     const row = within(list).getByRole("listitem");
     expect(row.querySelector('[data-role-status="live"]')).toBeNull();
     expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
@@ -986,7 +1007,9 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", { name: "Roles list" });
+    const list = await screen.findByRole("list", {
+      name: "Roles in open-artifacts",
+    });
     const row = within(list).getByRole("listitem");
     fireEvent.click(within(row).getByRole("button", { name: "Move" }));
 
@@ -1041,7 +1064,9 @@ describe("@ mention picker ordering (#3933)", () => {
 
     mount("/agents/roles");
 
-    const list = await screen.findByRole("list", { name: "Roles list" });
+    const list = await screen.findByRole("list", {
+      name: "Roles in open-artifacts",
+    });
     const row = within(list).getByRole("listitem");
     expect(row.querySelector('[data-role-status="checking"]')).not.toBeNull();
     expect(within(row).getByText("Checking")).toBeInTheDocument();

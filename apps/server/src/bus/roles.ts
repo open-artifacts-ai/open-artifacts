@@ -694,10 +694,12 @@ function renameAgentToRole(
   sql.exec(
     `update agents set name = ?, updated_at = ?, name_chosen = 1,
        takeover_role_id = null, takeover_route = null,
+       session_name = coalesce(session_name, ?),
        superseded_name = coalesce(?, superseded_name)
      where id = ?`,
     targetName,
     now,
+    superseded !== null ? oldName : null,
     superseded,
     agent.id,
   );

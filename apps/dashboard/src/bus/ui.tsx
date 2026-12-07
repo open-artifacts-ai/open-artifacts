@@ -46,11 +46,13 @@ export function StatusBadge({
   status,
   text,
   title,
+  wrap = false,
 }: {
   status: Status;
   text?: import("react").ReactNode;
   /** What the status means, on hover (#3533: Away and Queued explain themselves). */
   title?: string;
+  wrap?: boolean;
 }) {
   return (
     <Badge
@@ -59,9 +61,13 @@ export function StatusBadge({
       className={cn(
         "h-[20px] gap-[5px] rounded-full px-[8px] py-0 text-[length:var(--oa-text-xs)] font-medium",
         TONE[status],
+        wrap && "h-auto min-h-[20px] max-w-full whitespace-normal",
       )}
     >
-      <span aria-hidden="true" className="size-[7px] rounded-full bg-current" />
+      <span
+        aria-hidden="true"
+        className="size-[7px] shrink-0 rounded-full bg-current"
+      />
       {text ?? status}
     </Badge>
   );

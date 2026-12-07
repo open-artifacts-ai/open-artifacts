@@ -31,8 +31,10 @@ import {
   machine,
   member,
   ns,
+  ready,
   up,
   waitFor,
+  waitForId,
 } from "./helpers.js";
 
 const app = createApp();
@@ -149,6 +151,54 @@ describe("roles REST (#1296)", () => {
     d.close();
   });
 
+  it("backfills auto-name holders and preserves the original title when adopting the first explicit role", async () => {
+    const namespace = ns("auto");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        `insert into roles(id, org_id, namespace, name, lname, agent_id, set_at, auto_name)
+        select ?, org_id, namespace, name, lower(name), id, updated_at, 1 from agents where id = ?`,
+        newId(),
+        agentId,
+      );
+      sql.exec("alter table agents drop column session_name");
+      migrateHub(sql);
+      expect(
+        sql.exec("select session_name from agents where id = ?", agentId).one()
+          .session_name,
+      ).toBe(name);
+      // A hub that already ran the earlier backfill can still have a missing title.
+      sql.exec("update agents set session_name = null where id = ?", agentId);
+    });
+    expect(
+      (await putRole(who.cookie, { namespace, name: "Product", agentId }))
+        .status,
+    ).toBe(200);
+    expect(await hub.listRoles()).toMatchObject([
+      { name: "Product", sessionName: name },
+    ]);
+    d.close();
+  });
+
+  it("preserves the independent title on a normalized, mixed-case address replay without role sync", async () => {
+    const namespace = ns("replay");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        "update agents set session_name = 'Original Title' where id = ?",
+        agentId,
+      );
+    });
+    d.send(up("again", "a", `(${name.toUpperCase()})`, namespace));
+    await waitFor(d, "agent_ok");
+    expect(await hub.snapshot()).toMatchObject({
+      agents: [{ id: agentId, sessionName: "Original Title" }],
+    });
+    d.close();
+  });
+
   it("refreshes the held session title independently of its routing address and remembers it after Free", async () => {
     const namespace = ns("sessions");
     const { who, d, agentId } = await withAgent(namespace);
@@ -160,11 +210,55 @@ describe("roles REST (#1296)", () => {
       d.send({
         ...up(uniq("rejoin"), "a", "Product", namespace),
         kind: "antigravity",
+        name_chosen: true,
         ...(sessionName ? { session_name: sessionName } : {}),
       } as ClientFrame);
       expect((await waitFor(d, "agent_ok")).bus_name).toBe("Product");
     };
-    await rejoin("OA Product");
+    const watcher = await ready((await machine("Watcher", who.userId)).token);
+    watcher.send(up("watch", "w", "Observer", namespace));
+    await waitFor(watcher, "agent_ok");
+    // Historical chosen titles can exceed the automatic-title limits.
+    const longTitle = "Original planning session for the release";
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        "update agents set session_name = null, superseded_name = ? where id = ?",
+        longTitle.toLowerCase(),
+        agentId,
+      );
+    });
+    await rejoin(longTitle);
+    expect(await hub.listRoles()).toMatchObject([{ sessionName: longTitle }]);
+    await waitFor(watcher, "roster_changed");
+    await rejoin("Before Update");
+    await waitFor(watcher, "roster_changed");
+    await rejoin("product");
+    await rejoin("a long automatically generated session title");
+    await rejoin("Observer writes reports");
+    expect(await hub.listRoles()).toMatchObject([
+      { sessionName: "Before Update" },
+    ]);
+    const rename = async (title: string) => {
+      const id = uniq("title");
+      d.send({
+        v: 1,
+        id,
+        type: "rename",
+        agent_ref: "a",
+        proposed_name: title,
+      });
+      await waitForId(d, "renamed", id);
+    };
+    await rename("product");
+    expect(await hub.listRoles()).toMatchObject([
+      { sessionName: "Before Update" },
+    ]);
+    await rename("OA Product");
+    expect((await waitFor(watcher, "roster_changed")).namespace).toBe(
+      namespace,
+    );
+    watcher.close();
     await rejoin();
     const identity = {
       sessionName: "OA Product",
@@ -174,7 +268,14 @@ describe("roles REST (#1296)", () => {
     };
     const agentList = await (await api(app, R.busAgents, who.cookie)).json();
     expect(agentList).toMatchObject({
-      agents: [{ ...identity, name: "Product", role: "Product", id: agentId }],
+      agents: expect.arrayContaining([
+        expect.objectContaining({
+          ...identity,
+          name: "Product",
+          role: "Product",
+          id: agentId,
+        }),
+      ]),
     });
     expect(await (await api(app, R.busRoles, who.cookie)).json()).toMatchObject(
       { roles: [{ ...identity, name: "Product", agentId }] },

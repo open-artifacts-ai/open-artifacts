@@ -85,16 +85,14 @@ function RoleDot({ status }: { status: RoleStatus }) {
   );
 }
 
-/** "oa-manager · leo-work · open-artifacts" for a held role, or "Vacant · last held by …". */
+/** Session and machine for held roles, or the last holder for a vacant role. */
 function HolderLine({
   role,
   holder,
-  all,
   status,
 }: {
   role: BusRole;
   holder?: BusAgent;
-  all: string[];
   status: RoleStatus;
 }) {
   if (status === "vacant") {
@@ -111,15 +109,9 @@ function HolderLine({
   return (
     <span className={muted}>
       <RoleHolder role={role} agent={holder} />
-      <span className="block">
-        {[
-          shortName(role.namespace, all),
-          `Set ${shortDate(role.setAt)}`,
-          status === "away" && awayAge(role.awaySince),
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </span>
+      {status === "away" && (
+        <span className="block">{awayAge(role.awaySince)}</span>
+      )}
     </span>
   );
 }
@@ -279,12 +271,14 @@ function HolderDialog({
   );
 }
 
+const roleColumns =
+  "sm:grid-cols-[minmax(5rem,9.25rem)_5.75rem_minmax(0,1fr)_3.875rem_7.375rem] sm:gap-3";
+
 /** One role row: status dot, name, holder line, and the right actions. */
 function RoleRow({
   role,
   holder,
   agentsKnown,
-  all,
   onMove,
   onFree,
   proposals,
@@ -294,7 +288,6 @@ function RoleRow({
   role: BusRole;
   holder?: BusAgent;
   agentsKnown: boolean;
-  all: string[];
   onMove: () => void;
   onFree: () => void;
   proposals: BusRoleProposal[];
@@ -303,26 +296,29 @@ function RoleRow({
 }) {
   const status = roleStatus(role, holder, agentsKnown);
   return (
-    <li className="grid gap-[var(--oa-space-2)] border-b py-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] last:border-b-0">
-      <div className="grid gap-[var(--oa-space-1)] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto] sm:items-center sm:gap-[var(--oa-space-3)]">
-        <span className="flex min-w-0 flex-wrap items-center gap-[var(--oa-space-2)]">
-          <b className="truncate font-mono text-[length:var(--oa-text-xs)]">
-            {role.name}
-          </b>
+    <li className="grid gap-[var(--oa-space-2)] border-b py-[9px] text-[length:var(--oa-text-sm)] last:border-b-0">
+      <div
+        className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 ${roleColumns}`}
+      >
+        <b className="truncate text-[length:var(--oa-text-sm)]">{role.name}</b>
+        <span className="justify-self-end sm:justify-self-start">
           <RoleDot status={status} />
         </span>
-        <HolderLine role={role} holder={holder} all={all} status={status} />
-        <span className="flex flex-wrap gap-[var(--oa-space-1)] sm:justify-end">
+        <div className="col-span-2 min-w-0 sm:col-span-1">
+          <HolderLine role={role} holder={holder} status={status} />
+        </div>
+        <span className={muted}>{shortDate(role.setAt)}</span>
+        <span className="flex justify-end gap-[var(--oa-space-1)]">
           {status === "vacant" ? (
-            <Button size="sm" variant="outline" onClick={onMove}>
+            <Button size="xs" variant="outline" onClick={onMove}>
               Assign
             </Button>
           ) : (
             <>
-              <Button size="sm" variant="outline" onClick={onMove}>
+              <Button size="xs" variant="outline" onClick={onMove}>
                 Move
               </Button>
-              <Button size="sm" variant="ghost" onClick={onFree}>
+              <Button size="xs" variant="ghost" onClick={onFree}>
                 Free
               </Button>
             </>
@@ -481,6 +477,12 @@ export function RolesTab({ proposal }: { proposal?: string }) {
     ]),
   ];
   const list = roles.data.roles;
+  const byProject = new Map<string, BusRole[]>();
+  for (const role of list) {
+    const group = byProject.get(role.namespace);
+    if (group) group.push(role);
+    else byProject.set(role.namespace, [role]);
+  }
   const waitingAll = pending(roles.data.proposals);
   const onRow = (r: BusRole) =>
     waitingAll.filter((p) => p.action !== "set" && p.roleId === r.id);
@@ -513,25 +515,47 @@ export function RolesTab({ proposal }: { proposal?: string }) {
             whichever agent holds it.
           </p>
         ) : (
-          <ul aria-label="Roles list" className="m-0 list-none p-0">
-            {list.map((r) => (
-              <RoleRow
-                key={r.id}
-                role={r}
-                holder={holders.get(r.agentId ?? "")}
-                agentsKnown={agentsKnown}
-                all={all}
-                onMove={() => setEditing(r)}
-                onFree={() => {
-                  setFreeError(null);
-                  setFreeing(r);
-                }}
-                proposals={onRow(r)}
-                agents={live}
-                target={target}
-              />
-            ))}
-          </ul>
+          [...byProject].map(([namespace, group]) => (
+            <div key={namespace} className="min-w-0">
+              <h3 className="m-0 flex items-center gap-1.5 border-b pt-2.5 pb-1.5 text-xs font-semibold">
+                {shortName(namespace, all)}{" "}
+                <span className="rounded-full bg-secondary px-1.5 text-muted-foreground">
+                  {group.length}
+                </span>
+              </h3>
+              <div
+                aria-hidden="true"
+                className={`hidden border-b py-1.5 text-xs font-semibold text-muted-foreground sm:grid ${roleColumns}`}
+              >
+                <span>Role</span>
+                <span>Status</span>
+                <span>Held by (session)</span>
+                <span>Set</span>
+                <span className="text-right">Actions</span>
+              </div>
+              <ul
+                aria-label={`Roles in ${shortName(namespace, all)}`}
+                className="m-0 list-none p-0"
+              >
+                {group.map((r) => (
+                  <RoleRow
+                    key={r.id}
+                    role={r}
+                    holder={holders.get(r.agentId ?? "")}
+                    agentsKnown={agentsKnown}
+                    onMove={() => setEditing(r)}
+                    onFree={() => {
+                      setFreeError(null);
+                      setFreeing(r);
+                    }}
+                    proposals={onRow(r)}
+                    agents={live}
+                    target={target}
+                  />
+                ))}
+              </ul>
+            </div>
+          ))
         )}
       </section>
       {waiting.length > 0 && (

@@ -2235,11 +2235,12 @@ function agentUp(
     live: number;
     global: number;
     releasedName: string | null;
+    supersededName: string | null;
     sessionName: string | null;
     lastJoinName: string | null;
   }>(
     sql,
-    "select id, namespace, name, session_name as sessionName, kind, live, global, released_name as releasedName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, session_name as sessionName, kind, live, global, released_name as releasedName, superseded_name as supersededName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
@@ -2353,12 +2354,6 @@ function agentUp(
       heldRole !== undefined &&
       (f.global || heldRole.namespace === f.namespace)
     ) {
-      const superseded =
-        one<{ s: string | null }>(
-          sql,
-          "select superseded_name as s from agents where id = ?",
-          existing.id,
-        )?.s ?? null;
       const proposedLname = candidateName(f.proposed_name).toLowerCase();
       const existingLname = existing.name.toLowerCase();
       // A new connection replays local titles. Once registered, a live
@@ -2371,7 +2366,7 @@ function agentUp(
         (heldRole.autoName === 0 || existingLname === heldRole.lname) &&
         (f.name_chosen !== true ||
           f.name_kind === "default" ||
-          proposedLname === superseded ||
+          proposedLname === existing.supersededName ||
           (heldRole.autoName === 0 &&
             (replay || proposedLname === existingLname)));
       if (
@@ -2512,12 +2507,32 @@ function agentUp(
   const replayedAddress =
     existing &&
     (roleSynced ||
-      frame.proposed_name === existing.name ||
+      joinName.toLowerCase() === existing.name.toLowerCase() ||
       existing.releasedName === joinName.toLowerCase());
   let sessionName = replayedAddress
     ? existing.sessionName
     : (assigned.sessionName ?? name);
-  if (frame.session_name) sessionName = frame.session_name;
+  if (frame.session_name) {
+    // name_chosen describes the routing address, which can be a role.
+    // Previously accepted titles can be replayed with their original casing.
+    const lowerTitle = frame.session_name.toLowerCase();
+    const knownTitle =
+      lowerTitle === existing?.sessionName?.toLowerCase() ||
+      lowerTitle === existing?.supersededName;
+    const title = harnessAsked(
+      sql,
+      f.namespace,
+      frame.session_name,
+      f.global,
+      id,
+      !knownTitle,
+    );
+    if (
+      title !== FALLBACK_BUS_NAME &&
+      title.toLowerCase() !== name.toLowerCase()
+    )
+      sessionName = title;
+  }
   if (assigned.pending) sessionName = null;
   if (sessionName !== (existing?.sessionName ?? null))
     sql.exec(
@@ -9531,12 +9546,18 @@ export class BusHub extends DurableObject<Env> {
         agent.id,
         true,
       );
-      if (title !== agent.name && title !== FALLBACK_BUS_NAME)
-        sql.exec(
-          "update agents set session_name = ? where id = ? and takeover_route is not name",
+      if (
+        title.toLowerCase() !== agent.name.toLowerCase() &&
+        title !== FALLBACK_BUS_NAME &&
+        one(
+          sql,
+          "update agents set session_name = ? where id = ? and takeover_route is not name and session_name is not ? returning id",
           title,
           agent.id,
-        );
+          title,
+        )
+      )
+        notifyRoster(this.ctx, { namespaces: [agent.namespace], global }, ws);
       sendFrame(ws, {
         v: 1,
         id: f.id,

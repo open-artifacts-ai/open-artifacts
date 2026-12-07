@@ -50,6 +50,7 @@ import {
   CodexThreadIdSchema,
   candidateName,
   type DeliverFrame,
+  FALLBACK_BUS_NAME,
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
@@ -1171,8 +1172,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const id = frameId();
     const kind = rec.kind;
     const localTitle =
-      lane.sessionName && rec.sessionName !== rec.proposedName
-        ? rec.sessionName
+      lane.sessionName &&
+      rec.sessionName &&
+      rec.sessionName !== rec.proposedName
+        ? candidateName(rec.sessionName)
         : undefined;
     lane.upIds.set(id, { ref: rec.ref, kind });
     const sent = sendOn(
@@ -1184,8 +1187,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         agent_ref: rec.ref,
         kind,
         proposed_name: fitName(rec.proposedName, 64),
-        ...(localTitle &&
-        candidateName(localTitle, { harness: true }) === localTitle
+        ...(localTitle && localTitle !== FALLBACK_BUS_NAME
           ? { session_name: localTitle }
           : {}),
         namespace: rec.namespace,

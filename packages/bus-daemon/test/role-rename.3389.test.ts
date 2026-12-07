@@ -38,7 +38,9 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
   it("updates self, adapter hello, and reconnect agent_up without bouncing back to the old file title", async () => {
     const syncs = eventCounter();
     const dir = mkdtempSync("/tmp/oa-rr-");
-    writeSession(dir, process.pid, "s-mgr", "OA Manager L");
+    const sessionTitle = "Café (Planning) for the next product release";
+    const normalizedTitle = "Cafe Planning for the next product release";
+    writeSession(dir, process.pid, "s-mgr", sessionTitle);
     const h = await daemonHarness({
       claude: {
         sessionsDir: dir,
@@ -67,7 +69,7 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       id: up1.id,
       type: "agent_ok",
       agent_ref: "s-mgr",
-      bus_name: "OA Manager L",
+      bus_name: normalizedTitle,
     });
 
     // Adapter joins and sees initial name.
@@ -75,9 +77,9 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       kind: "claude-code",
       pid: process.pid,
     });
-    expect(a1.welcome.bus_name).toBe("OA Manager L");
+    expect(a1.welcome.bus_name).toBe(normalizedTitle);
     const self1 = await a1.request({ type: "self" });
-    expect(self1.type === "agent" && self1.agent?.name).toBe("OA Manager L");
+    expect(self1.type === "agent" && self1.agent?.name).toBe(normalizedTitle);
 
     // Hub pushes an unsolicited `renamed` frame when "Manager" is assigned in the UI.
     h.toDaemon({
@@ -86,7 +88,7 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       type: "renamed",
       agent_ref: "s-mgr",
       bus_name: "Manager",
-      former: "OA Manager L",
+      former: normalizedTitle,
     });
 
     // `self` and a new adapter `hello` both immediately return "Manager".
@@ -100,14 +102,14 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
     });
     expect(a2.welcome.bus_name).toBe("Manager");
 
-    // Unchanged local session file ("OA Manager L") must NOT bounce a rename back.
+    // Unchanged local session file must NOT bounce a rename back.
     const beforeSyncs = syncs.count;
     await vi.advanceTimersByTimeAsync(100);
     expect(syncs.count - beforeSyncs).toBeGreaterThanOrEqual(4);
     await h.quiet();
     expect(h.of("rename")).toHaveLength(0);
 
-    // Hub WS reconnect re-announces "Manager", not "OA Manager L".
+    // The reconnect keeps the role address even on a hub without session-name support.
     const upsBefore = h.of("agent_up").length;
     h.hubSock()?.close();
     await vi.waitFor(() =>
@@ -137,7 +139,7 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
     await vi.waitFor(() =>
       expect(h.of("agent_up").at(-1)).toMatchObject({
         proposed_name: "Manager",
-        session_name: "OA Manager L",
+        session_name: normalizedTitle,
       }),
     );
     if (!reup) throw new Error("missing reconnect agent_up");
