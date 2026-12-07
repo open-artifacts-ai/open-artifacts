@@ -58,11 +58,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [4cf7446f9f23] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "ROUTE_POLICY [4f7c7b2b688b] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
       "TOOL_POLICY [aa4945984b52] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [ca4809baf738] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
-      "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
   "billing/caps.ts": {
@@ -321,8 +319,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [00256400dc25] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [7f689e02c1c2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [472eceb835c9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [3ee585d259b4] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
