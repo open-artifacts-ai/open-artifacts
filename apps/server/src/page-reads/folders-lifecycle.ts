@@ -761,6 +761,32 @@ const LAPSE_TOKENS = `delete from tokens where user_id in (select users.id from 
 const LAPSE_USERS = `update users set status = 'removed', guest_lapsed = 1, status_changed_at = ?3,
   session_epoch = session_epoch + 1 where ${LAPSING}`;
 
+/**
+ * Guest-lapse statements for a folder soft-trashed at `deletedAt` (used by
+ * `trashFolder` and `mergeFolder` so a guest whose last live grant was on the
+ * trashed/merged folder is lapsed atomically inside the same D1 batch).
+ */
+export function guestLapseStmts(
+  env: Env,
+  folderId: string,
+  deletedAt: number,
+  actorId: string | null,
+): D1PreparedStatement[] {
+  const outboxOperation = newId();
+  return [LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
+    env.DB.prepare(sql).bind(
+      folderId,
+      deletedAt,
+      deletedAt,
+      actorId,
+      0,
+      ...(sql === LAPSE_CAPTURE || sql === LAPSE_AUDIT
+        ? [outboxOperation]
+        : []),
+    ),
+  );
+}
+
 // ---------------------------------------------------------------- restore
 
 /**

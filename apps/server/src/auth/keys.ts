@@ -21,6 +21,8 @@ const KEY_OWNERS = {
   "oa:audit-cursor": "session",
   // #1499: signed confirmation tokens for widening folder shares and moves.
   "oa:confirm-token": "session",
+  // #1499 Slice 2A: signed bounded undo tokens for folder merges.
+  "oa:folder-merge-undo": "session",
   // #1467 the unsubscribe link in comment emails.
   "oa:comment-unsub": "session",
   // #2632 the "Don't remind me" link in the setup reminder email.

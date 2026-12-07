@@ -395,13 +395,20 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   expect(rows.n).toBe(16);
 });
 
-it("content host (P3 T11): one statement per file; the bound viewer adds one PK row", async () => {
-  // Every statement and the rows it read, through all() (first() has no meta).
+it("content host: one bounded access read for a private viewer, none for public or capture", async () => {
+  // first() and raw() omit metadata. For raw(), measure the same read via
+  // all() and return the original positional result Drizzle expects.
   const reads: number[] = [];
   const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
     new Proxy(s, {
       get(t, p) {
         if (p === "bind") return (...a: unknown[]) => wrap(t.bind(...a));
+        if (p === "raw")
+          return async () => {
+            const r = await t.all();
+            reads.push(r.meta.rows_read);
+            return t.raw();
+          };
         if (p === "first")
           return async (col?: string) => {
             const r = await t.all<Record<string, unknown>>();
@@ -455,9 +462,9 @@ it("content host (P3 T11): one statement per file; the bound viewer adds one PK 
     return [...reads];
   };
   // Measured: artifacts PK 1, versions PK 1 on a manifest miss, users PK 1
-  // for a uid-bound token. The public-links toggle reads no spaces row.
-  expect(await read(`${bound}__view`)).toEqual([3]);
-  expect(await read(`${bound}a.css`)).toEqual([2]);
+  // for a bound token. Its private access check reads the artifact and space.
+  expect(await read(`${bound}__view`)).toEqual([3, 2]);
+  expect(await read(`${bound}a.css`)).toEqual([2, 2]);
   expect(await read(`${unbound}a.css`)).toEqual([1]);
   expect(await read(`${publicPrefix(pub, 1)}__view`)).toEqual([2]);
   expect(await read(`${publicPrefix(pub, 1)}a.css`)).toEqual([1]);
@@ -466,7 +473,7 @@ it("content host (P3 T11): one statement per file; the bound viewer adds one PK 
   await env.DB.prepare(
     "insert or replace into directory_state (key, value) values ('sync.state', 'ok')",
   ).run();
-  expect(await read(`${bound}a.css`)).toEqual([3]);
+  expect(await read(`${bound}a.css`)).toEqual([3, 2]);
   expect(await read(`${unbound}a.css`)).toEqual([1]);
   expect(await read(`${publicPrefix(pub, 1)}a.css`)).toEqual([1]);
   await resetDirectory();

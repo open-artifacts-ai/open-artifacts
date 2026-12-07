@@ -28,7 +28,7 @@ import { useArchive } from "./useArchive";
  * personal owner (including plan-capped) or shared-space Manager (uncapped), never on a sealed page,
  * and never a row-only Editor.
  */
-function canMoveArtifactToFolder(
+export function canMoveArtifactToFolder(
   a: ArtifactSummary,
   hosted: Hosted,
   meId?: string,

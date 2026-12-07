@@ -32,7 +32,7 @@ import {
   DOC_SWITCH,
   docToolOff,
 } from "../src/services/doc-switch.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import {
   ARTIFACTS,
@@ -352,14 +352,13 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
 
   it("foreign signed URLs: A's content tokens and upload signature for B's ids are refused at B", async () => {
     const { a, subject } = w.foreign;
-    const viewer = {
-      uid: subject,
-      epoch: (
-        await env.DB.prepare("select session_epoch e from users where id = ?")
-          .bind(subject)
-          .first<{ e: number }>()
-      )?.e as number,
+    const viewerFor = async (id: string) => {
+      const user = await getUserWithEpoch(E, id);
+      if (!user) throw new Error(`Missing fixture user ${id}`);
+      return { uid: id, epoch: user.sessionEpoch };
     };
+    const owner = await viewerFor(subject);
+    const sharedGuest = await viewerFor(w.users.guestShared as string);
     const load = async (path: string) => {
       const r = await io.fetch?.(new Request(`${CONTENT}${path}`));
       await r?.body?.cancel();
@@ -367,7 +366,11 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
     };
     const got: Record<string, number> = {};
     const exp: Record<string, number | "refused"> = {};
-    for (const art of ARTIFACTS)
+    for (const art of ARTIFACTS) {
+      const viewer =
+        art === "personalPrivate" || art === "spacePrivate"
+          ? sharedGuest
+          : owner;
       for (const [kind, mode, v] of [
         ["frame", "frame", null],
         ["frame, viewer-bound", "frame", viewer],
@@ -384,6 +387,7 @@ describe("foreign credentials: another install's, valid there (#1137)", () => {
         got[`${art} ${kind} A's key`] = foreign;
         exp[`${art} ${kind} A's key`] = "refused";
       }
+    }
     for (const k of Object.keys(exp))
       if (exp[k] === "refused") {
         expect([401, 403, 404], k).toContain(got[k]);

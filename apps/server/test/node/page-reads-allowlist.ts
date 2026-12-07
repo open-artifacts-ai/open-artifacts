@@ -59,8 +59,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [ca4809baf738] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
-      "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
+      "ROUTE_POLICY [f647e2f0159e] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "TOOL_POLICY [54f721f2da94] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
   "billing/caps.ts": {
@@ -318,8 +318,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [00256400dc25] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [7f689e02c1c2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [90b9d9a79492] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [8647011297bf] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -381,8 +381,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [b34629480291] for (const r of NO_SPACES_TEXT[name] ?? []) d = d.rep...": 1,
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
-      "NO_SPACES_TEXT [d7c8428c8d92] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
-      'TOOL_DEFS [86687a24e411] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
+      "NO_SPACES_TEXT [bbb4dbfbd7db] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
+      'TOOL_DEFS [ecaba47aa589] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,

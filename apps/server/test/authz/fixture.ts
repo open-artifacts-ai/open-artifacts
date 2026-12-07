@@ -16,7 +16,11 @@ import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
-import { makeFolder, trashFolder } from "../../src/services/folders.js";
+import {
+  makeFolder,
+  mergeFolder,
+  trashFolder,
+} from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
 import {
   completeDirectoryDeletionFixture as deleteUser,
@@ -757,6 +761,34 @@ export async function buildWorld(): Promise<World> {
     // make one (no session, or the cap refuses) hold a placeholder: their
     // writes stop at the gate or the folder's 404.
     folderId: (who) => makeOwnFolder(who, false),
+    mergeTargetFolderId: (who) => makeOwnFolder(who, false),
+    mergeUndoToken: async (who) => {
+      if (!TRAITS[who].session) return "a.b";
+      const member = await getUser(E, u(who));
+      if (!member) return "a.b";
+      try {
+        const src = await makeFolder(E, member, { name: uniq("mx-msrc") });
+        const dst = await makeFolder(E, member, { name: uniq("mx-mdst") });
+        const prev = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id },
+          { interactive: true },
+        );
+        if (!("preview" in prev) || !prev.confirmToken) return "a.b";
+        const res = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id, confirmToken: prev.confirmToken },
+          { interactive: true },
+        );
+        return "undoToken" in res && res.undoToken ? res.undoToken : "a.b";
+      } catch {
+        return "a.b";
+      }
+    },
     trashedFolderId: (who) => makeOwnFolder(who, true),
     sharedFolderId: async (who) => {
       const id = await makeOwnFolder(who, false);
