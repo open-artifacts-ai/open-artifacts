@@ -48,7 +48,7 @@ export function StatusBadge({
   title,
 }: {
   status: Status;
-  text?: string;
+  text?: import("react").ReactNode;
   /** What the status means, on hover (#3533: Away and Queued explain themselves). */
   title?: string;
 }) {

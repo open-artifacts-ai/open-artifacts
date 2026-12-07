@@ -32,14 +32,10 @@ import {
   useDeleteBusRole,
   usePutBusRole,
 } from "../../api/queries";
-import {
-  roleHolderLabel,
-  sessionLabel,
-  shortDate,
-  shortMachine,
-} from "../../bus/format";
+import { shortDate } from "../../bus/format";
 import { shortName } from "../../bus/namespaces";
 import { RoleCard } from "../../bus/RoleCard";
+import { holderOption, RoleHolder } from "../../bus/RoleHolder";
 import { LIVE_DOWN, StatusBadge } from "../../bus/ui";
 import { LoadError } from "../../layout/LoadError";
 import { Modal } from "../../layout/Modal";
@@ -125,9 +121,11 @@ function RoleDialog({
   const [error, setError] = useState<string | null>(null);
   const [confirmReplace, setConfirmReplace] = useState<string | null>(null);
   const holders = agents.filter(
-    (a) => ns !== null && (a.namespace === ns || a.global),
+    (a) =>
+      a.state === "live" && ns !== null && (a.namespace === ns || a.global),
   );
-  const ok = name.trim() !== "" && ns !== null && holder !== null;
+  const ok =
+    name.trim() !== "" && ns !== null && holders.some((a) => a.id === holder);
   const save = async (forceReplace = false) => {
     if (!ok) return;
     const targetName = name.trim();
@@ -233,16 +231,7 @@ function RoleDialog({
                   ? "Pick a namespace first"
                   : "Pick an agent open there"
               }
-              options={holders.map((a) => ({
-                value: a.id,
-                label:
-                  a.unnamed &&
-                  a.handedOver &&
-                  !a.privateSessionName &&
-                  !a.pendingRole
-                    ? `${a.name} on ${shortMachine(a.machineLabel)}`
-                    : sessionLabel(a, true),
-              }))}
+              options={holders.map((a) => holderOption(a, roles))}
               onChange={setHolder}
             />
             {ns !== null && holders.length === 0 && (
@@ -265,7 +254,7 @@ function RoleDialog({
           title={`Replace ${confirmReplace} with ${name.trim()} on this session?`}
           body={
             <p>
-              {confirmReplace} will become vacant and this session will hold{" "}
+              {confirmReplace} becomes vacant. This session will hold{" "}
               {name.trim()} instead.
             </p>
           }
@@ -589,11 +578,11 @@ export function RolesAndAccess() {
     green Live tone only when that agent is open now, a neutral one when it
     isn't (or liveness can't be read); "Vacant" when nothing holds it. */
 function HolderBadge({ r, holder }: { r: BusRole; holder?: BusAgent }) {
-  const held = !r.vacant && r.holderName !== null;
+  const held = (!r.vacant || r.awayHolder) && r.holderName !== null;
   return (
     <StatusBadge
       status={held && holder?.state === "live" ? "Live" : "Offline"}
-      text={held ? roleHolderLabel(r, holder) : "Vacant"}
+      text={held ? <RoleHolder role={r} agent={holder} /> : "Vacant"}
     />
   );
 }
@@ -610,10 +599,10 @@ function RoleRowSentence({
   return (
     <>
       <b className="font-mono">{r.name}</b> in {shortName(r.namespace, all)}:{" "}
-      {r.vacant || r.holderName === null ? (
+      {(r.vacant && !r.awayHolder) || r.holderName === null ? (
         "vacant"
       ) : (
-        <b>{roleHolderLabel(r, holder)}</b>
+        <RoleHolder role={r} agent={holder} />
       )}
     </>
   );

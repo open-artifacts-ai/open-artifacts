@@ -1543,6 +1543,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * self-reported by the agent ("agent says"), absent when none.
  */
 export const BusAgentSchema = z.object({
+  sessionName: z.string().optional(),
   id: z.string(),
   namespace: z.string(),
   name: z.string(),

@@ -473,6 +473,7 @@ const HUB_CAPS: readonly BusCap[] = [
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
   BUS_CAPS.rosterNameChosen,
+  BUS_CAPS.sessionName,
 ];
 const HUB_CAP_SET = new Set<string>(HUB_CAPS);
 
@@ -1502,6 +1503,8 @@ type Scope = { namespace: string; global: boolean };
  */
 type Assigned = {
   name: string;
+  /** Original title when a collision suffix was needed for routing. */
+  sessionName?: string;
   mint: { lname: string; name: string; lbase: string } | null;
   /** #1742: the away agent whose reservation of `name` the newcomer takes over (takeAwayName). */
   reclaim?: string;
@@ -1655,7 +1658,7 @@ function assignName(
     }
     for (let n = 2; n <= MAX_NAME_SUFFIX; n++) {
       const next = suffixName(base, n);
-      if (free(next)) return { name: next, mint: null };
+      if (free(next)) return { name: next, sessionName: asked, mint: null };
     }
   }
   for (;;) {
@@ -1663,7 +1666,7 @@ function assignName(
       FALLBACK_BUS_NAME,
       MAX_NAME_SUFFIX + 1 + Math.floor(Math.random() * 1e9),
     );
-    if (free(next)) return { name: next, mint: null };
+    if (free(next)) return { name: next, sessionName: asked, mint: null };
   }
 }
 
@@ -2232,10 +2235,11 @@ function agentUp(
     live: number;
     global: number;
     releasedName: string | null;
+    sessionName: string | null;
     lastJoinName: string | null;
   }>(
     sql,
-    "select id, namespace, name, kind, live, global, released_name as releasedName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, session_name as sessionName, kind, live, global, released_name as releasedName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
@@ -2503,6 +2507,24 @@ function agentUp(
       now,
       joinName,
     );
+  // An old daemon may replay the role address after a hub-initiated rename.
+  // Keep the title captured before assignment until the daemon supplies a new one.
+  const replayedAddress =
+    existing &&
+    (roleSynced ||
+      frame.proposed_name === existing.name ||
+      existing.releasedName === joinName.toLowerCase());
+  let sessionName = replayedAddress
+    ? existing.sessionName
+    : (assigned.sessionName ?? name);
+  if (frame.session_name) sessionName = frame.session_name;
+  if (assigned.pending) sessionName = null;
+  if (sessionName !== (existing?.sessionName ?? null))
+    sql.exec(
+      "update agents set session_name = ? where id = ?",
+      sessionName,
+      id,
+    );
   // #2311: the harness says a user or a peer named this session. Never undone here.
   if (f.name_chosen === true && f.name_kind !== "default")
     sql.exec("update agents set name_chosen = 1 where id = ?", id);
@@ -2576,6 +2598,7 @@ function agentUp(
     !wasLive ||
     existing.namespace !== f.namespace ||
     existing.name !== name ||
+    existing.sessionName !== sessionName ||
     existing.kind !== f.kind ||
     existing.global !== (f.global ? 1 : 0);
   return {
@@ -3086,7 +3109,7 @@ function byNamespaceName(
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
-const AGENT_DTO_COLS = `a.id, a.namespace, a.name, a.last_name as lastName, a.kind,
+const AGENT_DTO_COLS = `a.session_name as sessionName, a.id, a.namespace, a.name, a.last_name as lastName, a.kind,
   a.identity_id as identityId,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
   a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
@@ -9498,6 +9521,22 @@ export class BusHub extends DurableObject<Env> {
         agent.namespace,
       ) !== null
     ) {
+      // Automatic title changes still update the session shown in Roles.
+      // Apply the same prose and impersonation rules used on first registration.
+      const title = harnessAsked(
+        sql,
+        agent.namespace,
+        f.proposed_name,
+        global,
+        agent.id,
+        true,
+      );
+      if (title !== agent.name && title !== FALLBACK_BUS_NAME)
+        sql.exec(
+          "update agents set session_name = ? where id = ? and takeover_route is not name",
+          title,
+          agent.id,
+        );
       sendFrame(ws, {
         v: 1,
         id: f.id,
@@ -9537,8 +9576,10 @@ export class BusHub extends DurableObject<Env> {
         if (
           one(
             sql,
-            "update agents set name_chosen = 1 where id = ? and name_chosen = 0 returning id",
+            "update agents set name_chosen = 1, session_name = ? where id = ? and (name_chosen = 0 or session_name is not ?) returning id",
+            assigned.sessionName ?? name,
             agent.id,
+            assigned.sessionName ?? name,
           )
         ) {
           this.#noteNamed();
@@ -9566,8 +9607,9 @@ export class BusHub extends DurableObject<Env> {
     for (const t of recordRename(sql, agent.id, former, at, name, at, now))
       this.#arm(t);
     sql.exec(
-      "update agents set name = ?, updated_at = ?, name_chosen = ? where id = ?",
+      "update agents set name = ?, session_name = ?, updated_at = ?, name_chosen = ? where id = ?",
       name,
+      assigned.pending ? null : (assigned.sessionName ?? name),
       now,
       personNamed ? 1 : 0,
       agent.id,

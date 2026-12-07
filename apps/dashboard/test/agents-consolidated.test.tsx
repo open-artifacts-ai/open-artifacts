@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { roleHolderLabel } from "../src/bus/format";
 import { MentionMenu, roleStatus } from "../src/viewer/comments/asks";
 import { installHarness, mount, server } from "./harness";
 
@@ -35,6 +36,27 @@ const withBus = (consolidated: boolean) => {
     }),
   );
 };
+
+it("uses the Roles payload without a roster, and hides private or repeated routing names from older hubs", () => {
+  const role = {
+    ...fixtures.busRoles[0]!,
+    name: "Product",
+    holderName: "Product",
+    kind: "antigravity",
+    product: "Antigravity",
+  };
+  expect(roleHolderLabel({ ...role, sessionName: "OA Product" })).toBe(
+    "OA Product",
+  );
+  expect(roleHolderLabel(role)).toBe("Antigravity");
+  expect(
+    roleHolderLabel({
+      ...role,
+      privateSessionName: true,
+      holderName: "Product-2",
+    }),
+  ).toBe("Antigravity");
+});
 
 describe("agents.consolidated_view: false (default production)", () => {
   it("keeps Settings > Agents in Settings nav and renders /settings/agents without redirect", async () => {
@@ -156,11 +178,18 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
     const liveAgents = A.filter(
       (a) => a.state === "live" && a.namespace === OA,
     );
-    const [holder1, holder2] = liveAgents as [BusAgent, BusAgent];
+    const [first, second] = liveAgents as [BusAgent, BusAgent];
+    const holder1 = { ...first, name: "Manager", sessionName: "OA Manager L" };
+    const holder2 = {
+      ...second,
+      name: "Reviewer",
+      sessionName: "OA Reviewer W",
+    };
     const awayAgent = A.find((a) => a.state === "away") ?? {
       ...holder1,
       id: "BaAway0000000001",
       name: "away-session",
+      sessionName: "OA Away",
       state: "away" as const,
     };
 
@@ -265,11 +294,18 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
       within(managerRow).getByRole("button", { name: "Free" }),
     ).toBeTruthy();
 
+    expect(within(managerRow).getByText("OA Manager L")).toBeTruthy();
+    expect(within(managerRow).getAllByText("Manager")).toHaveLength(1);
+    expect(
+      within(managerRow).getByRole("img", { name: holder1.product }),
+    ).toBeTruthy();
     const productRow = rows[2] as HTMLElement;
     expect(
       productRow.querySelector('[data-role-status="away"]'),
     ).not.toBeNull();
-    expect(productRow.textContent).toContain(awayAgent.name);
+    expect(productRow.textContent).toContain(
+      awayAgent.sessionName ?? awayAgent.name,
+    );
     expect(productRow.textContent).toMatch(/away 2\s*h/i);
     expect(productRow.textContent).not.toContain("Vacant");
     expect(
@@ -304,7 +340,7 @@ describe("agents.consolidated_view: true (consolidated Agents view)", () => {
 
     // Picker lists holder2 even though it already holds Reviewer
     const opt2 = await screen.findByRole("option", {
-      name: new RegExp(`${holder2.name}.*holds Reviewer`),
+      name: new RegExp(`${holder2.sessionName}.*holds Reviewer`),
     });
     fireEvent.click(opt2);
 

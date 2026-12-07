@@ -34,14 +34,10 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { OptionSelect } from "../settings/OptionSelect";
 import { errorText, muted } from "../settings/ui";
 import { awayAge } from "./agentRows";
-import {
-  roleHolderLabel,
-  sessionLabel,
-  shortDate,
-  shortMachine,
-} from "./format";
+import { shortDate } from "./format";
 import { shortName } from "./namespaces";
 import { RoleCard } from "./RoleCard";
+import { holderOption, RoleHolder } from "./RoleHolder";
 import { LIVE_DOWN } from "./ui";
 
 /** live / away / vacant / checking (while agents haven't loaded or are unavailable). */
@@ -105,24 +101,27 @@ function HolderLine({
     return (
       <span className={muted}>
         Vacant
-        {role.lastHolderName
+        {role.lastHolderName &&
+        role.lastHolderName.toLowerCase() !== role.name.toLowerCase()
           ? ` · last held by ${role.lastHolderName}, ${shortDate(role.freedAt ?? role.setAt)}`
           : ""}
       </span>
     );
   }
-  const machine = holder
-    ? shortMachine(holder.machineLabel)
-    : role.awayMachine
-      ? shortMachine(role.awayMachine)
-      : undefined;
-  const parts = [
-    roleHolderLabel(role, holder),
-    machine,
-    status === "away" ? awayAge(role.awaySince) : undefined,
-    shortName(role.namespace, all),
-  ].filter(Boolean);
-  return <span className={muted}>{parts.join(" · ")}</span>;
+  return (
+    <span className={muted}>
+      <RoleHolder role={role} agent={holder} />
+      <span className="block">
+        {[
+          shortName(role.namespace, all),
+          `Set ${shortDate(role.setAt)}`,
+          status === "away" && awayAge(role.awaySince),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
+    </span>
+  );
 }
 
 function HolderDialog({
@@ -191,11 +190,6 @@ function HolderDialog({
       setError(roleError(e));
     }
   };
-  const holderLabel = (a: BusAgent) => {
-    const held = roles.find((r) => r.agentId === a.id && !r.autoName);
-    const base = sessionLabel(a, true);
-    return held ? `${base} · holds ${held.name}` : base;
-  };
   const isVacant = role !== null && roleStatus(role) === "vacant";
   return (
     <Modal
@@ -262,10 +256,7 @@ function HolderDialog({
             placeholder={
               ns === null ? "Pick a namespace first" : "Pick a live session"
             }
-            options={holders.map((a) => ({
-              value: a.id,
-              label: holderLabel(a),
-            }))}
+            options={holders.map((a) => holderOption(a, roles))}
             onChange={setHolder}
           />
           {ns !== null && holders.length === 0 && (

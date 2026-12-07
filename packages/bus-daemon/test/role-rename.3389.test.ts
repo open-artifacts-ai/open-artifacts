@@ -118,6 +118,7 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       .slice(upsBefore)
       .find((u) => u.agent_ref === "s-mgr");
     expect(reup?.proposed_name).toBe("Manager");
+    expect(reup).not.toHaveProperty("session_name");
 
     // Acknowledge reconnect and verify a later explicit /rename in Claude still works.
     h.toDaemon({
@@ -126,8 +127,19 @@ describe("hub-initiated role rename in bus-daemon (#3389)", () => {
       machine_id: "1".repeat(16),
       machine_label: "laptop",
       server_version: "1",
-      caps: [BUS_CAPS.ids, BUS_CAPS.mailbox, BUS_CAPS.nameChosen],
+      caps: [
+        BUS_CAPS.ids,
+        BUS_CAPS.mailbox,
+        BUS_CAPS.nameChosen,
+        BUS_CAPS.sessionName,
+      ],
     });
+    await vi.waitFor(() =>
+      expect(h.of("agent_up").at(-1)).toMatchObject({
+        proposed_name: "Manager",
+        session_name: "OA Manager L",
+      }),
+    );
     if (!reup) throw new Error("missing reconnect agent_up");
     h.toDaemon({
       v: 1,

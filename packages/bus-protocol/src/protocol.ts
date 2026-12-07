@@ -94,6 +94,7 @@ const AgentUp = z.strictObject({
    * unnamed). Sent only to a hub that listed `BUS_CAPS.nameChosen`.
    */
   name_chosen: z.literal(true).optional(),
+  session_name: BusNameSchema.optional(),
   /**
    * #1295: the agent_ref this one takes over from, after a /clear: the same
    * live process now reports a new session. The hub honours it only for a
