@@ -51,6 +51,7 @@ const TOOLS = [
   "list_versions",
   "restore_version",
   "share_artifact",
+  "stream_health",
   "unshare_artifact",
   "set_visibility",
   "delete_artifact",
@@ -130,7 +131,7 @@ afterAll(async () => {
 });
 
 describe("MCP tools over PAT", () => {
-  it("tools/list has the 24 tools and the bus's (spaces off: no list_spaces)", async () => {
+  it("tools/list exposes the expected tools with spaces off", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),

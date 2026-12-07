@@ -45,6 +45,7 @@ import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
@@ -200,6 +201,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  registerStreamTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
     const registered = (

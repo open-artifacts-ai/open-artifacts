@@ -142,6 +142,10 @@ When a self-hosted instance connects its GitHub App and your agent connection or
 - `github_get_file`: reads one UTF-8 file at a pinned 40-hex commit SHA (`repo`, `sha`, `path`), capped at 128 KiB.
 - `github_get_diff`: reads a pull request or commit diff (`repo`, with `prNumber` or 40-hex `sha`), capped at 128 KiB.
 
+## Live streams
+
+- `stream_health`: inspects a named live telemetry stream you own (`stream`), returning producer connection status, last frame timestamp, accepted/refused frame counts, active viewers, buffered frames, and allowlisted action IDs. Offered only when live streams are enabled.
+
 ## REST API
 
 `/api/v1/` mirrors these operations for the dashboard and for scripts, with the same tokens.

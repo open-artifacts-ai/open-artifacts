@@ -452,6 +452,13 @@ const KNOWN: Partial<Record<CallerName, { via: string; traits: Traits }>> = {};
  */
 const BUS_OFF = !busOn(E);
 const BUS_TOOL_SURFACES = new Set(["mcp bus_role_propose"]);
+/** #3998: artifacts.streams defaults to false; its surfaces fail closed (404). */
+const STREAMS_OFF = true;
+const STREAM_SURFACES = new Set([
+  "ws stream",
+  "rest stream action",
+  "mcp stream_health",
+]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -463,8 +470,10 @@ const BUS_OFF_ROUTES = new Set([
   "PUT /api/v1/bus/reach",
   "DELETE /api/v1/bus/reach/:id",
 ]);
-/** A surface this world doesn't offer: a bus tool while the bus is off. */
-const notOffered = (s: Surface) => BUS_OFF && BUS_TOOL_SURFACES.has(s.name);
+/** A surface this world doesn't offer: a bus tool while the bus is off, or a stream surface while artifacts.streams is off. */
+const notOffered = (s: Surface) =>
+  (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a
@@ -1075,25 +1084,28 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
   afterAll(staleHealth);
   const SYNCED = ["orgOwner", "staleSynced"] as const;
 
-  describe.each(SURFACES.map((s) => ({ ...s })))("$name", (s) => {
-    it.concurrent.each([
-      ...SYNCED.map((c) => [c, "cookie and token"] as const),
-      ["staleSynced", "PAT"] as const,
-    ])(
-      "%s (%s)",
-      async (who, kind) => {
-        const cred =
-          kind === "PAT"
-            ? { ...w.creds[who], token: w.staleSyncedPat }
-            : w.creds[who];
-        const { got, exp } = await row(s, cred, (art) =>
-          expected("anonymous", art, s.action, s.via),
-        );
-        expect(got).toEqual(exp);
-      },
-      SLOW,
-    );
-  });
+  describe.each(SURFACES.filter((s) => !notOffered(s)).map((s) => ({ ...s })))(
+    "$name",
+    (s) => {
+      it.concurrent.each([
+        ...SYNCED.map((c) => [c, "cookie and token"] as const),
+        ["staleSynced", "PAT"] as const,
+      ])(
+        "%s (%s)",
+        async (who, kind) => {
+          const cred =
+            kind === "PAT"
+              ? { ...w.creds[who], token: w.staleSyncedPat }
+              : w.creds[who];
+          const { got, exp } = await row(s, cred, (art) =>
+            expected("anonymous", art, s.action, s.via),
+          );
+          expect(got).toEqual(exp);
+        },
+        SLOW,
+      );
+    },
+  );
 
   it("GET R.me: the org owner gets break_glass_required, a synced member a plain 401", async () => {
     const me = (cookie: string) =>
@@ -1159,7 +1171,9 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
     SLOW,
   );
   describe.each(
-    SURFACES.filter((x) => x.via === "rest").map((s) => ({ ...s })),
+    SURFACES.filter((x) => x.via === "rest" && !notOffered(x)).map((s) => ({
+      ...s,
+    })),
   )("break-glass session on $name", (s) => {
     it.concurrent(
       "is anonymous",

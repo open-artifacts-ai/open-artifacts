@@ -2040,7 +2040,8 @@ export async function transferArtifact(
       }),
       stmt(
         env.DB,
-        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null, slug = null
+        `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null, slug = null,
+          capabilities = json_remove(capabilities, '$.streams')
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
       ).bind(toUserId, id, user.id),
@@ -2252,6 +2253,7 @@ export async function transferPersonal(
   const move = stmt(
     env.DB,
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
+        capabilities = json_remove(capabilities, '$.streams'),
         slug = case when ?6 = 1 then null else slug end,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2
