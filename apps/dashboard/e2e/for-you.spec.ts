@@ -76,6 +76,33 @@ async function start(
   };
 }
 
+for (const width of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`ask row names the asker once at ${width} ${theme}`, async ({
+      page,
+    }) => {
+      const shot = await start(page, width, theme);
+      await bell(page).click();
+      const row = panel(page)
+        .first()
+        .locator('[data-for-you-item="ask:fyAskComment1"]');
+      await expect(
+        row.getByRole("button", {
+          name: "Ship the landing with the waitlist?",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        row.getByText('OA Manager asks · on "Open Artifacts Asks"', {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(row).not.toContainText(/OA Manager[\s\S]*OA Manager/);
+      await shot("ask-row");
+    });
+  }
+}
+
 const width = 1280;
 const theme = "light";
 test("mixed, Later and an answered ask at 1280 light", {

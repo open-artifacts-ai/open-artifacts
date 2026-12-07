@@ -4678,6 +4678,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...(h.caps?.includes(ADAPTER_CAPS.reach) ? [ADAPTER_CAPS.reach] : []),
           // #1856: a link_proof on this connection binds only its own agent.
           ...(h.caps?.includes(ADAPTER_CAPS.link) ? [ADAPTER_CAPS.link] : []),
+          ...(h.caps?.includes(ADAPTER_CAPS.linkOrigin)
+            ? [ADAPTER_CAPS.linkOrigin]
+            : []),
         ];
         return listed.length > 0 ? { caps: listed } : {};
       };

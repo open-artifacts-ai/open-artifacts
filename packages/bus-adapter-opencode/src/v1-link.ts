@@ -162,6 +162,7 @@ export function realConnect(
         ADAPTER_CAPS.follow,
         ADAPTER_CAPS.reach,
         ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
       ],
       ...(token !== undefined ? { bind_token: token } : {}),
       attest: start ? { proc_start: start } : {},

@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { procStartOf, TOOLS } from "@oa/bus-adapter-claude-code";
 import {
   cleanStatusLabel,
@@ -37,7 +37,7 @@ import {
   unfollowText,
 } from "@oa/bus-ipc";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import oa_bus, { copy } from "../assets/oa-bus.ts";
+import oa_bus, { copy, socketPath } from "../assets/oa-bus.ts";
 import { PI_EXTENSION } from "../src/index.ts";
 
 const src = readFileSync(PI_EXTENSION, "utf8");
@@ -219,6 +219,30 @@ describe("pi extension asset", () => {
     expect(src.split("\n")[0]).toMatch(/managed file/i);
   });
 
+  it("retries the proxy listener when the daemon connects after the bus directory appears", async () => {
+    home = join(home, "missing", "bus");
+    vi.stubEnv("OA_BUS_HOME", home);
+    const socket = join(
+      dirname(socketPath()),
+      `p${process.pid.toString(16)}.s`,
+    );
+    const p = fakePi();
+    oa_bus(p.pi as never);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await p.emit("session_start", ctx());
+      expect(existsSync(socket)).toBe(false);
+      mkdirSync(home, { recursive: true, mode: 0o700 });
+      await fakeDaemon(home);
+      await vi.advanceTimersByTimeAsync(3000);
+      // A self response fences the successful reconnect.
+      await p.call("self", {});
+      expect(existsSync(socket)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("registers the nine tools with the same JSON-Schema parameters as the MCP tools", () => {
     const p = fakePi();
     oa_bus(p.pi as never);
@@ -278,7 +302,15 @@ describe("pi extension asset", () => {
       pid: process.pid,
       cwd: "/work/repo",
       proposed_name: "My Pi",
-      caps: ["mailbox", "pending", "rename", "follow", "reach", "link"],
+      caps: [
+        "mailbox",
+        "pending",
+        "rename",
+        "follow",
+        "reach",
+        "link",
+        "link_origin",
+      ],
       attest: { proc_start: procStartOf(process.pid) },
     });
     // `TZ=UTC LC_ALL=C ps -o lstart=`: "Fri Oct 23 08:13:26 2026".
