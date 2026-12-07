@@ -343,26 +343,36 @@ describe("DocRoom (#1100 tag v5, ships unbound; the doc route binds DOC_ROOM lat
   }
 });
 
-describe("StreamHub v6 bridge (#1315)", () => {
-  const template = JSON.parse(
-    strip(
-      readFileSync(join(root, "apps/server/wrangler.template.jsonc"), "utf8"),
-    ),
-  );
-  for (const [name, config] of [
+describe("StreamHub (#1315 tag v6, shipped unbound in 0.372.3)", () => {
+  const read = (f: string) =>
+    JSON.parse(strip(readFileSync(join(root, "apps/server", f), "utf8")));
+  for (const [name, c] of [
     ["staging", env],
-    ["template", template],
+    ["template", read("wrangler.template.jsonc")],
+    ["test", read("wrangler.test.jsonc")],
   ] as const) {
-    it(`${name}: migrates StreamHub after v5 without binding it`, () => {
-      expect(config.migrations[4].tag).toBe("v5");
-      expect(config.migrations[5]).toEqual({
+    it(`${name}: tag v6 adds StreamHub after v5, and STREAM_HUB binds it`, () => {
+      const tags = c.migrations.map((m: { tag: string }) => m.tag);
+      expect(tags.slice(0, 6)).toEqual(["v1", "v2", "v3", "v4", "v5", "v6"]);
+      expect(c.migrations[5]).toEqual({
         tag: "v6",
         new_sqlite_classes: ["StreamHub"],
       });
-      // #1315 step 2 restores the binding after the unbound v6 release ships.
-      expect(config.durable_objects.bindings).not.toContainEqual(
-        expect.objectContaining({ class_name: "StreamHub" }),
-      );
+      expect(c.durable_objects.bindings).toContainEqual({
+        name: "STREAM_HUB",
+        class_name: "StreamHub",
+      });
+    });
+    it(`${name}: no migration deletes, renames or transfers StreamHub`, () => {
+      for (const m of c.migrations as Record<string, unknown>[])
+        for (const k of [
+          "deleted_classes",
+          "renamed_classes",
+          "transferred_classes",
+        ])
+          expect(JSON.stringify(m[k] ?? []), `${m.tag} ${k}`).not.toContain(
+            "StreamHub",
+          );
     });
   }
 });
