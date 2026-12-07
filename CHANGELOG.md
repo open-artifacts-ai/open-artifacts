@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.372.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.0...v0.372.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **github:** fence deferred App verification against newer state ([#3651](https://github.com/open-artifacts-ai/open-artifacts/issues/3651)) ([a88bfd5](https://github.com/open-artifacts-ai/open-artifacts/commit/a88bfd5ebccfa20f6d852250be6a0b4bfad1c8b1))
+
 ## [0.372.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.371.0...v0.372.0) (2026-12-07)
 
 
