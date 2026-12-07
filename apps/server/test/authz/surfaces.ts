@@ -1168,6 +1168,68 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/chat`],
     read((id) => `${A(id)}/chat`, 200),
   ),
+  // #4005: Legal E-Signing on Open Artifacts.
+  rest(
+    "signatures list",
+    "view",
+    [`GET ${ARTS}/signatures`],
+    read((id) => `${A(id)}/signatures`, 200),
+  ),
+  rest(
+    "signatures create",
+    "publish",
+    [`POST ${ARTS}/signatures`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature certificate",
+    "view",
+    [`GET ${ARTS}/signatures/:requestId/certificate`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/signatures/${BAD}/certificate`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature sign",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/sign`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/sign`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature decline",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/decline`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/decline`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature withdraw",
+    "delete",
+    [`POST ${ARTS}/signatures/:requestId/withdraw`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/withdraw`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   rest(
     "chat post",
     "comments.write",
@@ -3546,6 +3608,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /auth/unsubscribe/shares",
   "POST /auth/logout",
   "GET /auth/dev-login",
+  // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
+  "GET /.well-known/oa-signing.json",
   "ALL /__test/*",
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",

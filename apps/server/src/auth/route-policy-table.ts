@@ -1,4 +1,4 @@
-import type { ENV_FEATURE_FLAGS } from "@oa/shared";
+import type { ENV_FEATURE_FLAGS, RuntimeFlagKey } from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
 // The route, content and tool policy tables. No runtime imports, so Node
@@ -34,11 +34,13 @@ export type Policy =
       ctx?: { firstThumbnail?: boolean };
       /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
       planSharing?: true;
+      /** Quonfig runtime flag required for this route (404 when off, before authz). */
+      runtimeFlag?: RuntimeFlagKey;
     }
-  | { org: OrgAction; offWhen?: EnvFlag }
-  | { user: string }
-  | { public: string }
-  | { signed: string };
+  | { org: OrgAction; offWhen?: EnvFlag; runtimeFlag?: RuntimeFlagKey }
+  | { user: string; runtimeFlag?: RuntimeFlagKey }
+  | { public: string; runtimeFlag?: RuntimeFlagKey }
+  | { signed: string; runtimeFlag?: RuntimeFlagKey };
 
 const art = (
   action: PolicyAction,
@@ -60,6 +62,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /skill/:part": { public: "agent skill part" },
   "GET /upgrade.md": { public: "upgrade guide" },
   "GET /llms.txt": { public: "AI agent setup guide" },
+  // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
+  "GET /.well-known/oa-signing.json": {
+    public: "Ed25519 public signing keys (JWKS)",
+    runtimeFlag: "artifacts.esigning",
+  },
   "ALL /healthz": { public: "405" },
   "ALL /robots.txt": { public: "405" },
   "ALL /skill.md": { public: "405" },
@@ -431,6 +438,29 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // settings (or its own chat setting): the handler applies chat_off, and a
   // guest may read but never write.
   [`GET ${ARTS}/chat`]: art("comments.read"),
+  // #4005: Legal E-Signing on Open Artifacts (gated behind artifacts.esigning).
+  [`GET ${ARTS}/signatures`]: art("view", {
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`GET ${ARTS}/signatures/:requestId/certificate`]: art("view", {
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/sign`]: art("view", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/decline`]: art("view", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
+  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("delete", {
+    ...signedIn,
+    runtimeFlag: "artifacts.esigning",
+  }),
   [`POST ${ARTS}/chat/pictures`]: art("comments.write", { anon401: COMMENT }),
   [`PUT ${ARTS}/chat/pictures/:pictureId`]: {
     signed: "picture reservation signature",

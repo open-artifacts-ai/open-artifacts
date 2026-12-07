@@ -58,9 +58,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "ROUTE_POLICY [a74b5c78c899] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
+      "ROUTE_POLICY [59e62e57bdff] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [78e316b8f707] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
-      "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
     },
   },
   "billing/caps.ts": {
@@ -215,7 +215,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [f853b31ccd2d] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [96e3ec618d22] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -270,7 +270,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [aba071ee45c0] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [d68e45a2ebd9] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [1adaacf87d87] for (const t of entry.targets) { let v: unknown; if (...": 1,
       "memoryTargets [30f200b8c094] if (!entry) throw new Error(`memory guard: unclassifi...": 1,

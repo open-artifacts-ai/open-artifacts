@@ -100,6 +100,9 @@ export const SHAPE = {
   github_events: 5_000,
   github_app_config: 1,
   github_read_cache: 1_000,
+  signature_requests: 1_000,
+  signature_parties: 2_000,
+  signature_events: 5_000,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -127,6 +130,10 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  /** Signature request ids already written (signature_parties/events point at them). */
+  signatureRequests: string[];
+  /** Signature party ids already written (signature_events may point at them). */
+  signatureParties: { id: string; requestId: string }[];
 }
 
 export interface Rule {
@@ -1522,6 +1529,78 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  signature_requests: {
+    rows: (c) => c.count("signature_requests"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      const id = c.id("sr");
+      const t = c.time();
+      c.signatureRequests.push(id);
+      return {
+        id,
+        artifact_id: a.id,
+        owner_id: a.owner,
+        version: 1,
+        content_hash: i.toString(16).padStart(64, "0"),
+        status: "pending",
+        supersedes_id: null,
+        title: `Agreement ${i}`,
+        message: null,
+        consent_text_version: "2026-12-06-v1",
+        certificate_json: null,
+        certificate_sig: null,
+        certificate_kid: null,
+        created_at: t,
+        completed_at: null,
+        updated_at: t,
+      };
+    },
+  },
+  signature_parties: {
+    rows: (c) => c.count("signature_parties"),
+    row(i, c) {
+      const reqId = c.signatureRequests[i % c.signatureRequests.length];
+      if (!reqId) return null;
+      const id = c.id("sp");
+      c.signatureParties.push({ id, requestId: reqId });
+      return {
+        id,
+        request_id: reqId,
+        name: `Signer ${i}`,
+        email: `signer${i}@example.com`,
+        role: "signer",
+        org: null,
+        status: "pending",
+        signed_at: null,
+        signed_user_id: null,
+        auth_method: null,
+        typed_legal_name: null,
+        consent_accepted_at: null,
+        consent_ip_hash: null,
+        user_agent_hash: null,
+        created_at: c.time(),
+      };
+    },
+  },
+  signature_events: {
+    rows: (c) => c.count("signature_events"),
+    row(i, c) {
+      const party = c.signatureParties[i % c.signatureParties.length];
+      if (!party) return null;
+      const u = c.users[i % c.users.length];
+      return {
+        id: c.id("se"),
+        request_id: party.requestId,
+        party_id: party.id,
+        event_type: "request.created",
+        actor_id: u?.id ?? null,
+        actor_kind: "user",
+        metadata_json: null,
+        created_at: c.time(),
+      };
+    },
+  },
 };
 
 /** Tables with independent seed data. SQLite, D1 and triggers populate the rest. */
@@ -1601,6 +1680,8 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     artifacts: [],
     groups: [],
     busMachines: [],
+    signatureRequests: [],
+    signatureParties: [],
   };
 }
 

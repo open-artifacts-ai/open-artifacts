@@ -19,6 +19,7 @@ import { z } from "zod";
  * cards and the dedicated Decisions sidebar view (#2456).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
+ * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 
@@ -31,6 +32,7 @@ export const RUNTIME_FLAGS = [
   "auth.readonly_tokens",
   "asks.phase2",
   FLAG_SLUG_URLS,
+  "artifacts.esigning",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -48,6 +50,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "auth.readonly_tokens": false,
   "asks.phase2": false,
   "artifacts.slug_urls": false,
+  "artifacts.esigning": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -60,6 +63,7 @@ export const RuntimeFlagsSchema = z.object({
   "auth.readonly_tokens": z.boolean(),
   "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
+  "artifacts.esigning": z.boolean(),
 });
 
 /** `key` names a runtime flag. */
