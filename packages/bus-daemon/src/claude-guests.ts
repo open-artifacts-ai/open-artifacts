@@ -2,19 +2,23 @@ import { randomBytes } from "node:crypto";
 import {
   createReadStream,
   existsSync,
-  type FSWatcher,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
+import {
+  type WatchFallbackInfo,
+  type WatchFn,
+  type WatchHandle,
+  watchWithFallback,
+} from "./fs-watch.ts";
 import { readOwnFile } from "./own-file.ts";
 
 /**
@@ -292,6 +296,11 @@ export function watchUsedToolOf(
   transcript: string,
   prefixes: string[],
   waitMs: number,
+  watchOpts?: {
+    watchImpl?: WatchFn;
+    pollMs?: number;
+    onFallback?: (info: WatchFallbackInfo) => void;
+  },
 ): { promise: Promise<boolean>; cancel: () => void } {
   let cancelled = false;
   let stop: (() => void) | undefined;
@@ -311,7 +320,7 @@ export function watchUsedToolOf(
       let settled = false;
       let checking = false;
       let dirty = false;
-      const watchers: FSWatcher[] = [];
+      const watchers: WatchHandle[] = [];
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
@@ -353,18 +362,32 @@ export function watchUsedToolOf(
         }
       };
       const fileName = basename(real);
+      const commonWatchOpts = {
+        persistent: false,
+        ...(watchOpts?.watchImpl ? { watchImpl: watchOpts.watchImpl } : {}),
+        ...(watchOpts?.pollMs !== undefined
+          ? { pollMs: watchOpts.pollMs }
+          : {}),
+        ...(watchOpts?.onFallback ? { onFallback: watchOpts.onFallback } : {}),
+      };
       try {
-        const fw = watch(real, () => {
-          void recheck();
-        });
-        fw.on("error", () => {});
+        const fw = watchWithFallback(
+          real,
+          () => {
+            void recheck();
+          },
+          commonWatchOpts,
+        );
         watchers.push(fw);
       } catch {}
       try {
-        const dw = watch(dirname(real), (_ev, name) => {
-          if (name === null || name === fileName) void recheck();
-        });
-        dw.on("error", () => {});
+        const dw = watchWithFallback(
+          dirname(real),
+          (_ev, name) => {
+            if (name === null || name === fileName) void recheck();
+          },
+          commonWatchOpts,
+        );
         watchers.push(dw);
       } catch {}
       if (watchers.length === 0) {

@@ -2,12 +2,16 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
-  type FSWatcher,
   readFileSync,
   rmSync,
-  watch,
 } from "node:fs";
 import { basename, join } from "node:path";
+import {
+  type WatchFallbackInfo,
+  type WatchFn,
+  type WatchHandle,
+  watchWithFallback,
+} from "../fs-watch.ts";
 import { ReleaseError } from "./errors.ts";
 import { type FetchedRelease, fetchRelease } from "./fetch.ts";
 import {
@@ -98,6 +102,12 @@ export type UpdaterDeps = {
   fetch?: (version: string) => Promise<FetchedRelease>;
   verify?: (rel: FetchedRelease) => VerifiedRelease;
   every?: (fn: () => void, ms: number) => () => void;
+  /** #3880: injectable fs.watch implementation (tests). */
+  fsWatch?: WatchFn;
+  /** #3880: poll interval (ms) when fs.watch falls back to polling. */
+  watchPollMs?: number;
+  /** #3880: called when fs.watch hits EMFILE/ENOSPC and falls back to polling. */
+  onWatchFallback?: (info: WatchFallbackInfo) => void;
 };
 
 export type UpdateOutcome =
@@ -159,8 +169,8 @@ export class Updater {
   private stopTick: () => void = () => {};
   private working = false;
   private loginWas = false;
-  private loginWatch?: FSWatcher;
-  private activeFlagWatch?: FSWatcher;
+  private loginWatch?: WatchHandle;
+  private activeFlagWatch?: WatchHandle;
   private idleCheckPending = false;
   private retry?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
@@ -199,18 +209,30 @@ export class Updater {
     const flag = basename(loginFlagFile(this.d.home));
     // Login runs in another process. Watch its parent so unlink and recreation
     // of the flag are both visible for the lifetime of the daemon.
-    this.loginWatch = watch(this.d.home, { persistent: false }, (_, name) => {
-      if (
-        (name === flag || name === null) &&
-        this.loginWas &&
-        !this.d.loginActive()
-      ) {
-        this.idleCheckPending = true;
-        if (!this.working) void this.onIdle();
-      }
-    });
-    this.loginWatch.on("error", (error) =>
-      this.d.log(`update: login watcher: ${error.message}`),
+    this.loginWatch = watchWithFallback(
+      this.d.home,
+      (_, name) => {
+        if (
+          (name === flag || name === null) &&
+          this.loginWas &&
+          !this.d.loginActive()
+        ) {
+          this.idleCheckPending = true;
+          if (!this.working) void this.onIdle();
+        }
+      },
+      {
+        persistent: false,
+        ...(this.d.fsWatch ? { watchImpl: this.d.fsWatch } : {}),
+        ...(this.d.watchPollMs !== undefined
+          ? { pollMs: this.d.watchPollMs }
+          : {}),
+        ...(this.d.onWatchFallback
+          ? { onFallback: this.d.onWatchFallback }
+          : {}),
+        onError: (error) =>
+          this.d.log(`update: login watcher: ${error.message}`),
+      },
     );
     this.stopTick = (this.d.every ?? realEvery)(
       () => void this.tick(),
@@ -740,17 +762,24 @@ export class Updater {
     if (login) {
       if (this.loginWatch && !this.activeFlagWatch) {
         try {
-          this.activeFlagWatch = watch(
+          this.activeFlagWatch = watchWithFallback(
             loginFlagFile(this.d.home),
-            { persistent: false },
             () => {
               if (this.d.loginActive()) return;
               this.idleCheckPending = true;
               if (!this.working) void this.onIdle();
             },
-          );
-          this.activeFlagWatch.on("error", (error) =>
-            this.d.log(error.message),
+            {
+              persistent: false,
+              ...(this.d.fsWatch ? { watchImpl: this.d.fsWatch } : {}),
+              ...(this.d.watchPollMs !== undefined
+                ? { pollMs: this.d.watchPollMs }
+                : {}),
+              ...(this.d.onWatchFallback
+                ? { onFallback: this.d.onWatchFallback }
+                : {}),
+              onError: (error) => this.d.log(error.message),
+            },
           );
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
