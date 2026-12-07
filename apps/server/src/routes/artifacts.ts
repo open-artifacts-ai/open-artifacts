@@ -14,6 +14,8 @@ import {
   ListQuerySchema,
   MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
+  PdfExportInputSchema,
+  PdfPageFormatSchema,
   type PublishInput,
   PublishInputSchema,
   R,
@@ -39,6 +41,7 @@ import {
 import { jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -70,6 +73,11 @@ import {
 import { listFolderChildren } from "../services/folder-read.js";
 import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+  renderPdfExport,
+} from "../services/pdf-export.js";
 import { putExtractedText } from "../services/search.js";
 import {
   moveArtifact,
@@ -449,6 +457,92 @@ export function mountArtifacts(app: AppType): void {
       url: `${origin}${prefix}__view`,
       expiresAt: new Date(exp * 1000).toISOString(),
       version: v,
+    });
+  });
+
+  // #3996: mint a short-lived (2h) capability-scoped PDF download URL.
+  // Gated behind Quonfig flag `artifacts.pdf_export` (404 when off).
+  app.post(`${ARTIFACT}/pdf`, async (c) => {
+    const who = caller(c);
+    if (!(await isPdfExportEnabled(c.env, who, execCtx(c)))) throw notFound();
+    const id = idParam(c);
+    const buf = await readCapped(c, MAX_PATCH);
+    let raw: unknown = {};
+    if (buf.byteLength > 0) {
+      const text = utf8Decoder.decode(buf).trim();
+      if (text.length > 0) {
+        try {
+          raw = JSON.parse(text);
+        } catch {
+          throw new ApiError("bad_request", "Invalid JSON body");
+        }
+      }
+    }
+    const parsed = PdfExportInputSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    return c.json(
+      await mintPdfExport(
+        c.env,
+        who,
+        { id, ...parsed.data },
+        c.var.sessionEpoch,
+      ),
+    );
+  });
+
+  // #3996: capability-scoped PDF download (no session cookies needed; token
+  // binds id, version, format, landscape, exp, and optional viewer).
+  app.get(`${ARTIFACT}/pdf/download`, async (c) => {
+    const id = idParam(c);
+    const rl = c.env.RL_ANON;
+    if (!rl) {
+      if (c.env.ENVIRONMENT !== "dev")
+        throw new ApiError("storage_unavailable", "Rate limiter unavailable");
+    } else {
+      const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+      const [byIp, byArt] = await Promise.all([
+        rl.limit({ key: `pdf:ip:${ip}` }),
+        rl.limit({ key: `pdf:art:${id}` }),
+      ]);
+      if (!byIp.success || !byArt.success)
+        throw new ApiError(
+          "rate_limited",
+          "Too many PDF exports; try again in a minute",
+        );
+    }
+    const token = c.req.query("token") ?? "";
+    const vRaw = c.req.query("v") ?? "";
+    const formatRaw = c.req.query("format") ?? "Letter";
+    const landscapeRaw = c.req.query("landscape") ?? "0";
+    if (!token || !VERSION_NUM.test(vRaw)) throw notFound();
+    const formatParsed = PdfPageFormatSchema.safeParse(formatRaw);
+    if (!formatParsed.success) throw notFound();
+    if (landscapeRaw !== "0" && landscapeRaw !== "1") throw notFound();
+    const { bytes, filename } = await renderPdfExport(
+      c.env,
+      {
+        id,
+        version: Number(vRaw),
+        format: formatParsed.data,
+        landscape: landscapeRaw === "1",
+        token,
+      },
+      execCtx(c),
+    );
+    const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(bytes.byteLength),
+        "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
     });
   });
 

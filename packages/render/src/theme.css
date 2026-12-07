@@ -928,6 +928,18 @@
 /* ---------- Print ---------- */
 
 @media print {
+  :is(.oa-doc, .oa-code, .oa-pdf) {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  :is(.oa-doc, .oa-code, .oa-pdf),
+  :is(.oa-doc, .oa-code, .oa-pdf) * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
   .oa-doc {
     max-width: none;
     padding: 0;

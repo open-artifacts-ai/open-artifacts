@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.371.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.370.0...v0.371.0) (2026-12-07)
+
+
+### Features
+
+* **viewer:** auto-injected clean print CSS + download_pdf MCP tool ([#3996](https://github.com/open-artifacts-ai/open-artifacts/issues/3996)) ([#4011](https://github.com/open-artifacts-ai/open-artifacts/issues/4011)) ([416f4a4](https://github.com/open-artifacts-ai/open-artifacts/commit/416f4a4fabf8b148bbc4ddb68aa5975dda8aa017))
+
 ## [0.370.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.369.0...v0.370.0) (2026-12-07)
 
 

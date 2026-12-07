@@ -135,6 +135,13 @@ export const NO_REFERRER_PREFIXES: readonly string[] = [
   "/bus/links/confirm/",
   "/bus/reach/confirm/",
 ];
+/**
+ * Dynamic path patterns that carry a capability token in the query string and
+ * must never leak it via Referer (#3996).
+ */
+export const NO_REFERRER_PATTERNS: readonly RegExp[] = [
+  /^\/api\/v1\/artifacts\/[^/]+\/pdf\/download$/,
+];
 
 /**
  * `frameAncestors` (a pre-validated source list from frameOpts) replaces
@@ -166,7 +173,8 @@ export const appHostOpts = (
   coop: !COOP_EXEMPT.has(pathname),
   noReferrer:
     NO_REFERRER.has(pathname) ||
-    NO_REFERRER_PREFIXES.some((p) => pathname.startsWith(p)),
+    NO_REFERRER_PREFIXES.some((p) => pathname.startsWith(p)) ||
+    NO_REFERRER_PATTERNS.some((re) => re.test(pathname)),
 });
 
 /** `res` with the standard security headers; a copy when its headers are immutable. */
@@ -549,6 +557,8 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   // #3087 slice 7: removing one's own sign-in method (guests and capped callers keep managing their own account).
   ["DELETE", /^\/api\/v1\/me\/sign-in-methods\/[^/]+$/],
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
+  // #3996: minting a PDF download link is a read-shaped POST for any viewer.
+  ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pdf$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
   // #1291: revoking one's own bus machine (the route checks ownership).

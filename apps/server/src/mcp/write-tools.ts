@@ -39,6 +39,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
   "design_inspect",
+  "download_pdf",
   "get_folder",
   "suggest_folder",
   "list_artifacts",

@@ -106,10 +106,10 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // Folder, Design and signing surfaces default off in production.
+  // Folder, Design, PDF and signing surfaces default off in production.
   // This matrix proves their original role policies with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,design.enabled=true,artifacts.esigning=true",
+    "folders.enabled=true,design.enabled=true,artifacts.pdf_export=true,artifacts.esigning=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,

@@ -6,6 +6,7 @@ import {
   imageKind,
   isId,
   normalizePath,
+  PDF_EXPORT_FLAG,
   type Role,
   viewerPath,
 } from "@oa/shared";
@@ -22,11 +23,12 @@ import {
   type PhysicalFormat,
 } from "../db/artifact-format.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
 import { CONTENT_CSP } from "../http/middleware.js";
 import { cancelUnreadOnRefusal } from "../http/unread-body.js";
-import { injectRuntime } from "./inject.js";
+import { injectRuntime, PRINT_STYLE_TAG } from "./inject.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -301,6 +303,26 @@ const esc = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/'/g, "&#39;");
 
+const contentExecCtx = (c: Context<CEnv>) => {
+  try {
+    return c.executionCtx;
+  } catch {
+    return undefined;
+  }
+};
+
+async function isPrintCssEnabled(
+  c: Context<CEnv>,
+  viewer: ContentViewer | null,
+): Promise<boolean> {
+  const flags = await runtimeFlags(
+    c.env,
+    { id: viewer?.uid ?? "anon", role: "guest", email: "" },
+    contentExecCtx(c),
+  );
+  return flags[PDF_EXPORT_FLAG];
+}
+
 /**
  * Static renderer page for markdown/code/pdf/image; only escaped metadata
  * inline. An image page also carries oa-content-type (the entry's served
@@ -313,6 +335,7 @@ function renderPage(
   entry: string,
   format: Format,
   language: string | null,
+  printCss = false,
 ) {
   // An image page names the served type of its one file (the entry).
   const kind = format === "image" ? imageKind(entry) : null;
@@ -330,7 +353,7 @@ function renderPage(
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${oa.runtimeTag ?? ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${imageMeta}${oa.runtimeTag ?? ""}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -398,6 +421,7 @@ async function serveFile(
   contentType = e.contentType,
   download = false,
   image = false,
+  viewer: ContentViewer | null = null,
 ): Promise<Response> {
   const html = !image && !download && isHtml(contentType);
   const headers = new Headers({
@@ -413,13 +437,20 @@ async function serveFile(
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
     let runtimeTag: string | null;
+    let printCss: boolean;
     try {
-      ({ runtimeTag } = await loadOa(c.env));
+      [{ runtimeTag }, printCss] = await Promise.all([
+        loadOa(c.env),
+        isPrintCssEnabled(c, viewer),
+      ]);
     } catch (err) {
       await obj.body?.cancel().catch(() => {});
       throw err;
     }
-    return injectRuntime(new Response(obj.body, { headers }), runtimeTag);
+    const headTag = printCss
+      ? `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`
+      : runtimeTag;
+    return injectRuntime(new Response(obj.body, { headers }), headTag);
   }
   headers.set("Accept-Ranges", "bytes");
   const range = parseRange(c.req.header("range"), e.size);
@@ -593,11 +624,14 @@ async function serve(
         true,
       );
     }
-    return serveFile(c, e, cache, e.contentType, mode === "dl");
+    return serveFile(c, e, cache, e.contentType, mode === "dl", false, viewer);
   }
   if (format !== "html" && format !== "design") {
-    const oa = await loadOa(c.env);
-    const page = renderPage(oa, data.entry, format, data.language);
+    const [oa, printCss] = await Promise.all([
+      loadOa(c.env),
+      isPrintCssEnabled(c, viewer),
+    ]);
+    const page = renderPage(oa, data.entry, format, data.language, printCss);
     return new Response(page ?? RENDERER_MISSING, {
       status: page ? 200 : 503,
       headers: {
@@ -615,7 +649,7 @@ async function serve(
     });
   const e = data.files.get(entry);
   if (!e) throw notFound();
-  return serveFile(c, e, cache, "text/html");
+  return serveFile(c, e, cache, "text/html", false, false, viewer);
 }
 
 /**

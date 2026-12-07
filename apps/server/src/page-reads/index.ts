@@ -126,7 +126,12 @@ export {
   setThreadStatus,
   toggleCommentReactionInStore,
 } from "./threads.js";
-export { readableTitles } from "./titles.js";
+export {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+  readableTitles,
+} from "./titles.js";
 export {
   commitNativeVersion,
   copyPage,

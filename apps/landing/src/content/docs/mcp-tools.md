@@ -81,6 +81,7 @@ Search indexes each publish asynchronously, so a new version becomes searchable 
 ## Reading
 
 - `get_artifact`: metadata plus the content of a version, the latest by default.
+- `download_pdf`: exports an artifact (latest version by default, or a specific `version`) to PDF. Optional `format` (`"Letter"` or `"A4"`) and `landscape` (`true` or `false`). Returns a short-lived (2-hour) capability-scoped download URL bound to the artifact, version, paper format, and orientation, so private and team artifacts can be downloaded without making them public. Requires PDF export to be enabled on the instance.
 - `list_artifacts`: filter by owner, format, visibility, agent, or updated-since. Paginated. Pass `folderId` to list one folder instead: its folders first, then its pages.
 - `search_artifacts`: full-text search over title, description, and extracted text. A PDF is searchable by its text once someone who can edit it has opened it in the dashboard; before that, only by title and description. An image is searchable by its title and description only.
 - `get_folder`: a folder's name, your access to it, the path to it, and what is directly inside it.

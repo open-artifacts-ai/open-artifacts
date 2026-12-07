@@ -163,6 +163,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/uploads": { targets: ["body.artifactId"] },
   "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
   "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
+  "POST /api/v1/artifacts/:id/pdf": { exempt: READ_SHAPED },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
