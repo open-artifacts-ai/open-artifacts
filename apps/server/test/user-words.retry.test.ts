@@ -53,7 +53,7 @@ it("replays an interrupted D1 replacement on a cold alarm without another edit",
   const id = await page();
   const thread = await add(id, "original");
   const commentId = thread.comments[0]!.id;
-  await runInDurableObject(stub(id), (_i, s) => s.storage.deleteAlarm());
+  expect(await runDurableObjectAlarm(stub(id))).toBe(false);
   // Fail the insert after the delete in the D1 batch. Its rollback preserves the old keywords.
   await E.DB.prepare(
     "create trigger interrupt_words before insert on user_words when new.text='replacement' begin select raise(abort,'interrupted'); end",
@@ -91,6 +91,7 @@ it("replays an interrupted D1 replacement on a cold alarm without another edit",
       s.storage.sql.exec("select * from dirty_words").toArray(),
     ),
   ).toEqual([]);
+  expect(await runDurableObjectAlarm(cold)).toBe(false);
 });
 
 it("wakes after a comment commits even when the request stops before indexing", async () => {
@@ -123,6 +124,144 @@ it("wakes after a comment commits even when the request stops before indexing", 
   expect(await runDurableObjectAlarm(stub(id))).toBe(true);
   expect(await find(id, "before")).toEqual([]);
   expect(await find(id, "after")).toEqual(["after"]);
+});
+
+it("parks legacy dirty rows on an unnamed cold alarm until named backfill", async () => {
+  const id = await page();
+  const t = await add(id, "legacy");
+  await runInDurableObject(stub(id), async (_i, s) => {
+    s.storage.kv.delete("wordsArtifactId");
+    s.storage.sql.exec(
+      "insert into dirty_words values (?, ?)",
+      t.comments[0]!.id,
+      t.id,
+    );
+    await s.storage.setAlarm(Date.now() + 60_000);
+  });
+  await evictDurableObject(stub(id));
+  const ns = E.ARTIFACT_RUNTIME;
+  const cold = ns.get(ns.idFromString(ns.idFromName(id).toString()));
+  await runInDurableObject(cold, async (i, s) => {
+    // The test runner can retain the original name even on an idFromString stub.
+    const unnamed = vi.spyOn(s, "id", "get").mockReturnValue(ns.newUniqueId());
+    try {
+      await s.storage.deleteAlarm();
+      await i.alarm();
+    } finally {
+      unnamed.mockRestore();
+    }
+    expect(
+      s.storage.sql.exec("select * from dirty_words").toArray(),
+    ).toHaveLength(1);
+    expect(await s.storage.getAlarm()).toBeNull();
+  });
+  await evictDurableObject(cold);
+  await stub(id).backfillWords(100);
+  await runInDurableObject(stub(id), async (_i, s) => {
+    expect(s.storage.sql.exec("select * from dirty_words").toArray()).toEqual(
+      [],
+    );
+    expect(await s.storage.getAlarm()).toBeNull();
+  });
+});
+
+it("backs off across eviction, parks persistent failures, and resumes on named backfill", async () => {
+  const id = await page();
+  await E.DB.prepare(
+    "create trigger fail_retry before insert on user_words when new.text='stalled' begin select raise(abort,'unavailable'); end",
+  ).run();
+  try {
+    await add(id, "stalled");
+    for (const delay of [60_000, 120_000, 240_000, 480_000, null]) {
+      await evictDurableObject(stub(id));
+      const due = await runInDurableObject(stub(id), async (i, s) => {
+        const deadline = await s.storage.getAlarm();
+        if (deadline === null) throw new Error("Missing retry alarm");
+        i.now = () => deadline;
+        return deadline;
+      });
+      expect(await runDurableObjectAlarm(stub(id))).toBe(true);
+      await runInDurableObject(stub(id), async (i, s) => {
+        const next = delay === null ? null : due + delay;
+        expect(await s.storage.getAlarm()).toBe(next);
+        // An unrelated wake before the deadline (or after exhaustion) spends no attempt.
+        await i.alarm();
+        expect(await s.storage.getAlarm()).toBe(next);
+        expect(
+          s.storage.sql.exec("select * from dirty_words").toArray(),
+        ).toHaveLength(1);
+      });
+    }
+  } finally {
+    await E.DB.prepare("drop trigger fail_retry").run();
+  }
+  await stub(id).backfillWords(100);
+  expect(await find(id, "stalled")).toEqual(["stalled"]);
+  expect(await runDurableObjectAlarm(stub(id))).toBe(false);
+});
+
+it("resets the failure budget when an alarm drains a batch with more rows pending", async () => {
+  const id = await page();
+  await add(id, "healthy");
+  await runInDurableObject(stub(id), async (i, s) => {
+    const now = Date.now();
+    i.now = () => now;
+    s.storage.sql.exec(
+      "with recursive n(x) as (values(1) union all select x+1 from n where x<21) insert into dirty_words select x,'removed' from n",
+    );
+    s.storage.kv.put("wordsRetry", { failures: 4, due: now });
+    await i.alarm();
+    expect(
+      s.storage.sql.exec("select * from dirty_words").toArray(),
+    ).toHaveLength(1);
+    expect(s.storage.kv.get("wordsRetry")).toEqual({
+      failures: 0,
+      due: now + 60_000,
+    });
+    expect(await s.storage.getAlarm()).toBe(now + 60_000);
+  });
+  expect(await runDurableObjectAlarm(stub(id))).toBe(true);
+  expect(await runDurableObjectAlarm(stub(id))).toBe(false);
+});
+
+it("keeps a mutation's original deadline when an in-flight index job finishes", async () => {
+  const id = await page();
+  const t = await add(id, "before");
+  await runInDurableObject(stub(id), async (i, s) => {
+    const now = Date.now();
+    i.now = () => now;
+    await i.scheduleIndex(id, 1);
+    s.storage.sql.exec(
+      "insert into held_retry (id, due, attempts, since) values (1, ?, 0, 0)",
+      now + 600_000,
+    );
+    i.indexer = async () => {
+      const broadcast = vi
+        .spyOn(s, "getWebSockets")
+        .mockImplementationOnce(() => {
+          throw new Error("interrupted after commit");
+        });
+      try {
+        await expect(
+          i.commentsEdit({
+            threadId: t.id,
+            commentId: t.comments[0]!.id,
+            by: actor(),
+            typed: true,
+            body: "concurrent",
+          }),
+        ).rejects.toThrow("interrupted after commit");
+      } finally {
+        broadcast.mockRestore();
+      }
+      i.now = () => now + 10_000;
+    };
+    await s.storage.deleteAlarm();
+    await i.alarm();
+    expect(await s.storage.getAlarm()).toBe(now + 60_000);
+  });
+  expect(await runDurableObjectAlarm(stub(id))).toBe(true);
+  expect(await find(id, "concurrent")).toEqual(["concurrent"]);
 });
 
 it("updates keyword matches across held, releasing, allowed, re-held and unheld states", async () => {

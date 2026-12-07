@@ -234,6 +234,9 @@ export const SOCKET_TTL_SLACK_MS = 60_000;
 export const INDEX_DELAY_MS = LIMITS.indexDebounceMs;
 /** Index attempts per version before {evt:"index_failed"}. */
 export const INDEX_MAX_ATTEMPTS = 5;
+const WORD_RETRY_MS = 60_000;
+const WORD_MAX_FAILURES = 5;
+type WordRetry = { failures: number; due: number | null };
 /** Retry delay after the n-th failure (1-based): 10 s, 20 s, 40 s, 80 s. */
 export const indexBackoffMs = (n: number) => 10_000 * 2 ** (n - 1);
 /**
@@ -1774,10 +1777,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     );
   }
 
+  private wordArtifactId(): string | undefined {
+    return (
+      this.ctx.id.name ?? this.ctx.storage.kv.get<string>("wordsArtifactId")
+    );
+  }
+
   /** The artifact id this DO serves: the name it was addressed by. */
   private artifactId(): string {
-    const name =
-      this.ctx.id.name ?? this.ctx.storage.kv.get<string>("wordsArtifactId");
+    const name = this.wordArtifactId();
     if (!name) throw new Error("ArtifactRuntime needs a named id");
     return name;
   }
@@ -2079,10 +2087,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
         : null
       : await this.ctx.storage.get<string>("pushRecipient");
     if (recipient) return this.runPush(recipient);
-    if (this.wordsPending()) {
-      await this.armAt(this.now() + 60_000);
-      await this.syncWords(1);
-    }
+    const retry = this.wordRetry();
+    // Legacy dirty rows have no retry metadata. An unnamed cold object must
+    // wait for a named mutation or backfill to identify its D1 partition.
+    if (
+      this.wordsPending() &&
+      this.wordArtifactId() &&
+      (!retry ||
+        (retry.due !== null && (!retry.failures || retry.due <= this.now())))
+    )
+      await this.syncWords(1, true);
     const sockets = this.ctx.getWebSockets();
     const job = this.pendingIndex();
     // Gate off: no thumbnail bookkeeping at all (a job queued while it was
@@ -2090,9 +2104,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const thumbs = serverThumbnails(this.env);
     const thumb = thumbs ? this.pendingThumbnail() : null;
     const heldJob = this.pendingHeldRetry();
-    if (!job && !thumb && !heldJob && sockets.length === 0) return;
     const now = this.now();
-    let next = this.wordsPending() ? now + 60_000 : Number.POSITIVE_INFINITY;
+    let next = Number.POSITIVE_INFINITY;
     for (const ws of sockets) {
       const t = (ws.deserializeAttachment() as SocketMeta | null)?.t ?? 0;
       if (now - t >= SOCKET_TTL_MS - SOCKET_TTL_SLACK_MS) {
@@ -2145,8 +2158,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
         next,
         indexDue && pendingThumb.attempts === 0 ? this.now() : pendingThumb.due,
       );
+    // Mutations can commit and arm a retry while the jobs above await I/O.
+    if (this.wordArtifactId() && this.wordsPending())
+      next = Math.min(next, this.wordRetry()?.due ?? Number.POSITIVE_INFINITY);
     if (next !== Number.POSITIVE_INFINITY)
       await this.ctx.storage.setAlarm(next);
+    else if (!this.ctx.getWebSockets().length)
+      await this.ctx.storage.deleteAlarm();
   }
 
   /**
@@ -2205,7 +2223,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       retryAt,
       job.version,
     );
-    await this.ctx.storage.setAlarm(retryAt);
+    await this.armAt(retryAt);
     await this.ctx.storage.sync();
     let result: ThumbResult;
     try {
@@ -2418,13 +2436,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.commentRate.set(k, n);
   }
 
+  private wordRetry(): WordRetry | undefined {
+    return this.ctx.storage.kv.get<WordRetry>("wordsRetry");
+  }
+
   // Arm before the comment transaction: a reset after the local commit must not
   // leave a dirty row waiting for another request. A cold alarm may have no id.name.
   private async prepareWordMutation(): Promise<void> {
     this.ensureSchema();
     if (this.ctx.id.name && !this.ctx.storage.kv.get("wordsArtifactId"))
       this.ctx.storage.kv.put("wordsArtifactId", this.ctx.id.name);
-    await this.armAt(this.now() + 60_000);
+    const retry = this.wordRetry();
+    if (retry?.due != null && this.wordsPending()) return this.armAt(retry.due);
+    const due = this.now() + WORD_RETRY_MS;
+    this.ctx.storage.kv.put("wordsRetry", { failures: 0, due });
+    await this.armAt(due);
   }
 
   private async indexedWords<T>(result: T): Promise<T> {
@@ -2440,16 +2466,46 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   // A thread delete can retire 201 comments. A copy can add thousands: its remainder
   // drains in bounded alarm batches. The local queue survives an interrupted D1 write.
-  private async syncWords(maxBatches = 11): Promise<void> {
-    if (!this.wordsPending()) return;
+  private async syncWords(maxBatches = 11, fromAlarm = false): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
       try {
-        await flushWords(this.sql, this.env.DB, this.artifactId(), maxBatches);
+        if (this.wordsPending())
+          await flushWords(
+            this.sql,
+            this.env.DB,
+            this.artifactId(),
+            maxBatches,
+          );
       } catch (error) {
         // The authoritative comment already committed. A retry of add/reply would duplicate it.
         logError("user_words_index_failed", error, {
           objectId: this.ctx.id.toString(),
         });
+        if (fromAlarm) {
+          const failures = (this.wordRetry()?.failures ?? 0) + 1;
+          const due =
+            failures >= WORD_MAX_FAILURES
+              ? null
+              : this.now() + WORD_RETRY_MS * 2 ** (failures - 1);
+          this.ctx.storage.kv.put("wordsRetry", { failures, due });
+        }
+        return;
+      }
+      if (this.wordsPending()) {
+        // A whole batch committed. Give the remainder a fresh retry budget.
+        const due = this.now() + WORD_RETRY_MS;
+        this.ctx.storage.kv.put("wordsRetry", { failures: 0, due });
+        if (!fromAlarm) await this.armAt(due);
+      } else {
+        this.ctx.storage.kv.delete("wordsRetry");
+        if (
+          !fromAlarm &&
+          !this.pendingIndex() &&
+          !this.pendingHeldRetry() &&
+          !(serverThumbnails(this.env) && this.pendingThumbnail()) &&
+          this.ctx.getWebSockets().length === 0
+        )
+          await this.ctx.storage.deleteAlarm();
       }
     });
   }
