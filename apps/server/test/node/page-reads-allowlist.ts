@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "ROUTE_POLICY [2a53f7454804] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "ROUTE_POLICY [ca4809baf738] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
       "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
     },
   },
@@ -544,7 +544,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "<imports>": 4,
       agentCandidateSql: 1,
       agentViaSql: 2,
-      allocateVersion: 55,
+      allocateVersion: 54,
       artifactFilterConditions: 24,
       changedNotices: 2,
       copiedFromDescription: 2,

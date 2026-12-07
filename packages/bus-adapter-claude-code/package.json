@@ -11,6 +11,7 @@
     "./main": "./src/main.ts",
     "./codex": "./src/codex-main.ts",
     "./codex-proxy": "./src/codex-proxy-main.ts",
+    "./artifacts-proxy": "./src/artifacts-proxy-main.ts",
     "./antigravity": "./src/antigravity-main.ts",
     "./freehand": "./src/freehand-main.ts"
   },
