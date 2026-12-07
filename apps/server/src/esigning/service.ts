@@ -11,6 +11,7 @@ import {
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { authorizePage, type RequestCaller } from "../page-reads/index.js";
 import { listVersions, readVersionFile } from "../services/artifacts.js";
 import {
   canonicalJson,
@@ -136,7 +137,7 @@ export interface ManifestFileEntry {
  */
 async function computeVersionContentHash(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   artifactId: string,
   requestedVersion?: number,
 ): Promise<{
@@ -310,12 +311,13 @@ async function loadRequestWithParties(
 
 export async function createSignatureRequest(
   env: Env,
-  user: Member,
+  who: RequestCaller,
   artifactId: string,
   input: CreateSignatureRequestInput,
 ): Promise<SignatureRequestDto> {
-  const who = callerOf(user);
-  const { artifact } = await authorize(env, who, artifactId, "publish");
+  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
+  const { artifact } = await authorizePage(env, who, artifactId, "publish");
+  const user = who.user;
 
   // Deduplicate and normalize party emails.
   const seenEmails = new Set<string>();
@@ -608,15 +610,16 @@ export async function getSignatureCertificate(
 
 export async function signSignatureRequest(
   env: Env,
-  user: Member,
+  who: RequestCaller,
   authMethod: AuthMethod,
   artifactId: string,
   requestId: string,
   input: SignRequestInput,
   clientMeta: { ip?: string | null; userAgent?: string | null },
 ): Promise<{ request: SignatureRequestDto; completed: boolean }> {
-  const who = callerOf(user);
-  await authorize(env, who, artifactId, "view");
+  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
+  await authorizePage(env, who, artifactId, "view");
+  const user = who.user;
 
   const { request, parties } = await loadRequestWithParties(
     env,

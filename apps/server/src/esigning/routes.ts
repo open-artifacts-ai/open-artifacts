@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { caller, interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, requestCaller } from "../http/middleware.js";
 import type { AppType } from "../routes/index.js";
 import { publicSigningJwks } from "./keys.js";
 import {
@@ -72,10 +72,15 @@ export function mountEsigning(app: AppType): void {
   });
 
   app.post(SIGNATURES, async (c) => {
-    const user = requireUser(c);
+    requireUser(c);
     const artifactId = idParam(c, "id");
     const body = await jsonBody(c, CreateSignatureRequestSchema);
-    const created = await createSignatureRequest(c.env, user, artifactId, body);
+    const created = await createSignatureRequest(
+      c.env,
+      requestCaller(c),
+      artifactId,
+      body,
+    );
     return c.json({ request: created }, 201);
   });
 
@@ -88,7 +93,7 @@ export function mountEsigning(app: AppType): void {
   });
 
   app.post(`${SIGNATURE_REQ}/sign`, async (c) => {
-    const { user, authMethod } = requireHumanSession(c);
+    const { authMethod } = requireHumanSession(c);
     const artifactId = idParam(c, "id");
     const requestId = requestIdParam(c);
     const body = await jsonBody(c, SignRequestSchema);
@@ -97,7 +102,7 @@ export function mountEsigning(app: AppType): void {
     return c.json(
       await signSignatureRequest(
         c.env,
-        user,
+        requestCaller(c),
         authMethod,
         artifactId,
         requestId,
