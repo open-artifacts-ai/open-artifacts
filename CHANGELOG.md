@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.364.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.1...v0.364.0) (2026-12-07)
+
+
+### Features
+
+* **dashboard:** Sign-in page Microsoft/GitHub/Apple buttons & Settings toggles (Slice 3B) ([#4033](https://github.com/open-artifacts-ai/open-artifacts/issues/4033)) ([9cbc4cf](https://github.com/open-artifacts-ai/open-artifacts/commit/9cbc4cf16d3a48e0c7590356293b488689a49430))
+
 ## [0.363.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.0...v0.363.1) (2026-12-06)
 
 
