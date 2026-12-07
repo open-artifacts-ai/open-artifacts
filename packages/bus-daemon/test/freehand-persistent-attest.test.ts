@@ -31,6 +31,7 @@ import {
 import { devParts } from "../src/codex-attest.ts";
 import {
   classifyFreehandOaBusCommand,
+  type FreeHandListeningSocket,
   type FreeHandPersistentDeps,
   type FreeHandPersistentSpec,
   freehandMcpSocketCandidates,
@@ -139,6 +140,11 @@ const baseHello = (over: Partial<Hello> = {}): Hello => ({
   ...over,
 });
 
+function boundSockEntry(sockPath: string): FreeHandListeningSocket {
+  const st = lstatSync(sockPath, { bigint: true });
+  return { path: sockPath, inode: st.ino, dev: st.dev };
+}
+
 async function setupPersistentFixture(
   opts: {
     sessionId?: string;
@@ -186,6 +192,7 @@ async function setupPersistentFixture(
   const sockPath = candidates[0]?.path;
   if (!sockPath) throw new Error("expected at least one socket candidate");
   await bindUnixSocket(sockPath, opts.sockMode ?? 0o600);
+  const boundSock = boundSockEntry(sockPath);
 
   const daemonPid = 42000;
   const callerPid = 42001;
@@ -208,7 +215,7 @@ async function setupPersistentFixture(
       p === daemonPid
         ? { FREEHAND_HOME: fhHome, FREEHAND_SESSION: sessionDir }
         : null,
-    listeningUnixSockets: (p) => (p === daemonPid ? [sockPath] : []),
+    listeningUnixSockets: (p) => (p === daemonPid ? [boundSock] : []),
     ...(opts.tmpDir ? { tmpDirs: [opts.tmpDir] } : {}),
   };
 
@@ -493,74 +500,169 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
 
     const lsofOut = [
       "p42000",
+      // Path-only record (no TST=LISTEN, no inode) must be REFUSED
       "f4",
       "tunix",
       "n/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
       "f5",
       "tunix",
+      "i100005",
+      "TST=LISTEN",
       "n->0x1234abcd",
       "f6",
       "tunix",
+      "i100006",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/peer.sock->0x9999",
       "f7",
       "tREG",
+      "i100007",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/plain-file.sock",
       "f8",
       "tLINK",
+      "i100008",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/symlink.sock",
       "f9",
       "tFIFO",
+      "i100009",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/fifo.sock",
       "f10",
       "tDIR",
+      "i100010",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp",
       "f11",
       "tIPv4",
+      "i100011",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/ip.sock",
       "f12",
+      "i100012",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/missing-type.sock",
       "fcwd",
       "tunix",
+      "i100013",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/pseudo-fd.sock",
       "f13",
       "tunix",
+      "i100014",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/dgram.sock type=DGRAM",
       "f14",
       "tunix",
+      "i100015",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/seqpkt.sock type=SEQPACKET",
       "f15",
       "tunix",
       "PDGRAM",
+      "i100016",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/proto-dgram.sock",
       "f16",
       "tunix",
+      "i100017",
       "TST=ESTABLISHED",
       "n/Users/Jane Doe/.freehand/mcp/established.sock",
       "f17",
       "tunix",
+      "i100018",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/conn.sock (CONNECTED)",
       "f18",
       "tunix",
+      "i100019",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/gone.sock (deleted)",
+      // Inode without TST=LISTEN (even with literal " (LISTEN)" in pathname) must be REFUSED
+      "f20",
+      "tunix",
+      "D0x1000004",
+      "i100020",
+      "n/Users/Jane Doe/.freehand/mcp/inode-no-listen.sock",
+      "f21",
+      "tunix",
+      "D0x1000004",
+      "i100021",
+      "n/Users/Jane Doe/.freehand/mcp/spoofed-suffix.sock (LISTEN)",
+      // TST=LISTEN without inode, zero inode, malformed inode, or conflicting fields must be REFUSED
+      "f22",
+      "tunix",
+      "D0x1000004",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/listen-no-inode.sock",
+      "f23",
+      "tunix",
+      "i0",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/zero-inode.sock",
+      "f24",
+      "tunix",
+      "i100024",
+      "i100025",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/conflict-inode.sock",
+      "f25",
+      "tunix",
+      "i100026",
+      "TST=LISTEN",
+      "TST=ESTABLISHED",
+      "n/Users/Jane Doe/.freehand/mcp/conflict-state.sock",
+      "f26",
+      "tunix",
+      "D0x1000004",
+      "D0x1000005",
+      "i100027",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/conflict-dev.sock",
+      // Valid listening + inode records (with and without dev / inline suffix)
       "f19",
       "tunix",
       "D0x1000004",
       "i987654321",
       "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/annotated.sock type=STREAM (LISTEN)",
+      "f27",
+      "tunix",
+      "i123456789",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/listen-with-inode.sock",
       "p42001",
       "f4",
       "tunix",
+      "D0x1000004",
+      "i999999999",
+      "TST=LISTEN",
       "n/Users/Jane Doe/.freehand/mcp/other-pid.sock",
     ].join("\n");
     expect(parseLsofUnixSockets(lsofOut, 42000)).toEqual([
-      { path: "/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock" },
       {
         path: "/Users/Jane Doe/.freehand/mcp/annotated.sock",
         inode: 987654321n,
         dev: 0x1000004n,
       },
+      {
+        path: "/Users/Jane Doe/.freehand/mcp/listen-with-inode.sock",
+        inode: 123456789n,
+      },
     ]);
+    // Standalone path-only lsof record is explicitly refused
+    expect(
+      parseLsofUnixSockets(
+        [
+          "p42000",
+          "f4",
+          "tunix",
+          "n/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
+        ].join("\n"),
+        42000,
+      ),
+    ).toEqual([]);
 
     // Linux `ss -xlneHO` parser handles spaces, UTF-8, and adversarial path names
     const ssOut = [
@@ -888,7 +990,7 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
       expect(linuxProcArgv(process.pid)?.length).toBeGreaterThan(0);
       expect(linuxProcEnv(process.pid)).not.toBeNull();
 
-      // Synthetic /proc socket tests: ss verification + fallback duplicate-listener rejection
+      // Synthetic /proc socket tests: ss VFS correlation is mandatory (fails closed without ss)
       const synthProc = makeTempDir("oa-synth-sock-");
       mkdirSync(join(synthProc, "200", "fd"), { recursive: true });
       mkdirSync(join(synthProc, "net"), { recursive: true });
@@ -898,13 +1000,14 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
         [
           "Num       RefCount Protocol Flags    Type St Inode Path",
           `00000000: 00000002 00000000 00010000 0001 01 1001 ${sockPath}`,
-          `00000000: 00000002 00000000 00010000 0001 01 2002 ${sockPath}`,
         ].join("\n"),
       );
-      // Without `ss`, competing foreign listening inode 2002 at the same path fails closed
+      // Even with a single uncontested listening socket in /proc/net/unix, absence of `ss`
+      // fails closed (`null`) instead of skipping VFS inode correlation.
       expect(
         linuxListeningUnixSockets(200, synthProc, { ssOutput: null }),
-      ).toEqual([]);
+      ).toBeNull();
+      expect(linuxListeningUnixSockets(200, synthProc)).toBeNull();
       // With `ss`, exact socket inode missing from ss output is rejected
       expect(
         linuxListeningUnixSockets(200, synthProc, { ssOutput: "" }),
@@ -924,11 +1027,69 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
         },
       ]);
 
-      // Full attest() live Linux replacement attack:
-      // Bind real socket at expected path (`s1`, inode I1), unlink it, and hard-link a DIFFERENT
-      // mode-0600 real socket (`s2`, inode I2) at the exact same path. `/proc/net/unix` still lists
-      // only `s1` on `fx.sockPath`, yet `ss` VFS inode mismatch (`I1 !== I2`) rejects attestation.
+      // Full attest() live Linux replacement & no-ss fail-closed checks:
+      // Bind real socket at expected path (`s1`, inode I1), verify attest fails closed without `ss`
+      // or without `dev` for 32-bit VFS inodes, passes with live `ss`, and rejects once unlinked
+      // and replaced with a hard-linked mode-0600 socket (`s2`, inode I2).
       const fx = await setupPersistentFixture();
+      const fxSt = lstatSync(fx.sockPath, { bigint: true });
+      expect(
+        attest(baseHello({ pid: fx.callerPid }), {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: (p) => p === 41203,
+          procStart: () => "55555",
+          freehandPersistent: {
+            ...fx.persistent,
+            listeningUnixSockets: () =>
+              linuxListeningUnixSockets(process.pid, "/proc", {
+                ssOutput: null,
+              }),
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        reason:
+          "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
+      });
+      // 32-bit Linux VFS inode without device id also fails closed
+      expect(
+        attest(baseHello({ pid: fx.callerPid }), {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: (p) => p === 41203,
+          procStart: () => "55555",
+          freehandPersistent: {
+            ...fx.persistent,
+            listeningUnixSockets: () => [
+              {
+                path: fx.sockPath,
+                inode: fxSt.ino & 0xffffffffn,
+                inode32: true,
+              },
+            ],
+          },
+        }).ok,
+      ).toBe(false);
+      // Uncorrelated sockfs-only entry (missing filesystem `inode`) fails closed in matcher
+      expect(
+        attest(baseHello({ pid: fx.callerPid }), {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: (p) => p === 41203,
+          procStart: () => "55555",
+          freehandPersistent: {
+            ...fx.persistent,
+            listeningUnixSockets: () => [
+              {
+                path: fx.sockPath,
+                socketInode: "1001",
+              } as unknown as FreeHandListeningSocket,
+            ],
+          },
+        }).ok,
+      ).toBe(false);
+
       const realLinuxPersistent: FreeHandPersistentDeps = {
         ...fx.persistent,
         listeningUnixSockets: () => linuxListeningUnixSockets(process.pid),
@@ -1663,7 +1824,8 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       }).ok,
     ).toBe(false);
 
-    // 11. macOS inode/dev mismatch and mid-probe socket replacement are rejected
+    // 11. macOS requires positive LISTEN + inode correlation; rejects path-only,
+    // mismatched inode/dev, pre-probe replacement, and mid-probe replacement
     const fxMac = await setupPersistentFixture();
     const macSt = lstatSync(fxMac.sockPath, { bigint: true });
     const macRun = (
@@ -1685,6 +1847,43 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev }])
         .ok,
     ).toBe(true);
+    expect(macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino }]).ok).toBe(
+      true,
+    );
+    expect(
+      macRun((pid) =>
+        parseLsofUnixSockets(
+          [
+            `p${pid}`,
+            "f4",
+            "tunix",
+            `D0x${macSt.dev.toString(16)}`,
+            `i${macSt.ino.toString()}`,
+            "TST=LISTEN",
+            `n${fxMac.sockPath} type=STREAM (LISTEN)`,
+          ].join("\n"),
+          pid,
+        ),
+      ).ok,
+    ).toBe(true);
+    // Path-only lsof record (no TST=LISTEN, no inode) is refused end-to-end
+    expect(
+      macRun((pid) =>
+        parseLsofUnixSockets(
+          [`p${pid}`, "f4", "tunix", `n${fxMac.sockPath}`].join("\n"),
+          pid,
+        ),
+      ).ok,
+    ).toBe(false);
+    // Uncorrelated path-only entry / bare string is refused by matcher even with no swap
+    expect(
+      macRun(() => [
+        { path: fxMac.sockPath } as unknown as FreeHandListeningSocket,
+      ]).ok,
+    ).toBe(false);
+    expect(
+      macRun(() => [fxMac.sockPath as unknown as FreeHandListeningSocket]).ok,
+    ).toBe(false);
     expect(
       macRun(() => [
         { path: fxMac.sockPath, inode: macSt.ino + 1n, dev: macSt.dev },
@@ -1696,17 +1895,23 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       ]).ok,
     ).toBe(false);
 
-    // Mid-probe swap (when lsof omits inode/dev): caught by before/after (dev, ino) bracketing
+    // Mid-probe swap: caught by before/after (dev, ino) bracketing even if probe returns new inode
     const swapTarget = await bindUnixSocket(
       join(dirname(fxMac.sockPath), "swap.sock"),
       0o600,
     );
+    const swapSt = lstatSync(swapTarget, { bigint: true });
     expect(
       macRun(() => {
         rmSync(fxMac.sockPath);
         linkSync(swapTarget, fxMac.sockPath);
-        return [{ path: fxMac.sockPath }];
+        return [{ path: fxMac.sockPath, inode: swapSt.ino, dev: swapSt.dev }];
       }).ok,
+    ).toBe(false);
+    // Pre-probe swap: disk now holds `swapTarget`, while daemon's probe still reports original `macSt`
+    expect(
+      macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev }])
+        .ok,
     ).toBe(false);
   });
 
@@ -1768,6 +1973,9 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     await bindUnixSocket(sockA, 0o600);
     await bindUnixSocket(sockB, 0o600);
     await bindUnixSocket(artSockA, 0o600);
+    const entryA = boundSockEntry(sockA);
+    const entryB = boundSockEntry(sockB);
+    const entryArtA = boundSockEntry(artSockA);
 
     const daemonA = 5100;
     const callerA = 5101;
@@ -1814,9 +2022,9 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
         return null;
       },
       listeningUnixSockets: (p) => {
-        if (p === daemonA) return [sockA];
-        if (p === daemonB) return [sockB];
-        if (p === artDaemonA) return [artSockA];
+        if (p === daemonA) return [entryA];
+        if (p === daemonB) return [entryB];
+        if (p === artDaemonA) return [entryArtA];
         return [];
       },
     };
@@ -2165,6 +2373,8 @@ describe("runDaemon real attestation with detached freehand mcp _daemon", () => 
     )[0]?.path as string;
     await bindUnixSocket(busSock, 0o600);
     await bindUnixSocket(artSock, 0o600);
+    const busSockEntry = boundSockEntry(busSock);
+    const artSockEntry = boundSockEntry(artSock);
 
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const h = await daemonHarness({
@@ -2213,9 +2423,9 @@ describe("runDaemon real attestation with detached freehand mcp _daemon", () => 
               : null,
           listeningUnixSockets: (p) =>
             p === busDaemonPid
-              ? [busSock]
+              ? [busSockEntry]
               : p === artDaemonPid
-                ? [artSock]
+                ? [artSockEntry]
                 : [],
         },
       },

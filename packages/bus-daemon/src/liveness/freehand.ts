@@ -388,14 +388,15 @@ export type FreeHandSocketCandidate = {
 export type FreeHandListeningSocket = {
   path: string;
   /**
-   * Filesystem VFS inode (`lstat(path).ino`) when reported by the OS probe
-   * (Linux `ss -xlneHO` `UNIX_DIAG` `udiag_vfs_ino`, or `lsof -F i` when present).
+   * Filesystem VFS inode (`lstat(path).ino`) reported by the OS probe
+   * (Linux `ss -xlneHO` `UNIX_DIAG` `udiag_vfs_ino`, or `lsof -F i`).
+   * Required for on-disk socket correlation; entries lacking it fail closed.
    */
-  inode?: bigint;
+  inode: bigint;
   /**
    * True when `inode` is a 32-bit unsigned VFS inode (Linux
    * `struct unix_diag_vfs.udiag_vfs_ino` is `__u32`), compared against
-   * `st.ino & 0xffffffffn`.
+   * `st.ino & 0xffffffffn` (and requires `dev` alongside it).
    */
   inode32?: boolean;
   /**
@@ -421,10 +422,10 @@ export type FreeHandPersistentDeps = {
    * to the SHA-256 socket signature proof).
    */
   procEnv?: (pid: number) => Record<string, string> | null;
-  /** Override listing a PID's bound listening `AF_UNIX` sockets. */
+  /** Override listing a PID's bound listening `AF_UNIX` sockets (with VFS inode). */
   listeningUnixSockets?: (
     pid: number,
-  ) => readonly (string | FreeHandListeningSocket)[] | null;
+  ) => readonly FreeHandListeningSocket[] | null;
   /** Override fallback temp directories when `<fhHome>/mcp/<short>-<sig>.sock` exceeds 96 bytes. */
   tmpDirs?: readonly string[];
   /** Override fallback env used to expand auxiliary `${VAR}` when `procEnv` is unavailable. */
@@ -1188,21 +1189,15 @@ export function linuxProcEnv(
 
 /**
  * Parses listening `AF_UNIX` `SOCK_STREAM` sockets (`Type=0001`,
- * `Flags & 0x10000` `__SO_ACCEPTCON`, `St=01`) from Linux `/proc/net/unix`.
- * Returns both the entries whose sockfs inode belongs to `socketInodes` and a
- * table of every listening sockfs inode observed at each path (used to detect
- * duplicate/replaced listeners when `ss` is unavailable). Preserves spaces.
+ * `Flags & 0x10000` `__SO_ACCEPTCON`, `St=01`) from Linux `/proc/net/unix`
+ * whose sockfs inode belongs to `socketInodes`. Preserves spaces in paths.
  */
-export function parseProcNetUnixListeningEntries(
+function parseProcNetUnixListeningEntries(
   text: string,
   socketInodes: ReadonlySet<string>,
-): {
-  owned: Array<{ path: string; socketInode: string }>;
-  allByPath: Map<string, Set<string>>;
-} {
+): Array<{ path: string; socketInode: string }> {
   const owned: Array<{ path: string; socketInode: string }> = [];
-  const allByPath = new Map<string, Set<string>>();
-  if (socketInodes.size === 0) return { owned, allByPath };
+  if (socketInodes.size === 0) return owned;
   for (const raw of text.split("\n").slice(1)) {
     const line = raw.replace(/\r$/, "");
     if (!line) continue;
@@ -1221,20 +1216,13 @@ export function parseProcNetUnixListeningEntries(
       (flags & 0x10000) !== 0 &&
       state === 1 &&
       path.startsWith("/") &&
-      !path.includes("\0")
+      !path.includes("\0") &&
+      socketInodes.has(inode)
     ) {
-      let set = allByPath.get(path);
-      if (!set) {
-        set = new Set<string>();
-        allByPath.set(path, set);
-      }
-      set.add(inode);
-      if (socketInodes.has(inode)) {
-        owned.push({ path, socketInode: inode });
-      }
+      owned.push({ path, socketInode: inode });
     }
   }
-  return { owned, allByPath };
+  return owned;
 }
 
 /**
@@ -1246,7 +1234,7 @@ export function parseProcNetUnixListening(
   text: string,
   socketInodes: ReadonlySet<string>,
 ): string[] {
-  return parseProcNetUnixListeningEntries(text, socketInodes).owned.map(
+  return parseProcNetUnixListeningEntries(text, socketInodes).map(
     (e) => e.path,
   );
 }
@@ -1289,27 +1277,21 @@ export function parseSsUnixListeningVfs(
   return out;
 }
 
-function readLinuxSsUnixListening():
-  | { available: true; text: string }
-  | { available: false }
-  | null {
+function readLinuxSsUnixListening(): string | null {
   const ssBin = systemTool("ss");
   for (const args of [["-xlneHO"], ["-xlneH"]] as const) {
     try {
-      const text = execFileSync(ssBin, args, {
+      return execFileSync(ssBin, args, {
         encoding: "utf8",
         timeout: FREEHAND_PROC_TIMEOUT_MS,
         stdio: ["ignore", "pipe", "ignore"],
       });
-      return { available: true, text };
     } catch (e) {
       const err = e as NodeJS.ErrnoException & {
         status?: number | null;
         signal?: string | null;
       };
-      if (err.code === "ENOENT") {
-        return { available: false };
-      }
+      if (err.code === "ENOENT") return null;
       if (
         args[0] === "-xlneHO" &&
         err.status !== null &&
@@ -1327,11 +1309,10 @@ function readLinuxSsUnixListening():
 /**
  * Lists bound listening `AF_UNIX` `SOCK_STREAM` sockets held by `pid` on Linux,
  * verified via `/proc/<pid>/fd` + `/proc/net/unix` (`Type=0001`,
- * `Flags & 0x10000`, `St=01`). When `ss` (`iproute2` `NETLINK_SOCK_DIAG`) is
- * available, attaches each socket's kernel VFS `(inode, dev)` so unlinked and
- * replaced socket files at the same path are rejected. When `ss` is absent
- * (`ENOENT`) or inspecting a synthetic `procRoot`, rejects any path with a
- * competing non-owned listening sockfs inode in `/proc/net/unix`.
+ * `Flags & 0x10000`, `St=01`) and correlated with each socket's kernel VFS
+ * `(inode, dev)` via `ss` (`iproute2` `NETLINK_SOCK_DIAG` `UDIAG_SHOW_VFS`).
+ * Fails closed (`null`) when `ss` is absent or unavailable so unlinked and
+ * replaced socket files at the same path can never pass path-only matching.
  */
 export function linuxListeningUnixSockets(
   pid: number,
@@ -1359,68 +1340,30 @@ export function linuxListeningUnixSockets(
   } catch {
     return null;
   }
-  const { owned, allByPath } = parseProcNetUnixListeningEntries(
-    unixText,
-    inodes,
-  );
+  const owned = parseProcNetUnixListeningEntries(unixText, inodes);
   if (owned.length === 0) return [];
 
-  const ssRes =
+  const ssText =
     opts.ssOutput !== undefined
-      ? opts.ssOutput === null
-        ? ({ available: false } as const)
-        : ({ available: true, text: opts.ssOutput } as const)
+      ? opts.ssOutput
       : procRoot === "/proc"
         ? readLinuxSsUnixListening()
-        : ({ available: false } as const);
-  if (ssRes === null) return null;
+        : null;
+  if (ssText === null) return null;
 
-  if (ssRes.available) {
-    const ownedInodes = new Set(owned.map((e) => e.socketInode));
-    const vfsMap = parseSsUnixListeningVfs(ssRes.text, ownedInodes);
-    const out: FreeHandListeningSocket[] = [];
-    for (const entry of owned) {
-      const vfs = vfsMap.get(entry.socketInode);
-      if (!vfs || vfs.path !== entry.path) continue;
-      out.push({
-        path: entry.path,
-        socketInode: entry.socketInode,
-        inode: vfs.inode,
-        inode32: true,
-        dev: vfs.dev,
-      });
-    }
-    return out;
-  }
-
-  // Fallback when `ss` is not installed (or synthetic `procRoot`): reject any
-  // path where a competing listening sockfs inode (not held by `pid`) also
-  // claims the same canonical path.
-  const allByCanon = new Map<string, Set<string>>();
-  for (const [p, set] of allByPath) {
-    const key = canonicalSockPath(p) ?? p;
-    let merged = allByCanon.get(key);
-    if (!merged) {
-      merged = new Set<string>();
-      allByCanon.set(key, merged);
-    }
-    for (const ino of set) merged.add(ino);
-  }
+  const ownedInodes = new Set(owned.map((e) => e.socketInode));
+  const vfsMap = parseSsUnixListeningVfs(ssText, ownedInodes);
   const out: FreeHandListeningSocket[] = [];
   for (const entry of owned) {
-    const key = canonicalSockPath(entry.path) ?? entry.path;
-    const listeners = allByCanon.get(key);
-    let hasForeignListener = false;
-    if (listeners) {
-      for (const ino of listeners) {
-        if (!inodes.has(ino)) {
-          hasForeignListener = true;
-          break;
-        }
-      }
-    }
-    if (hasForeignListener) continue;
-    out.push({ path: entry.path, socketInode: entry.socketInode });
+    const vfs = vfsMap.get(entry.socketInode);
+    if (!vfs || vfs.path !== entry.path) continue;
+    out.push({
+      path: entry.path,
+      socketInode: entry.socketInode,
+      inode: vfs.inode,
+      inode32: true,
+      dev: vfs.dev,
+    });
   }
   return out;
 }
@@ -1430,13 +1373,14 @@ const LSOF_NON_LISTENING_STATE_SUFFIX =
   /\s+\((?:CONNECTED|ESTABLISHED|CLOSE|CLOSED|CLOSE_WAIT|CLOSING|LAST_ACK|FIN_WAIT_1|FIN_WAIT_2|SYN_SENT|SYN_RECV|TIME_WAIT|UNBOUND|BOUND)\)$/i;
 
 /**
- * Extracts bound/listening filesystem `AF_UNIX` stream sockets from
+ * Extracts listening filesystem `AF_UNIX` stream sockets from
  * `lsof -nP -a -p <pid> -U -F pftDiPTn`.
- * Strictly requires a numeric FD, explicit `tunix` file type (rejecting plain
- * files `tREG`, symlinks `tLINK`, FIFOs, dirs, IP sockets, and untyped entries),
- * rejects non-stream types/protocols, connected peer pointers (`->`), deleted
- * sockets, and non-`LISTEN` `TST=` states when reported, and preserves `inode`
- * (`i`) and `dev` (`D`) whenever `lsof` emits them.
+ * Fails closed unless a record carries a numeric FD, explicit `tunix` file
+ * type, positive `TST=LISTEN` kernel state, and a positive VFS inode (`i`).
+ * Rejects path-only records, literal `(LISTEN)` filename suffixes without
+ * `TST=LISTEN`, non-stream types/protocols, peer pointers (`->`), deleted
+ * sockets, non-`LISTEN` states, and malformed/conflicting fields; preserves
+ * `dev` (`D`) whenever emitted.
  */
 export function parseLsofUnixSockets(
   text: string,
@@ -1449,6 +1393,7 @@ export function parseLsofUnixSockets(
   let proto: string | undefined;
   let tpiState: string | undefined;
   let hasBadState = false;
+  let hasBadField = false;
   let inode: bigint | undefined;
   let dev: bigint | undefined;
   let name: string | undefined;
@@ -1459,13 +1404,14 @@ export function parseLsofUnixSockets(
     proto = undefined;
     tpiState = undefined;
     hasBadState = false;
+    hasBadField = false;
     inode = undefined;
     dev = undefined;
     name = undefined;
   };
 
   const flush = () => {
-    if (fd === undefined || name === undefined) {
+    if (fd === undefined || name === undefined || hasBadField) {
       resetFd();
       return;
     }
@@ -1487,7 +1433,8 @@ export function parseLsofUnixSockets(
     }
     if (
       hasBadState ||
-      (tpiState !== undefined && tpiState.toUpperCase() !== "LISTEN")
+      tpiState?.toUpperCase() !== "LISTEN" ||
+      inode === undefined
     ) {
       resetFd();
       return;
@@ -1497,11 +1444,10 @@ export function parseLsofUnixSockets(
       resetFd();
       return;
     }
-    if (path.endsWith(" (deleted)")) {
-      resetFd();
-      return;
-    }
-    if (LSOF_NON_LISTENING_STATE_SUFFIX.test(path)) {
+    if (
+      path.endsWith(" (deleted)") ||
+      LSOF_NON_LISTENING_STATE_SUFFIX.test(path)
+    ) {
       resetFd();
       return;
     }
@@ -1514,13 +1460,17 @@ export function parseLsofUnixSockets(
       }
       path = path.slice(0, typeSuffix.index);
     }
-    if (!path.startsWith("/") || path.endsWith(" (deleted)")) {
+    if (
+      !path.startsWith("/") ||
+      path.endsWith(" (deleted)") ||
+      LSOF_NON_LISTENING_STATE_SUFFIX.test(path)
+    ) {
       resetFd();
       return;
     }
     out.push({
       path,
-      ...(inode !== undefined ? { inode } : {}),
+      inode,
       ...(dev !== undefined ? { dev } : {}),
     });
     resetFd();
@@ -1546,15 +1496,32 @@ export function parseLsofUnixSockets(
         fd = val;
         break;
       case "t":
+        if (
+          fileType !== undefined &&
+          fileType.toLowerCase() !== val.toLowerCase()
+        ) {
+          hasBadField = true;
+        }
         fileType = val;
         break;
       case "P":
-        if (val.length > 0) proto = val;
+        if (val.length > 0) {
+          if (
+            proto !== undefined &&
+            proto.toUpperCase() !== val.toUpperCase()
+          ) {
+            hasBadField = true;
+          }
+          proto = val;
+        }
         break;
       case "T":
         if (val.startsWith("ST=")) {
           const st = val.slice(3);
-          if (tpiState !== undefined && tpiState !== st) {
+          if (
+            tpiState !== undefined &&
+            tpiState.toUpperCase() !== st.toUpperCase()
+          ) {
             hasBadState = true;
           }
           tpiState = st;
@@ -1562,16 +1529,37 @@ export function parseLsofUnixSockets(
         break;
       case "i":
         if (/^\d+$/.test(val)) {
-          inode = BigInt(val);
+          const parsedIno = BigInt(val);
+          if (
+            parsedIno === 0n ||
+            (inode !== undefined && inode !== parsedIno)
+          ) {
+            hasBadField = true;
+          } else {
+            inode = parsedIno;
+          }
+        } else {
+          hasBadField = true;
         }
         break;
       case "D":
         if (/^0x[0-9a-f]+$/i.test(val)) {
           const parsedDev = BigInt(val);
-          if (parsedDev !== 0n) dev = parsedDev;
+          if (parsedDev !== 0n) {
+            if (dev !== undefined && dev !== parsedDev) {
+              hasBadField = true;
+            } else {
+              dev = parsedDev;
+            }
+          }
+        } else if (val.length > 0) {
+          hasBadField = true;
         }
         break;
       case "n":
+        if (name !== undefined) {
+          hasBadField = true;
+        }
         name = val;
         break;
       default:
@@ -1707,9 +1695,13 @@ function listeningSocketMatchesDisk(
   disk: VerifiedDiskSocket,
 ): boolean {
   if (entryCanon !== disk.canonical) return false;
-  if (entry.inode !== undefined) {
-    const wantIno = entry.inode32 ? disk.ino & 0xffffffffn : disk.ino;
-    if (entry.inode !== wantIno) return false;
+  if (typeof entry.inode !== "bigint") return false;
+  if (entry.inode32) {
+    if (entry.dev === undefined || entry.inode !== (disk.ino & 0xffffffffn)) {
+      return false;
+    }
+  } else if (entry.inode <= 0n || entry.inode !== disk.ino) {
+    return false;
   }
   if (entry.dev !== undefined) {
     if (typeof entry.dev === "bigint") {
@@ -1785,8 +1777,9 @@ function verifySocketFileOnDisk(
  *    `FREEHAND_HOME` resolves to `fhHome`.
  * 5. `daemonPid` actively holds a listening `AF_UNIX` `SOCK_STREAM` socket at the
  *    exact expected `<short>-<sig>.sock` (or `> 96`-byte `fh-mcp-<uid>-<sig>.sock`)
- *    path for `sessionDir`, and that file is a real non-symlink mode-`0600` socket
- *    owned by the daemon's UID.
+ *    path for `sessionDir`, matched to the on-disk non-symlink mode-`0600` socket
+ *    by VFS inode (plus `dev` on Linux via `ss` and whenever reported by `lsof`
+ *    on macOS) and owned by the daemon's UID; fails closed without inode evidence.
  */
 export function verifyFreehandPersistentDaemon(opts: {
   callerPid: number;
@@ -1945,9 +1938,10 @@ export function verifyFreehandPersistentDaemon(opts: {
     entry: FreeHandListeningSocket;
     canon: string;
   }> = [];
-  for (const raw of listening) {
-    const entry: FreeHandListeningSocket =
-      typeof raw === "string" ? { path: raw } : raw;
+  for (const entry of listening) {
+    if (!entry || typeof entry !== "object" || typeof entry.path !== "string") {
+      continue;
+    }
     const canon = canonicalSockPath(entry.path);
     if (canon) listeningEntries.push({ entry, canon });
   }
