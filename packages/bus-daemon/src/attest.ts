@@ -28,6 +28,7 @@ import {
 } from "./codex-attest.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  defaultFreehandProcArgv,
   defaultFreehandProcUid,
   type FreeHandPersistentDeps,
   freehandHome,
@@ -36,6 +37,7 @@ import {
   freehandSessionLockPath,
   freehandSessionsDir,
   freehandUidMatches,
+  parseFreehandMcpDaemonArgv,
   readFreeHandSession,
   readFreeHandWebJson,
   verifyFreehandPersistentDaemon,
@@ -337,6 +339,25 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const procUid =
     persistentDeps.procUid ??
     ((pid: number) => defaultFreehandProcUid(pid, persistentDeps));
+  const rawProcArgv =
+    persistentDeps.procArgv ??
+    ((pid: number) => defaultFreehandProcArgv(pid, persistentDeps));
+  const argvCache = new Map<number, string[] | null>();
+  const cachedProcArgv = (pid: number): string[] | null => {
+    if (argvCache.has(pid)) return argvCache.get(pid) ?? null;
+    const argv = rawProcArgv(pid);
+    argvCache.set(pid, argv);
+    return argv;
+  };
+  const effectivePersistentDeps: FreeHandPersistentDeps = {
+    ...persistentDeps,
+    procArgv: cachedProcArgv,
+  };
+  const isDaemonPid = (pid: number): boolean => {
+    if (pid <= 1) return false;
+    const argv = cachedProcArgv(pid);
+    return argv !== null && parseFreehandMcpDaemonArgv(argv) !== null;
+  };
 
   const checkPersistent = () =>
     verifyFreehandPersistentDaemon({
@@ -346,7 +367,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
       sessionsDir: dir,
       sessionId: rec.id,
       sessionDir: rec.sessionDir,
-      deps: persistentDeps,
+      deps: effectivePersistentDeps,
     });
 
   if (rec.pid !== undefined) {
@@ -371,6 +392,41 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
       return { ok: false, reason: "FreeHand proc_start mismatch" };
     }
     if (chain.includes(rec.pid)) {
+      if (isDaemonPid(rec.pid)) {
+        return {
+          ok: false,
+          reason: "FreeHand session pid cannot be a persistent MCP daemon",
+        };
+      }
+      const verified = checkPersistent();
+      if (verified.state === "invalid") {
+        return { ok: false, reason: verified.reason };
+      }
+      if (verified.state === "ok") {
+        const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+        if (
+          expectedUid === undefined ||
+          !freehandUidMatches(procUid(rec.pid), expectedUid)
+        ) {
+          return {
+            ok: false,
+            reason: "FreeHand persistent MCP daemon uid mismatch",
+          };
+        }
+        return {
+          ok: true,
+          cwd: rec.cwd,
+          pid: rec.pid,
+          ...(verified.role === "artifacts" ? { linkOnly: true as const } : {}),
+        };
+      }
+      if (chain.some((pid) => isDaemonPid(pid))) {
+        return {
+          ok: false,
+          reason:
+            "FreeHand persistent MCP daemon is not a valid direct ancestor",
+        };
+      }
       return { ok: true, cwd: rec.cwd, pid: rec.pid };
     }
     const verified = checkPersistent();
@@ -382,6 +438,12 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     }
     if (verified.state === "invalid") {
       return { ok: false, reason: verified.reason };
+    }
+    if (rec.pid === verified.daemonPid || isDaemonPid(rec.pid)) {
+      return {
+        ok: false,
+        reason: "FreeHand session pid cannot be a persistent MCP daemon",
+      };
     }
     const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
     if (
@@ -402,39 +464,64 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   }
 
   // Older FreeHand without `pid` in session.json:
-  // 1. Direct ancestry to live loopback `web.json` server first so
-  // `freehandWebRefs` marks the session as Web-hosted even if a server child
-  // currently holds `session.lock`.
+  // Check persistent `_daemon` session binding FIRST — before accepting shared
+  // `web.pid` ancestry or ancestral `session.lock` — so Session B's `_daemon`
+  // running under the same `freehand web` server can never pass attestation for
+  // Session A, and so `_daemon`'s PID can never be attributed as liveness PID.
   const web = readFreeHandWebJson(fhHome, { isRunning: running });
-  if (web !== null && chain.includes(web.pid)) {
-    return { ok: true, cwd: rec.cwd, pid: web.pid, webHosted: true };
-  }
-
-  // 2. Direct ancestry to an active `<sessionDir>/.state/session.lock` holder.
-  const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
-    rec.sessionDir,
-    chain,
-  );
-  if (lockHolder !== null && running(lockHolder)) {
-    return { ok: true, cwd: rec.cwd, pid: lockHolder };
-  }
-
-  // 3. Detached `freehand mcp _daemon <server>` child (reparented after the
-  // spawning `freehand mcp tools/call` exits): verify the daemon binds this
-  // exact session, then bind liveness to an active same-UID `session.lock`
-  // holder (preferring `web.pid` when that holder descends from `web.pid`) or
-  // the live loopback `web.json` server.
   const verified = checkPersistent();
+  if (verified.state === "invalid") {
+    return { ok: false, reason: verified.reason };
+  }
+
   if (verified.state === "not_daemon") {
+    // Reject if the caller itself is `_daemon` or descends from `_daemon` beyond
+    // the max ancestor window, so it cannot bypass session binding via shared
+    // `web.pid` or an ancestral lock holder.
+    if (chain.some((pid) => isDaemonPid(pid))) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon is not a valid direct ancestor",
+      };
+    }
+
+    // 1. Direct non-daemon ancestry to live loopback `web.json` server first so
+    // `freehandWebRefs` marks the session as Web-hosted even if a server child
+    // currently holds `session.lock`.
+    if (web !== null && chain.includes(web.pid) && !isDaemonPid(web.pid)) {
+      return { ok: true, cwd: rec.cwd, pid: web.pid, webHosted: true };
+    }
+
+    // 2. Direct non-daemon ancestry to an active `<sessionDir>/.state/session.lock`
+    // holder, strictly excluding any `freehand mcp _daemon` PID.
+    const lockCandidates = chain.filter((pid) => pid > 1 && !isDaemonPid(pid));
+    const lockHolder =
+      lockCandidates.length > 0
+        ? (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
+            rec.sessionDir,
+            lockCandidates,
+          )
+        : null;
+    if (
+      lockHolder !== null &&
+      lockHolder > 1 &&
+      !isDaemonPid(lockHolder) &&
+      running(lockHolder)
+    ) {
+      return { ok: true, cwd: rec.cwd, pid: lockHolder };
+    }
+
     return {
       ok: false,
       reason:
         "FreeHand session has no pid and caller neither holds session lock nor descends from live web.json server",
     };
   }
-  if (verified.state === "invalid") {
-    return { ok: false, reason: verified.reason };
-  }
+
+  // 3. Verified `freehand mcp _daemon <server>` child (either still under
+  // `web.pid` / session lock holder or reparented after `freehand mcp` exits):
+  // bind liveness to a live same-UID non-daemon `web.json` server or
+  // `session.lock` holder (NEVER `verified.daemonPid` or any `_daemon`).
   const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
   if (expectedUid === undefined) {
     return {
@@ -444,8 +531,73 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   }
   const linkOnly =
     verified.role === "artifacts" ? { linkOnly: true as const } : {};
+  const webNonDaemon =
+    web !== null && web.pid !== verified.daemonPid && !isDaemonPid(web.pid)
+      ? web
+      : null;
   const webUidOk =
-    web !== null && freehandUidMatches(procUid(web.pid), expectedUid);
+    webNonDaemon !== null &&
+    freehandUidMatches(procUid(webNonDaemon.pid), expectedUid);
+
+  if (webNonDaemon !== null && chain.includes(webNonDaemon.pid)) {
+    if (!webUidOk) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon uid mismatch",
+      };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: webNonDaemon.pid,
+      webHosted: true,
+      ...linkOnly,
+    };
+  }
+
+  const nonDaemonAncestors = chain.filter(
+    (pid) =>
+      pid > 1 &&
+      pid !== hello.pid &&
+      pid !== verified.daemonPid &&
+      !isDaemonPid(pid),
+  );
+  if (nonDaemonAncestors.length > 0) {
+    const ancestralHolder = (
+      deps.freehandLockHolder ?? defaultFreehandLockHolder
+    )(rec.sessionDir, nonDaemonAncestors);
+    if (
+      ancestralHolder !== null &&
+      ancestralHolder > 1 &&
+      ancestralHolder !== hello.pid &&
+      ancestralHolder !== verified.daemonPid &&
+      !isDaemonPid(ancestralHolder) &&
+      running(ancestralHolder)
+    ) {
+      if (!freehandUidMatches(procUid(ancestralHolder), expectedUid)) {
+        return {
+          ok: false,
+          reason: "FreeHand persistent MCP daemon uid mismatch",
+        };
+      }
+      if (
+        webNonDaemon !== null &&
+        webUidOk &&
+        (ancestralHolder === webNonDaemon.pid ||
+          ancestorsFn(ancestralHolder).includes(webNonDaemon.pid))
+      ) {
+        return {
+          ok: true,
+          cwd: rec.cwd,
+          pid: webNonDaemon.pid,
+          webHosted: true,
+          ...linkOnly,
+        };
+      }
+      return { ok: true, cwd: rec.cwd, pid: ancestralHolder, ...linkOnly };
+    }
+  }
+
   const rawHolders = (
     deps.freehandLockHolders ??
     ((sd: string) =>
@@ -466,18 +618,20 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
       pid > 1 &&
       pid !== hello.pid &&
       pid !== verified.daemonPid &&
+      !isDaemonPid(pid) &&
       running(pid) &&
       freehandUidMatches(procUid(pid), expectedUid),
   );
-  if (web !== null && webUidOk) {
+  if (webNonDaemon !== null && webUidOk) {
     const webHolder = liveHolders.find(
-      (pid) => pid === web.pid || ancestorsFn(pid).includes(web.pid),
+      (pid) =>
+        pid === webNonDaemon.pid || ancestorsFn(pid).includes(webNonDaemon.pid),
     );
     if (webHolder !== undefined) {
       return {
         ok: true,
         cwd: rec.cwd,
-        pid: web.pid,
+        pid: webNonDaemon.pid,
         webHosted: true,
         ...linkOnly,
       };
@@ -489,7 +643,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     return {
       ok: true,
       cwd: rec.cwd,
-      pid: web.pid,
+      pid: webNonDaemon.pid,
       webHosted: true,
       ...linkOnly,
     };
@@ -498,7 +652,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   if (holder !== undefined) {
     return { ok: true, cwd: rec.cwd, pid: holder, ...linkOnly };
   }
-  if (web !== null && !webUidOk) {
+  if (webNonDaemon !== null && !webUidOk) {
     return {
       ok: false,
       reason: "FreeHand persistent MCP daemon uid mismatch",

@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -8,7 +10,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import {
   basename,
   dirname,
@@ -20,6 +22,8 @@ import {
 import { claudeProcStartOf } from "@oa/bus-adapter-claude-code";
 import { systemTool } from "@oa/bus-ipc";
 import { AgentRefSchema } from "@oa/bus-protocol";
+import { devParts } from "../codex-attest.ts";
+import { type GroupCheck, ownGroup, readOwnFile } from "../own-file.ts";
 import { isRunning } from "./claude.ts";
 
 export type FreeHandSessionRecord = {
@@ -350,6 +354,8 @@ const FREEHAND_PROC_TIMEOUT_MS = 1500;
 const FREEHAND_DAEMON_MAX_ANCESTOR_DEPTH = 4;
 const FREEHAND_SOCK_PATH_MAX_BYTES = 96;
 const FREEHAND_SERVER_NAME_MAX = 128;
+const FREEHAND_CONFIG_MAX_BYTES = 2 * 1024 * 1024;
+const MAC_USER_TMP_RE = /^\/private\/var\/folders\/[^/]+\/[^/]+\/T$/;
 
 const SAFE_NODE_BOOL_FLAGS = new Set([
   "--experimental-strip-types",
@@ -379,6 +385,28 @@ export type FreeHandSocketCandidate = {
   mcpDir?: string;
 };
 
+export type FreeHandListeningSocket = {
+  path: string;
+  /**
+   * Filesystem VFS inode (`lstat(path).ino`) when reported by the OS probe
+   * (Linux `ss -xlneHO` `UNIX_DIAG` `udiag_vfs_ino`, or `lsof -F i` when present).
+   */
+  inode?: bigint;
+  /**
+   * True when `inode` is a 32-bit unsigned VFS inode (Linux
+   * `struct unix_diag_vfs.udiag_vfs_ino` is `__u32`), compared against
+   * `st.ino & 0xffffffffn`.
+   */
+  inode32?: boolean;
+  /**
+   * Filesystem device (`lstat(path).dev`) when reported (`lsof -F D`, or Linux
+   * `ss -xlneHO` `dev:<hi>/<lo>`).
+   */
+  dev?: bigint | { hi: bigint; lo: bigint };
+  /** Linux sockfs inode from `/proc/<pid>/fd` + `/proc/net/unix`. */
+  socketInode?: string;
+};
+
 export type FreeHandPersistentDeps = {
   platform?: NodeJS.Platform;
   /** Override expected UID (defaults to `process.getuid?.()`). */
@@ -393,8 +421,10 @@ export type FreeHandPersistentDeps = {
    * to the SHA-256 socket signature proof).
    */
   procEnv?: (pid: number) => Record<string, string> | null;
-  /** Override listing a PID's bound listening `AF_UNIX` socket paths. */
-  listeningUnixSockets?: (pid: number) => string[] | null;
+  /** Override listing a PID's bound listening `AF_UNIX` sockets. */
+  listeningUnixSockets?: (
+    pid: number,
+  ) => readonly (string | FreeHandListeningSocket)[] | null;
   /** Override fallback temp directories when `<fhHome>/mcp/<short>-<sig>.sock` exceeds 96 bytes. */
   tmpDirs?: readonly string[];
   /** Override fallback env used to expand auxiliary `${VAR}` when `procEnv` is unavailable. */
@@ -403,6 +433,8 @@ export type FreeHandPersistentDeps = {
   busHome?: string;
   /** Override Linux `/proc` root for fixture tests. */
   procRoot?: string;
+  /** Override group-privacy check for `config.json` and temp-dir mode checks in tests. */
+  group?: GroupCheck;
 };
 
 export type FreeHandPersistentVerify =
@@ -612,8 +644,11 @@ const realpathOrResolve = (p: string): string => {
 
 /**
  * Reads and validates `<fhHome>/config.json`'s `mcp_servers[serverName]` entry
- * for persistent `oa-bus` attestation. Refuses symlinked `config.json`, cross-UID
- * files, non-persistent or HTTP entries, non-`oa-bus` commands, entries missing
+ * for persistent `oa-bus` attestation. Opens once with `O_NOFOLLOW | O_NONBLOCK`
+ * via `readOwnFile` and verifies owner, mode (refusing world-writable and
+ * shared-group-writable files), regular-file type, and size on the opened fd
+ * before reading from that same fd (no path TOCTOU). Also refuses non-persistent
+ * or HTTP entries, non-`oa-bus` commands, entries missing
  * `env.FREEHAND_SESSION === "${FREEHAND_SESSION}"`, and entries explicitly pinned
  * to a different `OA_BUS_HOME`.
  */
@@ -625,6 +660,7 @@ export function readFreeHandMcpServerSpec(
     busHome?: string;
     daemonEnv?: Record<string, string> | null;
     fallbackEnv?: Record<string, string | undefined>;
+    group?: GroupCheck;
   } = {},
 ): { ok: true; spec: FreeHandPersistentSpec } | { ok: false; reason: string } {
   const invalidEntry = {
@@ -634,22 +670,22 @@ export function readFreeHandMcpServerSpec(
   };
   if (!isValidServerName(serverName)) return invalidEntry;
   const cfgPath = join(fhHome, "config.json");
-  try {
-    const st = lstatSync(cfgPath);
-    if (st.isSymbolicLink() || !st.isFile()) return invalidEntry;
-    if (opts.expectedUid !== undefined && st.uid !== opts.expectedUid) {
-      return {
-        ok: false,
-        reason: "FreeHand persistent MCP daemon uid mismatch",
-      };
-    }
-  } catch {
-    return invalidEntry;
+  const own = readOwnFile(cfgPath, opts.expectedUid, {
+    allowGroupWrite: true,
+    maxBytes: FREEHAND_CONFIG_MAX_BYTES,
+    ...(opts.group !== undefined ? { group: opts.group } : {}),
+  });
+  if (own.state === "unsafe" && own.why === "belongs to another user") {
+    return {
+      ok: false,
+      reason: "FreeHand persistent MCP daemon uid mismatch",
+    };
   }
+  if (own.state !== "ok") return invalidEntry;
 
   let doc: unknown;
   try {
-    doc = JSON.parse(readFileSync(cfgPath, "utf8"));
+    doc = JSON.parse(own.text);
   } catch {
     return invalidEntry;
   }
@@ -822,6 +858,175 @@ export function freehandMcpSocketSignature(
 const stripTrailingSlash = (p: string): string =>
   p.length > 1 ? p.replace(/\/+$/, "") || "/" : p;
 
+type ProbedTempDir = {
+  canonical: string;
+  safe: boolean;
+  ownerPrivate: boolean;
+};
+
+function probeTempDir(
+  rawDir: string,
+  uid: number,
+  group: GroupCheck,
+): ProbedTempDir | null {
+  if (!rawDir || rawDir.includes("\0") || !isAbsolute(rawDir)) return null;
+  try {
+    const canonical = stripTrailingSlash(realpathSync(rawDir));
+    const st = statSync(canonical);
+    if (!st.isDirectory()) return null;
+    accessSync(canonical, constants.R_OK | constants.W_OK | constants.X_OK);
+    const isStickyRoot = st.uid === 0 && (st.mode & 0o1000) !== 0;
+    const isOwnerSafe =
+      st.uid === uid &&
+      (st.mode & 0o002) === 0 &&
+      ((st.mode & 0o020) === 0 ||
+        (st.gid === group.gid && group.isPrivate(st.gid)));
+    const ownerPrivate = st.uid === uid && (st.mode & 0o077) === 0;
+    return {
+      canonical,
+      safe: isStickyRoot || isOwnerSafe,
+      ownerPrivate,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether `canonDir` (already resolved via `realpathSync`) is a valid platform
+ * temp root matching Python `tempfile.gettempdir()` on POSIX.
+ * Rejects arbitrary directories (e.g. an attacker-supplied `TMPDIR=/home/...` or
+ * `/tmp/arbitrary-subdir`) unless `ownPrivateTmpSubdir` explicitly matches the
+ * bus daemon's own mode-`0700` user-owned temp subdir under `/tmp`, `/var/tmp`,
+ * or `/run/user/<uid>` (such as `libpam-tmpdir` `/tmp/user/<uid>`).
+ */
+export function isAllowedPlatformTempRoot(
+  canonDir: string,
+  platform: NodeJS.Platform,
+  uid: number,
+  ownPrivateTmpSubdir?: string | null,
+): boolean {
+  const dir = stripTrailingSlash(canonDir);
+  if (platform === "darwin") {
+    return (
+      dir === "/private/tmp" ||
+      dir === "/private/var/tmp" ||
+      MAC_USER_TMP_RE.test(dir)
+    );
+  }
+  if (
+    dir === "/tmp" ||
+    dir === "/var/tmp" ||
+    dir === "/usr/tmp" ||
+    dir === `/run/user/${uid}`
+  ) {
+    return true;
+  }
+  if (ownPrivateTmpSubdir) {
+    const own = stripTrailingSlash(ownPrivateTmpSubdir);
+    if (
+      dir === own &&
+      (own.startsWith("/tmp/") ||
+        own.startsWith("/var/tmp/") ||
+        own.startsWith(`/run/user/${uid}/`))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const PY_TEMP_ENV_KEYS = ["TMPDIR", "TEMP", "TMP"] as const;
+const POSIX_TEMP_DEFAULTS = ["/tmp", "/var/tmp", "/usr/tmp"] as const;
+
+function resolveFreehandTempDirs(
+  platform: NodeJS.Platform,
+  uid: number,
+  daemonEnv: Record<string, string> | null | undefined,
+  fallbackEnv: Record<string, string | undefined> | undefined,
+  group: GroupCheck,
+): string[] {
+  const ownEnv = fallbackEnv ?? process.env;
+  let ownEnvEntry: ProbedTempDir | null = null;
+  for (const key of PY_TEMP_ENV_KEYS) {
+    const raw = ownEnv[key];
+    if (!raw) continue;
+    const probed = probeTempDir(raw, uid, group);
+    if (probed) {
+      ownEnvEntry = probed;
+      break;
+    }
+  }
+  const ownPrivateTmpSubdir =
+    platform !== "darwin" &&
+    ownEnvEntry?.ownerPrivate &&
+    (ownEnvEntry.canonical.startsWith("/tmp/") ||
+      ownEnvEntry.canonical.startsWith("/var/tmp/") ||
+      ownEnvEntry.canonical.startsWith(`/run/user/${uid}/`))
+      ? ownEnvEntry.canonical
+      : null;
+
+  let defaultPosixRoot: string | null = null;
+  for (const def of POSIX_TEMP_DEFAULTS) {
+    const probed = probeTempDir(def, uid, group);
+    if (
+      probed?.safe &&
+      isAllowedPlatformTempRoot(probed.canonical, platform, uid, null)
+    ) {
+      defaultPosixRoot = probed.canonical;
+      break;
+    }
+  }
+
+  // When `daemonEnv` is available (mandatory on Linux), mirror Python
+  // `tempfile.gettempdir()` exactly: pick ONLY the first usable directory in
+  // `[TMPDIR, TEMP, TMP, /tmp, /var/tmp, /usr/tmp]`, and fail closed (`[]`) if
+  // the daemon's selected directory is relative, unsafe, or outside valid
+  // platform temp roots (never widening to a union or silently falling back).
+  if (daemonEnv !== null && daemonEnv !== undefined) {
+    for (const key of PY_TEMP_ENV_KEYS) {
+      const raw = daemonEnv[key];
+      if (!raw) continue;
+      if (raw.includes("\0") || !isAbsolute(raw)) return [];
+      const probed = probeTempDir(raw, uid, group);
+      if (!probed) continue;
+      if (
+        probed.safe &&
+        isAllowedPlatformTempRoot(
+          probed.canonical,
+          platform,
+          uid,
+          ownPrivateTmpSubdir,
+        )
+      ) {
+        return [probed.canonical];
+      }
+      return [];
+    }
+    return defaultPosixRoot ? [defaultPosixRoot] : [];
+  }
+
+  // When `daemonEnv` is unavailable (macOS without `/proc/<pid>/environ`),
+  // accept only the daemon's own validated platform user temp dir (e.g.
+  // `/private/var/folders/<xx>/<id>/T`) and the single POSIX default (`/private/tmp`).
+  const out: string[] = [];
+  if (
+    ownEnvEntry?.safe &&
+    isAllowedPlatformTempRoot(
+      ownEnvEntry.canonical,
+      platform,
+      uid,
+      ownPrivateTmpSubdir,
+    )
+  ) {
+    out.push(ownEnvEntry.canonical);
+  }
+  if (defaultPosixRoot && !out.includes(defaultPosixRoot)) {
+    out.push(defaultPosixRoot);
+  }
+  return out;
+}
+
 /**
  * Builds candidate Unix socket paths matching `freehand/mcp.py:_socket_path()`,
  * accounting for un-resolved vs `realpath` parent directories (e.g. macOS `/var`
@@ -834,13 +1039,16 @@ export function freehandMcpSocketCandidates(
   sessionDirs: readonly string[],
   uid: number,
   opts: {
+    platform?: NodeJS.Platform;
     daemonEnv?: Record<string, string> | null;
     fallbackEnv?: Record<string, string | undefined>;
     tmpDirs?: readonly string[];
+    group?: GroupCheck;
   } = {},
 ): FreeHandSocketCandidate[] {
   const short = serverName.replace(/[^A-Za-z0-9_.-]/gu, "_").slice(0, 20);
   const baseEnv = opts.daemonEnv ?? opts.fallbackEnv ?? process.env;
+  const platform = opts.platform ?? process.platform;
 
   const rootHomes = new Set<string>([stripTrailingSlash(fhHome)]);
   const resolvedFhHome = realpathOrResolve(fhHome);
@@ -859,19 +1067,33 @@ export function freehandMcpSocketCandidates(
     if (d && isAbsolute(d)) sDirs.add(stripTrailingSlash(d));
   }
 
-  const rawTmpDirs = opts.tmpDirs ?? [
-    opts.daemonEnv?.TMPDIR,
-    opts.daemonEnv?.TEMP,
-    opts.daemonEnv?.TMP,
-    tmpdir(),
-    "/tmp",
-  ];
-  const tmpDirs = new Set<string>();
-  for (const td of rawTmpDirs) {
-    if (typeof td === "string" && td.trim() && isAbsolute(td.trim())) {
-      tmpDirs.add(stripTrailingSlash(td.trim()));
+  let tmpDirs: string[] | null = null;
+  const getTmpDirs = (): readonly string[] => {
+    if (tmpDirs !== null) return tmpDirs;
+    if (opts.tmpDirs !== undefined) {
+      const explicit = new Set<string>();
+      for (const td of opts.tmpDirs) {
+        if (
+          typeof td === "string" &&
+          td.length > 0 &&
+          !td.includes("\0") &&
+          isAbsolute(td)
+        ) {
+          explicit.add(stripTrailingSlash(td));
+        }
+      }
+      tmpDirs = [...explicit];
+    } else {
+      tmpDirs = resolveFreehandTempDirs(
+        platform,
+        uid,
+        opts.daemonEnv,
+        opts.fallbackEnv,
+        opts.group ?? ownGroup(),
+      );
     }
-  }
+    return tmpDirs;
+  };
 
   const seen = new Set<string>();
   const out: FreeHandSocketCandidate[] = [];
@@ -892,7 +1114,7 @@ export function freehandMcpSocketCandidates(
       if (Buffer.byteLength(primary, "utf8") <= FREEHAND_SOCK_PATH_MAX_BYTES) {
         add({ path: primary, insideMcpDir: true, mcpDir });
       } else {
-        for (const td of tmpDirs) {
+        for (const td of getTmpDirs()) {
           add({
             path: join(td, `fh-mcp-${uid}-${sig}.sock`),
             insideMcpDir: false,
@@ -965,16 +1187,22 @@ export function linuxProcEnv(
 }
 
 /**
- * Extracts filesystem paths of listening `AF_UNIX` `SOCK_STREAM` sockets
- * (`Type=0001`, `Flags & 0x10000` `__SO_ACCEPTCON`, `St=01`) from Linux
- * `/proc/net/unix` matching `socketInodes`. Preserves spaces in paths.
+ * Parses listening `AF_UNIX` `SOCK_STREAM` sockets (`Type=0001`,
+ * `Flags & 0x10000` `__SO_ACCEPTCON`, `St=01`) from Linux `/proc/net/unix`.
+ * Returns both the entries whose sockfs inode belongs to `socketInodes` and a
+ * table of every listening sockfs inode observed at each path (used to detect
+ * duplicate/replaced listeners when `ss` is unavailable). Preserves spaces.
  */
-export function parseProcNetUnixListening(
+export function parseProcNetUnixListeningEntries(
   text: string,
   socketInodes: ReadonlySet<string>,
-): string[] {
-  if (socketInodes.size === 0) return [];
-  const out: string[] = [];
+): {
+  owned: Array<{ path: string; socketInode: string }>;
+  allByPath: Map<string, Set<string>>;
+} {
+  const owned: Array<{ path: string; socketInode: string }> = [];
+  const allByPath = new Map<string, Set<string>>();
+  if (socketInodes.size === 0) return { owned, allByPath };
   for (const raw of text.split("\n").slice(1)) {
     const line = raw.replace(/\r$/, "");
     if (!line) continue;
@@ -992,20 +1220,124 @@ export function parseProcNetUnixListening(
       type === 1 &&
       (flags & 0x10000) !== 0 &&
       state === 1 &&
-      socketInodes.has(inode) &&
-      path.startsWith("/")
+      path.startsWith("/") &&
+      !path.includes("\0")
     ) {
-      out.push(path);
+      let set = allByPath.get(path);
+      if (!set) {
+        set = new Set<string>();
+        allByPath.set(path, set);
+      }
+      set.add(inode);
+      if (socketInodes.has(inode)) {
+        owned.push({ path, socketInode: inode });
+      }
     }
+  }
+  return { owned, allByPath };
+}
+
+/**
+ * Extracts filesystem paths of listening `AF_UNIX` `SOCK_STREAM` sockets
+ * (`Type=0001`, `Flags & 0x10000` `__SO_ACCEPTCON`, `St=01`) from Linux
+ * `/proc/net/unix` matching `socketInodes`. Preserves spaces in paths.
+ */
+export function parseProcNetUnixListening(
+  text: string,
+  socketInodes: ReadonlySet<string>,
+): string[] {
+  return parseProcNetUnixListeningEntries(text, socketInodes).owned.map(
+    (e) => e.path,
+  );
+}
+
+/**
+ * Parses `ss -xlneHO` (Linux `NETLINK_SOCK_DIAG` `UNIX_DIAG` `UDIAG_SHOW_VFS`)
+ * output into a map from sockfs inode -> `{ path, inode, dev }`, where `inode`
+ * is `udiag_vfs_ino` (`__u32`, matching `lstat(path).ino & 0xffffffffn`) and
+ * `dev` is `dev:<hi>/<lo>`. Uses greedy path capture so adversarial pathnames
+ * containing `* 0` or `ino:` cannot spoof the trailing kernel fields.
+ */
+export function parseSsUnixListeningVfs(
+  text: string,
+  socketInodes: ReadonlySet<string>,
+): Map<
+  string,
+  { path: string; inode: bigint; dev: { hi: bigint; lo: bigint } }
+> {
+  const out = new Map<
+    string,
+    { path: string; inode: bigint; dev: { hi: bigint; lo: bigint } }
+  >();
+  if (socketInodes.size === 0) return out;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line.startsWith("u_str")) continue;
+    const m =
+      /^u_str\s+LISTEN\s+\d+\s+\d+\s+(\/.+)\s+(\d+)\s+\*\s+0\b[^\n]*?\bino:(\d+)\s+dev:(\d+)\/(\d+)(?:\s|$)/.exec(
+        line,
+      );
+    if (!m) continue;
+    const path = m[1] as string;
+    const sockInode = m[2] as string;
+    if (!socketInodes.has(sockInode) || path.includes("\0")) continue;
+    const vfsIno = BigInt(m[3] as string);
+    const hi = BigInt(m[4] as string);
+    const lo = BigInt(m[5] as string);
+    out.set(sockInode, { path, inode: vfsIno, dev: { hi, lo } });
   }
   return out;
 }
 
-/** Lists bound listening `AF_UNIX` `SOCK_STREAM` socket paths held by `pid` on Linux. */
+function readLinuxSsUnixListening():
+  | { available: true; text: string }
+  | { available: false }
+  | null {
+  const ssBin = systemTool("ss");
+  for (const args of [["-xlneHO"], ["-xlneH"]] as const) {
+    try {
+      const text = execFileSync(ssBin, args, {
+        encoding: "utf8",
+        timeout: FREEHAND_PROC_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      return { available: true, text };
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException & {
+        status?: number | null;
+        signal?: string | null;
+      };
+      if (err.code === "ENOENT") {
+        return { available: false };
+      }
+      if (
+        args[0] === "-xlneHO" &&
+        err.status !== null &&
+        err.status !== undefined &&
+        err.signal === null
+      ) {
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Lists bound listening `AF_UNIX` `SOCK_STREAM` sockets held by `pid` on Linux,
+ * verified via `/proc/<pid>/fd` + `/proc/net/unix` (`Type=0001`,
+ * `Flags & 0x10000`, `St=01`). When `ss` (`iproute2` `NETLINK_SOCK_DIAG`) is
+ * available, attaches each socket's kernel VFS `(inode, dev)` so unlinked and
+ * replaced socket files at the same path are rejected. When `ss` is absent
+ * (`ENOENT`) or inspecting a synthetic `procRoot`, rejects any path with a
+ * competing non-owned listening sockfs inode in `/proc/net/unix`.
+ */
 export function linuxListeningUnixSockets(
   pid: number,
   procRoot = "/proc",
-): string[] | null {
+  opts: { ssOutput?: string | null } = {},
+): FreeHandListeningSocket[] | null {
   const inodes = new Set<string>();
   try {
     const fdDir = join(procRoot, String(pid), "fd");
@@ -1021,24 +1353,232 @@ export function linuxListeningUnixSockets(
     return null;
   }
   if (inodes.size === 0) return [];
+  let unixText: string;
   try {
-    const unixText = readFileSync(join(procRoot, "net", "unix"), "utf8");
-    return parseProcNetUnixListening(unixText, inodes);
+    unixText = readFileSync(join(procRoot, "net", "unix"), "utf8");
   } catch {
     return null;
   }
+  const { owned, allByPath } = parseProcNetUnixListeningEntries(
+    unixText,
+    inodes,
+  );
+  if (owned.length === 0) return [];
+
+  const ssRes =
+    opts.ssOutput !== undefined
+      ? opts.ssOutput === null
+        ? ({ available: false } as const)
+        : ({ available: true, text: opts.ssOutput } as const)
+      : procRoot === "/proc"
+        ? readLinuxSsUnixListening()
+        : ({ available: false } as const);
+  if (ssRes === null) return null;
+
+  if (ssRes.available) {
+    const ownedInodes = new Set(owned.map((e) => e.socketInode));
+    const vfsMap = parseSsUnixListeningVfs(ssRes.text, ownedInodes);
+    const out: FreeHandListeningSocket[] = [];
+    for (const entry of owned) {
+      const vfs = vfsMap.get(entry.socketInode);
+      if (!vfs || vfs.path !== entry.path) continue;
+      out.push({
+        path: entry.path,
+        socketInode: entry.socketInode,
+        inode: vfs.inode,
+        inode32: true,
+        dev: vfs.dev,
+      });
+    }
+    return out;
+  }
+
+  // Fallback when `ss` is not installed (or synthetic `procRoot`): reject any
+  // path where a competing listening sockfs inode (not held by `pid`) also
+  // claims the same canonical path.
+  const allByCanon = new Map<string, Set<string>>();
+  for (const [p, set] of allByPath) {
+    const key = canonicalSockPath(p) ?? p;
+    let merged = allByCanon.get(key);
+    if (!merged) {
+      merged = new Set<string>();
+      allByCanon.set(key, merged);
+    }
+    for (const ino of set) merged.add(ino);
+  }
+  const out: FreeHandListeningSocket[] = [];
+  for (const entry of owned) {
+    const key = canonicalSockPath(entry.path) ?? entry.path;
+    const listeners = allByCanon.get(key);
+    let hasForeignListener = false;
+    if (listeners) {
+      for (const ino of listeners) {
+        if (!inodes.has(ino)) {
+          hasForeignListener = true;
+          break;
+        }
+      }
+    }
+    if (hasForeignListener) continue;
+    out.push({ path: entry.path, socketInode: entry.socketInode });
+  }
+  return out;
 }
 
-/** Extracts bound filesystem Unix socket paths from `lsof -nP -a -p <pid> -U -Fn`. */
-export function parseLsofUnixSockets(text: string): string[] {
-  const out: string[] = [];
+const LSOF_ALLOWED_PROTOS = new Set(["STREAM", "UNIX", "LOCAL"]);
+const LSOF_NON_LISTENING_STATE_SUFFIX =
+  /\s+\((?:CONNECTED|ESTABLISHED|CLOSE|CLOSED|CLOSE_WAIT|CLOSING|LAST_ACK|FIN_WAIT_1|FIN_WAIT_2|SYN_SENT|SYN_RECV|TIME_WAIT|UNBOUND|BOUND)\)$/i;
+
+/**
+ * Extracts bound/listening filesystem `AF_UNIX` stream sockets from
+ * `lsof -nP -a -p <pid> -U -F pftDiPTn`.
+ * Strictly requires a numeric FD, explicit `tunix` file type (rejecting plain
+ * files `tREG`, symlinks `tLINK`, FIFOs, dirs, IP sockets, and untyped entries),
+ * rejects non-stream types/protocols, connected peer pointers (`->`), deleted
+ * sockets, and non-`LISTEN` `TST=` states when reported, and preserves `inode`
+ * (`i`) and `dev` (`D`) whenever `lsof` emits them.
+ */
+export function parseLsofUnixSockets(
+  text: string,
+  expectedPid?: number,
+): FreeHandListeningSocket[] {
+  const out: FreeHandListeningSocket[] = [];
+  let currentPid: number | undefined;
+  let fd: string | undefined;
+  let fileType: string | undefined;
+  let proto: string | undefined;
+  let tpiState: string | undefined;
+  let hasBadState = false;
+  let inode: bigint | undefined;
+  let dev: bigint | undefined;
+  let name: string | undefined;
+
+  const resetFd = () => {
+    fd = undefined;
+    fileType = undefined;
+    proto = undefined;
+    tpiState = undefined;
+    hasBadState = false;
+    inode = undefined;
+    dev = undefined;
+    name = undefined;
+  };
+
+  const flush = () => {
+    if (fd === undefined || name === undefined) {
+      resetFd();
+      return;
+    }
+    if (expectedPid !== undefined && currentPid !== expectedPid) {
+      resetFd();
+      return;
+    }
+    if (!/^\d+$/.test(fd)) {
+      resetFd();
+      return;
+    }
+    if (fileType?.toLowerCase() !== "unix") {
+      resetFd();
+      return;
+    }
+    if (proto !== undefined && !LSOF_ALLOWED_PROTOS.has(proto.toUpperCase())) {
+      resetFd();
+      return;
+    }
+    if (
+      hasBadState ||
+      (tpiState !== undefined && tpiState.toUpperCase() !== "LISTEN")
+    ) {
+      resetFd();
+      return;
+    }
+    let path = name;
+    if (!path.startsWith("/") || path.includes("\0") || path.includes("->")) {
+      resetFd();
+      return;
+    }
+    if (path.endsWith(" (deleted)")) {
+      resetFd();
+      return;
+    }
+    if (LSOF_NON_LISTENING_STATE_SUFFIX.test(path)) {
+      resetFd();
+      return;
+    }
+    path = path.replace(/\s+\(LISTEN\)$/i, "");
+    const typeSuffix = /\s+type=([A-Za-z0-9_]+)$/i.exec(path);
+    if (typeSuffix) {
+      if ((typeSuffix[1] as string).toUpperCase() !== "STREAM") {
+        resetFd();
+        return;
+      }
+      path = path.slice(0, typeSuffix.index);
+    }
+    if (!path.startsWith("/") || path.endsWith(" (deleted)")) {
+      resetFd();
+      return;
+    }
+    out.push({
+      path,
+      ...(inode !== undefined ? { inode } : {}),
+      ...(dev !== undefined ? { dev } : {}),
+    });
+    resetFd();
+  };
+
   for (const raw of text.split("\n")) {
     const line = raw.replace(/\r$/, "");
-    if (!line.startsWith("n/")) continue;
-    const path = line.slice(1);
-    if (path.includes("->")) continue;
-    out.push(path);
+    if (!line) continue;
+    const tag = line[0];
+    const val = line.slice(1);
+    switch (tag) {
+      case "p": {
+        flush();
+        const parsed = Number(val);
+        currentPid =
+          /^\d+$/.test(val) && Number.isSafeInteger(parsed)
+            ? parsed
+            : undefined;
+        break;
+      }
+      case "f":
+        flush();
+        fd = val;
+        break;
+      case "t":
+        fileType = val;
+        break;
+      case "P":
+        if (val.length > 0) proto = val;
+        break;
+      case "T":
+        if (val.startsWith("ST=")) {
+          const st = val.slice(3);
+          if (tpiState !== undefined && tpiState !== st) {
+            hasBadState = true;
+          }
+          tpiState = st;
+        }
+        break;
+      case "i":
+        if (/^\d+$/.test(val)) {
+          inode = BigInt(val);
+        }
+        break;
+      case "D":
+        if (/^0x[0-9a-f]+$/i.test(val)) {
+          const parsedDev = BigInt(val);
+          if (parsedDev !== 0n) dev = parsedDev;
+        }
+        break;
+      case "n":
+        name = val;
+        break;
+      default:
+        break;
+    }
   }
+  flush();
   return out;
 }
 
@@ -1080,18 +1620,20 @@ function posixProcUid(pid: number): { ruid: number; euid: number } | null {
   return { ruid, euid };
 }
 
-function macListeningUnixSockets(pid: number): string[] | null {
+function macListeningUnixSockets(
+  pid: number,
+): FreeHandListeningSocket[] | null {
   try {
     const out = execFileSync(
       systemTool("lsof"),
-      ["-nP", "-a", "-p", String(pid), "-U", "-Fn"],
+      ["-nP", "-a", "-p", String(pid), "-U", "-F", "pftDiPTn"],
       {
         encoding: "utf8",
         timeout: FREEHAND_PROC_TIMEOUT_MS,
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
-    return parseLsofUnixSockets(out);
+    return parseLsofUnixSockets(out, pid);
   } catch (e) {
     const err = e as {
       status?: number | null;
@@ -1099,10 +1641,21 @@ function macListeningUnixSockets(pid: number): string[] | null {
       stdout?: unknown;
     };
     if (err.status === 1 && err.signal === null) {
-      return parseLsofUnixSockets(String(err.stdout ?? ""));
+      return parseLsofUnixSockets(String(err.stdout ?? ""), pid);
     }
     return null;
   }
+}
+
+/** Default per-PID argv reader matching `verifyFreehandPersistentDaemon`. */
+export function defaultFreehandProcArgv(
+  pid: number,
+  deps: Pick<FreeHandPersistentDeps, "platform" | "procRoot"> = {},
+): string[] | null {
+  const platform = deps.platform ?? process.platform;
+  return platform === "linux"
+    ? linuxProcArgv(pid, deps.procRoot)
+    : posixProcArgv(pid);
 }
 
 /** Default per-PID UID reader matching `verifyFreehandPersistentDaemon`. */
@@ -1117,7 +1670,7 @@ export function defaultFreehandProcUid(
 }
 
 function canonicalSockPath(p: string): string | null {
-  if (!isAbsolute(p)) return null;
+  if (!isAbsolute(p) || p.includes("\0")) return null;
   try {
     return join(realpathSync(dirname(p)), basename(p));
   } catch {
@@ -1125,31 +1678,90 @@ function canonicalSockPath(p: string): string | null {
   }
 }
 
+type VerifiedDiskSocket = {
+  canonical: string;
+  ino: bigint;
+  dev: bigint;
+};
+
+function linuxSsDevMatches(
+  reported: { hi: bigint; lo: bigint },
+  stDev: bigint,
+): boolean {
+  const dev32 = stDev & 0xffffffffn;
+  // iproute2 `ss` formats 32-bit `udiag_vfs_dev` (`new_encode_dev(s_dev)`) via
+  // Linux `kdev_t` MAJOR/MINOR (`>> 20`, `& 0xfffff`).
+  if (
+    reported.lo < 0x100000n &&
+    ((reported.hi << 20n) | reported.lo) === dev32
+  ) {
+    return true;
+  }
+  const { major, minor } = devParts(stDev);
+  return reported.hi === major && reported.lo === minor;
+}
+
+function listeningSocketMatchesDisk(
+  entry: FreeHandListeningSocket,
+  entryCanon: string,
+  disk: VerifiedDiskSocket,
+): boolean {
+  if (entryCanon !== disk.canonical) return false;
+  if (entry.inode !== undefined) {
+    const wantIno = entry.inode32 ? disk.ino & 0xffffffffn : disk.ino;
+    if (entry.inode !== wantIno) return false;
+  }
+  if (entry.dev !== undefined) {
+    if (typeof entry.dev === "bigint") {
+      if (entry.dev !== disk.dev) return false;
+    } else if (!linuxSsDevMatches(entry.dev, disk.dev)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function verifySocketFileOnDisk(
   cand: FreeHandSocketCandidate,
   expectedUid: number,
-): string | null {
+): VerifiedDiskSocket | null {
   try {
     if (cand.insideMcpDir && cand.mcpDir) {
       const dirSt = lstatSync(cand.mcpDir);
       if (
         dirSt.isSymbolicLink() ||
         !dirSt.isDirectory() ||
-        dirSt.uid !== expectedUid
+        dirSt.uid !== expectedUid ||
+        (dirSt.mode & 0o002) !== 0
       ) {
         return null;
       }
     }
-    const st = lstatSync(cand.path);
+    const parentReal = realpathSync(dirname(cand.path));
+    const canonical = join(parentReal, basename(cand.path));
+    const st = lstatSync(cand.path, { bigint: true });
     if (
       st.isSymbolicLink() ||
       !st.isSocket() ||
-      st.uid !== expectedUid ||
-      (st.mode & 0o077) !== 0
+      st.uid !== BigInt(expectedUid) ||
+      (st.mode & 0o077n) !== 0n
     ) {
       return null;
     }
-    return canonicalSockPath(cand.path);
+    if (canonical !== cand.path) {
+      const canonSt = lstatSync(canonical, { bigint: true });
+      if (
+        canonSt.isSymbolicLink() ||
+        !canonSt.isSocket() ||
+        canonSt.uid !== BigInt(expectedUid) ||
+        (canonSt.mode & 0o077n) !== 0n ||
+        canonSt.ino !== st.ino ||
+        canonSt.dev !== st.dev
+      ) {
+        return null;
+      }
+    }
+    return { canonical, ino: st.ino, dev: st.dev };
   } catch {
     return null;
   }
@@ -1188,11 +1800,7 @@ export function verifyFreehandPersistentDaemon(opts: {
   const deps = opts.deps ?? {};
   const platform = deps.platform ?? process.platform;
   const procArgv =
-    deps.procArgv ??
-    ((pid: number) =>
-      platform === "linux"
-        ? linuxProcArgv(pid, deps.procRoot)
-        : posixProcArgv(pid));
+    deps.procArgv ?? ((pid: number) => defaultFreehandProcArgv(pid, deps));
 
   let daemonPid: number | undefined;
   let serverName: string | null = null;
@@ -1281,38 +1889,17 @@ export function verifyFreehandPersistentDaemon(opts: {
     ...(deps.fallbackEnv !== undefined
       ? { fallbackEnv: deps.fallbackEnv }
       : {}),
+    ...(deps.group !== undefined ? { group: deps.group } : {}),
   });
   if (!specRead.ok) {
     return { state: "invalid", reason: specRead.reason };
   }
 
-  const listeningFn =
-    deps.listeningUnixSockets ??
-    ((pid: number) =>
-      platform === "linux"
-        ? linuxListeningUnixSockets(pid, deps.procRoot)
-        : macListeningUnixSockets(pid));
-  const listening = listeningFn(daemonPid);
-  if (!listening || listening.length === 0) {
-    return {
-      state: "invalid",
-      reason:
-        "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
-    };
-  }
-  const listeningCanonical = new Set<string>();
-  for (const p of listening) {
-    const c = canonicalSockPath(p);
-    if (c) listeningCanonical.add(c);
-  }
-  if (listeningCanonical.size === 0) {
-    return {
-      state: "invalid",
-      reason:
-        "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
-    };
-  }
-
+  const badSocket = {
+    state: "invalid" as const,
+    reason:
+      "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
+  };
   const sessionDirCandidates = [
     join(opts.fhHome, "sessions", opts.sessionId),
     join(opts.sessionsDir, opts.sessionId),
@@ -1326,23 +1913,66 @@ export function verifyFreehandPersistentDaemon(opts: {
     sessionDirCandidates,
     expectedUid,
     {
+      platform,
       daemonEnv,
       ...(deps.fallbackEnv !== undefined
         ? { fallbackEnv: deps.fallbackEnv }
         : {}),
       ...(deps.tmpDirs !== undefined ? { tmpDirs: deps.tmpDirs } : {}),
+      ...(deps.group !== undefined ? { group: deps.group } : {}),
     },
   );
+  const beforeDisk = new Map<string, VerifiedDiskSocket>();
+  for (const cand of candidates) {
+    const disk = verifySocketFileOnDisk(cand, expectedUid);
+    if (disk) beforeDisk.set(cand.path, disk);
+  }
+  if (beforeDisk.size === 0) {
+    return badSocket;
+  }
+
+  const listeningFn =
+    deps.listeningUnixSockets ??
+    ((pid: number) =>
+      platform === "linux"
+        ? linuxListeningUnixSockets(pid, deps.procRoot)
+        : macListeningUnixSockets(pid));
+  const listening = listeningFn(daemonPid);
+  if (!listening || listening.length === 0) {
+    return badSocket;
+  }
+  const listeningEntries: Array<{
+    entry: FreeHandListeningSocket;
+    canon: string;
+  }> = [];
+  for (const raw of listening) {
+    const entry: FreeHandListeningSocket =
+      typeof raw === "string" ? { path: raw } : raw;
+    const canon = canonicalSockPath(entry.path);
+    if (canon) listeningEntries.push({ entry, canon });
+  }
+  if (listeningEntries.length === 0) {
+    return badSocket;
+  }
+
   const matched = candidates.some((cand) => {
-    const canon = verifySocketFileOnDisk(cand, expectedUid);
-    return canon !== null && listeningCanonical.has(canon);
+    const before = beforeDisk.get(cand.path);
+    if (!before) return false;
+    const after = verifySocketFileOnDisk(cand, expectedUid);
+    if (
+      !after ||
+      after.canonical !== before.canonical ||
+      after.ino !== before.ino ||
+      after.dev !== before.dev
+    ) {
+      return false;
+    }
+    return listeningEntries.some(({ entry, canon }) =>
+      listeningSocketMatchesDisk(entry, canon, after),
+    );
   });
   if (!matched) {
-    return {
-      state: "invalid",
-      reason:
-        "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
-    };
+    return badSocket;
   }
 
   return {

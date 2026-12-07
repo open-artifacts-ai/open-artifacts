@@ -1,8 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -31,6 +35,7 @@ import {
   type FreeHandPersistentSpec,
   freehandMcpSocketCandidates,
   freehandMcpSocketSignature,
+  isAllowedPlatformTempRoot,
   linuxListeningUnixSockets,
   linuxProcArgv,
   linuxProcEnv,
@@ -39,6 +44,7 @@ import {
   parseFreehandMcpDaemonCommandLine,
   parseLsofUnixSockets,
   parseProcNetUnixListening,
+  parseSsUnixListeningVfs,
   readFreeHandMcpServerSpec,
 } from "../src/liveness/freehand.ts";
 import { daemonHarness, stopAll } from "./helpers.ts";
@@ -94,13 +100,15 @@ function writeSession(
 function writeConfig(
   fhHome: string,
   mcpServers: Record<string, unknown>,
+  mode = 0o600,
 ): void {
   mkdirSync(fhHome, { recursive: true });
-  writeFileSync(
-    join(fhHome, "config.json"),
-    JSON.stringify({ mcp_servers: mcpServers }, null, 2),
-    "utf8",
-  );
+  const cfgPath = join(fhHome, "config.json");
+  writeFileSync(cfgPath, JSON.stringify({ mcp_servers: mcpServers }, null, 2), {
+    encoding: "utf8",
+    mode,
+  });
+  chmodSync(cfgPath, mode);
 }
 
 const OA_BUS_SPEC: FreeHandPersistentSpec = {
@@ -486,15 +494,289 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
     const lsofOut = [
       "p42000",
       "f4",
+      "tunix",
       "n/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
       "f5",
+      "tunix",
       "n->0x1234abcd",
       "f6",
+      "tunix",
       "n/Users/Jane Doe/.freehand/mcp/peer.sock->0x9999",
+      "f7",
+      "tREG",
+      "n/Users/Jane Doe/.freehand/mcp/plain-file.sock",
+      "f8",
+      "tLINK",
+      "n/Users/Jane Doe/.freehand/mcp/symlink.sock",
+      "f9",
+      "tFIFO",
+      "n/Users/Jane Doe/.freehand/mcp/fifo.sock",
+      "f10",
+      "tDIR",
+      "n/Users/Jane Doe/.freehand/mcp",
+      "f11",
+      "tIPv4",
+      "n/Users/Jane Doe/.freehand/mcp/ip.sock",
+      "f12",
+      "n/Users/Jane Doe/.freehand/mcp/missing-type.sock",
+      "fcwd",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/pseudo-fd.sock",
+      "f13",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/dgram.sock type=DGRAM",
+      "f14",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/seqpkt.sock type=SEQPACKET",
+      "f15",
+      "tunix",
+      "PDGRAM",
+      "n/Users/Jane Doe/.freehand/mcp/proto-dgram.sock",
+      "f16",
+      "tunix",
+      "TST=ESTABLISHED",
+      "n/Users/Jane Doe/.freehand/mcp/established.sock",
+      "f17",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/conn.sock (CONNECTED)",
+      "f18",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/gone.sock (deleted)",
+      "f19",
+      "tunix",
+      "D0x1000004",
+      "i987654321",
+      "TST=LISTEN",
+      "n/Users/Jane Doe/.freehand/mcp/annotated.sock type=STREAM (LISTEN)",
+      "p42001",
+      "f4",
+      "tunix",
+      "n/Users/Jane Doe/.freehand/mcp/other-pid.sock",
     ].join("\n");
-    expect(parseLsofUnixSockets(lsofOut)).toEqual([
-      "/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
+    expect(parseLsofUnixSockets(lsofOut, 42000)).toEqual([
+      { path: "/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock" },
+      {
+        path: "/Users/Jane Doe/.freehand/mcp/annotated.sock",
+        inode: 987654321n,
+        dev: 0x1000004n,
+      },
     ]);
+
+    // Linux `ss -xlneHO` parser handles spaces, UTF-8, and adversarial path names
+    const ssOut = [
+      "u_str LISTEN 0 1 /home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock 101 * 0 <-> ino:555001 dev:0/66307 peers:",
+      "u_str LISTEN 0 1 /tmp/a * 0/99 * 0 <-> ino:1 dev:0/1.sock 102 * 0 <-> ino:777002 dev:259/3 peers: 888",
+      "u_dgr UNCONN 0 0 /tmp/dgram.sock 103 * 0 <-> ino:999 dev:0/66307",
+      "u_str LISTEN 0 1 /tmp/unowned.sock 999 * 0 <-> ino:111 dev:0/66307 peers:",
+    ].join("\n");
+    const parsedSs = parseSsUnixListeningVfs(
+      ssOut,
+      new Set(["101", "102", "103"]),
+    );
+    expect(parsedSs.get("101")).toEqual({
+      path: "/home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
+      inode: 555001n,
+      dev: { hi: 0n, lo: 66307n },
+    });
+    expect(parsedSs.get("102")).toEqual({
+      path: "/tmp/a * 0/99 * 0 <-> ino:1 dev:0/1.sock",
+      inode: 777002n,
+      dev: { hi: 259n, lo: 3n },
+    });
+    expect(parsedSs.has("103")).toBe(false);
+    expect(parsedSs.has("999")).toBe(false);
+  });
+
+  it("tightens >96-byte temp-socket fallback roots to valid platform temp dirs matching Python tempfile.gettempdir()", () => {
+    const longHome = `/tmp/${"a".repeat(85)}`;
+    const sDir = `${longHome}/sessions/s1`;
+    const sig = freehandMcpSocketSignature(OA_BUS_SPEC, {
+      FREEHAND_SESSION: sDir,
+    });
+    const uid = selfUid();
+
+    // Pure platform root rules
+    expect(isAllowedPlatformTempRoot("/tmp", "linux", 1000)).toBe(true);
+    expect(isAllowedPlatformTempRoot("/var/tmp", "linux", 1000)).toBe(true);
+    expect(isAllowedPlatformTempRoot("/run/user/1000", "linux", 1000)).toBe(
+      true,
+    );
+    expect(isAllowedPlatformTempRoot("/run/user/1001", "linux", 1000)).toBe(
+      false,
+    );
+    expect(isAllowedPlatformTempRoot("/tmp/attacker", "linux", 1000)).toBe(
+      false,
+    );
+    expect(isAllowedPlatformTempRoot("/home/user/tmp", "linux", 1000)).toBe(
+      false,
+    );
+    expect(isAllowedPlatformTempRoot("/dev/shm", "linux", 1000)).toBe(false);
+    expect(
+      isAllowedPlatformTempRoot(
+        "/tmp/user/1000",
+        "linux",
+        1000,
+        "/tmp/user/1000",
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedPlatformTempRoot(
+        "/home/user/tmp",
+        "linux",
+        1000,
+        "/home/user/tmp",
+      ),
+    ).toBe(false);
+    expect(isAllowedPlatformTempRoot("/private/tmp", "darwin", 501)).toBe(true);
+    expect(isAllowedPlatformTempRoot("/private/var/tmp", "darwin", 501)).toBe(
+      true,
+    );
+    expect(
+      isAllowedPlatformTempRoot(
+        "/private/var/folders/ab/cdef123456/T",
+        "darwin",
+        501,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedPlatformTempRoot(
+        "/private/var/folders/ab/cdef123456/evil",
+        "darwin",
+        501,
+      ),
+    ).toBe(false);
+    expect(isAllowedPlatformTempRoot("/Users/jane/tmp", "darwin", 501)).toBe(
+      false,
+    );
+
+    if (process.platform === "linux") {
+      // Unset TMPDIR in daemonEnv picks strictly the single POSIX default (/tmp), ignoring daemon's own fallback TMPDIR.
+      const ownSub = makeTempDir("oa-own-tmp-");
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: {},
+            fallbackEnv: { TMPDIR: ownSub },
+          },
+        ),
+      ).toEqual([
+        { path: `/tmp/fh-mcp-${uid}-${sig}.sock`, insideMcpDir: false },
+      ]);
+
+      // Explicit valid platform root follows Python TMPDIR > TEMP > TMP first-usable precedence (single root, not union).
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: "/var/tmp", TEMP: "/tmp" },
+            fallbackEnv: {},
+          },
+        ),
+      ).toEqual([
+        { path: `/var/tmp/fh-mcp-${uid}-${sig}.sock`, insideMcpDir: false },
+      ]);
+
+      // Attacker-controlled TMPDIR subdir (not matching daemon's own TMPDIR) fails closed with NO fallback to /tmp.
+      const attackerTmp = makeTempDir("oa-evil-tmp-");
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: attackerTmp },
+            fallbackEnv: {},
+          },
+        ),
+      ).toEqual([]);
+
+      // Relative TMPDIR fails closed instead of depending on daemon cwd.
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: "relative/tmp" },
+            fallbackEnv: {},
+          },
+        ),
+      ).toEqual([]);
+
+      // Non-existent TMPDIR is skipped just like Python tempfile.gettempdir(), landing on /tmp.
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: "/nonexistent/oa-fh-no-such-dir" },
+            fallbackEnv: {},
+          },
+        ),
+      ).toEqual([
+        { path: `/tmp/fh-mcp-${uid}-${sig}.sock`, insideMcpDir: false },
+      ]);
+
+      // Shared mode-0700 subdir under /tmp (e.g. libpam-tmpdir) works when BOTH daemon and _daemon use it,
+      // and is refused when world-writable or group-readable (0755).
+      const sharedTmp = makeTempDir("oa-shared-tmp-");
+      chmodSync(sharedTmp, 0o700);
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: sharedTmp },
+            fallbackEnv: { TMPDIR: sharedTmp },
+          },
+        ),
+      ).toEqual([
+        {
+          path: join(realpathSync(sharedTmp), `fh-mcp-${uid}-${sig}.sock`),
+          insideMcpDir: false,
+        },
+      ]);
+      chmodSync(sharedTmp, 0o755);
+      expect(
+        freehandMcpSocketCandidates(
+          longHome,
+          "oa_bus",
+          OA_BUS_SPEC,
+          [sDir],
+          uid,
+          {
+            platform: "linux",
+            daemonEnv: { TMPDIR: sharedTmp },
+            fallbackEnv: { TMPDIR: sharedTmp },
+          },
+        ),
+      ).toEqual([]);
+    }
   });
 
   it("reads synthetic /proc cmdline (keeping trailing empty arg), status Uid, environ, and session lock holders", () => {
@@ -592,15 +874,94 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
   });
 
   it.skipIf(process.platform !== "linux")(
-    "discovers a real bound AF_UNIX socket via live Linux /proc",
+    "discovers a real bound AF_UNIX socket with VFS inode via live Linux /proc + ss and rejects unlinked/replaced sockets",
     async () => {
       const dir = makeTempDir("oa-real-unix-");
       const sockPath = await bindUnixSocket(join(dir, "live.sock"), 0o600);
-      expect(linuxListeningUnixSockets(process.pid)).toContain(sockPath);
+      const st = lstatSync(sockPath, { bigint: true });
+      const live = linuxListeningUnixSockets(process.pid);
+      const match = live?.find((e) => e.path === sockPath);
+      expect(match).toBeDefined();
+      expect(match?.inode).toBe(st.ino & 0xffffffffn);
       const uid = selfUid();
       expect(linuxProcUid(process.pid)).toEqual({ ruid: uid, euid: uid });
       expect(linuxProcArgv(process.pid)?.length).toBeGreaterThan(0);
       expect(linuxProcEnv(process.pid)).not.toBeNull();
+
+      // Synthetic /proc socket tests: ss verification + fallback duplicate-listener rejection
+      const synthProc = makeTempDir("oa-synth-sock-");
+      mkdirSync(join(synthProc, "200", "fd"), { recursive: true });
+      mkdirSync(join(synthProc, "net"), { recursive: true });
+      symlinkSync("socket:[1001]", join(synthProc, "200", "fd", "4"));
+      writeFileSync(
+        join(synthProc, "net", "unix"),
+        [
+          "Num       RefCount Protocol Flags    Type St Inode Path",
+          `00000000: 00000002 00000000 00010000 0001 01 1001 ${sockPath}`,
+          `00000000: 00000002 00000000 00010000 0001 01 2002 ${sockPath}`,
+        ].join("\n"),
+      );
+      // Without `ss`, competing foreign listening inode 2002 at the same path fails closed
+      expect(
+        linuxListeningUnixSockets(200, synthProc, { ssOutput: null }),
+      ).toEqual([]);
+      // With `ss`, exact socket inode missing from ss output is rejected
+      expect(
+        linuxListeningUnixSockets(200, synthProc, { ssOutput: "" }),
+      ).toEqual([]);
+      // With `ss` reporting stale VFS inode for 1001, it is tagged and distinguishable from on-disk st.ino
+      expect(
+        linuxListeningUnixSockets(200, synthProc, {
+          ssOutput: `u_str LISTEN 0 1 ${sockPath} 1001 * 0 <-> ino:42 dev:0/66307 peers:`,
+        }),
+      ).toEqual([
+        {
+          path: sockPath,
+          socketInode: "1001",
+          inode: 42n,
+          inode32: true,
+          dev: { hi: 0n, lo: 66307n },
+        },
+      ]);
+
+      // Full attest() live Linux replacement attack:
+      // Bind real socket at expected path (`s1`, inode I1), unlink it, and hard-link a DIFFERENT
+      // mode-0600 real socket (`s2`, inode I2) at the exact same path. `/proc/net/unix` still lists
+      // only `s1` on `fx.sockPath`, yet `ss` VFS inode mismatch (`I1 !== I2`) rejects attestation.
+      const fx = await setupPersistentFixture();
+      const realLinuxPersistent: FreeHandPersistentDeps = {
+        ...fx.persistent,
+        listeningUnixSockets: () => linuxListeningUnixSockets(process.pid),
+      };
+      expect(
+        attest(baseHello({ pid: fx.callerPid }), {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: (p) => p === 41203,
+          procStart: () => "55555",
+          freehandPersistent: realLinuxPersistent,
+        }),
+      ).toEqual({ ok: true, cwd: "/tmp/work", pid: 41203 });
+
+      const decoySock = await bindUnixSocket(
+        join(dirname(fx.sockPath), "decoy.sock"),
+        0o600,
+      );
+      rmSync(fx.sockPath);
+      linkSync(decoySock, fx.sockPath);
+      expect(
+        attest(baseHello({ pid: fx.callerPid }), {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: (p) => p === 41203,
+          procStart: () => "55555",
+          freehandPersistent: realLinuxPersistent,
+        }),
+      ).toEqual({
+        ok: false,
+        reason:
+          "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
+      });
     },
   );
 });
@@ -1192,10 +1553,550 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
         "FreeHand persistent MCP server OA_BUS_HOME does not match this daemon",
     });
 
-    // 7. Symlinked config.json rejected
+    // 7. Symlinked config.json rejected (atomic O_NOFOLLOW)
     const symCfgHome = makeTempDir("fh-sc-");
     symlinkSync(join(cfgHome, "config.json"), join(symCfgHome, "config.json"));
     expect(readFreeHandMcpServerSpec(symCfgHome, "oa_bus").ok).toBe(false);
+
+    // 8. FIFO, directory, world-writable (0666), shared-group-writable (0664), and oversized config.json rejected
+    const fifoHome = makeTempDir("fh-fifo-");
+    execFileSync("mkfifo", [join(fifoHome, "config.json")]);
+    expect(readFreeHandMcpServerSpec(fifoHome, "oa_bus").ok).toBe(false);
+
+    const dirCfgHome = makeTempDir("fh-dircfg-");
+    mkdirSync(join(dirCfgHome, "config.json"));
+    expect(readFreeHandMcpServerSpec(dirCfgHome, "oa_bus").ok).toBe(false);
+
+    const modeHome = makeTempDir("fh-mode-");
+    const validServers = {
+      oa_bus: {
+        command: "oa-bus",
+        args: ["mcp", "freehand"],
+        persistent: true,
+        env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
+      },
+    };
+    const myGid = process.getgid?.() ?? 0;
+    writeConfig(modeHome, validServers, 0o666);
+    expect(readFreeHandMcpServerSpec(modeHome, "oa_bus").ok).toBe(false);
+
+    writeConfig(modeHome, validServers, 0o664);
+    expect(
+      readFreeHandMcpServerSpec(modeHome, "oa_bus", {
+        group: { gid: myGid, isPrivate: () => false },
+      }).ok,
+    ).toBe(false);
+    expect(
+      readFreeHandMcpServerSpec(modeHome, "oa_bus", {
+        group: { gid: myGid, isPrivate: () => true },
+      }).ok,
+    ).toBe(true);
+
+    writeConfig(modeHome, validServers, 0o644);
+    expect(readFreeHandMcpServerSpec(modeHome, "oa_bus").ok).toBe(true);
+
+    const bigHome = makeTempDir("fh-big-");
+    writeFileSync(
+      join(bigHome, "config.json"),
+      " ".repeat(2 * 1024 * 1024 + 16),
+      { mode: 0o600 },
+    );
+    expect(readFreeHandMcpServerSpec(bigHome, "oa_bus").ok).toBe(false);
+
+    // 9. Deterministic TOCTOU proof: swap config.json with a symlink to a different file AFTER
+    // openSync(O_NOFOLLOW) + fstatSync(fd) (inside group.isPrivate callback) and BEFORE readFileSync(fd).
+    // Because we read from the already-opened fd, the swapped target is completely ignored.
+    const toctouHome = makeTempDir("fh-toctou-");
+    const evilHome = makeTempDir("fh-evil-");
+    writeConfig(toctouHome, validServers, 0o664);
+    writeConfig(
+      evilHome,
+      {
+        oa_bus: {
+          command: "oa-bus",
+          args: ["mcp-artifacts"],
+          persistent: true,
+          env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
+        },
+      },
+      0o600,
+    );
+    const toctouRes = readFreeHandMcpServerSpec(toctouHome, "oa_bus", {
+      group: {
+        gid: myGid,
+        isPrivate: () => {
+          rmSync(join(toctouHome, "config.json"));
+          symlinkSync(
+            join(evilHome, "config.json"),
+            join(toctouHome, "config.json"),
+          );
+          return true;
+        },
+      },
+    });
+    expect(toctouRes).toMatchObject({ ok: true, spec: { role: "bus" } });
+    // Subsequent call now fails atomically on the symlink via ELOOP.
+    expect(readFreeHandMcpServerSpec(toctouHome, "oa_bus").ok).toBe(false);
+
+    // 10. Non-socket replacements: FIFO and directory at socket path are rejected
+    const fxFifoSock = await setupPersistentFixture();
+    rmSync(fxFifoSock.sockPath);
+    execFileSync("mkfifo", ["-m", "0600", fxFifoSock.sockPath]);
+    expect(
+      attest(baseHello({ pid: fxFifoSock.callerPid }), {
+        freehandHome: fxFifoSock.fhHome,
+        ancestors: () => [fxFifoSock.callerPid, fxFifoSock.daemonPid, 1],
+        isRunning: () => true,
+        procStart: () => "55555",
+        freehandPersistent: fxFifoSock.persistent,
+      }).ok,
+    ).toBe(false);
+    rmSync(fxFifoSock.sockPath);
+    mkdirSync(fxFifoSock.sockPath, { mode: 0o700 });
+    expect(
+      attest(baseHello({ pid: fxFifoSock.callerPid }), {
+        freehandHome: fxFifoSock.fhHome,
+        ancestors: () => [fxFifoSock.callerPid, fxFifoSock.daemonPid, 1],
+        isRunning: () => true,
+        procStart: () => "55555",
+        freehandPersistent: fxFifoSock.persistent,
+      }).ok,
+    ).toBe(false);
+
+    // 11. macOS inode/dev mismatch and mid-probe socket replacement are rejected
+    const fxMac = await setupPersistentFixture();
+    const macSt = lstatSync(fxMac.sockPath, { bigint: true });
+    const macRun = (
+      listeningUnixSockets: FreeHandPersistentDeps["listeningUnixSockets"],
+    ) =>
+      attest(baseHello({ pid: fxMac.callerPid }), {
+        freehandHome: fxMac.fhHome,
+        ancestors: () => [fxMac.callerPid, fxMac.daemonPid, 1],
+        isRunning: () => true,
+        procStart: () => "55555",
+        freehandPersistent: {
+          ...fxMac.persistent,
+          platform: "darwin",
+          procEnv: () => null,
+          listeningUnixSockets,
+        },
+      });
+    expect(
+      macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev }])
+        .ok,
+    ).toBe(true);
+    expect(
+      macRun(() => [
+        { path: fxMac.sockPath, inode: macSt.ino + 1n, dev: macSt.dev },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      macRun(() => [
+        { path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev + 1n },
+      ]).ok,
+    ).toBe(false);
+
+    // Mid-probe swap (when lsof omits inode/dev): caught by before/after (dev, ino) bracketing
+    const swapTarget = await bindUnixSocket(
+      join(dirname(fxMac.sockPath), "swap.sock"),
+      0o600,
+    );
+    expect(
+      macRun(() => {
+        rmSync(fxMac.sockPath);
+        linkSync(swapTarget, fxMac.sockPath);
+        return [{ path: fxMac.sockPath }];
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("checks persistent _daemon session binding BEFORE shared web.pid ancestry and blocks cross-session spoofing", async () => {
+    const fhHome = makeTempDir("fh-web-iso-");
+    const webPid = 5000;
+    const sessADir = writeSession(fhHome, "fh-sess-a", {
+      id: "fh-sess-a",
+      cwd: "/tmp/work-a",
+    });
+    const sessBDir = writeSession(fhHome, "fh-sess-b", {
+      id: "fh-sess-b",
+      cwd: "/tmp/work-b",
+    });
+    writeFileSync(
+      join(fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: webPid,
+      }),
+    );
+    writeConfig(fhHome, {
+      oa_bus: {
+        command: OA_BUS_SPEC.command,
+        args: OA_BUS_SPEC.args,
+        persistent: true,
+        env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
+      },
+      "open-artifacts": {
+        command: OA_ARTIFACTS_SPEC.command,
+        args: OA_ARTIFACTS_SPEC.args,
+        persistent: true,
+        env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
+      },
+    });
+    const uid = selfUid();
+    const sockA = freehandMcpSocketCandidates(
+      fhHome,
+      "oa_bus",
+      OA_BUS_SPEC,
+      [sessADir],
+      uid,
+    )[0]?.path as string;
+    const sockB = freehandMcpSocketCandidates(
+      fhHome,
+      "oa_bus",
+      OA_BUS_SPEC,
+      [sessBDir],
+      uid,
+    )[0]?.path as string;
+    const artSockA = freehandMcpSocketCandidates(
+      fhHome,
+      "open-artifacts",
+      OA_ARTIFACTS_SPEC,
+      [sessADir],
+      uid,
+    )[0]?.path as string;
+    await bindUnixSocket(sockA, 0o600);
+    await bindUnixSocket(sockB, 0o600);
+    await bindUnixSocket(artSockA, 0o600);
+
+    const daemonA = 5100;
+    const callerA = 5101;
+    const daemonB = 5200;
+    const callerB = 5201;
+    const artDaemonA = 5300;
+    const artCallerA = 5301;
+    const hookCaller = 5401;
+
+    const persistent: FreeHandPersistentDeps = {
+      platform: "linux",
+      currentUid: uid,
+      procArgv: (p) => {
+        if (p === daemonA || p === daemonB) {
+          return [
+            "/usr/bin/python3",
+            "-m",
+            "freehand",
+            "mcp",
+            "_daemon",
+            "oa_bus",
+          ];
+        }
+        if (p === artDaemonA) {
+          return [
+            "/usr/bin/python3",
+            "-m",
+            "freehand",
+            "mcp",
+            "_daemon",
+            "open-artifacts",
+          ];
+        }
+        return null;
+      },
+      procUid: () => ({ ruid: uid, euid: uid }),
+      procEnv: (p) => {
+        if (p === daemonA || p === artDaemonA) {
+          return { FREEHAND_HOME: fhHome, FREEHAND_SESSION: sessADir };
+        }
+        if (p === daemonB) {
+          return { FREEHAND_HOME: fhHome, FREEHAND_SESSION: sessBDir };
+        }
+        return null;
+      },
+      listeningUnixSockets: (p) => {
+        if (p === daemonA) return [sockA];
+        if (p === daemonB) return [sockB];
+        if (p === artDaemonA) return [artSockA];
+        return [];
+      },
+    };
+
+    const claimA = (pid: number) =>
+      baseHello({
+        agent_ref: "fh-sess-a",
+        pid,
+        attest: { session_id: "fh-sess-a" },
+      });
+
+    // Session B's _daemon sharing web.pid ancestry CANNOT attest for Session A (Linux procEnv check)
+    expect(
+      attest(claimA(callerB), {
+        freehandHome: fhHome,
+        ancestors: () => [callerB, daemonB, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "FreeHand persistent MCP daemon is bound to a different session",
+    });
+
+    // Same cross-session refusal on macOS (without procEnv, via socket signature check)
+    expect(
+      attest(claimA(callerB), {
+        freehandHome: fhHome,
+        ancestors: () => [callerB, daemonB, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: {
+          ...persistent,
+          platform: "darwin",
+          procEnv: () => null,
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason:
+        "FreeHand persistent MCP daemon is not listening on the expected 0600 session socket",
+    });
+
+    // Nesting > 4 wrappers below Session B's _daemon under web.pid CANNOT bypass session binding
+    expect(
+      attest(claimA(callerB), {
+        freehandHome: fhHome,
+        ancestors: () => [callerB, 11, 12, 13, 14, daemonB, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }).ok,
+    ).toBe(false);
+
+    // Connecting as _daemon itself under web.pid CANNOT bypass session binding
+    expect(
+      attest(claimA(daemonB), {
+        freehandHome: fhHome,
+        ancestors: () => [daemonB, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }).ok,
+    ).toBe(false);
+
+    // Session A's own valid _daemon still under web.pid succeeds and preserves webHosted + linkOnly
+    expect(
+      attest(claimA(callerA), {
+        freehandHome: fhHome,
+        ancestors: () => [callerA, daemonA, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({ ok: true, cwd: "/tmp/work-a", pid: webPid, webHosted: true });
+
+    expect(
+      attest(claimA(artCallerA), {
+        freehandHome: fhHome,
+        ancestors: () => [artCallerA, artDaemonA, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({
+      ok: true,
+      cwd: "/tmp/work-a",
+      pid: webPid,
+      webHosted: true,
+      linkOnly: true,
+    });
+
+    // Direct non-daemon hook under web.pid still works (no regression)
+    expect(
+      attest(claimA(hookCaller), {
+        freehandHome: fhHome,
+        ancestors: () => [hookCaller, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({ ok: true, cwd: "/tmp/work-a", pid: webPid, webHosted: true });
+
+    // PID-bearing session sharing rec.pid also blocks Session B's _daemon before accepting ancestry
+    writeSession(fhHome, "fh-shared-pid", {
+      id: "fh-shared-pid",
+      cwd: "/tmp/work-shared",
+      pid: webPid,
+      proc_start: "777",
+    });
+    expect(
+      attest(
+        baseHello({
+          agent_ref: "fh-shared-pid",
+          pid: callerB,
+          attest: { session_id: "fh-shared-pid", proc_start: "777" },
+        }),
+        {
+          freehandHome: fhHome,
+          ancestors: () => [callerB, daemonB, webPid, 1],
+          isRunning: () => true,
+          procStart: () => "777",
+          freehandPersistent: persistent,
+        },
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "FreeHand persistent MCP daemon is bound to a different session",
+    });
+
+    // Unpinned config.json (no FREEHAND_SESSION) under shared web.pid is refused
+    writeConfig(fhHome, {
+      oa_bus: {
+        command: OA_BUS_SPEC.command,
+        args: OA_BUS_SPEC.args,
+        persistent: true,
+      },
+    });
+    expect(
+      attest(claimA(callerA), {
+        freehandHome: fhHome,
+        ancestors: () => [callerA, daemonA, webPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({
+      ok: false,
+      reason:
+        "FreeHand persistent MCP server must pin FREEHAND_SESSION in env for session isolation",
+    });
+  });
+
+  it("strictly excludes _daemon from ancestral lock-holder, web.json, and session.json liveness attribution", async () => {
+    const fx = await setupPersistentFixture({
+      sessionId: "fh-lock-excl",
+      sessionData: { id: "fh-lock-excl", cwd: "/tmp/work" },
+    });
+    const otherDaemonPid = 42099;
+    const persistent: FreeHandPersistentDeps = {
+      ...fx.persistent,
+      procArgv: (p) =>
+        p === fx.daemonPid || p === otherDaemonPid
+          ? ["/usr/bin/python3", "-m", "freehand", "mcp", "_daemon", "oa_bus"]
+          : null,
+    };
+    const hello = baseHello({
+      agent_ref: "fh-lock-excl",
+      pid: fx.callerPid,
+      attest: { session_id: "fh-lock-excl" },
+    });
+
+    // 1. Only _daemon holds session.lock (inherited fd after CLI exited):
+    // Even if freehandLockHolder returns daemonPid regardless of candidates, it MUST be refused.
+    let seenCandidates: number[] = [];
+    expect(
+      attest(hello, {
+        freehandHome: fx.fhHome,
+        ancestors: () => [fx.callerPid, fx.daemonPid, 1842, 1],
+        isRunning: () => true,
+        freehandLockHolder: (_dir, cands) => {
+          seenCandidates = cands;
+          return fx.daemonPid;
+        },
+        freehandLockHolders: () => [fx.daemonPid, otherDaemonPid],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({
+      ok: false,
+      reason:
+        "FreeHand session has no pid and neither has an active session lock holder nor a live web.json server",
+    });
+    expect(seenCandidates).toEqual([1842]);
+    expect(seenCandidates).not.toContain(fx.daemonPid);
+
+    // 2. Both _daemon and real CLI parent 6000 hold session.lock: attributes 6000 (never _daemon)
+    expect(
+      attest(hello, {
+        freehandHome: fx.fhHome,
+        ancestors: () => [fx.callerPid, fx.daemonPid, 6000, 1],
+        isRunning: () => true,
+        freehandLockHolder: (_dir, cands) =>
+          cands.includes(6000) ? 6000 : null,
+        freehandLockHolders: () => [fx.daemonPid, 6000],
+        freehandPersistent: persistent,
+      }),
+    ).toEqual({ ok: true, cwd: "/tmp/work", pid: 6000 });
+
+    // 3. Even on non-daemon direct path, if a lock-holder probe returns a _daemon PID it is refused
+    expect(
+      attest(
+        baseHello({
+          agent_ref: "fh-lock-excl",
+          pid: 7001,
+          attest: { session_id: "fh-lock-excl" },
+        }),
+        {
+          freehandHome: fx.fhHome,
+          ancestors: () => [7001, 7000, 1],
+          isRunning: () => true,
+          freehandLockHolder: () => otherDaemonPid,
+          freehandPersistent: persistent,
+        },
+      ).ok,
+    ).toBe(false);
+
+    // 4. web.json pointing to _daemon PID cannot attribute liveness to _daemon
+    writeFileSync(
+      join(fx.fhHome, "web.json"),
+      JSON.stringify({
+        url: "http://127.0.0.1:8787",
+        token: "tok",
+        pid: fx.daemonPid,
+      }),
+    );
+    expect(
+      attest(hello, {
+        freehandHome: fx.fhHome,
+        ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+        isRunning: () => true,
+        freehandLockHolder: () => null,
+        freehandLockHolders: () => [],
+        freehandPersistent: persistent,
+      }).ok,
+    ).toBe(false);
+
+    // 5. session.json recording _daemon's PID as rec.pid cannot attribute liveness to _daemon
+    writeSession(fx.fhHome, "fh-lock-excl", {
+      id: "fh-lock-excl",
+      cwd: "/tmp/work",
+      pid: fx.daemonPid,
+      proc_start: "55555",
+    });
+    expect(
+      attest(
+        baseHello({
+          agent_ref: "fh-lock-excl",
+          pid: fx.callerPid,
+          attest: { session_id: "fh-lock-excl", proc_start: "55555" },
+        }),
+        {
+          freehandHome: fx.fhHome,
+          ancestors: () => [fx.callerPid, fx.daemonPid, 1],
+          isRunning: () => true,
+          procStart: () => "55555",
+          freehandPersistent: persistent,
+        },
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "FreeHand session pid cannot be a persistent MCP daemon",
+    });
   });
 });
 
