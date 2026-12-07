@@ -1,6 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readlinkSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import {
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
@@ -14,17 +20,25 @@ import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
 import {
   type CodexAttestor,
   codexAttestor,
+  devParts,
   holdingFiles,
+  holdingLinux,
+  lockHoldersLinux,
+  parseLsofLockedHolders,
 } from "./codex-attest.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  defaultFreehandProcUid,
+  type FreeHandPersistentDeps,
   freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
   freehandSessionLockPath,
   freehandSessionsDir,
+  freehandUidMatches,
   readFreeHandSession,
   readFreeHandWebJson,
+  verifyFreehandPersistentDaemon,
 } from "./liveness/freehand.ts";
 import {
   type AttachDeps,
@@ -64,6 +78,10 @@ export type AttestDeps = {
     sessionDir: string,
     candidates: number[],
   ) => number | null;
+  /** Seam for finding all PIDs actively holding `<sessionDir>/.state/session.lock` (detached `_daemon` PID-less sessions). */
+  freehandLockHolders?: (sessionDir: string) => number[] | null;
+  /** OS inspection seams for detached `freehand mcp _daemon` verification. */
+  freehandPersistent?: FreeHandPersistentDeps;
   /** Process liveness seam for tests; defaults to `isRunning`. */
   isRunning?: (pid: number) => boolean;
 };
@@ -167,6 +185,111 @@ export function defaultFreehandLockHolder(
   return res.state === "held" ? res.pid : null;
 }
 
+const FREEHAND_REAL_LOCKS = new Set(["FLOCK", "POSIX", "OFDLCK"]);
+
+/**
+ * Returns all PIDs actively holding an advisory lock on
+ * `<sessionDir>/.state/session.lock`, `[]` when the file is missing/unheld, or
+ * `null` when the OS lock probe fails transiently.
+ * On Linux, checks `/proc/locks` first and verifies direct owners via
+ * `holdingLinux` (avoiding a full `/proc` fd walk in the common case), falling
+ * back to `lockHoldersLinux` only for OFD or inherited locks.
+ */
+export function freehandSessionLockHolders(
+  sessionDir: string,
+  opts: { platform?: NodeJS.Platform; procRoot?: string } = {},
+): number[] | null {
+  const stateDir = join(sessionDir, ".state");
+  const lockPath = freehandSessionLockPath(sessionDir);
+  try {
+    const dirSt = lstatSync(stateDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return [];
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) return [];
+  } catch {
+    return [];
+  }
+
+  const platform = opts.platform ?? process.platform;
+  if (platform === "linux") {
+    const procRoot = opts.procRoot ?? "/proc";
+    let st: { dev: bigint; ino: bigint };
+    try {
+      st = statSync(lockPath, { bigint: true });
+    } catch {
+      return [];
+    }
+    const { major, minor } = devParts(st.dev);
+    const want = `${major}:${minor}:${st.ino}`;
+    let locksText: string;
+    try {
+      locksText = readFileSync(join(procRoot, "locks"), "utf8");
+    } catch {
+      return null;
+    }
+    const directPids = new Set<number>();
+    let matchedAny = false;
+    let needsFullScan = false;
+    for (const line of locksText.split("\n")) {
+      const f = line.trim().split(/\s+/);
+      if (!FREEHAND_REAL_LOCKS.has(f[1] ?? "")) continue;
+      const [maj, min, ino] = (f[5] ?? "").split(":");
+      if (!maj || !min || !ino) continue;
+      if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) continue;
+      if (`${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}` !== want) {
+        continue;
+      }
+      matchedAny = true;
+      const ownerPid = Number(f[4]);
+      if (Number.isSafeInteger(ownerPid) && ownerPid > 1) {
+        directPids.add(ownerPid);
+      } else {
+        needsFullScan = true;
+      }
+    }
+    if (!matchedAny) return [];
+    const pids = [...directPids];
+    const verified = pids.length
+      ? holdingLinux(
+          pids.map((pid) => ({ pid, file: lockPath })),
+          procRoot,
+        )
+      : [];
+    const confirmed: number[] = [];
+    pids.forEach((pid, i) => {
+      if (verified[i]) confirmed.push(pid);
+      else needsFullScan = true;
+    });
+    if (!needsFullScan) return confirmed;
+    const scanned = lockHoldersLinux([lockPath], procRoot);
+    return scanned ? (scanned.get(lockPath) ?? []) : null;
+  }
+
+  let realLock: string;
+  try {
+    realLock = realpathSync(lockPath);
+  } catch {
+    return [];
+  }
+  let out: string;
+  try {
+    out = execFileSync(systemTool("lsof"), ["-F", "pfnl", lockPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    });
+  } catch (e) {
+    const err = e as {
+      status?: number | null;
+      signal?: string | null;
+      stdout?: unknown;
+    };
+    if (err.status !== 1 || err.signal !== null) return null;
+    out = String(err.stdout ?? "");
+  }
+  return [...(parseLsofLockedHolders(out).get(realLock) ?? [])];
+}
+
 /**
  * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`
  * within the daemon's same-uid local socket trust model (see `bus-daemon/README.md`,
@@ -174,18 +297,29 @@ export function defaultFreehandLockHolder(
  * - Validates `hello.attest.session_id === hello.agent_ref` and that `agent_ref`
  *   is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
  * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with
- *   strict local-vs-UTC `lstart` matching on macOS) AND binds the caller's
- *   ancestry to `rec.pid`.
- * - When `pid` is absent (older Web/Desktop builds where `session.lock` is
- *   released between turns and before the first turn): accepts either an
- *   ancestor in `chain` actively holding `<sessionDir>/.state/session.lock`,
- *   OR a live loopback `web.json` server whose `pid` is in `chain`.
+ *   strict local-vs-UTC `lstart` matching on macOS) AND either:
+ *   (a) direct ancestry to `rec.pid` (hooks, `persistent: false`, or first call before detach), or
+ *   (b) a verified detached `python -m freehand mcp _daemon <server>` ancestor bound to this
+ *       exact session (same UID, valid persistent `oa-bus` entry in `config.json` pinning
+ *       `FREEHAND_SESSION: "${FREEHAND_SESSION}"`, matching `FREEHAND_SESSION` env on Linux,
+ *       and an active listening mode-`0600` Unix socket matching the session signature).
+ * - When `pid` is absent (older Web/Desktop/CLI builds where `session.lock` is
+ *   released between turns and before the first turn): accepts either direct
+ *   ancestry to a live loopback `web.json` server or `session.lock` holder, OR
+ *   a verified detached `freehand mcp _daemon` ancestor paired with an active
+ *   same-UID `session.lock` holder or live loopback `web.json` server.
+ * - Always returns the live session/server/lock-holder PID (never `_daemon`),
+ *   so exiting sessions are still swept even while `_daemon` idles for 300 s.
  */
 function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   if (hello.attest.session_id !== hello.agent_ref) {
     return { ok: false, reason: "FreeHand hello session_id mismatch" };
   }
-  const fhHome = deps.freehandHome ?? freehandHome();
+  const fhHome =
+    deps.freehandHome ??
+    (deps.freehandSessionsDir !== undefined
+      ? dirname(deps.freehandSessionsDir)
+      : freehandHome());
   const dir = deps.freehandSessionsDir ?? freehandSessionsDir(fhHome);
   const read = readFreeHandSession(dir, hello.agent_ref);
   if (read.state === "none") {
@@ -197,7 +331,23 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const { rec } = read;
   const running = deps.isRunning ?? isRunning;
   const procStart = deps.procStart ?? freehandProcStartOf;
-  const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
+  const ancestorsFn = deps.ancestors ?? ancestorChain;
+  const chain = ancestorsFn(hello.pid);
+  const persistentDeps = deps.freehandPersistent ?? {};
+  const procUid =
+    persistentDeps.procUid ??
+    ((pid: number) => defaultFreehandProcUid(pid, persistentDeps));
+
+  const checkPersistent = () =>
+    verifyFreehandPersistentDaemon({
+      callerPid: hello.pid,
+      chain,
+      fhHome,
+      sessionsDir: dir,
+      sessionId: rec.id,
+      sessionDir: rec.sessionDir,
+      deps: persistentDeps,
+    });
 
   if (rec.pid !== undefined) {
     const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
@@ -220,29 +370,47 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     ) {
       return { ok: false, reason: "FreeHand proc_start mismatch" };
     }
-    if (!chain.includes(rec.pid)) {
+    if (chain.includes(rec.pid)) {
+      return { ok: true, cwd: rec.cwd, pid: rec.pid };
+    }
+    const verified = checkPersistent();
+    if (verified.state === "not_daemon") {
       return {
         ok: false,
         reason: "caller is not a descendant of the FreeHand session process",
       };
     }
-    return { ok: true, cwd: rec.cwd, pid: rec.pid };
+    if (verified.state === "invalid") {
+      return { ok: false, reason: verified.reason };
+    }
+    const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+    if (
+      expectedUid === undefined ||
+      !freehandUidMatches(procUid(rec.pid), expectedUid)
+    ) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon uid mismatch",
+      };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: rec.pid,
+      ...(verified.role === "artifacts" ? { linkOnly: true as const } : {}),
+    };
   }
 
   // Older FreeHand without `pid` in session.json:
-  // 1. When hosted by `freehand web`, check `web.json` (loopback URL, token,
-  // live `pid`) first and record `web.pid` as the attested owner whenever
-  // `web.pid` is in the caller's ancestry — even if a server child currently
-  // holds `session.lock`. That ensures `freehandWebRefs` marks the session as
-  // Web-hosted so removing or replacing `web.json` sweeps it even if a child
-  // stays alive, and idle lock release between turns does not evict it.
+  // 1. Direct ancestry to live loopback `web.json` server first so
+  // `freehandWebRefs` marks the session as Web-hosted even if a server child
+  // currently holds `session.lock`.
   const web = readFreeHandWebJson(fhHome, { isRunning: running });
   if (web !== null && chain.includes(web.pid)) {
     return { ok: true, cwd: rec.cwd, pid: web.pid, webHosted: true };
   }
 
-  // 2. Otherwise (non-Web PID-less session), require an ancestor actively
-  // holding `<sessionDir>/.state/session.lock`.
+  // 2. Direct ancestry to an active `<sessionDir>/.state/session.lock` holder.
   const lockHolder = (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
     rec.sessionDir,
     chain,
@@ -251,10 +419,95 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     return { ok: true, cwd: rec.cwd, pid: lockHolder };
   }
 
+  // 3. Detached `freehand mcp _daemon <server>` child (reparented after the
+  // spawning `freehand mcp tools/call` exits): verify the daemon binds this
+  // exact session, then bind liveness to an active same-UID `session.lock`
+  // holder (preferring `web.pid` when that holder descends from `web.pid`) or
+  // the live loopback `web.json` server.
+  const verified = checkPersistent();
+  if (verified.state === "not_daemon") {
+    return {
+      ok: false,
+      reason:
+        "FreeHand session has no pid and caller neither holds session lock nor descends from live web.json server",
+    };
+  }
+  if (verified.state === "invalid") {
+    return { ok: false, reason: verified.reason };
+  }
+  const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+  if (expectedUid === undefined) {
+    return {
+      ok: false,
+      reason: "FreeHand persistent MCP daemon uid mismatch",
+    };
+  }
+  const linkOnly =
+    verified.role === "artifacts" ? { linkOnly: true as const } : {};
+  const webUidOk =
+    web !== null && freehandUidMatches(procUid(web.pid), expectedUid);
+  const rawHolders = (
+    deps.freehandLockHolders ??
+    ((sd: string) =>
+      freehandSessionLockHolders(sd, {
+        ...(persistentDeps.platform !== undefined
+          ? { platform: persistentDeps.platform }
+          : {}),
+        ...(persistentDeps.procRoot !== undefined
+          ? { procRoot: persistentDeps.procRoot }
+          : {}),
+      }))
+  )(rec.sessionDir);
+  if (rawHolders === null) {
+    return { ok: false, reason: "FreeHand session lock state unknown" };
+  }
+  const liveHolders = rawHolders.filter(
+    (pid) =>
+      pid > 1 &&
+      pid !== hello.pid &&
+      pid !== verified.daemonPid &&
+      running(pid) &&
+      freehandUidMatches(procUid(pid), expectedUid),
+  );
+  if (web !== null && webUidOk) {
+    const webHolder = liveHolders.find(
+      (pid) => pid === web.pid || ancestorsFn(pid).includes(web.pid),
+    );
+    if (webHolder !== undefined) {
+      return {
+        ok: true,
+        cwd: rec.cwd,
+        pid: web.pid,
+        webHosted: true,
+        ...linkOnly,
+      };
+    }
+    const separateHolder = liveHolders[0];
+    if (separateHolder !== undefined) {
+      return { ok: true, cwd: rec.cwd, pid: separateHolder, ...linkOnly };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: web.pid,
+      webHosted: true,
+      ...linkOnly,
+    };
+  }
+  const holder = liveHolders[0];
+  if (holder !== undefined) {
+    return { ok: true, cwd: rec.cwd, pid: holder, ...linkOnly };
+  }
+  if (web !== null && !webUidOk) {
+    return {
+      ok: false,
+      reason: "FreeHand persistent MCP daemon uid mismatch",
+    };
+  }
   return {
     ok: false,
     reason:
-      "FreeHand session has no pid and caller neither holds session lock nor descends from live web.json server",
+      "FreeHand session has no pid and neither has an active session lock holder nor a live web.json server",
   };
 }
 
