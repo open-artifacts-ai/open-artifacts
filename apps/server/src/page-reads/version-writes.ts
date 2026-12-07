@@ -74,6 +74,11 @@ import {
   planFiles,
 } from "../services/manifest.js";
 import { getSettings } from "../services/members.js";
+import {
+  memoryShapeRefusal,
+  refuseMemoryCaps,
+  refuseMemoryShape,
+} from "../services/memory-shape.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
@@ -82,12 +87,7 @@ import {
   scopeCapStatements,
   scopeFullRefusal,
 } from "./memory-cap.js";
-import {
-  memoryShapeRefusal,
-  refuseMemoryCaps,
-  refuseMemoryShape,
-  withMemoryShapeGuard,
-} from "./memory-guard-check.js";
+import { withMemoryShapeGuard } from "./memory-guard-check.js";
 import { materializeNative } from "./native-capture.js";
 import {
   type NativeAuthority,

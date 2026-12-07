@@ -2,8 +2,10 @@ import { env } from "cloudflare:workers";
 import { MEMORY_LIMITS, type Member, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   publish,
   restoreVersion,
@@ -911,7 +913,9 @@ describe("the scope cap holds on every write path", () => {
     for (let i = 7; i < 9; i++) await save(u, { ...uniq(i), body });
     const f = await root(u);
     const before = await scopeBytes(f);
-    const e = await err(restoreVersion(ON, u, big.id, 1, null));
+    const e = await err(
+      restoreVersion(ON, mintRequestCaller(callerOf(u)), big.id, 1, null),
+    );
     expect(e.code).toBe("memory_full");
     expect(
       await n("select 1 from versions where artifact_id = ?", big.id),
@@ -967,7 +971,13 @@ describe("the scope cap holds on every write path", () => {
     expect(p.status).toBe(200);
     await recomputed("PATCH");
     await stale();
-    await restoreVersion(ON, u, second.id, 1, null);
+    await restoreVersion(
+      ON,
+      mintRequestCaller(callerOf(u)),
+      second.id,
+      1,
+      null,
+    );
     await recomputed("restore version");
     await forgetMemory(ON, u, { id: first.id, expectedVersion: 2 });
     await stale();

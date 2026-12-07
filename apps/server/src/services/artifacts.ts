@@ -78,7 +78,6 @@ import {
   isScopeCap,
   pageVersions,
   type RequestCaller,
-  refuseMemoryCaps,
   scopeCapStatements,
   scopeFullRefusal,
   sharedByName,
@@ -116,6 +115,7 @@ import { apiFormat, refuseDocSettings } from "./doc-format.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import type { ManifestEntry } from "./manifest.js";
+import { refuseMemoryCaps } from "./memory-shape.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, toUserRef } from "./users.js";

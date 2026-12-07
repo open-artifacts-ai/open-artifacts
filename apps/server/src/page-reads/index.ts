@@ -193,7 +193,6 @@ export {
 } from "./memory-cap.js";
 export {
   memoryPredicate,
-  refuseMemoryCaps,
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
