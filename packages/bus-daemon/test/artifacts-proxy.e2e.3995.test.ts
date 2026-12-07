@@ -1,4 +1,5 @@
 // #3995: End-to-end tests across ArtifactsMcpProxy -> real bus-daemon -> link_proof -> /mcp.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,7 +54,14 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
         id: "fh-owner",
         cwd: home,
         pid: owner,
-        proc_start: claudeProcStartOf(owner),
+        // FreeHand records ps output in the host timezone.
+        proc_start:
+          process.platform === "linux"
+            ? claudeProcStartOf(owner)
+            : execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(owner)], {
+                encoding: "utf8",
+                env: { ...process.env, LC_ALL: "C" },
+              }).trim(),
       }),
     );
     const h = await daemonHarness({

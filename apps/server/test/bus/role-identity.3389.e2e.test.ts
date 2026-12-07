@@ -214,9 +214,22 @@ describe("one identity per session (#3389, #3132)", () => {
       name: "Manager",
       agentId: s1.agentId,
       holderName: "Manager",
+      sessionName: "OA Manager L",
+      machineLabel: "Laptop",
       vacant: false,
     });
     expect(rolesAfter1.roles[0]?.autoName).toBeUndefined();
+
+    const agents = (await (await api(app, R.busAgents, m.cookie)).json()) as {
+      agents: Array<{ id: string }>;
+    };
+    expect(agents.agents.find((a) => a.id === s1.agentId)).toMatchObject({
+      name: "Manager",
+      sessionName: "OA Manager L",
+      kind: "opencode",
+      product: "OpenCode",
+      machineLabel: "Laptop",
+    });
 
     // Follows moved from "OA Manager L" to "Manager".
     const followed1 = (await ask(
@@ -349,6 +362,7 @@ describe("one identity per session (#3389, #3132)", () => {
       name: "Manager",
       agentId: s2.agentId,
       holderName: "Manager",
+      sessionName: "OA Manager W",
       vacant: false,
     });
 

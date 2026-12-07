@@ -1,3 +1,4 @@
+import { isTyped } from "../services/comment-provenance.js";
 import { COMMENTS_MAX_TOTAL } from "../services/comment-rules.js";
 import { indexedKeywords } from "../services/user-word-keywords.js";
 import {
@@ -5,7 +6,7 @@ import {
   guestWords,
   projectWords,
 } from "../services/user-word-projection.js";
-import { getComment } from "./comments-store.js";
+import { getComment, type StoredActor } from "./comments-store.js";
 
 // Capture inserts, edits, unholds and cascaded thread deletes in the same DO transaction.
 export function installWordTriggers(sql: SqlStorage) {
@@ -131,4 +132,111 @@ export async function flushWords(
     for (const { seq } of dirty)
       sql.exec("delete from dirty_words where rowid=?", seq);
   }
+}
+
+/**
+ * #3882: pre-fix own-words decisions wrote a plain typed reply in the same thread
+ * without `ownWordsMirror: true`, duplicating the `own_words_answer` entry in
+ * `user_words`. Mark those legacy mirror replies in the DO so `dirty_words`
+ * removes their duplicate `user_words` (and vector) rows without ever touching
+ * pre-ask comments or genuine post-fix replies.
+ */
+export function markLegacyOwnWordsMirrors(sql: SqlStorage): number {
+  const picks = sql
+    .exec<{
+      comment_id: string;
+      thread_id: string;
+      ask_rowid: number;
+      user_id: string;
+      at: string;
+      own_words: string | null;
+    }>(
+      `select p.comment_id, c.thread_id, c.rowid as ask_rowid, p.user_id, p.at, p.own_words
+       from comment_ask_picks p
+       join comments c on c.id = p.comment_id
+       where p.decision = 1
+       order by p.comment_id, p.seq`,
+    )
+    .toArray();
+  if (!picks.length) return 0;
+
+  const prevByAsk = new Map<
+    string,
+    { userId: string; ownWords: string | null }
+  >();
+  const claimed = new Set<string>();
+  let marked = 0;
+
+  for (const pick of picks) {
+    const prev = prevByAsk.get(pick.comment_id);
+    prevByAsk.set(pick.comment_id, {
+      userId: pick.user_id,
+      ownWords: pick.own_words,
+    });
+    if (pick.own_words === null) continue;
+
+    // For addToAnswer, `comment_ask_picks.own_words` stores the cumulative
+    // newline-joined text while the mirror reply holds only the newly added chunk.
+    const chunk =
+      prev &&
+      prev.userId === pick.user_id &&
+      prev.ownWords !== null &&
+      pick.own_words.startsWith(`${prev.ownWords}\n`)
+        ? pick.own_words.slice(prev.ownWords.length + 1)
+        : pick.own_words;
+
+    const candidates = sql
+      .exec<{ id: string; author: string; deleted_at: string | null }>(
+        `select id, author, deleted_at from comments
+         where thread_id = ?1
+           and rowid > ?2
+           and (body = ?3 or body = ?4)
+           and (julianday(created_at) - julianday(?5)) * 86400.0 between -1 and 30
+         order by created_at asc, rowid asc`,
+        pick.thread_id,
+        pick.ask_rowid,
+        chunk,
+        pick.own_words,
+        pick.at,
+      )
+      .toArray();
+
+    const parsed = candidates.map((row) => ({
+      id: row.id,
+      deletedAt: row.deleted_at,
+      author: JSON.parse(row.author) as StoredActor,
+    }));
+
+    // If a mirror reply for this pick is already marked (post-fix write or prior
+    // pass, even if later deleted), claim it and never touch any subsequent genuine reply.
+    const existing = parsed.find(
+      (c) =>
+        !claimed.has(c.id) &&
+        c.author.kind === "user" &&
+        c.author.ref === pick.user_id &&
+        c.author.ownWordsMirror === true,
+    );
+    if (existing) {
+      claimed.add(existing.id);
+      continue;
+    }
+
+    const legacy = parsed.find(
+      (c) =>
+        c.deletedAt === null &&
+        !claimed.has(c.id) &&
+        c.author.ref === pick.user_id &&
+        isTyped(c.author),
+    );
+    if (!legacy) continue;
+
+    claimed.add(legacy.id);
+    sql.exec(
+      "update comments set author = ? where id = ?",
+      JSON.stringify({ ...legacy.author, ownWordsMirror: true }),
+      legacy.id,
+    );
+    marked++;
+  }
+  return marked;
 }

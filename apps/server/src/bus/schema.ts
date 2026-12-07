@@ -872,6 +872,18 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       "alter table roles add column auto_name integer not null default 0",
     );
   }
+  if (!agentCols.has("session_name")) {
+    sql.exec("alter table agents add column session_name text");
+    // A former-name reservation can still supply the original casing on upgrade.
+    sql.exec(`update agents set session_name = case
+      when takeover_route = name then null
+      when exists (select 1 from roles where org_id = agents.org_id and auto_name = 0 and lname = lower(agents.name) and agent_id = agents.id)
+      then coalesce(
+        case when lower(last_join_name) = superseded_name then last_join_name end,
+        (select f.name from former_names f where f.agent_id = agents.id and f.lname = agents.superseded_name limit 1),
+        superseded_name)
+      else name end`);
+  }
   // #3933: who last held a role before it became vacant, and when, so a
   // vacant role shows "last held by X" and mentions/asks to it are kept for
   // its next holder. Add-only; putRole fills these on a later vacate, and a

@@ -148,7 +148,10 @@ it("verifies the child's exact open marker through a symlinked directory", async
     const [fd] = await once(child, "message");
     const pid = child.pid;
     if (!pid) throw new Error("marker child has no PID");
-    const runtime = async () => realpathSync(process.execPath);
+    const runtime = async () => ({
+      raw: process.execPath,
+      canonical: realpathSync(process.execPath),
+    });
     expect(
       await childHoldsMarker(
         runtime,

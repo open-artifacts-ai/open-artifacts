@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.368.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.4...v0.368.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** show the session behind a role in holder rows and pickers ([#4064](https://github.com/open-artifacts-ai/open-artifacts/issues/4064)) ([75a499e](https://github.com/open-artifacts-ai/open-artifacts/commit/75a499e4f26a07786db2a2488a11d6ea1521e279))
+
+## [0.368.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.3...v0.368.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **decisions:** avoid duplicating own-words answers as typed comments ([#4035](https://github.com/open-artifacts-ai/open-artifacts/issues/4035)) ([61a669b](https://github.com/open-artifacts-ai/open-artifacts/commit/61a669b00d0f6be5e72c9352c293e6698f686942))
+
+## [0.368.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.2...v0.368.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus-adapter-pi:** verify macOS proxy executable via lsof txt for Pi and omp ([#4081](https://github.com/open-artifacts-ai/open-artifacts/issues/4081)) ([8a1af54](https://github.com/open-artifacts-ai/open-artifacts/commit/8a1af54b9a240cf65e76ce39e32e7293054e5c1f))
+
 ## [0.368.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.1...v0.368.2) (2026-12-07)
 
 
