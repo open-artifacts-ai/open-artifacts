@@ -108,6 +108,7 @@ const API = [
   "levelSql",
   "listFilterSql",
   "listFolderInheritedShares",
+  "listUserDecisions",
   "listFolderShares",
   "listInheritedShares",
   "listTrashedFolders",

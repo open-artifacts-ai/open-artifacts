@@ -183,3 +183,4 @@ export {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
+export { listUserDecisions } from "./decisions.js";
