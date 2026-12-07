@@ -9,11 +9,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { daemonSocketPath, shortSocketDir } from "@oa/bus-adapter-claude-code";
 import { BUS_CAPS } from "@oa/bus-protocol";
 import { build } from "esbuild";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import extension from "../../bus-adapter-pi/assets/oa-bus.ts";
 import { daemonHarness, stopAll } from "../../bus-daemon/test/helpers.ts";
 import { launcherText } from "../src/steps/service.ts";
@@ -79,9 +88,16 @@ it.each(["pi", "omp"] as const)(
       server_version: "1",
       caps: [BUS_CAPS.ids, BUS_CAPS.link, BUS_CAPS.linkArg],
     });
-    const home = mkdtempSync(join(tmp, "bus-"));
+    const home = mkdtempSync(join(tmp, `bus-${"x".repeat(80)}-`));
     vi.stubEnv("OA_BUS_HOME", home);
-    symlinkSync(h.socketPath, join(home, "daemon.sock"));
+    const sock = daemonSocketPath(home);
+    if (dirname(sock) === shortSocketDir(home)) {
+      mkdirSync(dirname(sock), { mode: 0o700 });
+      onTestFinished(() =>
+        rmSync(dirname(sock), { recursive: true, force: true }),
+      );
+    }
+    symlinkSync(h.socketPath, sock);
     const handlers = new Map<
       string,
       ((event: unknown, ctx: Ctx) => unknown)[]
