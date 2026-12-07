@@ -1,6 +1,14 @@
 import { ASK_SLOT_H_MAX, viewerPath } from "@oa/shared";
 import { Dialog, DialogContent, DialogTitle } from "@oa/ui/shadcn";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { type AskSlot, useAskSlots, useLiveAsks } from "../../api/askSlots";
 import { ApiClientError } from "../../api/client";
 import {
@@ -12,6 +20,7 @@ import { useFlag } from "../../api/useFlag";
 import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
+import type { AskSlotStore } from "./askSlotStore";
 import { myPickOf } from "./askState";
 import "./liveAsks.css";
 import { askedWho, isRiskyAsk } from "./asks";
@@ -42,6 +51,152 @@ export function slotPlace(
   return { x, y: rect.y, w, visible };
 }
 
+type SlotWheel = (
+  marker: ReportedAskSlot,
+  x: number,
+  y: number,
+  mode: number,
+) => boolean;
+type Placement = {
+  marker: ReportedAskSlot;
+  store: AskSlotStore;
+  frame: HTMLElement;
+  onWheel?: SlotWheel;
+};
+
+const overlayStyle = { left: 0, top: 0, willChange: "transform" };
+const canScroll = (offset: number, extent: number, delta: number) =>
+  extent > 0 && (delta < 0 ? offset > 0 : delta > 0 && offset < extent - 0.5);
+
+function bindWheel(
+  el: HTMLElement,
+  { marker, onWheel }: Placement,
+  chip: boolean,
+) {
+  function wheel(e: WheelEvent) {
+    // Preserve native zoom gestures and a nested control's own wheel handler.
+    if (!onWheel || e.ctrlKey || e.defaultPrevented || !e.cancelable) return;
+    const { deltaMode, deltaX, deltaY } = e;
+    if (
+      !Number.isFinite(deltaX) ||
+      !Number.isFinite(deltaY) ||
+      ![0, 1, 2].includes(deltaMode) ||
+      !(deltaX || deltaY)
+    )
+      return;
+    const extentX = el.scrollWidth - el.clientWidth;
+    const offsetX =
+      extentX > 0 && getComputedStyle(el).direction === "rtl"
+        ? el.scrollLeft + extentX
+        : el.scrollLeft;
+    const localX = !chip && canScroll(offsetX, extentX, deltaX);
+    const localY =
+      !chip &&
+      canScroll(el.scrollTop, el.scrollHeight - el.clientHeight, deltaY);
+    const x = localX ? 0 : deltaX;
+    const y = localY ? 0 : deltaY;
+    if ((!x && !y) || !onWheel(marker, x, y, deltaMode)) return;
+    e.preventDefault();
+    // A diagonal gesture can reach the boundary of only one axis.
+    if (localX || localY) {
+      const unit =
+        deltaMode === 1 ? 16 : deltaMode === 2 ? window.innerHeight : 1;
+      el.scrollBy({
+        left: localX ? deltaX * unit : 0,
+        top: localY ? deltaY * unit : 0,
+        behavior: "instant",
+      });
+    }
+  }
+  el.addEventListener("wheel", wheel, { passive: false });
+  return () => el.removeEventListener("wheel", wheel);
+}
+
+/** Keep geometry outside React. A resize reuses the latest rect, including when
+ * newly fetched card contents change height while partially above the frame. */
+function usePlacement(
+  placement: Placement | undefined,
+  popup = false,
+  onHidden?: () => void,
+) {
+  const marker = placement?.marker;
+  const store = placement?.store;
+  const frame = placement?.frame;
+  const onWheel = placement?.onWheel;
+  return useCallback(
+    (el: HTMLElement | null) => {
+      if (!el || !store || !frame || !marker) return;
+      const unbind = bindWheel(
+        el,
+        { store, frame, marker, onWheel },
+        marker.kind === "reference" && !popup,
+      );
+      let latest = marker.rect;
+      let height = el.offsetHeight;
+      const position = (rect: AskSlotRect) => {
+        latest = rect;
+        const w = frame.clientWidth;
+        const h = frame.clientHeight;
+        const refChip = marker.kind === "reference";
+        const place = slotPlace(rect, { w, h }, refChip ? 24 : height);
+        const visible =
+          place.visible &&
+          (!marker.kind || (rect.x < w && rect.x + rect.width > 0));
+        let x = refChip ? rect.x : place.x;
+        let y = rect.y;
+        if (popup) {
+          const bounds = frame.getBoundingClientRect();
+          const phone = w <= 480;
+          const width = phone ? w : Math.min(w, 360);
+          x =
+            bounds.left +
+            (phone ? 0 : Math.max(0, Math.min(rect.x, w - width)));
+          y = phone
+            ? 0
+            : bounds.top + Math.max(0, Math.min(rect.y + 24, h / 2));
+          el.style.top = phone ? "auto" : "0px";
+          el.style.bottom = phone
+            ? `${Math.max(0, window.innerHeight - bounds.bottom)}px`
+            : "auto";
+          el.style.width = `${width}px`;
+          el.style.maxHeight = `${h * (phone ? 0.75 : 0.5)}px`;
+        } else if (refChip) {
+          el.style.maxWidth = `${rect.width}px`;
+        } else {
+          el.style.width = `${marker.kind ? place.w : Math.round(place.w)}px`;
+          if (marker.kind === "list")
+            el.style.maxHeight = `${rect.height || h}px`;
+        }
+        if (!marker.kind) {
+          x = Math.round(x);
+          y = Math.round(y);
+        }
+        el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        el.style.visibility = visible ? "visible" : "hidden";
+        el.style.pointerEvents = visible ? "auto" : "none";
+        if (marker.kind) el.toggleAttribute("inert", !visible);
+        if (!visible) onHidden?.();
+      };
+      const unwatch = store.watch(marker, position);
+      const observer =
+        typeof ResizeObserver === "undefined"
+          ? undefined
+          : new ResizeObserver(() => {
+              height = el.offsetHeight;
+              position(latest);
+            });
+      observer?.observe(el);
+      observer?.observe(frame);
+      return () => {
+        observer?.disconnect();
+        unwatch();
+        unbind();
+      };
+    },
+    [store, frame, marker, onWheel, popup, onHidden],
+  );
+}
+
 /** The thread a slot's ask lives on, and who asked it. */
 function askThread(s: AskSlot): { id: string; author: string } {
   return { id: s.threadId, author: s.author?.name ?? "An agent" };
@@ -64,7 +219,7 @@ function requiresContextToAnswer(ask: AskSlot["ask"]): boolean {
 
 function AskSlotCard({
   slot,
-  rect,
+  placement,
   frame,
   here,
   phase2,
@@ -72,7 +227,7 @@ function AskSlotCard({
   onSize,
 }: {
   slot: AskSlot;
-  rect: AskSlotRect;
+  placement?: Placement;
   frame: HTMLElement;
   /** True when the ask lives on this page. */
   here: boolean;
@@ -87,6 +242,14 @@ function AskSlotCard({
   const [err, setErr] = useState<unknown>(null);
   const [pendingOpt, setPendingOpt] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const place = usePlacement(placement);
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      ref.current = node;
+      return place(node);
+    },
+    [place],
+  );
   const { key } = slot;
   // The height the page's slot needs: the card and its note, as drawn.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `onSize` is stable per mount
@@ -101,14 +264,6 @@ function AskSlotCard({
     ro.observe(el);
     return () => ro.disconnect();
   }, [key, inline]);
-  const place = slotPlace(
-    rect,
-    { w: frame.clientWidth, h: frame.clientHeight },
-    ref.current?.offsetHeight ?? 0,
-  );
-  const px = Math.round(place.x);
-  const py = Math.round(place.y);
-  const pw = Math.round(place.w);
   const thread = askThread(slot);
   const decided = decisionText(slot, phase2);
   const home = slot.home;
@@ -184,15 +339,11 @@ function AskSlotCard({
     );
     return (
       <div
-        ref={ref}
+        ref={attach}
         data-ask-slot={key}
         data-oa-keep-selection=""
         style={{
-          left: px,
-          top: py,
-          width: pw,
-          visibility: place.visible ? "visible" : "hidden",
-          pointerEvents: place.visible ? "auto" : "none",
+          ...overlayStyle,
           maxHeight: ASK_SLOT_H_MAX,
         }}
         className="absolute flex flex-col gap-1.5 overflow-y-auto"
@@ -269,7 +420,7 @@ function AskSlotCard({
 
   return (
     <div
-      ref={ref}
+      ref={attach}
       data-ask-slot={key}
       data-live-ask-card={inline ? "" : undefined}
       data-live-ask-phone={inline && frame.clientWidth <= 480 ? "" : undefined}
@@ -278,11 +429,7 @@ function AskSlotCard({
         inline
           ? undefined
           : {
-              left: px,
-              top: py,
-              width: pw,
-              visibility: place.visible ? "visible" : "hidden",
-              pointerEvents: place.visible ? "auto" : "none",
+              ...overlayStyle,
               maxHeight: ASK_SLOT_H_MAX,
             }
       }
@@ -469,17 +616,16 @@ const identityOf = (s: AskSlot) => `${s.home.artifactId}/${s.commentId}`;
 
 function LiveAskSurface({
   requestGroups,
-  marker,
-  frame,
+  placement,
   artifactId,
   setSize,
 }: {
   requestGroups: number;
-  marker: ReportedAskSlot;
-  frame: HTMLElement;
+  placement: Placement;
   artifactId: string;
   setSize: (key: string, h: number) => void;
 }) {
+  const { marker, frame } = placement;
   const list = marker.kind === "list";
   const visit = useId();
   const order = useRef<string[]>([]);
@@ -499,21 +645,24 @@ function LiveAskSurface({
     : query.isError && !denied
       ? "Couldn’t refresh asks."
       : null;
-  const surface = useRef<HTMLElement>(null);
-  const [listHeight, setListHeight] = useState(0);
-  useLayoutEffect(() => {
-    const el = surface.current;
-    if (!el || !list) return;
-    const measure = () => setListHeight(el.offsetHeight);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [list]);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<string | null>(null);
+
+  const closeHidden = useCallback(() => setOpened(null), []);
+  const surface = usePlacement(
+    placement,
+    false,
+    opened ? closeHidden : undefined,
+  );
+  const attachTrigger = useCallback(
+    (node: HTMLButtonElement | null) => {
+      trigger.current = node;
+      return surface(node);
+    },
+    [surface],
+  );
+  const popup = usePlacement(placement, true);
 
   useEffect(() => {
     if (!query.isSuccess) return;
@@ -532,7 +681,6 @@ function LiveAskSurface({
   const card = (slot: AskSlot) => (
     <AskSlotCard
       slot={slot}
-      rect={marker.rect}
       frame={frame}
       here={slot.home.artifactId === artifactId}
       phase2
@@ -540,21 +688,10 @@ function LiveAskSurface({
       onSize={setSize}
     />
   );
-  const { x, y, width } = marker.rect;
-  const place = slotPlace(
-    marker.rect,
-    { w: frame.clientWidth, h: frame.clientHeight },
-    list ? listHeight : 24,
-  );
-  const visible = place.visible && x < frame.clientWidth && x + width > 0;
   useEffect(() => {
-    if (
-      !visible ||
-      denied ||
-      (opened && !rows.some((row) => identityOf(row) === opened))
-    )
+    if (denied || (opened && !rows.some((row) => identityOf(row) === opened)))
       setOpened(null);
-  }, [visible, denied, opened, rows]);
+  }, [denied, opened, rows]);
   if (list) {
     const rank = (s: AskSlot) => {
       const i = order.current.indexOf(identityOf(s));
@@ -571,15 +708,8 @@ function LiveAskSurface({
       <section
         ref={surface}
         aria-label="Live asks"
-        inert={!visible}
         className="absolute pointer-events-auto overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
-        style={{
-          left: place.x,
-          top: y,
-          width: place.w,
-          maxHeight: marker.rect.height || frame.clientHeight,
-          visibility: visible ? "visible" : "hidden",
-        }}
+        style={overlayStyle}
       >
         {status && (
           <p role="status" className="m-0 py-1 text-muted-foreground">
@@ -684,29 +814,21 @@ function LiveAskSurface({
           : `◷ Ask · waiting on${(slot.ask.decider ? ` ${slot.ask.decider.name}` : askedWho(slot.ask.to, false)) || " a decision"}`;
   const expanded = !!slot && !disabled && opened === identityOf(slot);
   const phone = frame.clientWidth <= 480;
-  const popWidth = Math.min(360, frame.clientWidth);
-  const bounds = frame.getBoundingClientRect();
   return (
     <>
       <button
-        ref={trigger}
+        ref={attachTrigger}
         type="button"
         disabled={disabled}
         aria-expanded={disabled ? undefined : expanded}
         title={label}
         onClick={() => slot && setOpened(expanded ? null : identityOf(slot))}
-        style={{
-          left: x,
-          top: y,
-          maxWidth: width,
-          height: 24,
-          visibility: visible ? "visible" : "hidden",
-        }}
+        style={{ ...overlayStyle, height: 24 }}
         className={`absolute pointer-events-auto cursor-pointer focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default truncate rounded-full border px-[9px] text-[13px] font-semibold ${disabled || (slot?.ask.closed && !decided) ? "bg-muted text-muted-foreground border-border" : decided ? "border-transparent bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]" : "border-transparent bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"} ${withdrawn ? "line-through" : ""}`}
       >
         {label}
       </button>
-      {expanded && visible && slot && (
+      {expanded && slot && (
         <Dialog
           open
           onOpenChange={(open) => {
@@ -714,6 +836,7 @@ function LiveAskSurface({
           }}
         >
           <DialogContent
+            ref={popup}
             aria-describedby={undefined}
             showCloseButton={false}
             onOpenAutoFocus={(event) => {
@@ -725,26 +848,7 @@ function LiveAskSurface({
               trigger.current?.focus({ preventScroll: true });
             }}
             className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
-            style={
-              phone
-                ? {
-                    top: "auto",
-                    bottom: Math.max(0, window.innerHeight - bounds.bottom),
-                    left: bounds.left,
-                    width: frame.clientWidth,
-                    maxHeight: frame.clientHeight * 0.75,
-                  }
-                : {
-                    left:
-                      bounds.left +
-                      Math.max(0, Math.min(x, frame.clientWidth - popWidth)),
-                    top:
-                      bounds.top +
-                      Math.max(0, Math.min(y + 24, frame.clientHeight / 2)),
-                    width: popWidth,
-                    maxHeight: frame.clientHeight / 2,
-                  }
-            }
+            style={overlayStyle}
           >
             <DialogTitle className="sr-only">Ask details</DialogTitle>
             {phone && (
@@ -783,16 +887,19 @@ function LiveAskSurface({
 export function AskSlots({
   frame,
   artifactId,
-  reported,
+  store,
+  onWheel,
   setSize,
   enabled = true,
 }: {
   frame: HTMLElement | null;
   artifactId: string;
-  reported: ReportedAskSlot[];
+  store: AskSlotStore;
+  onWheel?: SlotWheel;
   setSize: (key: string, h: number) => void;
   enabled?: boolean;
 }) {
+  const reported = useSyncExternalStore(store.subscribe, store.snapshot);
   const phase2 = useFlag("asks.phase2");
   const q = useAskSlots(artifactId, enabled && reported.some((r) => !r.kind));
   const settled = q.isSuccess || q.isError;
@@ -826,6 +933,19 @@ export function AskSlots({
   const onSize = useRef((key: string, h: number) =>
     stable.current.current(key, h),
   ).current;
+  // Slot reports no longer re-render the overlay. Keep its clipping box and
+  // responsive dialog layout in sync when the frame itself resizes.
+  const [frameSize, setFrameSize] = useState<{ w: number; h: number }>();
+  useLayoutEffect(() => {
+    if (!frame || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const w = frame.clientWidth;
+      const h = frame.clientHeight;
+      setFrameSize((prev) => (prev?.w === w && prev.h === h ? prev : { w, h }));
+    });
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [frame]);
   if (!frame || !reported.length) return null;
   return (
     <div
@@ -833,8 +953,8 @@ export function AskSlots({
       style={{
         left: frame.offsetLeft,
         top: frame.offsetTop,
-        width: frame.clientWidth,
-        height: frame.clientHeight,
+        width: frameSize?.w ?? frame.clientWidth,
+        height: frameSize?.h ?? frame.clientHeight,
       }}
       className="pointer-events-none absolute z-20 overflow-hidden"
     >
@@ -856,8 +976,7 @@ export function AskSlots({
                 reported.filter((r) => r.kind === "list").length +
                 Number(reported.some((r) => r.kind === "reference"))
               }
-              marker={r}
-              frame={frame}
+              placement={{ marker: r, frame, store, onWheel }}
               artifactId={artifactId}
               setSize={onSize}
             />
@@ -867,7 +986,7 @@ export function AskSlots({
           <AskSlotCard
             key={r.key}
             slot={s}
-            rect={r.rect}
+            placement={{ marker: r, frame, store, onWheel }}
             frame={frame}
             here={s.home.artifactId === artifactId}
             phase2={phase2}

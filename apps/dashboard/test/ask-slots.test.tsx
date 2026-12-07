@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { events, installHarness, mount, server } from "./harness";
 
@@ -22,6 +23,19 @@ type Opts = {
 };
 const opts: Opts[] = [];
 const setAskSlotSize = vi.fn();
+const scrollAskSlot = vi.fn(() => true);
+const overlayCommit = vi.fn();
+vi.mock(import("../src/viewer/comments/AskSlots"), async (load) => {
+  const actual = await load();
+  return {
+    ...actual,
+    AskSlots: (props) => (
+      <Profiler id="ask-overlay" onRender={overlayCommit}>
+        <actual.AskSlots {...props} />
+      </Profiler>
+    ),
+  };
+});
 vi.mock("../src/viewer/bridge", async () => {
   const { loadArtifactFrame } = await import("../src/viewer/frame");
   return {
@@ -38,6 +52,7 @@ vi.mock("../src/viewer/bridge", async () => {
         setComments: vi.fn(),
         focusComment: vi.fn(),
         setAskSlotSize,
+        scrollAskSlot,
       };
     },
   };
@@ -98,6 +113,7 @@ const sizes = () => setAskSlotSize.mock.calls.map((c) => [c[0], c[1]]);
 beforeEach(() => {
   opts.length = 0;
   setAskSlotSize.mockClear();
+  scrollAskSlot.mockReset().mockReturnValue(true);
   // jsdom lays nothing out.
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -229,6 +245,102 @@ describe("ask cards in page slots (#2426 B)", () => {
         ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 5000 } }]),
     );
     expect(card("launch-day")?.style.visibility).toBe("hidden");
+  });
+
+  it("applies scroll geometry synchronously without a React commit", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    expect(el.style.transform).toBe("translate3d(20px, 100px, 0)");
+    overlayCommit.mockClear();
+    act(() => {
+      opts
+        .at(-1)
+        ?.onAskSlots?.([
+          { key: "launch-day", rect: { ...R1, x: 30, y: -11, width: 321 } },
+        ]);
+      expect(el.style.transform).toBe("translate3d(30px, -11px, 0)");
+      expect(el.style.width).toBe("321px");
+      expect(el.style.pointerEvents).toBe("auto");
+    });
+    expect(overlayCommit).not.toHaveBeenCalled();
+    act(() => {
+      opts
+        .at(-1)
+        ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 700 } }]);
+      expect(el.style.visibility).toBe("hidden");
+      expect(el.style.pointerEvents).toBe("none");
+    });
+    expect(overlayCommit).not.toHaveBeenCalled();
+  });
+
+  it("chains wheel input at either card boundary and keeps native scrolling between them", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    const question = await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    const wheel = (y: number) =>
+      fireEvent.wheel(question, {
+        bubbles: true,
+        cancelable: true,
+        deltaY: y,
+        deltaMode: 1,
+      });
+    // With no overflow the native event is canceled exactly when the frame accepts it.
+    expect(wheel(3)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "launch-day" }),
+      0,
+      3,
+      1,
+    );
+    scrollAskSlot.mockReturnValueOnce(false);
+    expect(wheel(3)).toBe(true);
+    Object.defineProperty(el, "scrollHeight", { value: el.clientHeight + 200 });
+    el.scrollTop = 90;
+    scrollAskSlot.mockClear();
+    expect(wheel(3)).toBe(true);
+    expect(wheel(-3)).toBe(true);
+    el.scrollTop = 200;
+    expect(wheel(-3)).toBe(true);
+    expect(scrollAskSlot).not.toHaveBeenCalled();
+    expect(wheel(3)).toBe(false);
+    el.scrollTop = 0;
+    expect(wheel(-3)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenCalledTimes(2);
+
+    // Canceling the forwarded axis must still scroll the other axis locally.
+    const scrollBy = vi.fn();
+    Object.defineProperty(el, "scrollBy", { value: scrollBy });
+    for (const [mode, unit] of [
+      [1, 16],
+      [2, window.innerHeight],
+    ] as const) {
+      expect(
+        fireEvent.wheel(question, {
+          cancelable: true,
+          deltaX: -4,
+          deltaY: 2,
+          deltaMode: mode,
+        }),
+      ).toBe(false);
+      expect(scrollAskSlot).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: "launch-day" }),
+        -4,
+        0,
+        mode,
+      );
+      expect(scrollBy).toHaveBeenLastCalledWith({
+        left: 0,
+        top: 2 * unit,
+        behavior: "instant",
+      });
+    }
   });
 
   it("an ask from another page: header, context link, note, and no answering here", async () => {
@@ -721,6 +833,74 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(
       screen.getByRole("button", { name: "An ask you can't open" }),
     ).toBeDisabled();
+  });
+
+  it("routes wheel events on live lists, reference chips and expanded references to their own marker", async () => {
+    enablePhase2();
+    const item = slot("gate");
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("view") === "list"
+            ? { items: [item], nextOffset: null }
+            : [item],
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    const chipMarker = {
+      key: "gate",
+      kind: "reference" as const,
+      instance: 1,
+      rect: R1,
+    };
+    const listMarker = {
+      key: "gate",
+      kind: "list" as const,
+      instance: 2,
+      rect: R1,
+    };
+    act(() => opts.at(-1)?.onAskSlots?.([chipMarker, listMarker]));
+    const chip = await screen.findByRole("button", {
+      name: "◷ Ask · waiting on Me",
+    });
+    const list = screen.getByRole("region", { name: "Live asks" });
+    const wheel = (el: HTMLElement) =>
+      fireEvent.wheel(el, {
+        cancelable: true,
+        deltaY: 28,
+        deltaX: 3,
+        bubbles: true,
+      });
+    expect(wheel(await within(list).findByText("Ship it Friday?"))).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 2 }),
+      3,
+      28,
+      0,
+    );
+    // A truncated chip has clipped text but no native horizontal scrolling.
+    Object.defineProperty(chip, "scrollWidth", {
+      value: chip.clientWidth + 40,
+    });
+    expect(wheel(chip)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 1 }),
+      3,
+      28,
+      0,
+    );
+    fireEvent.click(chip);
+    const dialog = screen.getByRole("dialog", { name: "Ask details" });
+    expect(wheel(within(dialog).getByText("Ship it Friday?"))).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 1 }),
+      3,
+      28,
+      0,
+    );
+    expect(scrollAskSlot).toHaveBeenCalledTimes(3);
   });
 
   it("distinguishes a pending reference and a failed request from an inaccessible ask", async () => {

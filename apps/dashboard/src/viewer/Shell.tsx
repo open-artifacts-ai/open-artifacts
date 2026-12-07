@@ -46,6 +46,7 @@ import {
 } from "./bridge";
 import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
+import { createAskSlotStore } from "./comments/askSlotStore";
 import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
@@ -308,7 +309,12 @@ function Viewer({
   const bridge = useRef<Bridge | null>(null);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
   const liveAsks = useFlag("asks.phase2");
-  const [askSlots, setAskSlots] = useState<ReportedAskSlot[]>([]);
+  const [askSlots] = useState(createAskSlotStore);
+  const scrollAskSlot = useCallback(
+    (marker: ReportedAskSlot, x: number, y: number, mode: number) =>
+      bridge.current?.scrollAskSlot(marker, x, y, mode) ?? false,
+    [],
+  );
   const setAskSlotSize = useCallback(
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
@@ -789,7 +795,7 @@ function Viewer({
       onCommentEscape: () => cmtRef.current.onEscape(),
       onCommentSelection: (has) => cmtRef.current.onSelection(has),
       onCommentAway: () => cmtRef.current.onAway(),
-      onAskSlots: setAskSlots,
+      onAskSlots: askSlots.report,
       onPdfText: (t) => fxRef.current.onPdfText(t),
       onThumb: (b) => fxRef.current.onThumb(b),
       // The shell re-checks access: still readable, or the gone state.
@@ -804,7 +810,7 @@ function Viewer({
       b.dispose();
       bridge.current = null;
       // A new frame reports its own slots.
-      setAskSlots([]);
+      askSlots.report([]);
     };
   }, [
     el,
@@ -816,6 +822,7 @@ function Viewer({
     gone,
     noteUse,
     liveAsks,
+    askSlots,
   ]);
 
   // Focus moved into the frame (a window blur with the frame active): touched.
@@ -1215,7 +1222,8 @@ function Viewer({
               <AskSlots
                 frame={el}
                 artifactId={artifact.id}
-                reported={askSlots}
+                store={askSlots}
+                onWheel={scrollAskSlot}
                 setSize={setAskSlotSize}
                 enabled={authed}
               />

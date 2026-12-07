@@ -3,6 +3,7 @@ import {
   AnonViewerSchema,
   type ArtifactSummary,
   type ArtifactToShell,
+  ASK_SLOT_WHEEL_MAX,
   ASK_SLOTS_MAX,
   type Capabilities,
   DataChangeSchema,
@@ -14,6 +15,7 @@ import {
   OnboardingSchema,
   PageSchema,
   PROTOCOL_ASK_MARK,
+  PROTOCOL_ASK_SLOT_WHEEL,
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
@@ -981,6 +983,34 @@ export function createBridge(opts: BridgeOptions) {
     setAskSlotSize(key: string, h: number) {
       if (frameProtocol >= PROTOCOL_ASK_SLOTS)
         reply({ oa: 1, type: "ask.slotSize", key, h });
+    },
+    scrollAskSlot(
+      marker: ReportedAskSlot,
+      deltaX: number,
+      deltaY: number,
+      deltaMode: number,
+    ) {
+      if (
+        disposed ||
+        !iframe.contentWindow ||
+        frameProtocol < PROTOCOL_ASK_SLOT_WHEEL ||
+        !Number.isFinite(deltaX) ||
+        !Number.isFinite(deltaY) ||
+        (deltaMode !== 0 && deltaMode !== 1 && deltaMode !== 2)
+      )
+        return false;
+      const bound = (n: number) =>
+        Math.max(-ASK_SLOT_WHEEL_MAX, Math.min(ASK_SLOT_WHEEL_MAX, n));
+      reply({
+        oa: 1,
+        type: "ask.slotWheel",
+        key: marker.key,
+        instance: marker.instance,
+        deltaX: bound(deltaX),
+        deltaY: bound(deltaY),
+        deltaMode,
+      });
+      return true;
     },
     focusComment(threadId: string) {
       reply({ oa: 1, type: "comments.focus", id: threadId });
