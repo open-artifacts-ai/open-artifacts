@@ -85,6 +85,7 @@ const I = {
   inbox: icon(
     "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
   ),
+  decisions: icon("M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.5 8l1.8 1.8 3.2-3.6"),
   lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
   share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
   archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
@@ -163,7 +164,7 @@ function Layout() {
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
-    ["/", "/inbox", "/mine", "/team"].includes(path);
+    ["/", "/inbox", "/decisions", "/mine", "/team"].includes(path);
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -447,6 +448,7 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
+  const asksPhase2 = useFlag("asks.phase2");
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -497,6 +499,14 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                         icon={I.inbox}
                         label="Inbox"
                         count={me.inbox?.needsYou}
+                      />
+                    )}
+                    {asksPhase2 && me && (
+                      <Link
+                        to="/decisions"
+                        active={on("/decisions")}
+                        icon={I.decisions}
+                        label="Decisions"
                       />
                     )}
                     {canUseBus(me) && (

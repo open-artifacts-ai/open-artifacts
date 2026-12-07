@@ -275,6 +275,10 @@ export function formatAuditHow(e: AuditEvent): string {
     const label = str(e.display?.credLabel);
     return label ? `through token ${label}` : "through a token";
   }
+  if (cred?.kind === "machine") {
+    const label = str(e.display?.credLabel);
+    return label ? `through machine ${label}` : "through a machine";
+  }
   if (cred?.kind === "session") {
     if (e.action === "ask.approve" && e.detail?.passkey === true)
       return "in the browser · passkey";
@@ -304,6 +308,12 @@ export function formatAuditDoneBy(e: AuditEvent): string {
     return label
       ? `${actor}, through token ${label}`
       : `${actor}, through a personal access token`;
+  }
+  if (cred?.kind === "machine") {
+    const label = str(e.display?.credLabel);
+    return label
+      ? `${actor}, through machine ${label}`
+      : `${actor}, through a machine key`;
   }
   if (cred?.kind === "session" || BROWSER_NO_CRED_ACTIONS.has(e.action)) {
     if (e.action === "ask.approve" && e.detail?.passkey === true)

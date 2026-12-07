@@ -117,6 +117,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "comments.ask_cards_v2": true,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
+      "asks.phase2": false,
     });
   });
 });
@@ -550,6 +551,7 @@ describe("GET /api/v1/me flags payload", () => {
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
+      "asks.phase2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

@@ -232,7 +232,11 @@ export type RouteCtx = {
    * hello'd connection. True when a live record took it.
    */
   /** #3593: a promise answers once the hub said `link_bound` (or refused, or did not answer in time). */
-  linked?: (ref: string, hash: string) => boolean | Promise<boolean>;
+  linked?: (
+    ref: string,
+    hash: string,
+    expectedOrigin?: string,
+  ) => boolean | Promise<boolean>;
   /**
    * #3043: the habits a session is told at start: the one short text the bus
    * pushes, or null when this install opted out. Without it, the bundled text
@@ -417,7 +421,7 @@ export function routeLocal(
           message: "link_proof is not supported on this connection",
         };
       {
-        const bound = ctx.linked(ref, frame.hash);
+        const bound = ctx.linked(ref, frame.hash, frame.origin);
         if (typeof bound === "boolean") return { type: "link_proofed", bound };
         const answer = (ok: boolean) =>
           reply({ type: "link_proofed", bound: ok, v: 1, id: frame.id });
