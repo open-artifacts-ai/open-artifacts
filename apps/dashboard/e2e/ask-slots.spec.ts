@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { type CommentThread, PROTOCOL_VERSION, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs";
 const HOME_ID = "HomePage00000001";
@@ -20,14 +20,12 @@ test.use({
   launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] },
 });
 
-test("cross-page ask slot renders over frame, decided state shows, and unknown slot collapses", async ({
-  page,
-}) => {
+async function openPlacedAsk(page: Page) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
   );
   const schemas = manifest["src/schemas.ts"].file as string;
-  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;font:16px system-ui">
+  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;padding:24px;min-height:200vh;font:16px system-ui">
     <h1>Release tracker</h1>
     <div data-oa-ask="lead-pick" style="margin:16px 0"></div>
     <div data-oa-ask="hidden-pick" style="margin:16px 0"></div>
@@ -94,7 +92,12 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
   );
 
   await page.goto(`/a/${ID}?mock=agents`);
+}
 
+test("cross-page ask slot renders over frame, decided state shows, and unknown slot collapses", async ({
+  page,
+}) => {
+  await openPlacedAsk(page);
   // OA draws the overlay card in parent DOM (not inside the sandboxed iframe)
   const card = page.locator('[data-ask-slot="lead-pick"]');
   await expect(card).toBeVisible();
@@ -121,6 +124,65 @@ test("cross-page ask slot renders over frame, decided state shows, and unknown s
         .evaluate((el) => el.getBoundingClientRect().height),
     )
     .toBe(0);
+});
+
+test("wheel over a placed card scrolls its iframe and tracks every reported position", async ({
+  page,
+}) => {
+  await openPlacedAsk(page);
+  const card = page.locator('[data-ask-slot="lead-pick"]');
+  const slot = page
+    .frameLocator("iframe.oa-vframe")
+    .locator('[data-oa-ask="lead-pick"]');
+  await expect(card).toBeVisible();
+  await expect(slot).toHaveAttribute("data-oa-ask-sized", /^[1-9]\d*$/);
+  const reports = await card.evaluateHandle((el) => {
+    const samples: Array<{ y: number; offset: number }> = [];
+    // The viewer bridge is already mounted. Sample the committed DOM in the
+    // same message dispatch to catch an extra layout or React frame of lag.
+    const overlay = el.closest("[data-ask-slots]");
+    if (!overlay) throw new Error("Missing ask overlay");
+    window.addEventListener("message", (e) => {
+      if (
+        e.source !==
+          document.querySelector<HTMLIFrameElement>("iframe.oa-vframe")
+            ?.contentWindow ||
+        e.data?.type !== "ask.slots"
+      )
+        return;
+      const marker = e.data.slots.find(
+        (s: { key: string }) => s.key === "lead-pick",
+      );
+      if (marker) {
+        const y = marker.rect.y;
+        samples.push({
+          y,
+          offset:
+            el.getBoundingClientRect().top -
+            overlay.getBoundingClientRect().top -
+            y,
+        });
+      }
+    });
+    return samples;
+  });
+
+  for (const delta of [32, 24, -16]) {
+    const before = await slot.evaluate(() => window.scrollY);
+    await card.hover();
+    await page.mouse.wheel(0, delta);
+    await expect
+      .poll(() => slot.evaluate(() => window.scrollY))
+      .toBe(before + delta);
+    const y = await slot.evaluate((el) => el.getBoundingClientRect().y);
+    await expect
+      .poll(() => reports.evaluate((samples) => samples.at(-1)?.y))
+      .toBe(y);
+  }
+  const offsets = await reports.evaluate((samples) =>
+    samples.map((s) => Math.abs(s.offset)),
+  );
+  expect(Math.max(...offsets)).toBeLessThanOrEqual(1);
 });
 
 for (const width of [1100, 390]) {

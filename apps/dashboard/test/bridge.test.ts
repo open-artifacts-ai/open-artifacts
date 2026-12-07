@@ -1,7 +1,9 @@
 import {
   ANON_ID_HEADER,
   type ArtifactSummary,
+  ASK_SLOT_WHEEL_MAX,
   LIMITS,
+  PROTOCOL_ASK_SLOT_WHEEL,
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_VERSION,
   R,
@@ -779,6 +781,58 @@ describe("comments (#682)", () => {
         { oa: 1, type: "ask.slotSize", key: "launch-day", h: 120 },
         "*",
       );
+    });
+
+    it("sends only marker identity and bounded wheel input to a supporting runtime", () => {
+      const { b } = withSlots(true);
+      const marker = {
+        key: "gate",
+        kind: "reference" as const,
+        instance: 7,
+        rect,
+      };
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL - 1,
+        kind: "html",
+      });
+      post.mockClear();
+      expect(b.scrollAskSlot(marker, 1, 2, 0)).toBe(false);
+      expect(post).not.toHaveBeenCalled();
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL,
+        kind: "html",
+      });
+      post.mockClear();
+      for (const [x, y, mode] of [
+        [Infinity, 2, 0],
+        [1, NaN, 0],
+        [1, -Infinity, 0],
+        [0, 1, 0.5],
+        [0, 1, 3],
+        [0, 1, NaN],
+      ] as const) {
+        expect(b.scrollAskSlot(marker, x, y, mode)).toBe(false);
+      }
+      expect(post).not.toHaveBeenCalled();
+      for (const deltaMode of [0, 1, 2]) {
+        expect(b.scrollAskSlot(marker, -1e20, 1e20, deltaMode)).toBe(true);
+        expect(post).toHaveBeenLastCalledWith(
+          {
+            oa: 1,
+            type: "ask.slotWheel",
+            key: marker.key,
+            instance: 7,
+            deltaX: -ASK_SLOT_WHEEL_MAX,
+            deltaY: ASK_SLOT_WHEEL_MAX,
+            deltaMode,
+          },
+          "*",
+        );
+      }
     });
 
     it("drops a malformed ask.slots whole: bad key, bad rect, too many, extra field", () => {
@@ -1640,6 +1694,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "print",
         "requestThumbnail",
         "scrollTo",
+        "scrollAskSlot",
         "setAskSlotSize",
         "setArtifact",
         "setComments",

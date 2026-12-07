@@ -58,7 +58,15 @@ export const PROTOCOL_COMMENT_ENTRY = 11;
 /** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
 export const PROTOCOL_BLOCK_ANCHORS = 12;
 export const PROTOCOL_LIVE_ASKS = 13;
-export const PROTOCOL_VERSION = PROTOCOL_LIVE_ASKS;
+/** The runtime can chain wheel input from shell overlays into the artifact. */
+export const PROTOCOL_ASK_SLOT_WHEEL = 14;
+export const PROTOCOL_VERSION = PROTOCOL_ASK_SLOT_WHEEL;
+export const ASK_SLOT_WHEEL_MAX = 10_000;
+const wheelDelta = z
+  .number()
+  .finite()
+  .min(-ASK_SLOT_WHEEL_MAX)
+  .max(ASK_SLOT_WHEEL_MAX);
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -594,6 +602,15 @@ export const ShellToArtifactSchema = z.union([
     type: z.literal("ask.slotSize"),
     key: z.string().regex(ASK_SLOT_KEY),
     h: z.number().finite().min(0).max(ASK_SLOT_H_MAX),
+  }),
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("ask.slotWheel"),
+    key: z.string().regex(ASK_SLOT_KEY),
+    instance: z.number().int().positive().optional(),
+    deltaX: wheelDelta,
+    deltaY: wheelDelta,
+    deltaMode: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   }),
   /** Scroll the thread's highlight or pin into view and flash it. */
   z.strictObject({
