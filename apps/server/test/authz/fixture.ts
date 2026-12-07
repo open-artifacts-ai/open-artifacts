@@ -1,8 +1,5 @@
 // P3 T16: builds the matrix world described in expect.ts (workerd only).
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   OPTOUT_CHECK_PATH,
@@ -25,6 +22,7 @@ import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
+import { createTrackedExecutionContext } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
   ARTIFACTS,
@@ -165,11 +163,9 @@ export const io: ProbeIO = {
     // The edge sets it on every real request (anonymous socket and write
     // keys); one per request, so no limiter budget is shared across cells.
     if (!h.has("cf-connecting-ip")) h.set("cf-connecting-ip", nextIp());
-    const ctx = createExecutionContext();
+    const ctx = createTrackedExecutionContext(PROPS, true);
     // Writable, as the platform's are: the MCP route sets ctx.props to the
     // OAuth grant's.
-    if (PROPS)
-      Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
     const errors: unknown[] = [];
     let response: Response | undefined;
     try {

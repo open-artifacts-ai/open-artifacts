@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.364.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.3...v0.364.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **comments:** match Decisions tab open rows, filters, faces, and split row to mock ([#3799](https://github.com/open-artifacts-ai/open-artifacts/issues/3799), [#3802](https://github.com/open-artifacts-ai/open-artifacts/issues/3802)) ([#4047](https://github.com/open-artifacts-ai/open-artifacts/issues/4047)) ([becfb4e](https://github.com/open-artifacts-ai/open-artifacts/commit/becfb4e2992618c6a985d865c84baa07324a535f))
+* **test:** drain tracked ctx.waitUntil promises before authz-matrix teardown ([#4029](https://github.com/open-artifacts-ai/open-artifacts/issues/4029)) ([e6753fb](https://github.com/open-artifacts-ai/open-artifacts/commit/e6753fb7d22820298fb148c307b7920ca0624b7e))
+
+## [0.364.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.2...v0.364.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **comments:** rebuild pass-it-on picker to match approved mock ([#3788](https://github.com/open-artifacts-ai/open-artifacts/issues/3788)) ([#4040](https://github.com/open-artifacts-ai/open-artifacts/issues/4040)) ([f0dd460](https://github.com/open-artifacts-ai/open-artifacts/commit/f0dd460b0b0dfe1980d717c6ce70cf0978aacf9b))
+* **viewer:** keep 'N asks for you' on the desktop toolbar ([#4019](https://github.com/open-artifacts-ai/open-artifacts/issues/4019)) ([#4030](https://github.com/open-artifacts-ai/open-artifacts/issues/4030)) ([ed8ab0c](https://github.com/open-artifacts-ai/open-artifacts/commit/ed8ab0c730d8f4084ae305554b2e2785979b91bf))
+
 ## [0.364.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.1...v0.364.2) (2026-12-07)
 
 
