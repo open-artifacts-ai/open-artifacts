@@ -1371,9 +1371,50 @@ export const retryDelayMs = (refusals: number): number =>
 
 type OwnerReader = () => Link | undefined;
 
+// Darwin ps flattens argv and lsof lists all text mappings. Use the system
+// Ruby's standard Fiddle library to read the executable vnode path and argv.
+const darwinBindings = `
+require "fiddle/import"
+module Darwin
+  extend Fiddle::Importer
+  dlload "/usr/lib/libSystem.B.dylib"
+  extern "int proc_pidpath(int, void*, unsigned int)"
+  extern "int sysctl(int*, unsigned int, void*, size_t*, void*, size_t)"
+end
+`;
+
+export const readDarwinProcessInfo = String.raw`
+pid = Integer(ARGV.fetch(0))
+nul = "\0".b
+path = nul * 4096 # PROC_PIDPATHINFO_MAXSIZE
+path_len = Darwin.proc_pidpath(pid, path, path.bytesize)
+abort unless path_len > 0 && path_len < path.bytesize
+mib = [1, 49, pid].pack("i!*") # CTL_KERN, KERN_PROCARGS2, pid
+size = [0].pack("J")
+abort unless Darwin.sysctl(mib, 3, nil, size, nil, 0) == 0
+data = nul * size.unpack1("J")
+abort unless Darwin.sysctl(mib, 3, data, size, nil, 0) == 0
+data = data.byteslice(0, size.unpack1("J"))
+argc = data.unpack1("i!")
+abort unless argc && argc > 0
+# XNU aligns the terminated exec path to the target pointer width before argv.
+# KERN_PROCARGS2 prepends a four-byte argc and strips the 16-byte executable_path= prefix.
+path_end = (data.index(nul, 4) or abort) + 1
+padding = (4 - path_end) % Fiddle::SIZEOF_VOIDP
+start = path_end + padding
+abort unless data.byteslice(path_end, padding) == nul * padding
+abort if start >= data.bytesize || data.getbyte(start) == 0
+offset = start
+argc.times { offset = (data.index(nul, offset) or abort) + 1 }
+STDOUT.binmode
+STDOUT.write(path.byteslice(0, path_len) + nul, data.byteslice(start, offset - start))
+`;
+
+type NodeRuntime = { raw: string; canonical: string };
+
 /** Verify the OS parent and the file open on that child's fd, never its claimed ref. */
 export async function childHoldsMarker(
-  runtime: () => Promise<string>,
+  runtime: () => Promise<NodeRuntime>,
   origin: string,
   pid: number,
   fd: number,
@@ -1389,16 +1430,23 @@ export async function childHoldsMarker(
       realpathSync(dirname(marker)),
       basename(marker),
     );
-    const entries = [
-      join(home(), "bin", "dist", "index.js"),
-      join(home(), "bin", "oa-bus.js"),
-    ];
+    const rawHome = home();
+    const homes =
+      process.platform === "darwin"
+        ? [...new Set([rawHome, realpathSync(rawHome)])]
+        : [rawHome];
+    const entries = homes.flatMap((dir) => [
+      join(dir, "bin", "dist", "index.js"),
+      join(dir, "bin", "oa-bus.js"),
+    ]);
     const flags = [
       [],
       ["--instance", origin],
-      ["--home", home()],
-      ["--home", home(), "--instance", origin],
-      ["--instance", origin, "--home", home()],
+      ...homes.flatMap((dir) => [
+        ["--home", dir],
+        ["--home", dir, "--instance", origin],
+        ["--instance", origin, "--home", dir],
+      ]),
     ];
     const allowed = entries.flatMap((entry) =>
       [["mcp-artifacts"], ["mcp", "open-artifacts"]].flatMap((cmd) =>
@@ -1420,7 +1468,7 @@ export async function childHoldsMarker(
             args.length === argv.length && args.every((v, i) => v === argv[i]),
         ) &&
         readlinkSync(`/proc/${pid}/fd/${fd}`) === canonicalMarker &&
-        realpathSync(`/proc/${pid}/exe`) === (await runtime())
+        realpathSync(`/proc/${pid}/exe`) === (await runtime()).canonical
       );
     }
     if (process.platform !== "darwin") return false;
@@ -1430,34 +1478,48 @@ export async function childHoldsMarker(
       { timeout: 1000 },
     );
     if (Number(parent.trim()) !== process.pid) return false;
-    const { stdout: argv } = await run(
-      "/bin/ps",
-      ["-ww", "-o", "args=", "-p", String(pid)],
-      { timeout: 1000 },
+    if (!lstatSync(marker).isFile()) return false;
+    const { stdout } = await run(
+      "/usr/bin/ruby",
+      [
+        "--disable=gems",
+        "-e",
+        darwinBindings + readDarwinProcessInfo,
+        String(pid),
+      ],
+      { timeout: 1000, env: { LC_ALL: "C" }, encoding: "buffer" },
     );
-    const { stdout: comm } = await run(
-      "/bin/ps",
-      ["-ww", "-o", "comm=", "-p", String(pid)],
-      { timeout: 1000 },
-    );
+    const [executable, argv0, ...args] = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    })
+      .decode(stdout)
+      .split("\0");
+    const expected = await runtime();
     if (
-      realpathSync(comm.trim()) !== (await runtime()) ||
-      !allowed.some((args) => {
-        const suffix = ` ${args.join(" ")}`;
-        if (!argv.trim().endsWith(suffix)) return false;
-        const exe = argv.trim().slice(0, -suffix.length);
-        return (
-          exe === "node" || realpathSync(exe) === realpathSync(comm.trim())
-        );
-      })
+      executable !== expected.canonical ||
+      ![
+        "node",
+        basename(expected.canonical),
+        expected.raw,
+        expected.canonical,
+      ].includes(argv0) ||
+      args.pop() !== "" ||
+      !allowed.some(
+        (candidate) =>
+          candidate.length === args.length &&
+          candidate.every((value, i) => value === args[i]),
+      )
     )
       return false;
     const { stdout: files } = await run(
       "/usr/sbin/lsof",
-      ["-a", "-p", String(pid), "-d", String(fd), "-Fn"],
-      { timeout: 1000 },
+      ["-a", "-p", String(pid), "-d", String(fd), "-F0fn"],
+      { timeout: 1000, encoding: "buffer" },
     );
-    return files.split("\n").includes(`n${canonicalMarker}`);
+    return files.equals(
+      Buffer.from(`p${pid}\0\nf${fd}\0n${canonicalMarker}\0\n`),
+    );
   } catch {
     return false;
   }
@@ -1523,14 +1585,17 @@ function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader) {
       owners.size === 1 ? owners.values().next().value?.() : undefined;
     // The launcher resolves Node using the recorded path, PATH, then fallbacks.
     // Ask it once so a binary merely named node cannot stand in for our runtime.
-    let node: Promise<string> | undefined;
+    let node: Promise<NodeRuntime> | undefined;
     const runtime = () => {
       node ??= promisify(execFile)(
         join(home(), "bin", "node"),
         ["-p", "process.execPath"],
         { timeout: 1500 },
       )
-        .then(({ stdout }) => realpathSync(stdout.trim()))
+        .then(({ stdout }) => {
+          const raw = stdout.replace(/\n$/, "");
+          return { raw, canonical: realpathSync(raw) };
+        })
         .catch((err: unknown) => {
           node = undefined;
           throw err;
