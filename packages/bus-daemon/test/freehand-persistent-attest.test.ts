@@ -41,6 +41,7 @@ import {
   linuxProcArgv,
   linuxProcEnv,
   linuxProcUid,
+  macListeningUnixSockets,
   parseFreehandMcpDaemonArgv,
   parseFreehandMcpDaemonCommandLine,
   parseLsofUnixSockets,
@@ -482,7 +483,114 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
     ).toBeNull();
   });
 
-  it("parses Linux /proc/net/unix listening stream sockets (preserving spaces) and macOS lsof Unix sockets", () => {
+  it("joins real Darwin lsof descriptors to netstat by PCB, preserving path spaces and aliases", () => {
+    const dir = makeTempDir();
+    const privateTmp = join(dir, "private", "tmp");
+    mkdirSync(privateTmp, { recursive: true });
+    symlinkSync(privateTmp, join(dir, "tmp"));
+    const path = join(dir, "tmp", "test ns.sock");
+    const addr = join(privateTmp, "test ns.sock");
+    const netstat = [
+      "Active LOCAL (UNIX) domain sockets",
+      "Address          Type   Recv-Q Send-Q            Inode             Conn             Refs          Nextref Addr",
+      `cad587104cdeac9f stream      0      0                0 1e2af690c33d76d7                0                0 ${addr}`,
+      `dd1e7a329597b10f stream      0      0 fcabd5d1d88b6724                0                0                0 ${addr}`,
+    ].join("\n");
+    const lsof = [
+      "p60018",
+      "f3",
+      "tunix",
+      "d0xDD1E7A329597B10F",
+      `n${path}`,
+      "f4",
+      "tunix",
+      "d0x1e2af690c33d76d7",
+      "n->0xcad587104cdeac9f",
+      "f5",
+      "tunix",
+      "d0xcad587104cdeac9f",
+      `n${path}`,
+    ].join("\n");
+    expect(parseLsofUnixSockets(lsof, 60018, netstat)).toEqual([
+      { path, macVerifiedListener: true },
+    ]);
+  });
+
+  it.each([
+    ["accepted socket", "0 1234", "stream", "abc", "/tmp/test.sock"],
+    ["zero vnode", "0000 0", "stream", "abc", "/tmp/test.sock"],
+    ["connected socket", "abcd 1234", "stream", "abc", "/tmp/test.sock"],
+    ["client peer pointer", "abcd 0", "stream", "abc", "->0x1234"],
+    ["datagram socket", "abcd 0", "dgram", "abc", "/tmp/test.sock"],
+    ["unknown PCB", "abcd 0", "stream", "def", "/tmp/test.sock"],
+    ["different path", "abcd 0", "stream", "abc", "/tmp/other.sock"],
+    ["malformed vnode", "xyz 0", "stream", "abc", "/tmp/test.sock"],
+  ])("rejects Darwin %s", (_label, state, type, pcb, name) => {
+    const lsof = `p60018\nf3\ntunix\nd0x${pcb}\nn${name}`;
+    const netstat = `abc ${type} 0 0 ${state} 0 0 /tmp/test.sock`;
+    expect(parseLsofUnixSockets(lsof, 60018, netstat)).toEqual([]);
+  });
+
+  it.each([
+    ["other PID", "p60019\nf3\ntunix\nd0xabc"],
+    ["pseudo descriptor", "p60018\nfcwd\ntunix\nd0xabc"],
+    ["non-Unix descriptor", "p60018\nf3\ntREG\nd0xabc"],
+    ["missing PCB", "p60018\nf3\ntunix"],
+    ["malformed PCB", "p60018\nf3\ntunix\ndabc"],
+    ["conflicting PCB", "p60018\nf3\ntunix\nd0xdef\nd0xabc"],
+    ["fields split across descriptors", "p60018\nf3\ntunix\nf4\nd0xabc"],
+  ])("rejects lsof records with %s", (_label, fields) => {
+    expect(
+      parseLsofUnixSockets(
+        `${fields}\nn/tmp/test.sock`,
+        60018,
+        "abc stream 0 0 fcb 0 0 0 /tmp/test.sock",
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["lsof", "exit"],
+    ["netstat", "exit"],
+    ["lsof", "timeout"],
+    ["netstat", "timeout"],
+  ])(
+    "fails closed on %s %s even with partial output",
+    (failedTool, failure) => {
+      const outputs: Record<string, string> = {
+        lsof: "p60018\nf3\ntunix\nd0xabc\nn/tmp/test.sock",
+        netstat: "abc stream 0 0 fcb 0 0 0 /tmp/test.sock",
+      };
+      const run = (tool: string) => {
+        if (tool === failedTool) {
+          throw Object.assign(new Error(failure), {
+            stdout: outputs[tool],
+            status: failure === "exit" ? 1 : null,
+            signal: failure === "exit" ? null : "SIGTERM",
+          });
+        }
+        return outputs[tool] as string;
+      };
+      expect(macListeningUnixSockets(60018, run)).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "discovers a real Darwin Unix listener",
+    async () => {
+      const path = await bindUnixSocket(
+        join(makeTempDir(), "live socket"),
+        0o600,
+      );
+      expect(
+        macListeningUnixSockets(process.pid)?.some(
+          (entry) => entry.path === path || entry.path === realpathSync(path),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it("parses Linux /proc/net/unix listening stream sockets (preserving spaces) and ss VFS data", () => {
     const unixTable = [
       "Num       RefCount Protocol Flags    Type St Inode Path",
       "00000000: 00000002 00000000 00010000 0001 01 101 /home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
@@ -497,172 +605,6 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
         new Set(["101", "102", "103", "104"]),
       ),
     ).toEqual(["/home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock"]);
-
-    const lsofOut = [
-      "p42000",
-      // Path-only record (no TST=LISTEN, no inode) must be REFUSED
-      "f4",
-      "tunix",
-      "n/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
-      "f5",
-      "tunix",
-      "i100005",
-      "TST=LISTEN",
-      "n->0x1234abcd",
-      "f6",
-      "tunix",
-      "i100006",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/peer.sock->0x9999",
-      "f7",
-      "tREG",
-      "i100007",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/plain-file.sock",
-      "f8",
-      "tLINK",
-      "i100008",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/symlink.sock",
-      "f9",
-      "tFIFO",
-      "i100009",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/fifo.sock",
-      "f10",
-      "tDIR",
-      "i100010",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp",
-      "f11",
-      "tIPv4",
-      "i100011",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/ip.sock",
-      "f12",
-      "i100012",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/missing-type.sock",
-      "fcwd",
-      "tunix",
-      "i100013",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/pseudo-fd.sock",
-      "f13",
-      "tunix",
-      "i100014",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/dgram.sock type=DGRAM",
-      "f14",
-      "tunix",
-      "i100015",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/seqpkt.sock type=SEQPACKET",
-      "f15",
-      "tunix",
-      "PDGRAM",
-      "i100016",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/proto-dgram.sock",
-      "f16",
-      "tunix",
-      "i100017",
-      "TST=ESTABLISHED",
-      "n/Users/Jane Doe/.freehand/mcp/established.sock",
-      "f17",
-      "tunix",
-      "i100018",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/conn.sock (CONNECTED)",
-      "f18",
-      "tunix",
-      "i100019",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/gone.sock (deleted)",
-      // Inode without TST=LISTEN (even with literal " (LISTEN)" in pathname) must be REFUSED
-      "f20",
-      "tunix",
-      "D0x1000004",
-      "i100020",
-      "n/Users/Jane Doe/.freehand/mcp/inode-no-listen.sock",
-      "f21",
-      "tunix",
-      "D0x1000004",
-      "i100021",
-      "n/Users/Jane Doe/.freehand/mcp/spoofed-suffix.sock (LISTEN)",
-      // TST=LISTEN without inode, zero inode, malformed inode, or conflicting fields must be REFUSED
-      "f22",
-      "tunix",
-      "D0x1000004",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/listen-no-inode.sock",
-      "f23",
-      "tunix",
-      "i0",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/zero-inode.sock",
-      "f24",
-      "tunix",
-      "i100024",
-      "i100025",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/conflict-inode.sock",
-      "f25",
-      "tunix",
-      "i100026",
-      "TST=LISTEN",
-      "TST=ESTABLISHED",
-      "n/Users/Jane Doe/.freehand/mcp/conflict-state.sock",
-      "f26",
-      "tunix",
-      "D0x1000004",
-      "D0x1000005",
-      "i100027",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/conflict-dev.sock",
-      // Valid listening + inode records (with and without dev / inline suffix)
-      "f19",
-      "tunix",
-      "D0x1000004",
-      "i987654321",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/annotated.sock type=STREAM (LISTEN)",
-      "f27",
-      "tunix",
-      "i123456789",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/listen-with-inode.sock",
-      "p42001",
-      "f4",
-      "tunix",
-      "D0x1000004",
-      "i999999999",
-      "TST=LISTEN",
-      "n/Users/Jane Doe/.freehand/mcp/other-pid.sock",
-    ].join("\n");
-    expect(parseLsofUnixSockets(lsofOut, 42000)).toEqual([
-      {
-        path: "/Users/Jane Doe/.freehand/mcp/annotated.sock",
-        inode: 987654321n,
-        dev: 0x1000004n,
-      },
-      {
-        path: "/Users/Jane Doe/.freehand/mcp/listen-with-inode.sock",
-        inode: 123456789n,
-      },
-    ]);
-    // Standalone path-only lsof record is explicitly refused
-    expect(
-      parseLsofUnixSockets(
-        [
-          "p42000",
-          "f4",
-          "tunix",
-          "n/Users/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
-        ].join("\n"),
-        42000,
-      ),
-    ).toEqual([]);
 
     // Linux `ss -xlneHO` parser handles spaces, UTF-8, and adversarial path names
     const ssOut = [
@@ -1824,7 +1766,7 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       }).ok,
     ).toBe(false);
 
-    // 11. macOS requires positive LISTEN + inode correlation; rejects path-only,
+    // 11. macOS accepts PCB-correlated records; rejects path-only,
     // mismatched inode/dev, pre-probe replacement, and mid-probe replacement
     const fxMac = await setupPersistentFixture();
     const macSt = lstatSync(fxMac.sockPath, { bigint: true });
@@ -1853,25 +1795,19 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     expect(
       macRun((pid) =>
         parseLsofUnixSockets(
-          [
-            `p${pid}`,
-            "f4",
-            "tunix",
-            `D0x${macSt.dev.toString(16)}`,
-            `i${macSt.ino.toString()}`,
-            "TST=LISTEN",
-            `n${fxMac.sockPath} type=STREAM (LISTEN)`,
-          ].join("\n"),
+          [`p${pid}`, "f4", "tunix", "d0xabc", `n${fxMac.sockPath}`].join("\n"),
           pid,
+          `abc stream 0 0 fcb 0 0 0 ${fxMac.sockPath}`,
         ),
       ).ok,
     ).toBe(true);
-    // Path-only lsof record (no TST=LISTEN, no inode) is refused end-to-end
+    // Path-only lsof record (no PCB) is refused end-to-end
     expect(
       macRun((pid) =>
         parseLsofUnixSockets(
           [`p${pid}`, "f4", "tunix", `n${fxMac.sockPath}`].join("\n"),
           pid,
+          `abc stream 0 0 fcb 0 0 0 ${fxMac.sockPath}`,
         ),
       ).ok,
     ).toBe(false);
@@ -1895,17 +1831,16 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       ]).ok,
     ).toBe(false);
 
-    // Mid-probe swap: caught by before/after (dev, ino) bracketing even if probe returns new inode
+    // Mid-probe replacement still fails with a PCB-verified path.
     const swapTarget = await bindUnixSocket(
       join(dirname(fxMac.sockPath), "swap.sock"),
       0o600,
     );
-    const swapSt = lstatSync(swapTarget, { bigint: true });
     expect(
       macRun(() => {
         rmSync(fxMac.sockPath);
         linkSync(swapTarget, fxMac.sockPath);
-        return [{ path: fxMac.sockPath, inode: swapSt.ino, dev: swapSt.dev }];
+        return [{ path: fxMac.sockPath, macVerifiedListener: true }];
       }).ok,
     ).toBe(false);
     // Pre-probe swap: disk now holds `swapTarget`, while daemon's probe still reports original `macSt`
