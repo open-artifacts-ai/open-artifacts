@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.369.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.5...v0.369.0) (2026-12-07)
+
+
+### Features
+
+* **streams:** StreamHub DO, oa.stream/streamAction SDK, and stream_health MCP tool (Slice 1) ([#4016](https://github.com/open-artifacts-ai/open-artifacts/issues/4016)) ([9faf7e5](https://github.com/open-artifacts-ai/open-artifacts/commit/9faf7e5e7786252d77bcc0ae4fe27071c8747506))
+
+## [0.368.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.4...v0.368.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** show the session behind a role in holder rows and pickers ([#4064](https://github.com/open-artifacts-ai/open-artifacts/issues/4064)) ([75a499e](https://github.com/open-artifacts-ai/open-artifacts/commit/75a499e4f26a07786db2a2488a11d6ea1521e279))
+
 ## [0.368.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.3...v0.368.4) (2026-12-07)
 
 

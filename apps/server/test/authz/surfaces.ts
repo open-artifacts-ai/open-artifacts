@@ -1510,6 +1510,25 @@ export const SURFACES: readonly Surface[] = [
     ),
     socket((id) => `${A(id)}/events`),
   ),
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  rest(
+    "ws stream",
+    "subscribe",
+    [`GET ${ARTS}/streams/:name`],
+    read((id) => `${A(id)}/streams/probe`, 400, 403, 426),
+  ),
+  rest(
+    "rest stream action",
+    "publish",
+    [`POST ${ARTS}/streams/:name/action`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/streams/probe/action`,
+      () => ({ body: { action: "probe" } }),
+      (r) => r.status === 403 && r.code === "capability_denied",
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   // #1100: the doc room socket (view to join; edit is a role inside it).
   // The world's artifacts aren't docs: past the access check the route
   // answers 400 not-a-doc, so 400 is the allowed answer (a denial is 404).
@@ -1924,6 +1943,12 @@ export const SURFACES: readonly Surface[] = [
       () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
+  ),
+  // #3998: live telemetry stream health (gated behind Quonfig artifacts.streams).
+  mcp(
+    "stream_health",
+    "reach",
+    tool("stream_health", () => ({ stream: "probe" })),
   ),
 ];
 
@@ -3657,6 +3682,10 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/reach/confirm/:token",
   "POST /bus/reach/confirm/view",
   "POST /bus/reach/confirm",
+  // #3998: live telemetry streams (flag-gated 404 before requireUser 401 in handler;
+  // covered by streams.test.ts).
+  "GET /api/v1/streams/:name/producer",
+  "GET /api/v1/streams/:name/health",
   "GET /a/:id",
   "GET /a/:id/full",
   "GET /a/:id/v/:v",

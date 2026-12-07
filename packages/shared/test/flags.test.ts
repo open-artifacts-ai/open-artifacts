@@ -16,6 +16,7 @@ describe("runtime flag registry (#3947)", () => {
       "comments.ask_cards_v2",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "artifacts.streams",
       "asks.phase2",
       "artifacts.slug_urls",
       "artifacts.esigning",

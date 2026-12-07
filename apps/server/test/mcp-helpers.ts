@@ -33,6 +33,7 @@ export const TOOLS = [
   "list_versions",
   "restore_version",
   "share_artifact",
+  "stream_health",
   "unshare_artifact",
   "set_visibility",
   "delete_artifact",

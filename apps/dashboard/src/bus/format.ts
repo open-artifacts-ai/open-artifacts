@@ -25,17 +25,26 @@ export function shortFolder(ns: string, fallback = "folder"): string {
   return `${p.owner}/${p.repo}`;
 }
 
-/** Label the session by its app and machine when its routing name is private. */
-export function sessionLabel(agent: BusAgent, withMachine = false): string {
-  const machine = shortMachine(agent.machineLabel);
-  if (agent.privateSessionName || agent.pendingRole || agent.handedOver)
-    return `${appName(agent)} on ${machine}`;
-  return withMachine ? `${agent.name} on ${machine}` : agent.name;
-}
-
-export function roleHolderLabel(role: BusRole, agent?: BusAgent): string {
-  if (role.privateSessionName && !agent?.privateSessionName) return "Session";
-  return agent ? sessionLabel(agent) : (role.holderName ?? "Session");
+/** Older hubs may only know the routing address. Never use a role as its own holder. */
+export function roleHolderLabel(role?: BusRole, agent?: BusAgent): string {
+  const roleName = role?.name ?? agent?.role;
+  const privateRoute =
+    role?.privateSessionName || agent?.privateSessionName || agent?.pendingRole;
+  const sessionName = privateRoute
+    ? undefined
+    : (agent?.sessionName ?? role?.sessionName);
+  const name =
+    sessionName ??
+    (privateRoute || (agent?.handedOver && !agent.unnamed)
+      ? undefined
+      : (agent?.name ?? role?.holderName));
+  if (name && name.toLowerCase() !== roleName?.toLowerCase()) return name;
+  const kind = role?.kind ?? role?.awayKind;
+  const app = agent ?? (kind ? { kind, product: role?.product } : undefined);
+  const fallback = app && appName(app);
+  return fallback && fallback.toLowerCase() !== roleName?.toLowerCase()
+    ? fallback
+    : "Session";
 }
 
 const time = (d: Date) =>

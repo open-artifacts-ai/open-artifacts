@@ -39,6 +39,7 @@ export * from "./secrets.js";
 export * from "./setup-steps.js";
 export * from "./slug.js";
 export * from "./sniff.js";
+export * from "./streams.js";
 export * from "./text-anchor.js";
 export * from "./tunables.js";
 export * from "./viewer-presence.js";

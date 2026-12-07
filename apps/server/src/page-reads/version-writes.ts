@@ -25,7 +25,12 @@ import {
   roleRankQuery,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, dataWritersOf, isGuestRole } from "../auth/policy.js";
+import {
+  can,
+  canConfigureStreams,
+  dataWritersOf,
+  isGuestRole,
+} from "../auth/policy.js";
 import { sealedKindRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
@@ -563,20 +568,51 @@ export async function publishNative(
         input.chat !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
+      // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
+      // owner (never a shared-space manager) may set or modify capabilities.streams.
+      if (
+        input.capabilities?.streams !== undefined &&
+        !canConfigureStreams(user, a)
+      )
+        throw new ApiError(
+          "forbidden",
+          "only the artifact owner can change stream capabilities",
+        );
       await refusePublicLinksOff(env, a, input.visibility);
-      if (input.visibility !== undefined)
+      if (
+        input.visibility !== undefined ||
+        input.capabilities?.streams !== undefined
+      )
         cas = {
           before: [
-            ` and visibility = ? and space_id is ?${
-              input.visibility === "public" && a.visibility !== "public"
-                ? LINKS_STILL_ON
+            `${
+              input.visibility !== undefined
+                ? ` and visibility = ? and space_id is ?${
+                    input.visibility === "public" && a.visibility !== "public"
+                      ? LINKS_STILL_ON
+                      : ""
+                  }`
                 : ""
-            }`,
-            [a.visibility, a.spaceId],
+            }${input.capabilities?.streams !== undefined ? " and owner_id = ?" : ""}`,
+            [
+              ...(input.visibility !== undefined
+                ? [a.visibility, a.spaceId]
+                : []),
+              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
+            ],
           ],
           after: [
-            " and visibility = ? and space_id is ?",
-            [input.visibility, a.spaceId],
+            `${input.visibility !== undefined ? " and visibility = ? and space_id is ?" : ""}${
+              input.capabilities?.streams !== undefined
+                ? " and owner_id = ?"
+                : ""
+            }`,
+            [
+              ...(input.visibility !== undefined
+                ? [input.visibility, a.spaceId]
+                : []),
+              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
+            ],
           ],
         };
       visCas = cas !== null;

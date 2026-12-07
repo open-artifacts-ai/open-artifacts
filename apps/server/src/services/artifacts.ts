@@ -55,6 +55,7 @@ import {
 } from "../auth/grants.js";
 import {
   can,
+  canConfigureStreams,
   canSelectChatAgent,
   capsReads,
   dataWritersOf,
@@ -1814,6 +1815,13 @@ export async function patch(
     !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
   )
     throw new ApiError("bad_request", "only the owner can change sharing");
+  // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
+  // owner (never a shared-space manager) may set or modify capabilities.streams.
+  if (p.capabilities?.streams !== undefined && !canConfigureStreams(user, a))
+    throw new ApiError(
+      "forbidden",
+      "only the artifact owner can change stream capabilities",
+    );
   await refusePublicLinksOff(env, a, p.visibility);
   const dataWriters = resolveDataWriters(p, p.visibility ?? a.visibility);
   const sets: string[] = [];
@@ -1865,16 +1873,18 @@ export async function patch(
     set("updated_at = ?", Date.now());
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
+    const ownerOnly =
+      p.chatAgent !== undefined || p.capabilities?.streams !== undefined;
     const toPublic = p.visibility === "public" && a.visibility !== "public";
     const upd = env.DB.prepare(
       `update artifacts set ${sets.join(", ")} where id = ? and deleted_at is null${
         cas ? " and visibility = ? and space_id is ?" : ""
-      }${p.chatAgent !== undefined ? " and owner_id = ?" : ""}${toPublic ? LINKS_STILL_ON : ""}`,
+      }${ownerOnly ? " and owner_id = ?" : ""}${toPublic ? LINKS_STILL_ON : ""}`,
     ).bind(
       ...vals,
       id,
       ...(cas ? [a.visibility, a.spaceId] : []),
-      ...(p.chatAgent !== undefined ? [user.id] : []),
+      ...(ownerOnly ? [user.id] : []),
     );
     const batch = [upd];
     if (p.visibility !== undefined && p.visibility !== a.visibility)
@@ -1888,7 +1898,7 @@ export async function patch(
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
       throw e;
     }
-    if (p.chatAgent !== undefined && !res?.meta.changes) throw changed();
+    if (ownerOnly && !res?.meta.changes) throw changed();
     if (cas && !res?.meta.changes) {
       const live = await env.DB.prepare(
         "select 1 from artifacts where id = ? and deleted_at is null",
