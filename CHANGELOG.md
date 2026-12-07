@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.368.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.0...v0.368.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **decisions:** bound Decisions keyword search cost per request ([#3812](https://github.com/open-artifacts-ai/open-artifacts/issues/3812)) ([#4062](https://github.com/open-artifacts-ai/open-artifacts/issues/4062)) ([c8e7ad3](https://github.com/open-artifacts-ai/open-artifacts/commit/c8e7ad30d4f6b406338ae0f7048f3e3469606939))
+
 ## [0.368.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.367.1...v0.368.0) (2026-12-07)
 
 

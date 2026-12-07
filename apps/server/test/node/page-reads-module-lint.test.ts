@@ -119,6 +119,7 @@ const API = [
   "listAskCandidates",
   "listFilterSql",
   "listFolderInheritedShares",
+  "listUserDecisions",
   "listFolderShares",
   "listInheritedShares",
   "listTrashedFolders",
