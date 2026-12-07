@@ -42,7 +42,12 @@ import {
   type UserWithEpoch,
 } from "../services/users.js";
 import { frameOpts, isEmbedRequest } from "./embed.js";
-import { ApiError, appOrigin, toErrorResponse } from "./errors.js";
+import {
+  ApiError,
+  appOrigin,
+  contentOrigin,
+  toErrorResponse,
+} from "./errors.js";
 
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
@@ -152,6 +157,7 @@ type SecurityOpts = {
   frameDeny?: boolean;
   frameAncestors?: string;
   csp?: string;
+  appEnv?: Env;
   /** Cross-Origin-Opener-Policy: same-origin (app host only; see appHostOpts). */
   coop?: boolean;
   /** Referrer-Policy: no-referrer instead of strict-origin-when-cross-origin. */
@@ -169,6 +175,7 @@ export const appHostOpts = (
   method: string,
   pathname: string,
 ): SecurityOpts => ({
+  appEnv: env,
   ...frameOpts(env, method, pathname),
   coop: !COOP_EXEMPT.has(pathname),
   noReferrer:
@@ -196,6 +203,44 @@ export function withSecurityHeaders(
   }
 }
 
+// Host bindings may include a port (or an IPv6 literal in development). Only
+// a single concrete host may become a CSP source, even on a misconfigured install.
+function cspOrigin(origin: string): URL | undefined {
+  if (!/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.test(origin))
+    return;
+  return URL.canParse(origin) ? new URL(origin) : undefined;
+}
+
+/** Resources loaded by the SPA. Thumbnails and PDF download URLs use the app
+ * origin. The viewer preconnects to the content host and frames its document. */
+function shellCsp(env: Env, ancestors: string): string {
+  const app = cspOrigin(appOrigin(env));
+  const content = env.CONTENT_HOST && cspOrigin(contentOrigin(env))?.origin;
+  const frame = content && content !== app?.origin ? ` ${content}` : "";
+  const socket = app
+    ? ` ${app.protocol === "https:" ? "wss:" : "ws:"}//${app.host}`
+    : "";
+  const widget = authConfig(env).turnstile
+    ? " https://challenges.cloudflare.com"
+    : "";
+  return [
+    "default-src 'self'",
+    `script-src 'self'${widget}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    `connect-src 'self'${socket}${frame}`,
+    `frame-src 'self'${frame}${widget}`,
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `frame-ancestors ${ancestors}`,
+    // The GitHub App manifest form posts to github.com and may redirect to login.
+    "form-action 'self' https://github.com",
+    ...(app?.protocol === "https:" ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+}
+
 function setSecurityHeaders(h: Headers, opts: SecurityOpts): void {
   h.set("X-Robots-Tag", "noindex, nofollow");
   h.set("X-Content-Type-Options", "nosniff");
@@ -205,14 +250,27 @@ function setSecurityHeaders(h: Headers, opts: SecurityOpts): void {
   );
   if (opts.coop) h.set("Cross-Origin-Opener-Policy", "same-origin");
   else h.delete("Cross-Origin-Opener-Policy");
-  if (opts.frameAncestors) {
-    h.delete("X-Frame-Options");
+  if (opts.frameAncestors) h.delete("X-Frame-Options");
+  else if (opts.frameDeny) h.set("X-Frame-Options", "DENY");
+
+  if (
+    opts.appEnv &&
+    /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(
+      (h.get("content-type") ?? "").trim(),
+    )
+  ) {
+    h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    // Preserve stricter page policies, including the nonce on bus confirmation
+    // pages. This also makes the outer OAuth dispatch pass idempotent.
+    if (!h.has("content-security-policy"))
+      h.set(
+        "Content-Security-Policy",
+        shellCsp(opts.appEnv, opts.frameAncestors ?? "'none'"),
+      );
+  } else if (opts.frameAncestors) {
     const fa = `frame-ancestors ${opts.frameAncestors}`;
     h.set("Content-Security-Policy", opts.csp ? `${opts.csp}; ${fa}` : fa);
-  } else {
-    if (opts.frameDeny) h.set("X-Frame-Options", "DENY");
-    if (opts.csp) h.set("Content-Security-Policy", opts.csp);
-  }
+  } else if (opts.csp) h.set("Content-Security-Policy", opts.csp);
 }
 
 /** App-host security headers; framing per frameOpts (DENY except /a/:id/full with EMBED_ORIGINS). */
