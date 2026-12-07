@@ -123,6 +123,7 @@ export async function flushWords(
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
         value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel'
       from json_each(?2) join artifacts a on a.id=?1
+      join users u on u.id=value->>'userId' and u.erased_at is null
       where ?3 is null or value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and ?3`)
           .bind(artifactId, JSON.stringify(rows), cutoff),
       );
