@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ArtifactsMcpProxy,
+  claudeProcStartOf,
   MachineRevokedError,
   resolveArtifactsLinkSession,
   SingleFlightTokenStore,
   TURN_META,
   writeAgyConversation,
 } from "@oa/bus-adapter-claude-code";
+import { openCodeLinkHello } from "@oa/bus-adapter-opencode";
 import {
   connectDaemon,
   LINK_KIND_HEADER,
@@ -38,6 +40,131 @@ function jsonRpcResponse(result: unknown): Response {
 }
 
 describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
+  it("binds concurrent OpenCode calls to their attached roots and FreeHand to its live session owner", async () => {
+    const home = mkdtempSync(join(tmpdir(), "oa-proxy-hosts-"));
+    const sessionDir = join(home, "sessions", "fh-owner");
+    mkdirSync(sessionDir, { recursive: true });
+    const owner = process.pid;
+    const service = 5001;
+    const open = new Set(["ses_first", "ses_second"]);
+    writeFileSync(
+      join(sessionDir, "session.json"),
+      JSON.stringify({
+        id: "fh-owner",
+        cwd: home,
+        pid: owner,
+        proc_start: claudeProcStartOf(owner),
+      }),
+    );
+    const h = await daemonHarness({
+      attest: undefined,
+      opencode: {
+        ancestors: (pid) => [pid, service],
+        comm: (pid) => (pid === service ? "/bin/opencode" : null),
+        openSessions: () => open,
+      },
+      freehand: { freehandHome: home },
+    });
+    h.toDaemon({
+      id: "welcome",
+      type: "hello_ok",
+      machine_id: "3".repeat(16),
+      machine_label: "proxy",
+      server_version: "1",
+      caps: [BUS_CAPS.ids, BUS_CAPS.link, BUS_CAPS.linkArg],
+    });
+    await h.quiet();
+    const instance = `http://127.0.0.1:${(h.wss.address() as { port: number }).port}`;
+    const bound = new Map<string, string>();
+    h.onFrame((f) => {
+      if (f.type === "link_bind") bound.set(f.hash, f.agent_ref);
+    });
+    const argumentProof = "x".repeat(43);
+    const common = {
+      instance,
+      tokens: new SingleFlightTokenStore({ getToken: () => "oa_machine_test" }),
+      connect: (hello: Parameters<typeof connectDaemon>[0]["hello"]) =>
+        connectDaemon({ path: h.socketPath, hello }),
+      fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        const proof = headers.get(LINK_PROOF_HEADER);
+        expect(proof).not.toBe(argumentProof);
+        const args = JSON.parse(String(init?.body)).params.arguments ?? {};
+        expect(args).not.toHaveProperty("_oa_agent_proof");
+        return jsonRpcResponse({
+          ref: proof ? bound.get(sha256(proof)) : null,
+          kind: headers.get(LINK_KIND_HEADER),
+        });
+      },
+    };
+    const proxy = new ArtifactsMcpProxy({
+      ...common,
+      resolveSession: (meta, onKind) =>
+        resolveArtifactsLinkSession(meta, {
+          onKind,
+          home,
+          ppid: service,
+          proc: () => ({ ppid: 1, name: "/bin/opencode" }),
+          openCodeHello: (id) =>
+            openCodeLinkHello(id, {
+              cache: new Map(),
+              api: async (_op, p) =>
+                p.sessionID === "missing"
+                  ? undefined
+                  : p.sessionID === "child"
+                    ? { parentID: "ses_first" }
+                    : { directory: home },
+            }),
+        }),
+    });
+    const call = (id: string) =>
+      proxy.call({
+        name: "list_artifacts",
+        _meta: { "ai.opencode/sessionID": id },
+        arguments: { _oa_agent_proof: argumentProof },
+      });
+    expect(
+      await Promise.all(
+        ["child", "ses_second", "ses_closed", "missing"].map(call),
+      ),
+    ).toEqual([
+      { ref: "ses_first", kind: "opencode" },
+      { ref: "ses_second", kind: "opencode" },
+      { ref: null, kind: "opencode" },
+      { ref: null, kind: "opencode" },
+    ]);
+
+    const freehand = new ArtifactsMcpProxy({
+      ...common,
+      resolveSession: (meta) =>
+        resolveArtifactsLinkSession(meta, {
+          home,
+          pid: owner,
+          ppid: process.ppid,
+          proc: () => null,
+          sessionsDir: join(home, "claude"),
+          env: { FREEHAND_HOME: home, FREEHAND_SESSION: sessionDir },
+        }),
+    });
+    expect(await freehand.call({ name: "list_artifacts" })).toEqual({
+      ref: "fh-owner",
+      kind: "freehand",
+    });
+    writeFileSync(
+      join(sessionDir, "session.json"),
+      JSON.stringify({
+        id: "fh-owner",
+        cwd: home,
+        pid: owner,
+        proc_start: "stale",
+      }),
+    );
+    expect(await freehand.call({ name: "list_artifacts" })).toEqual({
+      ref: null,
+      kind: "freehand",
+    });
+  });
+
   it("attests Codex oa-bus mcp-artifacts via $CODEX_HOME/config.toml against the real daemon and binds link_proof", async () => {
     const codexDir = mkdtempSync(join(tmpdir(), "oa-e2e-codex-"));
     const busDir = mkdtempSync(join(tmpdir(), "oa-e2e-bus-"));

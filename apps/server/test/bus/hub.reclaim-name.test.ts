@@ -897,6 +897,37 @@ describe("held mail stays with its session (#3208)", () => {
     snd.close();
   });
 
+  it.each(["claude-code", "codex"])(
+    "routes a definitively ended %s chat's session name to the new holder",
+    async (kind) => {
+      const n = ns("ended");
+      const m = await machine("Work");
+      const d = await connect(m.token, [
+        BUS_CAPS.mailbox,
+        BUS_CAPS.sessionsGone,
+      ]);
+      const name = uniq("Lead");
+      expect(await reg(d, "old", name, n, { kind })).toBe(name);
+      d.send({
+        v: 1,
+        id: id("c"),
+        type: "sessions",
+        open: [],
+        closed: ["old"],
+        gone: ["old"],
+      });
+      expect(await reg(d, "fresh", name, n, { kind })).toBe(name);
+      expect(await asksOf("fresh")).toEqual([]);
+      await reg(d, "sender", "Sender", n);
+      const receipt = await send(d, "sender", name);
+      await fence(d);
+      expect(
+        delivers(d).filter((f) => f.msg_id === receipt.msg_id),
+      ).toMatchObject([{ to_ref: "fresh" }]);
+      d.close();
+    },
+  );
+
   it("a starting agy row whose process ended (gone): its mail expires at once as recipient_closed, the sender is told, and a new agy session gets none", async () => {
     await setClock(base());
     const n = ns("rc");

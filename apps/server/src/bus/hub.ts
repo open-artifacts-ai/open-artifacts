@@ -69,9 +69,10 @@ import {
   type BusRole,
   type BusRoleProposal,
   NOTICE_SENDER,
+  roleCardPath,
 } from "@oa/shared";
 import type { Env } from "../env.js";
-import { ApiError } from "../http/errors.js";
+import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
@@ -2225,7 +2226,7 @@ function agentUp(
   /** #3524: pending role proposals closed when roles folded or moved on reclaim. */
   closedProposals: string[];
   /** #3132: the name it asked for is another session's: it asks for the role. */
-  pending?: { holderId: string; asked: string };
+  pending?: { holderId: string; asked: string; previousRoleId: string | null };
 } {
   const existing = one<{
     id: string;
@@ -2234,13 +2235,14 @@ function agentUp(
     kind: string;
     live: number;
     global: number;
+    previousRoleId: string | null;
     releasedName: string | null;
     supersededName: string | null;
     sessionName: string | null;
     lastJoinName: string | null;
   }>(
     sql,
-    "select id, namespace, name, session_name as sessionName, kind, live, global, released_name as releasedName, superseded_name as supersededName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
+    "select id, namespace, name, session_name as sessionName, kind, live, global, case when takeover_route = name then takeover_role_id end as previousRoleId, released_name as releasedName, superseded_name as supersededName, last_join_name as lastJoinName from agents where machine_id = ? and native_ref = ? and org_id = ?",
     machineId,
     frame.agent_ref,
     OWNER_ORG_ID,
@@ -2621,7 +2623,14 @@ function agentUp(
     arms,
     moved,
     closedProposals,
-    ...(assigned.pending ? { pending: assigned.pending } : {}),
+    ...(assigned.pending
+      ? {
+          pending: {
+            ...assigned.pending,
+            previousRoleId: sameScope ? existing.previousRoleId : null,
+          },
+        }
+      : {}),
     reply: {
       v: 1,
       id: f.id,
@@ -5042,17 +5051,18 @@ export class BusHub extends DurableObject<Env> {
   ): void {}
 
   /**
-   * #3132 (Leo, 2026-11-26: "The name is the role, automatically"; a second
-   * session "never makes a new role (no -2): it asks the holder, or you if
-   * the holder is gone"). The name `asked` is held by session `holderId`:
-   * the name becomes a role held by it (if no role has it yet), and `a`
-   * proposes to take the role over. The live holder is told how to hand it
-   * over (proposeRole); a gone one leaves the member's card. `a` is told it
-   * waits. Never moves anything itself. A pending ask is not repeated.
+   * A collision with an explicitly assigned role files a handover proposal.
+   * Replayed registrations and renames share the pending card. Only the first
+   * request tells the sessions where the member can review it (#3927).
    */
   #askTakeover(
     a: AgentRow,
-    p: { holderId: string; asked: string; namespace?: string },
+    p: {
+      holderId: string;
+      asked: string;
+      namespace?: string;
+      previousRoleId?: string | null;
+    },
   ): void {
     const sql = this.ctx.storage.sql;
     const holder = one<{
@@ -5087,25 +5097,22 @@ export class BusHub extends DurableObject<Env> {
       (p.namespace !== undefined && role.agentId !== p.holderId)
     )
       return;
-    if (
-      p.namespace === undefined &&
-      a.name.toLowerCase() !== role.name.toLowerCase()
-    )
-      sql.exec(
-        "update agents set takeover_role_id = ?, takeover_route = ? where id = ?",
+    // A daemon replay of the same collision must stay silent even after the
+    // owner refused the card or it expired and was pruned. A deliberate rename
+    // can ask again. Reuse the private route recorded on this agent for both.
+    const alreadyAsked =
+      role.id === p.previousRoleId ||
+      one(
+        sql,
+        `select 1 as x from role_proposals where org_id = ? and role_id = ? and agent_id = ?
+           and status = 'pending' and expires_at > ?`,
+        OWNER_ORG_ID,
         role.id,
-        a.name,
         a.id,
-      );
-    const waiting = one(
-      sql,
-      `select 1 as x from role_proposals where org_id = ? and role_id = ? and agent_id = ?
-         and status = 'pending'`,
-      OWNER_ORG_ID,
-      role.id,
-      a.id,
-    );
-    if (waiting === null) {
+        this.#now(),
+      ) !== null;
+    let q: BusRoleProposal | undefined;
+    if (!alreadyAsked) {
       const r = propose(
         sql,
         OWNER_ORG_ID,
@@ -5123,17 +5130,29 @@ export class BusHub extends DurableObject<Env> {
       );
       logEvent("role_takeover_asked", r.ok ? { ok: 1 } : { reason: r.reason });
       if (!r.ok) return;
-      const q = r.proposal;
-      if (q.priorAgentId && q.agentName)
-        this.#say(
-          q.priorAgentId,
-          `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. Nothing moves until the person confirms it in their browser. To keep it, tell ${q.agentName} on the bus.`,
-        );
-      this.ctx.waitUntil(this.#notifyAwayTakeover(q));
+      q = r.proposal;
     }
+    if (
+      p.namespace === undefined &&
+      a.name.toLowerCase() !== role.name.toLowerCase()
+    )
+      sql.exec(
+        "update agents set takeover_role_id = ?, takeover_route = ? where id = ?",
+        role.id,
+        a.name,
+        a.id,
+      );
+    if (!q) return;
+    const url = `${appOrigin(this.env)}${roleCardPath(q.id)}`;
+    if (q.priorAgentId && q.agentName)
+      this.#say(
+        q.priorAgentId,
+        `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. The owner can review the request at ${url}`,
+      );
+    this.ctx.waitUntil(this.#notifyAwayTakeover(q));
     this.#say(
       a.id,
-      `"${role.name}" is another session's role. You asked to take it over: nothing moves until the person confirms it in their browser. Until then you are "${a.name}" on the bus, not offered in the @ list, and mail for "${role.name}" still goes to its holder.`,
+      `"${role.name}" is another session's role. You are "${a.name}" on the bus while the request is pending. Mail for "${role.name}" still goes to its holder. The owner can review the request at ${url}`,
     );
   }
 
@@ -7166,7 +7185,7 @@ export class BusHub extends DurableObject<Env> {
   /**
    * #3314: when the previous holder is away and a takeover needs the member,
    * deliver one browser push through the existing #3024 push preferences and
-   * delivery path. A live holder handles the request directly (no push).
+   * delivery path. A live holder receives the bus notice instead.
    */
   async #notifyAwayTakeover(p: BusRoleProposal): Promise<void> {
     if (p.action !== "repoint" || !p.priorAgentId) return;
@@ -9592,7 +9611,8 @@ export class BusHub extends DurableObject<Env> {
     // The exact no-op check (assignName writes nothing), then the rate
     // limit, then the commit: a no-op never counts, a refusal changes nothing.
     if (name === agent.name) {
-      if (personNamed && !assigned.pending) {
+      if (assigned.pending) this.#askTakeover(agent, assigned.pending);
+      else if (personNamed) {
         this.#syncChosenRole(agent, agent, f);
         if (
           one(

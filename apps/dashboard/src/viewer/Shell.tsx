@@ -28,6 +28,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
@@ -38,8 +39,8 @@ import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
 import {
-  type AskSlotRect,
   createBridge,
+  type ReportedAskSlot,
   type ScrollPos,
   type WelcomeGreet,
 } from "./bridge";
@@ -306,9 +307,8 @@ function Viewer({
     });
   const bridge = useRef<Bridge | null>(null);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
-  const [askSlots, setAskSlots] = useState<
-    { key: string; rect: AskSlotRect }[]
-  >([]);
+  const liveAsks = useFlag("asks.phase2");
+  const [askSlots, setAskSlots] = useState<ReportedAskSlot[]>([]);
   const setAskSlotSize = useCallback(
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
@@ -757,6 +757,7 @@ function Viewer({
     if (!el || !src || gone) return;
     const b = createBridge({
       iframe: el,
+      liveAsks,
       url: src,
       ...latest.current,
       onboarding: () => gate.current,
@@ -805,7 +806,17 @@ function Viewer({
       // A new frame reports its own slots.
       setAskSlots([]);
     };
-  }, [el, src, version, onHello, onRenavigated, touch, gone, noteUse]);
+  }, [
+    el,
+    src,
+    version,
+    onHello,
+    onRenavigated,
+    touch,
+    gone,
+    noteUse,
+    liveAsks,
+  ]);
 
   // Focus moved into the frame (a window blur with the frame active): touched.
   useEffect(() => {

@@ -1,15 +1,19 @@
 import { ASK_SLOT_H_MAX, viewerPath } from "@oa/shared";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type AskSlot, useAskSlots } from "../../api/askSlots";
+import { Dialog, DialogContent, DialogTitle } from "@oa/ui/shadcn";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type AskSlot, useAskSlots, useLiveAsks } from "../../api/askSlots";
+import { ApiClientError } from "../../api/client";
 import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
-import type { AskSlotRect } from "../bridge";
+import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
+import { AuthorFace } from "./AuthorFace";
 import { myPickOf } from "./askState";
+import "./liveAsks.css";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
 import { useCommentsApi } from "./useComments";
@@ -64,6 +68,7 @@ function AskSlotCard({
   frame,
   here,
   phase2,
+  inline = false,
   onSize,
 }: {
   slot: AskSlot;
@@ -73,6 +78,7 @@ function AskSlotCard({
   here: boolean;
   /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
   phase2: boolean;
+  inline?: boolean;
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
@@ -86,7 +92,7 @@ function AskSlotCard({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `onSize` is stable per mount
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || inline) return;
     const measure = () =>
       onSize(key, Math.min(ASK_SLOT_H_MAX, Math.ceil(el.offsetHeight)));
     measure();
@@ -94,7 +100,7 @@ function AskSlotCard({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [key]);
+  }, [key, inline]);
   const place = slotPlace(
     rect,
     { w: frame.clientWidth, h: frame.clientHeight },
@@ -265,16 +271,26 @@ function AskSlotCard({
     <div
       ref={ref}
       data-ask-slot={key}
+      data-live-ask-card={inline ? "" : undefined}
+      data-live-ask-phone={inline && frame.clientWidth <= 480 ? "" : undefined}
       data-oa-keep-selection=""
-      style={{
-        left: px,
-        top: py,
-        width: pw,
-        visibility: place.visible ? "visible" : "hidden",
-        pointerEvents: place.visible ? "auto" : "none",
-        maxHeight: ASK_SLOT_H_MAX,
-      }}
-      className="absolute flex flex-col gap-1.5 overflow-y-auto"
+      style={
+        inline
+          ? undefined
+          : {
+              left: px,
+              top: py,
+              width: pw,
+              visibility: place.visible ? "visible" : "hidden",
+              pointerEvents: place.visible ? "auto" : "none",
+              maxHeight: ASK_SLOT_H_MAX,
+            }
+      }
+      className={
+        inline
+          ? "flex min-w-0 flex-col gap-1.5"
+          : "absolute flex flex-col gap-1.5 overflow-y-auto"
+      }
     >
       <section
         aria-label="Ask"
@@ -282,9 +298,10 @@ function AskSlotCard({
       >
         <div className="flex flex-col gap-0.5">
           <span className={`block ${TXT} ${MUTED}`}>
+            {inline && <AuthorFace a={slot.author} small />}
             {from}
             {!here && (
-              <>
+              <span data-ask-home="">
                 {" · from "}
                 <a
                   href={viewerPath(home.artifactId)}
@@ -294,7 +311,7 @@ function AskSlotCard({
                 >
                   {home.title} ↗
                 </a>
-              </>
+              </span>
             )}
           </span>
           <span className={`block ${TXT} font-medium break-words`}>
@@ -379,7 +396,14 @@ function AskSlotCard({
                         : "border-border bg-[var(--oa-surface)] text-foreground hover:bg-muted"
                     }`}
                   >
-                    <span>{isSending ? `${opt.label}…` : opt.label}</span>
+                    <span>
+                      {isSending ? `${opt.label}…` : opt.label}
+                      {inline && opt.detail && (
+                        <small className="block font-normal text-muted-foreground">
+                          {opt.detail}
+                        </small>
+                      )}
+                    </span>
                     {slot.ask.recommended?.optionId === opt.id && (
                       <span className="rounded bg-muted px-1 py-px text-[11px] font-normal text-muted-foreground">
                         Recommended
@@ -441,6 +465,312 @@ function AskSlotCard({
   );
 }
 
+const identityOf = (s: AskSlot) => `${s.home.artifactId}/${s.commentId}`;
+
+function LiveAskSurface({
+  requestGroups,
+  marker,
+  frame,
+  artifactId,
+  setSize,
+}: {
+  requestGroups: number;
+  marker: ReportedAskSlot;
+  frame: HTMLElement;
+  artifactId: string;
+  setSize: (key: string, h: number) => void;
+}) {
+  const list = marker.kind === "list";
+  const visit = useId();
+  const order = useRef<string[]>([]);
+  const seen = useRef<string[]>([]);
+  const query = useLiveAsks(artifactId, marker, visit, requestGroups, seen);
+  const limited =
+    query.error instanceof ApiClientError && query.error.status === 429;
+  const denied =
+    query.error instanceof ApiClientError &&
+    [401, 403, 404].includes(query.error.status);
+  const rows =
+    query.isSuccess || limited
+      ? (query.data?.pages.flatMap((p) => p.items) ?? [])
+      : [];
+  const status = query.isPending
+    ? "Loading asks…"
+    : query.isError && !denied
+      ? "Couldn’t refresh asks."
+      : null;
+  const surface = useRef<HTMLElement>(null);
+  const [listHeight, setListHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = surface.current;
+    if (!el || !list) return;
+    const measure = () => setListHeight(el.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [list]);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const [opened, setOpened] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!query.isSuccess) return;
+    const items = query.data.pages.flatMap((p) => p.items);
+    const ids = items.map(identityOf);
+    order.current = [
+      ...order.current.filter((k) => ids.includes(k)),
+      ...ids.filter((k) => !order.current.includes(k)),
+    ];
+    seen.current = items.map((r) => r.commentId);
+  }, [query.isSuccess, query.data]);
+  const dismiss = () => {
+    setOpened(null);
+    trigger.current?.focus({ preventScroll: true });
+  };
+  const card = (slot: AskSlot) => (
+    <AskSlotCard
+      slot={slot}
+      rect={marker.rect}
+      frame={frame}
+      here={slot.home.artifactId === artifactId}
+      phase2
+      inline
+      onSize={setSize}
+    />
+  );
+  const { x, y, width } = marker.rect;
+  const place = slotPlace(
+    marker.rect,
+    { w: frame.clientWidth, h: frame.clientHeight },
+    list ? listHeight : 24,
+  );
+  const visible = place.visible && x < frame.clientWidth && x + width > 0;
+  useEffect(() => {
+    if (
+      !visible ||
+      denied ||
+      (opened && !rows.some((row) => identityOf(row) === opened))
+    )
+      setOpened(null);
+  }, [visible, denied, opened, rows]);
+  if (list) {
+    const rank = (s: AskSlot) => {
+      const i = order.current.indexOf(identityOf(s));
+      return i < 0 ? Infinity : i;
+    };
+    const arrivals = new Set(
+      query.data?.pages.flatMap((page) =>
+        page.items.slice(page.olderCount).map(identityOf),
+      ),
+    );
+    const unique = new Map(rows.map((s) => [identityOf(s), s]));
+    const sorted = [...unique.values()].sort((a, b) => rank(a) - rank(b));
+    return (
+      <section
+        ref={surface}
+        aria-label="Live asks"
+        inert={!visible}
+        className="absolute pointer-events-auto overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+        style={{
+          left: place.x,
+          top: y,
+          width: place.w,
+          maxHeight: marker.rect.height || frame.clientHeight,
+          visibility: visible ? "visible" : "hidden",
+        }}
+      >
+        {status && (
+          <p role="status" className="m-0 py-1 text-muted-foreground">
+            {status}
+          </p>
+        )}
+        {!status && !rows.length && (
+          <p className="m-0 py-1 text-muted-foreground">
+            {denied
+              ? "This list is unavailable."
+              : "Nothing is waiting on you."}
+          </p>
+        )}
+        <ol className="m-0 list-none p-0">
+          {sorted.map((s, i) => {
+            const id = identityOf(s);
+            const decision = decisionText(s, true);
+            const mine = s.ask.to.some((a) => a.me) || !!s.ask.role;
+            return (
+              <li
+                key={id}
+                className="flex items-start gap-2 border-b border-border py-2 last:border-b-0"
+              >
+                <span className="grid size-[22px] shrink-0 place-items-center rounded-full border border-border bg-muted font-mono text-xs">
+                  {i + 1}
+                </span>
+                <div className="min-w-0 grow">
+                  {arrivals.has(id) && (
+                    <small className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                      New
+                    </small>
+                  )}
+                  {decision ? (
+                    <>
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded text-left font-semibold focus-visible:outline-2 text-[var(--oa-success-fg)]"
+                        aria-expanded={opened === id}
+                        onClick={() => setOpened(opened === id ? null : id)}
+                      >
+                        ✓ Decided: {decision}
+                      </button>
+                      {opened === id && card(s)}
+                    </>
+                  ) : mine ? (
+                    card(s)
+                  ) : (
+                    <div className="break-words text-sm text-muted-foreground">
+                      Waiting on{askedWho(s.ask.to, false)} ·{" "}
+                      <button
+                        type="button"
+                        aria-expanded={opened === id}
+                        onClick={() => setOpened(opened === id ? null : id)}
+                        className="cursor-pointer rounded text-left font-medium text-foreground hover:underline focus-visible:outline-2"
+                      >
+                        {s.ask.question}
+                      </button>
+                      {" · "}
+                      <a
+                        className="underline underline-offset-2"
+                        href={`${viewerPath(s.home.artifactId)}?thread=${encodeURIComponent(s.threadId)}`}
+                      >
+                        {s.home.title}
+                      </a>
+                      {opened === id && card(s)}
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        {query.hasNextPage && (
+          <button
+            type="button"
+            className="mt-2 cursor-pointer rounded-lg border border-border bg-background px-3 py-1.5 font-medium hover:bg-muted focus-visible:outline-2 disabled:cursor-default"
+            disabled={query.isFetching}
+            onClick={() => void query.fetchNextPage()}
+          >
+            Show more
+          </button>
+        )}
+      </section>
+    );
+  }
+  const slot = rows.find((s) => s.key === marker.key);
+  const decided = slot && decisionText(slot, true);
+  const withdrawn = !!slot?.ask.withdrawn;
+  const disabled = !slot || withdrawn;
+  const label = !slot
+    ? query.isPending
+      ? "Loading ask…"
+      : status
+        ? "Couldn’t load ask"
+        : "An ask you can't open"
+    : withdrawn
+      ? "Ask withdrawn"
+      : decided
+        ? `✓ Decided: ${decided}`
+        : slot.ask.closed
+          ? "Ask closed"
+          : `◷ Ask · waiting on${(slot.ask.decider ? ` ${slot.ask.decider.name}` : askedWho(slot.ask.to, false)) || " a decision"}`;
+  const expanded = !!slot && !disabled && opened === identityOf(slot);
+  const phone = frame.clientWidth <= 480;
+  const popWidth = Math.min(360, frame.clientWidth);
+  const bounds = frame.getBoundingClientRect();
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        disabled={disabled}
+        aria-expanded={disabled ? undefined : expanded}
+        title={label}
+        onClick={() => slot && setOpened(expanded ? null : identityOf(slot))}
+        style={{
+          left: x,
+          top: y,
+          maxWidth: width,
+          height: 24,
+          visibility: visible ? "visible" : "hidden",
+        }}
+        className={`absolute pointer-events-auto cursor-pointer focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default truncate rounded-full border px-[9px] text-[13px] font-semibold ${disabled || (slot?.ask.closed && !decided) ? "bg-muted text-muted-foreground border-border" : decided ? "border-transparent bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]" : "border-transparent bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"} ${withdrawn ? "line-through" : ""}`}
+      >
+        {label}
+      </button>
+      {expanded && visible && slot && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) dismiss();
+          }}
+        >
+          <DialogContent
+            aria-describedby={undefined}
+            showCloseButton={false}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              close.current?.focus({ preventScroll: true });
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              trigger.current?.focus({ preventScroll: true });
+            }}
+            className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
+            style={
+              phone
+                ? {
+                    top: "auto",
+                    bottom: Math.max(0, window.innerHeight - bounds.bottom),
+                    left: bounds.left,
+                    width: frame.clientWidth,
+                    maxHeight: frame.clientHeight * 0.75,
+                  }
+                : {
+                    left:
+                      bounds.left +
+                      Math.max(0, Math.min(x, frame.clientWidth - popWidth)),
+                    top:
+                      bounds.top +
+                      Math.max(0, Math.min(y + 24, frame.clientHeight / 2)),
+                    width: popWidth,
+                    maxHeight: frame.clientHeight / 2,
+                  }
+            }
+          >
+            <DialogTitle className="sr-only">Ask details</DialogTitle>
+            {phone && (
+              <div
+                aria-hidden="true"
+                className="mx-auto mb-1 h-1 w-10 rounded-full bg-border"
+              />
+            )}
+            <div className="mb-1 flex justify-end">
+              <button
+                type="button"
+                ref={close}
+                className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium hover:bg-muted focus-visible:outline-2"
+                onClick={dismiss}
+              >
+                Close
+              </button>
+            </div>
+            {card(slot)}
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
 /**
  * #2426 B / #2456 Phase 2: the cards for the page's `[data-oa-ask]` slots,
  * drawn here over the frame, never inside the sandbox. A card exists only for a
@@ -459,15 +789,17 @@ export function AskSlots({
 }: {
   frame: HTMLElement | null;
   artifactId: string;
-  reported: { key: string; rect: AskSlotRect }[];
+  reported: ReportedAskSlot[];
   setSize: (key: string, h: number) => void;
   enabled?: boolean;
 }) {
   const phase2 = useFlag("asks.phase2");
-  const q = useAskSlots(artifactId, enabled && reported.length > 0);
+  const q = useAskSlots(artifactId, enabled && reported.some((r) => !r.kind));
   const settled = q.isSuccess || q.isError;
   const known = new Map(
-    (q.data ?? []).filter((s) => !slotGone(s)).map((s) => [s.key, s]),
+    (enabled && q.isSuccess ? q.data : [])
+      .filter((s) => !slotGone(s))
+      .map((s) => [s.key, s]),
   );
   // Sent heights by key, so a repeat is not sent again; a new frame starts over.
   const sent = useRef(new Map<string, number>());
@@ -478,21 +810,23 @@ export function AskSlots({
   };
   const sendRef = useRef(send);
   sendRef.current = send;
-  const keys = reported.map((r) => r.key).join(",");
+  const keys = reported.map((r) => `${r.key}:${r.kind ?? "card"}`).join(",");
   const knownKeys = [...known.keys()].join(",");
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key lists are the trigger
   useEffect(() => {
     if (reported.length === 0) sent.current.clear();
-    if (!settled) return;
-    for (const r of reported) if (!known.has(r.key)) sendRef.current(r.key, 0);
-  }, [keys, knownKeys, settled]);
+    for (const r of reported) {
+      if (!r.kind && (!enabled || settled) && !known.has(r.key))
+        sendRef.current(r.key, 0);
+    }
+  }, [keys, knownKeys, settled, phase2, enabled]);
   // A slot that is no longer known must be sendable again if it comes back.
   const stable = useRef(sendRef);
   stable.current = sendRef;
   const onSize = useRef((key: string, h: number) =>
     stable.current.current(key, h),
   ).current;
-  if (!frame || !settled) return null;
+  if (!frame || !reported.length) return null;
   return (
     <div
       data-ask-slots=""
@@ -505,6 +839,29 @@ export function AskSlots({
       className="pointer-events-none absolute z-20 overflow-hidden"
     >
       {reported.map((r) => {
+        if (r.kind)
+          return enabled && phase2 ? (
+            <LiveAskSurface
+              key={JSON.stringify([
+                artifactId,
+                r.key,
+                r.kind,
+                r.instance,
+                r.person,
+                r.agent,
+                r.page,
+                r.pins,
+              ])}
+              requestGroups={
+                reported.filter((r) => r.kind === "list").length +
+                Number(reported.some((r) => r.kind === "reference"))
+              }
+              marker={r}
+              frame={frame}
+              artifactId={artifactId}
+              setSize={onSize}
+            />
+          ) : null;
         const s = known.get(r.key);
         return s ? (
           <AskSlotCard

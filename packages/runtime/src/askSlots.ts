@@ -8,6 +8,23 @@ export const SLOTS_MAX = 20;
 export const SLOT_H_MAX = 2000;
 const KEY = /^[a-z0-9-]{1,64}$/;
 const SEL = "[data-oa-ask]";
+export const SHELL_LIVE_ASKS = 13;
+const LIVE_SEL =
+  '[data-oa-ask-ref],[data-oa-ask-list],a[href^="#oa-ask-"],a[href^="#oa-list-"]';
+function marker(el: HTMLElement) {
+  if (el.hasAttribute("data-oa-ask")) return { key: el.dataset.oaAsk };
+  if (el.hasAttribute("data-oa-ask-list") || el.matches('a[href^="#oa-list-"]'))
+    return {
+      kind: "list" as const,
+      key: el.dataset.oaAskList ?? el.getAttribute("href")?.slice(9),
+    };
+  if (el.hasAttribute("data-oa-ask-ref") || el.matches('a[href^="#oa-ask-"]'))
+    return {
+      kind: "reference" as const,
+      key: el.dataset.oaAskRef ?? el.getAttribute("href")?.slice(8),
+    };
+  return { key: el.dataset.oaAsk };
+}
 
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : 0));
@@ -28,16 +45,31 @@ export function createAskSlots(
   let raf = 0;
   let ended = false;
 
-  /** Valid, first-wins, capped: the slot elements by key. */
+  const instances = new WeakMap<HTMLElement, number>();
+  let nextInstance = 1;
+
+  // Preserve the original first-wins card budget even when live markers
+  // precede the cards. Each live occurrence has its own stable React identity.
   const find = (): [string, HTMLElement][] => {
     const seen = new Set<string>();
     const out: [string, HTMLElement][] = [];
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(SEL))) {
-      const key = el.getAttribute("data-oa-ask") ?? "";
+      const key = el.dataset.oaAsk ?? "";
       if (!KEY.test(key) || seen.has(key)) continue;
       seen.add(key);
       out.push([key, el]);
-      if (out.length >= SLOTS_MAX) break;
+      if (out.length === SLOTS_MAX) return out;
+    }
+    if ((bridge.shellProtocol?.() ?? 0) >= SHELL_LIVE_ASKS) {
+      for (const el of Array.from(
+        document.querySelectorAll<HTMLElement>(LIVE_SEL),
+      )) {
+        const { key, kind } = marker(el);
+        if (!kind || !key || !KEY.test(key)) continue;
+        if (!instances.has(el)) instances.set(el, nextInstance++);
+        out.push([key, el]);
+        if (out.length === SLOTS_MAX) break;
+      }
     }
     return out;
   };
@@ -62,9 +94,19 @@ export function createAskSlots(
     if (h === 0) {
       for (const p of ["padding", "margin", "border-width"]) set(el, p, "0");
     }
-    el.setAttribute("data-oa-ask-sized", String(h));
+    if (el.dataset.oaAskSized !== String(h)) el.dataset.oaAskSized = String(h);
   };
 
+  // Keep the frame's reservation independent of private labels, answer
+  // state and row count. The viewer lays out its contents inside this budget.
+  const liveStyle = document.createElement("style");
+  liveStyle.textContent = `
+    [data-oa-live-slot] { visibility: hidden !important; box-sizing: border-box !important; overflow: hidden !important; }
+    [data-oa-live-slot="reference"] { display: inline-block !important; height: 24px !important; width: fit-content !important;
+      min-width: min(18ch, 100%) !important; max-width: min(32ch, 100%) !important; padding-inline: 9px !important; vertical-align: middle !important; white-space: nowrap !important; }
+    [data-oa-live-slot="list"] { display: block !important; min-height: min(70vh, 640px) !important; }
+  `;
+  let liveElements: HTMLElement[] = [];
   /**
    * The slots the ResizeObserver watches. Re-observing every report would fire
    * its initial callback for each element each time, which reports again: a
@@ -86,7 +128,18 @@ export function createAskSlots(
     raf = 0;
     if (ended) return;
     const slots = find();
+    const live = slots.filter(([, el]) => marker(el).kind).map(([, el]) => el);
+    if (live.length && !liveStyle.isConnected) document.head.append(liveStyle);
+    for (const el of liveElements) {
+      if (!live.includes(el)) delete el.dataset.oaLiveSlot;
+    }
+    liveElements = live;
     for (const [key, el] of slots) {
+      const kind = marker(el).kind;
+      if (kind) {
+        if (el.dataset.oaLiveSlot !== kind) el.dataset.oaLiveSlot = kind;
+        continue;
+      }
       const h = sizes.get(key);
       if (h !== undefined) size(el, h);
     }
@@ -94,8 +147,21 @@ export function createAskSlots(
     if ((bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
     const list = slots.map(([key, el]) => {
       const r = el.getBoundingClientRect();
+      const { kind } = marker(el);
+      const filter = (value: string | undefined, max: number) =>
+        value?.slice(0, max);
       return {
         key,
+        ...(kind && { kind, instance: instances.get(el) }),
+        ...(kind === "list" && {
+          pins: el.dataset.oaPins
+            ?.split(",")
+            .filter((k) => KEY.test(k))
+            .slice(0, SLOTS_MAX),
+          person: filter(el.dataset.oaPerson, 64),
+          agent: filter(el.dataset.oaAgent, 128),
+          page: filter(el.dataset.oaPage, 64),
+        }),
         rect: {
           x: clamp(r.left, -100_000, 100_000),
           y: clamp(r.top, -100_000, 100_000),
@@ -144,7 +210,18 @@ export function createAskSlots(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-oa-ask", "style", "class"],
+      attributeFilter: [
+        "data-oa-ask",
+        "data-oa-ask-ref",
+        "data-oa-ask-list",
+        "href",
+        "data-oa-pins",
+        "data-oa-person",
+        "data-oa-agent",
+        "data-oa-page",
+        "style",
+        "class",
+      ],
     });
   };
   watchDocument();
@@ -160,7 +237,7 @@ export function createAskSlots(
       watchDocument();
       const h = clamp(m.h, 0, SLOT_H_MAX);
       sizes.set(m.key, h);
-      const hit = find().find(([k]) => k === m.key);
+      const hit = find().find(([k, el]) => k === m.key && !marker(el).kind);
       if (hit) size(hit[1], h);
       schedule();
     }
@@ -169,6 +246,8 @@ export function createAskSlots(
   const stop = () => {
     ended = true;
     off();
+    liveStyle.remove();
+    for (const el of liveElements) delete el.dataset.oaLiveSlot;
     mo?.disconnect();
     ro?.disconnect();
     cancelAnimationFrame(raf);
