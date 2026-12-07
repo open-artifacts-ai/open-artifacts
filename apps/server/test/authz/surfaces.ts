@@ -1179,7 +1179,7 @@ export const SURFACES: readonly Surface[] = [
   ),
   rest(
     "signature withdraw",
-    "delete",
+    "publish",
     [`POST ${ARTS}/signatures/:requestId/withdraw`],
     exact(
       "POST",
@@ -1525,6 +1525,31 @@ export const SURFACES: readonly Surface[] = [
     "get_artifact",
     "view",
     tool("get_artifact", (id) => ({ id })),
+  ),
+  mcp(
+    "request_signatures",
+    "publish",
+    tool(
+      "request_signatures",
+      (id) => ({ id }),
+      (o) => o.isError && /Provide parties/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
+    "signing_status",
+    "view",
+    tool("signing_status", (id) => ({ id })),
+  ),
+  mcp(
+    "withdraw_signature_request",
+    "publish",
+    tool(
+      "withdraw_signature_request",
+      (id) => ({ id, requestId: SOME_ID }),
+      (o) => o.isError && /Signature request not found/.test(o.text),
+    ),
+    "data",
   ),
   mcp(
     "download_pdf",

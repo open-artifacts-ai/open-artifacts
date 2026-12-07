@@ -9,10 +9,12 @@ import {
   type PublicSigningJwk,
   verifyCanonicalPayload,
 } from "../src/esigning/keys.js";
+import { signSignatureRequest } from "../src/esigning/service.js";
 import { publish } from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { connect, tool } from "./mcp-helpers.js";
 
 const app = createApp();
 const enc = new TextEncoder();
@@ -391,6 +393,40 @@ describe("legal e-signing (#4005 slice 1)", () => {
       ((await patDecline.json()) as { error: { code: string } }).error.code,
     ).toBe("human_session_required");
 
+    // A cookie alongside a bearer credential is still an agent request.
+    const mixed = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqV3Id}/sign`,
+      signerA.cookie,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${signerAPat}` },
+        body: { consentAccepted: true, typedLegalName: "Alice Signer" },
+      },
+    );
+    expect(mixed.status).toBe(403);
+    const signer = await getUser(env, signerA.userId);
+    if (!signer) throw new Error("Missing signer");
+    for (const method of ["oauth", "pat"] as const) {
+      await expect(
+        signSignatureRequest(
+          ON_ENV,
+          signer,
+          method,
+          artifactId,
+          reqV3Id,
+          { consentAccepted: true, typedLegalName: "Alice Signer" },
+          {},
+        ),
+      ).rejects.toMatchObject({ code: "human_session_required" });
+    }
+    const signedCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM signature_parties WHERE request_id = ? AND status = 'signed'",
+    )
+      .bind(reqV3Id)
+      .first("n");
+    expect(signedCount).toBe(0);
+
     // 3. Non-invited user cannot sign another party's slot.
     const outsiderSign = await reqWithEnv(
       ON_ENV,
@@ -461,10 +497,26 @@ describe("legal e-signing (#4005 slice 1)", () => {
     expect(signBData.request.hasCertificate).toBe(true);
     expect(signBData.request.certificateKid).toBeTruthy();
 
-    // 6. Fetch certificate and verify offline with /.well-known/oa-signing.json public JWK!
+    // Follow the completed request's verification URL as an invited viewer.
+    const reader = await connect(signerAPat, { env: ON_ENV });
+    const status = await tool(reader, "signing_status", {
+      id: artifactId,
+      version: 3,
+    });
+    await reader.close();
+    expect(status.isError).toBeFalsy();
+    const records = status.structuredContent?.requests as {
+      id: string;
+      verificationUrl: string;
+    }[];
+    const completed = records.find((r) => r.id === reqV3Id);
+    expect(completed).toMatchObject({
+      status: "completed",
+      hasCertificate: true,
+    });
     const certRes = await reqWithEnv(
       ON_ENV,
-      `/api/v1/artifacts/${artifactId}/signatures/${reqV3Id}/certificate`,
+      new URL(completed?.verificationUrl ?? "").pathname,
       signerA.cookie,
     );
     expect(certRes.status).toBe(200);
@@ -593,7 +645,7 @@ describe("legal e-signing (#4005 slice 1)", () => {
     expect(supersedeCompleted.status).toBe(409);
   });
 
-  it("supports withdraw (owner-only while pending) and decline (human session invited party)", async () => {
+  it("supports idempotent withdrawal by editors and decline (human session invited party)", async () => {
     // Create request on v4 for withdraw test.
     const createForWithdraw = await reqWithEnv(
       ON_ENV,
@@ -612,7 +664,7 @@ describe("legal e-signing (#4005 slice 1)", () => {
       (await createForWithdraw.json()) as { request: { id: string } }
     ).request;
 
-    // Non-owner viewer cannot withdraw (404 from authorize("delete")).
+    // Viewers cannot withdraw.
     const viewerWithdraw = await reqWithEnv(
       ON_ENV,
       `/api/v1/artifacts/${artifactId}/signatures/${reqW.id}/withdraw`,
@@ -621,7 +673,21 @@ describe("legal e-signing (#4005 slice 1)", () => {
     );
     expect(viewerWithdraw.status).toBe(404);
 
-    // Owner withdraws while pending.
+    // An editor withdraws and the owner retries. The event is recorded once.
+    const editor = await login(`esign-editor-${tag}@example.com`);
+    const owningMember = await getUser(env, owner.userId);
+    if (!owningMember) throw new Error("missing owner");
+    await putShare(env, owningMember, artifactId, {
+      email: `esign-editor-${tag}@example.com`,
+      role: "editor",
+    });
+    const editorWithdraw = await reqWithEnv(
+      ON_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqW.id}/withdraw`,
+      editor.cookie,
+      { method: "POST" },
+    );
+    expect(editorWithdraw.status).toBe(200);
     const ownerWithdraw = await reqWithEnv(
       ON_ENV,
       `/api/v1/artifacts/${artifactId}/signatures/${reqW.id}/withdraw`,
@@ -629,6 +695,13 @@ describe("legal e-signing (#4005 slice 1)", () => {
       { method: "POST" },
     );
     expect(ownerWithdraw.status).toBe(200);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM signature_events WHERE request_id = ? AND event_type = 'request.withdrawn'",
+      )
+        .bind(reqW.id)
+        .first("n"),
+    ).toBe(1);
     expect(
       ((await ownerWithdraw.json()) as { request: { status: string } }).request
         .status,

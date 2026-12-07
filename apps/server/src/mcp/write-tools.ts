@@ -6,6 +6,8 @@
 
 export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
+  "request_signatures",
+  "withdraw_signature_request",
   "create_upload",
   "create_folder",
   "rename_folder",
@@ -36,6 +38,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
   "download_pdf",
+  "signing_status",
   "get_folder",
   "suggest_folder",
   "list_artifacts",

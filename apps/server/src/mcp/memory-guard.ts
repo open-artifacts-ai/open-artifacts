@@ -42,6 +42,8 @@ export type MemoryPredicate = {
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
   publish_artifact: { targets: ["id"] },
+  request_signatures: { targets: ["id"] },
+  withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
   restore_version: { targets: ["id"] },
   edit_doc: { targets: ["id"] },

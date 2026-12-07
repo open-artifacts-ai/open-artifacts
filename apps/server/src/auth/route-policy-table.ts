@@ -468,7 +468,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: "artifacts.esigning",
   }),
-  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("delete", {
+  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("publish", {
     ...signedIn,
     runtimeFlag: "artifacts.esigning",
   }),
@@ -841,6 +841,11 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   create_upload: { user: "authorizes the target artifact itself" },
   get_artifact: art("view"),
   download_pdf: art("view"),
+  request_signatures: art("publish", { runtimeFlag: "artifacts.esigning" }),
+  signing_status: art("view", { runtimeFlag: "artifacts.esigning" }),
+  withdraw_signature_request: art("publish", {
+    runtimeFlag: "artifacts.esigning",
+  }),
   list_artifacts: { user: "filtered by listFilterSql" },
   search_artifacts: { user: "filtered by listFilterSql" },
   // #1499: the services decide with the folder level (rule 9).

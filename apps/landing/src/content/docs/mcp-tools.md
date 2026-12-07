@@ -76,6 +76,14 @@ Search indexes each publish asynchronously, so a new version becomes searchable 
 - `get_folder`: a folder's name, your access to it, the path to it, and what is directly inside it.
 - `list_spaces`: lists the spaces you can publish into: your personal space first, then shared spaces where you're an editor or manager. Takes no input.
 
+## E-signing
+
+These tools require e-signing to be enabled on the instance. Only an invited signer using an interactive browser session can sign.
+
+- `request_signatures`: creates a signature request for a specific artifact version. Supply the parties or use the signer hints in the HTML. The human reviews the recipients on a confirmation card before invitations are emailed.
+- `signing_status`: shows the parties, document hash, completion state and a link to each completed request’s signed verification record for the selected version (current by default).
+- `withdraw_signature_request`: withdraws a pending request by artifact and request ID. The owner or an editor can repeat the call safely.
+
 ## Folders
 
 - `create_folder`: makes a folder in My Artifacts, or inside another folder with `parentId`. Folders nest up to 20 levels. Names are 1 to 120 characters, with no slash, and unique among siblings.

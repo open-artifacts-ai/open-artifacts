@@ -2376,6 +2376,44 @@ export const PdfExportInputSchema = z.object({
 });
 export type PdfExportInput = z.infer<typeof PdfExportInputSchema>;
 
+export const SignaturePartyInputSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  email: z.string().trim().email().max(320),
+  role: z.string().trim().min(1).max(80).default("signer"),
+  org: z.string().trim().max(200).nullable().optional(),
+});
+
+export const CreateSignatureRequestSchema = z.object({
+  version: z.number().int().min(1).optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  message: z.string().trim().max(4000).nullable().optional(),
+  consentTextVersion: z.string().trim().min(1).max(80).optional(),
+  supersedesRequestId: z.string().trim().min(1).max(64).optional(),
+  parties: z.array(SignaturePartyInputSchema).min(1).max(25),
+});
+
+export type CreateSignatureRequestInput = z.infer<
+  typeof CreateSignatureRequestSchema
+>;
+
+export const RequestSignaturesToolInputSchema =
+  CreateSignatureRequestSchema.pick({
+    version: true,
+    title: true,
+    message: true,
+    parties: true,
+  })
+    .partial({ parties: true })
+    .extend({ id: IdSchema });
+
+export const SigningStatusToolInputSchema = IdInputSchema.extend({
+  version: z.number().int().min(1).optional(),
+});
+
+export const WithdrawSignatureRequestToolInputSchema = IdInputSchema.extend({
+  requestId: IdSchema,
+});
+
 /** MCP tool input for download_pdf (#3996). */
 export const DownloadPdfToolInputSchema = z.object({
   id: IdSchema,

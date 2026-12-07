@@ -44,14 +44,17 @@ import {
   ReactToCommentInputSchema,
   RemoveAskSlotInputSchema,
   RenameFolderToolInputSchema,
+  RequestSignaturesToolInputSchema,
   ResolveCommentInputSchema,
   RestoreVersionInputSchema,
   SetVisibilityInputSchema,
   ShareArtifactInputSchema,
+  SigningStatusToolInputSchema,
   StreamHealthInputSchema,
   SuggestFolderInputSchema,
   UnshareInputSchema,
   WithdrawAskInputSchema,
+  WithdrawSignatureRequestToolInputSchema,
 } from "@oa/shared";
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
@@ -82,6 +85,33 @@ export const TOOL_DEFS = [
     example: { id: ID, path: "index.html" },
     description:
       'Open Artifacts: Read an artifact\'s metadata (with its space and what you may do, when spaces are on) and one version (latest by default). Returns a file\'s text inline when it is text and at most 1 MB; otherwise a short-lived downloadUrl. Download URLs expire after 10 minutes; call get_artifact again for a fresh one. Pass view: "text" to read an HTML page as plain text without CSS or markup. Pass find to return only matching text blocks with context (capped at 4 KB). Pass sinceVersion to get a unified text diff from an earlier version (capped at 8 KB). Use view: "text", find or sinceVersion unless you are editing the HTML.',
+  },
+  {
+    name: "request_signatures",
+    inputSchema: RequestSignaturesToolInputSchema,
+    example: {
+      id: ID,
+      version: 3,
+      parties: [
+        { name: "Lee Smith", email: "lee@example.org", role: "signer" },
+      ],
+    },
+    description:
+      "Open Artifacts: Request signatures for an immutable artifact version. Omit parties to read signer hints from its HTML data-oa-sign blocks. Creates an ask card showing the recipients. A person must confirm before signing invitations can be sent.",
+  },
+  {
+    name: "signing_status",
+    inputSchema: SigningStatusToolInputSchema,
+    example: { id: ID, version: 3 },
+    description:
+      "Open Artifacts: Read signature requests, parties, document hashes and completion certificate availability for one artifact version. Defaults to the current version.",
+  },
+  {
+    name: "withdraw_signature_request",
+    inputSchema: WithdrawSignatureRequestToolInputSchema,
+    example: { id: ID, requestId: "2FJazvks3AVHmJrG" },
+    description:
+      "Open Artifacts: Withdraw a pending signature request. Requires edit access. Repeating a withdrawal returns the withdrawn request.",
   },
   {
     name: "download_pdf",
