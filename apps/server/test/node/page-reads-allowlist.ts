@@ -122,14 +122,15 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "builds getDb() over outsideSchema (omitting PAGE_LINKED); reads no page table",
     statements: {
-      "<top> [4d19e2b772ee] drizzle({} as D1Database, { schema: outsideSchema }) ...": 1,
+      '<imports> [89ad3d62ec18] import * as schema from "./schema.js";': 1,
+      "<top> [4d19e2b772ee] drizzle({} as D1Database, { schema: outsideSchema }) ...": 3,
       "getDb [14b5a7999e9e] dbs.set(env.DB, db);": 2,
       "getDb [5237647f76c1] let db = dbs.get(env.DB);": 1,
       'getDb [523a4a195bce] export function getDb(env: Pick<Env, "DB">): Db { let...': 1,
       "getDb [61f0e5937f1e] db = drizzle(env.DB, { schema: outsideSchema });": 2,
       "getDb [d880c6f97bf1] if (!db) { db = drizzle(env.DB, { schema: outsideSche...": 1,
       "getDb [e8c8dc38739f] return db;": 1,
-      "outsideSchema [3807b763e009] const outsideSchema = Object.fromEntries( Object.entr...": 1,
+      "outsideSchema [3807b763e009] const outsideSchema = Object.fromEntries( Object.entr...": 3,
       'PAGE_LINKED [3c86122bb819] const PAGE_LINKED = [ "artifacts", "versions", "desig...': 6,
     },
   },
