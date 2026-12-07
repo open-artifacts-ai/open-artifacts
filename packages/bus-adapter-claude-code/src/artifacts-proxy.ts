@@ -9,18 +9,20 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import {
   ADAPTER_CAPS,
   type DaemonClient,
-  type Hello,
+  Hello,
   LINK_KIND_HEADER,
+  LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
   systemTool,
 } from "@oa/bus-ipc";
@@ -45,6 +47,11 @@ import {
   within,
 } from "./forward.ts";
 import { discoverFreeHandSession, freehandHello } from "./freehand.ts";
+import {
+  bindPiArtifacts,
+  type PiArtifactsPeer,
+  piArtifactsPeer,
+} from "./pi-artifacts.ts";
 import {
   busHome,
   claudeSessionsDir,
@@ -364,12 +371,14 @@ export class MachineRevokedError extends McpError {
   }
 }
 
-export type ArtifactsLinkSession = {
-  /** Stable per-session key used to cache the in-memory proof token (never written to disk). */
-  key: string;
-  /** Hello frame identifying this exact session to the local oa-bus daemon. */
-  hello: Hello;
-};
+export type ArtifactsLinkSession =
+  | PiArtifactsPeer
+  | {
+      /** Stable per-session key used to cache the in-memory proof token (never written to disk). */
+      key: string;
+      /** Hello frame identifying this exact session to the local oa-bus daemon. */
+      hello: Hello;
+    };
 
 export type AsyncProc = (
   pid: number,
@@ -420,6 +429,47 @@ async function psFieldAsync(
   }
 }
 
+const pythonExecutable = (path: string) =>
+  /^python(?:\d+(?:\.\d+)*)?t?$/i.test(basename(path));
+
+/** A routing hint. The daemon independently attests ownership of the configured server socket. */
+async function isPersistentFreehand(pid: number): Promise<boolean> {
+  if (process.platform === "linux") {
+    try {
+      const [exe, moduleFlag, module, mcp, daemon, server, end, ...extra] =
+        readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      return (
+        !!exe &&
+        pythonExecutable(exe) &&
+        moduleFlag === "-m" &&
+        module === "freehand" &&
+        mcp === "mcp" &&
+        daemon === "_daemon" &&
+        !!server &&
+        end === "" &&
+        extra.length === 0
+      );
+    } catch {
+      return false;
+    }
+  }
+  const args = await psFieldAsync("args", pid);
+  const match = args && /^(.*?) -m freehand mcp _daemon (.+)$/.exec(args);
+  return (
+    !!match?.[1] &&
+    pythonExecutable(match[1]) &&
+    (!/\s/.test(match[1]) || isFile(match[1]))
+  );
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function procStartAsync(pid: number): Promise<string | null> {
   return psFieldAsync("lstart", pid);
 }
@@ -461,6 +511,9 @@ export type ResolveSessionDeps = {
   sessionsDir?: string;
   ancestors?: (pid: number) => number[] | Promise<number[]>;
   env?: Record<string, string | undefined>;
+  onKind?: (kind: string) => void;
+  openCodeHello?: (sessionId: string) => Promise<Hello | undefined>;
+  persistentFreehand?: (pid: number) => Promise<boolean>;
   userHome?: string;
   cwd?: string;
 };
@@ -535,8 +588,7 @@ async function resolveClaudeSession(
 }
 
 /**
- * Identifies the calling harness session (Codex, Antigravity, FreeHand, or
- * Claude Code) so `ArtifactsMcpProxy` can bind a per-session `link_proof`
+ * Identifies the calling harness session so `ArtifactsMcpProxy` can bind a per-session `link_proof`
  * with the local `oa-bus` daemon. Returns `undefined` when no unambiguous
  * session can be attributed (e.g. mixed harness `_meta` keys, Codex
  * subagent/code-mode exec, Antigravity subagent with mismatched
@@ -591,11 +643,33 @@ export async function resolveArtifactsLinkSession(
     return hello ? { key: `codex:${call.threadId}`, hello } : undefined;
   }
 
-  // 2. Explicit OpenCode `_meta` (not attributed by this proxy; never fall through).
-  if (hasOpencodeMeta) return undefined;
+  if (metaHarnesses === 0) {
+    const peer = piArtifactsPeer(home, ppid);
+    if (peer) return peer;
+  }
 
   // Walk process ancestry once (non-blocking) for distance-ordered resolution.
   const chain = await walkAncestorsAsync(ppid, proc);
+  if (hasOpencodeMeta) {
+    const id = Hello.shape.agent_ref.safeParse(
+      metaRec?.[OPENCODE_META_SESSION],
+    );
+    if (!id.success || !chain.some((n) => basename(n.name) === "opencode"))
+      return undefined;
+    deps.onKind?.("opencode");
+    const hello = await deps.openCodeHello?.(id.data);
+    return hello ? { key: `opencode:${hello.agent_ref}`, hello } : undefined;
+  }
+  // The v1 plugins supply the root session's proof on each tools/call. A
+  // shared service can run inside another harness, whose identity is unrelated.
+  const parentName = chain[0] && basename(chain[0].name);
+  if (
+    !metaHarnesses &&
+    (parentName === "opencode" || parentName === "cyberstrike")
+  ) {
+    deps.onKind?.(parentName);
+    return undefined;
+  }
   const agyNode = chain.find((n) => isAgy(n.name));
 
   // 3. Explicit Antigravity `_meta`.
@@ -631,6 +705,21 @@ export async function resolveArtifactsLinkSession(
     } else {
       const fhNode = chain.find((n) => n.pid === fh.pid);
       if (fhNode) freehandDist = fhNode.distance;
+    }
+  }
+
+  // FreeHand spawns persistent servers under python -m freehand mcp _daemon.
+  // Its session owner can be outside this tree. The daemon verifies the owner,
+  // configured entry and listening Unix socket before accepting the hello.
+  if (fh && !Number.isFinite(freehandDist)) {
+    for (const node of chain) {
+      if (
+        pythonExecutable(node.name) &&
+        (await (deps.persistentFreehand ?? isPersistentFreehand)(node.pid))
+      ) {
+        freehandDist = node.distance;
+        break;
+      }
     }
   }
 
@@ -685,6 +774,7 @@ export type ArtifactsProxyDeps = {
    */
   resolveSession?: (
     meta: unknown,
+    onKind: (kind: string) => void,
   ) =>
     | ArtifactsLinkSession
     | undefined
@@ -712,7 +802,7 @@ type LinkOutcome = {
  *
  * On each `tools/call`, when a machine token is available and a local `oa-bus`
  * daemon connector is configured, the proxy resolves the calling session
- * (Antigravity, Codex, FreeHand, or Claude Code), binds an in-memory
+ * and binds an in-memory
  * per-session proof hash with the daemon within `LINK_MS`/`PROOF_MS` (verifying
  * the daemon lane's hub origin matches `this.url.origin`), and attaches
  * `X-OA-Agent-Proof-Token` and `X-OA-Agent-Link-Kind` to that request (and any
@@ -796,12 +886,13 @@ export class ArtifactsMcpProxy {
   private async link(meta: unknown): Promise<LinkOutcome> {
     if (!this.deps.connect) return {};
     let resolvedKind: string | undefined;
-    const result = await within<DaemonClient, LinkOutcome | undefined>(
-      this.deps.linkMs ?? LINK_MS,
-      (st) =>
-        this.openLink(meta, st, (k) => {
-          resolvedKind = k;
-        }),
+    const result = await within<
+      Pick<DaemonClient, "close">,
+      LinkOutcome | undefined
+    >(this.deps.linkMs ?? LINK_MS, (st) =>
+      this.openLink(meta, st, (k) => {
+        resolvedKind = k;
+      }),
     );
     if (result) return result;
     return resolvedKind ? { kind: resolvedKind } : {};
@@ -809,17 +900,34 @@ export class ArtifactsMcpProxy {
 
   private async openLink(
     meta: unknown,
-    st: { client?: DaemonClient; late?: boolean },
+    st: { client?: Pick<DaemonClient, "close">; late?: boolean },
     onKind: (kind: string) => void,
   ): Promise<LinkOutcome> {
     const connect = this.deps.connect;
     if (!connect) return {};
     let kind: string | undefined;
     try {
-      const session = await (
-        this.deps.resolveSession ?? resolveArtifactsLinkSession
-      )(meta);
-      if (!session) return {};
+      const recognized = (k: string) => {
+        kind = k;
+        onKind(k);
+      };
+      const session = this.deps.resolveSession
+        ? await this.deps.resolveSession(meta, recognized)
+        : await resolveArtifactsLinkSession(meta, { onKind: recognized });
+      if (!session) return kind ? { kind } : {};
+      if ("socket" in session) {
+        recognized(session.kind);
+        if (st.late) return { kind };
+        const controller = new AbortController();
+        st.client = { close: () => controller.abort() };
+        const proof = await bindPiArtifacts(
+          session,
+          this.url.origin,
+          (key) => this.proofFor(key),
+          controller.signal,
+        );
+        return proof && !st.late ? { kind, proof } : { kind };
+      }
       kind = session.hello.kind;
       onKind(kind);
       if (st.late) return { kind };
@@ -916,6 +1024,32 @@ export class ArtifactsMcpProxy {
       headers.authorization = `Bearer ${token}`;
       if (link?.proof) headers[LINK_PROOF_HEADER] = link.proof;
       if (link?.kind) headers[LINK_KIND_HEADER] = link.kind;
+    }
+    // Native OpenCode plugins bind on their long-lived daemon connection and
+    // attach a bearer proof to this single call. Send it only with machine auth.
+    if (
+      method === "tools/call" &&
+      params &&
+      typeof params === "object" &&
+      "arguments" in params
+    ) {
+      const args = params.arguments;
+      if (args && typeof args === "object" && LINK_PROOF_ARG in args) {
+        const { [LINK_PROOF_ARG]: native, ...rest } = args;
+        const nativeHost =
+          link?.kind === "opencode" || link?.kind === "cyberstrike";
+        if (
+          !token ||
+          link?.proof ||
+          (nativeHost &&
+            typeof native === "string" &&
+            /^[A-Za-z0-9_-]{43}$/.test(native))
+        ) {
+          params = { ...params, arguments: rest };
+          if (token && !link?.proof && typeof native === "string")
+            headers[LINK_PROOF_HEADER] = native;
+        }
+      }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);
     const res = await this.fetchFn(this.url, {

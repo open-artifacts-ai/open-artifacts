@@ -105,6 +105,8 @@ export const ADAPTER_CAPS = {
    * the frame only to a daemon whose welcome listed it.
    */
   link: "link",
+  /** The daemon enforces the requested origin on a link_proof. */
+  linkOrigin: "link_origin",
   /**
    * `agy_watch` (agy S3): this antigravity connection is the watcher of one
    * agy process, not a conversation. Its hello names the watcher's own pid

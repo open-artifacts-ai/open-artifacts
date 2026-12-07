@@ -1,12 +1,21 @@
 // Open Artifacts bus extension for Pi and oh-my-pi. Installed by `oa-bus install`; managed file. Do not edit: reinstall overwrites it.
 // Standalone: Pi loads it from its extensions directory, so it imports node built-ins only.
-import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  unlinkSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
 
 type Json = Record<string, unknown>;
 
@@ -1150,7 +1159,7 @@ type Link = {
   /** #1635: tell the daemon the session's new name; false when this daemon does not take it. */
   rename: (name: string, chosen: boolean) => boolean;
   /** #1856: this link's proof hash, to a daemon whose welcome listed `link`; true only when it bound it. */
-  prove: (hash: string) => Promise<boolean>;
+  prove: (hash: string, origin?: string) => Promise<boolean>;
   closed: () => boolean;
   close: () => void;
 };
@@ -1234,11 +1243,19 @@ function open(
         });
         return true;
       },
-      prove: async (hash) => {
+      prove: async (hash, origin) => {
         const caps = link.welcome.caps;
-        if (ended || !Array.isArray(caps) || !caps.includes("link"))
+        if (
+          ended ||
+          !Array.isArray(caps) ||
+          !caps.includes("link") ||
+          (origin && !caps.includes("link_origin"))
+        )
           return false;
-        const r = await link.request({ type: "link_proof", hash }, PROOF_MS);
+        const r = await link.request(
+          { type: "link_proof", hash, ...(origin ? { origin } : {}) },
+          PROOF_MS,
+        );
         return r.type === "link_proofed" && r.bound === true;
       },
       closed: () => ended,
@@ -1329,7 +1346,15 @@ function open(
         // #1525: and a config file that is pending approval.
         // #1635: and may send a rename.
         // #1856: and may send a link_proof.
-        caps: ["mailbox", "pending", "rename", "follow", "reach", "link"],
+        caps: [
+          "mailbox",
+          "pending",
+          "rename",
+          "follow",
+          "reach",
+          "link",
+          "link_origin",
+        ],
         bind_token: bindTokens.get(id.ref),
         attest: start ? { proc_start: start } : {},
       }),
@@ -1342,6 +1367,214 @@ export const retryDelayMs = (refusals: number): number =>
   refusals <= 1
     ? RECONNECT_MS
     : Math.min(RECONNECT_MS * 2 ** (refusals - 1), MAX_REFUSED_BACKOFF_MS);
+
+type OwnerReader = () => Link | undefined;
+
+/** Verify the OS parent and the file open on that child's fd, never its claimed ref. */
+async function childHoldsMarker(
+  runtime: () => Promise<string>,
+  origin: string,
+  pid: number,
+  fd: number,
+  marker: string,
+): Promise<boolean> {
+  const run = promisify(execFile);
+  try {
+    // bin/node is a launcher which execs the Node currently available; the
+    // installed JS entry is stable even when that runtime moves.
+    const entries = [
+      join(home(), "bin", "dist", "index.js"),
+      join(home(), "bin", "oa-bus.js"),
+    ];
+    const flags = [
+      [],
+      ["--instance", origin],
+      ["--home", home()],
+      ["--home", home(), "--instance", origin],
+      ["--instance", origin, "--home", home()],
+    ];
+    const allowed = entries.flatMap((entry) =>
+      [["mcp-artifacts"], ["mcp", "open-artifacts"]].flatMap((cmd) =>
+        flags.map((opts) => [entry, ...cmd, ...opts]),
+      ),
+    );
+    if (process.platform === "linux") {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const parent = Number(
+        stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1],
+      );
+      const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        .split("\0")
+        .slice(1, -1);
+      return (
+        parent === process.pid &&
+        allowed.some(
+          (args) =>
+            args.length === argv.length && args.every((v, i) => v === argv[i]),
+        ) &&
+        readlinkSync(`/proc/${pid}/fd/${fd}`) === marker &&
+        realpathSync(`/proc/${pid}/exe`) === (await runtime())
+      );
+    }
+    if (process.platform !== "darwin") return false;
+    const { stdout: parent } = await run(
+      "/bin/ps",
+      ["-o", "ppid=", "-p", String(pid)],
+      { timeout: 1000 },
+    );
+    if (Number(parent.trim()) !== process.pid) return false;
+    const { stdout: argv } = await run(
+      "/bin/ps",
+      ["-ww", "-o", "args=", "-p", String(pid)],
+      { timeout: 1000 },
+    );
+    const { stdout: comm } = await run(
+      "/bin/ps",
+      ["-ww", "-o", "comm=", "-p", String(pid)],
+      { timeout: 1000 },
+    );
+    if (
+      realpathSync(comm.trim()) !== (await runtime()) ||
+      !allowed.some((args) => {
+        const suffix = ` ${args.join(" ")}`;
+        if (!argv.trim().endsWith(suffix)) return false;
+        const exe = argv.trim().slice(0, -suffix.length);
+        return (
+          exe === "node" || realpathSync(exe) === realpathSync(comm.trim())
+        );
+      })
+    )
+      return false;
+    const { stdout: files } = await run(
+      "/usr/sbin/lsof",
+      ["-a", "-p", String(pid), "-d", String(fd), "-Fn"],
+      { timeout: 1000 },
+    );
+    return files.split("\n").includes(`n${marker}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pi's extension owns the daemon binding. Its stdio child may offer a hash over
+ * this private local socket, but can neither claim the ref nor take deliveries.
+ * Multiple extension contexts in a host (e.g. omp subagents) disable the offer.
+ */
+function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader): () => void {
+  const dir = dirname(socketPath());
+  const socket = join(
+    dir,
+    `${kind === "pi" ? "p" : "o"}${process.pid.toString(16)}.s`,
+  );
+  type Broker = {
+    owners: Set<OwnerReader>;
+    server: ReturnType<typeof createServer>;
+  };
+  // /reload can evaluate a second copy of this module in the same process.
+  const key = Symbol.for("oa-bus.piProxyOwners");
+  const global = globalThis as Record<symbol, unknown>;
+  global[key] ??= new Map<string, Broker>();
+  const brokers = global[key] as Map<string, Broker>;
+  let broker = brokers.get(socket);
+  if (!broker) {
+    if (!existsSync(dir) || unsafeSocketDir(dir)) return () => {};
+    const owners = new Set<OwnerReader>();
+    const currentOwner = () =>
+      owners.size === 1 ? owners.values().next().value?.() : undefined;
+    // The launcher resolves Node using the recorded path, PATH, then fallbacks.
+    // Ask it once so a binary merely named node cannot stand in for our runtime.
+    let node: Promise<string> | undefined;
+    const runtime = () => {
+      node ??= promisify(execFile)(
+        join(home(), "bin", "node"),
+        ["-p", "process.execPath"],
+        { timeout: 1500 },
+      )
+        .then(({ stdout }) => realpathSync(stdout.trim()))
+        .catch((err: unknown) => {
+          node = undefined;
+          throw err;
+        });
+      return node;
+    };
+    const seed = randomBytes(32);
+    const generation = (ref: string) =>
+      createHmac("sha256", seed).update(ref).digest("hex");
+    const server = createServer({ maxHeaderSize: 4096 }, async (req, res) => {
+      const finish = (code: number, body = "") => {
+        res.writeHead(code, { connection: "close" });
+        res.end(body);
+      };
+      const owner = currentOwner();
+      if (req.url !== "/" || !owner) return finish(409);
+      const gen = generation(owner.ref);
+      if (req.method === "GET") return finish(200, gen);
+      const hash = req.headers["oa-hash"];
+      const salt = req.headers["oa-salt"];
+      const origin = req.headers["oa-origin"];
+      const pid = Number(req.headers["oa-pid"]);
+      const fd = Number(req.headers["oa-fd"]);
+      if (
+        req.method !== "POST" ||
+        req.headers["oa-generation"] !== gen ||
+        typeof hash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(hash) ||
+        typeof salt !== "string" ||
+        !/^[a-f0-9]{16}$/.test(salt) ||
+        typeof origin !== "string" ||
+        !Number.isSafeInteger(pid) ||
+        pid <= 1 ||
+        !Number.isSafeInteger(fd) ||
+        fd < 0
+      )
+        return finish(400);
+      try {
+        const claim = createHash("sha256")
+          .update(JSON.stringify([gen, origin, hash, salt]))
+          .digest("hex");
+        const marker = join(dir, `.pi-proof-${claim}`);
+        if (
+          !(await childHoldsMarker(runtime, origin, pid, fd, marker)) ||
+          currentOwner() !== owner
+        )
+          return finish(403);
+        const bound = await owner.prove(hash, origin);
+        return bound && currentOwner() === owner
+          ? finish(200, "bound")
+          : finish(409);
+      } catch {
+        return finish(409);
+      }
+    });
+    server.on("error", () => {});
+    server.requestTimeout = 3000;
+    server.setTimeout(3000, (s) => s.destroy());
+    server.unref();
+    try {
+      // Only a dead incarnation of this PID can leave this file; live instances
+      // share the in-process registry above. Preserve unrelated files.
+      if (existsSync(socket)) {
+        const st = lstatSync(socket);
+        if (!st.isSocket() || st.uid !== process.getuid?.()) return () => {};
+        unlinkSync(socket);
+      }
+      server.listen(socket);
+    } catch {
+      return () => {};
+    }
+    broker = { owners, server };
+    brokers.set(socket, broker);
+  }
+  broker.owners.add(read);
+  return () => {
+    broker.owners.delete(read);
+    if (!broker.owners.size) {
+      broker.server.close();
+      brokers.delete(socket);
+    }
+  };
+}
 
 export default function oaBus(pi: Pi): void {
   /**
@@ -1931,8 +2164,34 @@ export default function oaBus(pi: Pi): void {
     retryProof();
   });
 
+  const proxySubagents = new Map<string, () => void>();
+  let releaseProxy: (() => void) | undefined;
+  const readProxyOwner: OwnerReader = () => {
+    if (
+      stopped ||
+      held ||
+      !current ||
+      current.closed() ||
+      current.ref !== identity?.ref
+    )
+      return undefined;
+    return current;
+  };
   pi.on("session_start", async (event, ctx) => {
-    if (subagent(ctx)) return;
+    const ref = ctx.sessionManager.getSessionId();
+    if (subagent(ctx)) {
+      if (!proxySubagents.has(ref))
+        proxySubagents.set(
+          ref,
+          registerProxyOwner("omp", () => undefined),
+        );
+      return;
+    }
+    releaseProxy?.();
+    releaseProxy = registerProxyOwner(
+      ctx.agent ? "omp" : "pi",
+      !ctx.agent || ctx.mode === "tui" ? readProxyOwner : () => undefined,
+    );
     stopped = false;
     rules = undefined;
     rulesFetch = undefined;
@@ -2009,7 +2268,14 @@ export default function oaBus(pi: Pi): void {
   pi.on("session_switch", switched);
   pi.on("session_branch", switched);
   pi.on("session_shutdown", (_event, ctx) => {
-    if (subagent(ctx)) return;
+    if (subagent(ctx)) {
+      const ref = ctx.sessionManager.getSessionId();
+      proxySubagents.get(ref)?.();
+      proxySubagents.delete(ref);
+      return;
+    }
+    releaseProxy?.();
+    releaseProxy = undefined;
     stopped = true;
     rules = undefined;
     rulesFetch = undefined;

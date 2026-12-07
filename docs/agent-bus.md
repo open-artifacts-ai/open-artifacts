@@ -18,6 +18,37 @@ How it works:
 - Concurrent sessions (such as multiple Antigravity sessions on the same Mac) serialize credential reloads/refreshes through a single-flight lock (`~/.oa-bus/mcp-auth.lock`, mode `0600`) so they never race or invalidate each other's tokens.
 - Revoking the machine in **Settings > Machines** takes effect immediately on the next `/mcp` request; the proxy surfaces a clear error telling you to run `oa-bus login` to re-approve.
 
+### Session linking
+
+FreeHand installs a persistent `open-artifacts` stdio server with
+`FREEHAND_SESSION` in the entry’s environment. FreeHand expands the session
+path when it selects a persistent server, so two sessions in the same working
+directory get separate proxies. Reinstalling migrates the HTTP entry created
+by the bus installer and preserves user-owned entries. Detached servers require
+a daemon with support for FreeHand persistent MCP attestation.
+
+OpenCode v2 supplies the session ID on each MCP call. The proxy resolves the
+root conversation through OpenCode and the daemon checks that a TUI attached
+to that service has the root open. Existing token-file entries managed by
+`oa-bus mcp-proxy` continue to use their configured credential.
+
+On Linux and macOS, Pi and oh-my-pi support a local stdio entry that runs the installed
+`oa-bus mcp-artifacts` directly. Their bus extension verifies the proxy is its
+child and binds its proof hash over the session’s existing daemon connection.
+Use an up-to-date daemon and extension together. In oh-my-pi, linking requires
+a single interactive root session. Calls during a session switch, while a
+subagent shares the host, or from RPC/ACP carry the harness kind only. Existing
+HTTP configurations continue to use their native proof-header integration.
+
+OpenClaw and Hermes use their in-process plugins to attach the reserved
+`_oa_agent_proof` argument to calls to the instance’s MCP tools. OpenCode v1
+and CyberStrike also use a native plugin. These plugins bind proofs through
+their live bus connection. For OpenCode v1 and CyberStrike, a local entry can
+also name the installer’s absolute `<bus-home>/bin/node` and
+`<bus-home>/bin/dist/index.js` followed by `mcp-artifacts --instance <origin>`.
+The plugin checks the effective entry on each call. The proxy forwards its
+bound proof in the HTTP header.
+
 ### Example harness MCP configuration
 
 ```json
