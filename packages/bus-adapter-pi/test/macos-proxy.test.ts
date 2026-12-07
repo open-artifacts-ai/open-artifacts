@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -8,9 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { childHoldsMarker } from "../assets/oa-bus.ts";
+import { childHoldsMarker, readDarwinProcessInfo } from "../assets/oa-bus.ts";
 
 const run = vi.hoisted(() =>
   vi.fn<
@@ -19,7 +19,9 @@ const run = vi.hoisted(() =>
 );
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
-  execFile: Object.assign(vi.fn(), { [promisify.custom]: run }),
+  execFile: Object.assign(vi.fn(), {
+    [(await import("node:util")).promisify.custom]: run,
+  }),
 }));
 
 const pid = 123;
@@ -165,3 +167,83 @@ it.each(["/bin/ps", "/usr/bin/ruby", "/usr/sbin/lsof"])(
     expect(await check()).toBe(false);
   },
 );
+
+// Exercise the shipped Ruby reader with native-style writes into its buffers.
+const fixtureBindings = `
+require "fiddle"
+module Darwin
+  def self.proc_pidpath(pid, path, capacity)
+    image = ARGV.fetch(1).b
+    Fiddle::Pointer[path][0, image.bytesize] = image
+    image.bytesize
+  end
+
+  def self.sysctl(mib, count, data, size, newp, newlen)
+    @record ||= STDIN.binmode.read
+    size.replace([@record.bytesize].pack("J"))
+    Fiddle::Pointer[data][0, @record.bytesize] = @record if data
+    0
+  end
+end
+`;
+
+const rubyTest = it.skipIf(
+  process.platform !== "darwin" &&
+    spawnSync("ruby", ["--version"]).error?.message.includes("ENOENT"),
+);
+
+function readRecord(execPath: string, args: string[], corruptPadding = false) {
+  const count = Buffer.alloc(4);
+  count.writeInt32LE(args.length);
+  const path = Buffer.from(`${execPath}\0`);
+  const padding = Buffer.alloc(
+    (8 - (path.length % 8)) % 8,
+    corruptPadding ? 1 : 0,
+  );
+  return spawnSync(
+    "ruby",
+    [
+      "--disable=gems",
+      "-e",
+      fixtureBindings + readDarwinProcessInfo,
+      "123",
+      execPath,
+    ],
+    {
+      env: { ...process.env, LC_ALL: "C" },
+      input: Buffer.concat([
+        count,
+        path,
+        padding,
+        Buffer.from([...args, "environment-entry", ""].join("\0")),
+      ]),
+    },
+  );
+}
+
+rubyTest(
+  "preserves UTF-8 paths and excludes envp at every path alignment",
+  () => {
+    for (let i = 0; i < 8; i++) {
+      const path = `/José/node${"x".repeat(i)}`;
+      const args = [path, "/用戶/bus.js"];
+      const result = readRecord(path, args);
+      expect(result.status, result.stderr.toString()).toBe(0);
+      expect(result.stdout).toEqual(
+        Buffer.from([path, ...args, ""].join("\0")),
+      );
+    }
+  },
+);
+
+rubyTest("rejects empty argv[0] before envp can spill into argv", () => {
+  const result = readRecord("/bin/node", ["", "argument"]);
+  expect(result.status).toBe(1);
+  expect(result.stdout.length).toBe(0);
+});
+
+rubyTest("rejects nonzero bytes in the exec path padding", () => {
+  const result = readRecord("/bin/node", ["node"], true);
+  expect(result.status).toBe(1);
+  expect(result.stdout.length).toBe(0);
+});

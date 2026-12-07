@@ -1373,7 +1373,7 @@ type OwnerReader = () => Link | undefined;
 
 // Darwin ps flattens argv and lsof lists all text mappings. Use the system
 // Ruby's standard Fiddle library to read the executable vnode path and argv.
-const darwinProcessInfo = String.raw`
+const darwinBindings = `
 require "fiddle/import"
 module Darwin
   extend Fiddle::Importer
@@ -1381,25 +1381,33 @@ module Darwin
   extern "int proc_pidpath(int, void*, unsigned int)"
   extern "int sysctl(int*, unsigned int, void*, size_t*, void*, size_t)"
 end
+`;
+
+export const readDarwinProcessInfo = String.raw`
 pid = Integer(ARGV.fetch(0))
-path = "\0" * 4096 # PROC_PIDPATHINFO_MAXSIZE
-abort unless Darwin.proc_pidpath(pid, path, path.bytesize) > 0
+nul = "\0".b
+path = nul * 4096 # PROC_PIDPATHINFO_MAXSIZE
+path_len = Darwin.proc_pidpath(pid, path, path.bytesize)
+abort unless path_len > 0 && path_len < path.bytesize
 mib = [1, 49, pid].pack("i!*") # CTL_KERN, KERN_PROCARGS2, pid
 size = [0].pack("J")
 abort unless Darwin.sysctl(mib, 3, nil, size, nil, 0) == 0
-data = "\0" * size.unpack1("J")
+data = nul * size.unpack1("J")
 abort unless Darwin.sysctl(mib, 3, data, size, nil, 0) == 0
 data = data.byteslice(0, size.unpack1("J"))
 argc = data.unpack1("i!")
-# Skip argc, the saved exec path, and its NUL padding. Copy exactly argc
-# terminated strings, preserving boundaries and excluding the environment.
-offset = data.index("\0", 4) or abort
-offset += 1 while data.getbyte(offset) == 0
-start = offset
 abort unless argc && argc > 0
-argc.times { offset = (data.index("\0", offset) or abort) + 1 }
+# XNU aligns the terminated exec path to the target pointer width before argv.
+# KERN_PROCARGS2 prepends a four-byte argc and strips the 16-byte executable_path= prefix.
+path_end = (data.index(nul, 4) or abort) + 1
+padding = (4 - path_end) % Fiddle::SIZEOF_VOIDP
+start = path_end + padding
+abort unless data.byteslice(path_end, padding) == nul * padding
+abort if start >= data.bytesize || data.getbyte(start) == 0
+offset = start
+argc.times { offset = (data.index(nul, offset) or abort) + 1 }
 STDOUT.binmode
-STDOUT.write(path.byteslice(0, path.index("\0") + 1), data.byteslice(start, offset - start))
+STDOUT.write(path.byteslice(0, path_len) + nul, data.byteslice(start, offset - start))
 `;
 
 type NodeRuntime = { raw: string; canonical: string };
@@ -1473,7 +1481,12 @@ export async function childHoldsMarker(
     if (!lstatSync(marker).isFile()) return false;
     const { stdout } = await run(
       "/usr/bin/ruby",
-      ["--disable=gems", "-e", darwinProcessInfo, String(pid)],
+      [
+        "--disable=gems",
+        "-e",
+        darwinBindings + readDarwinProcessInfo,
+        String(pid),
+      ],
       { timeout: 1000, env: { LC_ALL: "C" }, encoding: "buffer" },
     );
     const [executable, argv0, ...args] = new TextDecoder("utf-8", {
