@@ -438,7 +438,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       tokens: store,
       random: () => Buffer.alloc(32, 0xab),
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f, hello) => {
           if (f.type === "link_proof" && f.hash) {
             bound.push({
@@ -534,7 +534,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
 
     const sharedConnect = fakeDaemonClient({
-      caps: [ADAPTER_CAPS.link],
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       onRequest: async (f, hello) => {
         if (f.type === "link_proof" && f.hash) {
           boundByRef.set(hello.agent_ref, f.hash);
@@ -637,7 +637,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
 
     const connect = fakeDaemonClient({
-      caps: [ADAPTER_CAPS.link],
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       onRequest: async () => ({
         v: 1,
         id: "1",
@@ -657,7 +657,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "sess-1",
         pid: 100,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { session_id: "sess-1" },
       },
     };
@@ -728,7 +728,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "conv-1",
         pid: 4242,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { proc_start: "s1" },
       },
     };
@@ -760,7 +760,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       instance: "https://artifacts.example.com",
       tokens: store,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async () => ({
           v: 1,
           id: "1",
@@ -785,7 +785,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       linkMs: 100,
       proofMs: 50,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: () => new Promise(() => {}),
         onClose: () => {
           closedHung += 1;
@@ -856,7 +856,9 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     );
     expect(codexOk?.key).toBe("codex:thread-1");
     expect(codexOk?.hello?.kind).toBe("codex");
-    expect(codexOk?.hello?.caps).toContain(ADAPTER_CAPS.link);
+    expect(codexOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     const codexExec = await resolveArtifactsLinkSession(
       {
@@ -932,7 +934,9 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     expect(claudeOk?.key).toBe("claude:claude-sess-7001");
     expect(claudeOk?.hello?.kind).toBe("claude-code");
-    expect(claudeOk?.hello?.caps).toContain(ADAPTER_CAPS.link);
+    expect(claudeOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     // FreeHand: resolves FREEHAND_SESSION
     const fhHome = join(dir, "freehand-home");
@@ -956,7 +960,9 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     expect(fhOk?.key).toBe("freehand:fh-sess-1");
     expect(fhOk?.hello?.kind).toBe("freehand");
-    expect(fhOk?.hello?.caps).toContain(ADAPTER_CAPS.link);
+    expect(fhOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
   });
 
   it("refuses Antigravity subagents (root_conversation_id mismatch or omitted conversation_id) and mixed harness _meta", async () => {
@@ -1183,7 +1189,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         agent_ref: "sess-1",
         pid: 100,
         cwd: "/tmp",
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         attest: { session_id: "sess-1" },
       },
     };
@@ -1198,7 +1204,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: async (h) => {
         connectCalls += 1;
         return fakeDaemonClient({
-          caps: [ADAPTER_CAPS.link],
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
           onRequest: async () => ({
             v: 1,
             id: "1",
@@ -1224,6 +1230,27 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(connectCalls).toBe(0);
     expect(sentHeaders).toEqual([{ auth: null, proof: null, kind: null }]);
 
+    const request = vi.fn();
+    const oldDaemon = new ArtifactsMcpProxy({
+      instance: "https://instance-b.example",
+      tokens: new SingleFlightTokenStore({ getToken: () => "machine" }),
+      resolveSession: () => session,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link],
+        onRequest: request,
+      }),
+      fetch: async (_url, init) =>
+        jsonRpcResponse({
+          kind: new Headers(init?.headers).get(LINK_KIND_HEADER),
+          proof: new Headers(init?.headers).get(LINK_PROOF_HEADER),
+        }),
+    });
+    expect(await oldDaemon.call({ name: "publish_artifact" })).toEqual({
+      kind: "claude-code",
+      proof: null,
+    });
+    expect(request).not.toHaveBeenCalled();
+
     // 2. Origin is always sent in link_proof request; bound: false omits proof but sends LINK_KIND_HEADER
     const seenOrigins: Array<string | undefined> = [];
     const seenOriginHeaders: Array<{
@@ -1236,7 +1263,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
         getToken: () => "oa_machine_11111111111111111111111111111111",
       }),
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f) => {
           seenOrigins.push(f.origin);
           return { v: 1, id: "1", type: "link_proofed", bound: false };
@@ -1265,7 +1292,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       }),
       linkMs: 50,
       connect: fakeDaemonClient({
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async () => ({
           v: 1,
           id: "1",
@@ -1341,7 +1368,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       hello: {
         pid: 901,
         attest: { session_id: "fh-desktop" },
-        caps: [ADAPTER_CAPS.link],
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       },
     });
     expect(
@@ -1362,7 +1389,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: async (h) => {
         connectCalls += 1;
         return fakeDaemonClient({
-          caps: [ADAPTER_CAPS.link],
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
           onRequest: async () => ({
             v: 1,
             id: "1",
@@ -1406,7 +1433,9 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     expect(desktopDescendant?.key).toBe("freehand:fh-desktop");
     expect(desktopDescendant?.hello?.kind).toBe("freehand");
-    expect(desktopDescendant?.hello?.caps).toContain(ADAPTER_CAPS.link);
+    expect(desktopDescendant?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
 
     // (b2) PID-less FreeHand Web session (fh.pid === undefined) still resolves to freehand
     const webDir = join(fhHome, "sessions", "fh-web");
@@ -1428,6 +1457,8 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     expect(webSession?.key).toBe("freehand:fh-web");
     expect(webSession?.hello?.kind).toBe("freehand");
-    expect(webSession?.hello?.caps).toContain(ADAPTER_CAPS.link);
+    expect(webSession?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
   });
 });

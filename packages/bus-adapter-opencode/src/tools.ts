@@ -75,7 +75,7 @@ export async function openCodeLinkHello(
 ): Promise<Hello | undefined> {
   const session = await rootSession(id, deps);
   return session?.directory
-    ? helloFor(id, session, [ADAPTER_CAPS.link])
+    ? helloFor(id, session, [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin])
     : undefined;
 }
 

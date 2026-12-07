@@ -79,6 +79,7 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
     h.onFrame((f) => {
       if (f.type === "link_bind") bound.set(f.hash, f.agent_ref);
     });
+    const argumentProof = "x".repeat(43);
     const common = {
       instance,
       tokens: new SingleFlightTokenStore({ getToken: () => "oa_machine_test" }),
@@ -87,6 +88,9 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
       fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
         const proof = headers.get(LINK_PROOF_HEADER);
+        expect(proof).not.toBe(argumentProof);
+        const args = JSON.parse(String(init?.body)).params.arguments ?? {};
+        expect(args).not.toHaveProperty("_oa_agent_proof");
         return jsonRpcResponse({
           ref: proof ? bound.get(sha256(proof)) : null,
           kind: headers.get(LINK_KIND_HEADER),
@@ -117,6 +121,7 @@ describe("ArtifactsMcpProxy -> real bus-daemon -> /mcp E2E (#3995)", () => {
       proxy.call({
         name: "list_artifacts",
         _meta: { "ai.opencode/sessionID": id },
+        arguments: { _oa_agent_proof: argumentProof },
       });
     expect(
       await Promise.all(

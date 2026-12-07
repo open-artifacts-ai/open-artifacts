@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -29,17 +30,42 @@ it("requires a native Unix socket under a private bus home", async () => {
   const dir = tmp();
   const socket = join(dir, `p${process.pid.toString(16)}.s`);
   writeFileSync(socket, "");
-  expect(piArtifactsPeer(dir, process.pid)).toBeUndefined();
+  expect(await piArtifactsPeer(dir, process.pid)).toBeUndefined();
   rmSync(socket);
   const srv = createServer().listen(socket);
   try {
     await once(srv, "listening");
-    expect(piArtifactsPeer(dir, process.pid)).toEqual({ kind: "pi", socket });
-    expect(piArtifactsPeer(dir, process.pid + 1)).toBeUndefined();
+    expect(await piArtifactsPeer(dir, process.pid)).toEqual({
+      kind: "pi",
+      socket,
+    });
+    expect(await piArtifactsPeer(dir, process.pid + 1)).toBeUndefined();
     chmodSync(dir, 0o755);
-    expect(piArtifactsPeer(dir, process.pid)).toBeUndefined();
+    expect(await piArtifactsPeer(dir, process.pid)).toBeUndefined();
   } finally {
     srv.close();
+  }
+});
+
+it("skips a stale Pi inode for a reused PID and discovers a live omp listener", async () => {
+  const dir = tmp();
+  const suffix = process.pid.toString(16);
+  const old = join(dir, "old.sock");
+  const server = createServer().listen(old);
+  await once(server, "listening");
+  renameSync(old, join(dir, `p${suffix}.s`));
+  await new Promise<void>((done) => server.close(() => done()));
+  expect(await piArtifactsPeer(dir, process.pid)).toBeUndefined();
+  const socket = join(dir, `o${suffix}.s`);
+  const omp = createServer().listen(socket);
+  try {
+    await once(omp, "listening");
+    expect(await piArtifactsPeer(dir, process.pid)).toEqual({
+      kind: "omp",
+      socket,
+    });
+  } finally {
+    omp.close();
   }
 });
 

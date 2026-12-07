@@ -5,6 +5,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -1371,7 +1372,7 @@ export const retryDelayMs = (refusals: number): number =>
 type OwnerReader = () => Link | undefined;
 
 /** Verify the OS parent and the file open on that child's fd, never its claimed ref. */
-async function childHoldsMarker(
+export async function childHoldsMarker(
   runtime: () => Promise<string>,
   origin: string,
   pid: number,
@@ -1382,6 +1383,12 @@ async function childHoldsMarker(
   try {
     // bin/node is a launcher which execs the Node currently available; the
     // installed JS entry is stable even when that runtime moves.
+    // The socket directory can have a symlinked ancestor (macOS /tmp).
+    // Keep the claim filename literal: a symlink in its place is not the held marker.
+    const canonicalMarker = join(
+      realpathSync(dirname(marker)),
+      basename(marker),
+    );
     const entries = [
       join(home(), "bin", "dist", "index.js"),
       join(home(), "bin", "oa-bus.js"),
@@ -1412,7 +1419,7 @@ async function childHoldsMarker(
           (args) =>
             args.length === argv.length && args.every((v, i) => v === argv[i]),
         ) &&
-        readlinkSync(`/proc/${pid}/fd/${fd}`) === marker &&
+        readlinkSync(`/proc/${pid}/fd/${fd}`) === canonicalMarker &&
         realpathSync(`/proc/${pid}/exe`) === (await runtime())
       );
     }
@@ -1450,10 +1457,50 @@ async function childHoldsMarker(
       ["-a", "-p", String(pid), "-d", String(fd), "-Fn"],
       { timeout: 1000 },
     );
-    return files.split("\n").includes(`n${marker}`);
+    return files.split("\n").includes(`n${canonicalMarker}`);
   } catch {
     return false;
   }
+}
+
+type ProxyBroker = {
+  owners: Set<OwnerReader>;
+  server: ReturnType<typeof createServer>;
+  closing: boolean;
+  listen: () => void;
+};
+
+function proxyRegistry() {
+  const key = Symbol.for("oa-bus.piProxyRegistry");
+  const global = globalThis as Record<symbol, unknown>;
+  type Registry = { brokers: Map<string, ProxyBroker>; unwatch: () => void };
+  if (global[key]) return global[key] as Registry;
+  const brokers = new Map<string, ProxyBroker>();
+  const close = () => {
+    for (const broker of brokers.values()) {
+      if (broker.server.listening) broker.server.close();
+    }
+  };
+  const signals = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
+  const onSignal = (signal: NodeJS.Signals) => {
+    // Let the host handle interactive signals. Its eventual exit still cleans up.
+    if (process.listenerCount(signal) > 1) return;
+    close();
+    process.off(signal, onSignal);
+    process.kill(process.pid, signal);
+  };
+  process.on("exit", close);
+  for (const signal of signals) process.prependListener(signal, onSignal);
+  const registry: Registry = {
+    brokers,
+    unwatch: () => {
+      process.off("exit", close);
+      for (const signal of signals) process.off(signal, onSignal);
+      delete global[key];
+    },
+  };
+  global[key] = registry;
+  return registry;
 }
 
 /**
@@ -1461,24 +1508,16 @@ async function childHoldsMarker(
  * this private local socket, but can neither claim the ref nor take deliveries.
  * Multiple extension contexts in a host (e.g. omp subagents) disable the offer.
  */
-function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader): () => void {
+function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader) {
   const dir = dirname(socketPath());
   const socket = join(
     dir,
     `${kind === "pi" ? "p" : "o"}${process.pid.toString(16)}.s`,
   );
-  type Broker = {
-    owners: Set<OwnerReader>;
-    server: ReturnType<typeof createServer>;
-  };
-  // /reload can evaluate a second copy of this module in the same process.
-  const key = Symbol.for("oa-bus.piProxyOwners");
-  const global = globalThis as Record<symbol, unknown>;
-  global[key] ??= new Map<string, Broker>();
-  const brokers = global[key] as Map<string, Broker>;
+  const registry = proxyRegistry();
+  const brokers = registry.brokers;
   let broker = brokers.get(socket);
   if (!broker) {
-    if (!existsSync(dir) || unsafeSocketDir(dir)) return () => {};
     const owners = new Set<OwnerReader>();
     const currentOwner = () =>
       owners.size === 1 ? owners.values().next().value?.() : undefined;
@@ -1551,29 +1590,44 @@ function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader): () => void {
     server.requestTimeout = 3000;
     server.setTimeout(3000, (s) => s.destroy());
     server.unref();
-    try {
-      // Only a dead incarnation of this PID can leave this file; live instances
-      // share the in-process registry above. Preserve unrelated files.
-      if (existsSync(socket)) {
-        const st = lstatSync(socket);
-        if (!st.isSocket() || st.uid !== process.getuid?.()) return () => {};
-        unlinkSync(socket);
-      }
-      server.listen(socket);
-    } catch {
-      return () => {};
-    }
-    broker = { owners, server };
+    const listen = () => {
+      try {
+        if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+        if (unsafeSocketDir(dir)) return;
+        // A previous incarnation of this PID may have died without cleanup.
+        if (existsSync(socket)) {
+          const st = lstatSync(socket);
+          if (!st.isSocket() || st.uid !== process.getuid?.()) return;
+          unlinkSync(socket);
+        }
+        server.listen(socket);
+      } catch {}
+    };
+    broker = { owners, server, closing: false, listen };
     brokers.set(socket, broker);
   }
-  broker.owners.add(read);
-  return () => {
-    broker.owners.delete(read);
-    if (!broker.owners.size) {
-      broker.server.close();
-      brokers.delete(socket);
-    }
+  // Each registration has its own lease, even when it reads the same session.
+  const owner = () => read();
+  broker.owners.add(owner);
+  const ensureListening = () => {
+    if (!broker.closing && !broker.server.listening) broker.listen();
   };
+  ensureListening();
+  const release = () => {
+    if (!broker.owners.delete(owner) || broker.owners.size || broker.closing)
+      return;
+    broker.closing = true;
+    broker.server.close(() => {
+      broker.closing = false;
+      if (broker.owners.size) broker.listen();
+      else {
+        brokers.delete(socket);
+        if (!brokers.size) registry.unwatch();
+      }
+    });
+    broker.server.closeAllConnections();
+  };
+  return { ensureListening, release };
 }
 
 export default function oaBus(pi: Pi): void {
@@ -2045,6 +2099,7 @@ export default function oaBus(pi: Pi): void {
           throw new Error("the Pi session changed");
         }
         current = l;
+        proxyOwner?.ensureListening();
         refusals = 0;
         proveLink(l);
         // Renamed while this hello was in flight (#1635).
@@ -2165,7 +2220,7 @@ export default function oaBus(pi: Pi): void {
   });
 
   const proxySubagents = new Map<string, () => void>();
-  let releaseProxy: (() => void) | undefined;
+  let proxyOwner: ReturnType<typeof registerProxyOwner> | undefined;
   const readProxyOwner: OwnerReader = () => {
     if (
       stopped ||
@@ -2183,15 +2238,16 @@ export default function oaBus(pi: Pi): void {
       if (!proxySubagents.has(ref))
         proxySubagents.set(
           ref,
-          registerProxyOwner("omp", () => undefined),
+          registerProxyOwner("omp", () => undefined).release,
         );
       return;
     }
-    releaseProxy?.();
-    releaseProxy = registerProxyOwner(
+    const previousProxy = proxyOwner;
+    proxyOwner = registerProxyOwner(
       ctx.agent ? "omp" : "pi",
       !ctx.agent || ctx.mode === "tui" ? readProxyOwner : () => undefined,
     );
+    previousProxy?.release();
     stopped = false;
     rules = undefined;
     rulesFetch = undefined;
@@ -2274,8 +2330,8 @@ export default function oaBus(pi: Pi): void {
       proxySubagents.delete(ref);
       return;
     }
-    releaseProxy?.();
-    releaseProxy = undefined;
+    proxyOwner?.release();
+    proxyOwner = undefined;
     stopped = true;
     rules = undefined;
     rulesFetch = undefined;

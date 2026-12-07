@@ -70,6 +70,17 @@ const AGY_META_ROOT_CONVERSATION = "antigravity.google/root_conversation_id";
 /** OpenCode session id `_meta` key (mirrors server `nativeSessionOf`). */
 const OPENCODE_META_SESSION = "ai.opencode/sessionID";
 
+const PROXY_LINK_CAPS = [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin];
+
+function carriesOpenCodeSession(meta: unknown): boolean {
+  return (
+    meta !== null &&
+    typeof meta === "object" &&
+    !Array.isArray(meta) &&
+    Object.hasOwn(meta, OPENCODE_META_SESSION)
+  );
+}
+
 /** The call id Codex mints for each call an `exec` makes (the daemon's own test). */
 const EXEC_CALL = /^exec-[0-9a-f-]{36}$/;
 
@@ -547,7 +558,7 @@ async function resolveAgySession(
     conv = live[0];
   }
   if (!conv || start === null || conv.procStart !== start) return undefined;
-  const hello = agyHello(conv, [ADAPTER_CAPS.link]);
+  const hello = agyHello(conv, PROXY_LINK_CAPS);
   return hello ? { key: `agy:${conv.conversationId}`, hello } : undefined;
 }
 
@@ -581,7 +592,7 @@ async function resolveClaudeSession(
       peerToken,
       name: typeof rec.name === "string" ? rec.name : `claude-${anc}`,
     };
-    const hello = sessionHello(session, pid, cwd, [ADAPTER_CAPS.link]);
+    const hello = sessionHello(session, pid, cwd, PROXY_LINK_CAPS);
     return { key: `claude:${session.sessionId}`, hello };
   }
   return undefined;
@@ -626,8 +637,7 @@ export async function resolveArtifactsLinkSession(
   const hasCodexMeta =
     metaRec !== undefined &&
     (Object.hasOwn(metaRec, "threadId") || Object.hasOwn(metaRec, TURN_META));
-  const hasOpencodeMeta =
-    metaRec !== undefined && Object.hasOwn(metaRec, OPENCODE_META_SESSION);
+  const hasOpencodeMeta = carriesOpenCodeSession(metaRec);
 
   const metaHarnesses =
     Number(hasAgyMeta) + Number(hasCodexMeta) + Number(hasOpencodeMeta);
@@ -639,12 +649,12 @@ export async function resolveArtifactsLinkSession(
     const call = codexCall(meta);
     if ("refuse" in call) return undefined;
     if (EXEC_CALL.test(call.callId)) return undefined;
-    const hello = codexHello(call, pid, ppid, [ADAPTER_CAPS.link]);
+    const hello = codexHello(call, pid, ppid, PROXY_LINK_CAPS);
     return hello ? { key: `codex:${call.threadId}`, hello } : undefined;
   }
 
   if (metaHarnesses === 0) {
-    const peer = piArtifactsPeer(home, ppid);
+    const peer = await piArtifactsPeer(home, ppid);
     if (peer) return peer;
   }
 
@@ -739,14 +749,14 @@ export async function resolveArtifactsLinkSession(
       return resolveAgySession(agyNode.pid, metaRec, home, procStart);
     }
     if (freehandDist === minDist && fh) {
-      const hello = freehandHello(fh, pid, [ADAPTER_CAPS.link]);
+      const hello = freehandHello(fh, pid, PROXY_LINK_CAPS);
       return { key: `freehand:${fh.id}`, hello };
     }
   }
 
   // PID-less FreeHand session (e.g. FreeHand Web) when no closer ancestor harness matched.
   if (fh && fh.pid === undefined) {
-    const hello = freehandHello(fh, pid, [ADAPTER_CAPS.link]);
+    const hello = freehandHello(fh, pid, PROXY_LINK_CAPS);
     return { key: `freehand:${fh.id}`, hello };
   }
 
@@ -938,7 +948,10 @@ export class ArtifactsMcpProxy {
         return { kind };
       }
       const caps = client.welcome.caps;
-      if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) {
+      if (
+        !Array.isArray(caps) ||
+        !PROXY_LINK_CAPS.every((cap) => caps.includes(cap))
+      ) {
         return { kind };
       }
       const proof = this.proofFor(session.key);
@@ -1036,19 +1049,20 @@ export class ArtifactsMcpProxy {
       const args = params.arguments;
       if (args && typeof args === "object" && LINK_PROOF_ARG in args) {
         const { [LINK_PROOF_ARG]: native, ...rest } = args;
+        const meta = "_meta" in params ? params._meta : undefined;
+        const openCodeV2 = carriesOpenCodeSession(meta);
         const nativeHost =
           link?.kind === "opencode" || link?.kind === "cyberstrike";
-        if (
-          !token ||
-          link?.proof ||
-          (nativeHost &&
-            typeof native === "string" &&
-            /^[A-Za-z0-9_-]{43}$/.test(native))
-        ) {
+        const promote =
+          token &&
+          !link?.proof &&
+          !openCodeV2 &&
+          nativeHost &&
+          typeof native === "string" &&
+          /^[A-Za-z0-9_-]{43}$/.test(native);
+        if (!token || link?.proof || openCodeV2 || promote)
           params = { ...params, arguments: rest };
-          if (token && !link?.proof && typeof native === "string")
-            headers[LINK_PROOF_HEADER] = native;
-        }
+        if (promote) headers[LINK_PROOF_HEADER] = native;
       }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);

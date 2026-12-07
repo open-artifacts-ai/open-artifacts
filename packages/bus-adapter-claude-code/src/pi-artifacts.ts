@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, lstatSync, openSync, unlinkSync } from "node:fs";
 import { request } from "node:http";
+import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { daemonSocketPath, unsafeSocketDir } from "./socket-path.ts";
 
@@ -12,10 +13,10 @@ export type PiArtifactsPeer = {
 };
 
 /** The native extension owns this listener for its lifetime, including link flaps. */
-export function piArtifactsPeer(
+export async function piArtifactsPeer(
   home: string,
   parent: number,
-): PiArtifactsPeer | undefined {
+): Promise<PiArtifactsPeer | undefined> {
   const dir = dirname(daemonSocketPath(home));
   if (unsafeSocketDir(dir)) return undefined;
   for (const kind of ["pi", "omp"] as const) {
@@ -25,8 +26,20 @@ export function piArtifactsPeer(
     );
     try {
       const st = lstatSync(socket);
-      if (st.isSocket() && st.uid === process.getuid?.())
-        return { kind, socket };
+      if (!st.isSocket() || st.uid !== process.getuid?.()) continue;
+      // A killed host can leave its socket inode behind after its PID is reused.
+      const live = await new Promise<boolean>((resolve) => {
+        const probe = createConnection(socket);
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve(true);
+        });
+        probe.once("error", () => resolve(false));
+        probe.setTimeout(500, () =>
+          probe.destroy(new Error("probe timed out")),
+        );
+      });
+      if (live) return { kind, socket };
     } catch {}
   }
   return undefined;
