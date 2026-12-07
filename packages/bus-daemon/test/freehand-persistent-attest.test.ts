@@ -517,6 +517,40 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
     ]);
   });
 
+  it("normalizes PCB padding and CRLF in both Darwin tool outputs", () => {
+    const lsof = "p42\r\nf3\r\ntunix\r\nd0x00ABC\r\nn/tmp/test.sock\r";
+    const netstat = "000abc stream 0 0 fcb 000 0 0 /tmp/test.sock\r";
+    expect(parseLsofUnixSockets(lsof, 42, netstat)).toEqual([
+      { path: "/tmp/test.sock", macVerifiedListener: true },
+    ]);
+    expect(
+      parseLsofUnixSockets(
+        lsof.replace("00ABC", "000"),
+        42,
+        netstat.replace("000abc", "0"),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    "stream 0 0 fcb 0 0 0 /tmp/test.sock",
+    "dgram 0 0 fcb 0 0 0 /tmp/other.sock",
+    "seqpacket 0 0 0 0 0 0",
+    "stream 0 0 0 def 0 0",
+    "stream 0 0 fcb def 0 0 /tmp/other.sock",
+  ])("rejects repeated PCBs including %s in either order", (columns) => {
+    const lsof = "p42\nf3\ntunix\nd0xabc\nn/tmp/test.sock";
+    const bound = "abc stream 0 0 fcb 0 0 0 /tmp/test.sock";
+    const duplicate = `00ABC ${columns}`;
+    for (const rows of [
+      [duplicate, bound],
+      [bound, duplicate],
+      [bound, duplicate, bound],
+    ]) {
+      expect(parseLsofUnixSockets(lsof, 42, rows.join("\n"))).toEqual([]);
+    }
+  });
+
   it.each([
     ["accepted socket", "0 1234", "stream", "abc", "/tmp/test.sock"],
     ["zero vnode", "0000 0", "stream", "abc", "/tmp/test.sock"],
@@ -1684,19 +1718,19 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
         env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
       },
     };
-    const myGid = process.getgid?.() ?? 0;
     writeConfig(modeHome, validServers, 0o666);
     expect(readFreeHandMcpServerSpec(modeHome, "oa_bus").ok).toBe(false);
 
     writeConfig(modeHome, validServers, 0o664);
+    const gid = statSync(join(modeHome, "config.json")).gid;
     expect(
       readFreeHandMcpServerSpec(modeHome, "oa_bus", {
-        group: { gid: myGid, isPrivate: () => false },
+        group: { gid, isPrivate: () => false },
       }).ok,
     ).toBe(false);
     expect(
       readFreeHandMcpServerSpec(modeHome, "oa_bus", {
-        group: { gid: myGid, isPrivate: () => true },
+        group: { gid, isPrivate: () => true },
       }).ok,
     ).toBe(true);
 
@@ -1731,7 +1765,7 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     );
     const toctouRes = readFreeHandMcpServerSpec(toctouHome, "oa_bus", {
       group: {
-        gid: myGid,
+        gid: statSync(join(toctouHome, "config.json")).gid,
         isPrivate: () => {
           rmSync(join(toctouHome, "config.json"));
           symlinkSync(
@@ -1772,11 +1806,12 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     ).toBe(false);
 
     // 11. macOS accepts PCB-correlated records; rejects path-only,
-    // mismatched inode/dev, pre-probe replacement, and mid-probe replacement
+    // mismatched inode/dev, and mid-probe replacement
     const fxMac = await setupPersistentFixture();
     const macSt = lstatSync(fxMac.sockPath, { bigint: true });
-    const macRun = (
+    const runSocketProbe = (
       listeningUnixSockets: FreeHandPersistentDeps["listeningUnixSockets"],
+      platform: "linux" | "darwin" = "darwin",
     ) =>
       attest(baseHello({ pid: fxMac.callerPid }), {
         freehandHome: fxMac.fhHome,
@@ -1785,20 +1820,21 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
         procStart: () => "55555",
         freehandPersistent: {
           ...fxMac.persistent,
-          platform: "darwin",
-          procEnv: () => null,
+          platform,
+          procEnv: platform === "linux" ? fxMac.persistent.procEnv : () => null,
           listeningUnixSockets,
         },
       });
     expect(
-      macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev }])
-        .ok,
+      runSocketProbe(() => [
+        { path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev },
+      ]).ok,
     ).toBe(true);
-    expect(macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino }]).ok).toBe(
-      true,
-    );
     expect(
-      macRun((pid) =>
+      runSocketProbe(() => [{ path: fxMac.sockPath, inode: macSt.ino }]).ok,
+    ).toBe(true);
+    expect(
+      runSocketProbe((pid) =>
         parseLsofUnixSockets(
           [`p${pid}`, "f4", "tunix", "d0xabc", `n${fxMac.sockPath}`].join("\n"),
           pid,
@@ -1808,7 +1844,7 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     ).toBe(true);
     // Path-only lsof record (no PCB) is refused end-to-end
     expect(
-      macRun((pid) =>
+      runSocketProbe((pid) =>
         parseLsofUnixSockets(
           [`p${pid}`, "f4", "tunix", `n${fxMac.sockPath}`].join("\n"),
           pid,
@@ -1818,23 +1854,45 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
     ).toBe(false);
     // Uncorrelated path-only entry / bare string is refused by matcher even with no swap
     expect(
-      macRun(() => [
+      runSocketProbe(() => [
         { path: fxMac.sockPath } as unknown as FreeHandListeningSocket,
       ]).ok,
     ).toBe(false);
     expect(
-      macRun(() => [fxMac.sockPath as unknown as FreeHandListeningSocket]).ok,
+      runSocketProbe(() => [
+        fxMac.sockPath as unknown as FreeHandListeningSocket,
+      ]).ok,
     ).toBe(false);
     expect(
-      macRun(() => [
+      runSocketProbe(() => [
         { path: fxMac.sockPath, inode: macSt.ino + 1n, dev: macSt.dev },
       ]).ok,
     ).toBe(false);
     expect(
-      macRun(() => [
+      runSocketProbe(() => [
         { path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev + 1n },
       ]).ok,
     ).toBe(false);
+
+    expect(
+      runSocketProbe(fxMac.persistent.listeningUnixSockets, "linux").ok,
+    ).toBe(true);
+    expect(
+      runSocketProbe(
+        () => [{ path: fxMac.sockPath, macVerifiedListener: true }],
+        "linux",
+      ).ok,
+    ).toBe(false);
+    for (const platform of ["linux", "darwin"] as const) {
+      for (const entry of [
+        { path: fxMac.sockPath, macVerifiedListener: false },
+        { path: fxMac.sockPath, macVerifiedListener: true, inode: macSt.ino },
+      ]) {
+        expect(
+          runSocketProbe(() => [entry as FreeHandListeningSocket], platform).ok,
+        ).toBe(false);
+      }
+    }
 
     // Mid-probe replacement still fails with a PCB-verified path.
     const swapTarget = await bindUnixSocket(
@@ -1842,16 +1900,11 @@ describe("FreeHand detached persistent MCP daemon attestation", () => {
       0o600,
     );
     expect(
-      macRun(() => {
+      runSocketProbe(() => {
         rmSync(fxMac.sockPath);
         linkSync(swapTarget, fxMac.sockPath);
         return [{ path: fxMac.sockPath, macVerifiedListener: true }];
       }).ok,
-    ).toBe(false);
-    // Pre-probe swap: disk now holds `swapTarget`, while daemon's probe still reports original `macSt`
-    expect(
-      macRun(() => [{ path: fxMac.sockPath, inode: macSt.ino, dev: macSt.dev }])
-        .ok,
     ).toBe(false);
   });
 

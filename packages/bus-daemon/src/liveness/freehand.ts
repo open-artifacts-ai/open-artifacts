@@ -1360,16 +1360,38 @@ export function linuxListeningUnixSockets(
   return out;
 }
 
-/** Darwin netstat reports the bound vnode address, not the filesystem inode. */
+function normalizeMacPcb(hex: string): string {
+  return hex.replace(/^0+/, "").toLowerCase();
+}
+
+/** Darwin reports a bound vnode and connection pointer, but no listen flag or VFS inode. */
 function macNetstatBoundStreams(text: string): Map<string, string> {
   const paths = new Map<string, string>();
-  // Address Type Recv-Q Send-Q Inode Conn Refs Nextref Addr
+  const seen = new Set<string>();
+  // Address Type Recv-Q Send-Q Inode Conn Refs Nextref [Addr]
   const row =
-    /^\s*([\da-fA-F]+)\s+stream\s+\d+\s+\d+\s+([\da-fA-F]+)\s+0\s+[\da-fA-F]+\s+[\da-fA-F]+\s+(\/.*)$/;
-  for (const line of text.split("\n")) {
-    const match = row.exec(line);
-    if (!match || /^0+$/.test(match[2] as string)) continue;
-    paths.set((match[1] as string).toLowerCase(), match[3] as string);
+    /^\s*([\da-f]+)\s+(\S+)\s+\d+\s+\d+\s+([\da-f]+)\s+([\da-f]+)\s+[\da-f]+\s+[\da-f]+(?:\s+([\s\S]*))?$/i;
+  for (const raw of text.split("\n")) {
+    const match = row.exec(raw.replace(/\r$/, ""));
+    if (!match) continue;
+    const pcb = normalizeMacPcb(match[1] as string);
+    if (!pcb) continue;
+    // Paths can contain newlines. Count even unnamed and non-stream rows so
+    // a second row for the same PCB cannot supply a fabricated binding.
+    if (seen.has(pcb)) {
+      paths.delete(pcb);
+      continue;
+    }
+    seen.add(pcb);
+    const [, , type, vnode, conn, addr] = match;
+    if (
+      type === "stream" &&
+      !/^0+$/.test(vnode as string) &&
+      /^0+$/.test(conn as string) &&
+      addr?.startsWith("/")
+    ) {
+      paths.set(pcb, addr);
+    }
   }
   return paths;
 }
@@ -1400,7 +1422,7 @@ export function parseLsofUnixSockets(
     ) {
       return;
     }
-    const addr = boundStreams.get(device.slice(2).toLowerCase());
+    const addr = boundStreams.get(normalizeMacPcb(device.slice(2)));
     if (!addr) return;
     if (path !== addr) {
       const canonical = canonicalSockPath(path);
@@ -1409,7 +1431,8 @@ export function parseLsofUnixSockets(
     out.push({ path, macVerifiedListener: true });
   };
 
-  for (const line of text.split("\n")) {
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
     const tag = line.charAt(0);
     const value = line.slice(1);
     if (tag === "p" || tag === "f") {
@@ -1467,6 +1490,7 @@ function posixProcUid(pid: number): { ruid: number; euid: number } | null {
 function runMacSocketTool(tool: string, args: string[]): string {
   return execFileSync(systemTool(tool), args, {
     encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
     timeout: FREEHAND_PROC_TIMEOUT_MS,
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -1554,6 +1578,8 @@ function listeningSocketMatchesDisk(
   platform: NodeJS.Platform,
 ): boolean {
   if (entryCanon !== disk.canonical) return false;
+  // Disk snapshots catch replacements during the probe. Darwin cannot link
+  // the PCB to the on-disk inode to detect an earlier same-path replacement.
   if ("macVerifiedListener" in entry)
     return (
       platform === "darwin" &&
