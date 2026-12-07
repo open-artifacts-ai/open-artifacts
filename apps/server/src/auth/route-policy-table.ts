@@ -694,6 +694,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /a/:id": { public: "SPA shell; OG metadata only for public artifacts" },
   "GET /a/:id/full": { public: "SPA shell" },
   "GET /a/:id/v/:v": { public: "SPA shell" },
+  // #3997 Slice 2: flag-gated slugged artifact URLs; handler enforces view authz before 308 or shell.
+  "GET /:atHandle{@[^/]+}/:slug": {
+    public: "slugged artifact URL; flag-gated, handler enforces view authz",
+  },
+  "GET /api/v1/resolve-slug/:handle/:slug": {
+    public: "slug resolver; flag-gated, handler enforces view authz",
+  },
   "GET /*": { public: "SPA and assets" },
   "HEAD /*": { public: "SPA and assets" },
 };

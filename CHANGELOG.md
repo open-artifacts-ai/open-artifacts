@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.368.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.367.1...v0.368.0) (2026-12-07)
+
+
+### Features
+
+* **server:** optional slugged artifact URLs /@handle/slug ([#3997](https://github.com/open-artifacts-ai/open-artifacts/issues/3997) Slice 2) ([#4020](https://github.com/open-artifacts-ai/open-artifacts/issues/4020)) ([f8fc00a](https://github.com/open-artifacts-ai/open-artifacts/commit/f8fc00a380d8bc050c09e86347793fed93471ced))
+
+## [0.367.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.367.0...v0.367.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** keep the bus name when a pane starts a new chat ([#4068](https://github.com/open-artifacts-ai/open-artifacts/issues/4068)) ([a68bf9b](https://github.com/open-artifacts-ai/open-artifacts/commit/a68bf9b2e8e39221a8c578391afe14986251018b))
+
+## [0.367.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.366.0...v0.367.0) (2026-12-07)
+
+
+### Features
+
+* **asks:** live reference chips and ask list blocks (Refs [#2456](https://github.com/open-artifacts-ai/open-artifacts/issues/2456)) ([#4074](https://github.com/open-artifacts-ai/open-artifacts/issues/4074)) ([8a13ee4](https://github.com/open-artifacts-ai/open-artifacts/commit/8a13ee472b3ef65e7637c4bf46cd32ad52644399))
+* **bus:** wire FreeHand, OpenCode, Pi, and omp into local MCP proxy (Refs [#3995](https://github.com/open-artifacts-ai/open-artifacts/issues/3995)) ([#4075](https://github.com/open-artifacts-ai/open-artifacts/issues/4075)) ([0aae64e](https://github.com/open-artifacts-ai/open-artifacts/commit/0aae64e5efffde9b6d909af24bb0ce7616e86ed0))
+
+
+### Bug Fixes
+
+* **dashboard:** name the asker once in For you rows ([#3842](https://github.com/open-artifacts-ai/open-artifacts/issues/3842)) ([#4060](https://github.com/open-artifacts-ai/open-artifacts/issues/4060)) ([ffa3c50](https://github.com/open-artifacts-ai/open-artifacts/commit/ffa3c50ccfa90cb510485d06f399c691a5f386bf))
+
 ## [0.366.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.1...v0.366.0) (2026-12-07)
 
 

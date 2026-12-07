@@ -125,6 +125,179 @@ describe("ask slots: the read route", () => {
     outsider = await mk("sl-outsider");
   });
 
+  it.each(["references", "list"])(
+    "live %s rechecks grants after a warm read and ignores client-supplied seen IDs",
+    async (view) => {
+      const home = await page(owner, "Restricted plan");
+      const board = await page(owner, "Public plan", "public");
+      const a = await ask(owner, home);
+      await slot(board, "release", { id: home, ...a });
+      const path = `${R.askSlots(board)}?view=${view}&person=*&page=${home}&seen=${a.commentId}`;
+      const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
+      const empty =
+        view === "list"
+          ? { items: [], nextOffset: null, asOf: expect.any(String) }
+          : [];
+      expect((await api(app, path, owner.cookie, {}, E)).status).toBe(404);
+      expect((await api(app, path, null, {}, on)).status).toBe(404);
+      expect(
+        await (await api(app, path, viewer.cookie, {}, on)).json(),
+      ).toEqual(empty);
+      await api(app, R.shares(home), owner.cookie, {
+        method: "PUT",
+        body: { email: viewer.email, role: "viewer" },
+      });
+      const allowed = await api(app, path, viewer.cookie, {}, on);
+      expect(allowed.headers.get("cache-control")).toContain("no-store");
+      const body = (await allowed.json()) as { items?: AskSlot[] };
+      expect(body.items ?? body).toMatchObject([
+        { home: { artifactId: home }, commentId: a.commentId },
+      ]);
+      if (view === "list") {
+        expect(
+          await (
+            await api(app, `${path}&agent=missing`, viewer.cookie, {}, on)
+          ).json(),
+        ).toEqual(empty);
+      }
+      await api(app, R.share(home, viewer.email), owner.cookie, {
+        method: "DELETE",
+      });
+      expect(
+        await (await api(app, path, viewer.cookie, {}, on)).json(),
+      ).toEqual(empty);
+    },
+  );
+
+  it.each(["guest", "restricted"] as const)(
+    "masks placer identities and agent filters for a %s reader",
+    async (cap) => {
+      const guest = await login(
+        `sl-${cap}-${tag}@x.com`,
+        cap === "guest" ? "guest" : "member",
+      );
+      if (cap === "restricted")
+        await E.DB.prepare(
+          "update users set restricted_manual = 1 where id = ?",
+        )
+          .bind(guest.userId)
+          .run();
+      const board = await page(owner, "Shared board", "public");
+      const a = await ask(owner, board);
+      const agent = "private-session-name";
+      await slot(
+        board,
+        "priority",
+        { id: board, ...a },
+        { agent, placedBy: owner.userId },
+      );
+      await E.DB.prepare(
+        "update artifact_asks set asker = ? where comment_id = ?",
+      )
+        .bind(JSON.stringify({ agent: { name: agent } }), a.commentId)
+        .run();
+      const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
+      const path = `${R.askSlots(board)}?person=*&page=${board}&pins=priority`;
+      const list = (cookie: string, filter: string) =>
+        api(app, `${path}&view=list&agent=${filter}`, cookie, {}, on);
+      expect(await (await list(owner.cookie, agent)).json()).toMatchObject({
+        items: [{ commentId: a.commentId }],
+      });
+      for (const filter of [agent, "unknown"]) {
+        expect(await (await list(guest.cookie, filter)).json()).toMatchObject({
+          items: [],
+          nextOffset: null,
+        });
+      }
+      for (const view of ["references", "list", ""]) {
+        const response = await api(
+          app,
+          `${path}&view=${view}`,
+          guest.cookie,
+          {},
+          on,
+        );
+        expect(response.status).toBe(200);
+        const body = await response.text();
+        expect(body).toContain(a.commentId);
+        expect(body).not.toContain(agent);
+      }
+    },
+  );
+
+  it("paginates across homes, pins a registered ask with its note, and retains decisions only for this visit", async () => {
+    const user = await mk("list-owner");
+    const board = await page(user, "Live queue");
+    let last: { id: string; threadId: string; commentId: string } | undefined;
+    for (let i = 0; i < 11; i++) {
+      const id = await page(user, `Home ${i}`);
+      last = { id, ...(await ask(user, id)) };
+    }
+    if (!last) throw new Error("Missing ask");
+    await slot(board, "priority", last, {
+      note: "Gates launch",
+      agent: "Manager",
+    });
+    const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
+    const read = async (extra = "") =>
+      (await (
+        await api(
+          app,
+          `${R.askSlots(board)}?view=list&pins=priority${extra}`,
+          user.cookie,
+          {},
+          on,
+        )
+      ).json()) as {
+        items: AskSlot[];
+        nextOffset: number | null;
+        asOf: string;
+      };
+    const first = await read();
+    expect(first.nextOffset).toBe(10);
+    expect(first.items).toHaveLength(10);
+    expect(first.items[0]).toMatchObject({
+      commentId: last.commentId,
+      note: "Gates launch",
+      placer: { name: "Manager" },
+    });
+    const second = await read("&offset=10");
+    expect(second.nextOffset).toBeNull();
+    expect(
+      new Set([...first.items, ...second.items].map((x) => x.home.artifactId))
+        .size,
+    ).toBe(11);
+    const arrival = await ask(user, last.id);
+    const delta = await read(`&after=${encodeURIComponent(first.asOf)}`);
+    expect(delta.items.map((s) => s.commentId)).toEqual([arrival.commentId]);
+    const snapshot = await read(
+      `&offset=10&before=${encodeURIComponent(first.asOf)}`,
+    );
+    expect(snapshot.items.map((s) => s.commentId)).toEqual(
+      second.items.map((s) => s.commentId),
+    );
+    const answer = await api(
+      app,
+      R.commentAnswer(last.id, last.threadId, last.commentId),
+      user.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+      on,
+    );
+    expect(answer.status).toBe(200);
+    expect(
+      (await read(`&seen=${last.commentId}`)).items[0]?.ask.answer?.optionId,
+    ).toBe("yes");
+    expect(
+      (
+        await read(
+          `&seen=${Array(100).fill(last.id).join(",")},${last.commentId}`,
+        )
+      ).items.map((s) => s.commentId),
+    ).not.toContain(last.commentId);
+    expect((await read()).items.map((x) => x.commentId)).not.toContain(
+      last.commentId,
+    );
+  });
   it("a slot whose home page the caller can open carries that ask, its author and the placer's note", async () => {
     const home = await page(owner, "Opening runbook");
     const shown = await page(owner, "Open Artifacts Asks");

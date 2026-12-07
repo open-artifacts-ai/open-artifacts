@@ -94,7 +94,7 @@ export function createForYouMock(d: Deps): {
     artifact: page(d.landingId, "Open Artifacts Asks"),
     actor: agent("OA Manager", "owl", 4),
     agentKey: "agent:manager",
-    text: "Ship the landing with the waitlist?",
+    text: "OA Manager asks: Ship the landing with the waitlist?",
     href: `/a/${d.landingId}?thread=${FOR_YOU_ASK.thread}`,
     createdAt: ago(4 * MIN),
     readAt: null,

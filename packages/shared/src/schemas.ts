@@ -506,6 +506,10 @@ export const ArtifactSummarySchema = z.object({
    * names them ("Shared by {name} · You're a guest").
    */
   sharedBy: z.object({ name: z.string() }).optional(),
+  /** #3997: human-readable URL slug (present when artifacts.slug_urls is on). */
+  slug: z.string().optional(),
+  /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
+  slugUrl: z.string().optional(),
   /** #1499 Slice 2A: the page's live folder (rule 10: only when folders.enabled is on and caller has folder access). */
   folder: FolderSummarySchema.optional(),
   /** #1499 Slice 2A: visible folder breadcrumb from the highest folder the caller can open down to `folder`. */

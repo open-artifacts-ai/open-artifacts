@@ -16,7 +16,9 @@ type Opts = {
   iframe: HTMLIFrameElement;
   url: string;
   onHello: () => void;
-  onAskSlots?: (s: { key: string; rect: Rect }[]) => void;
+  onAskSlots?: (
+    s: { key: string; rect: Rect; kind?: "reference" | "list" }[],
+  ) => void;
 };
 const opts: Opts[] = [];
 const setAskSlotSize = vi.fn();
@@ -674,6 +676,216 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       }),
     );
   };
+
+  it("shows a live chip and list only in the shell, and clears both on a denied refresh", async () => {
+    enablePhase2();
+    let allowed = true;
+    const homeSlot = slot("gate", {
+      home: { artifactId: HOME, title: "Runbook" },
+    });
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) =>
+        allowed
+          ? HttpResponse.json(
+              new URL(request.url).searchParams.get("view") === "list"
+                ? { items: [homeSlot], nextOffset: null }
+                : [homeSlot],
+            )
+          : HttpResponse.json([], { status: 403 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([
+        { key: "gate", kind: "reference", rect: R1 },
+        { key: "all", kind: "list", rect: R1 },
+      ]),
+    );
+    const chip = await screen.findByRole("button", {
+      name: "◷ Ask · waiting on Me",
+    });
+    expect(chip.textContent).not.toContain("Ship it");
+    expect(screen.getByRole("region", { name: "Live asks" })).toHaveTextContent(
+      "Ship it Friday?",
+    );
+    fireEvent.click(chip);
+    expect(
+      screen.getByRole("dialog", { name: "Ask details" }),
+    ).toHaveTextContent("Ship it Friday?");
+    allowed = false;
+    act(() => events.emitComments(OWNED, 0));
+    await waitFor(() =>
+      expect(screen.queryByText("Ship it Friday?")).toBeNull(),
+    );
+    expect(
+      screen.getByRole("button", { name: "An ask you can't open" }),
+    ).toBeDisabled();
+  });
+
+  it("distinguishes a pending reference and a failed request from an inaccessible ask", async () => {
+    enablePhase2();
+    let fail = () => {};
+    const release = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, async () => {
+        await release;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Unavailable" } },
+          { status: 500 },
+        );
+      }),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([{ key: "gate", kind: "reference", rect: R1 }]),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Loading ask…" }),
+    ).toBeDisabled();
+    fail();
+    expect(
+      await screen.findByRole("button", { name: "Couldn’t load ask" }),
+    ).toBeDisabled();
+    expect(screen.queryByText("An ask you can't open")).toBeNull();
+  });
+
+  it("reflects a closed and reopened unanswered ask on its reference", async () => {
+    enablePhase2();
+    let closed = true;
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, () =>
+        HttpResponse.json([slot("gate", { ask: ask({ closed }) })]),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([{ key: "gate", kind: "reference", rect: R1 }]),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Ask closed" }));
+    expect(
+      screen.getByRole("dialog", { name: "Ask details" }),
+    ).toHaveTextContent("Closed.");
+    expect(screen.queryByRole("group", { name: "Answer options" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    closed = false;
+    act(() => events.emitComments(OWNED, 0));
+    expect(
+      await screen.findByRole("button", { name: "◷ Ask · waiting on Me" }),
+    ).toBeVisible();
+  });
+
+  it.each([null, 10])(
+    "appends incoming asks from the start of the visit (next offset %s)",
+    async (nextOffset) => {
+      enablePhase2();
+      const first = slot("first"),
+        arrival = slot("arrival", { ask: ask({ question: "New question?" }) });
+      const stamp = "2026-12-01T10:00:00.000Z";
+      server.use(
+        http.get(`*${R.askSlots(OWNED)}`, ({ request }) => {
+          const after = new URL(request.url).searchParams.get("after");
+          return HttpResponse.json({
+            items: after === stamp ? [arrival] : [first],
+            asOf: stamp,
+            nextOffset: after ? null : nextOffset,
+          });
+        }),
+      );
+      mount(viewerPath(OWNED));
+      await report([]);
+      act(() =>
+        opts.at(-1)?.onAskSlots?.([{ key: "queue", kind: "list", rect: R1 }]),
+      );
+      expect(await screen.findByText("Ship it Friday?")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Show more" }) !== null).toBe(
+        nextOffset !== null,
+      );
+      act(() => events.emitComments(OWNED, 0));
+      expect(await screen.findByText("New question?")).toBeVisible();
+      expect(screen.getByText("New")).toBeVisible();
+      expect(screen.getAllByRole("listitem").at(-1)).toHaveTextContent(
+        "New question?",
+      );
+    },
+  );
+
+  it("fetches one arrival batch per page and continues from Show more", async () => {
+    enablePhase2();
+    const offsets: string[] = [];
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) => {
+        const q = new URL(request.url).searchParams;
+        const offset = q.get("offset") ?? "0";
+        if (q.has("after")) offsets.push(offset);
+        return HttpResponse.json({
+          items: [slot(q.has("after") ? `new-${offset}` : "base")],
+          nextOffset: q.has("after") && offset === "0" ? 10 : null,
+          asOf: "2026-12-01T10:00:00.000Z",
+        });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([{ key: "team", kind: "list", rect: R1 }]),
+    );
+    await screen.findByText("Ship it Friday?");
+    act(() => events.emitComments(OWNED, 0));
+    const more = await screen.findByRole("button", { name: "Show more" });
+    expect(offsets).toEqual(["0"]);
+    fireEvent.click(more);
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")).toHaveLength(3),
+    );
+    expect(offsets).toEqual(["0", "10"]);
+    expect(screen.getAllByText("New")).toHaveLength(2);
+  });
+
+  it("lets a reader inspect another person's row and hides its controls when scrolled away", async () => {
+    enablePhase2();
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, () =>
+        HttpResponse.json({
+          items: [
+            slot("other", {
+              ask: ask({
+                to: [{ kind: "user", id: "sam", name: "Sam", me: false }],
+              }),
+            }),
+          ],
+          nextOffset: null,
+        }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    const reportAt = (y: number) =>
+      act(() =>
+        opts
+          .at(-1)
+          ?.onAskSlots?.([{ key: "team", kind: "list", rect: { ...R1, y } }]),
+      );
+    reportAt(20);
+    const question = await screen.findByRole("button", {
+      name: "Ship it Friday?",
+    });
+    expect(screen.getByText(/Waiting on Sam/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Landing page" })).toHaveAttribute(
+      "href",
+      `${viewerPath(OWNED)}?thread=t-other`,
+    );
+    fireEvent.click(question);
+    expect(screen.getByRole("region", { name: "Ask" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Yes, Friday" })).toBeNull();
+    reportAt(-500);
+    expect(screen.queryByRole("region", { name: "Live asks" })).toBeNull();
+    expect(question.closest("[inert]")).toBeTruthy();
+  });
 
   it("renders interactive option buttons on a cross-page placed card, posts to home thread, and refreshes immediately", async () => {
     enablePhase2();

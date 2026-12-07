@@ -52,6 +52,7 @@ import type { ManifestEntry } from "./manifest.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { seedSearchStmt } from "./search.js";
 import { MAX_SHARES } from "./shares.js";
+import { assignArtifactSlug, isSlugUrlsEnabled } from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
 import { thumbnailType } from "./thumbs.js";
 
@@ -501,6 +502,10 @@ export async function copyArtifact(
         "conflict",
         "The space changed while copying. Please try again.",
       );
+    }
+
+    if (await isSlugUrlsEnabled(env, who, ctx)) {
+      await assignArtifactSlug(env, user.id, newArtifactId, title);
     }
 
     // Copy comments if requested AND comments are on for the original artifact.

@@ -1,4 +1,5 @@
 import {
+  ADAPTER_CAPS,
   CLIENT_VERSION,
   type DaemonClient,
   type Hello,
@@ -7,7 +8,13 @@ import {
 } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenCodeSession } from "../src/session.ts";
-import { handleToolCall, nameOf, SESSION_META, TOOLS } from "../src/tools.ts";
+import {
+  handleToolCall,
+  nameOf,
+  openCodeLinkHello,
+  SESSION_META,
+  TOOLS,
+} from "../src/tools.ts";
 
 const receipt = async (f: { id?: string }) => ({
   v: 1 as const,
@@ -51,6 +58,13 @@ const call = (
   });
 
 describe("opencode mcp tools", () => {
+  it("advertises origin-aware binding for the resolved OpenCode root", async () => {
+    const hello = await openCodeLinkHello("ses_a", {
+      api: async () => ({ id: "ses_a", directory: "/work/a", title: "A" }),
+    });
+    expect(hello?.caps).toContain(ADAPTER_CAPS.linkOrigin);
+  });
+
   it("exposes the nine vendor-neutral tools, and no card", () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       "list_agents",

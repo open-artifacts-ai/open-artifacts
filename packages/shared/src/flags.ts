@@ -18,7 +18,11 @@ import { z } from "zod";
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
  * cards and the dedicated Decisions sidebar view (#2456).
+ * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
+ * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
  */
+export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
+
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
@@ -27,6 +31,7 @@ export const RUNTIME_FLAGS = [
   "auth.readonly_tokens",
   "artifacts.streams",
   "asks.phase2",
+  FLAG_SLUG_URLS,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -46,6 +51,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "auth.readonly_tokens": false,
   "artifacts.streams": false,
   "asks.phase2": false,
+  "artifacts.slug_urls": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -57,6 +63,7 @@ export const RuntimeFlagsSchema = z.object({
   "auth.readonly_tokens": z.boolean(),
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
+  "artifacts.slug_urls": z.boolean(),
 });
 
 /** `key` names a runtime flag. */
