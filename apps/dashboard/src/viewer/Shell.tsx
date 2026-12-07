@@ -951,8 +951,13 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // The visible comments list carries the ask count.
-          inPanel: listShown && cmt.view !== "decisions",
+          // #2486 / #4019: on desktop wide (`column`), the toolbar always keeps "N asks for you"
+          // (closed or open). Only in the tight mid-width panel or open phone sheet does the open
+          // comments list take over the single pill while showing the Comments tab.
+          inPanel:
+            ((surface === "panel" && panelOpen && tab === "comments") ||
+              (surface === "dialog" && dialogOpen)) &&
+            cmt.view === "comments",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
