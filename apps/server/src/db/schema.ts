@@ -1936,3 +1936,111 @@ export const artifactSlugRedirects = sqliteTable(
     index("artifact_slug_redirects_artifact_idx").on(t.artifactId),
   ],
 );
+
+/** #4005: legal e-signing requests bound immutably to (artifact_id, version, content_hash). */
+export const signatureRequests = sqliteTable(
+  "signature_requests",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    version: integer("version").notNull(),
+    contentHash: text("content_hash").notNull(),
+    status: text("status").notNull().default("pending"),
+    supersedesId: text("supersedes_id"),
+    title: text("title").notNull(),
+    message: text("message"),
+    consentTextVersion: text("consent_text_version").notNull(),
+    certificateJson: text("certificate_json"),
+    certificateSig: text("certificate_sig"),
+    certificateKid: text("certificate_kid"),
+    createdAt: integer("created_at").notNull(),
+    completedAt: integer("completed_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("signature_requests_artifact_idx").on(t.artifactId, t.createdAt),
+    index("signature_requests_artifact_version_idx").on(
+      t.artifactId,
+      t.version,
+    ),
+    index("signature_requests_owner_idx").on(t.ownerId, t.createdAt),
+    check(
+      "signature_requests_status_check",
+      inList("status", [
+        "pending",
+        "completed",
+        "declined",
+        "withdrawn",
+        "superseded",
+      ]),
+    ),
+  ],
+);
+
+/** #4005: invited signers on a signature request. */
+export const signatureParties = sqliteTable(
+  "signature_parties",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => signatureRequests.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    role: text("role").notNull(),
+    org: text("org"),
+    status: text("status").notNull().default("pending"),
+    signedAt: integer("signed_at"),
+    signedUserId: text("signed_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    authMethod: text("auth_method"),
+    typedLegalName: text("typed_legal_name"),
+    consentAcceptedAt: integer("consent_accepted_at"),
+    consentIpHash: text("consent_ip_hash"),
+    userAgentHash: text("user_agent_hash"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("signature_parties_request_email_uniq").on(
+      t.requestId,
+      t.email,
+    ),
+    index("signature_parties_email_idx").on(t.email, t.status),
+    check(
+      "signature_parties_status_check",
+      inList("status", ["pending", "signed", "declined"]),
+    ),
+  ],
+);
+
+/** #4005: append-only audit log for signature requests. */
+export const signatureEvents = sqliteTable(
+  "signature_events",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => signatureRequests.id, { onDelete: "cascade" }),
+    partyId: text("party_id").references(() => signatureParties.id, {
+      onDelete: "set null",
+    }),
+    eventType: text("event_type").notNull(),
+    actorId: text("actor_id"),
+    actorKind: text("actor_kind").notNull(),
+    metadataJson: text("metadata_json"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("signature_events_request_idx").on(t.requestId, t.createdAt, t.id),
+    check(
+      "signature_events_actor_kind_check",
+      inList("actor_kind", ["user", "system"]),
+    ),
+  ],
+);

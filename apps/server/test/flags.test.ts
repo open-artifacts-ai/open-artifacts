@@ -120,6 +120,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.streams": false,
       "asks.phase2": false,
       "artifacts.slug_urls": false,
+      "artifacts.esigning": false,
     });
   });
 });
@@ -556,6 +557,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.streams": false,
       "asks.phase2": false,
       "artifacts.slug_urls": false,
+      "artifacts.esigning": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

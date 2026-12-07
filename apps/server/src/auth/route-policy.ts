@@ -3,9 +3,10 @@ import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { type AppEnv, resolveSession } from "../http/middleware.js";
+import { type AppEnv, execCtx, resolveSession } from "../http/middleware.js";
 import {
   MEMORY_GUARD_ROUTES,
   MEMORY_GUARD_TOOLS,
@@ -117,8 +118,13 @@ export async function enforce(
   artifactId: () => string,
   /** The request is a write (not GET/HEAD): hosted billing's plan 403 applies. */
   write = true,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<void> {
   if (!p) throw notFound();
+  if (p.runtimeFlag) {
+    const flags = await runtimeFlags(env, flagUserOf(who), ctx);
+    if (!flags[p.runtimeFlag]) throw notFound();
+  }
   if ("public" in p || "signed" in p) return;
   if ("artifact" in p) {
     if (p.signedIn && who.kind !== "user")
@@ -273,6 +279,7 @@ export const enforcePolicy = (
         c.env,
         () => paramAt(c, t.index, "id"),
         t.method !== "GET" && t.method !== "HEAD",
+        execCtx(c),
       );
       // #1218: no token route writes a memory item. A person in the dashboard
       // (interactive session) keeps every session write: new versions,

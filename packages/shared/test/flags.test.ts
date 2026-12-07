@@ -18,6 +18,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.streams",
       "asks.phase2",
       "artifacts.slug_urls",
+      "artifacts.esigning",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

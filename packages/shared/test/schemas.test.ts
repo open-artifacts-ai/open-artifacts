@@ -379,6 +379,7 @@ describe("fix round 3", () => {
         "artifacts.streams": false,
         "asks.phase2": false,
         "artifacts.slug_urls": false,
+        "artifacts.esigning": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

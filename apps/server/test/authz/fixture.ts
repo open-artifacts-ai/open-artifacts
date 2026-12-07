@@ -106,9 +106,9 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // #1499: the folder surfaces are runtime-flagged off in production; the
-  // authz matrix proves every folder route's policy with the flag on.
-  FLAG_OVERRIDES: "folders.enabled=true",
+  // #1499, #4005: runtime-flagged surfaces are off in production; the
+  // authz matrix proves every route's policy with the flags on.
+  FLAG_OVERRIDES: "folders.enabled=true,artifacts.esigning=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
