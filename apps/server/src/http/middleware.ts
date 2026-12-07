@@ -235,7 +235,9 @@ function shellCsp(env: Env, ancestors: string): string {
     "object-src 'none'",
     "base-uri 'self'",
     `frame-ancestors ${ancestors}`,
-    "form-action 'self'",
+    // The GitHub App manifest form posts to github.com and may redirect to login.
+    "form-action 'self' https://github.com",
+    ...(app?.protocol === "https:" ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 }
 
@@ -251,7 +253,13 @@ function setSecurityHeaders(h: Headers, opts: SecurityOpts): void {
   if (opts.frameAncestors) h.delete("X-Frame-Options");
   else if (opts.frameDeny) h.set("X-Frame-Options", "DENY");
 
-  if (opts.appEnv && h.get("content-type")?.startsWith("text/html")) {
+  if (
+    opts.appEnv &&
+    /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(
+      (h.get("content-type") ?? "").trim(),
+    )
+  ) {
+    h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     // Preserve stricter page policies, including the nonce on bus confirmation
     // pages. This also makes the outer OAuth dispatch pass idempotent.
     if (!h.has("content-security-policy"))
