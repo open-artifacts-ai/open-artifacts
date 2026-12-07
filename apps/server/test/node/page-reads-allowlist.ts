@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [90b9d9a79492] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [8647011297bf] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [43f6fac93c7e] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [522572c35a79] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -390,7 +390,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       "NO_SPACES_TEXT [bbb4dbfbd7db] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
-      'TOOL_DEFS [ecaba47aa589] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
+      'TOOL_DEFS [9c77bc158ea4] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
@@ -1069,13 +1069,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     units: {
       "<imports>": 1,
       backfillUserWords: 4,
-      keywordScore: 2,
-      listUserDecisions: 3,
-      meaningHits: 6,
-      rankedHits: 9,
-      recentKeywordHits: 5,
-      selectHits: 13,
-      wordScope: 6,
     },
   },
   "site/app.ts": {

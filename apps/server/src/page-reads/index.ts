@@ -54,7 +54,7 @@ export {
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "./chat.js";
-export { ERASE_USER_WORDS_SQL } from "./decisions.js";
+export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
