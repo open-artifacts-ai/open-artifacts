@@ -7,6 +7,7 @@ import {
 import { TooltipProvider } from "@oa/ui/shadcn";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -14,7 +15,7 @@ import {
 } from "@testing-library/react";
 import { Editor, getSchema } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Toaster, toast } from "../src/layout/toast";
 import { CaretActivity, FLAG_MS, renderCaret } from "../src/viewer/doc/cursors";
@@ -52,16 +53,29 @@ Range.prototype.getBoundingClientRect ??= (() =>
   new DOMRect(0, 0, 0, 0)) as never;
 
 // A clock, not the wall: the editor's carets, notices and debounces run on it.
-installClock();
-
 const editors: Editor[] = [];
-afterEach(() => {
+const ownedDocs: Y.Doc[] = [];
+const ownedActivities: CaretActivity[] = [];
+const ownedDoc = () => {
+  const doc = new Y.Doc();
+  ownedDocs.push(doc);
+  return doc;
+};
+installClock(async () => {
+  // Unmount while this clock still owns room awareness and Tiptap callbacks.
+  cleanup();
   for (const e of editors.splice(0)) e.destroy();
+  for (const activity of ownedActivities.splice(0)) activity.destroy();
+  // Y.Doc destruction also destroys its remote Awareness and interval.
+  for (const doc of ownedDocs.splice(0)) doc.destroy();
+  // y-prosemirror's queued metadata uses 0 ms; Tiptap destruction uses 1 ms.
+  // Settle that fixed teardown turn, not recurring work or an arbitrary wait.
+  await settle(1);
 });
 
 /** An editor on a Y.Doc, as the viewer builds it (minus cursors). */
 function collab(content = "<p>hello world</p>") {
-  const ydoc = new Y.Doc();
+  const ydoc = ownedDoc();
   const editor = new Editor({
     extensions: [
       ...contentExtensions(),
@@ -1183,7 +1197,7 @@ describe("DocEditor", () => {
           />,
         );
         const f = p.made.last as NonNullable<typeof p.made.last>;
-        f.server = new Y.Doc();
+        f.server = ownedDoc();
         act(() => f.connect());
         await screen.findByRole("toolbar");
         expect(leave()).toBe(false);
@@ -1465,7 +1479,6 @@ describe("DocEditor", () => {
   });
 
   describe("the save state settles while typing (#2752)", () => {
-    afterEach(() => vi.useRealTimers());
     const SETTLE = 1000;
     async function open() {
       const p = fakeProviders();
@@ -1607,32 +1620,29 @@ describe("cursor name flags", () => {
 
   it("opens a flag on a move and closes it after 2 s", () => {
     vi.useFakeTimers();
-    try {
-      const root = document.createElement("div");
-      const a = renderCaret({ name: "Maya" }, false);
-      const b = renderCaret({ name: "Sam" }, false);
-      root.append(a, b);
-      const activity = new CaretActivity(() => root);
-      activity.touch("Maya");
-      expect(a.hasAttribute("data-active")).toBe(true);
-      expect(b.hasAttribute("data-active")).toBe(false);
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      // A move resets the 2 s.
-      activity.touch("Maya");
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      vi.advanceTimersByTime(1);
-      expect(a.hasAttribute("data-active")).toBe(false);
-      // A caret built while a flag is open starts open.
-      activity.touch("Sam");
-      expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
-        "",
-      );
-      expect(FLAG_MS).toBe(2000);
-    } finally {
-      vi.useRealTimers();
-    }
+    const root = document.createElement("div");
+    const a = renderCaret({ name: "Maya" }, false);
+    const b = renderCaret({ name: "Sam" }, false);
+    root.append(a, b);
+    const activity = new CaretActivity(() => root);
+    ownedActivities.push(activity);
+    activity.touch("Maya");
+    expect(a.hasAttribute("data-active")).toBe(true);
+    expect(b.hasAttribute("data-active")).toBe(false);
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    // A move resets the 2 s.
+    activity.touch("Maya");
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(a.hasAttribute("data-active")).toBe(false);
+    // A caret built while a flag is open starts open.
+    activity.touch("Sam");
+    expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
+      "",
+    );
+    expect(FLAG_MS).toBe(2000);
   });
 
   it("a remote cursor that moves opens its flag in the editor; one that does not, does not", async () => {
@@ -1661,7 +1671,7 @@ describe("cursor name flags", () => {
     const para = ydoc.getXmlFragment("default").get(0) as Y.XmlElement;
     const text = new Y.XmlText("hello world");
     act(() => para.insert(0, [text]));
-    const remote = new Y.Doc();
+    const remote = ownedDoc();
     const { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } =
       await import("y-protocols/awareness");
     const ra = new Awareness(remote);
@@ -1738,33 +1748,25 @@ describe("TitleField saving", () => {
 
   it("saves after a pause in typing, once", () => {
     vi.useFakeTimers();
-    try {
-      const { onSave, input } = field();
-      type(input, "Launch");
-      type(input, "Launch plan");
-      vi.advanceTimersByTime(TITLE_SAVE_MS - 1);
-      expect(onSave).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Launch plan");
-      vi.advanceTimersByTime(5000);
-      expect(onSave).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const { onSave, input } = field();
+    type(input, "Launch");
+    type(input, "Launch plan");
+    vi.advanceTimersByTime(TITLE_SAVE_MS - 1);
+    expect(onSave).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("Launch plan");
+    vi.advanceTimersByTime(5000);
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 
   it("saves at once on blur, trimmed, and not again after the pause", () => {
     vi.useFakeTimers();
-    try {
-      const { onSave, input } = field();
-      type(input, "  Roadmap  ");
-      fireEvent.blur(input);
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Roadmap");
-      vi.advanceTimersByTime(5000);
-      expect(onSave).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const { onSave, input } = field();
+    type(input, "  Roadmap  ");
+    fireEvent.blur(input);
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("Roadmap");
+    vi.advanceTimersByTime(5000);
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 
   it("an empty title saves as Untitled", () => {
@@ -1805,14 +1807,10 @@ describe("TitleField saving", () => {
 
   it("a pending edit is saved when the field goes away", () => {
     vi.useFakeTimers();
-    try {
-      const { onSave, input, view } = field();
-      type(input, "Gone soon");
-      view.unmount();
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Gone soon");
-    } finally {
-      vi.useRealTimers();
-    }
+    const { onSave, input, view } = field();
+    type(input, "Gone soon");
+    view.unmount();
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("Gone soon");
   });
 });
 
