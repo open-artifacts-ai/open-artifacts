@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   MIN_OPENCODE_V1_VERSION,
@@ -13,6 +13,7 @@ import {
   globalFile,
   isGlobalDir,
   nearestConfig,
+  probeFsWatch,
   readGlobalDirs,
   readSuggestion,
   remotesFile,
@@ -73,6 +74,7 @@ import {
   readToml,
   sandboxRisk,
 } from "../steps/codex.ts";
+import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
@@ -317,6 +319,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ? c.daemonNotResponding()
         : (socketFolderLines(ctx) ?? c.daemonNotRunning()),
     );
+  const watchFallback =
+    probe.state === "up" ? probe.st.watch_fallback : undefined;
+  if (watchFallback) {
+    warn(c.watchFallback(watchFallback.code, true));
+  } else {
+    const probed = probeFsWatch(
+      existsSync(ctx.home) ? ctx.home : ctx.userHome,
+      ctx.fsWatch,
+    );
+    if (probed) warn(c.watchFallback(probed, false));
+  }
   const problems = ctx.service.problems?.() ?? [];
   for (const p of problems)
     if (p.kind === "node-missing") fail(c.serviceNodeMissing(p.node));
@@ -357,6 +370,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "hermes",
     "openclaw",
     "antigravity",
+    "freehand",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
     if (h === "antigravity") {
@@ -409,6 +423,45 @@ export async function doctor(ctx: Ctx): Promise<number> {
         if (rule.state === "present") pass(c.agyRulePresent());
         else if (rule.state === "missing") warn(c.agyRuleMissing());
         else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
+      }
+      continue;
+    } else if (h === "freehand") {
+      const busBin = ctx.service.argv?.();
+      const fh = await inspectFreehand({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        ...(busBin !== undefined ? { busBin } : {}),
+        env: ctx.env,
+      });
+      if (fh.config === "malformed") {
+        fail([
+          `FreeHand config ${tilde(ctx, fh.configFile)} is not valid JSON.`,
+        ]);
+      } else if (wiring[h] === "configured") {
+        pass(c.wired(h));
+      } else {
+        fail(c.notWired(h));
+      }
+      if (fh.config === "ok") {
+        if (!fh.hook)
+          warn(["FreeHand hooks.on_session_start is missing freehand-hello."]);
+        if (!fh.mcpOaBus)
+          warn(["FreeHand mcp_servers.oa_bus is missing or unmanaged."]);
+        if (!fh.agentsMdHabits)
+          warn([
+            "FreeHand AGENTS.md is missing the managed oa-bus habits block.",
+          ]);
+        if (fh.inboxSessions > 0) {
+          pass(
+            `FreeHand session inbox reachable (${fh.inboxSessions} session${fh.inboxSessions === 1 ? "" : "s"} with inbox: 1).`,
+          );
+        } else if (fh.webReachable) {
+          pass("FreeHand web.json fallback reachable.");
+        } else {
+          warn([
+            "FreeHand has no active inbox: 1 session and no live web.json (inbound mail will be held until FreeHand runs).",
+          ]);
+        }
       }
       continue;
     }

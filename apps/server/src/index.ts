@@ -18,6 +18,7 @@ import {
   createServer,
   mcpHandler,
   mcpUnauthorized,
+  refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
@@ -31,6 +32,7 @@ export { BusHub } from "./bus/hub.js";
 export { DirectorySync } from "./directory/sync-do.js";
 export { DocRoom } from "./docs/room.js";
 export type { Env } from "./env.js";
+export { validateHostedEnv } from "./hosted-env.js";
 export { ArtifactRuntime } from "./runtime/do.js";
 export { UserPresence } from "./runtime/presence.js";
 
@@ -118,6 +120,12 @@ async function mcpWithPatUnguarded(
     return mcpUnauthorized(env, "Only members can connect agents");
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
+  // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
+  // 403 insufficient_scope (enforced unconditionally, even when the flag is off).
+  if (pat.scope === "read") {
+    const refused = await refuseReadOnlyMcpCall(capped);
+    if (refused) return refused;
+  }
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
   const verdict = await reportLink(env, user.id, `token:${pat.tokenId}`, link);
   const agent: AgentAttr = {
@@ -133,11 +141,22 @@ async function mcpWithPatUnguarded(
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+      createServer({
+        env,
+        user,
+        sessionEpoch,
+        agent,
+        exec: ctx,
+        tokenScope: pat.scope,
+      }),
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
-      authInfo: { token: "", clientId: `pat:${pat.tokenId}`, scopes: [] },
+      authInfo: {
+        token: "",
+        clientId: `pat:${pat.tokenId}`,
+        scopes: [pat.scope],
+      },
     }),
   );
 }

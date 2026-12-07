@@ -124,6 +124,7 @@ export function listFilterSql(
   scope: ListQuery["scope"],
   includeDeleted = false,
   spaceId?: string,
+  folderId?: string,
 ): SQL {
   if (c.kind !== "user") return sql`0`;
   const { user } = c;
@@ -175,7 +176,13 @@ export function listFilterSql(
       ),
     );
   const filter = or(...branches) ?? sql`0`;
-  return spaceId === undefined
-    ? filter
-    : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
+  const scoped =
+    spaceId === undefined
+      ? filter
+      : (and(eq(artifacts.spaceId, spaceId), filter) as SQL);
+  // #1499: a folder's direct pages (the caller's access to the folder is
+  // checked by the caller of this filter, before it reaches the list).
+  return folderId === undefined
+    ? scoped
+    : (and(eq(artifacts.folderId, folderId), scoped) as SQL);
 }

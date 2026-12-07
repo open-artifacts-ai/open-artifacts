@@ -1,19 +1,27 @@
 // #2520, Settings > Login (owners and admins): how people log in, who can get
 // in (invites, and the domain join), and what members and guests are. Design's
 // screens A and B. The data is PROVISIONAL (api/loginSettings.ts).
-import type { Me } from "@oa/shared";
+import type { Me, SignInMethodProvider } from "@oa/shared";
 import { Badge, Button, Input, Label } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import { useAuthProviders } from "../api/auth";
 import {
+  type LinkOnlyProvider,
   type LoginSettings,
+  putFailure,
+  putLoginProvider,
   putSeatLimit,
   useLoginSettings,
   useSetLoginSettings,
 } from "../api/loginSettings";
+import { useSingleFlight } from "../api/useSingleFlight";
+import { PROVIDER_LABEL, ProviderGlyph } from "../auth/ProviderIcon";
 import { useMe } from "../auth/useMe";
+import { sameOriginUrl } from "../auth/webauthn";
 import { LoadError } from "../layout/LoadError";
 import { Notice } from "../layout/Notice";
+import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { joinBody, useDomainJoin } from "./domainJoin";
@@ -71,11 +79,13 @@ export function DomainChip({
 function Row({
   id,
   title,
+  icon,
   children,
   end,
 }: {
   id: string;
   title: string;
+  icon?: SignInMethodProvider;
   children?: ReactNode;
   end?: ReactNode;
 }) {
@@ -87,9 +97,12 @@ function Row({
       <div className="grid min-w-0 gap-[2px]">
         <b
           id={`oa-login-${id}`}
-          className="text-[length:var(--oa-text-sm)] font-medium"
+          className="inline-flex items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium"
         >
-          {title}
+          {icon && (
+            <ProviderGlyph provider={icon} className="size-4 shrink-0" />
+          )}
+          <span>{title}</span>
         </b>
         {children}
       </div>
@@ -150,39 +163,201 @@ export function Login() {
     );
   if (!q.data || !providers.data) return null;
   const s = q.data;
-  const v = loginView(
-    s,
-    me,
-    providers.data.providers.map((p) => p.id),
-  );
+  const providerIds = providers.data.providers.map((p) => p.id);
+  const v = loginView(s, me, providerIds);
   // A capped owner acts as an admin, as on Members.
   const owner = me.user.role === "owner" && me.auth?.cap == null;
   return (
     <div className={STACK}>
-      <Methods v={v} instance={me.instance.name} />
+      <Methods
+        s={s}
+        v={v}
+        owner={owner}
+        providerIds={providerIds}
+        instance={me.instance.name}
+      />
       {v.scope !== "solo" && <Who s={s} v={v} owner={owner} />}
       {v.scope !== "solo" && <Roles />}
     </div>
   );
 }
 
-function Methods({ v, instance }: { v: LoginView; instance: string }) {
+const LINK_ONLY_PROVIDERS: readonly LinkOnlyProvider[] = [
+  "microsoft",
+  "github",
+  "apple",
+];
+
+const PROVIDER_COPY: Record<LinkOnlyProvider, { title: string; line: string }> =
+  {
+    microsoft: { title: LOGIN.microsoft, line: LOGIN.microsoftLine },
+    github: { title: LOGIN.github, line: LOGIN.githubLine },
+    apple: { title: LOGIN.apple, line: LOGIN.appleLine },
+  };
+
+function Methods({
+  s,
+  v,
+  owner,
+  providerIds,
+  instance,
+}: {
+  s: LoginSettings;
+  v: LoginView;
+  owner: boolean;
+  providerIds: readonly string[];
+  instance: string;
+}) {
+  const set = useSetLoginSettings();
+  const qc = useQueryClient();
+  const once = useSingleFlight();
+  const [busyProvider, setBusyProvider] = useState<LinkOnlyProvider | null>(
+    null,
+  );
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [reauth, setReauth] = useState<{
+    provider: LinkOnlyProvider;
+    url: string | null;
+  } | null>(null);
+
   const pill = (on: boolean) => (
     <Pill tone={on ? "ok" : "plain"}>{on ? LOGIN.pillOn : LOGIN.pillOff}</Pill>
   );
+
+  const linkProviders = s.providers;
+  const anyConfigured = linkProviders
+    ? LINK_ONLY_PROVIDERS.some((p) => linkProviders[p].configured)
+    : false;
+  const activeCount =
+    (v.methods.google ? 1 : 0) +
+    (v.methods.email ? 1 : 0) +
+    (providerIds.includes("access") ? 1 : 0) +
+    (linkProviders
+      ? LINK_ONLY_PROVIDERS.filter(
+          (p) => linkProviders[p].configured && linkProviders[p].enabled,
+        ).length
+      : 0);
+
+  const handleToggle = (provider: LinkOnlyProvider, enabled: boolean) => {
+    if (!enabled && activeCount <= 1) return;
+    once(async (done) => {
+      setBusyProvider(provider);
+      setToggleError(null);
+      setReauth(null);
+      try {
+        const saved = await putLoginProvider({ provider, enabled });
+        set(saved);
+        void qc.invalidateQueries({ queryKey: ["auth-providers"] });
+        toast({
+          title: `${PROVIDER_LABEL[provider]} sign-in ${enabled ? "enabled" : "disabled"}`,
+          tone: "success",
+        });
+      } catch (err) {
+        const failure = putFailure(err);
+        if (failure.why === "reauth") {
+          setReauth({ provider, url: sameOriginUrl(failure.url) });
+        } else {
+          setToggleError(
+            `Couldn't update ${PROVIDER_LABEL[provider]} sign-in. Try again.`,
+          );
+        }
+      } finally {
+        setBusyProvider(null);
+        done();
+      }
+    });
+  };
+
   return (
     <SettingsCard
       id="oa-login-methods"
       title={LOGIN.methodsTitle}
       subtitle={LOGIN.methodsSub(instance, v.methods)}
     >
-      <Row id="google" title={LOGIN.google} end={pill(v.methods.google)}>
+      {reauth && (
+        <Notice
+          tone="warning"
+          title="Confirm it's you to continue"
+          onDismiss={() => setReauth(null)}
+          action={
+            reauth.url ? (
+              <Button asChild variant="outline" size="sm">
+                <a href={reauth.url}>Sign in again</a>
+              </Button>
+            ) : undefined
+          }
+        >
+          {reauth.url
+            ? `Changing ${PROVIDER_LABEL[reauth.provider]} sign-in requires a fresh sign-in. Sign in again, then try toggling it.`
+            : `Changing ${PROVIDER_LABEL[reauth.provider]} sign-in requires a fresh sign-in. Sign out and sign back in, then try again.`}
+        </Notice>
+      )}
+      {toggleError && (
+        <Notice
+          tone="danger"
+          title="Couldn't update sign-in provider"
+          onDismiss={() => setToggleError(null)}
+        >
+          {toggleError}
+        </Notice>
+      )}
+      <Row
+        id="google"
+        title={LOGIN.google}
+        icon="google"
+        end={pill(v.methods.google)}
+      >
         <Line>{LOGIN.googleLine}</Line>
       </Row>
-      <Row id="email" title={LOGIN.email} end={pill(v.methods.email)}>
+      {linkProviders &&
+        LINK_ONLY_PROVIDERS.map((p) => {
+          const info = linkProviders[p];
+          const copy = PROVIDER_COPY[p];
+          const isLastActive =
+            info.configured && info.enabled && activeCount <= 1;
+          const lastId = `oa-login-provider-last-${p}`;
+          return (
+            <Row
+              key={p}
+              id={p}
+              title={copy.title}
+              icon={p}
+              end={
+                !info.configured ? (
+                  <Pill tone="plain">{LOGIN.pillNotConfigured}</Pill>
+                ) : owner ? (
+                  <Switch
+                    id={`oa-login-provider-${p}`}
+                    label={copy.title}
+                    checked={info.enabled}
+                    disabled={busyProvider !== null || isLastActive}
+                    describedBy={isLastActive ? lastId : undefined}
+                    onChange={(next) => handleToggle(p, next)}
+                  />
+                ) : (
+                  pill(info.enabled)
+                )
+              }
+            >
+              <Line>{copy.line}</Line>
+              {!info.configured && <Line>{LOGIN.notConfigured}</Line>}
+              {owner && isLastActive && (
+                <Line id={lastId}>{LOGIN.lastMethodNote}</Line>
+              )}
+            </Row>
+          );
+        })}
+      <Row
+        id="email"
+        title={LOGIN.email}
+        icon="email"
+        end={pill(v.methods.email)}
+      >
         <Line>{LOGIN.emailLine}</Line>
       </Row>
-      <p className={`m-0 ${muted}`}>{LOGIN.methodsNote}</p>
+      <p className={`m-0 ${muted}`}>
+        {owner && anyConfigured ? LOGIN.methodsNoteEditable : LOGIN.methodsNote}
+      </p>
     </SettingsCard>
   );
 }

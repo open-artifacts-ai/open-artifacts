@@ -53,26 +53,27 @@ const derive = (ikm: CryptoKey, info: string) =>
     ["sign", "verify"],
   );
 
-let derived: { secret: string; key: Promise<Keys> } | null = null;
-function anonKeys(env: Pick<Env, "SESSION_SECRET">): Promise<Keys> {
+let derived: { secret: string; key: Keys } | null = null;
+async function anonKeys(env: Pick<Env, "SESSION_SECRET">): Promise<Keys> {
   const s = env.SESSION_SECRET;
   // Same rule as auth/keys.ts: HKDF accepts any length, so a short secret
   // still derives keys (it is warned about there); only empty is an error.
   if (typeof s !== "string" || s.length === 0)
     throw new Error("SESSION_SECRET is not set");
-  if (derived?.secret !== s) {
-    const key = crypto.subtle
-      .importKey("raw", enc.encode(s), "HKDF", false, ["deriveKey"])
-      .then(async (ikm) => ({
-        v1: await derive(ikm, "oa/anon-id/v1"),
-        v2: await derive(ikm, "oa/anon-id/v2"),
-      }));
-    key.catch(() => {
-      if (derived?.key === key) derived = null;
-    });
-    derived = { secret: s, key };
-  }
-  return derived.key;
+  if (derived?.secret === s) return derived.key;
+  const ikm = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(s),
+    "HKDF",
+    false,
+    ["deriveKey"],
+  );
+  const key: Keys = {
+    v1: await derive(ikm, "oa/anon-id/v1"),
+    v2: await derive(ikm, "oa/anon-id/v2"),
+  };
+  derived = { secret: s, key };
+  return key;
 }
 
 const sign = async (key: CryptoKey, data: string) =>

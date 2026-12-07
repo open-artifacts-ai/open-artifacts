@@ -7,6 +7,7 @@ import {
   type Member,
   R,
   SIGN_IN_PAGE,
+  type TokenScope,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
@@ -54,6 +55,8 @@ export type AppVariables = {
   /** PAT label when authenticated by Bearer token (agent attribution), else null. */
   tokenLabel: string | null;
   tokenId: string | null;
+  /** PAT scope ("full" or "read") when authenticated by Bearer PAT, else null (#3997). */
+  tokenScope: TokenScope | null;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
   /** How this request authenticated (Me.auth.method); null when anonymous. */
@@ -94,6 +97,12 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   SIGN_IN_PAGE,
   AUTH.loginGoogle,
   AUTH.callbackGoogle,
+  AUTH.loginMicrosoft,
+  AUTH.callbackMicrosoft,
+  AUTH.loginGithub,
+  AUTH.callbackGithub,
+  AUTH.loginApple,
+  AUTH.callbackApple,
 ]);
 
 /**
@@ -104,6 +113,9 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
 export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callback,
   AUTH.callbackGoogle,
+  AUTH.callbackMicrosoft,
+  AUTH.callbackGithub,
+  AUTH.callbackApple,
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
   R.directoryCallback,
@@ -279,6 +291,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   setUser(c, null);
   c.set("tokenLabel", null);
   c.set("tokenId", null);
+  c.set("tokenScope", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
   c.set("sessionIat", null);
@@ -305,6 +318,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       setUser(c, row.user);
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
+      c.set("tokenScope", pat.scope);
       c.set("authMethod", "pat");
       setCred({ kind: "pat", id: pat.tokenId });
       c.set("sessionEpoch", row.sessionEpoch);
@@ -567,6 +581,20 @@ const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],
 ];
 
+/**
+ * #1499: make, rename, trash and restore of a folder are the owner's own page
+ * edits in My Artifacts, so a plan lock leaves them (the share-row contract,
+ * "Who can do what with folders"). Only the plan cap, and not under a
+ * suspension. The route is the same for every caller: the service decides
+ * personal versus shared (a shared space stays refused under the cap), so
+ * REST, PAT and MCP answer alike.
+ */
+const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/folders$/],
+  ["PATCH", /^\/api\/v1\/folders\/[^/]+$/],
+  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore)$/],
+];
+
 /** The billing routes a plan-capped owner or admin may still POST. */
 const BILLING_POSTS: ReadonlySet<string> = new Set([
   R.billingCheckout,
@@ -609,6 +637,12 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
           re.test(path) &&
           (m === "DELETE" || !suspendedMember(c.var.user)),
       )
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      !suspendedMember(c.var.user) &&
+      PLAN_CAP_FOLDERS.some(([am, re]) => am === m && re.test(path))
     )
       return next();
     // Hosted billing's plan cap: the owner and admins can still pay

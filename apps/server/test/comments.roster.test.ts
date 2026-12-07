@@ -581,6 +581,8 @@ describe("@ menu: per-session state, last active and machine", () => {
             agentId: holder.id,
             holderName: holder.name,
             vacant: false,
+            lastHolderName: null,
+            freedAt: null,
             setAt: holder.updatedAt,
           },
         ],
@@ -1197,6 +1199,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             holderName: liveAuto.name,
             autoName: true,
             vacant: false,
+            lastHolderName: null,
+            freedAt: null,
             setAt: nowIso,
           },
           {
@@ -1207,6 +1211,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             holderName: awayAuto.name,
             autoName: true,
             vacant: true,
+            lastHolderName: null,
+            freedAt: null,
             awayHolder: true,
             setAt: nowIso,
           },
@@ -1218,6 +1224,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             holderName: queuedAuto.name,
             autoName: true,
             vacant: true,
+            lastHolderName: null,
+            freedAt: null,
             setAt: nowIso,
           },
           {
@@ -1228,6 +1236,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             holderName: "PurgedAuto",
             autoName: true,
             vacant: true,
+            lastHolderName: null,
+            freedAt: null,
             awayHolder: true,
             setAt: nowIso,
           },
@@ -1238,6 +1248,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             agentId: awayExplicit.id,
             holderName: awayExplicit.name,
             vacant: true,
+            lastHolderName: null,
+            freedAt: null,
             awayHolder: true,
             setAt: nowIso,
           },
@@ -1248,6 +1260,8 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
             agentId: null,
             holderName: null,
             vacant: true,
+            lastHolderName: "FormerLead",
+            freedAt: nowIso,
             setAt: nowIso,
           },
         ],
@@ -1274,6 +1288,140 @@ describe("roster: unnamed agents (#2311, #2309)", () => {
       { name: "Manager", state: "away" },
       { name: "VacantLead", state: "away" },
     ]);
+  });
+
+  it("distinguishes an away role omitted from a capped hub agent list (vacant: false) from a genuinely vacant role (vacant: true)", async () => {
+    const s = await setup();
+    await machineFor(s.owner.userId);
+    const nowIso = new Date().toISOString();
+    const awayOmittedRoleId = newId();
+    const heldOmittedRoleId = newId();
+    const vacantRoleId = newId();
+
+    const h = hubs(
+      {
+        // Hub agent list is capped / empty, so none of these roles' holders appear in view.agents.
+        [s.owner.userId]: [],
+      },
+      {
+        [s.owner.userId]: [
+          {
+            id: awayOmittedRoleId,
+            namespace: "ns-o",
+            name: "CappedAway",
+            agentId: newId(),
+            holderName: null,
+            privateSessionName: true,
+            vacant: true,
+            awayHolder: true,
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+          {
+            id: heldOmittedRoleId,
+            namespace: "ns-o",
+            name: "CappedHeld",
+            agentId: newId(),
+            holderName: "queued-holder",
+            vacant: false,
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+          {
+            id: vacantRoleId,
+            namespace: "ns-o",
+            name: "GenuinelyVacant",
+            agentId: null,
+            holderName: null,
+            vacant: true,
+            lastHolderName: "OldHolder",
+            freedAt: nowIso,
+            setAt: nowIso,
+          },
+        ],
+      },
+    );
+
+    const list = await artifactAgents(h.env, s.id, s.owner.userId);
+    const cappedAway = list.find((a) => a.name === "CappedAway");
+    const cappedHeld = list.find((a) => a.name === "CappedHeld");
+    const genuinelyVacant = list.find((a) => a.name === "GenuinelyVacant");
+
+    expect(cappedAway).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: false,
+    });
+    expect(cappedHeld).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: false,
+      session: "queued-holder",
+    });
+    expect(genuinelyVacant).toMatchObject({
+      state: "away",
+      online: false,
+      vacant: true,
+    });
+  });
+
+  it("populates product and appKind on away role rows omitted from view.agents via role.awayKind (#3984)", async () => {
+    const s = await setup();
+    await machineFor(s.owner.userId);
+    const nowIso = new Date().toISOString();
+
+    const h = hubs(
+      { [s.owner.userId]: [] },
+      {
+        [s.owner.userId]: [
+          {
+            id: newId(),
+            namespace: "ns-o",
+            name: "AwayKnown",
+            agentId: newId(),
+            holderName: "AwayKnown",
+            vacant: true,
+            awayHolder: true,
+            awayMachine: "macbook.tail.ts.net",
+            awaySince: nowIso,
+            awayKind: "antigravity",
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+          {
+            id: newId(),
+            namespace: "ns-o",
+            name: "AwayCustom",
+            agentId: newId(),
+            holderName: "custom-session",
+            vacant: true,
+            awayHolder: true,
+            awayKind: "my-custom-harness",
+            lastHolderName: null,
+            freedAt: null,
+            setAt: nowIso,
+          },
+        ],
+      },
+    );
+
+    const list = await artifactAgents(h.env, s.id, s.owner.userId);
+    expect(list.find((a) => a.name === "AwayKnown")).toMatchObject({
+      state: "away",
+      vacant: false,
+      product: "Antigravity",
+      machine: "macbook",
+      session: "AwayKnown",
+    });
+    expect(list.find((a) => a.name === "AwayCustom")).toMatchObject({
+      state: "away",
+      vacant: false,
+      appKind: "my-custom-harness",
+      session: "custom-session",
+    });
   });
 });
 

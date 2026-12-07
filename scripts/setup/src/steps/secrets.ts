@@ -6,10 +6,13 @@ import { linkFor, tokenById } from "../tokens.ts";
 export const ACCESS_SECRET = "ACCESS_CLIENT_SECRET";
 const GENERATED = ["SESSION_SECRET", "CONTENT_SIGNING_KEY"];
 const OPTIONAL = "ANALYTICS_TOKEN";
+const QUONFIG = "QUONFIG_SDK_KEY";
 const analyticsLink = (ctx: Ctx, accountId?: string) =>
   linkFor(tokenById("analytics", { name: ctx.opts.name }), { accountId });
 /** ANALYTICS_TOKEN from the environment (a dedicated token; never CLOUDFLARE_API_TOKEN). */
 const envAnalytics = (ctx: Ctx) => ctx.deps.env.ANALYTICS_TOKEN?.trim() || "";
+/** Optional QUONFIG_SDK_KEY from the environment (never prompted; unset preserves existing secret). */
+const envQuonfig = (ctx: Ctx) => ctx.deps.env.QUONFIG_SDK_KEY?.trim() || "";
 
 /**
  * True when `value` is the deploy token: the same string, or the same token id
@@ -88,20 +91,30 @@ export const secrets: Step = {
   name: "secrets",
   async check(state, ctx) {
     const have = await listSecrets(ctx);
-    if (envAnalytics(ctx)) {
+    const providedAnalytics = envAnalytics(ctx);
+    const providedQuonfig = envQuonfig(ctx);
+    const quiet =
+      !ctx.opts.interactive || ctx.opts.upgrade || state.analyticsSkipped;
+    if (providedAnalytics || providedQuonfig) {
       // A provided token is put on every run, so rotating the source rotates
       // the Worker. --check can't read the stored value: present counts as done.
       if (!ctx.opts.check) return "todo";
-      if (have.has(OPTIONAL))
+      if (providedAnalytics && have.has(OPTIONAL))
         ctx.notes.push(
           `${OPTIONAL} set; the exported value is re-put on the next run`,
         );
-      return GENERATED.every((n) => have.has(n)) && have.has(OPTIONAL)
+      if (providedQuonfig && have.has(QUONFIG))
+        ctx.notes.push(
+          `${QUONFIG} set; the exported value is re-put on the next run`,
+        );
+      const analyticsOk = providedAnalytics
+        ? have.has(OPTIONAL)
+        : quiet || have.has(OPTIONAL);
+      const quonfigOk = !providedQuonfig || have.has(QUONFIG);
+      return GENERATED.every((n) => have.has(n)) && analyticsOk && quonfigOk
         ? "done"
         : "todo";
     }
-    const quiet =
-      !ctx.opts.interactive || ctx.opts.upgrade || state.analyticsSkipped;
     const done =
       GENERATED.every((n) => have.has(n)) && (quiet || have.has(OPTIONAL));
     return done ? "done" : "todo";
@@ -119,6 +132,8 @@ export const secrets: Step = {
     // #3024 step 6: no push keys are made here. The instance's Web Push pair
     // derives from SESSION_SECRET (services/web-push.ts), so there is nothing
     // to generate, rotate or store.
+    const providedQuonfig = envQuonfig(ctx);
+    if (providedQuonfig) await putSecret(ctx, QUONFIG, providedQuonfig);
     const refuse = () =>
       ctx.notes.push(
         `${OPTIONAL} is the deploy token (same token id), not stored; create a dedicated read-only one: ${analyticsLink(ctx, state.accountId)}`,

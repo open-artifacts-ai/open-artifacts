@@ -712,7 +712,7 @@ describe("the @ list", () => {
     );
   });
 
-  it("one Agents heading, in one listbox", () => {
+  it("one Sessions heading, in one listbox", () => {
     menu([
       agent("Design", null, undefined),
       agent("Web", "Sam", "held"),
@@ -720,7 +720,7 @@ describe("the @ list", () => {
     ]);
     const box = screen.getByRole("listbox");
     expect(
-      within(box).getByRole("group", { name: "Agents" }),
+      within(box).getByRole("group", { name: "Sessions" }),
     ).toBeInTheDocument();
     // Options only are selectable, in one run of ids.
     expect(screen.getAllByRole("option").map((o) => o.id)).toEqual([
@@ -750,9 +750,9 @@ describe("the @ list", () => {
     ]);
   });
 
-  it("a single own agent still sits under the Agents heading", () => {
+  it("a single own session still sits under the Sessions heading", () => {
     menu([agent("Design", null)]);
-    expect(screen.getByRole("group", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Sessions" })).toBeInTheDocument();
   });
 
   it("an agent whose person turned asking off can't be picked", () => {

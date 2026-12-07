@@ -235,6 +235,8 @@ export type HeldAgent = {
 export type StoredAgent = Extract<StoredParty, { kind: "agent" }>;
 export type NewExtras = {
   reaskSplit?: boolean;
+  /** #3973: verified by the service that the caller is the current live holder of the role that owns `ask.replaces`. */
+  replacesByRole?: boolean;
   ask?: Omit<
     StoredAsk,
     "answer" | "closed" | "history" | "replacedBy" | "withdrawn" | "handoffs"
@@ -744,6 +746,7 @@ function checkReplaces(
   commentId: string,
   old: string,
   reaskSplit = false,
+  replacesByRole = false,
 ): void {
   const refuse = (code: string, why: string): never => {
     throw new Error(`oa:${code}:${why}`);
@@ -773,7 +776,14 @@ function checkReplaces(
     !next.agent &&
     original.kind === "user" &&
     original.ref === next.ref;
-  if (!next || (!same(original, next) && !askerReasking))
+  const roleSuccessor =
+    replacesByRole &&
+    next?.kind === "user" &&
+    original.kind === "user" &&
+    original.ref === next.ref &&
+    !!original.agent &&
+    !!next.agent;
+  if (!next || (!same(original, next) && !askerReasking && !roleSuccessor))
     refuse("bad_request", "`replaces` must be an ask you posted yourself");
   const taken = sql
     .exec<{ n: number }>(
@@ -874,7 +884,13 @@ export function insertExtras(
       )
         throw new Error("oa:conflict:Only an open split can be re-asked");
     }
-    checkReplaces(sql, commentId, x.ask.replaces, x.reaskSplit);
+    checkReplaces(
+      sql,
+      commentId,
+      x.ask.replaces,
+      x.reaskSplit,
+      x.replacesByRole,
+    );
   }
   if (x.ask)
     sql.exec(
@@ -1919,6 +1935,24 @@ export function askRow(
     status: r.status,
     author,
     legacy: rows.length === 0 && ask.history.length > 0,
+  };
+}
+
+/** #3973: author and creation time of one ask comment on this artifact, or null. */
+export function askCommentMeta(
+  sql: SqlStorage,
+  commentId: string,
+): { author: StoredActor; createdAt: string } | null {
+  const row = sql
+    .exec<{ author: string; created_at: string }>(
+      "select c.author as author, c.created_at as created_at from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  return {
+    author: JSON.parse(row.author) as StoredActor,
+    createdAt: row.created_at,
   };
 }
 

@@ -49,7 +49,9 @@ export const PROTOCOL_ELEMENT_PINS = 9;
 /** A newer HTML version can re-find an earlier version’s element or use its heading. */
 export const PROTOCOL_ELEMENT_VERSIONS = 10;
 export const PROTOCOL_COMMENT_ENTRY = 11;
-export const PROTOCOL_VERSION = PROTOCOL_COMMENT_ENTRY;
+/** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
+export const PROTOCOL_BLOCK_ANCHORS = 12;
+export const PROTOCOL_VERSION = PROTOCOL_BLOCK_ANCHORS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -179,7 +181,7 @@ export const ANON_ID_SHORT_LEN = 8;
 /** A per-artifact public anonId (viewer.anonId(), updatedBy "anon:<anonId>"). */
 export const AnonIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8}$/);
 /** Body of GET R.anonId, which serves viewer.anonId() for anonymous viewers. */
-export const AnonViewerSchema = z.strictObject({ anonId: AnonIdSchema });
+export const AnonViewerSchema = z.object({ anonId: AnonIdSchema });
 export type AnonViewer = z.infer<typeof AnonViewerSchema>;
 
 /**
@@ -325,7 +327,14 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           id: CommentIdSchema,
-          state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          state: z.enum([
+            "exact",
+            "partial",
+            "collapsed",
+            "block",
+            "orphan",
+            "pin",
+          ]),
           x: z.number().min(0).max(10_000_000).optional(),
           y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),

@@ -224,6 +224,12 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     spaceId: z.string().optional(),
     /**
+     * #1499: the folder to create the artifact in (it fixes the space; a
+     * `spaceId` naming another space is 400 folder_space_mismatch). Create
+     * only: with the id of an existing artifact it is 400 use_move.
+     */
+    folderId: z.string().optional(),
+    /**
      * #1216: publish only if this is still the artifact's current version, else
      * 409 version_conflict (the message gives the current version). Needs `id`.
      * A settings-only publish with it is 400 (it creates no version).
@@ -582,6 +588,11 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
         .default("all"),
       /** Narrows any scope to one space. With scope "mine", only the caller's personal space (else 400, path spaceId). */
       spaceId: z.string().optional(),
+      /**
+       * #1499: list one folder's direct children, folders then pages. The
+       * folder level decides access (404 for a folder the caller cannot open).
+       */
+      folderId: z.string().optional(),
       format: format.optional(),
       visibility: VisibilitySchema.optional(),
       /** #3292 S4: "Who can see" audience filter chip. */
@@ -646,10 +657,27 @@ export const TrashItemSchema = ArtifactSummarySchema.extend({
 });
 export type TrashItem = z.infer<typeof TrashItemSchema>;
 
+/** #1499: a trashed folder shown as a single row in Trash with Restore. */
+export const TrashFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  spaceId: z.string(),
+  parentId: z.string().nullable(),
+  deletedAt: z.string(),
+  purgeAt: z.string(),
+  space: z.object({
+    id: z.string(),
+    name: z.string(),
+    personal: z.boolean(),
+  }),
+});
+export type TrashFolder = z.infer<typeof TrashFolderSchema>;
+
 /** GET R.trash query: newest deletedAt first; limit 1 to 100 (default 25). */
 export const TrashQuerySchema = z.object({
   spaceId: z.string().optional(),
   cursor: z.string().optional(),
+  folderCursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type TrashQuery = z.infer<typeof TrashQuerySchema>;
@@ -689,6 +717,94 @@ export const InheritedShareSchema = z.object({
 });
 export type InheritedShare = z.infer<typeof InheritedShareSchema>;
 
+/**
+ * #1499: one folder as an API response carries it. `kind` is "sealed" only
+ * for the Memory folders the server makes (never an input). `deletedAt` is
+ * set for a folder in the trash.
+ */
+export const FolderSchema = z.object({
+  id: z.string(),
+  /** Absent for a caller who reaches the folder only through a share row (rule 10: the space stays private). */
+  spaceId: z.string().optional(),
+  /** Null at the top of a space, and for the highest folder a row-only caller can open. */
+  parentId: z.string().nullable(),
+  name: z.string(),
+  kind: z.enum(["normal", "sealed"]),
+  depth: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
+});
+export type Folder = z.infer<typeof FolderSchema>;
+
+/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
+export const FolderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type FolderSummary = z.infer<typeof FolderSummarySchema>;
+
+/** Explicit folder action permissions computed from server authority rules. */
+export const FolderCanSchema = z.object({
+  rename: z.boolean(),
+  move: z.boolean(),
+  share: z.boolean(),
+  trash: z.boolean(),
+  createFolder: z.boolean(),
+  createPage: z.boolean(),
+});
+export type FolderCan = z.infer<typeof FolderCanSchema>;
+
+/** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
+export const FolderDetailSchema = FolderSchema.extend({
+  /** The caller's level on the folder (rule 9). */
+  access: z.enum(["viewer", "editor", "manager", "owner"]),
+  /** From the highest folder the caller can open, down to this one. */
+  breadcrumb: z.array(FolderSummarySchema),
+  /** Explicit action permissions computed from server authority rules. */
+  can: FolderCanSchema.optional(),
+});
+export type FolderDetail = z.infer<typeof FolderDetailSchema>;
+
+/** POST R.folders: make a folder in My Artifacts or a shared space. */
+export const MakeFolderInputSchema = z.strictObject({
+  name: z.string(),
+  /** The folder it goes in; omit for the top of the space. */
+  parentId: z.string().optional(),
+  /** The space for a top-level folder; defaults to the caller's own My Artifacts. */
+  spaceId: z.string().optional(),
+});
+export type MakeFolderInput = z.infer<typeof MakeFolderInputSchema>;
+
+/** PATCH R.folder(id). */
+export const RenameFolderInputSchema = z.strictObject({ name: z.string() });
+export type RenameFolderInput = z.infer<typeof RenameFolderInputSchema>;
+
+/** GET R.folderChildren(id) and GET R.folders query. */
+export const FolderChildrenQuerySchema = z.strictObject({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;
+
+/** GET R.folders query: the top-level folders of a space. */
+export const TopFoldersQuerySchema = FolderChildrenQuerySchema.extend({
+  spaceId: z.string().optional(),
+});
+export type TopFoldersQuery = z.infer<typeof TopFoldersQuerySchema>;
+
+/**
+ * A folder's direct children, folders first and then pages, `limit` entries
+ * a page (folders count toward it). Pass `nextCursor` back for the rest.
+ */
+export const FolderChildrenSchema = z.object({
+  folders: z.array(FolderSchema),
+  items: z.array(ArtifactSummarySchema),
+  nextCursor: z.string().nullable(),
+});
+export type FolderChildren = z.infer<typeof FolderChildrenSchema>;
+
 /** GET R.shares?inherited=1: every inherited path, a page of them at a time. */
 export const InheritedSharesSchema = z.object({
   inherited: z.array(InheritedShareSchema),
@@ -696,6 +812,89 @@ export const InheritedSharesSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 export type InheritedShares = z.infer<typeof InheritedSharesSchema>;
+
+/** PUT R.folderShares(id): share a folder or change a share row's role (#1499). */
+export const FolderShareInputSchema = z.strictObject({
+  email: z.string().email(),
+  /** Absent: Editor. */
+  role: ShareRoleSchema.optional(),
+  /** Required to commit a widening write (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+  /** Optional on narrowing writes to inspect counts before committing. */
+  preview: z.boolean().optional(),
+});
+export type FolderShareInput = z.infer<typeof FolderShareInputSchema>;
+
+/** POST R.moveFolder(id): move a folder within its space (#1499). */
+export const MoveFolderInputSchema = z.strictObject({
+  /** Destination parent folder in the same space, or null for the top of the space. */
+  parentId: z.string().nullable(),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MoveFolderInput = z.infer<typeof MoveFolderInputSchema>;
+
+/** POST R.moveArtifactFolder(id): move a page into or out of a folder within its space (#1499). */
+export const MoveArtifactFolderInputSchema = z.strictObject({
+  /** Destination folder in the same space, or null for the top of the space. */
+  folderId: z.string().nullable(),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MoveArtifactFolderInput = z.infer<
+  typeof MoveArtifactFolderInputSchema
+>;
+
+export const AccessChangeRoleCountSchema = z.object({
+  role: ShareRoleSchema,
+  people: z.number().int().nonnegative(),
+  pages: z.number().int().nonnegative(),
+  folders: z.number().int().nonnegative(),
+});
+export type AccessChangeRoleCount = z.infer<typeof AccessChangeRoleCountSchema>;
+
+export const AccessChangeRoleShiftSchema = z.object({
+  from: ShareRoleSchema,
+  to: ShareRoleSchema,
+  people: z.number().int().nonnegative(),
+  pages: z.number().int().nonnegative(),
+  folders: z.number().int().nonnegative(),
+});
+export type AccessChangeRoleShift = z.infer<typeof AccessChangeRoleShiftSchema>;
+
+/**
+ * Preview of a widening folder share, role change or move (#1499,
+ * docs/design/share-row.md "Previews and confirmation"). Counts only — never
+ * names or addresses.
+ */
+export const AccessChangePreviewSchema = z.object({
+  preview: z.literal(true),
+  /** Signed token bound to the operation and stored effect; null on an optional narrowing preview. */
+  confirmToken: z.string().nullable(),
+  /** ISO expiry of confirmToken (10 minutes from preview); null when confirmToken is null. */
+  expiresAt: z.string().nullable(),
+  gains: z.array(AccessChangeRoleCountSchema),
+  losses: z.object({
+    people: z.number().int().nonnegative(),
+    pages: z.number().int().nonnegative(),
+    folders: z.number().int().nonnegative(),
+  }),
+  roleChanges: z.array(AccessChangeRoleShiftSchema),
+  trashedOpens: z.object({
+    people: z.number().int().nonnegative(),
+    pages: z.number().int().nonnegative(),
+    folders: z.number().int().nonnegative(),
+  }),
+  publicLinksLost: z.object({
+    lost: z.boolean(),
+    pages: z.number().int().nonnegative(),
+  }),
+  /** True when sharing reactivates a lapsed guest. */
+  guestReactivated: z.boolean().optional(),
+  /** True on an optional narrowing preview when the subtree exceeds the widening bound. */
+  overBound: z.boolean().optional(),
+});
+export type AccessChangePreview = z.infer<typeof AccessChangePreviewSchema>;
 
 /**
  * One way an address can log in here (#2520).
@@ -820,6 +1019,8 @@ export const CopyArtifactInputSchema = z.strictObject({
   title: z.string().trim().min(1).max(200).optional(),
   /** Target space id; defaults to the caller's personal space. */
   spaceId: z.string().optional(),
+  /** #1499: the folder to put the copy in (it fixes the space). */
+  folderId: z.string().optional(),
   /** Source version to copy as v1; defaults to the source's currentVersion. */
   version: z.number().int().min(1).optional(),
   /** Copy open and resolved comment threads (authors kept, fresh history). Default false. */
@@ -974,9 +1175,14 @@ export const AgentLabelSchema = agentLabel(60);
 /** A token's label on create and PATCH: 1-80 characters (see `agentLabel`). */
 export const TokenLabelSchema = agentLabel(80);
 
+/** Scope of a personal access token (#3997): "full" (default) or "read". */
+export const TokenScopeSchema = z.enum(["full", "read"]);
+export type TokenScope = z.infer<typeof TokenScopeSchema>;
+
 /** POST R.tokens. The label is cleaned and counted as on PATCH (TokenLabelSchema). */
 export const TokenCreateInputSchema = z.strictObject({
   label: TokenLabelSchema,
+  scope: TokenScopeSchema.optional(),
 });
 export type TokenCreateInput = z.infer<typeof TokenCreateInputSchema>;
 
@@ -1072,7 +1278,7 @@ export const MeSchema = z.object({
   }),
   /** #2632: the instance owner's name, for a guest's "ask {owner}"; null when it can't be read. Optional: older servers omit it. */
   instanceOwner: z
-    .strictObject({ name: z.string().nullable() })
+    .object({ name: z.string().nullable() })
     .nullable()
     .optional(),
   /** The name the user chose (PATCH R.me), or null. */
@@ -1187,6 +1393,8 @@ export const TokenSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this token (#2619; default off). */
   githubReads: z.boolean().optional(),
+  /** Access scope of this token ("full" or "read"; absent on older servers, treated as "full"; #3997). */
+  scope: TokenScopeSchema.optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 
@@ -1280,7 +1488,7 @@ export type OAuthClient = z.infer<typeof OAuthClientSchema>;
  * member's bus holds a socket for it now; null when the bus could not be
  * asked in time (unknown), never true once revoked.
  */
-export const BusMachineSchema = z.strictObject({
+export const BusMachineSchema = z.object({
   busVersion: z.string().nullable().optional(),
   id: z.string(),
   /** Client-supplied at the device step; not editable in v1. */
@@ -1293,7 +1501,7 @@ export const BusMachineSchema = z.strictObject({
 export type BusMachine = z.infer<typeof BusMachineSchema>;
 
 /** GET R.busMachines: active newest first, then revoked newest first, at most 100. */
-export const BusMachinesSchema = z.strictObject({
+export const BusMachinesSchema = z.object({
   instanceVersion: z.string().optional(),
   machines: z.array(BusMachineSchema).max(100),
   /**
@@ -1319,7 +1527,7 @@ export const BUS_PERMISSION_WAIT_LABELS = [
   "use a tool",
   "other",
 ] as const;
-export const BusAgentWaitingSchema = z.strictObject({
+export const BusAgentWaitingSchema = z.object({
   kind: z.literal("permission"),
   label: z.enum(BUS_PERMISSION_WAIT_LABELS).optional(),
   since: z.string(),
@@ -1334,7 +1542,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
-export const BusAgentSchema = z.strictObject({
+export const BusAgentSchema = z.object({
   id: z.string(),
   namespace: z.string(),
   name: z.string(),
@@ -1396,7 +1604,7 @@ export const busAgentStarting = (
  * `droppedNotices` (#1317): notices for the caller's own bus that found no
  * agent today (UTC), 0 when none (or from an older server).
  */
-export const BusAgentsSchema = z.strictObject({
+export const BusAgentsSchema = z.object({
   agents: z.array(BusAgentSchema).max(1000),
   live: z.boolean(),
   droppedNotices: z.number().int().min(0).default(0),
@@ -1440,7 +1648,7 @@ export const SettingsSchema = z.object({
 export type Settings = z.infer<typeof SettingsSchema>;
 
 /** GET/PUT R.onboarding: the caller's own first-run checklist state (#2632: per person, any non-guest member). */
-export const OnboardingSchema = z.strictObject({
+export const OnboardingSchema = z.object({
   dismissed: z.boolean(),
   completed: z.boolean(),
   /** The caller owns at least one artifact not in the trash (#1832; absent on older servers). */
@@ -1453,7 +1661,7 @@ export const OnboardingSchema = z.strictObject({
   agentConnected: z.boolean().optional(),
   /** The caller's oldest artifact outside the trash that is not the Welcome. */
   firstArtifact: z
-    .strictObject({ id: z.string(), title: z.string() })
+    .object({ id: z.string(), title: z.string() })
     .nullable()
     .optional(),
   /** The caller has posted at least one comment. */
@@ -1470,7 +1678,7 @@ export const OnboardingSchema = z.strictObject({
   askAnswered: z.boolean().optional(),
   /** The caller's first typed comment. Null until earned, absent on older servers. When the page is no longer readable, artifactId is empty and title is generic. */
   firstComment: z
-    .strictObject({ artifactId: z.string(), title: z.string() })
+    .object({ artifactId: z.string(), title: z.string() })
     .nullable()
     .optional(),
   /** #2890: the caller has ever connected the bus. False: they see three setup steps, not five. Absent on older servers: read as true. */
@@ -1480,17 +1688,14 @@ export const OnboardingSchema = z.strictObject({
   /** #2577: the caller was asked about "listens to" (POST R.meOnboardingListensAsked). Absent on older servers: read as false. */
   listensAsked: z.boolean().optional(),
   /** #2632: who added the caller (their name; null when none or unreadable); null when nobody did. */
-  invitedBy: z
-    .strictObject({ name: z.string().nullable() })
-    .nullable()
-    .optional(),
+  invitedBy: z.object({ name: z.string().nullable() }).nullable().optional(),
 });
 export type Onboarding = z.infer<typeof OnboardingSchema>;
 
 /** GET R.meTeammates (#2577): the other team members. Never an email. */
-export const TeammatesSchema = z.strictObject({
+export const TeammatesSchema = z.object({
   members: z.array(
-    z.strictObject({
+    z.object({
       id: z.string(),
       name: z.string(),
       initials: z.string(),
@@ -1861,6 +2066,8 @@ const searchInput = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
   spaceId: z.string().optional(),
+  /** #1499: only pages anywhere under this folder (its whole subtree). */
+  folderId: z.string().optional(),
   owner: z.string().optional(),
   owners: OwnerIdsSchema.optional(),
   format: FormatSchema.optional(),
@@ -1879,6 +2086,7 @@ export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
   return !!(
     q.q?.trim() ||
     q.spaceId ||
+    q.folderId ||
     q.owner ||
     q.owners ||
     q.agent ||
@@ -1905,6 +2113,18 @@ export const McpSearchQuerySchema = searchInput
 export type McpSearchQuery = z.infer<typeof McpSearchQuerySchema>;
 
 export const IdInputSchema = z.strictObject({ id: IdSchema });
+
+/** #1499 MCP folder tools. */
+export const CreateFolderInputSchema = MakeFolderInputSchema;
+export const RenameFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  name: z.string(),
+});
+export const GetFolderInputSchema = z.strictObject({
+  id: IdSchema,
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
 
 export const ListChatInputSchema = IdInputSchema.extend({
   messageId: IdSchema.optional(),
@@ -2122,14 +2342,15 @@ export const PasskeyRemoveBodySchema = z
   .strictObject({ assertion: PasskeyAssertionSchema.optional() })
   .optional();
 
-const PasskeySwitches = z.strictObject({
+const PasskeySwitchesShape = {
   merge: z.boolean(),
   deploy: z.boolean(),
   delete: z.boolean(),
   share: z.boolean(),
   public: z.boolean(),
   command: z.boolean(),
-});
+};
+const PasskeySwitches = z.strictObject(PasskeySwitchesShape);
 
 /** PATCH R.passkeySettings and POST R.passkeySettingsChallenge: the full new state. */
 export const PasskeySettingsPatchSchema = z.strictObject({
@@ -2143,7 +2364,7 @@ export const PasskeySettingsPatchSchema = z.strictObject({
 export type PasskeySettingsPatch = z.infer<typeof PasskeySettingsPatchSchema>;
 
 export const PasskeySettingsSchema = z.object({
-  actions: PasskeySwitches,
+  actions: z.object(PasskeySwitchesShape),
   everyPick: z.boolean(),
   /** Switches that can not be turned off. */
   locked: z.array(z.literal("command")),
@@ -2185,6 +2406,14 @@ export const LoginSettingsSchema = z.object({
   seatLimit: z.number().int().positive().nullable(),
   /** #2580: members billed now (owner, admins, members who have logged in). */
   members: z.number().int().nonnegative(),
+  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
+  providers: z
+    .object({
+      microsoft: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      github: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      apple: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+    })
+    .optional(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
@@ -2204,6 +2433,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
@@ -2213,7 +2443,7 @@ export const LoginSeatLimitPutSchema = z.strictObject({
 export type LoginSeatLimitPut = z.infer<typeof LoginSeatLimitPutSchema>;
 
 /** #3313: one custom-domain site, as GET /api/v1/sites lists it. */
-export const SiteSchema = z.strictObject({
+export const SiteSchema = z.object({
   host: z.string(),
   artifactId: z.string(),
   mode: z.enum(["single", "hub"]),

@@ -174,6 +174,7 @@ describe("installAdapters", () => {
       "hermes",
       "openclaw",
       "antigravity",
+      "freehand",
     ]);
     expect(calls).toEqual([]);
     expect(existsSync(join(h, ".config"))).toBe(false);

@@ -1,13 +1,14 @@
 import { normalizeEmail } from "@oa/auth-core";
 import type {
   AccessLevel,
+  FolderCan,
   InheritedShares,
   Member,
   Role,
   ShareRole,
   SpaceRole,
 } from "@oa/shared";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import {
   accessOf,
   accessQuery,
@@ -20,7 +21,8 @@ import {
   roleRankSql,
   sharingCaller,
 } from "../auth/authz.js";
-import { decide, isGuestRole } from "../auth/policy.js";
+import { decide, isGuestRole, orgCan } from "../auth/policy.js";
+import { isSealedKind } from "../auth/sealed.js";
 import {
   artifacts,
   folderPaths,
@@ -55,7 +57,71 @@ export type FolderAccess = {
   personal: boolean;
   /** The caller reaches the folder through its space (owner, or a role), not only through a row. */
   viaSpace: boolean;
+  /** Explicit action permissions computed from the exact server authority rules. */
+  can: FolderCan;
 };
+
+function computeFolderCan(
+  c: Caller,
+  user: Member,
+  f: Pick<FolderRow, "spaceId" | "kind">,
+  shared: boolean,
+  spaceRole: SpaceRole | null,
+): FolderCan {
+  if (isSealedKind(f.kind)) {
+    return {
+      rename: false,
+      move: false,
+      share: false,
+      trash: false,
+      createFolder: false,
+      createPage: false,
+    };
+  }
+  const cap = capOfCaller(c);
+  if (!shared) {
+    const isOwner = f.spaceId === user.id;
+    const ownerOrPlan = isOwner && (cap === null || cap === "plan");
+    return {
+      rename: ownerOrPlan,
+      move: ownerOrPlan,
+      share: ownerOrPlan,
+      trash: ownerOrPlan,
+      createFolder: ownerOrPlan,
+      createPage: isOwner && cap === null,
+    };
+  }
+  if (!spaceRole) {
+    return {
+      rename: false,
+      move: false,
+      share: false,
+      trash: false,
+      createFolder: false,
+      createPage: false,
+    };
+  }
+  const canPublish =
+    (spaceRole === "editor" || spaceRole === "manager") &&
+    orgCan(user, "space.publish", { spaceRole, cap });
+  const canManage =
+    spaceRole === "manager" &&
+    orgCan(user, "space.publish", { spaceRole, cap });
+  const canShare =
+    spaceRole === "manager" &&
+    orgCan(user, "space.publish", {
+      spaceRole,
+      cap: cap === "plan" ? null : cap,
+    });
+  return {
+    rename: canPublish,
+    move: canManage,
+    share: canShare,
+    trash: canManage,
+    createFolder: canPublish,
+    createPage: canPublish,
+  };
+}
 
 export async function folderLevel(
   env: Env,
@@ -167,6 +233,7 @@ async function readFolder(
       folder: row.f,
       personal: !shared,
       viaSpace: (!shared && row.f.spaceId === user.id) || spaceRole !== null,
+      can: computeFolderCan(c, user, row.f, shared, spaceRole),
     },
     trail: JSON.parse(row.trail) as TrailRow[],
   };
@@ -211,6 +278,35 @@ export async function folderRefs(
   }));
   const ref = trail[trail.length - 1];
   return ref ? { ref, trail } : null;
+}
+
+/**
+ * One snapshot of a folder: the caller's access (rule 9) and the breadcrumb
+ * they may see (rule 10), from a single `readFolder`, so a grant removed a
+ * moment later cannot leave a trail computed for a level the caller no longer
+ * has. The folder routes and list by folderId read it once per request.
+ */
+export async function folderRead(
+  env: Env,
+  c: Caller,
+  folderId: string,
+  opts: { allowDeleted?: boolean } = {},
+): Promise<{ access: FolderAccess; refs: FolderRefs | null } | null> {
+  const read = await readFolder(env, c, folderId, opts);
+  if (!read || c.kind !== "user") return null;
+  const { access, trail: all } = read;
+  const first = access.viaSpace ? 0 : all.findIndex((r) => r.held === 1);
+  // No row left in the same snapshot that granted the level: nothing to show,
+  // never the whole trail (names the reader could never see).
+  if (first < 0) return { access, refs: null };
+  const trail = all.slice(first).map((r, i) => ({
+    id: r.id,
+    name: r.name,
+    // The first entry's parent is hidden unless the caller opens it (the space reaches all).
+    parentId: i === 0 && !access.viaSpace ? null : r.parentId,
+  }));
+  const ref = trail[trail.length - 1];
+  return { access, refs: ref ? { ref, trail } : null };
 }
 
 /**
@@ -276,6 +372,16 @@ export function openedAncestors(
     if (openLevel(c, user, r.f, { ...r, rowRank: r.rowRank ?? null }))
       out.add(r.f.id);
   return out;
+}
+
+/**
+ * The whole subtree under one folder as a set membership: the pages whose
+ * folder sits anywhere under `folderId`, in the folder's space. One
+ * uncorrelated pass over the closure (its ancestor key) then the pages by
+ * `artifacts_folder_live` (search by folderId, #1499).
+ */
+export function folderSubtreeSql(folderId: string, spaceId: string): SQL {
+  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${artifacts} fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId})`;
 }
 
 const MAX_INHERITED_SHARES = 200;
@@ -420,6 +526,26 @@ export async function inTrashedFolder(env: Env, id: string): Promise<boolean> {
   )
     .bind(id)
     .first());
+}
+
+/**
+ * SQL predicate: true when the artifact row is either not in a folder or
+ * neither its folder nor any ancestor folder is trashed (#1499). Pages whose
+ * folder (or ancestor) is in Trash cannot be restored individually
+ * (`parent_in_trash`) and come back when the folder is restored.
+ */
+export function notInTrashedFolderSql(): SQL {
+  return sql`(${artifacts.folderId} is null or (
+    not exists (
+      select 1 from folders f
+      where f.id = ${artifacts.folderId} and f.deleted_at is not null
+    )
+    and not exists (
+      select 1 from folder_paths fp
+      join folders anc on anc.id = fp.ancestor_id
+      where fp.folder_id = ${artifacts.folderId} and anc.deleted_at is not null
+    )
+  ))`;
 }
 
 /**

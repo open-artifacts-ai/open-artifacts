@@ -25,12 +25,14 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
+import { Lock } from "lucide-react";
 import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import type { ShareRecipient } from "../../api/contract";
 import { errorCopy } from "../../api/errorCopy";
+import { useArtifactInheritedShares } from "../../api/folders";
 import {
   qk,
   useDeleteShare,
@@ -40,6 +42,7 @@ import {
   useShares,
 } from "../../api/queries";
 import { useMyTeammates } from "../../api/teammates";
+import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { emailEnabled } from "../../auth/emailEnabled";
 import { useCan } from "../../auth/permissions";
@@ -265,7 +268,13 @@ export function Share({
   const space = artifact.space;
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
+  const foldersEnabled = useFlag("folders.enabled");
   const shares = useShares(id, people);
+  const inheritedShares = useArtifactInheritedShares(id, people);
+  const inheritedRows =
+    foldersEnabled && people
+      ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
+      : [];
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
@@ -866,7 +875,62 @@ export function Share({
               </li>
             );
           })}
+          {inheritedRows.map((s) => (
+            <li
+              key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
+              data-inherited-share=""
+              className={PERSON}
+            >
+              <UserAvatar name={null} email={s.email} />
+              <div className="min-w-0 flex-1">
+                <span className="block truncate" title={s.email}>
+                  {s.email}
+                </span>
+                <span className="block truncate text-[length:var(--oa-text-xs)] text-muted-foreground">
+                  {s.from ? `from ${s.from.name}` : "Inherited access"}
+                </span>
+              </div>
+              <span className="inline-flex flex-none items-center gap-1 text-muted-foreground">
+                <Lock className="size-3.5" aria-hidden="true" />
+                <span>{shareRoleLabel(s.role)}</span>
+              </span>
+            </li>
+          ))}
         </ul>
+        {foldersEnabled && people && inheritedShares.hasNextPage && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="justify-self-start"
+            disabled={inheritedShares.isFetchingNextPage}
+            onClick={() => void inheritedShares.fetchNextPage()}
+          >
+            {inheritedShares.isFetchingNextPage
+              ? "Loading…"
+              : "Load more folder access"}
+          </Button>
+        )}
+        {foldersEnabled && people && inheritedShares.isError && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+          >
+            <span>Could not load folder access</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void (inheritedShares.isFetchNextPageError
+                  ? inheritedShares.fetchNextPage()
+                  : inheritedShares.refetch())
+              }
+            >
+              Retry
+            </Button>
+          </div>
+        )}
         {shares.isError && (
           <LoadError
             title="Couldn't load who it's shared with."

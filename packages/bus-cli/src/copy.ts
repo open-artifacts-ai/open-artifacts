@@ -21,7 +21,8 @@ export type HarnessName =
   | "codex"
   | "hermes"
   | "openclaw"
-  | "antigravity";
+  | "antigravity"
+  | "freehand";
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -32,6 +33,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   hermes: "Hermes",
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -44,6 +46,7 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   openclaw: "OpenClaw",
   codex: "Codex",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -407,6 +410,20 @@ export function copy(
       warn("The daemon stops when you log out (systemd lingering is off)."),
       next("Run loginctl enable-linger $USER to keep it running."),
     ],
+    watchFallback: (code: "EMFILE" | "ENOSPC", active: boolean) => {
+      const cause =
+        code === "EMFILE"
+          ? "inotify instances exhausted"
+          : "inotify watch limit reached";
+      return [
+        warn(
+          active
+            ? `File watching fell back to polling (${code}: ${cause}).`
+            : `File watching is unavailable (${code}: ${cause}).`,
+        ),
+        next("Fix: sudo sysctl fs.inotify.max_user_instances=1024"),
+      ];
+    },
     daemonInTheWay: (socket: string, pid: number) => {
       const head = `Another daemon is still running (pid ${pid}) on `;
       return [

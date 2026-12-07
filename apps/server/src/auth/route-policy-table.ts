@@ -48,6 +48,7 @@ const SAVE = "Log in to save changes";
 const COMMENT = "Log in to comment";
 const ARTS = "/api/v1/artifacts/:id";
 const SPACES = "/api/v1/spaces/:id";
+const FOLDERS = "/api/v1/folders/:id";
 const signedIn = { signedIn: true } as const;
 
 /** App host routes, keyed `${method} ${path}` as Hono registers them. */
@@ -65,12 +66,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "ALL /upgrade.md": { public: "405" },
   "ALL /llms.txt": { public: "405" },
   "GET /auth/providers": {
-    public: "sign-in offering; config only, never D1",
+    public:
+      "sign-in offering; config only unless Microsoft/GitHub/Apple configured (reads D1 provider-generation settings)",
   },
   "GET /auth/login": { public: "sign-in start" },
   "GET /auth/callback": { public: "sign-in callback" },
   "GET /auth/login/google": { public: "sign-in start (Google)" },
   "GET /auth/callback/google": { public: "sign-in callback (Google)" },
+  "GET /auth/login/microsoft": { public: "sign-in start (Microsoft)" },
+  "GET /auth/callback/microsoft": { public: "sign-in callback (Microsoft)" },
+  "GET /auth/login/github": { public: "sign-in start (GitHub)" },
+  "GET /auth/callback/github": { public: "sign-in callback (GitHub)" },
+  "GET /auth/login/apple": { public: "sign-in start (Apple)" },
+  "POST /auth/callback/apple": { public: "sign-in callback (Apple form_post)" },
   // Emailed codes: no session yet; the login guard (X-OA-Request, JSON,
   // same-origin) and the pending code cookie carry the protection.
   "POST /auth/code/request": { public: "code request; login guard, Turnstile" },
@@ -165,6 +173,37 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // contract's space_forbidden and directory_mapping_off).
   "GET /api/v1/spaces": { user: "spaces the caller can see" },
   "POST /api/v1/spaces": { org: "space.create" },
+  // #1499: the services decide with the folder level (rule 9): 404 for a
+  // folder the caller cannot open, then the right the action needs.
+  "GET /api/v1/folders": { user: "top folders of a space the caller can open" },
+  "POST /api/v1/folders": {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}`]: { user: "folder level, row-only callers included" },
+  [`PATCH ${FOLDERS}`]: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}/children`]: {
+    user: "folder level; pages keep their own level",
+  },
+  [`POST ${FOLDERS}/trash`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/restore`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/move`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`GET ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`PUT ${FOLDERS}/shares`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`DELETE ${FOLDERS}/shares/:email`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   [`GET ${SPACES}`]: { user: "member or org admin (the service)" },
   [`PATCH ${SPACES}`]: { user: "space manager or org admin (the service)" },
   [`DELETE ${SPACES}`]: { user: "org admin; personal 400 first (the service)" },
@@ -300,6 +339,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // P3 T10 (404 without the spaces feature); the service checks the target
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
+  // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
+  [`POST ${ARTS}/folder`]: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
@@ -535,6 +578,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/bus/roles": { org: "mcp.connect" },
   "DELETE /api/v1/bus/roles/:id": { org: "mcp.connect" },
   "POST /api/v1/bus/roles/proposals/:id": { org: "mcp.connect" },
+  // #3933: the roles cleared from session names (GET browser session; writes
+  // are the roleWriter gate in the handler).
+  "GET /api/v1/bus/roles/cleared": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/acknowledge": { org: "mcp.connect" },
+  "POST /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
+  "DELETE /api/v1/bus/roles/cleared/:id": { org: "mcp.connect" },
   // #1567 project links; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/links": { org: "mcp.connect" },
   "PUT /api/v1/bus/links": { org: "mcp.connect" },
@@ -626,6 +675,40 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
 };
 
 /**
+ * #3997 Slice 1: explicit allowlist of authenticated REST routes permitted for
+ * a read-only PAT (`scope: "read"`). Fails closed: any route not listed here
+ * (mutations, token/settings/admin/passkey/bus/github/share/storage routes,
+ * and any newly added route) is refused with `403 insufficient_scope`.
+ */
+export const READONLY_TOKEN_ROUTES: ReadonlySet<string> = new Set([
+  "GET /api/v1/me",
+  "GET /api/v1/artifacts",
+  `GET ${ARTS}`,
+  `GET ${ARTS}/content-url`,
+  `GET ${ARTS}/versions`,
+  `GET ${ARTS}/versions/:v/files/*`,
+  `GET ${ARTS}/thumbnail`,
+  `GET ${ARTS}/comments`,
+  `GET ${ARTS}/pictures/:pictureId`,
+  `GET ${ARTS}/chat`,
+  `GET ${ARTS}/chat/pictures/:pictureId`,
+  `GET ${ARTS}/ask-slots`,
+  `GET ${ARTS}/data/:col`,
+  `GET ${ARTS}/data-count/:col`,
+  `GET ${ARTS}/data/:col/:doc`,
+  `POST ${ARTS}/data/:col/query`,
+  `GET ${ARTS}/events`,
+  `GET ${ARTS}/data-subscribe`,
+  "GET /api/v1/search",
+  "GET /api/v1/search/owners",
+  "GET /api/v1/spaces",
+  `GET ${SPACES}`,
+  "GET /api/v1/folders",
+  `GET ${FOLDERS}`,
+  `GET ${FOLDERS}/children`,
+]);
+
+/**
  * Hosted billing: the org-level team-feature writes. Under a plan lock
  * (billing/plan.ts) the gate refuses them, after the route's own rule, with
  * 403 plan_required (a free, solo instance) or plan_read_only (team
@@ -690,6 +773,20 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   get_artifact: art("view"),
   list_artifacts: { user: "filtered by listFilterSql" },
   search_artifacts: { user: "filtered by listFilterSql" },
+  // #1499: the services decide with the folder level (rule 9).
+  create_folder: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  get_folder: { user: "folder level, row-only callers included" },
+  rename_folder: {
+    user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  trash_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  restore_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   list_versions: art("versions"),
   restore_version: art("restore"),
   // #1100: offered only while docs are available; the service checks the doc.

@@ -420,7 +420,12 @@ describe("PUT login settings", () => {
   it("no fresh login: 401 reauth_required", async () => {
     const r = await put(await owner(), ["a.com"]);
     expect(r.status).toBe(401);
-    expect((await errOf(r)).code).toBe("reauth_required");
+    const err = await errOf(r);
+    expect(err.code).toBe("reauth_required");
+    const reauthUrl = (err.details as { reauthUrl?: string } | undefined)
+      ?.reauthUrl;
+    expect(reauthUrl).toContain("next=%2Fsettings%2Flogin");
+    expect(reauthUrl).not.toContain("%2Fapi%2Fv1%2Fsettings%2Flogin");
   });
 
   it("a fresh login whose hd differs: 403 domain_unproven with the domain", async () => {

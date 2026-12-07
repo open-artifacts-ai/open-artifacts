@@ -5,10 +5,11 @@
 // call into the artifact ids it names. No imports (like write-tools.ts), so
 // Node can load it.
 //
-// Not wired. The runtime check (a refusal in enforceToolPolicy and
-// enforcePolicy) comes with folders slice 1 (sealed folders), because memory
-// lives only in a sealed folder. Until then there is no memory marker of any
-// kind: no tag, column, table, title prefix, KV key or reserved space.
+// Wired in src/page-reads/memory-guard-check.ts (memoryPredicate, refuseMemoryWrite),
+// called from enforceToolPolicy (src/mcp/server.ts) and enforcePolicy
+// (src/auth/route-policy.ts). Memory lives only in a sealed folder, and that
+// folder's kind is the one marker: no tag, column, table, title prefix, KV key
+// or reserved space stands in for it.
 //
 // Read tools are classified once, by READ_TOOLS in write-tools.ts, and GET
 // and HEAD routes by their method; neither appears here.
@@ -17,9 +18,10 @@
 // also refuses them for every caller (a sealed folder and everything in it is
 // never shared, never public or team, never moved out). This table is the
 // memory-specific layer on top: it names every write, whoever the caller is.
-// A person in the dashboard may still view, delete, restore a version of and
-// undelete a memory item; the runtime check, not this table, carries that
-// carve-out.
+// A person in the dashboard (interactive session) may make every session
+// write to a memory item: new versions, comments, data, storage, ask-slots,
+// doc ops, thumbnails, delete, undelete and restore version (open question
+// 5). The runtime check, not this table, carries that carve-out.
 
 /** A call names these artifact ids, or can never write a memory item. */
 export type MemoryGuardEntry =
@@ -27,9 +29,8 @@ export type MemoryGuardEntry =
   | { readonly exempt: string };
 
 /**
- * The implementation comes with folders slice 1 (sealed folders) and must not
- * exist before: it may not read a tag, column, title prefix, KV key or
- * reserved space as a stand-in for the folder.
+ * Implemented in src/page-reads/memory-guard-check.ts. It reads only the folder's
+ * kind: never a tag, column, title prefix, KV key or reserved space.
  */
 export type MemoryPredicate = {
   isMemoryArtifact(env: unknown, id: string): Promise<boolean>;
@@ -70,6 +71,13 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
   remove_ask_slot: { targets: ["id"] },
+  // Folder tools target the folder id (`isMemoryFolder`): a sealed Memory
+  // folder is never renamed, trashed or restored, and nothing is made in it.
+  // A new folder targets the parent it goes in.
+  create_folder: { targets: ["parentId"] },
+  rename_folder: { targets: ["id"] },
+  trash_folder: { targets: ["id"] },
+  restore_folder: { targets: ["id"] },
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
   },
@@ -106,9 +114,12 @@ export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
  */
 export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // Create mode only: an existing id is refused as not_reserved, so today it
-  // cannot name a memory item. Revisit when it takes a folder target.
+  // cannot name a memory item. `folderId` can name a sealed Memory folder, and
+  // the service refuses it (sealed_folder, folderTarget): only the sealed-folder
+  // writer files a page there.
   "POST /api/v1/artifacts": {
-    exempt: "create mode; an existing id is refused (not_reserved)",
+    exempt:
+      "create mode; an existing id is refused (not_reserved), and a sealed folderId is refused (sealed_folder)",
   },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
   // rule for every caller; this table is the memory layer on top.
@@ -118,6 +129,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // Move: also refused by the sealed-folder rule for every caller; this table
   // is the memory layer on top.
   "POST /api/v1/artifacts/:id/move": { targets: ID },
+  "POST /api/v1/artifacts/:id/folder": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },

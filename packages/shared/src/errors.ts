@@ -3,6 +3,7 @@ import { z } from "zod";
 export const ERROR_CODES = [
   "bad_request",
   "unauthorized",
+  "insufficient_scope",
   "csrf",
   "not_found",
   "conflict",
@@ -21,6 +22,11 @@ export const ERROR_CODES = [
   "folder_name_taken",
   "folder_add_owner_only",
   "folder_too_deep",
+  "folder_cycle",
+  "folder_too_large",
+  "preview_stale",
+  "confirm_in_app",
+  "move_needs_share_right",
   "parent_in_trash",
   "in_folder",
   "public_links_off",
@@ -132,6 +138,8 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
 export const STATUS_FOR: Record<ErrorCode, number> = {
   bad_request: 400,
   unauthorized: 401,
+  /** A scoped API key (e.g. read-only PAT) attempted an operation outside its allowed scope (#3997). */
+  insufficient_scope: 403,
   csrf: 403,
   not_found: 404,
   conflict: 409,
@@ -157,8 +165,18 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   folder_name_taken: 409,
   /** #1499: a row-only caller who can open a My Artifacts folder may not change or add to it. */
   folder_add_owner_only: 403,
-  /** #1499: a make that would put a folder more than 20 levels deep. */
+  /** #1499: a make or move that would put a folder more than 20 levels deep. */
   folder_too_deep: 400,
+  /** #1499: a folder move into itself or one of its descendants. */
+  folder_cycle: 400,
+  /** #1499: a widening folder share, role change or move over the slice 1 size bound (2,000 pages / 500 folders). */
+  folder_too_large: 409,
+  /** #1499: state changed between preview and commit, or a concurrent write changed/removed a share row. */
+  preview_stale: 409,
+  /** #1499: a widening folder share or move commit requires an interactive browser session, not a PAT or OAuth token. */
+  confirm_in_app: 403,
+  /** #1499: moving a folder or a page into/out of a folder requires share authority (owner or space Manager) at both ends. */
+  move_needs_share_right: 403,
   /** #1499: a restore or an undelete into a folder that is in the trash. */
   parent_in_trash: 409,
   /** #1499: the legacy page move (POST R.moveArtifact) of a page that sits in a folder. Moving out of a folder needs the folder move's destination authority and confirmation; until that move exists the page stays where it is. */

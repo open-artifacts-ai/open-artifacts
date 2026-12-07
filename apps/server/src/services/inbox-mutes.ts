@@ -19,6 +19,7 @@ import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { sealedArtifactIds } from "../page-reads/index.js";
 
 export const MUTES_MAX = 200;
 /** Mute changes one member may make per day. */
@@ -30,7 +31,11 @@ export const MUTE_WRITES_PER_DAY = 200;
  * keeps a title they lost access to. An agent's name is the one it had on an
  * item they received.
  */
-export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
+export async function listMutes(
+  env: Env,
+  user: Member,
+  opts?: { excludeMemory?: boolean },
+): Promise<InboxMutes> {
   const { results } = await stmt(
     env.DB,
     `select kind, target_id, name from inbox_mutes
@@ -38,8 +43,18 @@ export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
   )
     .bind(user.id)
     .all<{ kind: "agent" | "page"; target_id: string; name: string | null }>();
+  const rawPages = results
+    .filter((r) => r.kind === "page")
+    .map((r) => r.target_id);
+  const sealed =
+    opts?.excludeMemory && rawPages.length > 0
+      ? await sealedArtifactIds(env, rawPages)
+      : null;
+  const visible = sealed
+    ? results.filter((r) => r.kind !== "page" || !sealed.has(r.target_id))
+    : results;
   const titles = new Map<string, string>();
-  const pages = results
+  const pages = visible
     .filter((r) => r.kind === "page")
     .map((r) => r.target_id);
   const caller = callerOf(user);
@@ -57,7 +72,7 @@ export async function listMutes(env: Env, user: Member): Promise<InboxMutes> {
     for (const r of rows) titles.set(r.id, r.title);
   }
   return {
-    items: results.map((r) => ({
+    items: visible.map((r) => ({
       kind: r.kind,
       id: r.target_id,
       name:

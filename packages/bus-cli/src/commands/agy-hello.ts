@@ -119,7 +119,11 @@ const defaults = (ctx: Ctx): AgyHelloDeps => ({
   stdin: readStdin,
   proc: readProc,
   procStart: procStartOf,
-  title: (id) => agyTitle(id),
+  title: (id) =>
+    agyTitle(
+      id,
+      join(agyAppDataDir(ctx.env, ctx.userHome), "conversation_summaries.db"),
+    ),
   renamed: (id, cwd) =>
     agyRenamedName(agyAppDataDir(ctx.env, ctx.userHome), id, cwd),
   hello: async (hello, rules) => {

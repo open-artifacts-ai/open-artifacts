@@ -104,6 +104,7 @@ async function rosterEntry(
       : await agentKey(artifactId, userId, address),
     name: `${role?.name ?? a?.role ?? session}${owner ? ` (${owner})` : ""}`,
     ...(a?.role && !a.privateSessionName ? { session } : {}),
+    ...(role ? { vacant: false } : {}),
     ...sessionFor(a, mine),
     owner,
     userId,
@@ -271,6 +272,15 @@ export async function viewerAgents(
     // session name; once its holder is not live (away, disconnected, or
     // purged), it leaves the @ picker instead of reappearing as Away.
     if (role.autoName && holder?.state !== "live") continue;
+    const isVacant = !holder && role.vacant && !role.awayHolder;
+    const awayProduct =
+      !holder && !isVacant && role.awayKind
+        ? productOf(role.awayKind)
+        : undefined;
+    const awayAppKind =
+      !holder && !isVacant && !awayProduct
+        ? appKindOf(role.awayKind)
+        : undefined;
     unrepresentedRoles.push({
       key: await roleKey(artifactId, viewerId, role.namespace, role.id),
       name: role.name,
@@ -281,8 +291,24 @@ export async function viewerAgents(
         ? {
             ...sessionOf(holder, true),
             ...(holder.privateSessionName ? {} : { session: holder.name }),
+            vacant: false,
           }
-        : { ...UNKNOWN, state: "away" as const }),
+        : isVacant
+          ? { ...UNKNOWN, state: "away" as const, vacant: true }
+          : {
+              ...UNKNOWN,
+              state: "away" as const,
+              vacant: false,
+              ...(role.awaySince ? { lastActiveAt: role.awaySince } : {}),
+              ...(role.awayMachine
+                ? { machine: shortMachine(role.awayMachine) }
+                : {}),
+              ...(awayProduct ? { product: awayProduct } : {}),
+              ...(awayAppKind ? { appKind: awayAppKind } : {}),
+              ...(!role.privateSessionName && role.holderName
+                ? { session: role.holderName }
+                : {}),
+            }),
     });
   }
   return { addresses, sessions, unrepresentedRoles, known: view.read };

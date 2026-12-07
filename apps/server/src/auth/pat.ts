@@ -1,4 +1,4 @@
-import { isPat, newId, newPat } from "@oa/shared";
+import { isPat, newId, newPat, type TokenScope } from "@oa/shared";
 import { and, eq, isNull, lte, or } from "drizzle-orm";
 import { getDb } from "../db/client.js";
 import { tokens } from "../db/schema.js";
@@ -18,25 +18,31 @@ type TokenRow = {
   label: string;
   revokedAt: number | null;
   lastUsedAt: number | null;
+  scope: string;
 };
 const TOKEN_BY_HASH =
-  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt from tokens where token_hash = ? limit 1";
+  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope from tokens where token_hash = ? limit 1";
 
-const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at)
-  select ?1, ?2, ?3, ?4, ?5
+const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at, scope)
+  select ?1, ?2, ?3, ?4, ?5, ?6
   where exists (select 1 from users where id = ?2 and status = 'active')`;
+
+/** Fail closed: anything other than "full" is treated as "read". */
+export const tokenScopeOf = (raw: string | null | undefined): TokenScope =>
+  raw === "full" ? "full" : "read";
 
 export async function createPat(
   env: Env,
   userId: string,
   label: string,
+  scope: TokenScope = "full",
 ): Promise<{ id: string; token: string }> {
   const id = newId();
   const token = newPat();
   // Only for an active user, in the same statement: a PAT inserted after a
   // suspension revoked the others would come back on unsuspend (P3 T6).
   const res = await stmt(env.DB, CREATE_PAT)
-    .bind(id, userId, label, await sha256Hex(token), Date.now())
+    .bind(id, userId, label, await sha256Hex(token), Date.now(), scope)
     .run();
   if (res.meta.changes === 0)
     throw new ApiError("unauthorized", "Log in again");
@@ -47,7 +53,12 @@ export async function verifyPat(
   env: Env,
   token: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<{ userId: string; tokenId: string; label: string } | null> {
+): Promise<{
+  userId: string;
+  tokenId: string;
+  label: string;
+  scope: TokenScope;
+} | null> {
   if (!isPat(token)) return null;
   const row = await stmt(env.DB, TOKEN_BY_HASH)
     .bind(await sha256Hex(token))
@@ -71,5 +82,10 @@ export async function verifyPat(
     if (row.lastUsedAt == null)
       await noteMemberFirst(env, row.userId, "agent_connected", ctx);
   }
-  return { userId: row.userId, tokenId: row.id, label: row.label };
+  return {
+    userId: row.userId,
+    tokenId: row.id,
+    label: row.label,
+    scope: tokenScopeOf(row.scope),
+  };
 }

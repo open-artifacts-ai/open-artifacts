@@ -61,10 +61,13 @@ export {
   type FolderRefs,
   type FolderRow,
   folderLevel,
+  folderRead,
   folderRefs,
+  folderSubtreeSql,
   inheritedShares,
   inTrashedFolder,
   listInheritedShares,
+  notInTrashedFolderSql,
   openedAncestors,
   openLevel,
   pageFolderRefs,
@@ -126,6 +129,8 @@ export {
   createSealedPage,
   type FolderLifecycleRow,
   folderName,
+  folderTarget,
+  listTrashedFolders,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_NAME,
   type MakeFolderInput,
@@ -137,6 +142,44 @@ export {
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+export {
+  CONFIRM_TOKEN_TTL_MS,
+  isWideningShareChange,
+  WIDEN_MAX_FOLDERS,
+  WIDEN_MAX_PAGES,
+  widenBounds,
+} from "./confirm-effect.js";
+export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  deleteFolderShare,
+  listFolderInheritedShares,
+  listFolderShares,
+  putFolderShare,
+} from "./folder-shares.js";
+export {
+  CLOSE_MATCHES,
+  ensureMemoryRoot,
+  ensureProjectFolder,
+  forgetMemory,
+  loadMemory,
+  MEMORY_FILE,
+  MEMORY_ROOT_NAME,
+  projectFolder,
+  projectFolderNames,
+  SAVE_MESSAGE,
+  saveMemory,
+} from "./memory.js";
+export {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
+export {
+  memoryPredicate,
+  refuseMemoryWrite,
+  withMemoryShapeGuard,
+} from "./memory-guard-check.js";

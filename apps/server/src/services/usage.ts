@@ -230,7 +230,7 @@ export async function getUsage(env: Env): Promise<Usage> {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
   const plan = planOf(env.PLAN);
-  if (!env.ANALYTICS_TOKEN)
+  if (!env.ANALYTICS_TOKEN || !env.CF_ACCOUNT_ID)
     return { available: false, plan, date, metrics: [] };
   const cache = (caches as unknown as { default: Cache }).default;
   const key = new Request(

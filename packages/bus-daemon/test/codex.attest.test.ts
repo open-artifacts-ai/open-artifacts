@@ -628,21 +628,32 @@ describe("codex attestation (C26c)", () => {
     );
   });
 
-  it("reads a Linux holder from /proc/locks by device and inode, and the process's fds", async () => {
+  it("reads a Linux holder from /proc/locks by device, inode, and owner PID, and rejects wrong lock-owner PID", async () => {
     const { lock } = codexHome();
     const proc = mkdtempSync(join(tmpdir(), "ob-proc-"));
     const st = statSync(lock, { bigint: true });
     const { major, minor } = devParts(st.dev);
-    const at = (maj: bigint) =>
-      `1: FLOCK  ADVISORY  WRITE 4242 ${maj.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}:${st.ino} 0 EOF\n`;
-    writeFileSync(join(proc, "locks"), at(major));
+    const at = (ownerPid: number, maj: bigint) =>
+      `1: FLOCK  ADVISORY  WRITE ${ownerPid} ${maj.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}:${st.ino} 0 EOF\n`;
+    writeFileSync(join(proc, "locks"), at(100, major));
     mkdirSync(join(proc, "100", "fd"), { recursive: true });
     symlinkSync(lock, join(proc, "100", "fd", "7"));
     mkdirSync(join(proc, "101", "fd"), { recursive: true });
+    symlinkSync(lock, join(proc, "101", "fd", "7"));
     expect(holdsFileLinux(100, lock, proc)).toBe(true);
+    // PID 101 has the file open, but PID 100 owns the lock (no fdinfo lock on 101).
     expect(holdsFileLinux(101, lock, proc)).toBe(false);
+    // Wrong lock-owner PID in /proc/locks is rejected unless fdinfo proves inherited lock.
+    writeFileSync(join(proc, "locks"), at(4242, major));
+    expect(holdsFileLinux(100, lock, proc)).toBe(false);
+    mkdirSync(join(proc, "100", "fdinfo"), { recursive: true });
+    writeFileSync(
+      join(proc, "100", "fdinfo", "7"),
+      `pos:\t0\nflags:\t0100002\nlock:\t${at(4242, major)}`,
+    );
+    expect(holdsFileLinux(100, lock, proc)).toBe(true);
     // Same inode on another device is another file.
-    writeFileSync(join(proc, "locks"), at(major + 1n));
+    writeFileSync(join(proc, "locks"), at(100, major + 1n));
     expect(holdsFileLinux(100, lock, proc)).toBe(false);
     writeFileSync(join(proc, "locks"), "");
     expect(holdsFileLinux(100, lock, proc)).toBe(false);

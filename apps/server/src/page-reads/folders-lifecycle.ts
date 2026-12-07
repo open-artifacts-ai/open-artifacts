@@ -6,13 +6,27 @@ import {
   type PublishResult,
   planOf,
   stripNameControls,
+  type TrashFolder,
 } from "@oa/shared";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  isNotNull,
+  isNull,
+  or,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import {
   type Caller,
   callerOf,
   capOfCaller,
+  checkListSpace,
   RANK_ROLE,
   roleRankQuery,
+  roleRankSql,
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
@@ -23,13 +37,21 @@ import {
   sealedKindRaw,
 } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
+import { folders, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
-import { enqueueIndex, publish } from "../services/artifacts.js";
+import type { AgentAttr } from "../services/agent-usage.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  enqueueIndex,
+  publish,
+} from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
+import { pageDb } from "./db.js";
 import { type FolderAccess, folderLevel } from "./folders.js";
 import { holdsLiveGrantRaw } from "./grants.js";
 
@@ -322,6 +344,77 @@ async function requireRight(
     rank >= need &&
     orgCan(user, "space.publish", { spaceRole: role, cap: cap ?? null });
   if (!ok) throw spaceForbidden();
+}
+
+/**
+ * The caller's access to a folder, trashed ones included for the owner of a
+ * personal space or a shared space's Manager. A plan lock never narrows the
+ * owner of My Artifacts (requireRight below), but the trash is read for
+ * callers with no cap: their own trashed folder is theirs to restore. Only
+ * their own personal space; a shared space's trash stays with its uncapped
+ * Managers. 404 for no level, and for a shared space with the spaces feature
+ * off.
+ */
+async function accessFor(
+  env: Env,
+  who: Caller,
+  user: Member,
+  folderId: string,
+): Promise<FolderAccess> {
+  let access = await folderLevel(env, who, folderId, { allowDeleted: true });
+  access ??= await folderLevel(env, who, folderId);
+  if (!access && who.kind === "user" && who.cap === "plan") {
+    const lifted = await folderLevel(env, { ...who, cap: null }, folderId, {
+      allowDeleted: true,
+    });
+    if (lifted?.personal && lifted.folder.spaceId === user.id) access = lifted;
+  }
+  if (!access) throw notFound();
+  if (!access.personal && !spacesOn(env)) throw notFound();
+  return access;
+}
+
+/**
+ * The folder a new page is created in (publish, copy): 404 when the caller
+ * has no level on it, 400 `folder_space_mismatch` when `spaceId` names another
+ * space, then the add right (403 `folder_add_owner_only` in My Artifacts,
+ * `space_forbidden` in a shared space, for someone who can open it), 403
+ * `sealed_folder` and 409 `parent_in_trash`. The insert re-checks all of it.
+ */
+// page-read-ok: reads one folder's level (rule 9) and its space for the add right; yields the folder row, no words
+export async function folderTarget(
+  env: Env,
+  user: Member,
+  folderId: string,
+  spaceId?: string,
+): Promise<FolderRow> {
+  const who = callerOf(user);
+  const access = await accessFor(env, who, user, folderId);
+  const { folder } = access;
+  // A `spaceId` sent with a `folderId`: the folder fixes the space, so a
+  // different one is 400. A caller who reaches the folder only through a
+  // share row answers like the space check alone would (a 404 for every space
+  // they cannot see), never which space the folder is in (rule 10).
+  if (spaceId !== undefined) {
+    if (!access.viaSpace)
+      try {
+        await checkListSpace(env, who, spaceId);
+      } catch (e) {
+        // Another person's personal space is one more space they cannot see.
+        if (e instanceof ApiError && e.code === "space_personal")
+          throw notFound();
+        throw e;
+      }
+    if (spaceId !== folder.spaceId)
+      throw new ApiError("bad_request", "That folder is in another space", {
+        path: "spaceId",
+        reason: "folder_space_mismatch",
+      });
+  }
+  await requireRight(env, who, user, folder.spaceId, 2, true);
+  if (isSealedKind(folder.kind)) throw sealedRefusal("takes nothing in");
+  if (folder.deletedAt !== null) throw parentInTrash();
+  return folder as FolderRow;
 }
 
 // ------------------------------------------------------------------- make
@@ -984,6 +1077,20 @@ export async function createSealedFolder(
   return (await readFolder(env, id)) as FolderRow;
 }
 
+/** The live sealed root (the one top-level Memory folder of their space), or null. */
+export function sealedRoot(
+  env: Env,
+  spaceId: string,
+): Promise<FolderRow | null> {
+  // page-read-ok: not-page-data one folder row of the owner's own space (the Memory root); names nothing of a page
+  return env.DB.prepare(
+    `select ${COLS} from folders where space_id = ? and ${sealedKindRaw("folders")}
+       and parent_id is null and deleted_at is null`,
+  )
+    .bind(spaceId)
+    .first<FolderRow>();
+}
+
 function findSibling(
   env: Env,
   spaceId: string,
@@ -1010,6 +1117,8 @@ export async function createSealedPage(
   folderId: string,
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
+  /** The agent that makes the page (save_memory), so the version carries it. */
+  opts?: { agent?: AgentAttr | null },
 ): Promise<PublishResult> {
   // A guest has no Memory: the same 404 any non-member gets.
   if (isGuestRole(owner.role)) throw notFound();
@@ -1022,9 +1131,135 @@ export async function createSealedPage(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,
-    null,
+    opts?.agent ?? null,
     ctx,
     "create",
     { noCreator: true, sealedFolderId: folderId },
   );
+}
+
+/**
+ * #1499: directly trashed folders the caller may restore (`POST /folders/:id/restore`),
+ * newest `deletedAt` first, cursor-paginated. Personal owner (including under a plan cap,
+ * matching `authorizeFolder`) or shared-space Manager (uncapped). Excludes sealed folders,
+ * subfolders taken with a trashed parent (`deleted_via = id`), and any folder that has a
+ * trashed ancestor (since `restoreFolder` refuses restoring while an ancestor is trashed).
+ */
+export async function listTrashedFolders(
+  env: Env,
+  c: Caller,
+  opts: { spaceId?: string; cursor?: string; limit?: number } = {},
+): Promise<{ folders: TrashFolder[]; nextCursor: string | null }> {
+  if (c.kind !== "user") return { folders: [], nextCursor: null };
+  const { user } = c;
+  const cap = capOfCaller(c);
+  const on = spacesOn(env);
+  const personalAllowed = cap === null || cap === "plan";
+  const sharedAllowed = on && cap === null;
+
+  let personal = personalAllowed;
+  let sharedId: string | null = null;
+  let allManaged = sharedAllowed;
+
+  if (opts.spaceId !== undefined) {
+    if (opts.spaceId === user.id) {
+      allManaged = false;
+    } else {
+      personal = false;
+      allManaged = false;
+      if (!sharedAllowed) return { folders: [], nextCursor: null };
+      sharedId = opts.spaceId;
+    }
+  }
+
+  const branches: SQL[] = [];
+  if (personal) {
+    branches.push(
+      and(eq(folders.spaceId, user.id), eq(spaces.kind, "personal")) as SQL,
+    );
+  }
+  if (sharedId !== null) {
+    branches.push(
+      and(
+        eq(folders.spaceId, sharedId),
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  } else if (allManaged) {
+    branches.push(
+      and(
+        eq(spaces.kind, "shared"),
+        sql`${roleRankSql(c, sql`${spaces.id}`)} = 3`,
+      ) as SQL,
+    );
+  }
+  if (branches.length === 0) return { folders: [], nextCursor: null };
+
+  const limit = Math.max(1, Math.min(100, opts.limit ?? 25));
+  const trashMs = LIMITS.softDeleteDays * DAY;
+  const cutoff = Date.now() - trashMs;
+  const conds: (SQL | undefined)[] = [
+    isNotNull(folders.deletedAt),
+    eq(folders.deletedVia, folders.id),
+    eq(folders.kind, "normal"),
+    gte(folders.deletedAt, cutoff),
+    // Exclude folders with any trashed ancestor (e.g. child trashed first, then parent trashed):
+    // `restoreFolder` refuses restoring a folder while an ancestor is still in Trash.
+    sql`not exists (select 1 from folder_paths fp join folders anc on anc.id = fp.ancestor_id where fp.folder_id = ${folders.id} and fp.distance > 0 and anc.deleted_at is not null)`,
+    or(...branches),
+  ];
+  if (opts.cursor !== undefined) {
+    const k = decodeCursor(opts.cursor);
+    conds.push(
+      sql`(${folders.deletedAt} < ${k.u} or (${folders.deletedAt} = ${k.u} and ${folders.id} < ${k.i}))`,
+    );
+  }
+  // page-read-ok: system trashed folders the caller may restore (personal owner or shared-space Manager); names no page
+  const rows = await pageDb(env)
+    .select({
+      id: folders.id,
+      name: folders.name,
+      spaceId: folders.spaceId,
+      parentId: folders.parentId,
+      deletedAt: folders.deletedAt,
+      spaceKind: spaces.kind,
+      spaceName: spaces.name,
+    })
+    .from(folders)
+    .innerJoin(
+      spaces,
+      and(eq(spaces.id, folders.spaceId), isNull(spaces.deletedAt)),
+    )
+    .where(and(...conds))
+    .orderBy(desc(folders.deletedAt), desc(folders.id))
+    .limit(limit + 1);
+
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const nextCursor =
+    rows.length > limit && last
+      ? encodeCursor({ u: last.deletedAt as number, i: last.id })
+      : null;
+
+  return {
+    folders: page.map((r): TrashFolder => {
+      const own = r.spaceKind !== "shared";
+      const deletedAt = r.deletedAt as number;
+      return {
+        id: r.id,
+        name: r.name,
+        spaceId: r.spaceId,
+        parentId: r.parentId,
+        deletedAt: new Date(deletedAt).toISOString(),
+        purgeAt: new Date(deletedAt + trashMs).toISOString(),
+        space: {
+          id: r.spaceId,
+          name: own ? "Personal" : r.spaceName,
+          personal: own,
+        },
+      };
+    }),
+    nextCursor,
+  };
 }

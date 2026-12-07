@@ -1,0 +1,1519 @@
+import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
+import { createHandlers } from "@oa/shared/mocks";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it, vi } from "vitest";
+import {
+  fk,
+  useDeleteFolderShare,
+  useFolderChildren,
+  usePutFolderShare,
+  useTopFolders,
+} from "../src/api/folders";
+import { qk, useDeleteArtifact, useRestoreDeleted } from "../src/api/queries";
+import { TEAM_FOLDERS_BANNER_KEY } from "../src/folders/TeamFoldersBanner";
+import {
+  arts,
+  calls,
+  findVisibleToast,
+  installHarness,
+  intersect,
+  lastClient,
+  mount,
+  mountHosted,
+  seen,
+  server,
+} from "./harness";
+
+installHarness();
+
+const openDropdown = (btn: HTMLElement) =>
+  fireEvent.pointerDown(btn, { button: 0, pointerType: "mouse" });
+
+function enableFolders(opts: { hosted?: boolean } = {}) {
+  const handlers = createHandlers({
+    hosted: Boolean(opts.hosted),
+    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+  });
+  server.use(...handlers);
+}
+
+describe("Folders UI (#1499 Slice 1 PR 5)", () => {
+  describe("when folders.enabled is false (default)", () => {
+    it("renders zero folder UI on Library and fires zero /api/v1/folders calls", async () => {
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByRole("button", { name: /new folder/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
+      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+    });
+
+    it("fails closed on /f/:folderId with Not Found and zero folder API calls", async () => {
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: /not found/i });
+      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+    });
+
+    it("does not request ?inherited=1 on artifact Share panel", async () => {
+      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
+      await screen.findByRole("heading", { name: "People" });
+      expect(
+        seen.filter((u) => u.searchParams.get("inherited") === "1"),
+      ).toEqual([]);
+    });
+
+    it("keeps Spaces rail label untouched and renders no transition banner on hosted installs", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      mountHosted("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      const spacesNav = await screen.findByRole("navigation", {
+        name: "Spaces",
+      });
+      expect(
+        within(spacesNav).getByRole("link", { name: "Personal" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Team folders" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+    });
+  });
+
+  describe("when folders.enabled is true", () => {
+    it("renders rail folder tree, expands chevrons, and auto-expands along the active path", async () => {
+      enableFolders();
+      mount("/");
+
+      const rail = await screen.findByRole("navigation", {
+        name: "My Artifacts",
+      });
+      await within(rail).findByRole("link", { name: "Q4 Launch" });
+      expect(
+        within(rail).getByRole("link", { name: "Research Notes" }),
+      ).toBeInTheDocument();
+      // Nested subfolder is collapsed until chevron is clicked.
+      expect(
+        within(rail).queryByRole("link", { name: "Design Specs" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(
+        within(rail).getByRole("button", { name: "Expand Q4 Launch" }),
+      );
+      await within(rail).findByRole("link", { name: "Design Specs" });
+
+      // Clicking nested folder navigates and keeps ancestor expanded along active path (Gap 19).
+      fireEvent.click(within(rail).getByRole("link", { name: "Design Specs" }));
+      await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+      const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+      expect(
+        within(breadcrumb).getByRole("link", { name: "My Artifacts" }),
+      ).toBeInTheDocument();
+      expect(
+        within(breadcrumb).getByRole("link", { name: "Q4 Launch" }),
+      ).toBeInTheDocument();
+      expect(within(breadcrumb).getByText("Design Specs")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    });
+
+    it("creates and renames a folder via single-field dialogs and opens the New menu", async () => {
+      enableFolders();
+      mount("/f/FldQ4Launch00001");
+
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      // New menu (Gap 1): New folder, New page, Upload a file
+      openDropdown(screen.getByRole("button", { name: /^New$/i }));
+      expect(
+        await screen.findByRole("menuitem", { name: /New page/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: /Upload a file/i }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("menuitem", { name: /New folder/i }));
+
+      const createDialog = await screen.findByRole("dialog", {
+        name: "New folder",
+      });
+      fireEvent.change(within(createDialog).getByLabelText("Folder name"), {
+        target: { value: "Launch Assets" },
+      });
+      fireEvent.click(
+        within(createDialog).getByRole("button", { name: "Create" }),
+      );
+      await findVisibleToast(/Created "Launch Assets"/);
+      await screen.findByRole("link", { name: "Launch Assets" });
+
+      // Rename via Folder menu by folder name (Gap 1 as-drawn)
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+      const renameDialog = await screen.findByRole("dialog", {
+        name: "Rename folder",
+      });
+      fireEvent.change(within(renameDialog).getByLabelText("Folder name"), {
+        target: { value: "Q4 Launch Updated" },
+      });
+      fireEvent.click(
+        within(renameDialog).getByRole("button", { name: "Save" }),
+      );
+      await findVisibleToast(/Renamed to "Q4 Launch Updated"/);
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Q4 Launch Updated",
+      });
+    });
+
+    it("moves a folder one level at a time with preview and confirmToken", async () => {
+      enableFolders();
+      const postCalls = calls("POST");
+      mount("/f/FldResearch00003");
+
+      await screen.findByRole("heading", { level: 1, name: "Research Notes" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Move…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Move "Research Notes"',
+      });
+      // Navigate one level into Q4 Launch (which has a direct share for bob@example.com)
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: "Q4 Launch" }),
+      );
+      fireEvent.click(within(dlg).getByRole("button", { name: "Move here" }));
+
+      // Preview step shows access gain summary
+      await within(dlg).findByText(/will gain Editor access/i);
+      fireEvent.click(
+        within(dlg).getByRole("button", { name: "Confirm move" }),
+      );
+      await findVisibleToast(/Moved to Q4 Launch/);
+
+      const moveRequests = postCalls.filter((c) =>
+        c.path.endsWith("/api/v1/folders/FldResearch00003/move"),
+      );
+      expect(moveRequests).toHaveLength(2);
+      expect(
+        (moveRequests[0]?.body as Record<string, unknown>)?.confirmToken,
+      ).toBeUndefined();
+      expect(
+        typeof (moveRequests[1]?.body as Record<string, unknown>)?.confirmToken,
+      ).toBe("string");
+    });
+
+    it("handles preview_stale and folder_too_large errors cleanly in Move dialog", async () => {
+      enableFolders();
+      let attempts = 0;
+      server.use(
+        http.post(
+          `*${R.moveFolder("FldResearch00003")}`,
+          async ({ request }) => {
+            const body = (await request.json()) as { confirmToken?: string };
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-${++attempts}`,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            if (attempts === 1) {
+              return HttpResponse.json(
+                {
+                  error: { code: "preview_stale", message: "Preview expired" },
+                },
+                { status: 409 },
+              );
+            }
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "folder_too_large",
+                  message: "Folder exceeds move limit",
+                },
+              },
+              { status: 409 },
+            );
+          },
+        ),
+      );
+      mount("/f/FldResearch00003");
+
+      await screen.findByRole("heading", { level: 1, name: "Research Notes" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Move…" }));
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Move "Research Notes"',
+      });
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: "Q4 Launch" }),
+      );
+      fireEvent.click(within(dlg).getByRole("button", { name: "Move here" }));
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: "Confirm move" }),
+      );
+      await within(dlg).findByText(/Access changed since this preview/i);
+
+      // Refresh preview re-runs preview and allows retry -> hits folder_too_large
+      fireEvent.click(
+        within(dlg).getByRole("button", { name: "Refresh preview" }),
+      );
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: "Confirm move" }),
+      );
+      await within(dlg).findByText(/Folder exceeds move limit/i);
+    });
+
+    it("shows inherited shares with lock icon in Folder Share dialog and confirms widening share", async () => {
+      enableFolders();
+      const putCalls = calls("PUT");
+      mount("/f/FldDesignSpecs02");
+
+      await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Share "Design Specs"',
+      });
+      // Inherited share from Q4 Launch (Gap 15)
+      await within(dlg).findByText("bob@example.com");
+      expect(within(dlg).getByText("from Q4 Launch")).toBeInTheDocument();
+
+      // Add a new direct share -> widening preview -> confirmToken
+      fireEvent.change(within(dlg).getByLabelText("Email address"), {
+        target: { value: "carol@example.com" },
+      });
+      fireEvent.click(within(dlg).getByRole("button", { name: "Share" }));
+      await within(dlg).findByText(/will gain Editor access/i);
+      fireEvent.click(
+        within(dlg).getByRole("button", { name: "Confirm share" }),
+      );
+      await findVisibleToast(/Shared with carol@example.com/);
+
+      const sharePuts = putCalls.filter((c) =>
+        c.path.endsWith("/api/v1/folders/FldDesignSpecs02/shares"),
+      );
+      expect(sharePuts).toHaveLength(2);
+      expect(
+        (sharePuts[0]?.body as Record<string, unknown>)?.confirmToken,
+      ).toBeUndefined();
+      expect(
+        typeof (sharePuts[1]?.body as Record<string, unknown>)?.confirmToken,
+      ).toBe("string");
+    });
+
+    it("shows inherited folder shares inline in artifact Share panel", async () => {
+      enableFolders();
+      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
+      await screen.findByRole("heading", { name: "People" });
+      await screen.findByText("from Q4 Launch");
+    });
+
+    it("shows trashed folders in Trash and restores them", async () => {
+      enableFolders();
+      const postCalls = calls("POST");
+      mount("/trash");
+
+      await screen.findByText("Old Drafts");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Restore Old Drafts" }),
+      );
+      await findVisibleToast(/Restored "Old Drafts"/);
+      await waitFor(() => {
+        expect(
+          postCalls.some((c) =>
+            c.path.endsWith("/api/v1/folders/FldOldDrafts0004/restore"),
+          ),
+        ).toBe(true);
+      });
+    });
+
+    it("moves a folder to trash via Folder menu", async () => {
+      enableFolders();
+      const postCalls = calls("POST");
+      mount("/f/FldResearch00003");
+
+      await screen.findByRole("heading", { level: 1, name: "Research Notes" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Move to trash" }),
+      );
+      const confirm = await screen.findByRole("alertdialog", {
+        name: 'Move "Research Notes" to Trash?',
+      });
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Move to trash" }),
+      );
+      await findVisibleToast(/Moved "Research Notes" to Trash/);
+      await waitFor(() => {
+        expect(
+          postCalls.some((c) =>
+            c.path.endsWith("/api/v1/folders/FldResearch00003/trash"),
+          ),
+        ).toBe(true);
+      });
+    });
+
+    it("row-only Editor on another person's My Artifacts folder sees NO Rename/Move/Share/Trash/New/Move-to-folder controls", async () => {
+      enableFolders();
+      const sharedFolderId = "FldSharedRowOnly1";
+      server.use(
+        http.get(`*${R.folder(sharedFolderId)}`, () =>
+          HttpResponse.json({
+            id: sharedFolderId,
+            parentId: null,
+            name: "Alice Shared Folder",
+            kind: "normal",
+            depth: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            deletedAt: null,
+            access: "editor",
+            breadcrumb: [
+              {
+                id: sharedFolderId,
+                name: "Alice Shared Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: false,
+              move: false,
+              share: false,
+              trash: false,
+              createFolder: false,
+              createPage: false,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren(sharedFolderId)}`, () =>
+          HttpResponse.json({
+            folders: [
+              {
+                id: "FldSubRowOnly0002",
+                parentId: sharedFolderId,
+                name: "Nested Notes",
+                kind: "normal",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            items: [
+              {
+                ...arts[0],
+                id: "ArtRowOnly000001",
+                title: "Shared Doc",
+                access: "editor",
+                can: {
+                  edit: true,
+                  share: false,
+                  setVisibility: false,
+                  delete: false,
+                  transfer: false,
+                  move: false,
+                  dataWrite: false,
+                },
+              },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      );
+      mount(`/f/${sharedFolderId}`);
+
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Alice Shared Folder",
+      });
+      await screen.findByRole("link", { name: "Nested Notes" });
+      await screen.findByText("Shared Doc");
+
+      expect(
+        screen.queryByRole("button", { name: "Folder menu" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /^New$/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Actions for Nested Notes" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Actions for Shared Doc" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("immediately unmounts open FolderNameDialog and hides Share inherited rows on live folders.enabled true -> false transition", async () => {
+      enableFolders();
+      mount("/");
+
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      fireEvent.click(
+        await screen.findByRole("button", { name: /New folder/i }),
+      );
+      await screen.findByRole("dialog", { name: "New folder" });
+
+      // Flip folders.enabled -> false mid-session.
+      server.use(
+        ...createHandlers({
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+        }),
+      );
+      await lastClient.invalidateQueries({ queryKey: ["me"] });
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "New folder" }),
+        ).not.toBeInTheDocument();
+      });
+
+      // Now test Share panel inherited rows disappearing on true -> false flip.
+      enableFolders();
+      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
+      await screen.findByText("from Q4 Launch");
+
+      server.use(
+        ...createHandlers({
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+        }),
+      );
+      await lastClient.invalidateQueries({ queryKey: ["me"] });
+
+      await waitFor(() => {
+        expect(screen.queryByText("from Q4 Launch")).not.toBeInTheDocument();
+      });
+    });
+
+    it("shows explicit error with Retry in FolderShareDialog and Share panel when inherited shares fail, and paginates with Load more", async () => {
+      enableFolders();
+      let failInherited = true;
+      server.use(
+        http.get(`*${R.folderShares("FldDesignSpecs02")}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") === "1") {
+            if (failInherited) {
+              return HttpResponse.json(
+                { error: { code: "internal", message: "boom" } },
+                { status: 500 },
+              );
+            }
+            const cursor = url.searchParams.get("cursor");
+            if (!cursor) {
+              return HttpResponse.json({
+                inherited: [
+                  {
+                    email: "page1@example.com",
+                    role: "viewer",
+                    createdAt: new Date().toISOString(),
+                    from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+                  },
+                ],
+                nextCursor: "cursor-page-2",
+              });
+            }
+            return HttpResponse.json({
+              inherited: [
+                {
+                  email: "page2@example.com",
+                  role: "editor",
+                  createdAt: new Date().toISOString(),
+                  from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+                },
+              ],
+              nextCursor: null,
+            });
+          }
+          return HttpResponse.json([]);
+        }),
+      );
+
+      mount("/f/FldDesignSpecs02");
+      await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Share "Design Specs"',
+      });
+      await within(dlg).findByText(
+        /Could not load who has access to this folder/i,
+      );
+      expect(
+        within(dlg).queryByText(
+          /Only people with access to this space can open this folder/i,
+        ),
+      ).not.toBeInTheDocument();
+
+      // Retry succeeds and loads page 1, then Load more fetches page 2.
+      failInherited = false;
+      fireEvent.click(within(dlg).getByRole("button", { name: "Retry" }));
+      await within(dlg).findByText("page1@example.com");
+      fireEvent.click(
+        within(dlg).getByRole("button", {
+          name: /Load more inherited access/i,
+        }),
+      );
+      await within(dlg).findByText("page2@example.com");
+
+      // Artifact Share panel error state when ?inherited=1 fails.
+      server.use(
+        http.get(`*${R.shares(arts[0]?.id ?? "")}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") === "1") {
+            return HttpResponse.json(
+              { error: { code: "internal", message: "boom" } },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json([]);
+        }),
+      );
+      mount(`/a/${arts[0]?.id}?panel=open&tab=share`);
+      await screen.findByText(/Could not load folder access/i);
+    });
+
+    it("paginates folder children past the first page via Load more", async () => {
+      enableFolders();
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          if (!cursor) {
+            return HttpResponse.json({
+              folders: [
+                {
+                  id: "FldPageOne000001",
+                  spaceId: "usr_demo",
+                  parentId: "FldQ4Launch00001",
+                  name: "Folder Page 1",
+                  kind: "normal",
+                  depth: 2,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              items: [],
+              nextCursor: "o1",
+            });
+          }
+          return HttpResponse.json({
+            folders: [
+              {
+                id: "FldPageTwo000002",
+                spaceId: "usr_demo",
+                parentId: "FldQ4Launch00001",
+                name: "Folder Page 2",
+                kind: "normal",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            items: [],
+            nextCursor: null,
+          });
+        }),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("link", { name: "Folder Page 1" });
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await screen.findByRole("link", { name: "Folder Page 2" });
+    });
+
+    it("locks SpacePicker and displays folder badge in UploadDialog when opened from a folder", async () => {
+      enableFolders({ hosted: true });
+      const file = new File(["# hello"], "notes.md", {
+        type: "text/markdown",
+      });
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      const input = document.querySelector(
+        'input[data-testid="upload-files"]',
+      ) as HTMLInputElement;
+      expect(input).toBeTruthy();
+      fireEvent.change(input, { target: { files: [file] } });
+
+      const dlg = await screen.findByRole("dialog", {
+        name: "Create artifact",
+      });
+      expect(within(dlg).getByText(/Uploading to/i)).toBeInTheDocument();
+      expect(within(dlg).getByText("Q4 Launch")).toBeInTheDocument();
+      expect(
+        within(dlg).getByText("Inherits access from Q4 Launch."),
+      ).toBeInTheDocument();
+      expect(
+        within(dlg).queryByText(/Only you can see it/i),
+      ).not.toBeInTheDocument();
+      const spaceTrigger = within(dlg).getByRole("combobox");
+      expect(spaceTrigger).toBeDisabled();
+    });
+
+    it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {
+      vi.useFakeTimers();
+      try {
+        let fetches = 0;
+        let onFirstFetch!: () => void;
+        const firstFetch = new Promise<void>((resolve) => {
+          onFirstFetch = resolve;
+        });
+        server.use(
+          http.get(`*${R.folders}`, () => {
+            fetches++;
+            if (fetches === 1) onFirstFetch();
+            return HttpResponse.json(
+              { error: { code: "internal", message: "transient" } },
+              { status: 500 },
+            );
+          }),
+        );
+        const qc = new QueryClient({
+          defaultOptions: {
+            queries: { retry: 2, retryDelay: 50 },
+          },
+        });
+        const baseMe = {
+          user: {
+            id: "usr_demo",
+            email: "demo@example.com",
+            name: "Demo",
+            role: "admin",
+          },
+          instance: {
+            name: "Acme",
+            tier: "team",
+            features: ["spaces"],
+            docs: "off",
+          },
+          auth: { readOnly: false, cap: null },
+          personalSpaceId: "usr_demo",
+          spaces: [],
+        };
+        qc.setQueryData(qk.me, {
+          ...baseMe,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        });
+
+        function Probe() {
+          useTopFolders();
+          return null;
+        }
+
+        render(
+          <QueryClientProvider client={qc}>
+            <Probe />
+          </QueryClientProvider>,
+        );
+
+        await firstFetch;
+        expect(fetches).toBe(1);
+
+        // Flip folders.enabled off before the retry timer fires.
+        act(() => {
+          qc.setQueryData(qk.me, {
+            ...baseMe,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+          });
+        });
+
+        // Advance well past retryDelay; zero additional /api/v1/folders fetches may occur.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(fetches).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
+      enableFolders({ hosted: true });
+      const sealedArt = {
+        ...arts[0],
+        id: "ArtSealed0000001",
+        title: "Memory Note",
+        access: "owner" as const,
+        space: {
+          id: "usr_demo",
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+        can: {
+          edit: true,
+          share: false,
+          setVisibility: false,
+          delete: true,
+          transfer: false,
+          move: false,
+          dataWrite: true,
+        },
+      };
+      const cappedPersonalArt = {
+        ...arts[0],
+        id: "ArtPlanCap000001",
+        title: "Plan Capped Personal Page",
+        access: "viewer" as const,
+        owner: { id: "usr_demo", email: "demo@example.com", name: "Demo" },
+        space: {
+          id: "usr_demo",
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+        can: {
+          edit: false,
+          share: true,
+          setVisibility: true,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+        },
+      };
+
+      // Case 1: uncapped owner with sealed page -> Move to folder is hidden.
+      server.use(
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [sealedArt], nextCursor: null }),
+        ),
+      );
+      mount("/");
+      openDropdown(
+        await screen.findByRole("button", { name: "Actions for Memory Note" }),
+      );
+      await screen.findByRole("menuitem", { name: "Delete" });
+      expect(
+        screen.queryByRole("menuitem", { name: "Move to folder…" }),
+      ).not.toBeInTheDocument();
+
+      // Case 2: plan-capped personal owner -> New folder at personal root AND Move to folder are shown.
+      const planMe = (
+        m: Parameters<NonNullable<Parameters<typeof mountHosted>[2]>>[0],
+      ) => ({
+        ...m,
+        auth: m.auth
+          ? { ...m.auth, readOnly: true, cap: "plan" as const }
+          : m.auth,
+        flags: { ...m.flags, "folders.enabled": true },
+      });
+      const cappedPersonalForMe = (userId: string) => ({
+        ...cappedPersonalArt,
+        owner: { ...cappedPersonalArt.owner, id: userId },
+        space: {
+          id: userId,
+          kind: "personal" as const,
+          name: "Personal",
+          publicLinks: true,
+        },
+      });
+      let sharedSpaceId = "";
+      mountHosted(
+        "/",
+        true,
+        (m) => {
+          const shared = m.spaces?.find((s) => s.kind === "shared");
+          if (shared) sharedSpaceId = shared.id;
+          return planMe(m);
+        },
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({
+              items: [cappedPersonalForMe(arts[0]?.owner.id ?? "usr_demo")],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+      const cappedActions = await screen.findByRole("button", {
+        name: "Actions for Plan Capped Personal Page",
+      });
+      await screen.findByRole("button", { name: /New folder/i });
+      openDropdown(cappedActions);
+      await screen.findByRole("menuitem", { name: "Move to folder…" });
+
+      // Plan-capped manager in a shared space -> New folder is hidden.
+      expect(sharedSpaceId).toBeTruthy();
+      mountHosted(`/?space=${sharedSpaceId}`, true, planMe, [
+        http.get(`*${R.artifacts}`, () =>
+          HttpResponse.json({ items: [], nextCursor: null }),
+        ),
+      ]);
+      await screen.findByRole("heading", {
+        level: 1,
+        name: /Engineering|Design|Product/i,
+      });
+      expect(
+        screen.queryByRole("button", { name: /New folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("disables sealed folders as destinations in FolderMoveDialog", async () => {
+      enableFolders();
+      server.use(
+        http.get(`*${R.folders}`, () =>
+          HttpResponse.json({
+            items: [
+              {
+                id: "FldMemory0000001",
+                spaceId: "usr_demo",
+                parentId: null,
+                name: "Memory",
+                kind: "sealed",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+              {
+                id: "FldNormal0000001",
+                spaceId: "usr_demo",
+                parentId: null,
+                name: "Projects",
+                kind: "normal",
+                depth: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Move…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Move "Q4 Launch"',
+      });
+      const sealedBtn = await within(dlg).findByRole("button", {
+        name: /Memory.*Sealed/i,
+      });
+      expect(sealedBtn).toBeDisabled();
+      const normalBtn = within(dlg).getByRole("button", { name: "Projects" });
+      expect(normalBtn).toBeEnabled();
+    });
+
+    it("retries fetchNextPage (not refetch) when Load more inherited shares fails in FolderShareDialog and Share panel", async () => {
+      enableFolders();
+      let failFolderNext = true;
+      let folderNextAttempts = 0;
+      let folderFirstAttempts = 0;
+      server.use(
+        http.get(`*${R.folderShares("FldQ4Launch00001")}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") !== "1") {
+            return HttpResponse.json([]);
+          }
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            folderFirstAttempts++;
+            return HttpResponse.json({
+              inherited: [
+                {
+                  email: "first@example.com",
+                  role: "viewer",
+                  createdAt: new Date().toISOString(),
+                  from: { id: "FldTop0000000001", name: "Top" },
+                },
+              ],
+              nextCursor: "c2",
+            });
+          }
+          folderNextAttempts++;
+          if (failFolderNext) {
+            return HttpResponse.json(
+              { error: { code: "bad_request", message: "page 2 failed" } },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            inherited: [
+              {
+                email: "second@example.com",
+                role: "editor",
+                createdAt: new Date().toISOString(),
+                from: { id: "FldTop0000000001", name: "Top" },
+              },
+            ],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      openDropdown(screen.getByRole("button", { name: "Folder menu" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
+
+      const dlg = await screen.findByRole("dialog", {
+        name: 'Share "Q4 Launch"',
+      });
+      await within(dlg).findByText("first@example.com");
+      expect(folderFirstAttempts).toBe(1);
+
+      fireEvent.click(
+        within(dlg).getByRole("button", {
+          name: /Load more inherited access/i,
+        }),
+      );
+      await within(dlg).findByText(/Could not load more inherited access/i);
+      const nextBeforeRetry = folderNextAttempts;
+      expect(nextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      // Clicking Retry must retry fetchNextPage (cursor=c2), NOT refetch page 1.
+      failFolderNext = false;
+      fireEvent.click(within(dlg).getByRole("button", { name: "Retry" }));
+      await within(dlg).findByText("second@example.com");
+      expect(folderNextAttempts).toBe(nextBeforeRetry + 1);
+      expect(folderFirstAttempts).toBe(1);
+
+      // Same for artifact Share panel.
+      let failArtNext = true;
+      let artNextAttempts = 0;
+      let artFirstAttempts = 0;
+      const artId = arts[0]?.id ?? "";
+      server.use(
+        http.get(`*${R.shares(artId)}`, ({ request }) => {
+          const url = new URL(request.url);
+          if (url.searchParams.get("inherited") !== "1") {
+            return HttpResponse.json([]);
+          }
+          const cursor = url.searchParams.get("cursor");
+          if (!cursor) {
+            artFirstAttempts++;
+            return HttpResponse.json({
+              inherited: [
+                {
+                  email: "art1@example.com",
+                  role: "viewer",
+                  createdAt: new Date().toISOString(),
+                  from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+                },
+              ],
+              nextCursor: "a2",
+            });
+          }
+          artNextAttempts++;
+          if (failArtNext) {
+            return HttpResponse.json(
+              { error: { code: "bad_request", message: "next failed" } },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            inherited: [
+              {
+                email: "art2@example.com",
+                role: "editor",
+                createdAt: new Date().toISOString(),
+                from: { id: "FldQ4Launch00001", name: "Q4 Launch" },
+              },
+            ],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      mount(`/a/${artId}?panel=open&tab=share`);
+      await screen.findByText("art1@example.com");
+      expect(artFirstAttempts).toBe(1);
+      fireEvent.click(
+        screen.getByRole("button", { name: /Load more folder access/i }),
+      );
+      await screen.findByText(/Could not load folder access/i);
+      const artNextBeforeRetry = artNextAttempts;
+      expect(artNextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      failArtNext = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("art2@example.com");
+      expect(artNextAttempts).toBe(artNextBeforeRetry + 1);
+      expect(artFirstAttempts).toBe(1);
+    });
+
+    it("invalidates folder children on delete/restore and artifacts on folder share mutations", async () => {
+      enableFolders();
+      const artId = arts[0]?.id ?? "ArtTest000000001";
+      server.use(
+        http.delete(
+          `*${R.artifact(artId)}`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+        http.post(`*${R.restoreDeleted(artId)}`, () =>
+          HttpResponse.json(arts[0]),
+        ),
+        http.put(`*${R.folderShares("FldQ4Launch00001")}`, () =>
+          HttpResponse.json({
+            email: "new@example.com",
+            role: "viewer",
+            createdAt: new Date().toISOString(),
+          }),
+        ),
+        http.delete(
+          `*${R.folderShare("FldQ4Launch00001", "new@example.com")}`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const spy = vi.spyOn(qc, "invalidateQueries");
+
+      let runDelete!: () => Promise<unknown>;
+      let runRestore!: () => Promise<unknown>;
+      let runPutShare!: () => Promise<unknown>;
+      let runDelShare!: () => Promise<unknown>;
+
+      function Mutations() {
+        const del = useDeleteArtifact(artId);
+        const restore = useRestoreDeleted();
+        const putShare = usePutFolderShare("FldQ4Launch00001");
+        const delShare = useDeleteFolderShare("FldQ4Launch00001");
+        runDelete = () => del.mutateAsync();
+        runRestore = () =>
+          restore.mutateAsync({
+            ...(arts[0] as NonNullable<(typeof arts)[0]>),
+            deletedAt: new Date().toISOString(),
+            purgeAt: new Date().toISOString(),
+            space: { id: "usr_demo", name: "Personal", personal: true },
+          });
+        runPutShare = () =>
+          putShare.mutateAsync({ email: "new@example.com", role: "viewer" });
+        runDelShare = () => delShare.mutateAsync("new@example.com");
+        return null;
+      }
+
+      render(
+        <QueryClientProvider client={qc}>
+          <Mutations />
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await runDelete();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: fk.childrenAll });
+
+      spy.mockClear();
+      await act(async () => {
+        await runRestore();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: fk.childrenAll });
+
+      spy.mockClear();
+      await act(async () => {
+        await runPutShare();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+
+      spy.mockClear();
+      await act(async () => {
+        await runDelShare();
+      });
+      expect(spy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+    });
+
+    it("does not cancel or stall an open FolderView children query when collapsing the sidebar folder", async () => {
+      let aborted = false;
+      let resolveFetch!: () => void;
+      const fetchPending = new Promise<void>((resolve) => {
+        resolveFetch = resolve;
+      });
+      let onStarted!: () => void;
+      const fetchStarted = new Promise<void>((resolve) => {
+        onStarted = resolve;
+      });
+      server.use(
+        http.get(
+          `*${R.folderChildren("FldQ4Launch00001")}`,
+          async ({ request }) => {
+            request.signal.addEventListener("abort", () => {
+              aborted = true;
+            });
+            onStarted();
+            await fetchPending;
+            return HttpResponse.json({
+              folders: [
+                {
+                  id: "FldDesignSpecs01",
+                  spaceId: "usr_demo",
+                  parentId: "FldQ4Launch00001",
+                  name: "Design Specs",
+                  kind: "normal",
+                  depth: 2,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              items: [],
+              nextCursor: null,
+            });
+          },
+        ),
+      );
+
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      qc.setQueryData(qk.me, {
+        user: {
+          id: "usr_demo",
+          email: "demo@example.com",
+          name: "Demo",
+          role: "admin",
+        },
+        instance: {
+          name: "Acme",
+          tier: "team",
+          features: ["spaces"],
+          docs: "off",
+        },
+        auth: { readOnly: false, cap: null },
+        personalSpaceId: "usr_demo",
+        spaces: [],
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      });
+
+      function DualObservers({
+        sidebarExpanded,
+      }: {
+        sidebarExpanded: boolean;
+      }) {
+        // Sidebar node observer (toggles enabled on collapse)
+        useFolderChildren("FldQ4Launch00001", { enabled: sidebarExpanded });
+        // Active FolderView observer sharing the exact same query key
+        const view = useFolderChildren("FldQ4Launch00001", { enabled: true });
+        const name = view.data?.pages[0]?.folders[0]?.name;
+        return (
+          <div>
+            <span data-testid="view-status">{view.status}</span>
+            {name && <span>{name}</span>}
+          </div>
+        );
+      }
+
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <DualObservers sidebarExpanded={true} />
+        </QueryClientProvider>,
+      );
+
+      await fetchStarted;
+      expect(screen.getByTestId("view-status")).toHaveTextContent("pending");
+
+      // Collapse the sidebar folder while the shared children query is still in flight.
+      rerender(
+        <QueryClientProvider client={qc}>
+          <DualObservers sidebarExpanded={false} />
+        </QueryClientProvider>,
+      );
+
+      expect(aborted).toBe(false);
+      resolveFetch();
+
+      await screen.findByText("Design Specs");
+      expect(screen.getByTestId("view-status")).toHaveTextContent("success");
+      expect(aborted).toBe(false);
+    });
+
+    it("retries fetchNextPage (not refetch) when Trash folder load-more fails", async () => {
+      enableFolders();
+      let firstAttempts = 0;
+      let nextAttempts = 0;
+      let failNext = true;
+      const nowIso = new Date().toISOString();
+      const purgeIso = new Date(Date.now() + 86_400_000 * 30).toISOString();
+
+      server.use(
+        http.get(`*${R.trash}`, ({ request }) => {
+          const url = new URL(request.url);
+          const fc = url.searchParams.get("folderCursor");
+          if (!fc) {
+            firstAttempts++;
+            return HttpResponse.json({
+              items: [],
+              nextCursor: null,
+              folders: [
+                {
+                  id: "FldTrashPage1001",
+                  name: "Trashed Folder 1",
+                  spaceId: "usr_demo",
+                  parentId: null,
+                  deletedAt: nowIso,
+                  purgeAt: purgeIso,
+                  space: { id: "usr_demo", name: "Personal", personal: true },
+                },
+              ],
+              nextFolderCursor: "fc2",
+            });
+          }
+          nextAttempts++;
+          if (failNext) {
+            return HttpResponse.json(
+              {
+                error: { code: "bad_request", message: "folder page 2 failed" },
+              },
+              { status: 400 },
+            );
+          }
+          return HttpResponse.json({
+            items: [],
+            nextCursor: null,
+            folders: [
+              {
+                id: "FldTrashPage2002",
+                name: "Trashed Folder 2",
+                spaceId: "usr_demo",
+                parentId: null,
+                deletedAt: nowIso,
+                purgeAt: purgeIso,
+                space: { id: "usr_demo", name: "Personal", personal: true },
+              },
+            ],
+            nextFolderCursor: null,
+          });
+        }),
+      );
+
+      mount("/trash");
+      await screen.findByText("Trashed Folder 1");
+      expect(firstAttempts).toBe(1);
+
+      // Trigger load-more sentinel -> folderCursor=fc2 fails.
+      intersect();
+      await screen.findByText("Couldn't load Trash.");
+      const nextBeforeRetry = nextAttempts;
+      expect(nextBeforeRetry).toBeGreaterThanOrEqual(1);
+
+      // Clicking Retry must call fetchNextPage (folderCursor=fc2), NOT refetch page 1.
+      failNext = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("Trashed Folder 2");
+      expect(nextAttempts).toBe(nextBeforeRetry + 1);
+      expect(firstAttempts).toBe(1);
+    });
+
+    it("hides the empty-space banner when folders.enabled is true and the space has top-level folders", async () => {
+      let personalId = "";
+      mountHosted(
+        "/",
+        true,
+        (m) => {
+          personalId = m.personalSpaceId ?? m.user.id;
+          return {
+            ...m,
+            flags: { ...m.flags, "folders.enabled": true },
+          };
+        },
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({ items: [], nextCursor: null }),
+          ),
+          http.get(`*${R.folders}`, () =>
+            HttpResponse.json({
+              items: [
+                {
+                  id: "FldSharedTop0001",
+                  spaceId: personalId || "usr_demo",
+                  parentId: null,
+                  name: "Shared Folder",
+                  kind: "normal",
+                  depth: 1,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+
+      // Navigate into Personal space explicitly where "Only you can see what's here" would appear if empty.
+      await waitFor(() => expect(personalId).toBeTruthy());
+      mountHosted(
+        `/?space=${personalId}`,
+        true,
+        (m) => ({
+          ...m,
+          flags: { ...m.flags, "folders.enabled": true },
+        }),
+        [
+          http.get(`*${R.artifacts}`, () =>
+            HttpResponse.json({ items: [], nextCursor: null }),
+          ),
+          http.get(`*${R.folders}`, () =>
+            HttpResponse.json({
+              items: [
+                {
+                  id: "FldSharedTop0001",
+                  spaceId: personalId,
+                  parentId: null,
+                  name: "Shared Folder",
+                  kind: "normal",
+                  depth: 1,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  deletedAt: null,
+                },
+              ],
+              nextCursor: null,
+            }),
+          ),
+        ],
+      );
+
+      const main = await screen.findByRole("main");
+      await within(main).findByRole("link", { name: "Shared Folder" });
+      expect(
+        within(main).queryByText(/Only you can see what's here/i),
+      ).not.toBeInTheDocument();
+      expect(
+        within(main).queryByText(/Your personal space/i),
+      ).not.toBeInTheDocument();
+    });
+
+    it("renders 'Shared with me' linking to /shared in FolderView breadcrumb when folder.spaceId is omitted (direct share)", async () => {
+      enableFolders({ hosted: true });
+      server.use(
+        http.get(`*${R.folder("FldDirectShare01")}`, () =>
+          HttpResponse.json({
+            id: "FldDirectShare01",
+            parentId: null,
+            name: "Partner Folder",
+            kind: "normal",
+            depth: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            deletedAt: null,
+            access: "viewer",
+            breadcrumb: [
+              {
+                id: "FldDirectShare01",
+                name: "Partner Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: false,
+              move: false,
+              share: false,
+              trash: false,
+              createFolder: false,
+              createPage: false,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren("FldDirectShare01")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldDirectShare01");
+      await screen.findByRole("heading", { level: 1, name: "Partner Folder" });
+
+      const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+      const rootLink = within(breadcrumb).getByRole("link", {
+        name: "Shared with me",
+      });
+      expect(rootLink).toHaveAttribute("href", "/shared");
+      expect(
+        within(breadcrumb).queryByRole("link", { name: "My Artifacts" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("labels rail as My Artifacts + Team folders, keeps Inbox, and shows one-time dismissible transition banner on hosted installs", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      enableFolders({ hosted: true });
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      // Primary rail still includes Inbox.
+      const primary = screen.getByRole("navigation", { name: "Primary" });
+      expect(
+        await within(primary).findByRole("link", { name: /Inbox/i }),
+      ).toBeInTheDocument();
+
+      // Personal space stays My Artifacts with FolderTree nested under it.
+      const personalNav = await screen.findByRole("navigation", {
+        name: "My Artifacts",
+      });
+      expect(
+        within(personalNav).getByRole("link", { name: "My Artifacts" }),
+      ).toBeInTheDocument();
+      await within(personalNav).findByRole("link", { name: "Q4 Launch" });
+
+      // Shared spaces section is labeled "Team folders" instead of "Spaces".
+      const teamNav = screen.getByRole("navigation", { name: "Team folders" });
+      expect(within(teamNav).getByText("Team folders")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Spaces" }),
+      ).not.toBeInTheDocument();
+
+      // One-time dismissible transition banner renders on Library.
+      const bannerTitle = await screen.findByText(
+        "Spaces are now team folders",
+      );
+      const status = bannerTitle.closest('[role="status"]');
+      expect(status).not.toBeNull();
+      fireEvent.click(
+        within(status as HTMLElement).getByRole("button", { name: "Dismiss" }),
+      );
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      expect(localStorage.getItem(TEAM_FOLDERS_BANNER_KEY)).toBe("1");
+
+      // Stays dismissed on a fresh mount.
+      cleanup();
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+    });
+
+    it("does not show the Team folders transition banner when the install has no Spaces feature", async () => {
+      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+      enableFolders({ hosted: false });
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByText("Spaces are now team folders"),
+      ).not.toBeInTheDocument();
+    });
+  });
+});

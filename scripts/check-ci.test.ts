@@ -68,6 +68,12 @@ const latestTag = (): string | undefined => {
 const ci = (n: string) => read(`scripts/ci/${n}`);
 // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
 const A_TOK = "${{ secrets.ANALYTICS_TOKEN }}";
+// biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+const Q_KEY = "${{ secrets.QUONFIG_SDK_KEY }}";
+const secretRef = (names: string) =>
+  new RegExp(
+    `secrets(?:\\.(?:${names})\\b|\\[\\s*(?:\\\\?["'])?(?:${names})(?:\\\\?["'])?\\s*\\])`,
+  );
 const RETRY_FLAGS = /--retry \d+ --retry-delay \d+ --retry-max-time \d+/;
 
 describe("ci.yml", () => {
@@ -103,9 +109,19 @@ describe("ci.yml", () => {
     expect(cadence).toContain("statusCheckRollup");
     expect(cadence).toContain("mergeQueue(branch: $branch)");
   });
-  it("test: three shards (server, rest, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
+  it("test: nine shards (server-1..6, rest-1, rest-2, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
     const job = w.jobs["test-shard"];
-    expect(job.strategy.matrix.shard).toEqual(["server", "rest", "cpu"]);
+    expect(job.strategy.matrix.shard).toEqual([
+      "server-1",
+      "server-2",
+      "server-3",
+      "server-4",
+      "server-5",
+      "server-6",
+      "rest-1",
+      "rest-2",
+      "cpu",
+    ]);
     expect(job.strategy["fail-fast"]).toBe(false);
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
     const steps: any[] = job.steps;
@@ -118,6 +134,9 @@ describe("ci.yml", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(suite.env.TEST_SHARD).toBe("${{ matrix.shard }}");
     expect(suite.if).toContain("steps.ro.outputs.release_only != 'true'");
+    const hermes = steps.find((s) => s.id === "hermes");
+    expect(hermes.if).toContain("matrix.shard == 'rest-2'");
+    expect(hermes.if).toContain("steps.ro.outputs.release_only != 'true'");
     expect(steps.some((s) => s.run === "pnpm test")).toBe(false);
     // test:cpu runs only in its own shard, never after another suite.
     expect(JSON.stringify(steps)).not.toContain("test:cpu");
@@ -1089,11 +1108,55 @@ describe("deploy-staging.yml", () => {
     const o = s.findIndex((x: Step) =>
       (x.run ?? "").includes("staging-analytics-token.sh outcome"),
     );
-    expect(o).toBe(s.length - 1);
+    expect(o).toBe(s.length - 2);
     expect(s[o].env).toEqual({
       ANALYTICS_OUTCOME: "${{ needs.deploy.outputs.analytics }}",
     });
     const sh = ci("staging-analytics-token.sh");
+    expect(sh).toContain("::error::");
+    expect(sh).toContain('>>"$out"');
+  });
+  it("sets QUONFIG_SDK_KEY after deploy and before smoke, step-scoped", () => {
+    const steps = w.jobs.deploy.steps as Step[];
+    const q = idx("deploy", "staging-quonfig-sdk-key.sh");
+    expect(q).toBeGreaterThan(idx("deploy", "wrangler deploy"));
+    expect([w.jobs.smoke.needs].flat()).toContain("deploy");
+    expect(steps[q]["working-directory"]).toBe("apps/server");
+    expect(steps[q].env).toEqual({
+      QUONFIG_SDK_KEY: Q_KEY,
+    });
+    const scoped = steps.filter((s: Step) =>
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+    );
+    expect(scoped).toHaveLength(1);
+    expect(JSON.stringify(w.jobs.deploy.env)).not.toContain("QUONFIG");
+    expect(
+      secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(w.jobs.smoke)),
+    ).toBe(false);
+    const sh = ci("staging-quonfig-sdk-key.sh");
+    expect(sh).toContain('printf %s "$trimmed" | env -u QUONFIG_SDK_KEY');
+    expect(sh).toContain(
+      "wrangler secret put QUONFIG_SDK_KEY -c wrangler.staging.jsonc --env staging",
+    );
+    expect(sh).not.toMatch(/echo[^\n]*\$\{?(QUONFIG_SDK_KEY|trimmed)/);
+    expect(sh).not.toMatch(/set -[a-z]*x/);
+  });
+  it("a failed QUONFIG_SDK_KEY put still runs smoke, then fails the run", () => {
+    const steps = w.jobs.deploy.steps as Step[];
+    const q = steps[idx("deploy", "staging-quonfig-sdk-key.sh")];
+    expect(q.id).toBe("quonfig");
+    expect(w.jobs.deploy.outputs?.quonfig).toBe(
+      "${{ steps.quonfig.outputs.quonfig }}",
+    );
+    const s = w.jobs.smoke.steps as Step[];
+    const o = s.findIndex((x: Step) =>
+      (x.run ?? "").includes("staging-quonfig-sdk-key.sh outcome"),
+    );
+    expect(o).toBe(s.length - 1);
+    expect(s[o].env).toEqual({
+      QUONFIG_OUTCOME: "${{ needs.deploy.outputs.quonfig }}",
+    });
+    const sh = ci("staging-quonfig-sdk-key.sh");
     expect(sh).toContain("::error::");
     expect(sh).toContain('>>"$out"');
   });
@@ -1662,6 +1725,7 @@ describe("prod and staging tokens never cross", () => {
         "CLOUDFLARE_ACCOUNT_ID",
         "OA_OWNER_EMAIL",
         "PROD_CLOUDFLARE_API_TOKEN",
+        "QUONFIG_SDK_KEY",
       ]);
     });
     it("passes ANALYTICS_TOKEN to the setup step only", () => {
@@ -1672,6 +1736,15 @@ describe("prod and staging tokens never cross", () => {
         "bash scripts/ci/prod-setup.sh install",
       ]);
       expect(withA[0]?.env?.ANALYTICS_TOKEN).toBe(A_TOK);
+    });
+    it("passes QUONFIG_SDK_KEY to the setup step only", () => {
+      const withQ = steps.filter((s) =>
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+      );
+      expect(withQ.map((s) => s.run)).toEqual([
+        "bash scripts/ci/prod-setup.sh install",
+      ]);
+      expect(withQ[0]?.env?.QUONFIG_SDK_KEY).toBe(Q_KEY);
     });
   });
   // #2543: the release deploys wait for publish-npm but never depend on its
@@ -1868,6 +1941,18 @@ describe("prod and staging tokens never cross", () => {
         if (n !== "deploy-prod")
           expect(JSON.stringify(j), n).not.toContain("ANALYTICS_TOKEN");
     });
+    it("passes QUONFIG_SDK_KEY to the upgrade step only", () => {
+      const withQ = steps.filter((s) =>
+        secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(s)),
+      );
+      expect(withQ.map((s) => s.run)).toEqual([
+        "bash scripts/ci/prod-setup.sh upgrade",
+      ]);
+      expect(withQ[0]?.env?.QUONFIG_SDK_KEY).toBe(Q_KEY);
+      for (const [n, j] of Object.entries(w.jobs))
+        if (n !== "deploy-prod")
+          expect(JSON.stringify(j), n).not.toContain("QUONFIG_SDK_KEY");
+    });
     it("deploy-landing stays independent of deploy-prod", () => {
       expect(w.jobs["deploy-landing"].needs).toEqual(["release-please"]);
       expect(JSON.stringify(w.jobs["deploy-landing"])).not.toContain(
@@ -1875,24 +1960,48 @@ describe("prod and staging tokens never cross", () => {
       );
     });
   });
-  const secretInRun = (run: string) => /secrets\.ANALYTICS_TOKEN/.test(run);
-  it("the run: check catches any spacing", () => {
+  const secretInRun = (run: string) =>
+    secretRef("ANALYTICS_TOKEN|QUONFIG_SDK_KEY").test(run);
+  it("the run: and step-scope checks catch dot and bracket notation with any spacing", () => {
     for (const r of [
       "echo ${{secrets.ANALYTICS_TOKEN}}",
       "echo ${{ secrets.ANALYTICS_TOKEN }}",
       "echo ${{   secrets.ANALYTICS_TOKEN\t}}",
+      "echo ${{secrets[ANALYTICS_TOKEN]}}",
+      'echo ${{ secrets["ANALYTICS_TOKEN"] }}',
+      "echo ${{ secrets['ANALYTICS_TOKEN'] }}",
+      "echo ${{secrets.QUONFIG_SDK_KEY}}",
+      "echo ${{ secrets.QUONFIG_SDK_KEY }}",
+      "echo ${{   secrets.QUONFIG_SDK_KEY\t}}",
+      "echo ${{secrets[QUONFIG_SDK_KEY]}}",
+      'echo ${{ secrets["QUONFIG_SDK_KEY"] }}',
+      "echo ${{ secrets['QUONFIG_SDK_KEY'] }}",
+      'echo ${{ secrets[ "QUONFIG_SDK_KEY" ] }}',
     ])
       expect(secretInRun(r), r).toBe(true);
+    for (const step of [
+      { env: { K: "${{ secrets.QUONFIG_SDK_KEY }}" } },
+      { env: { K: "${{ secrets[QUONFIG_SDK_KEY] }}" } },
+      { env: { K: '${{ secrets["QUONFIG_SDK_KEY"] }}' } },
+      { env: { K: "${{ secrets['QUONFIG_SDK_KEY'] }}" } },
+    ])
+      expect(secretRef("QUONFIG_SDK_KEY").test(JSON.stringify(step))).toBe(
+        true,
+      );
     expect(secretInRun("bash x.sh")).toBe(false);
   });
-  it("ANALYTICS_TOKEN never appears in run: text or workflow/job env", () => {
+  it("ANALYTICS_TOKEN and QUONFIG_SDK_KEY never appear in run: text or workflow/job env", () => {
     for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
       const y = parse(readFileSync(join(dir, f), "utf8"));
       expect(JSON.stringify(y.env ?? {}), f).not.toContain("ANALYTICS");
+      expect(JSON.stringify(y.env ?? {}), f).not.toContain("QUONFIG");
       // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
       for (const [n, j] of Object.entries(y.jobs ?? {}) as [string, any][]) {
         expect(JSON.stringify(j.env ?? {}), `${f} ${n}`).not.toContain(
           "ANALYTICS",
+        );
+        expect(JSON.stringify(j.env ?? {}), `${f} ${n}`).not.toContain(
+          "QUONFIG",
         );
         for (const st of j.steps ?? [])
           expect(secretInRun(st.run ?? ""), `${f} ${n}`).toBe(false);

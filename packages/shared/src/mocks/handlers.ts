@@ -27,12 +27,14 @@ import {
   AwayRoleActionSchema,
   BUS_LINK_MAX,
   BUS_LINKS_PER_NAMESPACE,
+  type BusClearedRole,
   type BusLink,
   BusLinkPutSchema,
   type BusRole,
   type BusRoleProposal,
   BusRoleProposalDecideSchema,
   BusRolePutSchema,
+  BusRolesClearedAcknowledgeSchema,
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
@@ -48,8 +50,10 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
+import type { RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
+import type { SignInMethod } from "../hosted/auth.js";
 import { artifactCan } from "../hosted/core.js";
 import {
   SPACE_NAME_RESERVED_MESSAGE,
@@ -115,6 +119,7 @@ import {
 } from "../sniff.js";
 import { createAgentAsksMock } from "./agent-asks.js";
 import { createCommentMock } from "./comments.js";
+import { createEsigningMock, type EsigningMockOptions } from "./esigning.js";
 import type { ArtifactEventsMock } from "./events.js";
 import {
   BUS_FIXTURE_NOW,
@@ -122,6 +127,7 @@ import {
   fixtures,
   welcomeFixture,
 } from "./fixtures.js";
+import { createFolderMock } from "./folders.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
 import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
@@ -147,6 +153,12 @@ export type MockOptions = {
   picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentMatrix?: boolean;
+  /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
+  commentBarsAs?: string;
+  /** #3798: with `commentDeciders`, also seed the "everyone signs off: waiting" card. */
+  commentSignoffWaiting?: boolean;
+  commentSignoffViewers?: boolean;
   /** #2511: seed asks in each withdrawn state on "Landing page". */
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
@@ -229,6 +241,12 @@ export type MockOptions = {
   passkeys?: PasskeyMockState;
   /** #2619: initial GitHub App and connected repositories state. */
   github?: GithubMockOptions;
+  /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
+  flags?: Partial<RuntimeFlags> & Record<string, boolean>;
+  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
+  seedFolders?: boolean;
+  /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
+  esigning?: boolean | EsigningMockOptions;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -445,11 +463,39 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const { latencyMs = 0, quotaExceeded = false, plan = "free" } = opts;
   const f = structuredClone(fixtures);
   const me = f.me;
+  let signInMethods: SignInMethod[] = [
+    {
+      provider: "google",
+      linkedAt: "2026-10-01T12:00:00.000Z",
+      current: true,
+      usable: true,
+      removable: true,
+    },
+    ...(opts.emailEnabled === false
+      ? []
+      : [
+          {
+            provider: "email" as const,
+            linkedAt: null,
+            current: false,
+            usable: true,
+            removable: false,
+          },
+        ]),
+  ];
   if (opts.emailEnabled !== undefined)
     me.instance.emailEnabled = opts.emailEnabled;
   me.instance.plan = plan;
   if (opts.docs) me.instance.docs = opts.docs;
   if (opts.update !== undefined) me.instance.update = opts.update;
+  if (opts.flags) me.flags = { ...me.flags, ...opts.flags };
+  const esigningFlagOn = Boolean(
+    opts.esigning ||
+      (me.flags as Record<string, boolean> | undefined)?.["artifacts.esigning"],
+  );
+  if (esigningFlagOn) {
+    (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
+  }
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -589,6 +635,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         : a,
     );
   let busRoles: BusRole[] = opts.bus ? f.busRoles.map(at) : [];
+  const busClearedRoles: BusClearedRole[] = opts.bus
+    ? f.busClearedRoles.map(at)
+    : [];
+  let busClearedAcknowledged = false;
   let busLinks: BusLink[] = opts.bus ? f.busLinks.map(at) : [];
   let busRoleProposals: BusRoleProposal[] = opts.bus
     ? f.busRoleProposals.map((p) => ({
@@ -625,8 +675,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         name: agent.name,
         agentId: agent.id,
         holderName: agent.name,
+        holderLinked: Boolean(agent.linked),
         autoName: true,
         vacant: gone,
+        lastHolderName: null,
+        freedAt: null,
         ...(gone ? { awayHolder: true as const } : {}),
         setAt: agent.updatedAt,
       });
@@ -985,6 +1038,33 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         isAnon,
       })
     : null;
+  const folders =
+    h?.folders ??
+    createFolderMock({
+      meId: () => me.user.id,
+      err,
+      body,
+      isAnon,
+      cap: () => me.auth?.cap ?? null,
+      spacesOn: false,
+      space: (id) =>
+        id === me.user.id
+          ? { id: me.user.id, kind: "personal", name: "Personal" }
+          : undefined,
+      roleIn: () => null,
+      artifacts,
+      hidden: () => false,
+    });
+  // #1499: a folder's pages are filtered and decorated as the flat list's items.
+  folders.bind({
+    decorate: withShareCount,
+    filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
+  });
+  if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
+    folders.seedDemo(
+      (me.spaces ?? []).filter((s) => s.kind === "shared").map((s) => s.id),
+    );
+  }
 
   const pre: HttpHandler[] = [
     http.all("*/api/v1/*", async ({ request }) => {
@@ -1046,6 +1126,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedPicturedAsks: opts.picturedAsks,
     seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedMatrix: opts.commentMatrix,
+    seedBarsAs: opts.commentBarsAs,
+    seedSignoffWaiting: opts.commentSignoffWaiting,
+    seedSignoffViewers: opts.commentSignoffViewers,
     seedDecisions: opts.commentDecisions,
     seedWithdrawn: opts.commentWithdrawn,
     passkeyMode: opts.commentPasskey,
@@ -1080,13 +1164,30 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     err,
     askOpen: commentMock.askOpen,
   });
+  const esigningMock = createEsigningMock({
+    enabled: esigningFlagOn,
+    options: typeof opts.esigning === "object" ? opts.esigning : undefined,
+    getCaller: () => ({
+      id: me.user.id,
+      email: me.user.email,
+      name: me.user.name ?? me.user.email,
+      authMethod: "magic_link",
+    }),
+    getArtifact: (id) => {
+      const a = artifacts.find((x) => x.id === id);
+      return a
+        ? { id: a.id, title: a.title, currentVersion: a.currentVersion }
+        : undefined;
+    },
+  });
   return [
     ...pre,
     ...forYouMock.handlers,
     ...(agentAsksMock?.handlers ?? []),
-    ...(h?.handlers ?? []),
+    ...(h?.handlers ?? folders.handlers),
     ...passkeyMock.handlers,
     ...githubMock.handlers,
+    ...esigningMock.handlers,
     ...commentMock.handlers,
     // #2512: with a For you variant, Me carries the inbox counts for the bell.
     http.get("*/api/v1/me", () => {
@@ -1096,6 +1197,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #3087 slice 7: the caller's own sign-in methods.
+    http.get(`*${R.meSignInMethods}`, () =>
+      HttpResponse.json({ methods: signInMethods }),
+    ),
+    http.delete("*/api/v1/me/sign-in-methods/:provider", ({ params }) => {
+      const provider = String(params.provider);
+      const target = signInMethods.find(
+        (m) => m.provider === provider && m.linkedAt !== null,
+      );
+      if (!target) return notFound();
+      if (!target.removable)
+        return err(
+          "conflict",
+          "Your organization manages this Google sign-in. Ask an admin to change it.",
+          { reason: "directory_managed" },
+        );
+      const remainingUsable = signInMethods.filter(
+        (m) => m.provider !== provider && m.usable,
+      );
+      if (remainingUsable.length === 0)
+        return err("conflict", "You cannot remove your only sign-in method", {
+          reason: "last_method",
+        });
+      signInMethods = signInMethods.filter((m) => m.provider !== provider);
+      return HttpResponse.json({ signedOut: true });
+    }),
     http.patch("*/api/v1/me", async ({ request }) => {
       const r = await body(request, MePatchSchema);
       if (r.error) return r.error;
@@ -1253,6 +1380,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const was = busRoles.find(
         (x) => x.namespace === namespace && x.name === name,
       );
+      const conflict =
+        agentId === null
+          ? undefined
+          : busRoles.find(
+              (x) => x.agentId === agentId && !x.autoName && x !== was,
+            );
       const role: BusRole = {
         id: was?.id ?? newId(),
         namespace,
@@ -1260,10 +1393,76 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         agentId,
         holderName: holder?.name ?? null,
         vacant: holder === null,
+        lastHolderName: holder === null ? (was?.holderName ?? null) : null,
+        freedAt: holder === null ? iso() : null,
         setAt: iso(),
       };
-      busRoles = [...busRoles.filter((x) => x !== was), role];
+      busRoles = [
+        ...busRoles
+          .filter((x) => x !== was)
+          .map((x) =>
+            x === conflict
+              ? {
+                  ...x,
+                  agentId: null,
+                  holderName: null,
+                  vacant: true,
+                  lastHolderName: conflict.holderName,
+                  freedAt: iso(),
+                  setAt: iso(),
+                }
+              : x,
+          ),
+        role,
+      ];
       return HttpResponse.json({ role });
+    }),
+    // #3933: cleared auto-name roles banner — list, acknowledge, restore, dismiss.
+    http.get(`*${R.busRolesCleared}`, () =>
+      HttpResponse.json({
+        cleared: busClearedRoles.filter(
+          (c) => c.restoredAt === null && c.dismissedAt === null,
+        ),
+        acknowledged: busClearedAcknowledged,
+        live: opts.bus === true,
+      }),
+    ),
+    http.post(`*${R.busRolesClearedAcknowledge}`, async ({ request }) => {
+      const r = await body(request, BusRolesClearedAcknowledgeSchema);
+      if (r.error) return r.error;
+      busClearedAcknowledged = r.data.acknowledged;
+      return noContent();
+    }),
+    http.post(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (!c || c.restoredAt !== null) return err("not_found", "Not found");
+      c.restoredAt = iso();
+      const holder = c.holderId
+        ? busAgents.find(
+            (a) =>
+              a.id === c.holderId &&
+              a.state === "live" &&
+              (a.namespace === c.namespace || a.global),
+          )
+        : undefined;
+      const role: BusRole = {
+        id: newId(),
+        namespace: c.namespace,
+        name: c.name,
+        agentId: holder?.id ?? null,
+        holderName: holder?.name ?? null,
+        vacant: !holder,
+        lastHolderName: holder ? null : c.holderName,
+        freedAt: holder ? null : c.clearedAt,
+        setAt: iso(),
+      };
+      busRoles = [...busRoles, role];
+      return HttpResponse.json({ role });
+    }),
+    http.delete(`*${R.busRolesCleared}/:id`, ({ params: p }) => {
+      const c = busClearedRoles.find((x) => x.id === p.id);
+      if (c) c.dismissedAt = iso();
+      return noContent();
     }),
     // #3132: the handover card's answer. Yes re-points the role, No refuses; either way the card leaves.
     http.post(
@@ -1350,6 +1549,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
+      // #1499: one folder's direct children, folders then pages.
+      if (p.data.folderId !== undefined)
+        return folders.list(
+          p.data.folderId,
+          request,
+          q.get("spaceId") ?? undefined,
+        );
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       return paginate(
@@ -1374,8 +1580,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (r.error) return r.error;
       const refused = formatRefusal(r.data);
       if (refused) return refused;
+      // A page the caller cannot see answers like a missing id (the server's
+      // create mode: no oracle for ids, with or without a spaceId or folderId).
       const existing = r.data.id
-        ? artifacts.find((a) => a.id === r.data.id)
+        ? artifacts.find((a) => a.id === r.data.id && !h?.hidden(a.id))
         : undefined;
       const placed = h?.checkPublish(r.data, existing);
       if (placed instanceof Response) return placed;
@@ -1441,6 +1649,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       artifacts.unshift(a);
       reserved.delete(a.id);
       h?.placeNew(a, placed?.space ?? null);
+      if (placed?.folderId) folders.file(a.id, placed.folderId);
+      else if (!h && r.data.folderId) folders.file(a.id, r.data.folderId);
       versions[a.id] = [];
       return publishTo(a, r.data, true);
     }),
@@ -1484,7 +1694,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         const srcVer = (versions[src.id] ?? []).find((x) => x.version === vNum);
         if (!srcVer) return notFound();
         const placed = h?.checkPublish(
-          { spaceId: r.data.spaceId } as z.infer<typeof PublishInputSchema>,
+          { spaceId: r.data.spaceId, folderId: r.data.folderId } as z.infer<
+            typeof PublishInputSchema
+          >,
           undefined,
         );
         if (placed instanceof Response) return placed;
@@ -1522,6 +1734,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         };
         artifacts.unshift(copy);
         h?.placeNew(copy, placed?.space ?? null);
+        if (h && placed?.folderId) h.folders.file(id, placed.folderId);
         versions[id] = [
           {
             ...srcVer,
@@ -1718,13 +1931,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             return notFound();
           if (chatAgent === null) chatBindings.delete(a.id);
           else {
-            if (
-              !busAgents.some(
-                (agent) => agent.linked && agent.id === chatAgent,
-              ) &&
-              !busRoles.some((role) => `role:${role.id}` === chatAgent)
-            )
-              return badRequest("Choose one of your agents or roles");
+            if (chatAgent.startsWith("role:")) {
+              const role = busRoles.find((r) => `role:${r.id}` === chatAgent);
+              if (!role)
+                return badRequest("Choose one of your agents or roles");
+              const holder = role.agentId
+                ? busAgents.find((agent) => agent.id === role.agentId)
+                : undefined;
+              const holderLinked =
+                role.holderLinked !== undefined
+                  ? role.holderLinked
+                  : holder
+                    ? Boolean(holder.linked)
+                    : true;
+              if (role.agentId && !holderLinked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            } else {
+              const agent = busAgents.find((x) => x.id === chatAgent);
+              if (!agent)
+                return badRequest("Choose one of your agents or roles");
+              if (!agent.linked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            }
             chatBindings.set(a.id, chatAgent);
           }
         }
@@ -1760,7 +1992,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       }, "owner"),
     ),
     // R.trash: what the caller may restore, newest deletedAt first.
-    http.get("*/api/v1/trash", ({ request }) => {
+    http.get("*/api/v1/trash", async ({ request }) => {
       if (isAnon(request))
         return err("unauthorized", "Authentication required");
       const q = new URL(request.url).searchParams;
@@ -1807,7 +2039,40 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      return paginate(items, q);
+      const foldersOn = Boolean(opts.flags?.["folders.enabled"]);
+      const trashedFolders = foldersOn
+        ? folders.trashedFolders(spaceId)
+        : undefined;
+      const folderCursor = q.get("folderCursor");
+      const artifactCursor = q.get("cursor");
+      const pageJson =
+        foldersOn && folderCursor && !artifactCursor
+          ? { items: [] as TrashItem[], nextCursor: null as string | null }
+          : ((await paginate(items, q).json()) as {
+              items: TrashItem[];
+              nextCursor: string | null;
+            });
+      if (!foldersOn) return HttpResponse.json(pageJson);
+      const limit = p.data.limit;
+      const allFolders = trashedFolders ?? [];
+      if (artifactCursor && !folderCursor) {
+        return HttpResponse.json({
+          ...pageJson,
+          folders: [],
+          nextFolderCursor: null,
+        });
+      }
+      const startIdx = folderCursor
+        ? Math.max(0, Number.parseInt(folderCursor, 10) || 0)
+        : 0;
+      const folderPage = allFolders.slice(startIdx, startIdx + limit);
+      const nextFolderCursor =
+        startIdx + limit < allFolders.length ? String(startIdx + limit) : null;
+      return HttpResponse.json({
+        ...pageJson,
+        folders: folderPage,
+        nextFolderCursor,
+      });
     }),
     http.post(`${A}/undelete`, ({ params }) => {
       const a = artifacts.find((x) => x.id === params.id);
@@ -1817,7 +2082,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const managed = typeof scope === "function" ? scope(a) : null;
       const sharedSpace = a.space !== undefined && a.space.kind === "shared";
       if (h && sharedSpace ? !managed : !full(a)) return notFound();
+      // #1499: a page in a trashed folder comes back with the folder, never alone.
+      if (a.deletedAt !== null) {
+        const refused = folders.undeleteRefusal(a.id);
+        if (refused) return refused;
+      }
       a.deletedAt = null;
+      (a as { deletedVia?: string }).deletedVia = undefined;
       return HttpResponse.json(a);
     }),
     http.get(
@@ -2021,8 +2292,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     ),
     http.get(
       `${A}/shares`,
-      withArt((a) =>
-        HttpResponse.json(
+      withArt((a, { request }) => {
+        if (new URL(request.url).searchParams.get("inherited") === "1")
+          return folders.artifactInheritedShares(a.id, request);
+        return HttpResponse.json(
           (shares[a.id] ?? []).map((s) =>
             h
               ? {
@@ -2032,8 +2305,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
                 }
               : s,
           ),
-        ),
-      ),
+        );
+      }),
     ),
     http.put(
       `${A}/shares`,
@@ -2140,18 +2413,28 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!parsed.success)
         return err("bad_request", "Invalid query", parsed.error.issues);
       const filters = parsed.data;
-      const inSpace = filters.spaceId
-        ? h?.listScope("space", filters.spaceId)
-        : null;
+      // #1499: the folder's whole subtree (404 for a folder the caller cannot
+      // open, 400 for another space). The folder fixes the space and the
+      // scope is all, as on the server: no space or scope filter then.
+      const inFolder =
+        filters.folderId !== undefined
+          ? folders.subtreePages(filters.folderId, filters.spaceId)
+          : null;
+      if (inFolder instanceof Response) return inFolder;
+      const inSpace =
+        filters.spaceId && !inFolder
+          ? h?.listScope("space", filters.spaceId)
+          : null;
       if (inSpace instanceof Response) return inSpace;
       const scope = filters.scope ?? "all";
-      const inScope = h?.listScope(scope, filters.spaceId);
+      const inScope = inFolder ? null : h?.listScope(scope, filters.spaceId);
       if (inScope instanceof Response) return inScope;
-      const criteria = inScope ? withScope(q, "all") : q;
+      const criteria = inScope || inFolder ? withScope(q, "all") : q;
       const hits = artifacts
         .filter(
           (a) =>
             !h?.hidden(a.id) &&
+            (!inFolder || inFolder.has(a.id)) &&
             (!inSpace || inSpace(a.space)) &&
             (!inScope || inScope(a.space)) &&
             matches(a, criteria),
@@ -2250,6 +2533,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         createdAt: iso(),
         lastUsedAt: null,
         versionsPublished: 0,
+        scope: r.data.scope ?? "full",
       };
       tokens.push(t);
       return HttpResponse.json({ ...t, token: newPat() }, { status: 201 });
