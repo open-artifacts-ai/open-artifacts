@@ -40,10 +40,12 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
         proof,
         i.messageId,
         undefined,
-        {
-          userId: t.user.id,
-          identityId: t.agentNow()?.identity?.identityId,
-        },
+        t.tokenScope === "read"
+          ? undefined
+          : {
+              userId: t.user.id,
+              identityId: t.agentNow()?.identity?.identityId,
+            },
         t.exec,
       );
       return ok(`Read ${chat.messages.length} chat messages.`, chat);

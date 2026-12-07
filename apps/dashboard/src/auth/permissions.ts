@@ -2,7 +2,6 @@ import {
   type AccessLevel,
   type ArtifactSummary,
   type Me,
-  MeSchema,
   R,
   shareRoleLabel,
 } from "@oa/shared";
@@ -12,6 +11,7 @@ import {
   type ArtifactCan,
   type CapReason,
   canOf,
+  DashboardMeSchema,
   type FeatureFlag,
   features,
   type InstanceDirectory,
@@ -54,7 +54,7 @@ export const isSoloPaused = (me: Me | null | undefined) => {
 export function useHosted(): Hosted {
   const q = useQuery({
     queryKey: qk.me,
-    queryFn: ({ signal }) => api.get(R.me, MeSchema, signal),
+    queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
     enabled: false,
   });
   const anon = q.error instanceof ApiClientError && q.error.status === 401;

@@ -64,6 +64,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "comments.page_chat": false,
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": false,
+      "auth.readonly_tokens": false,
     });
   });
 

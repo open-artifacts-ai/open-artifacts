@@ -9,7 +9,12 @@ export const ANCHOR_LIMITS = {
   path: 256,
   contentHash: 128,
   elementLabel: 160,
+  blockId: 96,
 } as const;
+
+/** Safe, deterministic or author-supplied block anchor ID (`data-oa-id`). */
+export const BLOCK_ID_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
+export const blockIdSchema = z.string().regex(BLOCK_ID_RE);
 
 const version = z.number().int().min(1);
 const unit = z.number().min(0).max(1);
@@ -31,6 +36,8 @@ const textAnchorBaseShape = {
   exact: z.string().min(1).max(ANCHOR_LIMITS.exact),
   prefix: z.string().max(ANCHOR_LIMITS.context),
   suffix: z.string().max(ANCHOR_LIMITS.context),
+  /** Optional stable block anchor ID (`data-oa-id`) for fallback across v1 -> v2 edits (#3999). */
+  blockId: blockIdSchema.optional(),
 };
 export const textAnchorSchema = z.strictObject({
   ...textAnchorBaseShape,

@@ -226,6 +226,11 @@ const WIDENS: Readonly<Record<string, string>> = {
   // is lost. (Only a restore and the publish of a new page may be listed here.)
   "page-reads/folders-lifecycle.ts:restoreFolder":
     "a restore brings access back",
+  // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
+  // its WHERE clause so restricted members don't crowd out eligible editors;
+  // it writes nothing (getUsers/accessLevels still authorize every candidate).
+  "services/mention-candidates.ts:mentionCandidates":
+    "a read: filters restricted members from the all-members candidate scan",
 };
 
 /** Exempt from the scan: the primitives themselves. */

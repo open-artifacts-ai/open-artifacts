@@ -58,6 +58,9 @@ export const SHAPE = {
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
+  memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
+  memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
+  memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -878,7 +881,8 @@ export const RULES: Record<string, Rule> = {
         space_id: u.id,
         parent_id: depth > 1 ? `fld-${i - 1}` : null,
         name: `folder ${i}`,
-        kind: "normal",
+        // The depth-2 folder of each chain is sealed, as memory_projects binds only those (#1218).
+        kind: depth === 2 ? "sealed" : "normal",
         depth,
         created_by: u.id,
         created_at: at,
@@ -898,6 +902,46 @@ export const RULES: Record<string, Rule> = {
         folder_id: `fld-${f}`,
         ancestor_id: `fld-${f - k}`,
         distance: k,
+      };
+    },
+  },
+  // #1218: a project key per sealed folder (the depth-2 folder of each chain),
+  // bound to the folder's own owner.
+  memory_projects: {
+    rows: (c) =>
+      Math.min(c.count("memory_projects"), Math.floor(c.count("folders") / 4)),
+    row(i, c) {
+      const f = i * 4 + 1;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1218: the byte total of each bound folder, under the cap.
+  memory_scopes: {
+    rows: (c) => Math.min(c.count("memory_scopes"), c.count("memory_projects")),
+    row(i, c) {
+      const f = i * 4 + 1;
+      if (f >= c.count("folders")) return null;
+      return { folder_id: `fld-${f}`, bytes: (i * 97) % 25_600 };
+    },
+  },
+  // #1218: a forget reason per member; the artifact id has no foreign key.
+  memory_forgets: {
+    rows: (c) => c.count("memory_forgets"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        artifact_id: `forgot-${i}`,
+        user_id: u.id,
+        reason: `seed reason ${i}`,
+        at: c.time(),
       };
     },
   },

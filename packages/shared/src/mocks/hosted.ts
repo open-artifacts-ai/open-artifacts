@@ -120,8 +120,8 @@ export type HostedMockOptions = {
   mode?: "access" | "direct";
   /** A self-hosted install (AuthProviders.hosted and Me.instance.hosted false); default false (hosted). */
   selfHosted?: boolean;
-  /** Direct-mode providers (default both). */
-  providers?: ("google" | "email")[];
+  /** Direct-mode providers (default google + email). */
+  providers?: ("google" | "microsoft" | "github" | "apple" | "email")[];
   /** Code requests need a Turnstile token (default false). Token "fail" is refused. */
   turnstile?: boolean;
   tier?: Tier | null;
@@ -1069,6 +1069,30 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
                     id: "google" as const,
                     start: "/auth/login/google",
                     domains: [MOCK_DOMAIN],
+                  },
+                ]
+              : []),
+            ...(providerIds.includes("microsoft")
+              ? [
+                  {
+                    id: "microsoft" as const,
+                    start: "/auth/login/microsoft",
+                  },
+                ]
+              : []),
+            ...(providerIds.includes("github")
+              ? [
+                  {
+                    id: "github" as const,
+                    start: "/auth/login/github",
+                  },
+                ]
+              : []),
+            ...(providerIds.includes("apple")
+              ? [
+                  {
+                    id: "apple" as const,
+                    start: "/auth/login/apple",
                   },
                 ]
               : []),

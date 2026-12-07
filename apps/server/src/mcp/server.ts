@@ -6,10 +6,11 @@ import {
   mcpBodyLimit,
   mcpTooLargeMessage,
   QUOTA_MESSAGE,
+  type TokenScope,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
-import { enforce, TOOL_POLICY } from "../auth/route-policy.js";
+import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
 import {
   ApiError,
@@ -45,7 +46,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
-import { WRITE_TOOLS } from "./write-tools.js";
+import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
 export type McpContext = {
   env: Env;
@@ -61,6 +62,8 @@ export type McpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   /** Fill agent.version from the MCP clientInfo.version (OAuth clients). */
   clientVersion?: boolean;
+  /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
+  tokenScope?: TokenScope;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -198,12 +201,24 @@ export function createServer(ctx: McpContext): McpServer {
     agentNow,
   };
   enforceToolPolicy(server, t);
+  enforceReadOnlyToolScope(server, ctx.tokenScope);
   registerArtifactTools(server, t);
   registerDataTools(server, t);
   registerChatTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
+  if (ctx.tokenScope === "read") {
+    const registered = (
+      server as unknown as {
+        _registeredTools: Record<string, { disable: () => void }>;
+      }
+    )._registeredTools;
+    for (const [name, tool] of Object.entries(registered)) {
+      if (!READONLY_TOKEN_TOOLS.has(name)) tool.disable();
+    }
+  }
   server.registerResource(
     "runtime-docs",
     RUNTIME_DOC_URI,
@@ -368,16 +383,82 @@ export function mcpUnauthorized(
   });
 }
 
+/** Chrome extension origin format: 32 lowercase characters in `a`–`p`. */
+const CHROME_EXTENSION_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+
+function normalizeMcpExtensionOrigin(request: Request): Request {
+  const origin = request.headers.get("origin");
+  if (origin && CHROME_EXTENSION_ORIGIN.test(origin)) {
+    const headers = new Headers(request.headers);
+    headers.delete("origin");
+    return new Request(request, { headers });
+  }
+  return request;
+}
+
+/**
+ * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
+ * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
+ * unknown, missing, or newly added tool names.
+ */
+export async function refuseReadOnlyMcpCall(
+  req: Request,
+): Promise<Response | null> {
+  if (req.method !== "POST") return null;
+  let parsed: unknown;
+  try {
+    parsed = await req.clone().json();
+  } catch {
+    return null;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  for (const msg of messages) {
+    if (
+      msg &&
+      typeof msg === "object" &&
+      (msg as { method?: unknown }).method === "tools/call"
+    ) {
+      const params = (msg as { params?: unknown }).params;
+      const toolName =
+        params &&
+        typeof params === "object" &&
+        typeof (params as { name?: unknown }).name === "string"
+          ? (params as { name: string }).name
+          : "";
+      if (!READONLY_TOKEN_TOOLS.has(toolName)) {
+        return errorJson(
+          403,
+          "insufficient_scope",
+          "This API key is read-only and does not allow this tool",
+        );
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Stateless Streamable HTTP handler: a fresh server per request. No CORS (MCP
- * clients aren't browsers); a browser Origin must be the app host.
+ * clients aren't browsers); a browser Origin must be the app host, except for
+ * valid Chrome extension origins (`chrome-extension://<32 a-p chars>`), which
+ * authenticate strictly via Bearer tokens (never cookies).
  */
 export function mcpHandler(env: Env, factory: () => McpServer) {
-  return createMcpHandler(factory, {
+  const base = createMcpHandler(factory, {
     route: MCP_PATH,
     corsOptions: false,
     allowedOriginHostnames: [new URL(`http://${env.APP_HOST}`).hostname],
     maxRequestBodySize: mcpBodyCap(env),
+  });
+  const callable = (request: Request, envArg: Env, ctx: ExecutionContext) =>
+    base(normalizeMcpExtensionOrigin(request), envArg, ctx);
+  const handleFetch: ReturnType<typeof createMcpHandler>["fetch"] = (
+    request,
+    requestOptions,
+  ) => base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
+  return Object.assign(callable, {
+    fetch: handleFetch,
+    notify: base.notify,
   });
 }
 
@@ -461,6 +542,36 @@ const ownReservation = async (
   )
     .bind(id, userId)
     .first()) !== null;
+/**
+ * #3997: defense-in-depth dispatch check for read-only PATs. Wraps
+ * executeToolHandler outside enforceToolPolicy so a read-only token is refused
+ * with insufficient_scope before any policy or DB work runs.
+ */
+function enforceReadOnlyToolScope(
+  server: McpServer,
+  tokenScope: TokenScope | undefined,
+): void {
+  if (tokenScope !== "read") return;
+  const d = server as unknown as Dispatch;
+  const next = d.executeToolHandler.bind(server);
+  d.executeToolHandler = (tool, args, ctx) => {
+    const name = Object.entries(d._registeredTools).find(
+      ([, v]) => v === tool,
+    )?.[0];
+    if (!name || !READONLY_TOKEN_TOOLS.has(name)) {
+      return guard(() =>
+        Promise.reject(
+          new ApiError(
+            "insufficient_scope",
+            "This API key is read-only and does not allow this tool",
+          ),
+        ),
+      );
+    }
+    return next(tool, args, ctx);
+  };
+}
+
 function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   const d = server as unknown as Dispatch;
   const run = d.executeToolHandler.bind(server);
@@ -482,12 +593,7 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
       p = TOOL_POLICY.set_visibility;
     return withAccessCache(async () => {
       try {
-        if (!p)
-          throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
-        const id = (args as { id?: unknown } | undefined)?.id;
-        await enforce(p, t.caller, t.env, () =>
-          typeof id === "string" ? id : "",
-        );
+        await enforceMcpTool(p, name, args, t.caller, t.env);
       } catch (e) {
         return guard(() => Promise.reject(e));
       }

@@ -1,5 +1,105 @@
 # Changelog
 
+## [0.364.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.1...v0.364.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **chat:** prevent picking or saving unlinked role holders in chat agent picker ([#3861](https://github.com/open-artifacts-ai/open-artifacts/issues/3861)) ([#4042](https://github.com/open-artifacts-ai/open-artifacts/issues/4042)) ([465f070](https://github.com/open-artifacts-ai/open-artifacts/commit/465f070cc1617ddf7b08f7e3506190c5226da49f))
+* **comments:** do not show 'No one called' while mention agent list is loading ([#3855](https://github.com/open-artifacts-ai/open-artifacts/issues/3855)) ([#4043](https://github.com/open-artifacts-ai/open-artifacts/issues/4043)) ([f1027f0](https://github.com/open-artifacts-ai/open-artifacts/commit/f1027f014a8da3443fc39cdd59f2a8f686dc0b19))
+
+## [0.364.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.0...v0.364.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** fall back to polling when fs.watch hits EMFILE or ENOSPC ([#4038](https://github.com/open-artifacts-ai/open-artifacts/issues/4038)) ([96a5782](https://github.com/open-artifacts-ai/open-artifacts/commit/96a57820a730b57c5bd1f8c3ea889db7bd798602))
+
+## [0.364.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.1...v0.364.0) (2026-12-07)
+
+
+### Features
+
+* **dashboard:** Sign-in page Microsoft/GitHub/Apple buttons & Settings toggles (Slice 3B) ([#4033](https://github.com/open-artifacts-ai/open-artifacts/issues/4033)) ([9cbc4cf](https://github.com/open-artifacts-ai/open-artifacts/commit/9cbc4cf16d3a48e0c7590356293b488689a49430))
+
+## [0.363.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.0...v0.363.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **test:** use non-base64url token fixtures in directory-broker tests ([#4034](https://github.com/open-artifacts-ai/open-artifacts/issues/4034)) ([cd2e0d9](https://github.com/open-artifacts-ai/open-artifacts/commit/cd2e0d9307e7aaaf74d3b060e2d221d3a7d15f04))
+
+## [0.363.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.1...v0.363.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** stable data-oa-id block-level anchor fallback (Slice 2B) ([#4028](https://github.com/open-artifacts-ai/open-artifacts/issues/4028)) ([ea1f89c](https://github.com/open-artifacts-ai/open-artifacts/commit/ea1f89c3b90692b637ec5362087ade1baa17d233))
+
+## [0.362.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.0...v0.362.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **chat:** open at latest message and stick to bottom on send/reply ([#4032](https://github.com/open-artifacts-ai/open-artifacts/issues/4032)) ([17bc712](https://github.com/open-artifacts-ai/open-artifacts/commit/17bc712aba296ef5a8801ae3fd6112a90c968896))
+
+## [0.362.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.361.0...v0.362.0) (2026-12-06)
+
+
+### Features
+
+* **chrome-extension:** Open Artifacts Chrome Extension (MV3) ([#4012](https://github.com/open-artifacts-ai/open-artifacts/issues/4012)) ([72edd37](https://github.com/open-artifacts-ai/open-artifacts/commit/72edd37b7b28ffbc2a8bce1400b7fa2cf0c48ff8))
+
+## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** wire the memory guard: no general tool or token route writes a memory item ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4024](https://github.com/open-artifacts-ai/open-artifacts/issues/4024)) ([0dcbfa3](https://github.com/open-artifacts-ai/open-artifacts/commit/0dcbfa32cf4c3496532329c6deb8df3a1c4ae7f6))
+
+## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Legal E-Signing host-chrome UI, sign-block parser & Certificate view (Slice 2) ([#4025](https://github.com/open-artifacts-ai/open-artifacts/issues/4025)) ([68b292e](https://github.com/open-artifacts-ai/open-artifacts/commit/68b292eed6f5e139f50552d94b69f4612e65599a))
+
+## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** agents and tokens never list or search memory items ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4023](https://github.com/open-artifacts-ai/open-artifacts/issues/4023)) ([ecb5607](https://github.com/open-artifacts-ai/open-artifacts/commit/ecb5607fb1626d53058e077267d451d0ec04a389))
+
+## [0.358.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.357.0...v0.358.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** UX parity Slice 1 — live agent activity, active-tab suppression, top-3 mentions, drafts & highlight polish ([#4013](https://github.com/open-artifacts-ai/open-artifacts/issues/4013)) ([37af2ef](https://github.com/open-artifacts-ai/open-artifacts/commit/37af2efffd4228e03b625d2292dd0b9a31a19736))
+
+## [0.357.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.356.0...v0.357.0) (2026-12-06)
+
+
+### Features
+
+* **auth:** Microsoft, GitHub and Apple provider adapters and OAuth/OIDC routes ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 2) ([#4008](https://github.com/open-artifacts-ai/open-artifacts/issues/4008)) ([9938096](https://github.com/open-artifacts-ai/open-artifacts/commit/9938096ae95456d04abf61bc8838942c5c0368e7))
+* **auth:** scoped read-only API keys (Slice 1 of [#3997](https://github.com/open-artifacts-ai/open-artifacts/issues/3997)) ([#4010](https://github.com/open-artifacts-ai/open-artifacts/issues/4010)) ([6dd0040](https://github.com/open-artifacts-ai/open-artifacts/commit/6dd0040cbfa9eca0d82ca25a52d3a930df32de3d))
+
+## [0.356.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.355.0...v0.356.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Me -&gt; Sign-in methods UI (Slice 3A) ([#4018](https://github.com/open-artifacts-ai/open-artifacts/issues/4018)) ([c000b13](https://github.com/open-artifacts-ai/open-artifacts/commit/c000b13b06cc591c50eb06d66c30594dc66da1ab))
+
+## [0.355.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.2...v0.355.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** memory store over sealed folders: load, save, forget ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4007](https://github.com/open-artifacts-ai/open-artifacts/issues/4007)) ([1a2e189](https://github.com/open-artifacts-ai/open-artifacts/commit/1a2e18950660f46e3625c71aa02313646b64836f))
+
 ## [0.354.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.1...v0.354.2) (2026-12-06)
 
 

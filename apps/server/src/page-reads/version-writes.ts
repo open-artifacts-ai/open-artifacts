@@ -77,6 +77,17 @@ import { getSettings } from "../services/members.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
+import {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
+import {
+  memoryShapeRefusal,
+  refuseMemoryCaps,
+  refuseMemoryShape,
+  withMemoryShapeGuard,
+} from "./memory-guard-check.js";
 import { materializeNative } from "./native-capture.js";
 import {
   type NativeAuthority,
@@ -452,6 +463,8 @@ export async function publishNative(
   let seen = 0;
   /** `cas` guards the visibility; it may also carry the version (#1216). */
   let visCas = false;
+  /** An existing sealed page keeps main's one-file Memory shape. */
+  let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
@@ -489,6 +502,7 @@ export async function publishNative(
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
+      sealedPage = access.sealed;
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
@@ -617,6 +631,14 @@ export async function publishNative(
   if (!plan && asDoc)
     plan = planFiles(docPlanInput({ ...input, format: "doc" }));
   if (!plan) throw notFound();
+  if (sealedPage) {
+    refuseMemoryShape({
+      format: plan.format,
+      entry: plan.entry,
+      paths: plan.files.map((f) => f.path),
+    });
+    refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
   if (design?.creationId)
     cas = {
       before: [" and native_design = 1 and current_version = 0", []],
@@ -865,8 +887,13 @@ export async function publishNative(
       language: plan.language,
       message: input.message ?? null,
       extra,
-      guard,
-      guardArgs,
+      ...withMemoryShapeGuard(
+        sealedPage,
+        plan.format,
+        plan.entry,
+        guard,
+        guardArgs,
+      ),
       cas,
     }),
   );
@@ -895,7 +922,10 @@ export async function publishNative(
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
   if (visAudit) stmts.push(visAudit);
-  stmts.push(seedSearchStmt(db, id, design ? manifestJson : undefined));
+  stmts.push(
+    seedSearchStmt(db, id, design ? manifestJson : undefined),
+    ...scopeCapStatements(db, id),
+  );
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
   // never writes one.
@@ -970,6 +1000,7 @@ export async function publishNative(
       }
       if (version === undefined) throw e;
     }
+    if (isScopeCap(e)) throw scopeFullRefusal("this version");
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -1010,6 +1041,7 @@ export async function publishNative(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
         ? changed()
@@ -1077,7 +1109,7 @@ export async function restoreVersion(
   if (who.kind !== "user") throw notFound();
   const user = who.user;
   const restoreProof = await authorizePage(env, who, id, "restore");
-  const { artifact } = restoreProof;
+  const { artifact, sealed } = restoreProof;
   if (artifact.nativeDesign === 1) {
     const { requireDesignEnabled } = await import(
       "../services/design-enabled.js"
@@ -1087,6 +1119,7 @@ export async function restoreVersion(
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
+    if (sealed) throw memoryShapeRefusal();
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
@@ -1110,6 +1143,16 @@ export async function restoreVersion(
     >();
   if (!stored) throw notFound();
   const src = { ...stored, format: decodeVersionFormat(stored) };
+  if (sealed) {
+    refuseMemoryShape({
+      format: src.format,
+      entry: src.entry,
+      paths: (JSON.parse(src.manifest) as ManifestEntry[]).map((f) => f.path),
+    });
+    refuseMemoryCaps(
+      JSON.parse(artifact.capabilities || "{}") as Record<string, unknown>,
+    );
+  }
   if (native !== (src.format === "design")) throw notFound();
   if (src.format === "design") {
     const caller = who;
@@ -1208,29 +1251,41 @@ export async function restoreVersion(
     }
   }
   const now = Date.now();
-  const res = await env.DB.batch<{ current_version: number }>([
-    ...allocateVersion(env.DB, {
-      id,
-      now,
-      agent,
-      userId: user.id,
-      format: src.format,
-      entry: src.entry,
-      manifest: src.manifest,
-      language: src.language,
-      message: `Restored v${v}`,
-      guard: writeGuard ? ` and ${writeGuard.sql}` : undefined,
-      guardArgs: writeGuard?.params,
-    }),
-    seedSearchStmt(
-      env.DB,
-      id,
-      src.format === "design" ? src.manifest : undefined,
-      src.format === "design",
-    ),
-  ]);
+  let res: D1Result<{ current_version: number }>[];
+  try {
+    res = await env.DB.batch<{ current_version: number }>([
+      ...allocateVersion(env.DB, {
+        id,
+        now,
+        agent,
+        userId: user.id,
+        format: src.format,
+        entry: src.entry,
+        manifest: src.manifest,
+        language: src.language,
+        message: `Restored v${v}`,
+        ...withMemoryShapeGuard(
+          sealed,
+          src.format,
+          src.entry,
+          writeGuard ? ` and ${writeGuard.sql}` : undefined,
+          writeGuard?.params,
+        ),
+      }),
+      seedSearchStmt(
+        env.DB,
+        id,
+        src.format === "design" ? src.manifest : undefined,
+        src.format === "design",
+      ),
+      ...scopeCapStatements(env.DB, id),
+    ]);
+  } catch (e) {
+    if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
+    throw e;
+  }
   const version = res[0]?.results[0]?.current_version;
-  if (version === undefined) throw notFound();
+  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,

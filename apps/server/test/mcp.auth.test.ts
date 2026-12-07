@@ -113,6 +113,39 @@ describe("MCP auth: PAT", () => {
     expect(r.status).toBe(403);
     expect(r.headers.get("access-control-allow-origin")).toBeNull();
   });
+
+  it("valid chrome-extension:// Origin is allowed on /mcp; malformed extension Origin is rejected 403", async () => {
+    const u = await login(`auth-ext-origin-${tag}@x.com`);
+    const { token } = await createPat(env, u.userId, "ext");
+    const allowed = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    expect(allowed.status).toBe(200);
+
+    const malformed = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          origin: "chrome-extension://not-a-valid-32-char-id",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      }),
+    );
+    expect(malformed.status).toBe(403);
+    expect(malformed.headers.get("access-control-allow-origin")).toBeNull();
+  });
 });
 
 // ------------------------------------------------------------------- OAuth

@@ -273,7 +273,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_user_decisions"),
     (i) =>
       guard(async () => {
-        const result = await listUserDecisions(env, caller, t.agentNow(), i);
+        const result = await listUserDecisions(env, caller, t.agentNow(), i, {
+          excludeMemory: true,
+        });
         return ok(`Found ${result.entries.length} entries.`, result);
       }),
   );

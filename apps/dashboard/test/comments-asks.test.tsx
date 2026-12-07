@@ -1451,6 +1451,37 @@ describe("#2381 deciders on the card", () => {
     }
   });
 
+  it.each([200, 503])(
+    "keeps the pass link hidden when the roster has no eligible editor (HTTP %i)",
+    async (status) => {
+      const t = askThread(
+        {},
+        { to: [me], decider: me, role: "decide", canPass: true },
+      );
+      serveThreads(() => [t]);
+      server.use(
+        http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+          HttpResponse.json({ items: [] }, { status }),
+        ),
+      );
+      mount(viewerPath(OWNED));
+      const c = await col();
+      await waitFor(() =>
+        expect(
+          lastClient
+            .getQueryCache()
+            .findAll({ queryKey: ["pass-candidates"] })
+            .some(
+              (q) => q.state.status === (status === 200 ? "success" : "error"),
+            ),
+        ).toBe(true),
+      );
+      expect(
+        within(c).queryByRole("button", { name: "Not mine to decide" }),
+      ).toBeNull();
+    },
+  );
+
   it("passes to an existing editor on a full ask with an optional reason", async () => {
     const t = askThread(
       {},
@@ -1482,11 +1513,16 @@ describe("#2381 deciders on the card", () => {
       await within(c).findByRole("button", { name: "Not mine to decide" }),
     );
     expect(within(c).getByText(/This ask has ten people/)).toBeInTheDocument();
-    await within(c).findByRole("option", { name: "Sam" });
-    expect(within(c).queryByRole("option", { name: "Maya" })).toBeNull();
-    fireEvent.change(within(c).getByLabelText("New decider"), {
-      target: { value: "sam" },
-    });
+    expect(within(c).queryByPlaceholderText("Search by name")).toBeNull();
+    expect(
+      within(c).queryByRole("combobox", { name: "New decider" }),
+    ).toBeNull();
+    const row = await within(c).findByRole("button", { name: "Sam" });
+    expect(row).toHaveAttribute("aria-pressed", "false");
+    expect(within(c).queryByRole("button", { name: "Maya" })).toBeNull();
+    expect(row.querySelector(".pass-face")).not.toBeNull();
+    fireEvent.click(row);
+    expect(row).toHaveAttribute("aria-pressed", "true");
     fireEvent.change(within(c).getByLabelText("Why (optional)"), {
       target: { value: "Sam owns pricing" },
     });
@@ -1498,6 +1534,109 @@ describe("#2381 deciders on the card", () => {
         expectedMoves: 0,
       }),
     );
+  });
+
+  it("hides 'can weigh in' in the post-pass decider bar once the ask is closed", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: sam,
+        role: "weigh",
+        closed: true,
+        handoffs: [
+          {
+            from: me,
+            to: sam,
+            at: "2026-11-05T10:30:00Z",
+            reason: "Sam owns pricing",
+          },
+        ],
+        answer: {
+          optionId: "a",
+          by: sam,
+          at: "2026-11-05T11:00:00Z",
+          typed: true,
+          yes: false,
+        },
+        picks: [
+          {
+            by: sam,
+            optionId: "a",
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+          },
+        ],
+      },
+    );
+    serveThreads(() => [t]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(await within(c).findByRole("button", { name: /Show$/ }));
+    await waitFor(() => expect(c.querySelector("[data-ask]")).not.toBeNull());
+    expect(within(c).queryByText(/can weigh in/)).toBeNull();
+    expect(c.querySelector(".pass-who")).toBeNull();
+    expect(c.querySelector(".pass-history")).not.toBeNull();
+  });
+
+  it("keeps the open pass picker mounted on background refetch error and styles errors", async () => {
+    const t = askThread(
+      {},
+      {
+        to: [me, sam],
+        decider: me,
+        role: "decide",
+        canPass: true,
+      },
+    );
+    serveThreads(() => [t]);
+    let failCandidates = false;
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        failCandidates
+          ? HttpResponse.json({ message: "Too many searches" }, { status: 429 })
+          : HttpResponse.json({ items: [sam] }),
+      ),
+      http.post(`*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`, () =>
+        HttpResponse.json(
+          { error: { code: "bad_request", message: "Could not pass ask" } },
+          { status: 400 },
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    const passBtn = within(c).getByRole("button", { name: "Pass on" });
+    expect(passBtn).toBeDisabled();
+
+    fireEvent.click(await within(c).findByRole("button", { name: "Sam" }));
+    fireEvent.change(within(c).getByLabelText("Why (optional)"), {
+      target: { value: "Sam owns pricing" },
+    });
+
+    // Simulate a background refetch failure while the picker is open.
+    failCandidates = true;
+    await lastClient.invalidateQueries({ queryKey: ["pass-candidates"] });
+    await waitFor(() =>
+      expect(
+        lastClient
+          .getQueryCache()
+          .findAll({ queryKey: ["pass-candidates"] })
+          .some((q) => q.state.status === "error"),
+      ).toBe(true),
+    );
+    expect(within(c).getByLabelText("Why (optional)")).toHaveValue(
+      "Sam owns pricing",
+    );
+
+    // Submit error renders with role="alert" and destructive class.
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to Sam" }));
+    const alert = await within(c).findByRole("alert");
+    expect(alert).toHaveClass("pass-error");
+    expect(alert).toHaveTextContent(/Could not pass ask/);
   });
   const decidedCardLines = async (pick: RegExp) => {
     const mayaClaude = {
@@ -5107,6 +5246,171 @@ describe("agent list loads on composer focus", () => {
       within(settledMenu).queryByRole("option", { name: /Cedar Exit/ }),
     ).toBeNull();
   });
+
+  it("shows Loading… instead of 'No one called' while initial /agents fetch is in flight, then shows Product once resolved (#3855)", async () => {
+    const product: ArtifactAgent = {
+      key: "role:r1:product",
+      name: "Product",
+      online: true,
+      state: "online",
+      product: "Claude Code",
+      machine: "MacBook",
+    };
+
+    let releaseAgents = () => {};
+    const pendingAgents = new Promise<void>((resolve) => {
+      releaseAgents = resolve;
+    });
+    let candidatesHits = 0;
+    let agentsHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentsHits++;
+        await pendingAgents;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () => {
+        candidatesHits++;
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@Prod", selectionStart: 5 } });
+
+    // Wait for both requests to be in flight / candidates to settle.
+    await waitFor(() => expect(agentsHits).toBeGreaterThan(0));
+    await waitFor(() => expect(candidatesHits).toBeGreaterThan(0));
+
+    // Even after people candidates settled with [], the picker must show
+    // Loading… and NEVER "No one called" while /agents is still pending.
+    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    expect(loadingMenu).toBeInTheDocument();
+    expect(loadingMenu).toHaveAttribute("aria-busy", "true");
+    expect(loadingMenu).toHaveTextContent("Loading…");
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+
+    // Once /agents resolves, Product appears and Loading… disappears.
+    releaseAgents();
+    const resolvedMenu = await within(c).findByRole("listbox", {
+      name: "Agents on this page",
+    });
+    expect(
+      await within(resolvedMenu).findByRole("option", { name: /Product/ }),
+    ).toBeInTheDocument();
+    expect(resolvedMenu).not.toHaveAttribute("aria-busy");
+    expect(within(resolvedMenu).queryByText("Loading…")).toBeNull();
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+  });
+
+  it("shows Loading… on @ reopen while waitingForFreshAgents and only shows 'No one called' after resolution when unmatched (#3855)", async () => {
+    const product: ArtifactAgent = {
+      key: "role:r1:product",
+      name: "Product",
+      online: true,
+      state: "online",
+    };
+
+    let agentsHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, () => {
+        agentsHits++;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const box = await wholePage(c);
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "@Prod", selectionStart: 5 } });
+    expect(
+      await within(c).findByRole("option", { name: /Product/ }),
+    ).toBeInTheDocument();
+    const hitsAfterFirst = agentsHits;
+
+    // Close picker and defer the fresh /agents fetch on reopen.
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(within(c).queryByRole("listbox")).toBeNull();
+
+    let releaseRefresh = () => {};
+    const pendingRefresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let candidatesHits = 0;
+    server.use(
+      http.get(`*${R.artifactAgents(OWNED)}`, async () => {
+        agentsHits++;
+        await pendingRefresh;
+        return HttpResponse.json([product]);
+      }),
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () => {
+        candidatesHits++;
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+
+    // Reopen with "@Nope": while fresh /agents is in flight, must show Loading…,
+    // NEVER "No one called".
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    fireEvent.change(box, { target: { value: "@Nope", selectionStart: 5 } });
+
+    await waitFor(() => expect(agentsHits).toBeGreaterThan(hitsAfterFirst));
+    await waitFor(() => expect(candidatesHits).toBeGreaterThan(0));
+
+    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    expect(loadingMenu).toBeInTheDocument();
+    expect(loadingMenu).toHaveAttribute("aria-busy", "true");
+    expect(loadingMenu).toHaveTextContent("Loading…");
+    expect(within(c).queryByText(/No one called/)).toBeNull();
+
+    // Only after the fresh /agents list resolves does "No one called" appear.
+    releaseRefresh();
+    expect(
+      await within(c).findByText('No one called "Nope" here'),
+    ).toBeInTheDocument();
+    expect(within(c).queryByText("Loading…")).toBeNull();
+  });
+
+  it("MentionMenu renders Loading… when loading is true and 'No one called' when false (#3855)", () => {
+    const { container, rerender } = render(
+      <MentionMenu
+        id="m-3855"
+        matches={[]}
+        active={0}
+        query="Prod"
+        loading
+        onPick={() => {}}
+      />,
+    );
+    const loadingEl = container.querySelector("[data-oa-picker-loading]");
+    expect(loadingEl).toBeInTheDocument();
+    expect(loadingEl).toHaveAttribute("aria-busy", "true");
+    expect(loadingEl).toHaveTextContent("Loading…");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByText(/No one called/)).toBeNull();
+
+    rerender(
+      <MentionMenu
+        id="m-3855"
+        matches={[]}
+        active={0}
+        query="Prod"
+        loading={false}
+        onPick={() => {}}
+      />,
+    );
+    const lb = screen.getByRole("listbox");
+    expect(lb).not.toHaveAttribute("aria-busy");
+    expect(screen.getByText('No one called "Prod" here')).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
 });
 
 describe("round 3 copy", () => {
@@ -5289,25 +5593,44 @@ describe("asks for you in the toolbar and header (#1614)", () => {
       expect(id).toBeTruthy();
       return id;
     });
-    fireEvent.click(await toolbar());
+    fireEvent.click(b);
     await waitFor(() => expect(active()).not.toBe(first));
-    fireEvent.click(await toolbar());
+    fireEvent.click(b);
     await waitFor(() => expect(active()).toBe(first));
   });
 
-  it("the open column carries the only ask count and still steps through asks", async () => {
+  it("keeps 'N asks for you' on the toolbar when the column or side panel is open (#4019)", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(viewerPath(OWNED));
     const c = await col();
     const h = await within(c).findByRole("button", { name: "2 asks for you" });
+    // Toolbar button stays visible just left of Comments alongside the in-panel chip on desktop wide.
+    const bar = document.querySelector(".oa-vt") as HTMLElement;
+    const tb = within(bar).getByRole("button", { name: "2 asks for you" });
+    const commentsBtn = within(bar).getByRole("button", { name: /^Comments/ });
+    expect(tb).toBeVisible();
+    expect(tb.nextElementSibling).toBe(commentsBtn);
     expect(
       screen.getAllByRole("button", { name: "2 asks for you" }),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
+    // In-panel chip still steps through asks.
     fireEvent.click(h);
     await waitFor(() => expect(active()).toBeTruthy());
     const first = active();
     fireEvent.click(h);
     await waitFor(() => expect(active()).not.toBe(first));
+  });
+
+  it("keeps 'N asks for you' on the toolbar when the desktop side panel is open on Comments (#4019)", async () => {
+    serveThreads(() => [mk("a"), mk("b")]);
+    mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
+    const p = await screen.findByRole("complementary", { name: "Side panel" });
+    await within(p).findByRole("button", { name: "2 asks for you" });
+    const bar = document.querySelector(".oa-vt") as HTMLElement;
+    const tb = within(bar).getByRole("button", { name: "2 asks for you" });
+    expect(tb).toBeVisible();
+    fireEvent.click(tb);
+    await waitFor(() => expect(active()).toBeTruthy());
   });
 });
 
@@ -5321,7 +5644,7 @@ describe("asks for you with a single ask (#1614)", () => {
       expect(document.querySelector("[data-thread][data-active]")).toBeTruthy(),
     );
     focus.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "1 ask for you" }));
+    fireEvent.click(b);
     await waitFor(() => expect(focus).toHaveBeenCalledWith("t-ask"));
   });
 });

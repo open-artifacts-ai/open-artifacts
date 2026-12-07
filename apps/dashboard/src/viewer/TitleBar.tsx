@@ -54,7 +54,7 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
-import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
+import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
 
@@ -280,7 +280,10 @@ export function TitleBar({
   outsider = false,
   properties,
   meId = null,
+  onRequestSignatures,
 }: {
+  /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
+  onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
   meId?: string | null;
   /** #2509: the instance's name, which a team badge shows. */
@@ -497,6 +500,15 @@ export function TitleBar({
           () => {},
         ),
     },
+    ...(authed && onRequestSignatures
+      ? [
+          {
+            label: "Request signatures",
+            disabled: gone,
+            onSelect: onRequestSignatures,
+          },
+        ]
+      : []),
     ...(authed && canCreate
       ? [
           {
@@ -666,7 +678,7 @@ export function TitleBar({
             size="xs"
             data-asks-for-you
             aria-label={asksLabel}
-            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)]`}
+            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)] dark:bg-[var(--oa-warning-soft)] dark:hover:bg-[var(--oa-warning-soft)]`}
             disabled={gone}
             onClick={asks.onClick}
           >

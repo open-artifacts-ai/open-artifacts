@@ -7,7 +7,7 @@ import { getPlatformProxy } from "wrangler";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
 const dir = join(import.meta.dirname, "../../migrations");
-const target = "0075_design_native.sql";
+const target = "0077_design_native.sql";
 const files = readdirSync(dir)
   .filter((file) => /^\d{4}_.*\.sql$/.test(file))
   .sort();
@@ -63,21 +63,21 @@ it("preserves the preceding schema except for native Design support", () => {
   }
 });
 
-it.each(["fresh install", "upgrade from 0074"])(
+it.each(["fresh install", "upgrade from 0076"])(
   "preserves the Design migration contract on %s",
   async (scenario) => {
-    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0075-"));
+    const scratch = mkdtempSync(join(tmpdir(), "oa-mig0077-"));
     const configPath = join(scratch, "wrangler.json");
     writeFileSync(
       configPath,
       JSON.stringify({
-        name: "oa-mig0075",
+        name: "oa-mig0077",
         compatibility_date: "2026-01-01",
         d1_databases: [
           {
             binding: "DB",
-            database_name: "oa-mig0075",
-            database_id: "00000000-0000-0000-0000-000000000075",
+            database_name: "oa-mig0077",
+            database_id: "00000000-0000-0000-0000-000000000077",
           },
         ],
       }),
@@ -198,7 +198,7 @@ it.each(["fresh install", "upgrade from 0074"])(
         2, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
         1, 2, 1, 1, 1,
       ]);
-      if (scenario === "upgrade from 0074") {
+      if (scenario === "upgrade from 0076") {
         for (const file of files.filter((file) => file >= target))
           await apply(file);
         expect(await snapshot()).toEqual(before);

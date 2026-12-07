@@ -20,9 +20,14 @@ export async function openFolder(
   env: Env,
   caller: Caller,
   folderId: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<FolderAccess> {
   const access = await folderLevel(env, caller, folderId);
-  if (!access || (!access.personal && !spacesOn(env)))
+  if (
+    !access ||
+    (!access.personal && !spacesOn(env)) ||
+    (opts?.excludeMemory && access.folder.kind !== "normal")
+  )
     throw new ApiError("not_found", "Not found");
   return access;
 }

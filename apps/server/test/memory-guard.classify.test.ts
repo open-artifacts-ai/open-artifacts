@@ -1,5 +1,5 @@
-// #1218: the memory guard's classification (not wired; the runtime check comes
-// with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
+// #1218: the memory guard's classification (wired in memory-guard-check.ts and
+// tested in memory.guard.test.ts). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
 import {
   PlaceAskBodySchema,
@@ -16,6 +16,9 @@ import {
 } from "../src/mcp/memory-guard.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
+import comments from "../src/routes/comments.ts?raw";
+import sites from "../src/routes/sites.ts?raw";
+import uploads from "../src/routes/uploads.ts?raw";
 
 // biome-ignore lint/suspicious/noExplicitAny: zod internals
 type Z = any;
@@ -243,6 +246,32 @@ describe("memory guard route classification (#1218)", () => {
       }
     }
     expect(bad).toEqual([]);
+  });
+
+  it("every body-target route's handler reads its body through the capped read the guard shares", () => {
+    // The guard reads a body target once (readCappedAhead) and hands the bytes
+    // to readCapped; a handler that reads the stream itself (jsonBody) would
+    // find it spent and answer 400. Map each body-target route to its source.
+    const SOURCE: Record<string, string> = {
+      "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
+      "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
+        comments,
+      "POST /api/v1/uploads": uploads,
+      "PUT /api/v1/sites/:host": sites,
+    };
+    const withBody = Object.entries(MEMORY_GUARD_ROUTES)
+      .filter(
+        ([, e]) =>
+          "targets" in e && e.targets.some((t) => t.startsWith("body.")),
+      )
+      .map(([k]) => k);
+    // A new body-target route must be added to SOURCE, and so be checked here.
+    expect(withBody.filter((k) => !(k in SOURCE))).toEqual([]);
+    for (const k of withBody) {
+      const src = SOURCE[k] as string;
+      expect(src, k).not.toMatch(/\bjsonBody\b/);
+      expect(src, k).toMatch(/readCapped\(|cappedJson\(/);
+    }
   });
 
   it("guards the memory-specific writes on a memory item", () => {

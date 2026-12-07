@@ -5,6 +5,7 @@ import {
   OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
+  SignInViaSchema,
 } from "@oa/shared";
 import {
   createRootRoute,
@@ -118,14 +119,15 @@ function FullRoute() {
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
 function SignInRoute() {
-  const { error, next, method, via, link, dead } = useSearch({
+  const { error, next, method, via, link, relay, dead } = useSearch({
     strict: false,
   }) as {
     error?: string;
     next?: string;
     method?: string;
-    via?: "access" | "google";
+    via?: string;
     link?: string;
+    relay?: string;
     dead?: string;
   };
   return (
@@ -136,6 +138,7 @@ function SignInRoute() {
       method={method}
       via={via}
       link={link === "1"}
+      relay={relay === "1"}
     />
   );
 }
@@ -580,11 +583,14 @@ const routeTree = root.addChildren([
       const error = typeof s.error === "string" ? s.error : undefined;
       const next = str(s.next);
       const method = s.method === "code" ? "code" : undefined;
-      // Which sign-in refused a no_access (#799); anything else is dropped.
-      const via = s.via === "access" || s.via === "google" ? s.via : undefined;
+      // Which sign-in refused a no_access (#799, #3087); anything else is dropped.
+      const parsedVia = SignInViaSchema.safeParse(s.via);
+      const via = parsedVia.success ? parsedVia.data : undefined;
       // #2590 G2: link=1 (the server holds a refused guest's address);
       // anything else is dropped. Never an address in the URL.
       const link = s.link === "1" || s.link === 1 ? "1" : undefined;
+      // #3087: relay=1 (Apple Hide My Email private relay when codes are off).
+      const relay = s.relay === "1" || s.relay === 1 ? "1" : undefined;
       // #3029: the dashboard's own redirect from a path it has no route for.
       const dead = s.dead === "1" || s.dead === 1 ? "1" : undefined;
       return {
@@ -594,6 +600,7 @@ const routeTree = root.addChildren([
         ...(method && { method }),
         ...(via && { via }),
         ...(link && { link }),
+        ...(relay && { relay }),
       };
     },
     component: SignInRoute,

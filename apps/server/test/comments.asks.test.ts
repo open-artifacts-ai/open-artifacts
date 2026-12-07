@@ -840,11 +840,254 @@ describe("deciders (#2381)", () => {
         body: { passTo, expectedMoves: 0 },
       });
     expect(t.comments[0]?.ask?.passWithin).toHaveLength(10);
+    const roster = await api(
+      app,
+      R.artifactMentionCandidates(s.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      },
+    );
+    const rows = (await roster.json()) as { items: { id: string }[] };
+    expect(rows.items.map((p) => p.id)).toContain(editor.userId);
+    expect(rows.items.map((p) => p.id)).not.toContain(stranger.userId);
     const refused = await pass(stranger.userId);
     expect(refused.status).toBe(400);
     expect((await errOf(refused)).message).toContain("ten people");
     expect((await pass(editor.userId)).status).toBe(200);
     expect((await listAsk(s.id, editor, cidOf(t)))?.to).toHaveLength(10);
+  });
+
+  it("lists all eligible pass rows, including editors beyond the eight search suggestions", async () => {
+    const s = await setup();
+    const others = await Promise.all(
+      Array.from({ length: 9 }, (_, i) => mk(`row-${i}`)),
+    );
+    for (const u of others)
+      await api(app, R.shares(s.id), owner.cookie, {
+        method: "PUT",
+        body: { email: u.email, role: "editor" },
+      });
+    const t = await ask(s.id, [editor.userId]);
+    const rows = async (u: U) => {
+      const r = await api(app, R.artifactMentionCandidates(s.id), u.cookie, {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { items: { id: string; name: string }[] })
+        .items;
+    };
+    const people = await rows(owner);
+    expect(people[0]?.id).toBe(editor.userId);
+    expect(people.map((p) => p.id)).toEqual(
+      expect.arrayContaining(others.map((u) => u.userId)),
+    );
+    expect(people.map((p) => p.id)).not.toContain(owner.userId);
+    expect(people.map((p) => p.id)).not.toContain(viewer.userId);
+    const rest = people.slice(1).map((p) => p.name);
+    expect(rest).toEqual([...rest].sort((a, b) => a.localeCompare(b)));
+    expect(await rows(editor)).toEqual([]);
+  });
+
+  it("includes guests on the ask with guest: true and excludes revoked or non-ask guests", async () => {
+    const s = await setup();
+    const askGuest = await mk("row-ask-guest", "guest");
+    const revokedGuest = await mk("row-revoked-guest", "guest");
+    const otherGuest = await mk("row-other-guest", "guest");
+    for (const g of [askGuest, revokedGuest, otherGuest])
+      await api(app, R.shares(s.id), owner.cookie, {
+        method: "PUT",
+        body: { email: g.email, role: "commenter" },
+      });
+    const t = await ask(s.id, [
+      editor.userId,
+      askGuest.userId,
+      revokedGuest.userId,
+    ]);
+    await deleteShare(E, owner.member, s.id, revokedGuest.email);
+
+    const r = await api(app, R.artifactMentionCandidates(s.id), owner.cookie, {
+      method: "POST",
+      body: {
+        q: "",
+        passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+      },
+    });
+    expect(r.status).toBe(200);
+    const { items } = (await r.json()) as {
+      items: { id: string; guest?: boolean }[];
+    };
+    const byId = new Map(items.map((p) => [p.id, p]));
+    expect(byId.get(editor.userId)).toBeDefined();
+    expect(byId.get(editor.userId)?.guest).toBeUndefined();
+    expect(byId.get(askGuest.userId)?.guest).toBe(true);
+    expect(byId.has(revokedGuest.userId)).toBe(false);
+    expect(byId.has(otherGuest.userId)).toBe(false);
+  });
+
+  it("denies or empties pass rows for viewer, guest, non-decider, and stranger callers", async () => {
+    const s = await setup();
+    const guest = await mk("row-caller-guest", "guest");
+    const guestShare = await api(app, R.shares(s.id), owner.cookie, {
+      method: "PUT",
+      body: { email: guest.email, role: "commenter" },
+    });
+    expect(guestShare.status).toBe(200);
+    const t = await ask(s.id, [editor.userId, viewer.userId, guest.userId]);
+    const body = {
+      q: "",
+      passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+    };
+    for (const [label, u] of [
+      ["editor", editor],
+      ["viewer", viewer],
+    ] as const) {
+      const r = await api(app, R.artifactMentionCandidates(s.id), u.cookie, {
+        method: "POST",
+        body,
+      });
+      expect(r.status, label).toBe(200);
+      expect(await r.json(), label).toEqual({ items: [] });
+    }
+    for (const [label, u] of [
+      ["guest", guest],
+      ["stranger", stranger],
+    ] as const) {
+      const denied = await api(
+        app,
+        R.artifactMentionCandidates(s.id),
+        u.cookie,
+        { method: "POST", body },
+      );
+      expect(denied.status, label).toBe(404);
+    }
+  });
+
+  it("lists eligible pass rows on shared-space pages with and without all_members_role", async () => {
+    const ON: Env = { ...E, FEATURES: "spaces" };
+    const spaceEd = await mk("sp-ed");
+    const spaceView = await mk("sp-view");
+    const directEd = await mk("sp-direct-ed");
+    const outsider = await mk("sp-outsider");
+    const spGuest = await mk("sp-guest", "guest");
+
+    const mkSpace = async (allMembersRole: string | null) => {
+      const spaceId = newId();
+      await ON.DB.prepare(
+        "insert into spaces (id, kind, name, all_members_role, public_links, created_at) values (?, 'shared', ?, ?, 1, 1)",
+      )
+        .bind(spaceId, `pass-space-${spaceId}`, allMembersRole)
+        .run();
+      await ON.DB.prepare(
+        "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'manager', 'manual', 1)",
+      )
+        .bind(spaceId, owner.userId)
+        .run();
+      return spaceId;
+    };
+
+    const restrictedSpace = await mkSpace(null);
+    await ON.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'editor', 'manual', 1)",
+    )
+      .bind(restrictedSpace, spaceEd.userId)
+      .run();
+    await ON.DB.prepare(
+      "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'viewer', 'manual', 1)",
+    )
+      .bind(restrictedSpace, spaceView.userId)
+      .run();
+
+    const p1 = await publish(
+      ON,
+      owner.member,
+      {
+        title: "shared-doc-restricted",
+        format: "html",
+        content: "<p>Shared space doc</p>",
+        spaceId: restrictedSpace,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    await baseApi(
+      app,
+      R.shares(p1.id),
+      owner.cookie,
+      {
+        method: "PUT",
+        body: { email: directEd.email, role: "editor" },
+      },
+      ON,
+    );
+    const t1 = await ask(p1.id, [spaceEd.userId]);
+    const r1 = await baseApi(
+      app,
+      R.artifactMentionCandidates(p1.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t1.id, commentId: cidOf(t1), rows: true },
+        },
+      },
+      ON,
+    );
+    expect(r1.status).toBe(200);
+    const ids1 = ((await r1.json()) as { items: { id: string }[] }).items.map(
+      (p) => p.id,
+    );
+    expect(ids1).toContain(spaceEd.userId);
+    expect(ids1).toContain(directEd.userId);
+    expect(ids1).not.toContain(spaceView.userId);
+    expect(ids1).not.toContain(outsider.userId);
+    expect(ids1).not.toContain(spGuest.userId);
+
+    const openSpace = await mkSpace("editor");
+    const p2 = await publish(
+      ON,
+      owner.member,
+      {
+        title: "shared-doc-open",
+        format: "html",
+        content: "<p>Open shared space doc</p>",
+        spaceId: openSpace,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const t2 = await ask(p2.id, [spaceEd.userId]);
+    const r2 = await baseApi(
+      app,
+      R.artifactMentionCandidates(p2.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t2.id, commentId: cidOf(t2), rows: true },
+        },
+      },
+      ON,
+    );
+    expect(r2.status).toBe(200);
+    const ids2 = ((await r2.json()) as { items: { id: string }[] }).items.map(
+      (p) => p.id,
+    );
+    expect(ids2).toContain(spaceEd.userId);
+    expect(ids2).toContain(outsider.userId);
+    expect(ids2).not.toContain(spGuest.userId);
   });
 
   it("shows candidate editors only to the current decider of the named ask", async () => {

@@ -252,6 +252,7 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
+    const excludeMemory = !interactiveSession(c);
     // #1499: a folder's direct children, folders then pages. Off (the
     // runtime flag) it is the same 404 as a folder the caller cannot open.
     if (q.data.folderId !== undefined) {
@@ -263,10 +264,11 @@ export function mountArtifacts(app: AppType): void {
           callerOf(user),
           q.data.folderId,
           q.data,
+          { excludeMemory },
         ),
       );
     }
-    return c.json(await list(c.env, callerOf(user), q.data));
+    return c.json(await list(c.env, callerOf(user), q.data, { excludeMemory }));
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -275,7 +277,11 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data, execCtx(c)));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, execCtx(c), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {

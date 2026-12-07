@@ -125,16 +125,22 @@ function oidcCookie(
   name: string,
   value: string,
   maxAge: number,
+  sameSite: "Lax" | "None" = "Lax",
 ): string {
   // __Host- requires Secure, Path=/ and no Domain.
+  // Apple form_post callbacks arrive as cross-site POSTs, so production sets
+  // SameSite=None; Secure; dev (HTTP) stays SameSite=Lax.
   const attrs = hostPrefixed(env)
-    ? "HttpOnly; Secure; SameSite=Lax; Path=/"
+    ? `HttpOnly; Secure; SameSite=${sameSite}; Path=/`
     : "HttpOnly; SameSite=Lax; Path=/auth";
   return `${name}=${value}; ${attrs}; Max-Age=${maxAge}`;
 }
 
-export const clearOidcCookie = (env: Env, name: string) =>
-  oidcCookie(env, name, "", 0);
+export const clearOidcCookie = (
+  env: Env,
+  name: string,
+  sameSite: "Lax" | "None" = "Lax",
+) => oidcCookie(env, name, "", 0, sameSite);
 
 /** Per-attempt cookie name for a state value. */
 export async function stateCookieName(
@@ -205,6 +211,8 @@ export async function buildAuthorizeRedirect(
     ...(silent ? { sl: true as const } : {}),
   };
   const name = await stateCookieName(env, st.state);
+  const sameSite: "Lax" | "None" =
+    provider.responseMode === "form_post" ? "None" : "Lax";
   const sign = async () => {
     const p = b64urlEncode(new TextEncoder().encode(JSON.stringify(st)));
     return oidcCookie(
@@ -212,6 +220,7 @@ export async function buildAuthorizeRedirect(
       name,
       `${p}.${await hmacSign(keys.key, p)}`,
       OIDC_MAX_AGE_S,
+      sameSite,
     );
   };
   // Measure the final Set-Cookie (JSON escaping can inflate `next`, e.g.
@@ -356,7 +365,12 @@ async function readOidcState(
       typeof o.next !== "string" ||
       typeof o.exp !== "number" ||
       !Number.isFinite(o.exp) ||
-      (o.p !== undefined && o.p !== "access" && o.p !== "google")
+      (o.p !== undefined &&
+        o.p !== "access" &&
+        o.p !== "google" &&
+        o.p !== "microsoft" &&
+        o.p !== "github" &&
+        o.p !== "apple")
     )
       return bad;
     const st = o as OidcState;
@@ -407,11 +421,16 @@ export async function handleCallback(
   env: Env,
   provider: OidcProvider,
   req: Request,
+  params?: URLSearchParams,
 ): Promise<
   VerifiedIdentity & { next: string; reauth: boolean; silent?: true }
 > {
   const keys = await stateKeys(env);
-  const q = new URL(req.url).searchParams;
+  const q =
+    params ??
+    (provider.responseMode === "form_post" && req.method === "POST"
+      ? new URLSearchParams(await req.text())
+      : new URL(req.url).searchParams);
   const state = q.get("state") ?? "";
   const failState = (stage: string, from?: OidcState): never => {
     logOidcFail(stage);

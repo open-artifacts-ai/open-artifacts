@@ -59,6 +59,7 @@ export function accessQuery(env: Env, c: Caller, artifactId: string) {
       sealed: sealedSql(),
       kind: spaces.kind,
       publicLinks: spaces.publicLinks,
+      allMembersRole: spaces.allMembersRole,
       spaceRank: user
         ? sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end`
         : sql<number>`0`,

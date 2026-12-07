@@ -228,6 +228,7 @@ export type Access = {
   /** The page's folder is sealed (memory): see CanCtx.sealed. */
   sealed: boolean;
   spaceRank: number;
+  allMembersRole: SpaceRole | null;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
 const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
@@ -241,6 +242,18 @@ const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
  */
 export function withAccessCache<T>(fn: () => Promise<T>): Promise<T> {
   return prefetched.run(new Map(), fn);
+}
+
+/**
+ * Whether the policy gate already resolved `artifactId` for this user in this
+ * request, and if so whether its folder is sealed (a sealed page only
+ * resolves for its personal owner). undefined: not resolved, ask D1.
+ */
+export function resolvedSealed(
+  userId: string,
+  artifactId: string,
+): boolean | undefined {
+  return prefetched.getStore()?.get(`seen|${userId}|${artifactId}`)?.sealed;
 }
 
 async function loadAccess(
@@ -282,6 +295,7 @@ export function accessOf(
         commenterPath: row.commenterPath === 1,
         sealed: !!row.sealed,
         spaceRank: row.spaceRank,
+        allMembersRole: (row.allMembersRole as SpaceRole | null) ?? null,
       }
     : null;
 }
@@ -631,7 +645,11 @@ export async function authorize(
   let r: Access | null;
   if (opts.prefetch) {
     r = await loadAccess(env, c, artifactId, opts);
-    prefetched.getStore()?.set(accessKey(c, artifactId, opts), r);
+    const store = prefetched.getStore();
+    store?.set(accessKey(c, artifactId, opts), r);
+    // Never consumed: the memory guard (#1218) reads it after enforce.
+    if (r && c.kind === "user")
+      store?.set(`seen|${c.user.id}|${artifactId}`, r);
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
   assertAction(c, r, action, opts.ctx);

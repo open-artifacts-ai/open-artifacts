@@ -1186,9 +1186,14 @@ export const AgentLabelSchema = agentLabel(60);
 /** A token's label on create and PATCH: 1-80 characters (see `agentLabel`). */
 export const TokenLabelSchema = agentLabel(80);
 
+/** Scope of a personal access token (#3997): "full" (default) or "read". */
+export const TokenScopeSchema = z.enum(["full", "read"]);
+export type TokenScope = z.infer<typeof TokenScopeSchema>;
+
 /** POST R.tokens. The label is cleaned and counted as on PATCH (TokenLabelSchema). */
 export const TokenCreateInputSchema = z.strictObject({
   label: TokenLabelSchema,
+  scope: TokenScopeSchema.optional(),
 });
 export type TokenCreateInput = z.infer<typeof TokenCreateInputSchema>;
 
@@ -1399,6 +1404,8 @@ export const TokenSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this token (#2619; default off). */
   githubReads: z.boolean().optional(),
+  /** Access scope of this token ("full" or "read"; absent on older servers, treated as "full"; #3997). */
+  scope: TokenScopeSchema.optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 
@@ -2410,6 +2417,14 @@ export const LoginSettingsSchema = z.object({
   seatLimit: z.number().int().positive().nullable(),
   /** #2580: members billed now (owner, admins, members who have logged in). */
   members: z.number().int().nonnegative(),
+  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
+  providers: z
+    .object({
+      microsoft: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      github: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      apple: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+    })
+    .optional(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
@@ -2429,6 +2444,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
