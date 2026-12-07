@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.368.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.2...v0.368.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus-adapter-pi:** verify macOS proxy executable via lsof txt for Pi and omp ([#4081](https://github.com/open-artifacts-ai/open-artifacts/issues/4081)) ([8a1af54](https://github.com/open-artifacts-ai/open-artifacts/commit/8a1af54b9a240cf65e76ce39e32e7293054e5c1f))
+
 ## [0.368.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.1...v0.368.2) (2026-12-07)
 
 
