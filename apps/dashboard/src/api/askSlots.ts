@@ -4,6 +4,7 @@ import {
   type AskSlot,
   AskSlotListSchema,
   AskSlotSchema,
+  LIVE_ASK_SEEN_MAX,
   LiveAskListPageSchema,
   R,
 } from "@oa/shared";
@@ -108,6 +109,8 @@ export function useLiveAsks(
 ) {
   const list = marker.kind === "list";
   const cutoff = useRef<string | null>(null);
+  type Cursor = { older: number | null; newer: number | null; asOf?: string };
+  const first: Cursor = { older: 0, newer: 0 };
   return useInfiniteQuery({
     queryKey: [
       ...askSlotsKey(artifactId),
@@ -120,12 +123,16 @@ export function useLiveAsks(
     ],
     retry: false,
     gcTime: 0,
-    initialPageParam: 0,
+    initialPageParam: first,
 
     queryFn: async ({
       signal,
       pageParam,
-    }): Promise<{ items: AskSlot[]; nextOffset: number | null }> => {
+    }): Promise<{
+      items: AskSlot[];
+      olderCount: number;
+      next: Cursor | undefined;
+    }> => {
       const params = new URLSearchParams({
         view: list ? "list" : "references",
       });
@@ -134,8 +141,11 @@ export function useLiveAsks(
         if (marker.agent) params.set("agent", marker.agent);
         if (marker.page) params.set("page", marker.page);
         if (marker.person) params.set("person", marker.person);
-        if (seen.current.length) params.set("seen", seen.current.join(","));
-        params.set("offset", String(pageParam));
+        if (seen.current.length)
+          params.set(
+            "seen",
+            seen.current.slice(0, LIVE_ASK_SEEN_MAX).join(","),
+          );
         const read = () =>
           api.get(
             `${R.askSlots(artifactId)}?${params}`,
@@ -143,25 +153,40 @@ export function useLiveAsks(
             signal,
             { cache: "no-store" },
           );
-        if (cutoff.current) params.set("before", cutoff.current);
-        const page = await read();
-        // Keep older pages pageable while new arrivals append to the current visit.
-        if (pageParam === 0 && cutoff.current) {
-          params.delete("before");
-          params.set("after", cutoff.current);
-          const items = [...page.items];
-          let offset: number | null = 0;
-          while (offset !== null) {
-            params.set("offset", String(offset));
-            const delta = await read();
-            if (delta.asOf) params.set("before", delta.asOf);
-            items.push(...delta.items);
-            offset = delta.nextOffset;
-          }
-          return { ...page, items };
+        // Read at most one older and one newer batch per loaded page. Both
+        // cursors survive Show more, even when arrivals outpace polling.
+        const items: AskSlot[] = [];
+        let older: number | null = null;
+        let newer: number | null = null;
+        let asOf = pageParam.asOf;
+        const before = cutoff.current;
+        if (pageParam.older !== null) {
+          params.set("offset", String(pageParam.older));
+          if (before) params.set("before", before);
+          const page = await read();
+          items.push(...page.items);
+          older = page.nextOffset;
+          cutoff.current ??= page.asOf ?? null;
         }
-        if (pageParam === 0 && page.asOf) cutoff.current = page.asOf;
-        return page;
+        const olderCount = items.length;
+        if (before && pageParam.newer !== null) {
+          params.delete("before");
+          if (asOf) params.set("before", asOf);
+          params.set("after", before);
+          params.set("offset", String(pageParam.newer));
+          const delta = await read();
+          items.push(...delta.items);
+          newer = delta.nextOffset;
+          asOf ??= delta.asOf;
+        }
+        return {
+          items,
+          olderCount,
+          next:
+            older !== null || newer !== null
+              ? { older, newer, asOf }
+              : undefined,
+        };
       }
       const items = await api.get(
         `${R.askSlots(artifactId)}?${params}`,
@@ -169,15 +194,16 @@ export function useLiveAsks(
         signal,
         { cache: "no-store" },
       );
-      return { items, nextOffset: null };
+      return { items, olderCount: items.length, next: undefined };
     },
-    getNextPageParam: (last) => last.nextOffset ?? undefined,
+    getNextPageParam: (last) => last.next,
     refetchInterval: (q) =>
       Math.max(
         5000,
         3000 *
           requestGroups *
-          ((q.state.data?.pages.length ?? 1) + Number(!!cutoff.current)),
+          (q.state.data?.pages.length ?? 1) *
+          (list && cutoff.current ? 2 : 1),
       ),
   });
 }

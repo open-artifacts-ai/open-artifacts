@@ -7,6 +7,7 @@ import {
   COMMENT_KEY_RE,
   type CommentThread,
   isId,
+  LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
@@ -26,6 +27,7 @@ import {
   caller,
   callerOf,
   canCtx,
+  canReadAgentNames,
   capOfCaller,
   interactiveSession,
   meetsLevel,
@@ -321,6 +323,18 @@ const bad = (issues: { path: PropertyKey[] }[]): never => {
   throw new ApiError("bad_request", "Invalid request body", issues);
 };
 
+function placerOf(
+  pin: { placedAgent: string | null; placedBy: string | null },
+  names: Map<string, string>,
+  who: ReturnType<typeof requestCaller>,
+) {
+  const name = names.get(pin.placedBy ?? "");
+  if (!pin.placedAgent) return name ? { name } : undefined;
+  return canReadAgentNames(who)
+    ? { name: pin.placedAgent, agent: pin.placedAgent }
+    : { name: name ? `${name}'s agent` : "An agent" };
+}
+
 /** Hydrate one bounded batch from canonical threads, then recheck access before release. */
 async function liveAskList(
   c: Context<AppEnv>,
@@ -333,7 +347,9 @@ async function liveAskList(
   const offset = Number(c.req.query("offset") ?? 0);
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new ApiError("bad_request", "Invalid list offset");
-  const seen = (c.req.query("seen") ?? "").split(",").filter(isId);
+  const seen = (c.req.query("seen") ?? "")
+    .split(",", LIVE_ASK_SEEN_MAX)
+    .filter(isId);
   const keys = (c.req.query("pins") ?? "").split(",").slice(0, 20);
   const placements = keys.some(Boolean) ? await slotsOfPage(c.env, id) : [];
   const pins = keys.flatMap((key) => placements.filter((s) => s.key === key));
@@ -393,10 +409,10 @@ async function liveAskList(
           p.homeArtifactId === row.homeArtifactId &&
           p.commentId === row.commentId,
       );
-      const placer = pin?.placedAgent || names.get(pin?.placedBy ?? "");
+      const placer = pin && placerOf(pin, names, who);
       items.push({
         ...(pin?.note && { note: pin.note }),
-        ...(placer && { placer: { name: placer } }),
+        ...(placer && { placer }),
         key: `row-${offset + i}`,
         home: {
           artifactId: row.homeArtifactId,
@@ -501,7 +517,9 @@ export function mountComments(app: AppType): void {
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
-    if (!live) c.header("Cache-Control", "private, max-age=5");
+    const cacheable = !live && canReadAgentNames(who);
+    if (!cacheable) c.header("Cache-Control", "private, no-store");
+    else c.header("Cache-Control", "private, max-age=5");
     // #3504: keep 5 s per-viewer caching for normal reads (#2536), while
     // honoring explicit client cache bypass (`Cache-Control: no-cache` /
     // `no-store`) so a post-mutation refresh landing on a different Worker
@@ -509,12 +527,12 @@ export function mountComments(app: AppType): void {
     const reqCc = (c.req.header("cache-control") ?? "").toLowerCase();
     const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
     const cached =
-      live || bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
+      !cacheable || bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
     if (cached !== null) return c.json(cached);
     if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
-      if (!live) setCachedAskSlots(id, c.var.user.id, []);
+      if (cacheable) setCachedAskSlots(id, c.var.user.id, []);
       return c.json([]);
     }
     const placerNames = await userDisplayNames(
@@ -627,9 +645,7 @@ export function mountComments(app: AppType): void {
         break;
       }
       if (!resolved) continue;
-      const placerName =
-        row.placedAgent ||
-        (row.placedBy ? placerNames.get(row.placedBy) : undefined);
+      const placer = placerOf(row, placerNames, who);
       out.push({
         key: row.key,
         home: { artifactId: resolved.homeId, title: resolved.title },
@@ -638,14 +654,7 @@ export function mountComments(app: AppType): void {
         ask: resolved.ask,
         author: resolved.author,
         ...(row.note ? { note: row.note } : {}),
-        ...(placerName
-          ? {
-              placer: {
-                name: placerName,
-                ...(row.placedAgent ? { agent: row.placedAgent } : {}),
-              },
-            }
-          : {}),
+        ...(placer && { placer }),
       });
     }
     // Key order, so a page's slots read the same way every time.
@@ -658,7 +667,7 @@ export function mountComments(app: AppType): void {
       if (!visible.has(id)) throw new ApiError("not_found", "Not found");
       return c.json(out.filter((s) => visible.has(s.home.artifactId)));
     }
-    setCachedAskSlots(id, c.var.user.id, out);
+    if (cacheable) setCachedAskSlots(id, c.var.user.id, out);
     return c.json(out);
   });
 

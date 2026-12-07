@@ -169,6 +169,62 @@ describe("ask slots: the read route", () => {
     },
   );
 
+  it.each(["guest", "restricted"] as const)(
+    "masks placer identities and agent filters for a %s reader",
+    async (cap) => {
+      const guest = await login(
+        `sl-${cap}-${tag}@x.com`,
+        cap === "guest" ? "guest" : "member",
+      );
+      if (cap === "restricted")
+        await E.DB.prepare(
+          "update users set restricted_manual = 1 where id = ?",
+        )
+          .bind(guest.userId)
+          .run();
+      const board = await page(owner, "Shared board", "public");
+      const a = await ask(owner, board);
+      const agent = "private-session-name";
+      await slot(
+        board,
+        "priority",
+        { id: board, ...a },
+        { agent, placedBy: owner.userId },
+      );
+      await E.DB.prepare(
+        "update artifact_asks set asker = ? where comment_id = ?",
+      )
+        .bind(JSON.stringify({ agent: { name: agent } }), a.commentId)
+        .run();
+      const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
+      const path = `${R.askSlots(board)}?person=*&page=${board}&pins=priority`;
+      const list = (cookie: string, filter: string) =>
+        api(app, `${path}&view=list&agent=${filter}`, cookie, {}, on);
+      expect(await (await list(owner.cookie, agent)).json()).toMatchObject({
+        items: [{ commentId: a.commentId }],
+      });
+      for (const filter of [agent, "unknown"]) {
+        expect(await (await list(guest.cookie, filter)).json()).toMatchObject({
+          items: [],
+          nextOffset: null,
+        });
+      }
+      for (const view of ["references", "list", ""]) {
+        const response = await api(
+          app,
+          `${path}&view=${view}`,
+          guest.cookie,
+          {},
+          on,
+        );
+        expect(response.status).toBe(200);
+        const body = await response.text();
+        expect(body).toContain(a.commentId);
+        expect(body).not.toContain(agent);
+      }
+    },
+  );
+
   it("paginates across homes, pins a registered ask with its note, and retains decisions only for this visit", async () => {
     const user = await mk("list-owner");
     const board = await page(user, "Live queue");
@@ -231,6 +287,13 @@ describe("ask slots: the read route", () => {
     expect(
       (await read(`&seen=${last.commentId}`)).items[0]?.ask.answer?.optionId,
     ).toBe("yes");
+    expect(
+      (
+        await read(
+          `&seen=${Array(100).fill(last.id).join(",")},${last.commentId}`,
+        )
+      ).items.map((s) => s.commentId),
+    ).not.toContain(last.commentId);
     expect((await read()).items.map((x) => x.commentId)).not.toContain(
       last.commentId,
     );

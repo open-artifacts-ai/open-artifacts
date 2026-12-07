@@ -372,6 +372,7 @@ export const ArtifactToShellSchema = z.union([
         z.strictObject({
           key: z.string().regex(ASK_SLOT_KEY),
           kind: z.enum(["reference", "list"]).optional(),
+          instance: z.number().int().positive().optional(),
           pins: z
             .array(z.string().regex(ASK_SLOT_KEY))
             .max(ASK_SLOTS_MAX)

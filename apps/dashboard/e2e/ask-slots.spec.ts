@@ -239,11 +239,26 @@ for (const width of [1100, 390]) {
         contentType: "image/png",
       });
       await chip.click();
-      const details = page.getByRole("region", { name: "Ask details" });
+      const details = page.getByRole("dialog", { name: "Ask details" });
       await expect(details).toBeVisible();
+      const close = details.getByRole("button", { name: "Close" });
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(chip).toBeFocused();
+      await chip.click();
+      await page
+        .locator('[data-slot="dialog-overlay"]')
+        .click({ position: { x: 4, y: 4 } });
+      await expect(details).toHaveCount(0);
+      await expect(chip).toBeFocused();
+      await chip.click();
       await details.getByRole("button", { name: "Ready to build" }).click();
-      await expect(page.getByTitle("✓ Decided: Ready to build")).toBeVisible();
+      await expect(details).toContainText("Decided: Ready to build");
+      await close.click();
+      const answeredChip = page.getByTitle("✓ Decided: Ready to build");
+      await expect(answeredChip).toBeFocused();
       await expect(list).toContainText("Decided: Ready to build");
+      await answeredChip.click();
       await page.evaluate(() => sessionStorage.setItem("revoked", "1"));
       await expect(
         page.getByRole("button", { name: "An ask you can't open" }),

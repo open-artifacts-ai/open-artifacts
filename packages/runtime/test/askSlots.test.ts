@@ -220,7 +220,30 @@ it("negotiates live marker support and only sends public keys, filters and geome
     { key: "release", kind: "reference" },
     { key: "team", kind: "list", person: "*" },
   ]);
-  fromShell({ type: "ask.slotSize", key: "release", h: 24 });
-  expect(document.querySelector("a")?.style.display).toBe("inline-block");
+  expect(document.querySelector("a")?.dataset.oaLiveSlot).toBe("reference");
   expect(document.body.textContent).toBe("Waiting on context");
+});
+
+it("reserves placed cards first and keeps every live occurrence independent", () => {
+  document.body.innerHTML =
+    '<a href="#oa-ask-release">first</a><i data-oa-ask-ref="release"></i><div data-oa-ask-list="release"></div>';
+  const placed = slot("release");
+  placed.setAttribute("data-oa-ask-ref", "other");
+  proto = 12;
+  start();
+  frames();
+  expect(lastSlots()).toMatchObject([{ key: "release" }]);
+  expect(document.querySelector("[data-oa-live-slot]")).toBeNull();
+  fromShell({ type: "ask.slotSize", key: "release", h: 128 });
+  proto = 13;
+  fromShell({ type: "shell.protocol", protocol: 13 });
+  frames();
+  expect(lastSlots()).toMatchObject([
+    { key: "release" },
+    { key: "release", kind: "reference", instance: 1 },
+    { key: "release", kind: "reference", instance: 2 },
+    { key: "release", kind: "list", instance: 3 },
+  ]);
+  expect(placed.style.height).toBe("128px");
+  expect(document.querySelectorAll("[data-oa-ask-sized]")).toHaveLength(1);
 });

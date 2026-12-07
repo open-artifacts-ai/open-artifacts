@@ -1,6 +1,8 @@
 import { ASK_SLOT_H_MAX, viewerPath } from "@oa/shared";
+import { Dialog, DialogContent, DialogTitle } from "@oa/ui/shadcn";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type AskSlot, useAskSlots, useLiveAsks } from "../../api/askSlots";
+import { ApiClientError } from "../../api/client";
 import {
   answerError,
   useAnswerAsk,
@@ -270,6 +272,7 @@ function AskSlotCard({
       ref={ref}
       data-ask-slot={key}
       data-live-ask-card={inline ? "" : undefined}
+      data-live-ask-phone={inline && frame.clientWidth <= 480 ? "" : undefined}
       data-oa-keep-selection=""
       style={
         inline
@@ -298,7 +301,7 @@ function AskSlotCard({
             {inline && <AuthorFace a={slot.author} small />}
             {from}
             {!here && (
-              <>
+              <span data-ask-home="">
                 {" · from "}
                 <a
                   href={viewerPath(home.artifactId)}
@@ -308,7 +311,7 @@ function AskSlotCard({
                 >
                   {home.title} ↗
                 </a>
-              </>
+              </span>
             )}
           </span>
           <span className={`block ${TXT} font-medium break-words`}>
@@ -480,15 +483,34 @@ function LiveAskSurface({
   const list = marker.kind === "list";
   const visit = useId();
   const order = useRef<string[]>([]);
-  const initial = useRef<Set<string> | null>(null);
-  const pageCount = useRef(0);
   const seen = useRef<string[]>([]);
   const query = useLiveAsks(artifactId, marker, visit, requestGroups, seen);
-  const rows = query.isSuccess ? query.data.pages.flatMap((p) => p.items) : [];
+  const limited =
+    query.error instanceof ApiClientError && query.error.status === 429;
+  const denied =
+    query.error instanceof ApiClientError &&
+    [401, 403, 404].includes(query.error.status);
+  const rows =
+    query.isSuccess || limited
+      ? (query.data?.pages.flatMap((p) => p.items) ?? [])
+      : [];
+  const status = query.isPending
+    ? "Loading asks…"
+    : query.isError && !denied
+      ? "Couldn’t refresh asks."
+      : null;
+  const surface = useRef<HTMLElement>(null);
+  const [listHeight, setListHeight] = useState(0);
   useLayoutEffect(() => {
-    // The sandbox sees only fixed geometry, including after a revocation.
-    setSize(marker.key, list ? 320 : 24);
-  }, [marker.key, list, setSize]);
+    const el = surface.current;
+    if (!el || !list) return;
+    const measure = () => setListHeight(el.offsetHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [list]);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<string | null>(null);
@@ -497,24 +519,12 @@ function LiveAskSurface({
     if (!query.isSuccess) return;
     const items = query.data.pages.flatMap((p) => p.items);
     const ids = items.map(identityOf);
-    initial.current ??= new Set(ids);
-    // Expanding a page of older results is different from receiving a newly opened ask.
-    if (pageCount.current && query.data.pages.length > pageCount.current) {
-      for (const row of query.data.pages
-        .slice(pageCount.current)
-        .flatMap((p) => p.items))
-        initial.current.add(identityOf(row));
-    }
-    pageCount.current = query.data.pages.length;
     order.current = [
       ...order.current.filter((k) => ids.includes(k)),
       ...ids.filter((k) => !order.current.includes(k)),
     ];
     seen.current = items.map((r) => r.commentId);
   }, [query.isSuccess, query.data]);
-  useEffect(() => {
-    if (!list && opened) close.current?.focus({ preventScroll: true });
-  }, [opened, list]);
   const dismiss = () => {
     setOpened(null);
     trigger.current?.focus({ preventScroll: true });
@@ -531,20 +541,58 @@ function LiveAskSurface({
     />
   );
   const { x, y, width } = marker.rect;
+  const place = slotPlace(
+    marker.rect,
+    { w: frame.clientWidth, h: frame.clientHeight },
+    list ? listHeight : 24,
+  );
+  const visible = place.visible && x < frame.clientWidth && x + width > 0;
+  useEffect(() => {
+    if (
+      !visible ||
+      denied ||
+      (opened && !rows.some((row) => identityOf(row) === opened))
+    )
+      setOpened(null);
+  }, [visible, denied, opened, rows]);
   if (list) {
     const rank = (s: AskSlot) => {
       const i = order.current.indexOf(identityOf(s));
       return i < 0 ? Infinity : i;
     };
+    const arrivals = new Set(
+      query.data?.pages.flatMap((page) =>
+        page.items.slice(page.olderCount).map(identityOf),
+      ),
+    );
     const unique = new Map(rows.map((s) => [identityOf(s), s]));
     const sorted = [...unique.values()].sort((a, b) => rank(a) - rank(b));
     return (
       <section
+        ref={surface}
         aria-label="Live asks"
-        className="absolute pointer-events-auto overflow-auto bg-card text-foreground"
-        style={{ left: x, top: y, width, height: 320 }}
+        inert={!visible}
+        className="absolute pointer-events-auto overflow-auto rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground"
+        style={{
+          left: place.x,
+          top: y,
+          width: place.w,
+          maxHeight: marker.rect.height || frame.clientHeight,
+          visibility: visible ? "visible" : "hidden",
+        }}
       >
-        {query.isSuccess && !rows.length && <p>Nothing is waiting on you.</p>}
+        {status && (
+          <p role="status" className="m-0 py-1 text-muted-foreground">
+            {status}
+          </p>
+        )}
+        {!status && !rows.length && (
+          <p className="m-0 py-1 text-muted-foreground">
+            {denied
+              ? "This list is unavailable."
+              : "Nothing is waiting on you."}
+          </p>
+        )}
         <ol className="m-0 list-none p-0">
           {sorted.map((s, i) => {
             const id = identityOf(s);
@@ -553,20 +601,22 @@ function LiveAskSurface({
             return (
               <li
                 key={id}
-                className="flex items-start gap-2 border-b border-border py-2"
+                className="flex items-start gap-2 border-b border-border py-2 last:border-b-0"
               >
                 <span className="grid size-[22px] shrink-0 place-items-center rounded-full border border-border bg-muted font-mono text-xs">
                   {i + 1}
                 </span>
                 <div className="min-w-0 grow">
-                  {initial.current && !initial.current.has(id) && (
-                    <small>New</small>
+                  {arrivals.has(id) && (
+                    <small className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                      New
+                    </small>
                   )}
                   {decision ? (
                     <>
                       <button
                         type="button"
-                        className="text-left font-semibold text-[var(--oa-success-fg)]"
+                        className="cursor-pointer rounded text-left font-semibold focus-visible:outline-2 text-[var(--oa-success-fg)]"
                         aria-expanded={opened === id}
                         onClick={() => setOpened(opened === id ? null : id)}
                       >
@@ -577,9 +627,25 @@ function LiveAskSurface({
                   ) : mine ? (
                     card(s)
                   ) : (
-                    <span>
-                      Waiting on{askedWho(s.ask.to, false)} · {s.home.title}
-                    </span>
+                    <div className="break-words text-sm text-muted-foreground">
+                      Waiting on{askedWho(s.ask.to, false)} ·{" "}
+                      <button
+                        type="button"
+                        aria-expanded={opened === id}
+                        onClick={() => setOpened(opened === id ? null : id)}
+                        className="cursor-pointer rounded text-left font-medium text-foreground hover:underline focus-visible:outline-2"
+                      >
+                        {s.ask.question}
+                      </button>
+                      {" · "}
+                      <a
+                        className="underline underline-offset-2"
+                        href={`${viewerPath(s.home.artifactId)}?thread=${encodeURIComponent(s.threadId)}`}
+                      >
+                        {s.home.title}
+                      </a>
+                      {opened === id && card(s)}
+                    </div>
                   )}
                 </div>
               </li>
@@ -589,6 +655,7 @@ function LiveAskSurface({
         {query.hasNextPage && (
           <button
             type="button"
+            className="mt-2 cursor-pointer rounded-lg border border-border bg-background px-3 py-1.5 font-medium hover:bg-muted focus-visible:outline-2 disabled:cursor-default"
             disabled={query.isFetching}
             onClick={() => void query.fetchNextPage()}
           >
@@ -603,7 +670,11 @@ function LiveAskSurface({
   const withdrawn = !!slot?.ask.withdrawn;
   const disabled = !slot || withdrawn;
   const label = !slot
-    ? "An ask you can't open"
+    ? query.isPending
+      ? "Loading ask…"
+      : status
+        ? "Couldn’t load ask"
+        : "An ask you can't open"
     : withdrawn
       ? "Ask withdrawn"
       : decided
@@ -612,7 +683,9 @@ function LiveAskSurface({
           ? "Ask closed"
           : `◷ Ask · waiting on${(slot.ask.decider ? ` ${slot.ask.decider.name}` : askedWho(slot.ask.to, false)) || " a decision"}`;
   const expanded = !!slot && !disabled && opened === identityOf(slot);
+  const phone = frame.clientWidth <= 480;
   const popWidth = Math.min(360, frame.clientWidth);
+  const bounds = frame.getBoundingClientRect();
   return (
     <>
       <button
@@ -622,39 +695,77 @@ function LiveAskSurface({
         aria-expanded={disabled ? undefined : expanded}
         title={label}
         onClick={() => slot && setOpened(expanded ? null : identityOf(slot))}
-        style={{ left: x, top: y, maxWidth: width, height: 24 }}
-        className={`absolute pointer-events-auto truncate rounded-full border px-[9px] text-[13px] font-semibold ${disabled ? "bg-muted text-muted-foreground border-border" : decided ? "border-transparent bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]" : "border-transparent bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"} ${withdrawn ? "line-through" : ""}`}
+        style={{
+          left: x,
+          top: y,
+          maxWidth: width,
+          height: 24,
+          visibility: visible ? "visible" : "hidden",
+        }}
+        className={`absolute pointer-events-auto cursor-pointer focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default truncate rounded-full border px-[9px] text-[13px] font-semibold ${disabled || (slot?.ask.closed && !decided) ? "bg-muted text-muted-foreground border-border" : decided ? "border-transparent bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]" : "border-transparent bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"} ${withdrawn ? "line-through" : ""}`}
       >
         {label}
       </button>
-      {expanded && slot && (
-        <section
-          aria-label="Ask details"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") dismiss();
+      {expanded && visible && slot && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) dismiss();
           }}
-          className="absolute z-10 pointer-events-auto overflow-auto bg-card shadow-lg max-sm:rounded-t-xl"
-          style={
-            frame.clientWidth <= 480
-              ? { bottom: 0, left: 0, width: "100%", maxHeight: "75%" }
-              : {
-                  left: Math.max(0, Math.min(x, frame.clientWidth - popWidth)),
-                  top: Math.max(0, Math.min(y + 24, frame.clientHeight / 2)),
-                  width: popWidth,
-                  maxHeight: "50%",
-                }
-          }
         >
-          <button
-            type="button"
-            ref={close}
-            className="float-right p-2"
-            onClick={dismiss}
+          <DialogContent
+            aria-describedby={undefined}
+            showCloseButton={false}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              close.current?.focus({ preventScroll: true });
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              trigger.current?.focus({ preventScroll: true });
+            }}
+            className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
+            style={
+              phone
+                ? {
+                    top: "auto",
+                    bottom: Math.max(0, window.innerHeight - bounds.bottom),
+                    left: bounds.left,
+                    width: frame.clientWidth,
+                    maxHeight: frame.clientHeight * 0.75,
+                  }
+                : {
+                    left:
+                      bounds.left +
+                      Math.max(0, Math.min(x, frame.clientWidth - popWidth)),
+                    top:
+                      bounds.top +
+                      Math.max(0, Math.min(y + 24, frame.clientHeight / 2)),
+                    width: popWidth,
+                    maxHeight: frame.clientHeight / 2,
+                  }
+            }
           >
-            Close
-          </button>
-          {card(slot)}
-        </section>
+            <DialogTitle className="sr-only">Ask details</DialogTitle>
+            {phone && (
+              <div
+                aria-hidden="true"
+                className="mx-auto mb-1 h-1 w-10 rounded-full bg-border"
+              />
+            )}
+            <div className="mb-1 flex justify-end">
+              <button
+                type="button"
+                ref={close}
+                className="cursor-pointer rounded-md px-3 py-2 text-sm font-medium hover:bg-muted focus-visible:outline-2"
+                onClick={dismiss}
+              >
+                Close
+              </button>
+            </div>
+            {card(slot)}
+          </DialogContent>
+        </Dialog>
       )}
     </>
   );
@@ -705,11 +816,7 @@ export function AskSlots({
   useEffect(() => {
     if (reported.length === 0) sent.current.clear();
     for (const r of reported) {
-      if (
-        r.kind
-          ? !phase2 || !enabled
-          : (!enabled || settled) && !known.has(r.key)
-      )
+      if (!r.kind && (!enabled || settled) && !known.has(r.key))
         sendRef.current(r.key, 0);
     }
   }, [keys, knownKeys, settled, phase2, enabled]);
@@ -739,6 +846,7 @@ export function AskSlots({
                 artifactId,
                 r.key,
                 r.kind,
+                r.instance,
                 r.person,
                 r.agent,
                 r.page,

@@ -18,6 +18,7 @@ import {
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
   PROTOCOL_SHELL_ANNOUNCES,
@@ -67,6 +68,7 @@ type Viewer = { email: string; name: string | null };
 type Theme = "light" | "dark";
 
 export interface BridgeOptions {
+  liveAsks?: boolean;
   iframe: HTMLIFrameElement;
   /** The content URL: the bridge loads it into `iframe` with a fresh nonce. */
   url: string;
@@ -620,7 +622,11 @@ export function createBridge(opts: BridgeOptions) {
         // #2408: a runtime adds newer fields only for a shell that says it knows them.
         // Only to a runtime that can read it (an older one would drop it).
         if (frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
-          reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
+          reply({
+            oa: 1,
+            type: "shell.protocol",
+            protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+          });
         onHello?.();
         break;
       case "call":
@@ -674,7 +680,15 @@ export function createBridge(opts: BridgeOptions) {
       case "ask.slots":
         // #2426 B: only from a frame that said it knows slots (an older one has none to report).
         if (frameProtocol >= PROTOCOL_ASK_SLOTS)
-          opts.onAskSlots?.(m.slots.slice(0, ASK_SLOTS_MAX));
+          opts.onAskSlots?.(
+            m.slots
+              .filter(
+                (s) =>
+                  !s.kind ||
+                  (opts.liveAsks && frameProtocol >= PROTOCOL_LIVE_ASKS),
+              )
+              .slice(0, ASK_SLOTS_MAX),
+          );
         break;
       case "comment.escape":
         opts.onCommentEscape?.();

@@ -1,4 +1,5 @@
 import { and, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import { canReadAgentNames } from "../auth/authz.js";
 import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -22,6 +23,7 @@ export async function listAskCandidates(
   },
 ) {
   requestCallerOf(caller);
+  if (filters.agent && !canReadAgentNames(caller)) return [];
   const a = artifactAsks;
   return pageDb(env)
     .selectDistinct({
@@ -74,7 +76,8 @@ export async function readableAskHomes(
 ) {
   requestCallerOf(caller);
   const who = await callerNow(env, caller);
-  if (!who) return new Set<string>();
+  if (!who || (canReadAgentNames(caller) && !canReadAgentNames(who)))
+    return new Set<string>();
   const rows = await pageDb(env)
     .select({ id: artifacts.id })
     .from(artifacts)

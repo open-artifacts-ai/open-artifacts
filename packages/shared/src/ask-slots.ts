@@ -17,6 +17,8 @@ export const ASK_SLOT_NOTE_MAX = 280;
 export const ASK_SLOTS_MAX = 20;
 /** Distinct home pages read for one response, so one page cannot fan out over the instance. */
 export const ASK_SLOT_HOMES_MAX = 10;
+/** Maximum answered rows retained by a live list for one visit. */
+export const LIVE_ASK_SEEN_MAX = 100;
 
 export const AskSlotKeySchema = z.string().regex(ASK_SLOT_KEY);
 

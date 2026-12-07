@@ -35,8 +35,9 @@
   border-radius: 0 8px 8px 0;
   padding: 6px 10px;
 }
-@media (max-width: 480px) {
-  [data-live-ask-card] [data-ask-slot-option] {
-    min-height: 44px;
-  }
+[data-live-ask-phone] [data-ask-slot-option] {
+  min-height: 44px;
+}
+[data-live-ask-phone] [data-ask-home] {
+  flex-basis: 100%;
 }
