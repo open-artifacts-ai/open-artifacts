@@ -788,8 +788,8 @@ describe("removing an agent: its asks and one retry (#2240)", () => {
       const root = t.comments[0] as Comment;
       await seedAsker(s, t, root.id);
       await hold("asker", s.claude, s.id, root.id);
-      // Restore the normal timeout once the first call starts (its 50 ms timer
-      // is already armed in withdrawOnce), so the retry RPC never races 50 ms
+      // Restore the normal timeout once the first call starts (withdrawOnce
+      // has captured its 50 ms deadline), so the retry RPC never races 50 ms
       // on a loaded runner (#2700).
       const f = flaky(
         () => new Promise<never>(() => {}),

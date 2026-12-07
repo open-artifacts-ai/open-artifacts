@@ -917,7 +917,7 @@ to 450 grantees on a paid plan.
 | Open runtime or doc socket, first retry | If the request's drain did not finish (budget, failure, or the request died), the first alarm run after commit. Target: within 30 seconds of the commit. Hard bound: the socket lifetime below. |
 | Open runtime or doc socket, last entry of a backlog | Within B × 30 seconds, while that is under 10 minutes. |
 | Open runtime or doc socket, worst case | The socket's remaining lifetime: at most 10 minutes from when it was opened or last renewed. This covers every drain failing and a backlog larger than 20 budgets. The cron backstop alerts after that. |
-| A signed content URL already issued (frame, download) | Until it expires: at most 600 seconds (`LIMITS.signedUrlTtlSec`). Content serving checks deletion and the viewer's session epoch, not current share membership (`content/app.ts:457-475`). Tracked in #3818; folders do not shorten it. |
+| A signed content URL already issued (frame, download) | The next fetch returns 404 if the viewer lost their last access path. Signed responses require browser revalidation. |
 | Ask-slot responses cached on another isolate | At most 5 seconds (`ASK_SLOTS_CACHE_TTL_MS`). |
 
 Trashing the page itself fences content fetches at once, as today. Tests
@@ -929,7 +929,7 @@ cover each row:
   pending marker, and the next alarm drains after the request dies
   post-commit (`revoke drain survives an early alarm and a lost request`);
 - a backlog of three budgets drains in three alarm runs;
-- a signed URL works until its expiry and not after.
+- a signed URL requires both an unexpired token and live viewer access.
 
 ## The sealed folder (for memory, #1218)
 

@@ -852,7 +852,7 @@ jobs:
   # check; nothing waits on it.
   cadence-rules-read:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

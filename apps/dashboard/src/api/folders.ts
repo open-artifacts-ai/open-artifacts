@@ -10,12 +10,19 @@ import {
   type FolderShareInput,
   InheritedSharesSchema,
   type MakeFolderInput,
+  type MergeFolderInput,
+  type MergeFolderResult,
+  MergeFolderResultSchema,
   type MoveArtifactFolderInput,
   type MoveFolderInput,
   PageSchema,
   R,
   type Share,
   ShareSchema,
+  type SuggestFolderInput,
+  SuggestFolderResultSchema,
+  type UndoMergeFolderInput,
+  UndoMergeFolderResultSchema,
 } from "@oa/shared";
 import {
   useInfiniteQuery,
@@ -44,10 +51,15 @@ const MoveArtifactFolderResponseSchema = z.union([
   AccessChangePreviewSchema,
   ArtifactSummarySchema,
 ]);
+const MergeFolderResponseSchema = z.union([
+  AccessChangePreviewSchema,
+  MergeFolderResultSchema,
+]);
 
 export type FolderShareResponse = AccessChangePreview | Share;
 export type MoveFolderResponse = AccessChangePreview | Folder;
 export type MoveArtifactFolderResponse = AccessChangePreview | ArtifactSummary;
+export type MergeFolderResponse = AccessChangePreview | MergeFolderResult;
 
 export const isAccessChangePreview = (v: unknown): v is AccessChangePreview =>
   typeof v === "object" && v !== null && "preview" in v && v.preview === true;
@@ -64,6 +76,8 @@ export const fk = {
   artifactInheritedSharesAll: ["artifact-inherited-shares"] as const,
   artifactInheritedShares: (id: string) =>
     ["artifact-inherited-shares", id] as const,
+  suggest: (spaceId: string | undefined, title: string | undefined) =>
+    ["folders", "suggest", spaceId ?? "", title ?? ""] as const,
 };
 
 const withQuery = (
@@ -389,6 +403,67 @@ export function useMoveArtifactFolder(artifactId: string) {
         void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
         void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
       }
+    },
+  });
+}
+
+/** Smart non-sealed folder suggestions for filing an artifact. Strictly gated by folders.enabled. */
+export function useSuggestFolder(
+  input: SuggestFolderInput,
+  opts: { enabled?: boolean } = {},
+) {
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && (opts.enabled ?? true);
+  return useQuery({
+    enabled,
+    retry,
+    queryKey: fk.suggest(input.spaceId, input.title),
+    queryFn: ({ signal }) =>
+      guard(() =>
+        api.send(
+          "POST",
+          R.suggestFolder,
+          input,
+          SuggestFolderResultSchema,
+          signal,
+        ),
+      ),
+  });
+}
+
+/** Merge a normal folder into another normal folder in the same space (preview without confirmToken, commit with confirmToken). */
+export function useMergeFolder(sourceId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: MergeFolderInput) =>
+      api.send(
+        "POST",
+        R.mergeFolder(sourceId),
+        input,
+        MergeFolderResponseSchema,
+      ),
+    onSuccess: (res) => {
+      if (!isAccessChangePreview(res)) {
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: ["trash"] });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+      }
+    },
+  });
+}
+
+/** Undo a recent folder merge using its bounded signed undoToken. */
+export function useUndoMergeFolder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UndoMergeFolderInput) =>
+      api.send("POST", R.undoMergeFolder, input, UndoMergeFolderResultSchema),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      void qc.invalidateQueries({ queryKey: ["trash"] });
+      void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
     },
   });
 }

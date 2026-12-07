@@ -52,3 +52,18 @@ and fails any column or table that disappears while this branch or that
 release still names it. A rename is a removal of the old name, so add the new
 column, move readers and writers to it, and drop the old one a release later.
 A table rebuild that keeps every column removes nothing and passes.
+
+When rebuilding `artifacts`, dropping the old table cascades through
+`user_words` to `user_words_search`, and also removes
+`user_words_copy_origins`. In the same migration transaction, before the
+drop, copy all columns of `user_words` (including its integer primary key)
+and `user_words_copy_origins` into staging tables without foreign keys.
+After restoring the parent rows, restore the copy origins and words. The
+word insert trigger regenerates both member and guest keyword rows from
+their stored JSON arrays. Keep the copy boundaries even for pages whose
+source has since been deleted, so future comment backfills can still
+distinguish imported comments. Compare the three tables before and after,
+check `PRAGMA foreign_key_check`, and remove the staging tables before
+commit. The executable example is in
+`apps/server/test/node/decisions-rebuild.test.ts`; inventory other children
+of `artifacts` separately when writing the migration.

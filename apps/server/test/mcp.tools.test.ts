@@ -47,6 +47,7 @@ const TOOLS = [
   "rename_folder",
   "trash_folder",
   "restore_folder",
+  "suggest_folder",
   "list_versions",
   "restore_version",
   "share_artifact",

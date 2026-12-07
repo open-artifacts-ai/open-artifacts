@@ -85,7 +85,12 @@ for (const width of [1280, 800, 390]) {
       ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      // Once the waiting ask loads, the phone uses its label on the Comments button.
+      await page
+        .getByRole("button", {
+          name: width === 390 ? /asks? for you$/ : /^Comments/,
+        })
+        .click();
       const verified = page
         .locator("[data-comment]")
         .filter({ hasText: "Deploy v0.171 to production?" });

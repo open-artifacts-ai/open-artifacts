@@ -336,13 +336,25 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
-  // #1499: `folderId` on a create (or a stale use_move on an existing id) is
-  // the folders surface. Off (the runtime flag) it is the same 404 as a
-  // folder that does not exist; non-folder publishes pay no flag lookup.
-  if (input.folderId !== undefined) {
+  // #1499: `folderId`, `folderPath` or `autoFile` on a create (or a stale
+  // use_move on an existing id) is the folders surface. Off (the runtime flag)
+  // it is the same 404 as a folder that does not exist; non-folder publishes
+  // pay no flag lookup.
+  if (
+    input.folderId !== undefined ||
+    input.folderPath !== undefined ||
+    input.autoFile !== undefined
+  ) {
     const { isFoldersEnabled } = await import("./folders.js");
     if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
       throw new ApiError("not_found", "Not found");
+  }
+  if (input.folderId !== undefined && input.folderPath !== undefined) {
+    throw new ApiError(
+      "bad_request",
+      "Pass either folderId or folderPath, not both",
+      { path: "folderPath", reason: "conflict" },
+    );
   }
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
@@ -404,7 +416,9 @@ export async function publish(
     const exists =
       mode === "create" &&
       input.spaceId === undefined &&
-      input.folderId === undefined
+      input.folderId === undefined &&
+      input.folderPath === undefined &&
+      input.autoFile === undefined
         ? null
         : await db
             .prepare("select 1 from artifacts where id = ?")
@@ -433,7 +447,11 @@ export async function publish(
           "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
           { path: "spaceId", reason: "use_move" },
         );
-      if (input.folderId !== undefined)
+      if (
+        input.folderId !== undefined ||
+        input.folderPath !== undefined ||
+        input.autoFile !== undefined
+      )
         throw new ApiError(
           "use_move",
           "folderId is only for a new page. Leave folderId out to publish a new version.",
@@ -576,6 +594,16 @@ export async function publish(
     const f = await folderTarget(env, user, input.folderId, input.spaceId);
     inFolder = f.id;
     spaceId = f.spaceId;
+  } else if (create && input.folderPath !== undefined && !opts.sealedFolderId) {
+    const { resolveFolderPath } = await import("./folders.js");
+    const f = await resolveFolderPath(
+      env,
+      user,
+      input.folderPath,
+      input.spaceId,
+    );
+    inFolder = f.id;
+    spaceId = f.spaceId;
   } else if (
     // A shared space (or the caller's own personal one, by id): 404 when not
     // theirs to see, 403 space_forbidden when seen but not allowed.
@@ -596,6 +624,35 @@ export async function publish(
       { spaceId, visibility: "" },
       input.visibility,
     );
+  }
+  // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
+  // folder in `spaceId` when no explicit folder was provided. Never files into
+  // sealed folders; gracefully stays at root if no confident match exists.
+  if (
+    create &&
+    inFolder === null &&
+    !opts.sealedFolderId &&
+    input.autoFile === true
+  ) {
+    const { AUTO_FILE_MIN_SCORE, folderTarget, suggestFolders } = await import(
+      "./folders.js"
+    );
+    const res = await suggestFolders(env, callerOf(user), {
+      title,
+      description: input.description,
+      format: input.format,
+      spaceId,
+      limit: 1,
+    });
+    const top = res.suggestions[0];
+    if (top && top.score >= AUTO_FILE_MIN_SCORE) {
+      try {
+        const f = await folderTarget(env, user, top.folder.id, spaceId);
+        inFolder = f.id;
+      } catch {
+        // Leave unfiled at root if folder changed or write authority was refused.
+      }
+    }
   }
   const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
   const visibility =
@@ -1493,7 +1550,8 @@ export async function getSummary(
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
   if (by) decorated.sharedBy = by;
-  return decorated;
+  const { attachArtifactFolderRefs } = await import("./folder-read.js");
+  return attachArtifactFolderRefs(env, caller, r.artifact, r.sealed, decorated);
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
