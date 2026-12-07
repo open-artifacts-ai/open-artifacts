@@ -234,7 +234,7 @@ export async function mintPdfExport(
   if (artifact.nativeDesign === 1)
     throw new ApiError(
       "bad_request",
-      "PDF export is not available for Design artifacts.",
+      "Design pages cannot be exported as PDF.",
     );
   const version = input.version ?? artifact.currentVersion;
   if (!(await hasArtifactVersion(env, artifact.id, version))) throw notFound();
