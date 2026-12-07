@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
 import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -15,6 +15,8 @@ export async function listAskCandidates(
     agent?: string;
     page?: string;
     seen: string[];
+    before: string;
+    after?: string;
     offset: number;
     pins: string[];
   },
@@ -38,6 +40,8 @@ export async function listAskCandidates(
         notSealedPageSql(),
         eq(artifacts.comments, 1),
         eq(a.held, 0),
+        or(sql`${a.askedAt} is null`, lte(a.askedAt, filters.before)),
+        filters.after ? gt(a.askedAt, filters.after) : undefined,
         or(
           eq(a.open, 1),
           and(

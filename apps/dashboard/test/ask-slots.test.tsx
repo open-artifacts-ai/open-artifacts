@@ -723,6 +723,62 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     ).toBeDisabled();
   });
 
+  it("reflects a closed and reopened unanswered ask on its reference", async () => {
+    enablePhase2();
+    let closed = true;
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, () =>
+        HttpResponse.json([slot("gate", { ask: ask({ closed }) })]),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([{ key: "gate", kind: "reference", rect: R1 }]),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Ask closed" }));
+    expect(
+      screen.getByRole("region", { name: "Ask details" }),
+    ).toHaveTextContent("Closed.");
+    expect(screen.queryByRole("group", { name: "Answer options" })).toBeNull();
+    closed = false;
+    act(() => events.emitComments(OWNED, 0));
+    expect(
+      await screen.findByRole("button", { name: "◷ Ask · waiting on Me" }),
+    ).toBeVisible();
+  });
+
+  it("appends incoming asks even when older pages are still unloaded", async () => {
+    enablePhase2();
+    const first = slot("first"),
+      arrival = slot("arrival", { ask: ask({ question: "New question?" }) });
+    const stamp = "2026-12-01T10:00:00.000Z";
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after");
+        return HttpResponse.json({
+          items: after === stamp ? [arrival] : [first],
+          asOf: stamp,
+          nextOffset: after ? null : 10,
+        });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    act(() =>
+      opts.at(-1)?.onAskSlots?.([{ key: "queue", kind: "list", rect: R1 }]),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Show more" }),
+    ).toBeVisible();
+    act(() => events.emitComments(OWNED, 0));
+    expect(await screen.findByText("New question?")).toBeVisible();
+    expect(screen.getByText("New")).toBeVisible();
+    expect(screen.getAllByRole("listitem").at(-1)).toHaveTextContent(
+      "New question?",
+    );
+  });
+
   it("renders interactive option buttons on a cross-page placed card, posts to home thread, and refreshes immediately", async () => {
     enablePhase2();
     let answeredBody: unknown = null;

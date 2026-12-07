@@ -13,6 +13,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useRef } from "react";
 import { ApiClientError, api } from "./client";
 
 export { type AskSlot, AskSlotSchema };
@@ -106,6 +107,7 @@ export function useLiveAsks(
   seen: { current: string[] },
 ) {
   const list = marker.kind === "list";
+  const cutoff = useRef<string | null>(null);
   return useInfiniteQuery({
     queryKey: [
       ...askSlotsKey(artifactId),
@@ -134,12 +136,33 @@ export function useLiveAsks(
         if (marker.person) params.set("person", marker.person);
         if (seen.current.length) params.set("seen", seen.current.join(","));
         params.set("offset", String(pageParam));
-        return api.get(
-          `${R.askSlots(artifactId)}?${params}`,
-          LiveAskListPageSchema,
-          signal,
-          { cache: "no-store" },
-        );
+        const read = () =>
+          api.get(
+            `${R.askSlots(artifactId)}?${params}`,
+            LiveAskListPageSchema,
+            signal,
+            { cache: "no-store" },
+          );
+        if (cutoff.current) params.set("before", cutoff.current);
+        const page = await read();
+        // Keep older pages pageable while new arrivals append to the current visit.
+        if (pageParam === 0 && cutoff.current) {
+          params.delete("before");
+          params.set("after", cutoff.current);
+          const items = [...page.items];
+          let offset: number | null = 0;
+          while (offset !== null) {
+            params.set("offset", String(offset));
+            const delta = await read();
+            if (delta.asOf) params.set("before", delta.asOf);
+            items.push(...delta.items);
+            offset = delta.nextOffset;
+          }
+          return { ...page, items };
+        }
+        if (pageParam === 0 && page.nextOffset !== null && page.asOf)
+          cutoff.current = page.asOf;
+        return page;
       }
       const items = await api.get(
         `${R.askSlots(artifactId)}?${params}`,
@@ -151,6 +174,11 @@ export function useLiveAsks(
     },
     getNextPageParam: (last) => last.nextOffset ?? undefined,
     refetchInterval: (q) =>
-      Math.max(5000, 3000 * requestGroups * (q.state.data?.pages.length ?? 1)),
+      Math.max(
+        5000,
+        3000 *
+          requestGroups *
+          ((q.state.data?.pages.length ?? 1) + Number(!!cutoff.current)),
+      ),
   });
 }

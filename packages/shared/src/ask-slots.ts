@@ -48,6 +48,7 @@ export type AskSlot = z.infer<typeof AskSlotSchema>;
 export const AskSlotListSchema = z.array(AskSlotSchema);
 export const LiveAskListPageSchema = z.object({
   items: AskSlotListSchema,
+  asOf: z.string().optional(),
   nextOffset: z.number().int().nonnegative().nullable(),
 });
 export type AskSlotList = z.infer<typeof AskSlotListSchema>;

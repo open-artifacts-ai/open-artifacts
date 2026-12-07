@@ -134,7 +134,10 @@ describe("ask slots: the read route", () => {
       await slot(board, "release", { id: home, ...a });
       const path = `${R.askSlots(board)}?view=${view}&person=*&page=${home}&seen=${a.commentId}`;
       const on = { ...E, FLAG_OVERRIDES: "asks.phase2=true" };
-      const empty = view === "list" ? { items: [], nextOffset: null } : [];
+      const empty =
+        view === "list"
+          ? { items: [], nextOffset: null, asOf: expect.any(String) }
+          : [];
       expect((await api(app, path, owner.cookie, {}, E)).status).toBe(404);
       expect((await api(app, path, null, {}, on)).status).toBe(404);
       expect(
@@ -189,7 +192,11 @@ describe("ask slots: the read route", () => {
           {},
           on,
         )
-      ).json()) as { items: AskSlot[]; nextOffset: number | null };
+      ).json()) as {
+        items: AskSlot[];
+        nextOffset: number | null;
+        asOf: string;
+      };
     const first = await read();
     expect(first.nextOffset).toBe(10);
     expect(first.items).toHaveLength(10);
@@ -204,6 +211,15 @@ describe("ask slots: the read route", () => {
       new Set([...first.items, ...second.items].map((x) => x.home.artifactId))
         .size,
     ).toBe(11);
+    const arrival = await ask(user, last.id);
+    const delta = await read(`&after=${encodeURIComponent(first.asOf)}`);
+    expect(delta.items.map((s) => s.commentId)).toEqual([arrival.commentId]);
+    const snapshot = await read(
+      `&offset=10&before=${encodeURIComponent(first.asOf)}`,
+    );
+    expect(snapshot.items.map((s) => s.commentId)).toEqual(
+      second.items.map((s) => s.commentId),
+    );
     const answer = await api(
       app,
       R.commentAnswer(last.id, last.threadId, last.commentId),

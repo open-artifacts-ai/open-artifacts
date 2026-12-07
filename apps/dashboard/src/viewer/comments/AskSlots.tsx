@@ -608,7 +608,9 @@ function LiveAskSurface({
       ? "Ask withdrawn"
       : decided
         ? `✓ Decided: ${decided}`
-        : `◷ Ask · waiting on${(slot.ask.decider ? ` ${slot.ask.decider.name}` : askedWho(slot.ask.to, false)) || " a decision"}`;
+        : slot.ask.closed
+          ? "Ask closed"
+          : `◷ Ask · waiting on${(slot.ask.decider ? ` ${slot.ask.decider.name}` : askedWho(slot.ask.to, false)) || " a decision"}`;
   const expanded = !!slot && !disabled && opened === identityOf(slot);
   const popWidth = Math.min(360, frame.clientWidth);
   return (

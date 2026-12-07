@@ -328,6 +328,8 @@ async function liveAskList(
   who: ReturnType<typeof requestCaller>,
   userId: string,
 ) {
+  const asOf = c.req.query("before") ?? new Date().toISOString();
+  const after = c.req.query("after");
   const offset = Number(c.req.query("offset") ?? 0);
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new ApiError("bad_request", "Invalid list offset");
@@ -340,6 +342,8 @@ async function liveAskList(
     pins.map((p) => p.placedBy ?? "").filter(Boolean),
   );
   const candidates = await listAskCandidates(c.env, who, {
+    before: asOf,
+    after,
     person: c.req.query("person") || userId,
     agent: c.req.query("agent"),
     page: c.req.query("page"),
@@ -420,6 +424,7 @@ async function liveAskList(
   if (!visible.has(id)) throw new ApiError("not_found", "Not found");
   return c.json({
     items: items.filter((s) => visible.has(s.home.artifactId)),
+    asOf,
     nextOffset: candidates.length > 10 ? offset + 10 : null,
   });
 }
