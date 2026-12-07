@@ -142,6 +142,10 @@ export const R = {
   /** GET -> ContentUrl */
   contentUrl: (id: string, v?: number) =>
     `${A}/${seg(id)}/content-url${v !== undefined ? `?v=${v}` : ""}`,
+  /** POST PdfExportInput -> PdfExportResult (#3996): mint a short-lived capability-scoped PDF download URL (gated by `artifacts.pdf_export`). */
+  artifactPdf: (id: string) => `${A}/${seg(id)}/pdf`,
+  /** GET (?token=&v=&format=&landscape=) -> application/pdf (#3996): capability-scoped PDF download (503 `not_configured` when browser rendering is unconfigured). */
+  artifactPdfDownload: (id: string) => `${A}/${seg(id)}/pdf/download`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */

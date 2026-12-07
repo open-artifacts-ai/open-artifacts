@@ -126,7 +126,12 @@ export {
   setThreadStatus,
   toggleCommentReactionInStore,
 } from "./threads.js";
-export { readableTitles } from "./titles.js";
+export {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+  readableTitles,
+} from "./titles.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,

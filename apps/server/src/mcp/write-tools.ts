@@ -35,6 +35,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
 /** The tools that only read. */
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
+  "download_pdf",
   "get_folder",
   "suggest_folder",
   "list_artifacts",

@@ -1439,6 +1439,18 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/content-url`],
     read((id) => `${A(id)}/content-url`, 200),
   ),
+  // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
+  rest(
+    "pdf export mint",
+    "view",
+    [`POST ${ARTS}/pdf`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/pdf`,
+      () => ({ body: {} }),
+      (r) => r.status === 200,
+    ),
+  ),
   {
     name: "content /c/ frame",
     action: "content.mint",
@@ -1508,11 +1520,16 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
   ),
-  // MCP (all 19 tools)
+  // MCP (all tools)
   mcp(
     "get_artifact",
     "view",
     tool("get_artifact", (id) => ({ id })),
+  ),
+  mcp(
+    "download_pdf",
+    "view",
+    tool("download_pdf", (id) => ({ id })),
   ),
   mcp(
     "list_artifacts",
@@ -3582,6 +3599,7 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "ALL /__test/*",
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",
+  "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
   "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",

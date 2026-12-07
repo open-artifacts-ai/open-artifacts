@@ -2364,6 +2364,38 @@ export const GetArtifactResultSchema = z.object({
 });
 export type GetArtifactResult = z.infer<typeof GetArtifactResultSchema>;
 
+/** Supported paper sizes for server-side PDF export (#3996). */
+export const PdfPageFormatSchema = z.enum(["Letter", "A4"]);
+export type PdfPageFormat = z.infer<typeof PdfPageFormatSchema>;
+
+/** REST body for POST R.artifactPdf(id) (#3996). */
+export const PdfExportInputSchema = z.object({
+  version: z.number().int().min(1).optional(),
+  format: PdfPageFormatSchema.optional(),
+  landscape: z.boolean().optional(),
+});
+export type PdfExportInput = z.infer<typeof PdfExportInputSchema>;
+
+/** MCP tool input for download_pdf (#3996). */
+export const DownloadPdfToolInputSchema = z.object({
+  id: IdSchema,
+  version: z.number().int().min(1).optional(),
+  format: PdfPageFormatSchema.optional(),
+  landscape: z.boolean().optional(),
+});
+export type DownloadPdfToolInput = z.infer<typeof DownloadPdfToolInputSchema>;
+
+/** Result of POST R.artifactPdf(id) and download_pdf MCP tool (#3996). */
+export const PdfExportResultSchema = z.object({
+  url: z.string(),
+  expiresAt: z.string(),
+  artifactId: IdSchema,
+  version: z.number().int().min(1),
+  format: PdfPageFormatSchema,
+  landscape: z.boolean(),
+});
+export type PdfExportResult = z.infer<typeof PdfExportResultSchema>;
+
 export const CreateUploadInputSchema = UploadCreateInputSchema;
 export type CreateUploadInput = UploadCreateInput;
 

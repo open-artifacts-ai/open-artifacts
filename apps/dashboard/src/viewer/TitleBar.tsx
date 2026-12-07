@@ -1,4 +1,10 @@
-import { type ArtifactSummary, AUTH, R, viewerPath } from "@oa/shared";
+import {
+  type ArtifactSummary,
+  AUTH,
+  PdfExportResultSchema,
+  R,
+  viewerPath,
+} from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import {
   Badge,
@@ -33,7 +39,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ApiClientError } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import {
   qk,
   useDeleteArtifact,
@@ -489,6 +495,50 @@ export function TitleBar({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
+  // #3996: server-side PDF export, gated behind Quonfig flag `artifacts.pdf_export`.
+  const pdfExportEnabled = useFlag("artifacts.pdf_export");
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const downloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const result = await api.send(
+        "POST",
+        R.artifactPdf(artifact.id),
+        { version },
+        PdfExportResultSchema,
+      );
+      const res = await fetch(result.url);
+      if (!res.ok) {
+        let msg = "Could not export PDF.";
+        try {
+          const err = (await res.json()) as {
+            error?: { code?: string; message?: string };
+          };
+          if (err?.error?.code === "not_configured")
+            msg = "PDF export is not configured on this instance.";
+          else if (err?.error?.message) msg = err.error.message;
+        } catch {
+          // non-JSON error body
+        }
+        toast({ title: msg, tone: "danger" });
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `${artifact.title?.trim() || `${artifact.id}-v${version}`}.pdf`;
+      a.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch (e) {
+      const msg =
+        e instanceof ApiClientError ? e.message : "Could not export PDF.";
+      toast({ title: msg, tone: "danger" });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
   const items: (
     | "separator"
     | {
@@ -499,6 +549,15 @@ export function TitleBar({
       }
   )[] = [
     { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
+    ...(pdfExportEnabled
+      ? [
+          {
+            label: downloadingPdf ? "Exporting PDF…" : "Download PDF",
+            disabled: gone || downloadingPdf,
+            onSelect: () => void downloadPdf(),
+          },
+        ]
+      : []),
     {
       label: "Copy link",
       onSelect: () =>
