@@ -1460,13 +1460,13 @@ describe("add_comment with an ask (#1535)", () => {
       }),
     ]);
 
-    // A full dirty queue needs more than one eight-flush frame, even when
-    // the next frame finds that the legacy mirror is already marked.
+    // Each flush takes at most 20 dirty rows: 161 genuine rows plus the mirror
+    // exceed one eight-flush frame, even when the next frame marks nothing.
     const queued = await makeLegacyPage("Queued mirror answer", true);
     const queuedStub = env.ARTIFACT_RUNTIME.get(
       env.ARTIFACT_RUNTIME.idFromName(queued.id),
     );
-    const genuineIds = Array.from({ length: 9 }, () => newId());
+    const genuineIds = Array.from({ length: 161 }, () => newId());
     await runInDurableObject(queuedStub, (_instance, state) => {
       const mirror = state.storage.sql
         .exec<{ author: string; created_at: string }>(
@@ -1540,7 +1540,7 @@ describe("add_comment with an ask (#1535)", () => {
           r.kind === "typed_comment" &&
           r.text.startsWith("Mirror queue genuine "),
       ),
-    ).toHaveLength(9);
+    ).toHaveLength(161);
   });
 
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {
