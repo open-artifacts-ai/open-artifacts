@@ -49,6 +49,7 @@ const COMMENT = "Log in to comment";
 const ARTS = "/api/v1/artifacts/:id";
 const SPACES = "/api/v1/spaces/:id";
 const FOLDERS = "/api/v1/folders/:id";
+const FOLDERS_ROOT = FOLDERS.slice(0, -4);
 const signedIn = { signedIn: true } as const;
 
 /** App host routes, keyed `${method} ${path}` as Hono registers them. */
@@ -181,6 +182,12 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/folders": {
     user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
   },
+  [`POST ${FOLDERS_ROOT}/suggest`]: {
+    user: "smart non-sealed folder suggestions (the service)",
+  },
+  [`POST ${FOLDERS_ROOT}/merge/undo`]: {
+    user: "signed undo token actor with merge authority (the service)",
+  },
   [`GET ${FOLDERS}`]: { user: "folder level, row-only callers included" },
   [`PATCH ${FOLDERS}`]: {
     user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
@@ -196,6 +203,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   [`POST ${FOLDERS}/move`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  [`POST ${FOLDERS}/merge`]: {
+    user: "personal owner, or Manager of the space (the service)",
   },
   [`GET ${FOLDERS}/shares`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
@@ -795,6 +805,9 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   },
   restore_folder: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  suggest_folder: {
+    user: "smart non-sealed folder suggestions (the service)",
   },
   list_versions: art("versions"),
   restore_version: art("restore"),

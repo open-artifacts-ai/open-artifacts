@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.366.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.1...v0.366.0) (2026-12-07)
+
+
+### Features
+
+* **folders:** Slice 2A — SpaceSheep Stacks parity behind folders.enabled ([#4015](https://github.com/open-artifacts-ai/open-artifacts/issues/4015)) ([018be2a](https://github.com/open-artifacts-ai/open-artifacts/commit/018be2a50f6ea3d6d8d2c9cda66e4a34daf0e0f2))
+
+
+### Bug Fixes
+
+* **bus-daemon:** attest detached FreeHand persistent MCP daemon children ([#4069](https://github.com/open-artifacts-ai/open-artifacts/issues/4069)) ([c74a161](https://github.com/open-artifacts-ai/open-artifacts/commit/c74a161a00dcbfae6cd192a05568698dfafe335b))
+* **e2e:** eliminate layout and timing flakes in 3800-viewers and ask-card specs ([#4065](https://github.com/open-artifacts-ai/open-artifacts/issues/4065)) ([893ecdf](https://github.com/open-artifacts-ai/open-artifacts/commit/893ecdf6dab3320974de747bf603edc09ccc990d))
+* **server:** recheck viewer access on signed content delivery ([#3818](https://github.com/open-artifacts-ai/open-artifacts/issues/3818)) ([#4070](https://github.com/open-artifacts-ai/open-artifacts/issues/4070)) ([07c9802](https://github.com/open-artifacts-ai/open-artifacts/commit/07c98026b6e29a687fc816914aceb57ac4c88d9b))
+* **server:** recover interrupted Decisions indexing and backfill past failing pages ([#4063](https://github.com/open-artifacts-ai/open-artifacts/issues/4063)) ([ed775d1](https://github.com/open-artifacts-ai/open-artifacts/commit/ed775d1861be86611a6691b81426c3328e7f71b1))
+
+## [0.365.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.0...v0.365.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* remove erased users from the Decisions index ([#4061](https://github.com/open-artifacts-ai/open-artifacts/issues/4061)) ([8b755cc](https://github.com/open-artifacts-ai/open-artifacts/commit/8b755cca1a1186241791b196037e67f0bcecbc5b))
+
 ## [0.365.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.5...v0.365.0) (2026-12-07)
 
 
