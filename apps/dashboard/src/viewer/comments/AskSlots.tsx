@@ -66,7 +66,15 @@ type Placement = {
 
 const overlayStyle = { left: 0, top: 0, willChange: "transform" };
 const canScroll = (offset: number, extent: number, delta: number) =>
-  extent > 0 && (delta < 0 ? offset > 0 : delta > 0 && offset < extent - 0.5);
+  extent > 1 && (delta < 0 ? offset > 1 : delta > 0 && offset < extent - 1);
+
+function canScrollX(el: Element, delta: number, style: CSSStyleDeclaration) {
+  const extent = el.scrollWidth - el.clientWidth;
+  const offset = el.scrollLeft + (style.direction === "rtl" ? extent : 0);
+  return canScroll(offset, extent, delta);
+}
+
+const scrollable = /^(auto|scroll|overlay)$/;
 
 function bindWheel(
   el: HTMLElement,
@@ -75,7 +83,14 @@ function bindWheel(
 ) {
   function wheel(e: WheelEvent) {
     // Preserve native zoom gestures and a nested control's own wheel handler.
-    if (!onWheel || e.ctrlKey || e.defaultPrevented || !e.cancelable) return;
+    if (
+      !onWheel ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.defaultPrevented ||
+      !e.cancelable
+    )
+      return;
     const { deltaMode, deltaX, deltaY } = e;
     if (
       !Number.isFinite(deltaX) ||
@@ -84,12 +99,24 @@ function bindWheel(
       !(deltaX || deltaY)
     )
       return;
-    const extentX = el.scrollWidth - el.clientWidth;
-    const offsetX =
-      extentX > 0 && getComputedStyle(el).direction === "rtl"
-        ? el.scrollLeft + extentX
-        : el.scrollLeft;
-    const localX = !chip && canScroll(offsetX, extentX, deltaX);
+    for (const child of e.composedPath()) {
+      if (child === el) break;
+      if (!(child instanceof Element)) continue;
+      const style = getComputedStyle(child);
+      if (
+        (scrollable.test(style.overflowX || style.overflow) &&
+          canScrollX(child, deltaX, style)) ||
+        (scrollable.test(style.overflowY || style.overflow) &&
+          canScroll(
+            child.scrollTop,
+            child.scrollHeight - child.clientHeight,
+            deltaY,
+          ))
+      )
+        return;
+    }
+    const localX =
+      !chip && !!deltaX && canScrollX(el, deltaX, getComputedStyle(el));
     const localY =
       !chip &&
       canScroll(el.scrollTop, el.scrollHeight - el.clientHeight, deltaY);
@@ -99,11 +126,14 @@ function bindWheel(
     e.preventDefault();
     // A diagonal gesture can reach the boundary of only one axis.
     if (localX || localY) {
-      const unit =
-        deltaMode === 1 ? 16 : deltaMode === 2 ? window.innerHeight : 1;
+      const unit = deltaMode === 1 ? 16 : 1;
       el.scrollBy({
-        left: localX ? deltaX * unit : 0,
-        top: localY ? deltaY * unit : 0,
+        left: localX
+          ? deltaX * (deltaMode === 2 ? window.innerWidth : unit)
+          : 0,
+        top: localY
+          ? deltaY * (deltaMode === 2 ? window.innerHeight : unit)
+          : 0,
         behavior: "instant",
       });
     }
@@ -142,19 +172,15 @@ function usePlacement(
         const visible =
           place.visible &&
           (!marker.kind || (rect.x < w && rect.x + rect.width > 0));
-        let x = refChip ? rect.x : place.x;
-        let y = rect.y;
+        const x = refChip ? rect.x : place.x;
         if (popup) {
           const bounds = frame.getBoundingClientRect();
           const phone = w <= 480;
           const width = phone ? w : Math.min(w, 360);
-          x =
-            bounds.left +
-            (phone ? 0 : Math.max(0, Math.min(rect.x, w - width)));
-          y = phone
-            ? 0
-            : bounds.top + Math.max(0, Math.min(rect.y + 24, h / 2));
-          el.style.top = phone ? "auto" : "0px";
+          el.style.left = `${bounds.left + (phone ? 0 : Math.max(0, Math.min(rect.x, w - width)))}px`;
+          el.style.top = phone
+            ? "auto"
+            : `${bounds.top + Math.max(0, Math.min(rect.y + 24, h / 2))}px`;
           el.style.bottom = phone
             ? `${Math.max(0, window.innerHeight - bounds.bottom)}px`
             : "auto";
@@ -167,11 +193,9 @@ function usePlacement(
           if (marker.kind === "list")
             el.style.maxHeight = `${rect.height || h}px`;
         }
-        if (!marker.kind) {
-          x = Math.round(x);
-          y = Math.round(y);
+        if (!popup) {
+          el.style.transform = `translate3d(${marker.kind ? x : Math.round(x)}px, ${marker.kind ? rect.y : Math.round(rect.y)}px, 0)`;
         }
-        el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
         el.style.visibility = visible ? "visible" : "hidden";
         el.style.pointerEvents = visible ? "auto" : "none";
         if (marker.kind) el.toggleAttribute("inert", !visible);
@@ -848,7 +872,6 @@ function LiveAskSurface({
               trigger.current?.focus({ preventScroll: true });
             }}
             className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
-            style={overlayStyle}
           >
             <DialogTitle className="sr-only">Ask details</DialogTitle>
             {phone && (

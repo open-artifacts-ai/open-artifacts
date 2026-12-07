@@ -277,6 +277,25 @@ describe("ask cards in page slots (#2426 B)", () => {
     expect(overlayCommit).not.toHaveBeenCalled();
   });
 
+  it("keeps the latest transform when refreshed card content re-renders", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    act(() =>
+      opts
+        .at(-1)
+        ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 37 } }]),
+    );
+    serve([slot("launch-day", { ask: ask({ question: "Ship it Monday?" }) })]);
+    await waitFor(() => expect(events.connections(OWNED)).toBeGreaterThan(0));
+    act(() => events.emitComments(OWNED, 0));
+    await screen.findByText("Ship it Monday?");
+    expect(card("launch-day")).toBe(el);
+    expect(el?.style.transform).toBe("translate3d(20px, 37px, 0)");
+  });
+
   it("chains wheel input at either card boundary and keeps native scrolling between them", async () => {
     serve([slot("launch-day")]);
     mount(viewerPath(OWNED));
@@ -291,6 +310,12 @@ describe("ask cards in page slots (#2426 B)", () => {
         deltaY: y,
         deltaMode: 1,
       });
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(
+        fireEvent.wheel(question, { cancelable: true, deltaY: 3, ...modifier }),
+      ).toBe(true);
+    }
+    expect(scrollAskSlot).not.toHaveBeenCalled();
     // With no overflow the native event is canceled exactly when the frame accepts it.
     expect(wheel(3)).toBe(false);
     expect(scrollAskSlot).toHaveBeenLastCalledWith(
@@ -301,16 +326,21 @@ describe("ask cards in page slots (#2426 B)", () => {
     );
     scrollAskSlot.mockReturnValueOnce(false);
     expect(wheel(3)).toBe(true);
+    Object.defineProperty(el, "scrollHeight", {
+      configurable: true,
+      value: el.clientHeight + 1,
+    });
+    expect(wheel(3)).toBe(false);
     Object.defineProperty(el, "scrollHeight", { value: el.clientHeight + 200 });
     el.scrollTop = 90;
     scrollAskSlot.mockClear();
     expect(wheel(3)).toBe(true);
     expect(wheel(-3)).toBe(true);
-    el.scrollTop = 200;
+    el.scrollTop = 199.4;
     expect(wheel(-3)).toBe(true);
     expect(scrollAskSlot).not.toHaveBeenCalled();
     expect(wheel(3)).toBe(false);
-    el.scrollTop = 0;
+    el.scrollTop = 0.6;
     expect(wheel(-3)).toBe(false);
     expect(scrollAskSlot).toHaveBeenCalledTimes(2);
 
@@ -341,6 +371,49 @@ describe("ask cards in page slots (#2426 B)", () => {
         behavior: "instant",
       });
     }
+    Object.defineProperty(el, "scrollWidth", { value: el.clientWidth + 100 });
+    expect(
+      fireEvent.wheel(question, {
+        cancelable: true,
+        deltaMode: 2,
+        deltaX: 1,
+        deltaY: -1,
+      }),
+    ).toBe(false);
+    expect(scrollBy).toHaveBeenLastCalledWith({
+      left: window.innerWidth,
+      top: 0,
+      behavior: "instant",
+    });
+  });
+
+  it("preserves native wheel scrolling inside a card until its descendant reaches the boundary", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    const question = await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    const scrollBy = vi.fn();
+    Object.defineProperties(el, {
+      scrollBy: { value: scrollBy },
+      scrollWidth: { value: el.clientWidth + 100 },
+    });
+    const inner = document.createElement("div");
+    inner.style.overflowY = "auto";
+    Object.defineProperty(inner, "scrollHeight", {
+      value: inner.clientHeight + 30,
+    });
+    question.append(inner);
+    const child = inner.appendChild(document.createElement("span"));
+    expect(
+      fireEvent.wheel(child, { cancelable: true, deltaX: 1, deltaY: 1 }),
+    ).toBe(true);
+    expect(scrollAskSlot).not.toHaveBeenCalled();
+    expect(scrollBy).not.toHaveBeenCalled();
+    inner.scrollTop = 29.4;
+    expect(fireEvent.wheel(child, { cancelable: true, deltaY: 1 })).toBe(false);
+    expect(scrollAskSlot).toHaveBeenCalledTimes(1);
   });
 
   it("an ask from another page: header, context link, note, and no answering here", async () => {
@@ -893,6 +966,9 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     );
     fireEvent.click(chip);
     const dialog = screen.getByRole("dialog", { name: "Ask details" });
+    expect(dialog.style.left).toBe("20px");
+    expect(dialog.style.top).toBe("124px");
+    expect(dialog.style.transform).toBe("");
     expect(wheel(within(dialog).getByText("Ship it Friday?"))).toBe(false);
     expect(scrollAskSlot).toHaveBeenLastCalledWith(
       expect.objectContaining({ instance: 1 }),
@@ -901,6 +977,19 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       0,
     );
     expect(scrollAskSlot).toHaveBeenCalledTimes(3);
+
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
+    act(() =>
+      opts
+        .at(-1)
+        ?.onAskSlots?.([
+          { ...chipMarker, rect: { ...R1, y: 125 } },
+          listMarker,
+        ]),
+    );
+    expect(dialog.style.left).toBe("0px");
+    expect(dialog.style.top).toBe("auto");
+    expect(dialog.style.bottom).toBe(`${window.innerHeight}px`);
   });
 
   it("distinguishes a pending reference and a failed request from an inaccessible ask", async () => {

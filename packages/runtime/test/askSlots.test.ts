@@ -125,6 +125,18 @@ describe("ask slots in the frame", () => {
     expect(slotsMsgs()).toHaveLength(2);
   });
 
+  it("drops detached slots during scroll before the next discovery frame", () => {
+    const el = slot("gone");
+    el.getBoundingClientRect = () =>
+      ({ left: 20, top: 40, width: 10, height: 5 }) as DOMRect;
+    start();
+    frames();
+    expect(lastSlots()[0]?.rect.y).toBe(40);
+    el.remove();
+    dispatchEvent(new Event("scroll"));
+    expect(lastSlots()).toEqual([]);
+  });
+
   it("sets the slot height on ask.slotSize, important, and marks it", () => {
     const el = slot("a");
     el.style.cssText = "height: 1px";
@@ -256,7 +268,7 @@ describe("forwarded slot wheels", () => {
   it.each([
     [0, 0.5, -1.25, 0.5, -1.25],
     [1, -2, 3, -32, 48],
-    [2, 0, 1, 0, 480],
+    [2, -1, 1, -800, 480],
     [2, 100, -100, 10_000, -10_000],
   ])(
     "normalizes mode %i and clamps the resulting pixels",
@@ -265,6 +277,7 @@ describe("forwarded slot wheels", () => {
         .spyOn(window, "scrollBy")
         .mockImplementation(() => {});
       vi.stubGlobal("innerHeight", 480);
+      vi.stubGlobal("innerWidth", 800);
       slot("a");
       start();
       frames();
@@ -287,7 +300,7 @@ describe("forwarded slot wheels", () => {
       .mockImplementation(() => {});
     Object.defineProperties(section, {
       clientHeight: { value: 100 },
-      scrollHeight: { value: 200 },
+      scrollHeight: { configurable: true, value: 200 },
     });
     proto = 14;
     start();
@@ -303,7 +316,22 @@ describe("forwarded slot wheels", () => {
     fromShell(wheel);
     expect(elementScroll).toHaveBeenCalledWith({ top: 3, behavior: "instant" });
     expect(windowScroll).toHaveBeenCalledWith({ left: 2, behavior: "instant" });
-    section.scrollTop = 100;
+    section.scrollTop = 99.4;
+    fromShell(wheel);
+    expect(windowScroll).toHaveBeenLastCalledWith({
+      left: 2,
+      top: 3,
+      behavior: "instant",
+    });
+    section.scrollTop = 0.6;
+    fromShell({ ...wheel, deltaY: -3 });
+    expect(windowScroll).toHaveBeenLastCalledWith({
+      left: 2,
+      top: -3,
+      behavior: "instant",
+    });
+    Object.defineProperty(section, "scrollHeight", { value: 101 });
+    section.scrollTop = 0;
     fromShell(wheel);
     expect(windowScroll).toHaveBeenLastCalledWith({
       left: 2,
@@ -311,7 +339,7 @@ describe("forwarded slot wheels", () => {
       behavior: "instant",
     });
     fromShell({ ...wheel, instance: 2 });
-    expect(windowScroll).toHaveBeenCalledTimes(2);
+    expect(windowScroll).toHaveBeenCalledTimes(4);
     windowScroll.mockRestore();
   });
 });

@@ -33,9 +33,17 @@ const clamp = (n: number, lo: number, hi: number) =>
 type Slot = Extract<ArtifactToShell, { type: "ask.slots" }>["slots"][number];
 
 function scrollSlot(el: HTMLElement, dx: number, dy: number, mode: 0 | 1 | 2) {
-  const scale = mode === 1 ? 16 : mode === 2 ? window.innerHeight : 1;
-  const left = clamp(dx * scale, -ASK_SLOT_WHEEL_MAX, ASK_SLOT_WHEEL_MAX);
-  const top = clamp(dy * scale, -ASK_SLOT_WHEEL_MAX, ASK_SLOT_WHEEL_MAX);
+  const scale = mode === 1 ? 16 : 1;
+  const left = clamp(
+    dx * (mode === 2 ? window.innerWidth : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
+  const top = clamp(
+    dy * (mode === 2 ? window.innerHeight : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
   // A diagonal gesture may need different scrollers for its two axes.
   let x: HTMLElement | Window = window;
   let y: HTMLElement | Window = window;
@@ -49,14 +57,15 @@ function scrollSlot(el: HTMLElement, dx: number, dy: number, mode: 0 | 1 | 2) {
       const room = p.scrollWidth - p.clientWidth;
       const start = css.direction === "rtl" ? -room : 0;
       if (
-        room > 0 &&
-        (left < 0 ? p.scrollLeft > start : p.scrollLeft < start + room)
+        room > 1 &&
+        (left < 0 ? p.scrollLeft > start + 1 : p.scrollLeft < start + room - 1)
       )
         x = p;
     }
     if (top && y === window && /^(auto|scroll|overlay)$/.test(css.overflowY)) {
       const room = p.scrollHeight - p.clientHeight;
-      if (room > 0 && (top < 0 ? p.scrollTop > 0 : p.scrollTop < room)) y = p;
+      if (room > 1 && (top < 0 ? p.scrollTop > 1 : p.scrollTop < room - 1))
+        y = p;
     }
   }
   if (x === y) x.scrollBy({ left, top, behavior: "instant" });
@@ -203,8 +212,7 @@ export function createAskSlots(
     });
   };
 
-  // Scrolling only measures the known slots. DOM discovery and style writes
-  // stay coalesced with mutations and resizes, outside the scroll hot path.
+  // Measure the cached slots so ordinary scroll events skip DOM discovery.
   const report = (force: boolean) => {
     if (ended || (bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
     const list = tracked.map(({ el, slot }) => {
@@ -278,7 +286,10 @@ export function createAskSlots(
   };
   watchDocument();
   const onMove = () => schedule();
-  const onScroll = () => report(false);
+  const onScroll = () => {
+    if (tracked.some(({ el }) => !el.isConnected)) refresh();
+    report(false);
+  };
   addEventListener("resize", onMove, { passive: true });
   addEventListener("scroll", onScroll, { passive: true, capture: true });
 
