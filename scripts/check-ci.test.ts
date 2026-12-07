@@ -109,9 +109,19 @@ describe("ci.yml", () => {
     expect(cadence).toContain("statusCheckRollup");
     expect(cadence).toContain("mergeQueue(branch: $branch)");
   });
-  it("test: three shards (server, rest, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
+  it("test: nine shards (server-1..6, rest-1, rest-2, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
     const job = w.jobs["test-shard"];
-    expect(job.strategy.matrix.shard).toEqual(["server", "rest", "cpu"]);
+    expect(job.strategy.matrix.shard).toEqual([
+      "server-1",
+      "server-2",
+      "server-3",
+      "server-4",
+      "server-5",
+      "server-6",
+      "rest-1",
+      "rest-2",
+      "cpu",
+    ]);
     expect(job.strategy["fail-fast"]).toBe(false);
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
     const steps: any[] = job.steps;
@@ -124,6 +134,9 @@ describe("ci.yml", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(suite.env.TEST_SHARD).toBe("${{ matrix.shard }}");
     expect(suite.if).toContain("steps.ro.outputs.release_only != 'true'");
+    const hermes = steps.find((s) => s.id === "hermes");
+    expect(hermes.if).toContain("matrix.shard == 'rest-2'");
+    expect(hermes.if).toContain("steps.ro.outputs.release_only != 'true'");
     expect(steps.some((s) => s.run === "pnpm test")).toBe(false);
     // test:cpu runs only in its own shard, never after another suite.
     expect(JSON.stringify(steps)).not.toContain("test:cpu");
@@ -410,7 +423,7 @@ describe("ci.yml", () => {
     // Four shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
     const SHARDS = [1, 2, 3, 4];
-    expect(job["timeout-minutes"]).toBe(15);
+    expect(job["timeout-minutes"]).toBe(25);
     expect(job.strategy["fail-fast"]).toBe(false);
     // Browsers and their OS deps come baked into the image, pinned by digest:
     // no apt step, so a slow Ubuntu mirror can't eat the job's budget (#462).

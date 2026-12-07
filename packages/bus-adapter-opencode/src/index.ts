@@ -30,6 +30,7 @@ export {
 export {
   handleToolCall,
   helloFor,
+  openCodeLinkHello,
   SESSION_META,
   TOOLS,
   type ToolResult,

@@ -4,10 +4,12 @@ import { mountBusPage } from "../bus/page.js";
 import { mountReachConfirm } from "../bus/reach-confirm.js";
 import { mountRoleConfirm } from "../bus/role-confirm.js";
 import { mountBus } from "../bus/routes.js";
+import { mountEsigning } from "../esigning/routes.js";
 import type { AppEnv } from "../http/middleware.js";
 import { mountOAuth } from "../mcp/oauth.js";
 import { mountRuntime } from "../runtime/routes.js";
 import { busMachine, busView, revokeBusMachine } from "../services/bus.js";
+import { mountStreams } from "../streams/routes.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
@@ -34,6 +36,7 @@ import { mountShareOptout } from "./share-optout.js";
 import { mountShares } from "./shares.js";
 import { mountShell } from "./shell.js";
 import { mountSites } from "./sites.js";
+import { mountSlugs } from "./slugs.js";
 import { mountSpaces } from "./spaces.js";
 import { mountTokens } from "./tokens.js";
 import { mountUploads } from "./uploads.js";
@@ -59,11 +62,13 @@ export function mountRoutes(app: AppType): void {
   mountDirectory(app);
   mountGithub(app);
   mountArtifacts(app);
+  mountEsigning(app);
   mountFolders(app);
   mountUploads(app);
   mountShares(app);
   mountSearch(app);
   mountRuntime(app);
+  mountStreams(app);
   mountComments(app);
   mountChat(app);
   mountCommentPictures(app);
@@ -86,4 +91,6 @@ export function mountRoutes(app: AppType): void {
   });
   // /a/:id(/v/:v) OG shells; other /a/* paths fall to the SPA fallback.
   mountShell(app);
+  // #3997 Slice 2: /@:handle/:slug and /api/v1/resolve-slug/:handle/:slug.
+  mountSlugs(app);
 }

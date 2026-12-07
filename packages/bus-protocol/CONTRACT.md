@@ -79,7 +79,7 @@ never `__proto__`, `constructor` or `prototype`.
 Client to hub (`CLIENT_FRAMES`):
 
 - `hello {machine_label, client_version, caps?}`; `caps` (see Renames)
-- `agent_up {agent_ref, kind, proposed_name, namespace, global, name_kind?}`
+- `agent_up {agent_ref, kind, proposed_name, namespace, global, name_kind?, session_name?}`
 - `agent_down {agent_ref}`
 - `sessions {open[], closed[], gone?[]}`: `gone` (`BUS_CAPS.sessionsGone`, #3208) is a distinct subset of `closed` naming sessions that will never reopen.
 - `send {from_ref, to_name, to_namespace?, to_id?, replace_key?, body}`: `to_id` (a reply, the answered mail's `from_id`) makes the hub deliver only to that agent; if `to_name` resolves to another agent or none, the send is refused `agent_gone`. `replace_key` (`BUS_CAPS.deliveryMeta`, #3539) supersedes earlier pending mail from this sender to the same recipient under the same key.
@@ -265,6 +265,10 @@ socket sees today's shapes: its strict decoder never meets a new key.
   moved or flipped scope; it has no mailbox (others read `unknown_agent`).
 - `roster` rows gain `state: "away"` and `since` (the close): closed agents
   whose mailbox is kept, in the asker's scope.
+- A hub that negotiates the `session_name` capability accepts an optional
+  `agent_up.session_name` display title distinct from the proposed routing
+  address. Assignment, delivery and lookup continue to use the routing address.
+
 - `agent_up.replaces` (an `agent_ref`): after a `/clear` the same live process
   reports a new session. The hub honours it only on a `mailbox` socket, for an
   agent of the same machine, when the new ref is not yet known: the agent row

@@ -30,11 +30,11 @@ export async function closeAll() {
     servers.splice(0).map((s) => new Promise<void>((r) => s.close(() => r()))),
   );
 }
-export async function wsServer(): Promise<{
+export async function wsServer(port = 0): Promise<{
   wss: WebSocketServer;
   url: string;
 }> {
-  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const wss = new WebSocketServer({ host: "127.0.0.1", port });
   servers.push(wss);
   if (!wss.address())
     await new Promise<void>((r) => wss.once("listening", () => r()));
@@ -84,9 +84,9 @@ export const hello = (over: Partial<Hello>): Hello => ({
 export async function daemonHarness(
   over: Partial<DaemonDeps> = {},
   /** #3593: the stub answers `link_bind` with `link_bound`, as the real hub does; false leaves it to the test. */
-  hub: { answerLinkBind?: boolean } = {},
+  hub: { answerLinkBind?: boolean; port?: number } = {},
 ) {
-  const { wss, url } = await wsServer();
+  const { wss, url } = await wsServer(hub.port);
   const frames: DaemonToHub[] = [];
   /** Called with each frame as it arrives, before `of` can see the next one. */
   const frameListeners = new Set<(f: DaemonToHub) => void>();

@@ -18,6 +18,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  ChevronDown,
+  Folder as FolderIcon,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
@@ -38,11 +40,15 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
+import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
+import { canMoveArtifactToFolder } from "../library/LibraryItems";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { VersionsDot } from "./LiveChip";
@@ -359,8 +365,24 @@ export function TitleBar({
   const offerUndo = useOfferUndo();
   const [confirm, setConfirm] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [movingFolder, setMovingFolder] = useState(false);
   // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
   const hosted = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
+  const canMoveFolder =
+    foldersEnabled &&
+    authed &&
+    !outsider &&
+    canMoveArtifactToFolder(
+      artifact,
+      hosted,
+      meId ?? undefined,
+      Boolean(artifact.folderSealed),
+    );
+  const spaceLabel =
+    artifact.space?.kind === "shared"
+      ? sharedSpaceName(artifact.space.name)
+      : "My Artifacts";
   const canCreate =
     authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
@@ -513,6 +535,15 @@ export function TitleBar({
           },
         ]
       : []),
+    ...(canMoveFolder
+      ? [
+          {
+            label: "Move to folder…",
+            disabled: gone,
+            onSelect: () => setMovingFolder(true),
+          },
+        ]
+      : []),
     ...(authed && entry
       ? [
           {
@@ -588,6 +619,58 @@ export function TitleBar({
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
+        {foldersEnabled &&
+          authed &&
+          artifact.folder &&
+          (() => {
+            const folder = artifact.folder;
+            return canMoveFolder ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    data-viewer-folder-pill=""
+                    aria-label={`Folder: ${folder.name}`}
+                    className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <FolderIcon
+                      className="size-3 flex-none"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{folder.name}</span>
+                    <ChevronDown
+                      className="size-3 flex-none opacity-70"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem
+                    onSelect={() => go(`/f/${encodeURIComponent(folder.id)}`)}
+                  >
+                    Open folder
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={gone}
+                    onSelect={() => setMovingFolder(true)}
+                  >
+                    Move to folder…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <button
+                type="button"
+                data-viewer-folder-pill=""
+                aria-label={`Open folder ${folder.name}`}
+                onClick={() => go(`/f/${encodeURIComponent(folder.id)}`)}
+                className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <FolderIcon className="size-3 flex-none" aria-hidden="true" />
+                <span className="truncate">{folder.name}</span>
+              </button>
+            );
+          })()}
         {opensSheet ? (
           <button
             type="button"
@@ -673,7 +756,7 @@ export function TitleBar({
             size="xs"
             data-asks-for-you
             aria-label={asksLabel}
-            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)]`}
+            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)] dark:bg-[var(--oa-warning-soft)] dark:hover:bg-[var(--oa-warning-soft)]`}
             disabled={gone}
             onClick={asks.onClick}
           >
@@ -913,6 +996,19 @@ export function TitleBar({
         artifact={artifact}
         version={version}
       />
+      {canMoveFolder && movingFolder && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifact",
+            id: artifact.id,
+            name: artifact.title,
+            spaceId: artifact.space?.id,
+            spaceLabel,
+            currentFolderId: artifact.folder?.id ?? null,
+          }}
+          onClose={() => setMovingFolder(false)}
+        />
+      )}
     </div>
   );
 }

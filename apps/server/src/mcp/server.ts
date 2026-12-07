@@ -45,6 +45,7 @@ import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
 
@@ -200,6 +201,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  registerStreamTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
     const registered = (
@@ -510,12 +512,16 @@ function notLinkedRefusal(
     ? (unlinkedLine(a.unlinked) ??
       "not linked: this call carried no link proof")
     : "not linked: the bus could not confirm this connection's link state";
+  const reconnectHint =
+    a.via?.kind === "machine"
+      ? "check that oa-bus daemon is running (`oa-bus doctor`)"
+      : "/mcp then Reconnect";
   return {
     isError: true,
     content: [
       {
         type: "text",
-        text: `not_linked: ${a.mustLink ? "This session has linked before but this call carried no valid link proof" : "This call carried no valid link proof and the bus could not confirm whether this connection must link"} (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: /mcp then Reconnect.`,
+        text: `not_linked: ${a.mustLink ? "This session has linked before but this call carried no valid link proof" : "This call carried no valid link proof and the bus could not confirm whether this connection must link"} (${line.replace(/^not linked: /, "")}). Nothing was written. Retry in a few seconds; if it keeps failing, tell your person: ${reconnectHint}.`,
       },
     ],
     structuredContent: { notLinked: line, retryable: true },

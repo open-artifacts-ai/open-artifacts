@@ -785,7 +785,13 @@ export const MENTION_CANDIDATES_MAX = 8;
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
   decidersOnly: z.literal(true).optional(),
-  passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
+  passFor: z
+    .object({
+      threadId: IdSchema,
+      commentId: IdSchema,
+      rows: z.literal(true).optional(),
+    })
+    .optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
@@ -799,7 +805,13 @@ export type MentionCandidate = z.infer<typeof MentionCandidateSchema>;
 export const MentionCandidatesSchema = z.object({
   items: z.array(MentionCandidateSchema).max(MENTION_CANDIDATES_MAX),
 });
+export const PassCandidatesSchema = z.object({
+  items: z.array(
+    CommentAuthorSchema.extend({ guest: z.literal(true).optional() }),
+  ),
+});
 export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
+export type PassCandidates = z.infer<typeof PassCandidatesSchema>;
 
 /** MCP list_comments. Bounded like REST: at most 500 threads, 200 replies each (`truncated`). */
 const SinceIso = z.string().datetime({ offset: true });

@@ -105,6 +105,8 @@ export const ADAPTER_CAPS = {
    * the frame only to a daemon whose welcome listed it.
    */
   link: "link",
+  /** The daemon enforces the requested origin on a link_proof. */
+  linkOrigin: "link_origin",
   /**
    * `agy_watch` (agy S3): this antigravity connection is the watcher of one
    * agy process, not a conversation. Its hello names the watcher's own pid
@@ -416,6 +418,13 @@ export const AdapterLinkProof = z
     ...base,
     type: z.literal("link_proof"),
     hash: LinkProofHashSchema,
+    /**
+     * #3995: expected Open Artifacts instance origin (`https://host[:port]` or
+     * loopback `http://`). When present, the daemon binds the proof ONLY if the
+     * agent's lane hub origin matches `origin`; otherwise it replies
+     * `bound: false` without binding on the wrong instance.
+     */
+    origin: z.string().min(1).max(256).optional(),
   })
   .strict();
 export type AdapterLinkProof = z.infer<typeof AdapterLinkProof>;
@@ -766,6 +775,16 @@ export const StatusReply = z.object({
         delay_ms: z.number().int().nonnegative().optional(),
       }),
     )
+    .optional(),
+  /**
+   * #3880: set when `fs.watch` failed with EMFILE or ENOSPC and the daemon fell
+   * back to polling. Absent from older daemons and when native watching works.
+   */
+  watch_fallback: z
+    .object({
+      code: z.enum(["EMFILE", "ENOSPC"]),
+      path: z.string().optional(),
+    })
     .optional(),
 });
 export type StatusReply = z.infer<typeof StatusReply>;

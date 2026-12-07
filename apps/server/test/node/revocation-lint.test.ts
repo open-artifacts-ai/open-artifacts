@@ -127,6 +127,10 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "page-reads/folder-shares.ts:deleteFolderShare": "outbox",
   "page-reads/folder-move.ts:moveFolder": "outbox",
   "page-reads/folder-move.ts:moveArtifactFolder": "outbox",
+  // #1499 PR 5: folder merge and undo-merge write revoke_outbox before
+  // mutating share_rows, folders.parent_id/deleted_at, folder_paths or artifacts.folder_id.
+  "page-reads/folder-merge.ts:mergeFolder": "outbox",
+  "page-reads/folder-merge.ts:undoMergeFolder": "outbox",
 };
 
 /**
@@ -226,6 +230,28 @@ const WIDENS: Readonly<Record<string, string>> = {
   // is lost. (Only a restore and the publish of a new page may be listed here.)
   "page-reads/folders-lifecycle.ts:restoreFolder":
     "a restore brings access back",
+  // #1499 PR 5: read-only SQL fragment that inspects actor status/restrictions
+  // in WHERE/SELECT clauses (never writes users).
+  "page-reads/folder-merge.ts:mergeRightFrag":
+    "a read: in-SQL merge authority predicate",
+  // #1499 PR 5: pure statement builder (never executes); its callers
+  // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
+  "page-reads/folders-lifecycle.ts:guestLapseStmts":
+    "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
+  // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
+  // its WHERE clause so restricted members don't crowd out eligible editors;
+  // it writes nothing (getUsers/accessLevels still authorize every candidate).
+  "services/mention-candidates.ts:mentionCandidates":
+    "a read: filters restricted members from the all-members candidate scan",
+  // #4005: e-signing request/party workflow status columns, never user/artifact access.
+  "esigning/service.ts:createSignatureRequest":
+    "updates superseded signature request status, not access",
+  "esigning/service.ts:signSignatureRequest":
+    "updates signature party/request status on sign, not access",
+  "esigning/service.ts:declineSignatureRequest":
+    "updates signature party/request status on decline, not access",
+  "esigning/service.ts:withdrawSignatureRequest":
+    "updates signature request status on withdraw, not access",
 };
 
 /** Exempt from the scan: the primitives themselves. */

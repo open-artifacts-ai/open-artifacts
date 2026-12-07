@@ -153,6 +153,7 @@ export type MockOptions = {
   picturedViewer?: string;
   /** #2381: seed asks in each decider state on "Landing page". */
   commentDeciders?: boolean;
+  commentPass?: "overflow" | "short";
   commentMatrix?: boolean;
   /** #3800: with commentDeciders, the 4+ people card as one viewer sees it (e.g. "reader-open"). */
   commentBarsAs?: string;
@@ -675,6 +676,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         name: agent.name,
         agentId: agent.id,
         holderName: agent.name,
+        holderLinked: Boolean(agent.linked),
         autoName: true,
         vacant: gone,
         lastHolderName: null,
@@ -1125,6 +1127,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     seedPicturedAsks: opts.picturedAsks,
     seedPicturedViewer: opts.picturedViewer,
     seedDeciders: opts.commentDeciders,
+    seedPass: opts.commentPass,
     seedMatrix: opts.commentMatrix,
     seedBarsAs: opts.commentBarsAs,
     seedSignoffWaiting: opts.commentSignoffWaiting,
@@ -1930,13 +1933,32 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             return notFound();
           if (chatAgent === null) chatBindings.delete(a.id);
           else {
-            if (
-              !busAgents.some(
-                (agent) => agent.linked && agent.id === chatAgent,
-              ) &&
-              !busRoles.some((role) => `role:${role.id}` === chatAgent)
-            )
-              return badRequest("Choose one of your agents or roles");
+            if (chatAgent.startsWith("role:")) {
+              const role = busRoles.find((r) => `role:${r.id}` === chatAgent);
+              if (!role)
+                return badRequest("Choose one of your agents or roles");
+              const holder = role.agentId
+                ? busAgents.find((agent) => agent.id === role.agentId)
+                : undefined;
+              const holderLinked =
+                role.holderLinked !== undefined
+                  ? role.holderLinked
+                  : holder
+                    ? Boolean(holder.linked)
+                    : true;
+              if (role.agentId && !holderLinked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            } else {
+              const agent = busAgents.find((x) => x.id === chatAgent);
+              if (!agent)
+                return badRequest("Choose one of your agents or roles");
+              if (!agent.linked)
+                return badRequest(
+                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
+                );
+            }
             chatBindings.set(a.id, chatAgent);
           }
         }

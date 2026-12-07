@@ -15,16 +15,31 @@ import { z } from "zod";
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `artifacts.streams`: live telemetry streams (M4, #3998).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
+ * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
+ * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
+ * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  */
+export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
+
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
   "auth.readonly_tokens",
+  "artifacts.streams",
+  "asks.phase2",
+  FLAG_SLUG_URLS,
+  "artifacts.esigning",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/** Live telemetry streams runtime flag key (#3998). */
+export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
 
 /** The full evaluated flag set, one boolean per runtime flag. */
 export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
@@ -36,6 +51,10 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
+  "artifacts.streams": false,
+  "asks.phase2": false,
+  "artifacts.slug_urls": false,
+  "artifacts.esigning": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -45,6 +64,10 @@ export const RuntimeFlagsSchema = z.object({
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
+  "artifacts.streams": z.boolean(),
+  "asks.phase2": z.boolean(),
+  "artifacts.slug_urls": z.boolean(),
+  "artifacts.esigning": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

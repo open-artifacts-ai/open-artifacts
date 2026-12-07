@@ -1,5 +1,40 @@
 import { type ChatMessage, R } from "@oa/shared";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { scrollerOf } from "../keepScroll";
+
+/** Within this distance (px) of the bottom, incoming replies keep scrolling into view. */
+const PIN_THRESHOLD_PX = 64;
+
+/**
+ * The element that actually scrolls the chat log: `.chat-log` itself when it
+ * overflows, otherwise its nearest scrollable ancestor (the margin column,
+ * side-panel ScrollArea viewport, or phone sheet).
+ */
+export function chatScrollerOf(log: HTMLElement | null): HTMLElement | null {
+  if (!log) return null;
+  const o = getComputedStyle(log).overflowY;
+  if (
+    (o === "auto" || o === "scroll") &&
+    log.scrollHeight > log.clientHeight + 1
+  ) {
+    return log;
+  }
+  return scrollerOf(log);
+}
+
+function isNearBottom(box: HTMLElement): boolean {
+  return (
+    box.scrollHeight - box.clientHeight - box.scrollTop <= PIN_THRESHOLD_PX
+  );
+}
+
+function jumpToBottom(
+  box: HTMLElement,
+  programmaticTopRef: { current: number | null },
+) {
+  box.scrollTop = box.scrollHeight;
+  programmaticTopRef.current = box.scrollTop;
+}
 
 /**
  * The message log, ported from the design of record (Q4sDbMHTGRbFn2LC,
@@ -16,23 +51,128 @@ export function ChatMessages({
   viewerId,
   ownerId,
   ownerName,
+  sendSeq = 0,
 }: {
   artifactId: string;
   messages: ChatMessage[];
   viewerId: string | null | undefined;
   ownerId: string | undefined;
   ownerName: string | undefined;
+  /** Incremented each time the viewer sends a message: re-engages stick-to-bottom. */
+  sendSeq?: number;
 }) {
   const byId = new Map(messages.map((m) => [m.id, m]));
-  const last = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLElement | null>(null);
+  const pinnedRef = useRef(true);
+  const initializedForRef = useRef<string | null>(null);
+  const lastSendSeqRef = useRef(sendSeq);
+  const programmaticTopRef = useRef<number | null>(null);
   const count = messages.length;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when a message arrives
+  const lastId = messages.at(-1)?.id ?? null;
+
+  // #3902: open at the latest message, follow sent messages, and follow
+  // incoming replies only while the viewer is pinned near the bottom.
+  // Moves only the chat's own scroller (never scrollIntoView / document scroll).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: count and lastId trigger scroll on new messages
+  useLayoutEffect(() => {
+    const box = chatScrollerOf(logRef.current);
+    scrollerRef.current = box;
+    if (initializedForRef.current !== artifactId) {
+      pinnedRef.current = true;
+      lastSendSeqRef.current = sendSeq;
+      if (box) {
+        jumpToBottom(box, programmaticTopRef);
+        initializedForRef.current = artifactId;
+      }
+      return;
+    }
+    if (sendSeq !== lastSendSeqRef.current) {
+      lastSendSeqRef.current = sendSeq;
+      pinnedRef.current = true;
+      if (box) jumpToBottom(box, programmaticTopRef);
+      return;
+    }
+    if (box && pinnedRef.current) {
+      jumpToBottom(box, programmaticTopRef);
+    }
+  }, [artifactId, count, lastId, sendSeq]);
+
+  // A scroller that only becomes one after the first commit (the side
+  // panel's ScrollArea viewport is overflow-hidden until Radix measures):
+  // look again for up to a second of frames, then jump to the latest message.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-check if messages arrive before scroller is ready
   useEffect(() => {
-    last.current?.scrollIntoView?.({ block: "nearest" });
-  }, [count]);
+    if (initializedForRef.current === artifactId && scrollerRef.current) return;
+    let frame = 0;
+    let tries = 0;
+    const look = () => {
+      const box = chatScrollerOf(logRef.current);
+      if (box) {
+        scrollerRef.current = box;
+        if (initializedForRef.current !== artifactId) {
+          initializedForRef.current = artifactId;
+          pinnedRef.current = true;
+          jumpToBottom(box, programmaticTopRef);
+        } else if (pinnedRef.current) {
+          jumpToBottom(box, programmaticTopRef);
+        }
+      } else if (++tries < 60) {
+        frame = requestAnimationFrame(look);
+      }
+    };
+    frame = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(frame);
+  }, [artifactId, count, lastId]);
+
+  // Track whether the viewer is pinned near the bottom as they scroll.
+  useEffect(() => {
+    const onScroll = (e: Event) => {
+      const log = logRef.current;
+      if (!log) return;
+      const t = e.target;
+      if (!(t instanceof HTMLElement)) return;
+      if (t !== scrollerRef.current) {
+        if (t !== log && !t.contains(log)) return;
+        const box = chatScrollerOf(log);
+        if (box !== t) return;
+        scrollerRef.current = box;
+      }
+      initializedForRef.current = artifactId;
+      const expected = programmaticTopRef.current;
+      programmaticTopRef.current = null;
+      if (expected !== null && Math.abs(t.scrollTop - expected) <= 1) {
+        return;
+      }
+      pinnedRef.current = isNearBottom(t);
+    };
+    document.addEventListener("scroll", onScroll, {
+      capture: true,
+      passive: true,
+    });
+    return () =>
+      document.removeEventListener("scroll", onScroll, { capture: true });
+  }, [artifactId]);
+
+  // Keep pinned to the bottom when message content grows after mount (e.g. photos loading).
+  useEffect(() => {
+    const log = logRef.current;
+    if (!log || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!pinnedRef.current) return;
+      const box = chatScrollerOf(log);
+      if (!box) return;
+      scrollerRef.current = box;
+      initializedForRef.current = artifactId;
+      jumpToBottom(box, programmaticTopRef);
+    });
+    ro.observe(log);
+    return () => ro.disconnect();
+  }, [artifactId]);
+
   return (
-    <div role="log" aria-label="Messages" className="chat-log">
-      {messages.map((m, i) => {
+    <div ref={logRef} role="log" aria-label="Messages" className="chat-log">
+      {messages.map((m) => {
         const own = Boolean(
           viewerId &&
             m.author.kind === "user" &&
@@ -47,11 +187,7 @@ export function ChatMessages({
         const replied = m.inReplyTo ? byId.get(m.inReplyTo) : undefined;
         if (!own && m.author.kind !== "agent")
           return (
-            <article
-              key={m.id}
-              ref={i === count - 1 ? last : undefined}
-              className="min-w-0 [overflow-wrap:anywhere]"
-            >
+            <article key={m.id} className="min-w-0 [overflow-wrap:anywhere]">
               <strong>{label}</strong>
               {replied?.text && (
                 <blockquote className="border-l-2 pl-2 text-muted-foreground">
@@ -85,7 +221,6 @@ export function ChatMessages({
         return (
           <div
             key={m.id}
-            ref={i === count - 1 ? last : undefined}
             className={`b ${own ? "me" : "ag"} min-w-0 [overflow-wrap:anywhere]`}
           >
             <small>{label}</small>

@@ -121,7 +121,7 @@ export function mountSettings(app: AppType): void {
       c,
       LoginSettingsPutSchema.or(LoginProviderPutSchema),
     );
-    requireFreshReauth(c, R.loginSettings);
+    requireFreshReauth(c, "/settings/login");
     if ("provider" in body) {
       await setProviderEnabled(
         c.env,

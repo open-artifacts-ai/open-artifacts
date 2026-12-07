@@ -11,7 +11,7 @@ import {
   useIsMobile,
 } from "@oa/ui/shadcn";
 import { useBusAgents, useBusLinks, useBusRoles } from "../../api/queries";
-import { roleHolderLabel, shortDate } from "../../bus/format";
+import { shortDate } from "../../bus/format";
 import { LinksCard, linkedTo } from "../../bus/Links";
 import {
   buildRail,
@@ -22,6 +22,7 @@ import {
   shortName,
 } from "../../bus/namespaces";
 import { BusLink, LINK } from "../../bus/nav";
+import { RoleHolder } from "../../bus/RoleHolder";
 import { LIVE_DOWN } from "../../bus/ui";
 import { LoadError } from "../../layout/LoadError";
 import { Notice } from "../../layout/Notice";
@@ -35,7 +36,7 @@ export function RoleSentence({
   role: BusRole;
   holder?: BusAgent;
 }) {
-  return role.vacant || role.holderName === null ? (
+  return (role.vacant && !role.awayHolder) || role.holderName === null ? (
     <>
       <b className="font-mono">{role.name}</b> is vacant. Its holder isn't open
       here.
@@ -43,7 +44,7 @@ export function RoleSentence({
   ) : (
     <>
       <b className="font-mono">{role.name}</b> points at{" "}
-      <b>{roleHolderLabel(role, holder)}</b>.
+      <RoleHolder role={role} agent={holder} />.
     </>
   );
 }

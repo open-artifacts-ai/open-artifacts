@@ -19,6 +19,7 @@ import {
   WireNamespaceSchema,
 } from "@oa/bus-protocol";
 import { BUS_ROLE_MAX, type BusClearedRole, type BusRole } from "@oa/shared";
+import { productOf } from "../services/agent-display.js";
 import { iso } from "./dto.js";
 import { AGENT_COLS, type AgentRow } from "./rows.js";
 
@@ -184,6 +185,8 @@ type StoredRole = {
   autoName: number;
   setAt: number;
   holderName: string | null;
+  sessionName: string | null;
+  holderLinked: number | null;
   privateSessionName: number | null;
   held: number;
   awayHolder: number;
@@ -196,7 +199,7 @@ type StoredRole = {
 };
 
 const ROLE_SELECT = `select r.id, r.namespace, r.name, r.agent_id as agentId, r.auto_name as autoName, r.set_at as setAt,
-    h.name as holderName, h.takeover_route = h.name as privateSessionName, m.label as awayMachine, h.away_since as awaySince, h.kind as awayKind,
+    h.session_name as sessionName, h.name as holderName, (h.id is not null and h.identity_id is not null) as holderLinked, h.takeover_route = h.name as privateSessionName, m.label as awayMachine, h.away_since as awaySince, h.kind as awayKind,
     r.last_holder_id as lastHolderId, r.last_holder_name as lastHolderName, r.freed_at as freedAt,
     (r.agent_id is not null and (h.id is null or h.live = 0)) as awayHolder,
     (h.id is not null and h.live = 1 and (h.namespace = r.namespace or h.global = 1)) as held
@@ -208,6 +211,12 @@ const roleDto = (r: StoredRole): BusRole => ({
   name: r.name,
   agentId: r.agentId,
   holderName: r.holderName,
+  ...(r.sessionName && !r.privateSessionName
+    ? { sessionName: r.sessionName }
+    : {}),
+  ...(r.awayMachine ? { machineLabel: r.awayMachine } : {}),
+  ...(r.awayKind ? { kind: r.awayKind, product: productOf(r.awayKind) } : {}),
+  ...(r.agentId !== null ? { holderLinked: r.holderLinked === 1 } : {}),
   ...(r.autoName === 1 ? { autoName: true as const } : {}),
   ...(r.privateSessionName === 1 ? { privateSessionName: true as const } : {}),
   vacant: r.held !== 1,
@@ -421,6 +430,7 @@ type RoleAgentRow = {
   nativeRef: string;
   global: number;
   live: number;
+  sessionName: string | null;
   takeoverRoute: string | null;
 };
 
@@ -428,7 +438,7 @@ const roleAgentRow = (sql: SqlStorage, orgId: string, id: string) =>
   one<RoleAgentRow>(
     sql,
     `select id, namespace, name, kind, machine_id as machineId, native_ref as nativeRef,
-            global, live, takeover_route as takeoverRoute
+            global, live, case when takeover_route = name then null else session_name end as sessionName, takeover_route as takeoverRoute
        from agents where org_id = ? and id = ?`,
     orgId,
     id,
@@ -684,10 +694,12 @@ function renameAgentToRole(
   sql.exec(
     `update agents set name = ?, updated_at = ?, name_chosen = 1,
        takeover_role_id = null, takeover_route = null,
+       session_name = coalesce(session_name, ?),
        superseded_name = coalesce(?, superseded_name)
      where id = ?`,
     targetName,
     now,
+    superseded !== null ? oldName : null,
     superseded,
     agent.id,
   );
@@ -865,7 +877,9 @@ export function putRole(
     // #3933: a freed role remembers its last holder (for the next holder and
     // the Agents view) with no name reservation; a fresh vacant role has none.
     const priorName =
-      prior === null ? null : (roleAgentRow(sql, orgId, prior)?.name ?? null);
+      prior === null
+        ? null
+        : (roleAgentRow(sql, orgId, prior)?.sessionName ?? null);
     sql.exec(
       `insert into roles (id, org_id, namespace, name, lname, agent_id, auto_name, set_at, held_since, last_holder_id, last_holder_name, freed_at)
        values (?, ?, ?, ?, ?, null, 0, ?, ?, ?, ?, ?)
@@ -976,7 +990,7 @@ export function putRole(
           "update roles set agent_id = null, set_at = ?, last_holder_id = ?, last_holder_name = ?, freed_at = ? where org_id = ? and id = ?",
           now,
           agentId,
-          targetAgent?.name ?? null,
+          targetAgent?.sessionName ?? null,
           now,
           orgId,
           r.id,
@@ -1138,7 +1152,7 @@ export function putRole(
         "update roles set agent_id = null, set_at = ?, last_holder_id = ?, last_holder_name = ?, freed_at = ? where org_id = ? and id = ?",
         now,
         agentId,
-        targetAgent?.name ?? null,
+        targetAgent?.sessionName ?? null,
         now,
         orgId,
         held.id,

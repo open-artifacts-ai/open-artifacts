@@ -1095,7 +1095,9 @@ describe("edit_doc in the skill is per install (#2578)", () => {
 describe("core size, short instructions, and on-demand parts (#3169)", () => {
   const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
 
-  it("core /skill.md is under 10 KB for every harness and both spaces variants", async () => {
+  it("core /skill.md is under 10 KB with >= 300 B headroom for every harness and spaces variant (#3877)", async () => {
+    const CAP = 10 * 1024;
+    const MIN_HEADROOM = 300;
     const harnesses: (Harness | undefined)[] = [
       undefined,
       ...(Object.keys(harnessSkills) as Harness[]),
@@ -1106,33 +1108,40 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
         const r = await get(url, {}, E({ FEATURES }));
         expect(r.status, `${FEATURES}:${h ?? "plain"}`).toBe(200);
         const md = await r.text();
-        expect(bytes(md), `${FEATURES}:${h ?? "plain"}`).toBeLessThan(
-          10 * 1024,
+        expect(bytes(md), `${FEATURES}:${h ?? "plain"}`).toBeLessThanOrEqual(
+          CAP - MIN_HEADROOM,
         );
         expect(md).not.toContain("{{");
       }
     }
     // Realistic staging hostname (38 chars, repeated in URLs) with bus+spaces
-    // also stays under 10 KB for every harness including Pi (#3167, #3169).
+    // (both hosted and self-hosted with upgradeLine) stays under 10 KB with
+    // >= 300 B headroom for every harness including pi and omp (#3167, #3169, #3877).
     const stagingHost = "t-3167-live.open-artifacts-staging.app";
-    for (const h of harnesses) {
-      const url = h
-        ? `https://${stagingHost}/skill.md?harness=${h}`
-        : `https://${stagingHost}/skill.md`;
-      const r = await get(
-        url,
-        {},
-        E({
-          APP_HOST: stagingHost,
-          PLAN: "paid",
-          HOSTED: "1",
-          FEATURES: "bus,spaces",
-        }),
-      );
-      expect(r.status, `staging:${h ?? "plain"}`).toBe(200);
-      expect(bytes(await r.text()), `staging:${h ?? "plain"}`).toBeLessThan(
-        10 * 1024,
-      );
+    for (const [label, HOSTED] of [
+      ["staging", "1"],
+      ["staging-selfhost", ""],
+    ] as const) {
+      for (const h of harnesses) {
+        const url = h
+          ? `https://${stagingHost}/skill.md?harness=${h}`
+          : `https://${stagingHost}/skill.md`;
+        const r = await get(
+          url,
+          {},
+          E({
+            APP_HOST: stagingHost,
+            PLAN: "paid",
+            HOSTED,
+            FEATURES: "bus,spaces",
+          }),
+        );
+        expect(r.status, `${label}:${h ?? "plain"}`).toBe(200);
+        expect(
+          bytes(await r.text()),
+          `${label}:${h ?? "plain"}`,
+        ).toBeLessThanOrEqual(CAP - MIN_HEADROOM);
+      }
     }
   });
 

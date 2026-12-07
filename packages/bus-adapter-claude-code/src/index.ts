@@ -25,6 +25,19 @@ export {
   writeAgyWatch,
 } from "./antigravity.ts";
 export {
+  type ArtifactsLinkSession,
+  ArtifactsMcpProxy,
+  type ArtifactsProxyDeps,
+  type MachineCredential,
+  MachineRevokedError,
+  type ResolveSessionDeps,
+  readMachineCredential,
+  resolveArtifactsLinkSession,
+  SingleFlightTokenStore,
+  type TokenStoreDeps,
+  withCrossProcessLock,
+} from "./artifacts-proxy.ts";
+export {
   type CodexCall,
   type CodexDeps,
   codexCall,

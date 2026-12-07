@@ -22,6 +22,12 @@ import {
   StorageKeySchema,
   ThemeSchema,
 } from "./schemas.js";
+import {
+  StreamActionIdSchema,
+  StreamActionResultSchema,
+  StreamFrameSchema,
+  StreamNameSchema,
+} from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 
 /**
@@ -49,7 +55,10 @@ export const PROTOCOL_ELEMENT_PINS = 9;
 /** A newer HTML version can re-find an earlier version’s element or use its heading. */
 export const PROTOCOL_ELEMENT_VERSIONS = 10;
 export const PROTOCOL_COMMENT_ENTRY = 11;
-export const PROTOCOL_VERSION = PROTOCOL_COMMENT_ENTRY;
+/** #3999: text anchors may carry `blockId` and `comment.positions` may report `state: "block"`. */
+export const PROTOCOL_BLOCK_ANCHORS = 12;
+export const PROTOCOL_LIVE_ASKS = 13;
+export const PROTOCOL_VERSION = PROTOCOL_LIVE_ASKS;
 /** The first protocol whose shell announces itself, and whose frame messages may carry fields an older shell would refuse (`at`, `ghost`). */
 export const PROTOCOL_SHELL_ANNOUNCES = 6;
 /** The first protocol whose runtime knows `changed` on a pin (#1698). */
@@ -155,6 +164,9 @@ export const RUNTIME_METHODS = [
   "storage.set",
   "storage.delete",
   "storage.list",
+  "stream.subscribe",
+  "stream.unsubscribe",
+  "stream.action",
 ] as const;
 export type RuntimeMethod = (typeof RUNTIME_METHODS)[number];
 
@@ -325,7 +337,14 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           id: CommentIdSchema,
-          state: z.enum(["exact", "partial", "collapsed", "orphan", "pin"]),
+          state: z.enum([
+            "exact",
+            "partial",
+            "collapsed",
+            "block",
+            "orphan",
+            "pin",
+          ]),
           x: z.number().min(0).max(10_000_000).optional(),
           y: z.number().min(0).max(10_000_000).optional(),
           top: z.number().finite().min(0).max(10_000_000).nullable(),
@@ -361,6 +380,15 @@ export const ArtifactToShellSchema = z.union([
       .array(
         z.strictObject({
           key: z.string().regex(ASK_SLOT_KEY),
+          kind: z.enum(["reference", "list"]).optional(),
+          instance: z.number().int().positive().optional(),
+          pins: z
+            .array(z.string().regex(ASK_SLOT_KEY))
+            .max(ASK_SLOTS_MAX)
+            .optional(),
+          person: z.string().max(64).optional(),
+          agent: z.string().max(128).optional(),
+          page: z.string().max(64).optional(),
           rect: z.strictObject({
             x: z.number().finite().min(-100_000).max(100_000),
             y: z.number().finite().min(-100_000).max(100_000),
@@ -573,6 +601,22 @@ export const ShellToArtifactSchema = z.union([
     type: z.literal("comments.focus"),
     id: CommentIdSchema,
   }),
+  /** Live telemetry stream frame delivered by the shell (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.frame"),
+    name: StreamNameSchema,
+    frame: StreamFrameSchema,
+  }),
+  /** Live telemetry stream connection status change (#3998). */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("stream.status"),
+    name: StreamNameSchema,
+    status: z.enum(["connected", "offline"]),
+  }),
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;
 
@@ -593,6 +637,9 @@ export const METHOD_CAPABILITY: Record<RuntimeMethod, keyof Capabilities> = {
   "storage.set": "storage",
   "storage.delete": "storage",
   "storage.list": "storage",
+  "stream.subscribe": "streams",
+  "stream.unsubscribe": "streams",
+  "stream.action": "streams",
 };
 
 /** Posts to the parent shell, adding this load's nonce when there is one. */
@@ -711,6 +758,12 @@ export const RUNTIME_PARAMS = {
     cursor: z.string().optional(),
     limit: z.number().int().min(1).max(500).optional(),
   }),
+  "stream.subscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.unsubscribe": z.strictObject({ name: StreamNameSchema }),
+  "stream.action": z.strictObject({
+    name: StreamNameSchema,
+    action: StreamActionIdSchema,
+  }),
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeParams<M extends RuntimeMethod> = z.input<
@@ -736,6 +789,9 @@ export const RUNTIME_RESULTS = {
   "storage.set": z.null(),
   "storage.delete": z.null(),
   "storage.list": PageSchema(StorageKeySchema),
+  "stream.subscribe": z.null(),
+  "stream.unsubscribe": z.null(),
+  "stream.action": StreamActionResultSchema,
 } satisfies Record<RuntimeMethod, z.ZodType>;
 
 export type RuntimeResult<M extends RuntimeMethod> = z.output<

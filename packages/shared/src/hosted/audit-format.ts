@@ -58,6 +58,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "folder.make": "pages",
   "folder.rename": "pages",
   "folder.move": "pages",
+  "folder.merge": "pages",
+  "folder.merge_undo": "pages",
   "folder.share": "sharing",
   "folder.unshare": "sharing",
   "folder.trash": "pages",
@@ -275,6 +277,10 @@ export function formatAuditHow(e: AuditEvent): string {
     const label = str(e.display?.credLabel);
     return label ? `through token ${label}` : "through a token";
   }
+  if (cred?.kind === "machine") {
+    const label = str(e.display?.credLabel);
+    return label ? `through machine ${label}` : "through a machine";
+  }
   if (cred?.kind === "session") {
     if (e.action === "ask.approve" && e.detail?.passkey === true)
       return "in the browser · passkey";
@@ -304,6 +310,12 @@ export function formatAuditDoneBy(e: AuditEvent): string {
     return label
       ? `${actor}, through token ${label}`
       : `${actor}, through a personal access token`;
+  }
+  if (cred?.kind === "machine") {
+    const label = str(e.display?.credLabel);
+    return label
+      ? `${actor}, through machine ${label}`
+      : `${actor}, through a machine key`;
   }
   if (cred?.kind === "session" || BROWSER_NO_CRED_ACTIONS.has(e.action)) {
     if (e.action === "ask.approve" && e.detail?.passkey === true)
@@ -524,6 +536,8 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "folder.make": () => "Made a folder",
   "folder.rename": () => "Renamed a folder",
   "folder.move": () => "Moved a folder",
+  "folder.merge": () => "Merged a folder",
+  "folder.merge_undo": () => "Undid a folder merge",
   "folder.share": (e) => {
     const role = str(e.detail?.role);
     return role ? `Shared a folder as ${role}` : "Shared a folder";

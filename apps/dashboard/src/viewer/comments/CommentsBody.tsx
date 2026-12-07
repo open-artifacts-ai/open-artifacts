@@ -838,6 +838,14 @@ function CommentComposer({
     });
   }, [refreshNonce]);
   const waitingForFreshAgents = refreshNonce !== settledNonce;
+  // #3855: agents are still loading both on the initial fetch (before data or
+  // error has settled) and during a reopen refresh (`waitingForFreshAgents`).
+  const agentsLoading =
+    peopleOn &&
+    !agentsNotFound &&
+    (waitingForFreshAgents ||
+      agentsQ.isFetching ||
+      (!agentsQ.isSuccess && !agentsQ.isError));
   const pickerAgents =
     waitingForFreshAgents || agentsQ.isError ? [] : (agents ?? []);
   const mentionedNow = mentionedKeys(text, pool);
@@ -962,14 +970,18 @@ function CommentComposer({
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
     const ranked = rankMentionsWithRecency(baseList, recentKeys);
     if (ranked.items.length > 0) return ranked;
-    // #3376: show "No one called '<q>' here" once a non-empty search finishes with no matches.
+    // #3855: while agents are still loading for a typed query, keep the menu
+    // open in its loading state instead of flashing "No one called …".
+    if (query.trim() !== "" && agentsLoading) return ranked;
+    // #3376: show "No one called '<q>' here" only once both agents and people
+    // have settled with no matches.
     if (
       query.trim() !== "" &&
-      !waitingForFreshAgents &&
+      !agentsLoading &&
       (!peopleOn || candidatesSettled)
     )
       return ranked;
-    return pickerAgents.length ? ranked : null;
+    return null;
   })();
   const matches = found?.items ?? [];
   const recentCount = found?.recentCount ?? 0;
@@ -1507,6 +1519,7 @@ function CommentComposer({
           recentCount={recentCount}
           active={activeIdx}
           query={query ?? ""}
+          loading={agentsLoading}
           onPick={pick}
           onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
@@ -2183,13 +2196,21 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
       ? `Line ${a.block.line}`
       : null;
   const original =
-    state === "partial" || state === "collapsed" || state === "orphan";
+    state === "partial" ||
+    state === "collapsed" ||
+    state === "block" ||
+    state === "orphan";
   return (
     <div className="flex flex-col gap-1">
       {where && <p className={`${TXT} ${MUTED}`}>{where}</p>}
       {state === "partial" && (
         <p className={`${TXT} ${MUTED}`}>
           Text changed since this {isAsk ? "ask" : "comment"}
+        </p>
+      )}
+      {state === "block" && (
+        <p className={`${TXT} ${MUTED}`} data-oa-anchor-state="block">
+          Anchored to updated block
         </p>
       )}
       <QuoteBar>

@@ -1,12 +1,10 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
-  type FSWatcher,
   lstatSync,
   readdirSync,
   realpathSync,
   unlinkSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -50,7 +48,9 @@ import {
   type ClientFrame,
   ClientFrameSchema,
   CodexThreadIdSchema,
+  candidateName,
   type DeliverFrame,
+  FALLBACK_BUS_NAME,
   frameId,
   GUEST_DELIVERY_KINDS,
   INSTANCE_SENDER_NAME,
@@ -136,6 +136,7 @@ import {
   CODEX_REFUSALS,
   type CodexAttestDeps,
   type CodexRestore,
+  codexArtifactsProxyNamespaces,
   codexAttestor,
   codexConfigHome,
   codexEntryNamespace,
@@ -155,6 +156,7 @@ import {
 } from "./codex-away.ts";
 import { MAX_CONTROL_READS, readCodexControlThreads } from "./codex-control.ts";
 import { type CodexThreadName, codexThreadNames } from "./codex-names.ts";
+import { codexPaneStarts } from "./codex-pane.ts";
 import { AckTracker, replayAcks, TakenWatch } from "./codex-taken.ts";
 import {
   type Config,
@@ -190,6 +192,12 @@ import {
   folderKey,
   unmappedFolderNote,
 } from "./folders.ts";
+import {
+  WatchFallbackTracker,
+  type WatchFn,
+  type WatchHandle,
+  watchWithFallback,
+} from "./fs-watch.ts";
 import { HubConnection, type HubOptions } from "./hub.ts";
 import { BoundedMap, Lane, Lanes, ResendSet, refOf } from "./hubs.ts";
 import {
@@ -209,6 +217,7 @@ import {
   liveClaudeSessions,
 } from "./liveness/claude.ts";
 import {
+  type FreeHandPersistentDeps,
   freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
@@ -236,6 +245,7 @@ import {
 } from "./presence/opencode.ts";
 import { proposeReach, REACH_COPY } from "./reach.ts";
 import {
+  canonicalFolder,
   isRestorableKind,
   isStartableKind,
   mergeRestoreSessions,
@@ -314,6 +324,7 @@ export * from "./dedupe.ts";
 export * from "./deliver.ts";
 export * from "./event-log.ts";
 export * from "./folders.ts";
+export * from "./fs-watch.ts";
 export * from "./global.ts";
 export * from "./hub.ts";
 export * from "./instances.ts";
@@ -431,6 +442,10 @@ export type DaemonDeps = {
   habitsOff?: () => boolean;
   version?: string;
   log?: (msg: string) => void;
+  /** #3880: injectable fs.watch implementation (tests). */
+  fsWatch?: WatchFn;
+  /** #3880: poll interval (ms) when fs.watch falls back to polling. */
+  watchPollMs?: number;
   /**
    * The always-on event log (#2029): joins, refusals, liveness, hub link.
    * Fields are ids and keys, never a body or a token. Default: none.
@@ -584,8 +599,14 @@ export type DaemonDeps = {
     uncertainFile?: string;
   };
   freehand?: FreeHandTransportDeps & {
+    /** Seam for walking caller/lock-holder process ancestry. */
+    ancestors?: (pid: number) => number[];
     /** Seam for checking which candidate PID holds `<sessionDir>/.state/session.lock`. */
     lockHolder?: (sessionDir: string, candidates: number[]) => number | null;
+    /** Seam for listing all PIDs actively holding `<sessionDir>/.state/session.lock`. */
+    lockHolders?: (sessionDir: string) => number[] | null;
+    /** OS inspection seams for detached `freehand mcp _daemon` verification. */
+    persistent?: FreeHandPersistentDeps;
   };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
@@ -629,6 +650,8 @@ export type DaemonDeps = {
     homeOf?: (pid: number) => string | null | undefined;
   };
   codex?: CodexAttestDeps & {
+    paneStarts?: typeof codexPaneStarts;
+    paneGraceMs?: number;
     /**
      * Every this many syncs, each live thread's lock is proven again; default
      * 15 (30 s). Discovery, wakeAway and reviving a dropped thread ride this
@@ -727,6 +750,13 @@ const agentFields = (a: AgentRecord, reason?: string): EventFields => ({
 export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const cfg = deps.config ?? readConfig();
   const log = deps.log ?? ((msg: string) => console.error(`oa-bus: ${msg}`));
+  const watchFallback = new WatchFallbackTracker(log);
+  const daemonWatchOpts = {
+    ...(deps.fsWatch ? { watchImpl: deps.fsWatch } : {}),
+    ...(deps.watchPollMs !== undefined ? { pollMs: deps.watchPollMs } : {}),
+    onFallback: (info: { code: "EMFILE" | "ENOSPC"; path: string }) =>
+      watchFallback.record(info),
+  };
   const skillRefresh = deps.skillRefresh;
   const debug = deps.debug ?? process.env.OA_BUS_DEBUG === "1";
   // #2793: one link per instance, each built from its own credentials only.
@@ -1053,6 +1083,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * live again or dropped by the cap, because the link's `sessions` frame is
    * what ends it at the hub, and a link that is down misses one.
    */
+  const retiredCodex = new Map<string, { pid: number; start: string }>();
   const persistAnnounced = () => {
     const rows = agents.all().map((a) => ({
       ref: a.ref,
@@ -1062,6 +1093,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         : {}),
       // #3208: a definitive exit (starting agy) is kept across a restart.
       ...(!a.live && a.gone === true ? { gone: true as const } : {}),
+      ...(retiredCodex.has(a.ref)
+        ? { retiredCodex: retiredCodex.get(a.ref) }
+        : {}),
       // #3208: a live starting agy's process, checked again by a restart.
       ...(a.live && a.starting && a.pid > 0 && a.procStart !== undefined
         ? { agy: { pid: a.pid, procStart: a.procStart } }
@@ -1091,6 +1125,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       (ref) => seenAt.get(ref) ?? 0,
       (a) => a.gone === true,
     );
+    for (const a of dropped) retiredCodex.delete(a.ref);
     if (dropped.length > 0)
       log(
         `pruned ${dropped.length} closed agent record(s) past the ${LIMITS.maxRosterAgents} roster cap`,
@@ -1152,6 +1187,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (rec.replaces !== undefined && !lane.helloed) return false;
     const id = frameId();
     const kind = rec.kind;
+    const localTitle =
+      lane.sessionName &&
+      rec.sessionName &&
+      rec.sessionName !== rec.proposedName
+        ? candidateName(rec.sessionName)
+        : undefined;
     lane.upIds.set(id, { ref: rec.ref, kind });
     const sent = sendOn(
       lane,
@@ -1162,6 +1203,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         agent_ref: rec.ref,
         kind,
         proposed_name: fitName(rec.proposedName, 64),
+        ...(localTitle && localTitle !== FALLBACK_BUS_NAME
+          ? { session_name: localTitle }
+          : {}),
         namespace: rec.namespace,
         global: rec.global,
         ...(rec.nameChosen && lane.nameChosen
@@ -1569,8 +1613,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** Hellos admitted from a proxied call (#1856): link_proof only. */
   const linkOnly = new WeakSet<object>();
   const codexCheck = codexAttestor({
-    // #1856: the proxied instance entry's calls are attested as the adapter's are.
-    namespaces: () => codexProxyNamespaces(home()),
+    // #1856 / #3995: the proxied instance entry's calls (legacy mcp-proxy swaps
+    // and `oa-bus mcp-artifacts` entries in $CODEX_HOME/config.toml) are
+    // attested as the adapter's are.
+    namespaces: () => [
+      ...new Set([
+        ...codexProxyNamespaces(home()),
+        ...codexArtifactsProxyNamespaces(cxHome, cxBusHome),
+      ]),
+    ],
     ...cx,
   });
   /** Lock proofs run lsof (about 50-100 ms each), so not on every sync. */
@@ -1958,8 +2009,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     pid: number,
     procStart: string | undefined,
     liveRefs: Set<string>,
-  ): AgentRecord | undefined =>
-    agents
+    cwd: string,
+  ): AgentRecord | undefined => {
+    const old = agents
       .all()
       .filter(
         (a) =>
@@ -1978,6 +2030,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           Number(b.live) - Number(a.live) ||
           (seenAt.get(b.ref) ?? 0) - (seenAt.get(a.ref) ?? 0),
       )[0];
+    return old &&
+      isAbsolute(cwd) &&
+      canonicalFolder(old.cwd) === canonicalFolder(cwd) &&
+      old.instance === homeInstance(cwd)
+      ? old
+      : undefined;
+  };
   /**
    * agy S2: the conversation an agy process showed before `ref` (a /clear or a
    * new conversation in the same process): `ref` takes over its address, as a
@@ -2030,6 +2089,106 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   /** Sessions whose address a later session of the same process took over. */
   const takenOver = new Set<string>();
+  const readPaneStarts = cx.paneStarts ?? codexPaneStarts;
+  const paneGraceMs = cx.paneGraceMs ?? 15_000;
+  const paneWait = new Map<string, number>();
+  // A shared app-server PID owns many panes. Only a later start from the
+  // same TUI connection can replace the last chat in its folder and scope.
+  const codexPredecessor = (
+    ref: string,
+    pid: number,
+    start: string | undefined,
+    cwd: string,
+    instance: string | undefined,
+    ns: Namespace,
+  ): AgentRecord | "wait" | "stale" | undefined => {
+    if (!start) return undefined;
+    const retired = retiredCodex.get(ref);
+    if (retired?.pid === pid && retired.start === start) return "stale";
+    if (retired) {
+      retiredCodex.delete(ref);
+      return undefined;
+    }
+    const siblings = agents
+      .all()
+      .filter(
+        (a) =>
+          a.kind === "codex" &&
+          a.ref !== ref &&
+          a.pid === pid &&
+          a.procStart === start &&
+          !retiredCodex.has(a.ref),
+      );
+    if (!siblings.length) return undefined;
+    const starts = readPaneStarts(
+      cxHome,
+      [ref, ...siblings.map((a) => a.ref)],
+      pid,
+    );
+    const pane = starts.get(ref);
+    const folder = canonicalFolder(cwd);
+    const now = Date.now();
+    const mayFlush =
+      cx.paneStarts !== undefined || existsSync(join(cxHome, "logs_2.sqlite"));
+    let latest: AgentRecord | undefined;
+    let latestOrder = -1;
+    let ambiguous = false;
+    let waitForTrace = false;
+    for (const a of siblings) {
+      const prior = starts.get(a.ref);
+      if (
+        a.instance === instance &&
+        a.namespace === ns.namespace &&
+        a.global === ns.global &&
+        canonicalFolder(a.cwd) === folder
+      ) {
+        const recent = now - (agents.firstSeen(a.ref) ?? 0) < paneGraceMs;
+        if ((!pane && prior) || (!prior && mayFlush && recent))
+          waitForTrace = true;
+      }
+      if (!prior) continue;
+      if (!pane || pane.pane !== prior.pane || prior.order < latestOrder)
+        continue;
+      ambiguous = prior.order === latestOrder;
+      latest = a;
+      latestOrder = prior.order;
+    }
+    if (waitForTrace && !latest && !agents.byRef(ref)) {
+      // Codex batches the creation span into SQLite several seconds after
+      // taking the writer lock. The first up must carry replaces.
+      const deadline = paneWait.get(ref) ?? Date.now() + paneGraceMs;
+      if (
+        Date.now() < deadline &&
+        (paneWait.has(ref) || paneWait.size < LIMITS.maxAgentsPerMachine)
+      ) {
+        paneWait.set(ref, deadline);
+        return "wait";
+      }
+    }
+    paneWait.delete(ref);
+    if (
+      !pane ||
+      !latest ||
+      ambiguous ||
+      latest.instance !== instance ||
+      latest.namespace !== ns.namespace ||
+      latest.global !== ns.global ||
+      canonicalFolder(latest.cwd) !== folder
+    )
+      return undefined;
+    if (pane.order < latestOrder) return "stale";
+    // An explicit launch chooses its own address. A former holder can still
+    // establish ordering in its pane, but cannot give that address away again.
+    if (takenOver.has(latest.ref) || pendingLaunches.hasFor("codex", cwd))
+      return undefined;
+    return pane.order > latestOrder ? latest : undefined;
+  };
+  const retireCodexPredecessor = (old: AgentRecord) => {
+    old.live = false;
+    if (old.procStart !== undefined)
+      retiredCodex.set(old.ref, { pid: old.pid, start: old.procStart });
+    removedRestoreRefs.add(old.ref);
+  };
   /** Order in which this process's sessions were last seen (higher is later). */
   const seenAt = new Map<string, number>();
   const REOPEN_SAME_PROC_MS = 30_000;
@@ -2662,7 +2821,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         TRANSCRIPT_WAIT_MS > 0 &&
         transcriptWatches.size < TRANSCRIPT_WATCHES_MAX
       ) {
-        const w = watchUsedToolOf(file, prefixes, TRANSCRIPT_WAIT_MS);
+        const w = watchUsedToolOf(
+          file,
+          prefixes,
+          TRANSCRIPT_WAIT_MS,
+          daemonWatchOpts,
+        );
         transcriptWatches.add(w.cancel);
         try {
           used = await w.promise;
@@ -2904,10 +3068,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // `Start replacement`, or a hub role assignment) must not be renamed by
       // Codex's first automatic title in session_index.jsonl; absorb that
       // baseline title silently so a later explicit user `/rename` still works.
-      if (rec.nameChosen && !title.chosen) {
+      if ((rec.nameChosen || rec.inheritedCodexName) && !title.chosen) {
         if (rec.sessionName === undefined) rec.sessionName = title.name;
         continue;
       }
+      delete rec.inheritedCodexName;
       renameFromAdapter(rec, title.name, codexNameChosen(rec, title));
     }
   };
@@ -2969,7 +3134,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         [...pendingProofs.values()].some(
           (p) => p.pid === s.pid && p.procStart === s.procStart,
         );
-      const adopt = !prev && (s.pid === adoptPid || hasPending);
+      // /clear changes the ref before the new chat calls a bus tool. A home
+      // that admitted its predecessor already knows this process and folder.
+      const old = prev
+        ? undefined
+        : clearedFrom(s.ref, s.pid, s.procStart, liveRefs, s.cwd);
+      // A transient process lookup can keep a known chat live. Wait for a
+      // positive match before registering its successor: a premature up
+      // without replaces would permanently allocate a second address.
+      if (old && s.unknown) continue;
+      const adopt =
+        !prev && (s.pid === adoptPid || hasPending || old !== undefined);
       const ownHomeLaunch =
         !prev &&
         !discoverClaude &&
@@ -3059,10 +3234,6 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // /clear: the same process, a new session id. The new ref keeps the
       // old one's address (#1295); the old one is closed below.
       seenAt.set(s.ref, ++seenSeq);
-      // A ref this daemon already knows (a /resume) is no takeover.
-      const old = prev
-        ? undefined
-        : clearedFrom(s.ref, s.pid, s.procStart, liveRefs);
       if (old) takenOver.add(old.ref);
       const launched = old
         ? undefined
@@ -3177,8 +3348,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const pendingRetryDelays = cl.pendingRetryDelaysMs ?? PENDING_RETRY_DELAYS_MS;
   let pendingStop: (() => void) | undefined;
   let pendingAttempt = 0;
-  let pendingWatcher: FSWatcher | undefined;
-  let pendingParentWatcher: FSWatcher | undefined;
+  let pendingWatcher: WatchHandle | undefined;
+  let pendingParentWatcher: WatchHandle | undefined;
   let pendingStopped = false;
   /** #3289: when this daemon first observed each spool file (acceptance clock starts when the daemon answers). */
   const pendingFirstSeen = new Map<string, number>();
@@ -3223,17 +3394,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     try {
       const st = lstatSync(pendingDir);
       if (st.isDirectory() && !st.isSymbolicLink()) {
-        const w = watch(pendingDir, () => {
-          if (pendingStopped) return;
-          drainPendingProofs({ resetBackoff: true });
-        });
-        w.on("error", () => {
-          try {
-            w.close();
-          } catch {}
-          if (pendingWatcher === w) pendingWatcher = undefined;
-        });
-        if ("unref" in w && typeof w.unref === "function") w.unref();
+        const w = watchWithFallback(
+          pendingDir,
+          () => {
+            if (pendingStopped) return;
+            drainPendingProofs({ resetBackoff: true });
+          },
+          {
+            ...daemonWatchOpts,
+            onError: () => {
+              try {
+                w.close();
+              } catch {}
+              if (pendingWatcher === w) pendingWatcher = undefined;
+            },
+          },
+        );
+        w.unref();
         pendingWatcher = w;
         closePendingParentWatch();
         return;
@@ -3257,14 +3434,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ensurePendingWatch();
         drainPendingProofs({ resetBackoff: true });
       };
-      const pw = watch(parent, onParent);
-      pw.on("error", () => {
-        try {
-          pw.close();
-        } catch {}
-        if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+      const pw = watchWithFallback(parent, onParent, {
+        ...daemonWatchOpts,
+        onError: () => {
+          try {
+            pw.close();
+          } catch {}
+          if (pendingParentWatcher === pw) pendingParentWatcher = undefined;
+        },
       });
-      if ("unref" in pw && typeof pw.unref === "function") pw.unref();
+      pw.unref();
       pendingParentWatcher = pw;
       if (existsSync(pendingDir)) onParent();
     } catch {}
@@ -3539,23 +3718,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             void delivery.deliver(frame);
             return;
           case "agent_ok": {
+            const up = lane.upIds.get(frame.id);
             lane.upIds.delete(frame.id);
             clearLimited(frame.agent_ref);
             const agent = agents.byRef(frame.agent_ref);
             if (agent) {
               const changed = agent.busName !== frame.bus_name;
               agent.busName = frame.bus_name;
+              const handedOver =
+                agent.replaces !== undefined &&
+                (agent.kind !== "codex" || up?.ref === agent.ref);
+              if (handedOver) delete agent.replaces;
+              if (agent.kind === "codex" && (changed || handedOver))
+                persistCodex();
               if (changed) {
                 if (agent.kind === "antigravity") persistAgy();
-                if (agent.kind === "codex") {
-                  persistCodex();
-                  trackAway();
-                }
+                if (agent.kind === "codex") trackAway();
                 syncGuestsOf(agent);
               }
               persistRestore();
-              // Answered: the hub knows the new ref, the handover is done.
-              delete agent.replaces;
               // agy S2b: every agent_up of a starting session (a reopen clears
               // the status at the hub) is followed by its "starting" status.
               if (agent.starting && agent.live)
@@ -3783,25 +3964,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               }
               flushUpdateReports();
             }
-            // Handovers that waited for this: announce them now (#1582).
-            for (const rec of agents.all())
+            // The first announcement precedes capability negotiation. Replay
+            // handovers and any title metadata this hub now accepts.
+            for (const rec of agents.all()) {
+              if (!rec.live || laneOfRef(rec.ref) !== lane) continue;
               if (
-                rec.live &&
-                rec.replaces !== undefined &&
-                laneOfRef(rec.ref) === lane
+                rec.replaces !== undefined ||
+                (lane.nameChosen && rec.nameChosen) ||
+                (lane.sessionName &&
+                  rec.sessionName &&
+                  rec.sessionName !== rec.proposedName)
               )
                 announceUp(rec);
-            // #2311: agent_up went out in onOpen, before this hello_ok said the
-            // hub takes name_chosen: say it again for a session the user named.
-            if (lane.nameChosen)
-              for (const rec of agents.all())
-                if (
-                  rec.live &&
-                  rec.nameChosen &&
-                  rec.replaces === undefined &&
-                  laneOfRef(rec.ref) === lane
-                )
-                  announceUp(rec);
+            }
             // #3208: the open-time sessions frame went before hello_ok, so gone
             // was omitted; send it now that the hub listed sessions_gone.
             if (
@@ -4552,6 +4727,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ...(main.version === undefined ? {} : { hub_version: main.version }),
         ...(awayUntil() === undefined ? {} : { owner_away_until: awayUntil() }),
         ...(only === undefined ? {} : { namespace: only }),
+        ...(watchFallback.state ? { watch_fallback: watchFallback.state } : {}),
         namespaces,
         // Read-only: status never marks a late delivery shown.
         late: sent
@@ -4633,6 +4809,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...(h.caps?.includes(ADAPTER_CAPS.reach) ? [ADAPTER_CAPS.reach] : []),
           // #1856: a link_proof on this connection binds only its own agent.
           ...(h.caps?.includes(ADAPTER_CAPS.link) ? [ADAPTER_CAPS.link] : []),
+          ...(h.caps?.includes(ADAPTER_CAPS.linkOrigin)
+            ? [ADAPTER_CAPS.linkOrigin]
+            : []),
         ];
         return listed.length > 0 ? { caps: listed } : {};
       };
@@ -4656,7 +4835,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 // The dir liveness reads: a session is attested where it is seen.
                 sessionsDir: claudeSessions.dir,
                 openSessions: openCodeSessionsFor,
-                ancestors: oc.ancestors,
+                ancestors:
+                  h.kind === "freehand"
+                    ? (deps.freehand?.ancestors ?? oc.ancestors)
+                    : oc.ancestors,
                 comm: oc.comm,
                 codex: codexCheck,
                 ...(deps.freehand?.freehandHome !== undefined
@@ -4680,6 +4862,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ...(deps.freehand?.lockHolder !== undefined
                   ? { freehandLockHolder: deps.freehand.lockHolder }
                   : {}),
+                ...(deps.freehand?.lockHolders !== undefined
+                  ? { freehandLockHolders: deps.freehand.lockHolders }
+                  : {}),
+                freehandPersistent: {
+                  busHome: home(),
+                  ...(deps.freehand?.persistent ?? {}),
+                },
               }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
@@ -4923,6 +5112,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // agy S2: the start time the attest just checked, for liveness.
         const agyStart =
           hello.kind === "antigravity" ? hello.attest.proc_start : undefined;
+        const codexStart =
+          hello.kind === "codex" ? codexCheck.startOf(pid) : undefined;
+        const priorCodex =
+          codexStart && (!prev || !prev.live)
+            ? codexPredecessor(
+                hello.agent_ref,
+                pid,
+                codexStart,
+                cwd,
+                instance,
+                ns,
+              )
+            : undefined;
+        if (priorCodex === "wait")
+          return {
+            error: "Waiting for Codex to record the new chat; retry shortly",
+          };
+        if (priorCodex === "stale")
+          return { error: "This Codex chat has been replaced in its pane" };
         const old =
           mine && !prev
             ? clearedFrom(
@@ -4930,10 +5138,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 pid,
                 mine.procStart,
                 new Set(files.map((x) => x.ref)),
+                cwd,
               )
             : agyStart !== undefined && !prev
               ? agySwitchedFrom(hello.agent_ref, pid, agyStart)
-              : undefined;
+              : !prev
+                ? priorCodex
+                : undefined;
         // #3386 / #3424: Antigravity cannot distinguish a /clear from switching
         // to another conversation in the same process. Keep the old name and
         // send `replaces` only for a starting placeholder (`agy-starting-*`) or
@@ -4969,14 +5180,27 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? old.busName
           : (launched?.proposedName ?? proposedName);
         const finalChosen =
-          launched?.nameChosen ?? Boolean(mine?.nameChosen || adapterChoseName);
+          launched?.nameChosen ??
+          Boolean(
+            mine?.nameChosen ||
+              adapterChoseName ||
+              ((mine || codexStart) && replaceOld?.nameChosen),
+          );
         const finalReplaces = replaceOld
           ? handoverOf(replaceOld)
           : launched?.replaces;
         seenAt.set(hello.agent_ref, ++seenSeq);
-        if (replaceOld) takenOver.add(replaceOld.ref);
+        if (replaceOld?.kind === "codex") retireCodexPredecessor(replaceOld);
+        else if (replaceOld) takenOver.add(replaceOld.ref);
+        // Codex re-attests each thread; its predecessor's link belongs to the old chat.
+        const links = carryLinks(
+          instance,
+          prev,
+          codexStart ? undefined : replaceOld,
+        );
         const rec = agents.up({
           ...(finalReplaces !== undefined ? { replaces: finalReplaces } : {}),
+          ...(replaceOld?.kind === "codex" ? { inheritedCodexName: true } : {}),
           ref: hello.agent_ref,
           kind: hello.kind,
           proposedName: finalProposed,
@@ -4987,13 +5211,15 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ...(instance !== undefined ? { instance } : {}),
           pid,
           // #2861: a lookup that misses keeps the start time the record had.
-          ...(mine
-            ? { procStart: mine.procStart }
-            : agyStart !== undefined
-              ? { procStart: agyStart }
-              : prev?.pid === pid && prev.procStart !== undefined
-                ? { procStart: prev.procStart }
-                : {}),
+          ...(codexStart
+            ? { procStart: codexStart }
+            : mine
+              ? { procStart: mine.procStart }
+              : agyStart !== undefined
+                ? { procStart: agyStart }
+                : prev?.pid === pid && prev.procStart !== undefined
+                  ? { procStart: prev.procStart }
+                  : {}),
           ...(mine
             ? { sessionName: mine.name }
             : finalProposed !== proposedName
@@ -5001,9 +5227,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               : {}),
           ...(finalChosen ? { nameChosen: true } : {}),
           // Claude's MCP server reconnects per tool call: the proof stays.
-          ...(carryLinks(instance, prev, replaceOld) !== undefined
-            ? { linkHashes: carryLinks(instance, prev, replaceOld) as string[] }
-            : {}),
+          ...(links ? { linkHashes: links } : {}),
           ...(codexName !== undefined ? { sessionName: codexName } : {}),
           ...(agyChosenName !== undefined
             ? { sessionName: agyChosenName }
@@ -5055,6 +5279,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         )
           drainPendingProofs();
         announceUp(rec);
+        if (replaceOld?.kind === "codex") announceSessions();
         if (!piLike(hello)) tellOwed(rec.ref);
         return {
           bus_name: rec.busName,
@@ -5170,11 +5395,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
-        linked: (ref, hash) => {
+        linked: (ref, hash, expectedOrigin) => {
           // The adapter then adds the argument to its calls: only for a hub
           // whose /mcp strips it (an older one fails a strict tool schema).
           const lane = laneOfRef(ref);
           if (!lane?.link || !lane.linkArg) return false;
+          // #3995: when the caller specifies the target origin it will send the
+          // proof to, refuse to bind unless the agent's lane hub origin matches.
+          if (
+            expectedOrigin !== undefined &&
+            instanceOrigin(lane.cfg.hub) !== expectedOrigin
+          ) {
+            return false;
+          }
           const rec = agents.byRef(ref);
           if (!rec?.live) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
@@ -5513,12 +5746,33 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let codexSaved: string | undefined;
   /** #2297: rows whose restore awaits a ps answer; kept in the file until they restore or drop. */
   const restorePending = new Map<string, CodexAgent>();
+  // Scope is derived afresh on restore. The digest only tests equality and
+  // cannot supply a target instance, namespace, working directory or token.
+  const codexHandoverScope = (
+    lane: Lane,
+    cwd: string,
+    ns: string,
+    global: boolean,
+  ) =>
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          lane.name,
+          lane.cfg.hub,
+          lane.cfg.machine_id,
+          canonicalFolder(cwd),
+          ns,
+          global,
+        ]),
+      )
+      .digest("hex");
   const persistCodex = () => {
     const rows: CodexAgent[] = [];
     for (const a of agents.all()) {
       if (a.kind !== "codex" || !a.live) continue;
       const procStart = codexCheck.startOf(a.pid);
       if (procStart === undefined) continue;
+      const lane = laneOfRef(a.ref);
       rows.push({
         ref: a.ref,
         pid: a.pid,
@@ -5526,6 +5780,18 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         proposedName: a.proposedName,
         ...(a.sentName !== undefined ? { sentName: a.sentName } : {}),
         busName: a.busName,
+        ...(lane && (a.replaces || a.inheritedCodexName)
+          ? {
+              handover: {
+                scope: codexHandoverScope(lane, a.cwd, a.namespace, a.global),
+                ...(a.replaces ? { replaces: a.replaces } : {}),
+                ...(a.inheritedCodexName
+                  ? { inheritedName: true as const }
+                  : {}),
+                ...(a.nameChosen ? { nameChosen: true as const } : {}),
+              },
+            }
+          : {}),
       });
     }
     for (const [ref, r] of restorePending)
@@ -5604,11 +5870,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           continue;
         }
         noteFolder(proven.cwd);
+        const lane = lanes.get(instance);
+        const handover =
+          r.handover &&
+          lane &&
+          r.handover.scope ===
+            codexHandoverScope(lane, proven.cwd, ns.namespace, ns.global)
+            ? r.handover
+            : undefined;
+        // A verified pane's old address belongs only to its original hub and scope.
+        const newScope = r.handover !== undefined && handover === undefined;
+        const title = newScope
+          ? codexThreadNames(codexIndexHome).get(r.ref)
+          : undefined;
         agents.up({
           ref: r.ref,
           kind: "codex",
-          proposedName: r.proposedName,
-          busName: r.busName,
+          proposedName: newScope ? (title?.name ?? "codex") : r.proposedName,
+          busName: newScope ? (title?.name ?? "codex") : r.busName,
+          ...(handover?.replaces ? { replaces: handover.replaces } : {}),
+          ...(handover?.inheritedName ? { inheritedCodexName: true } : {}),
+          ...(handover?.nameChosen || title?.chosen
+            ? { nameChosen: true }
+            : {}),
+          ...(title ? { sessionName: title.name } : {}),
           namespace: ns.namespace,
           namespaceSource: ns.source,
           global: ns.global,
@@ -5617,7 +5902,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           procStart: r.procStart,
           cwd: proven.cwd,
           live: true,
-          ...(r.sentName !== undefined ? { sentName: r.sentName } : {}),
+          ...(!newScope && r.sentName !== undefined
+            ? { sentName: r.sentName }
+            : {}),
         });
         seenAt.set(r.ref, ++seenSeq);
         ev("codex_restored", { thread: r.ref, pid: r.pid });
@@ -5663,6 +5950,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const now = awayNow();
     for (const a of agents.all()) {
       if (a.kind !== "codex") continue;
+      if (retiredCodex.has(a.ref)) {
+        awayRows.delete(a.ref);
+        continue;
+      }
       const prev = awayRows.get(a.ref);
       const lastLive = a.live
         ? Math.floor(now / HOUR) * HOUR
@@ -5944,8 +6235,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
   let codexDiscoverStarted = false;
-  let codexLockWatcher: FSWatcher | undefined;
-  let codexHomeWatcher: FSWatcher | undefined;
+  let codexLockWatcher: WatchHandle | undefined;
+  let codexHomeWatcher: WatchHandle | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
   let codexStopped = false;
   const CODEX_CONTROL_RETRIES = 3;
@@ -6035,18 +6326,37 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       const codexName = codexTitle?.name ?? prev?.sessionName;
       const baseProposed = codexName ?? "codex";
       const baseChosen = codexNameChosen(prev, codexTitle);
-      const launched = launchOverride(
-        "codex",
+      const predecessor = codexPredecessor(
         thread,
+        pid,
+        start,
         cwd,
-        baseProposed,
-        baseChosen,
-        Boolean(prev),
+        instance,
+        ns,
       );
+      if (predecessor === "wait" || predecessor === "stale") continue;
+      const old = prev ? undefined : predecessor;
+      const launched = old
+        ? {
+            proposedName: old.busName,
+            nameChosen: old.nameChosen === true,
+            replaces: handoverOf(old),
+          }
+        : launchOverride(
+            "codex",
+            thread,
+            cwd,
+            baseProposed,
+            baseChosen,
+            Boolean(prev),
+          );
+      if (old) retireCodexPredecessor(old);
       const proposedName = launched.proposedName;
       const busName =
         prev?.busName ??
-        (launched.fromLaunch ? proposedName : awayRows.get(thread)?.name) ??
+        (old || launched.fromLaunch
+          ? proposedName
+          : awayRows.get(thread)?.name) ??
         proposedName;
       const nameChosen = launched.nameChosen;
       seenAt.set(thread, ++seenSeq);
@@ -6054,6 +6364,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ...(launched.replaces !== undefined
           ? { replaces: launched.replaces }
           : {}),
+        ...(old ? { inheritedCodexName: true } : {}),
         ref: thread,
         kind: "codex",
         proposedName,
@@ -6075,10 +6386,13 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ns: rec.namespace,
       });
       changed = true;
+      // A restart after the first frame went out must replay the same handover.
+      if (old) persistCodex();
       if (laneOfRef(rec.ref)?.hub.open) {
         announceUp(rec);
         tellOwed(rec.ref);
       }
+      if (old) announceSessions();
       if (debug)
         log(`discovered codex thread ${thread.slice(0, 8)} pid ${pid}`);
     }
@@ -6451,29 +6765,35 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
     const locksDir = join(cxHome, "thread-writer-locks");
     try {
-      const w = watch(locksDir, (_event, filename) => {
-        if (typeof filename === "string" && filename.endsWith(".lock")) {
-          const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
-          if (parsed.success) {
-            const isNew = !isCodexLockSeen(filename);
-            rememberCodexEventLock(filename);
-            if (isNew && !agents.byRef(parsed.data)?.live) {
-              codexControlRetries.delete(parsed.data);
-              codexControlNewLocks.add(parsed.data);
+      const w = watchWithFallback(
+        locksDir,
+        (_event, filename) => {
+          if (typeof filename === "string" && filename.endsWith(".lock")) {
+            const parsed = CodexThreadIdSchema.safeParse(filename.slice(0, -5));
+            if (parsed.success) {
+              const isNew = !isCodexLockSeen(filename);
+              rememberCodexEventLock(filename);
+              if (isNew && !agents.byRef(parsed.data)?.live) {
+                codexControlRetries.delete(parsed.data);
+                codexControlNewLocks.add(parsed.data);
+              }
+              scheduleCodexDiscover(parsed.data);
+              return;
             }
-            scheduleCodexDiscover(parsed.data);
-            return;
           }
-        }
-        scheduleCodexDiscover();
-      });
-      w.on("error", () => {
-        try {
-          w.close();
-        } catch {}
-        if (codexLockWatcher === w) codexLockWatcher = undefined;
-      });
-      if ("unref" in w && typeof w.unref === "function") w.unref();
+          scheduleCodexDiscover();
+        },
+        {
+          ...daemonWatchOpts,
+          onError: () => {
+            try {
+              w.close();
+            } catch {}
+            if (codexLockWatcher === w) codexLockWatcher = undefined;
+          },
+        },
+      );
+      w.unref();
       codexLockWatcher = w;
       closeCodexHomeWatch();
       return;
@@ -6489,14 +6809,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ensureCodexLockWatch();
         scheduleCodexDiscover(undefined, 0);
       };
-      const hw = watch(cxHome, onParent);
-      hw.on("error", () => {
-        try {
-          hw.close();
-        } catch {}
-        if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+      const hw = watchWithFallback(cxHome, onParent, {
+        ...daemonWatchOpts,
+        onError: () => {
+          try {
+            hw.close();
+          } catch {}
+          if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+        },
       });
-      if ("unref" in hw && typeof hw.unref === "function") hw.unref();
+      hw.unref();
       codexHomeWatcher = hw;
       if (existsSync(locksDir)) onParent();
     } catch {}
@@ -6595,7 +6917,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const lockTick = lockTicks === 0;
     const all = agents
       .all()
-      .filter((a) => a.kind === "codex" && (a.live || relockTick))
+      .filter(
+        (a) =>
+          a.kind === "codex" &&
+          !retiredCodex.has(a.ref) &&
+          (a.live || relockTick),
+      )
       .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
@@ -6620,6 +6947,19 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         if (dropped.some((t) => !agents.byRef(t)?.live)) announceSessions();
       }
     }
+    if (paneWait.size && codexRoutedHere()) {
+      // Re-attest before retrying. Untouched threads may still be visible
+      // only through the app-server control socket.
+      const waiting = [...paneWait.keys()];
+      discoverCodex(waiting);
+      probeCodexControl(waiting.filter((t) => paneWait.has(t)));
+    }
+    for (const [t, deadline] of paneWait)
+      if (
+        !existsSync(join(cxHome, "thread-writer-locks", t + ".lock")) ||
+        Date.now() - deadline > 60_000
+      )
+        paneWait.delete(t);
     discoverCodexTick(relockTick);
     rehomeCodex();
     renameCodexThreads();
@@ -6911,6 +7251,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   // #3028: read before the first sync, which writes the file as it goes.
   const savedAnnounced = readAnnounced(announcedFile, undefined, log);
+  for (const row of savedAnnounced)
+    if (row.kind === "codex" && row.retiredCodex)
+      retiredCodex.set(row.ref, row.retiredCodex);
   restoreCodex();
   {
     const rows = readAntigravityAgents(agyAgentsFile);
@@ -7051,6 +7394,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ...(upd.now ? { now: upd.now } : {}),
         ...(upd.fetch ? { fetch: upd.fetch } : {}),
         ...(upd.verify ? { verify: upd.verify } : {}),
+        ...(deps.fsWatch ? { fsWatch: deps.fsWatch } : {}),
+        ...(deps.watchPollMs !== undefined
+          ? { watchPollMs: deps.watchPollMs }
+          : {}),
+        onWatchFallback: (info) => watchFallback.record(info),
       })
     : undefined;
   updaterRef = updater;

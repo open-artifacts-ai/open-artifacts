@@ -1,0 +1,1464 @@
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ADAPTER_CAPS,
+  type DaemonClient,
+  type Hello,
+  LINK_KIND_HEADER,
+  LINK_PROOF_HEADER,
+} from "@oa/bus-ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AGY_META_CONVERSATION,
+  writeAgyConversation,
+} from "../src/antigravity.ts";
+import {
+  ArtifactsMcpProxy,
+  MachineRevokedError,
+  readMachineCredential,
+  readSafeMachineToken,
+  resolveArtifactsLinkSession,
+  SingleFlightTokenStore,
+  withCrossProcessLock,
+} from "../src/artifacts-proxy.ts";
+import { TURN_META } from "../src/codex.ts";
+
+const tmpDirs: string[] = [];
+function makeTmpDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "oa-artifacts-proxy-"));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function jsonRpcResponse(result: unknown, status = 200): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("ArtifactsMcpProxy (#3995)", () => {
+  it("handles concurrent proxy calls from multiple sessions without invalidating tokens", async () => {
+    const seenCalls: Array<{
+      method: string;
+      tool?: string;
+      auth: string | null;
+      meta?: unknown;
+    }> = [];
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        method: string;
+        params?: { name?: string; _meta?: unknown };
+      };
+      const auth = new Headers(init?.headers).get("authorization");
+      seenCalls.push({
+        method: body.method,
+        tool: body.params?.name,
+        auth,
+        meta: body.params?._meta,
+      });
+      return jsonRpcResponse({
+        content: [
+          { type: "text", text: `ok:${body.params?.name ?? body.method}` },
+        ],
+      });
+    };
+
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_11111111111111111111111111111111",
+    });
+
+    // Two concurrent Antigravity sessions sharing the same machine credential
+    const sessionA = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      fetch: fetchMock,
+    });
+    const sessionB = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      fetch: fetchMock,
+    });
+
+    const [resA, resB] = await Promise.all([
+      sessionA.call({
+        name: "publish_artifact",
+        arguments: { title: "Doc A", content: "hello" },
+        _meta: { "antigravity.google/conversation_id": "conv-A" },
+      }),
+      sessionB.call({
+        name: "list_comments",
+        arguments: { artifactId: "art-1" },
+        _meta: { "antigravity.google/conversation_id": "conv-B" },
+      }),
+    ]);
+
+    expect(resA).toEqual({
+      content: [{ type: "text", text: "ok:publish_artifact" }],
+    });
+    expect(resB).toEqual({
+      content: [{ type: "text", text: "ok:list_comments" }],
+    });
+    expect(seenCalls).toHaveLength(2);
+    expect(
+      seenCalls.every(
+        (c) => c.auth === "Bearer oa_machine_11111111111111111111111111111111",
+      ),
+    ).toBe(true);
+    expect(seenCalls.map((c) => c.meta)).toEqual([
+      { "antigravity.google/conversation_id": "conv-A" },
+      { "antigravity.google/conversation_id": "conv-B" },
+    ]);
+  });
+
+  it("serializes concurrent token refreshes via single-flight lock (only one refresh runs)", async () => {
+    let activeToken = "oa_machine_old11111111111111111111111111111";
+    const freshToken = "oa_machine_new22222222222222222222222222222";
+    let refreshCount = 0;
+
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    const dir = makeTmpDir();
+    const lockPath = join(dir, "mcp-auth.lock");
+
+    const store = new SingleFlightTokenStore({
+      getToken: () => activeToken,
+      lockPath,
+      refreshToken: async () => {
+        refreshCount++;
+        await refreshGate;
+        activeToken = freshToken;
+        return freshToken;
+      },
+    });
+
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const auth = new Headers(init?.headers).get("authorization");
+      if (auth !== `Bearer ${freshToken}`) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      const body = JSON.parse(String(init?.body)) as {
+        params?: { name?: string };
+      };
+      return jsonRpcResponse({ ok: body.params?.name });
+    };
+
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      fetch: fetchMock,
+    });
+
+    const calls = Promise.all([
+      proxy.call({ name: "publish_artifact" }),
+      proxy.call({ name: "list_comments" }),
+      proxy.call({ name: "list_artifacts" }),
+    ]);
+
+    // Release the single in-flight refresh once all 3 concurrent callers have hit 401
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseRefresh();
+
+    const results = await calls;
+    expect(results).toEqual([
+      { ok: "publish_artifact" },
+      { ok: "list_comments" },
+      { ok: "list_artifacts" },
+    ]);
+    expect(refreshCount).toBe(1);
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("handles machine revocation cleanly with MachineRevokedError and invokes onRevoked", async () => {
+    const revokedTokens: Array<string | undefined> = [];
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_revoked1111111111111111111111111",
+      refreshToken: async () => undefined,
+    });
+
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      fetch: async () => new Response("Unauthorized", { status: 401 }),
+      onRevoked: (t) => revokedTokens.push(t),
+    });
+
+    await expect(proxy.call({ name: "publish_artifact" })).rejects.toThrow(
+      MachineRevokedError,
+    );
+    expect(revokedTokens).toEqual([
+      "oa_machine_revoked1111111111111111111111111",
+    ]);
+  });
+
+  it("refuses HTTP redirects so credentials never leak to another origin", async () => {
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_11111111111111111111111111111111",
+    });
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.example.com/mcp" },
+        }),
+    });
+    await expect(proxy.list({})).rejects.toThrow(/never redirects/);
+  });
+
+  it("reads 0600 machine.json and detects overly open permissions", () => {
+    const dir = makeTmpDir();
+    const file = join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hub: "https://artifacts.example.com",
+        label: "mac-studio",
+        machine_token: "oa_machine_11111111111111111111111111111111",
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(file, 0o600);
+    const cred = readMachineCredential(dir);
+    expect(cred).toEqual({
+      hub: "https://artifacts.example.com",
+      label: "mac-studio",
+      token: "oa_machine_11111111111111111111111111111111",
+      open: false,
+    });
+
+    chmodSync(file, 0o644);
+    const openCred = readMachineCredential(dir);
+    expect(openCred?.open).toBe(process.platform !== "win32");
+  });
+
+  it("recovers stale cross-process lockfiles without sleeping", async () => {
+    const dir = makeTmpDir();
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(lockPath, "99999\n", { mode: 0o600 });
+
+    const result = await withCrossProcessLock(
+      lockPath,
+      async () => "recovered",
+      {
+        now: () => Date.now() + 60_000,
+        wait: async () => {},
+      },
+    );
+    expect(result).toBe("recovered");
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("fails closed when cross-process lock acquisition times out (never runs unlocked)", async () => {
+    const dir = makeTmpDir();
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(lockPath, "other-owner:nonce\n", { mode: 0o600 });
+
+    let ran = false;
+    await expect(
+      withCrossProcessLock(
+        lockPath,
+        async () => {
+          ran = true;
+          return "should-not-run";
+        },
+        {
+          maxAttempts: 2,
+          staleMs: 60_000,
+          wait: async () => {},
+        },
+      ),
+    ).rejects.toThrow(/Timed out waiting for cross-process MCP auth lock/);
+    expect(ran).toBe(false);
+    expect(existsSync(lockPath)).toBe(true);
+  });
+
+  it("rejects symlink lockfiles strictly", async () => {
+    const dir = makeTmpDir();
+    const target = join(dir, "target.txt");
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(target, "important", { mode: 0o600 });
+    symlinkSync(target, lockPath);
+
+    let ran = false;
+    await expect(
+      withCrossProcessLock(
+        lockPath,
+        async () => {
+          ran = true;
+        },
+        { maxAttempts: 2, wait: async () => {} },
+      ),
+    ).rejects.toThrow(/symlink lockfile/i);
+    expect(ran).toBe(false);
+  });
+
+  it("clears cached token when machine.json is deleted, respects revoked marker, and enforces origin/permissions", () => {
+    const dir = makeTmpDir();
+    const file = join(dir, "machine.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        hub: "https://artifacts.example.com",
+        label: "mac-studio",
+        machine_token: "oa_machine_11111111111111111111111111111111",
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(file, 0o600);
+
+    // Origin match succeeds; mismatched origin is refused
+    expect(readSafeMachineToken(dir, "https://artifacts.example.com")).toBe(
+      "oa_machine_11111111111111111111111111111111",
+    );
+    const warnings: string[] = [];
+    expect(
+      readSafeMachineToken(dir, "https://evil.example.com", (m) =>
+        warnings.push(m),
+      ),
+    ).toBeUndefined();
+    expect(warnings[0]).toContain("mismatched instance");
+
+    // SingleFlightTokenStore clears cache when credential disappears
+    let diskToken: string | undefined =
+      "oa_machine_11111111111111111111111111111111";
+    const store = new SingleFlightTokenStore({ getToken: () => diskToken });
+    expect(store.get()).toBe("oa_machine_11111111111111111111111111111111");
+    diskToken = undefined;
+    expect(store.get()).toBeUndefined();
+
+    // Open permissions (0644) are refused by readSafeMachineToken
+    if (process.platform !== "win32") {
+      chmodSync(file, 0o644);
+      expect(
+        readSafeMachineToken(dir, "https://artifacts.example.com"),
+      ).toBeUndefined();
+      chmodSync(file, 0o600);
+    }
+
+    // Symlink machine.json is refused via O_NOFOLLOW (no symlink/TOCTOU)
+    const symDir = makeTmpDir();
+    const realFile = join(symDir, "real-machine.json");
+    writeFileSync(
+      realFile,
+      JSON.stringify({
+        hub: "wss://artifacts.example.com/bus/connect",
+        label: "macbook",
+        machine_token: "oa_machine_11111111111111111111111111111111",
+      }),
+      { mode: 0o600 },
+    );
+    symlinkSync(realFile, join(symDir, "machine.json"));
+    expect(readMachineCredential(symDir)).toBeUndefined();
+
+    // ~/.oa-bus/revoked marker causes readMachineCredential to return undefined
+    writeFileSync(join(dir, "revoked"), "1\n");
+    expect(readMachineCredential(dir)).toBeUndefined();
+  });
+});
+
+function fakeDaemonClient(opts: {
+  caps?: string[];
+  onRequest: (
+    frame: { type: string; hash?: string; origin?: string },
+    hello: Hello,
+  ) => Promise<unknown>;
+  onClose?: () => void;
+}): (hello: Hello) => Promise<DaemonClient> {
+  return async (hello) =>
+    ({
+      welcome: {
+        v: 1,
+        id: "w",
+        type: "welcome",
+        agent_id: `id:${hello.agent_ref}`,
+        bus_name: `bus:${hello.agent_ref}`,
+        namespace: "ns",
+        global: false,
+        ...(opts.caps !== undefined ? { caps: opts.caps } : {}),
+      },
+      request: (f: { type: string; hash?: string; origin?: string }) =>
+        opts.onRequest(f, hello),
+      close: () => opts.onClose?.(),
+    }) as unknown as DaemonClient;
+}
+
+describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
+  it("acquires per-session link_proof from daemon and sends both Authorization and X-OA-Agent-Proof-Token on tools/call", async () => {
+    const bound: Array<{ ref: string; kind: string; hash: string }> = [];
+    const seen: Array<{
+      method: string;
+      auth: string | null;
+      proof: string | null;
+    }> = [];
+    let closed = 0;
+
+    const dir = makeTmpDir();
+    writeAgyConversation(
+      dir,
+      {
+        pid: 4242,
+        procStart: "start-4242",
+        conversationId: "conv-single",
+        cwd: "/tmp/work",
+        name: "lead",
+      },
+      () => true,
+    );
+
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_11111111111111111111111111111111",
+    });
+
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      random: () => Buffer.alloc(32, 0xab),
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async (f, hello) => {
+          if (f.type === "link_proof" && f.hash) {
+            bound.push({
+              ref: hello.agent_ref,
+              kind: hello.kind,
+              hash: f.hash,
+            });
+            return { v: 1, id: "1", type: "link_proofed", bound: true };
+          }
+          return { v: 1, id: "1", type: "link_proofed", bound: false };
+        },
+        onClose: () => {
+          closed += 1;
+        },
+      }),
+      resolveSession: (meta) =>
+        resolveArtifactsLinkSession(meta, {
+          home: dir,
+          ppid: 4242,
+          proc: (pid) =>
+            pid === 4242 ? { ppid: 1, name: "/usr/local/bin/agy" } : null,
+          procStart: (pid) => (pid === 4242 ? "start-4242" : null),
+        }),
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { method: string };
+        const h = new Headers(init?.headers);
+        seen.push({
+          method: body.method,
+          auth: h.get("authorization"),
+          proof: h.get(LINK_PROOF_HEADER),
+        });
+        return jsonRpcResponse({ ok: true });
+      },
+    });
+
+    // initialize and tools/list do not dial the daemon or send a proof header
+    await proxy.hello();
+    await proxy.list({});
+    expect(bound).toHaveLength(0);
+    expect(seen.map((s) => s.proof)).toEqual([null, null]);
+
+    // tools/call binds link_proof and sends both headers
+    await proxy.call({
+      name: "publish_artifact",
+      arguments: { title: "Linked doc" },
+      _meta: { [AGY_META_CONVERSATION]: "conv-single" },
+    });
+
+    const expectedProof = Buffer.alloc(32, 0xab).toString("base64url");
+    const expectedHash = createHash("sha256")
+      .update(expectedProof)
+      .digest("hex");
+
+    expect(bound).toEqual([
+      { ref: "conv-single", kind: "antigravity", hash: expectedHash },
+    ]);
+    expect(closed).toBe(1);
+    expect(seen[2]).toEqual({
+      method: "tools/call",
+      auth: "Bearer oa_machine_11111111111111111111111111111111",
+      proof: expectedProof,
+    });
+  });
+
+  it("issues distinct in-memory proofs for concurrent sessions on the same machine with zero cross-contamination", async () => {
+    const dir = makeTmpDir();
+    writeAgyConversation(
+      dir,
+      {
+        pid: 5001,
+        procStart: "start-5001",
+        conversationId: "conv-alpha",
+        cwd: "/tmp/a",
+      },
+      () => true,
+    );
+    writeAgyConversation(
+      dir,
+      {
+        pid: 5001,
+        procStart: "start-5001",
+        conversationId: "conv-beta",
+        cwd: "/tmp/b",
+      },
+      () => true,
+    );
+
+    const boundByRef = new Map<string, string>();
+    const seenByConv = new Map<string, string | null>();
+
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_shared11111111111111111111111111",
+    });
+
+    const sharedConnect = fakeDaemonClient({
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      onRequest: async (f, hello) => {
+        if (f.type === "link_proof" && f.hash) {
+          boundByRef.set(hello.agent_ref, f.hash);
+          return { v: 1, id: "1", type: "link_proofed", bound: true };
+        }
+        return { v: 1, id: "1", type: "link_proofed", bound: false };
+      },
+    });
+
+    const sharedFetch: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        params?: { _meta?: Record<string, string> };
+      };
+      const conv = body.params?._meta?.[AGY_META_CONVERSATION] ?? "unknown";
+      seenByConv.set(conv, new Headers(init?.headers).get(LINK_PROOF_HEADER));
+      return jsonRpcResponse({ ok: conv });
+    };
+
+    const resolve = (meta: unknown) =>
+      resolveArtifactsLinkSession(meta, {
+        home: dir,
+        ppid: 5001,
+        proc: (pid) =>
+          pid === 5001 ? { ppid: 1, name: "/usr/local/bin/agy" } : null,
+        procStart: (pid) => (pid === 5001 ? "start-5001" : null),
+      });
+
+    // Two concurrent proxy instances sharing the same machine token store
+    const proxyA = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      connect: sharedConnect,
+      resolveSession: resolve,
+      fetch: sharedFetch,
+    });
+    const proxyB = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      connect: sharedConnect,
+      resolveSession: resolve,
+      fetch: sharedFetch,
+    });
+
+    await Promise.all([
+      proxyA.call({
+        name: "publish_artifact",
+        _meta: { [AGY_META_CONVERSATION]: "conv-alpha" },
+      }),
+      proxyB.call({
+        name: "publish_artifact",
+        _meta: { [AGY_META_CONVERSATION]: "conv-beta" },
+      }),
+    ]);
+
+    const proofA = seenByConv.get("conv-alpha");
+    const proofB = seenByConv.get("conv-beta");
+    expect(proofA).toBeTruthy();
+    expect(proofB).toBeTruthy();
+    expect(proofA).not.toBe(proofB);
+    expect(boundByRef.get("conv-alpha")).toBe(
+      createHash("sha256")
+        .update(proofA as string)
+        .digest("hex"),
+    );
+    expect(boundByRef.get("conv-beta")).toBe(
+      createHash("sha256")
+        .update(proofB as string)
+        .digest("hex"),
+    );
+
+    // A single proxy serving both conversations also keeps their proofs distinct
+    seenByConv.clear();
+    await Promise.all([
+      proxyA.call({
+        name: "publish_artifact",
+        _meta: { [AGY_META_CONVERSATION]: "conv-alpha" },
+      }),
+      proxyA.call({
+        name: "publish_artifact",
+        _meta: { [AGY_META_CONVERSATION]: "conv-beta" },
+      }),
+    ]);
+    expect(seenByConv.get("conv-alpha")).toBe(proofA);
+    expect(seenByConv.get("conv-beta")).toBeTruthy();
+    expect(seenByConv.get("conv-beta")).not.toBe(proofA);
+  });
+
+  it("preserves X-OA-Agent-Proof-Token across 401 refresh/retry and still throws MachineRevokedError on revocation", async () => {
+    let activeToken = "oa_machine_stale111111111111111111111111111";
+    const freshToken = "oa_machine_fresh222222222222222222222222222";
+    const attempts: Array<{ auth: string | null; proof: string | null }> = [];
+    const expectedProof = Buffer.alloc(32, 0xcd).toString("base64url");
+
+    const store = new SingleFlightTokenStore({
+      getToken: () => activeToken,
+      refreshToken: async () => {
+        activeToken = freshToken;
+        return freshToken;
+      },
+    });
+
+    const connect = fakeDaemonClient({
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      onRequest: async () => ({
+        v: 1,
+        id: "1",
+        type: "link_proofed",
+        bound: true,
+      }),
+    });
+
+    const session = {
+      key: "claude:sess-1",
+      hello: {
+        v: 1 as const,
+        id: "hello",
+        type: "hello" as const,
+        kind: "claude-code" as const,
+        client_version: "0.1.0",
+        agent_ref: "sess-1",
+        pid: 100,
+        cwd: "/tmp",
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        attest: { session_id: "sess-1" },
+      },
+    };
+
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      random: () => Buffer.alloc(32, 0xcd),
+      connect,
+      resolveSession: () => session,
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        attempts.push({
+          auth: h.get("authorization"),
+          proof: h.get(LINK_PROOF_HEADER),
+        });
+        if (h.get("authorization") !== `Bearer ${freshToken}`) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        return jsonRpcResponse({ ok: true });
+      },
+    });
+
+    const res = await proxy.call({ name: "publish_artifact" });
+    expect(res).toEqual({ ok: true });
+    expect(attempts).toEqual([
+      {
+        auth: "Bearer oa_machine_stale111111111111111111111111111",
+        proof: expectedProof,
+      },
+      {
+        auth: "Bearer oa_machine_fresh222222222222222222222222222",
+        proof: expectedProof,
+      },
+    ]);
+
+    // Permanent 401 (revoked machine) still throws MachineRevokedError
+    const revoked: Array<string | undefined> = [];
+    const revokedProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_dead1111111111111111111111111111",
+        refreshToken: async () => undefined,
+      }),
+      connect,
+      resolveSession: () => session,
+      onRevoked: (t) => revoked.push(t),
+      fetch: async () => new Response("Unauthorized", { status: 401 }),
+    });
+    await expect(
+      revokedProxy.call({ name: "publish_artifact" }),
+    ).rejects.toThrow(MachineRevokedError);
+    expect(revoked).toEqual(["oa_machine_dead1111111111111111111111111111"]);
+  });
+
+  it("gracefully degrades within bounded LINK_MS/PROOF_MS when daemon is unavailable, slow, or rejects link_proof", async () => {
+    const store = new SingleFlightTokenStore({
+      getToken: () => "oa_machine_11111111111111111111111111111111",
+    });
+    const session = {
+      key: "agy:conv-1",
+      hello: {
+        v: 1 as const,
+        id: "hello",
+        type: "hello" as const,
+        kind: "antigravity" as const,
+        client_version: "0.1.0",
+        agent_ref: "conv-1",
+        pid: 4242,
+        cwd: "/tmp",
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        attest: { proc_start: "s1" },
+      },
+    };
+    const seenProofs: Array<string | null> = [];
+    const fetchMock: typeof fetch = async (_input, init) => {
+      seenProofs.push(new Headers(init?.headers).get(LINK_PROOF_HEADER));
+      return jsonRpcResponse({ ok: true });
+    };
+
+    // 1. Daemon unreachable (ENOENT)
+    const downProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      connect: async () => {
+        const err = new Error("ENOENT") as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      },
+      resolveSession: () => session,
+      fetch: fetchMock,
+    });
+    expect(await downProxy.call({ name: "list_artifacts" })).toEqual({
+      ok: true,
+    });
+    expect(seenProofs.at(-1)).toBeNull();
+
+    // 2. Daemon returns bound: false
+    const unboundProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async () => ({
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: false,
+        }),
+      }),
+      resolveSession: () => session,
+      fetch: fetchMock,
+    });
+    expect(await unboundProxy.call({ name: "list_artifacts" })).toEqual({
+      ok: true,
+    });
+    expect(seenProofs.at(-1)).toBeNull();
+
+    // 3. Daemon hangs on link_proof -> times out cleanly at proofMs via fake timers
+    vi.useFakeTimers();
+    let closedHung = 0;
+    const hungProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: store,
+      linkMs: 100,
+      proofMs: 50,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: () => new Promise(() => {}),
+        onClose: () => {
+          closedHung += 1;
+        },
+      }),
+      resolveSession: () => session,
+      fetch: fetchMock,
+    });
+    const pending = hungProxy.call({ name: "list_artifacts" });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(await pending).toEqual({ ok: true });
+    expect(seenProofs.at(-1)).toBeNull();
+    expect(closedHung).toBe(1);
+  });
+
+  it.each(["opencode", "cyberstrike"])(
+    "forwards the %s plugin's per-call proof only with machine auth",
+    async (host) => {
+      const home = makeTmpDir();
+      const native = Buffer.alloc(32, 3).toString("base64url");
+      for (const token of ["oa_machine_test", undefined]) {
+        const proxy = new ArtifactsMcpProxy({
+          instance: "https://artifacts.example.com",
+          tokens: new SingleFlightTokenStore({ getToken: () => token }),
+          connect: () => {
+            throw new Error("v1 already owns the session connection");
+          },
+          resolveSession: (meta, onKind) =>
+            resolveArtifactsLinkSession(meta, {
+              onKind,
+              home,
+              ppid: 21,
+              proc: () => ({ name: host, ppid: 1 }),
+            }),
+          fetch: async (_url, init) => {
+            const headers = new Headers(init?.headers);
+            return jsonRpcResponse({
+              proof: headers.get(LINK_PROOF_HEADER),
+              kind: headers.get(LINK_KIND_HEADER),
+              args: JSON.parse(String(init?.body)).params.arguments,
+            });
+          },
+        });
+        const args = { title: "sample", _oa_agent_proof: native };
+        expect(
+          await proxy.call({ name: "publish_artifact", arguments: args }),
+        ).toEqual({
+          proof: token ? native : null,
+          kind: token ? host : null,
+          args: { title: "sample" },
+        });
+        expect(args._oa_agent_proof).toBe(native);
+      }
+    },
+  );
+
+  it("resolves Codex, Antigravity, FreeHand, and Claude Code sessions (and fails closed on ambiguous/subagent calls)", async () => {
+    const dir = makeTmpDir();
+
+    // Codex main thread resolves; subagent and exec-* code-mode return undefined
+    const codexOk = await resolveArtifactsLinkSession(
+      {
+        threadId: "thread-1",
+        callId: "call-1",
+        [TURN_META]: { thread_id: "thread-1", cwd: "/tmp/work" },
+      },
+      { pid: 200, ppid: 100, proc: () => null },
+    );
+    expect(codexOk?.key).toBe("codex:thread-1");
+    expect(codexOk?.hello?.kind).toBe("codex");
+    expect(codexOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
+
+    const codexExec = await resolveArtifactsLinkSession(
+      {
+        threadId: "thread-1",
+        callId: "exec-12345678-1234-1234-1234-1234567890ab",
+        [TURN_META]: { thread_id: "thread-1", cwd: "/tmp/work" },
+      },
+      { pid: 200, ppid: 100, proc: () => null },
+    );
+    expect(codexExec).toBeUndefined();
+
+    // Antigravity: ambiguous multiple conversations without _meta fails closed
+    writeAgyConversation(
+      dir,
+      {
+        pid: 6001,
+        procStart: "s-6001",
+        conversationId: "conv-1",
+        cwd: "/tmp/a",
+      },
+      () => true,
+    );
+    writeAgyConversation(
+      dir,
+      {
+        pid: 6001,
+        procStart: "s-6001",
+        conversationId: "conv-2",
+        cwd: "/tmp/b",
+      },
+      () => true,
+    );
+    const agyDeps = {
+      home: dir,
+      ppid: 6001,
+      proc: (pid: number) =>
+        pid === 6001 ? { ppid: 1, name: "/usr/local/bin/agy" } : null,
+      procStart: (pid: number) => (pid === 6001 ? "s-6001" : null),
+    };
+    expect(
+      await resolveArtifactsLinkSession(undefined, agyDeps),
+    ).toBeUndefined();
+    expect(
+      (
+        await resolveArtifactsLinkSession(
+          { [AGY_META_CONVERSATION]: "conv-2" },
+          agyDeps,
+        )
+      )?.key,
+    ).toBe("agy:conv-2");
+
+    // Claude Code: resolves ancestor session file
+    const sessionsDir = join(dir, "claude-sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(
+      join(sessionsDir, "7001.json"),
+      JSON.stringify({
+        sessionId: "claude-sess-7001",
+        procStart: "ticks-7001",
+        cwd: "/tmp/claude",
+        name: "reviewer",
+      }),
+    );
+    const claudeOk = await resolveArtifactsLinkSession(undefined, {
+      pid: 7002,
+      ppid: 7001,
+      proc: () => null,
+      sessionsDir,
+      ancestors: () => [7002, 7001],
+      claudeProcStart: (pid) => (pid === 7001 ? "ticks-7001" : null),
+      env: {},
+      cwd: "/tmp/claude",
+    });
+    expect(claudeOk?.key).toBe("claude:claude-sess-7001");
+    expect(claudeOk?.hello?.kind).toBe("claude-code");
+    expect(claudeOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
+
+    // FreeHand: resolves FREEHAND_SESSION
+    const fhHome = join(dir, "freehand-home");
+    const fhSessDir = join(fhHome, "sessions", "fh-sess-1");
+    mkdirSync(fhSessDir, { recursive: true });
+    writeFileSync(
+      join(fhSessDir, "session.json"),
+      JSON.stringify({
+        id: "fh-sess-1",
+        cwd: "/tmp/fh",
+        title: "FreeHand Lead",
+        proc_start: "fh-start-1",
+      }),
+    );
+    const fhOk = await resolveArtifactsLinkSession(undefined, {
+      pid: 8001,
+      ppid: 8000,
+      proc: () => null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: fhSessDir },
+      userHome: dir,
+    });
+    expect(fhOk?.key).toBe("freehand:fh-sess-1");
+    expect(fhOk?.hello?.kind).toBe("freehand");
+    expect(fhOk?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
+  });
+
+  it("refuses Antigravity subagents (root_conversation_id mismatch or omitted conversation_id) and mixed harness _meta", async () => {
+    const dir = makeTmpDir();
+    // Single live parent conversation on agy pid 6100
+    writeAgyConversation(
+      dir,
+      {
+        pid: 6100,
+        procStart: "s-6100",
+        conversationId: "conv-parent",
+        cwd: "/tmp/parent",
+      },
+      () => true,
+    );
+    writeAgyConversation(
+      dir,
+      {
+        pid: 6100,
+        procStart: "s-6100",
+        conversationId: "conv-sub",
+        cwd: "/tmp/parent",
+      },
+      () => true,
+    );
+    const agyDeps = {
+      home: dir,
+      ppid: 6100,
+      proc: (pid: number) =>
+        pid === 6100 ? { ppid: 1, name: "/usr/local/bin/agy" } : null,
+      procStart: (pid: number) => (pid === 6100 ? "s-6100" : null),
+    };
+
+    // Matching root_conversation_id === conversation_id is admitted
+    expect(
+      (
+        await resolveArtifactsLinkSession(
+          {
+            [AGY_META_CONVERSATION]: "conv-parent",
+            "antigravity.google/root_conversation_id": "conv-parent",
+          },
+          agyDeps,
+        )
+      )?.key,
+    ).toBe("agy:conv-parent");
+
+    // Subagent: root_conversation_id !== conversation_id is REFUSED
+    expect(
+      await resolveArtifactsLinkSession(
+        {
+          [AGY_META_CONVERSATION]: "conv-sub",
+          "antigravity.google/root_conversation_id": "conv-parent",
+        },
+        agyDeps,
+      ),
+    ).toBeUndefined();
+
+    // Subagent with omitted conversation_id and only 1 live parent conversation
+    // MUST NOT fall back to binding the parent conversation!
+    const singleDir = makeTmpDir();
+    writeAgyConversation(
+      singleDir,
+      {
+        pid: 6101,
+        procStart: "s-6101",
+        conversationId: "conv-only-parent",
+        cwd: "/tmp/parent",
+      },
+      () => true,
+    );
+    expect(
+      await resolveArtifactsLinkSession(
+        {
+          "antigravity.google/root_conversation_id": "conv-only-parent",
+        },
+        {
+          home: singleDir,
+          ppid: 6101,
+          proc: (pid) =>
+            pid === 6101 ? { ppid: 1, name: "/usr/local/bin/agy" } : null,
+          procStart: (pid) => (pid === 6101 ? "s-6101" : null),
+        },
+      ),
+    ).toBeUndefined();
+
+    // Mixed harness _meta keys (Codex + Antigravity, or OpenCode) are refused
+    expect(
+      await resolveArtifactsLinkSession(
+        {
+          [AGY_META_CONVERSATION]: "conv-parent",
+          threadId: "thread-1",
+          callId: "call-1",
+          [TURN_META]: { thread_id: "thread-1" },
+        },
+        agyDeps,
+      ),
+    ).toBeUndefined();
+    expect(
+      await resolveArtifactsLinkSession(
+        { "ai.opencode/sessionID": "ses_123" },
+        agyDeps,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("orders cross-harness detection by nearest ancestor distance (Claude inside Antigravity/FreeHand resolves to Claude)", async () => {
+    const dir = makeTmpDir();
+    // Outer Antigravity (pid 100) -> shell (pid 200) -> Claude Code (pid 300) -> proxy (pid 400)
+    writeAgyConversation(
+      dir,
+      {
+        pid: 100,
+        procStart: "s-100",
+        conversationId: "agy-outer",
+        cwd: "/tmp/outer",
+      },
+      () => true,
+    );
+    const sessionsDir = join(dir, "claude-sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(
+      join(sessionsDir, "300.json"),
+      JSON.stringify({
+        sessionId: "claude-inner",
+        procStart: "ticks-300",
+        cwd: "/tmp/inner",
+        name: "inner-claude",
+      }),
+    );
+
+    const procTable: Record<number, { ppid: number; name: string }> = {
+      300: { ppid: 200, name: "/usr/local/bin/claude" },
+      200: { ppid: 100, name: "/bin/bash" },
+      100: { ppid: 1, name: "/usr/local/bin/agy" },
+    };
+
+    const nestedInAgy = await resolveArtifactsLinkSession(undefined, {
+      home: dir,
+      pid: 400,
+      ppid: 300,
+      proc: (p) => procTable[p] ?? null,
+      procStart: (p) => (p === 100 ? "s-100" : null),
+      sessionsDir,
+      claudeProcStart: (p) => (p === 300 ? "ticks-300" : null),
+      env: {},
+      cwd: "/tmp/inner",
+    });
+    expect(nestedInAgy?.key).toBe("claude:claude-inner");
+    expect(nestedInAgy?.hello?.kind).toBe("claude-code");
+
+    // Headless `claude -p` (entrypoint: sdk-cli) inside Antigravity MUST return undefined
+    // rather than hijacking the outer Antigravity identity!
+    writeFileSync(
+      join(sessionsDir, "301.json"),
+      JSON.stringify({
+        sessionId: "claude-headless",
+        procStart: "ticks-301",
+        entrypoint: "sdk-cli",
+        cwd: "/tmp/inner",
+      }),
+    );
+    const headlessNested = await resolveArtifactsLinkSession(undefined, {
+      home: dir,
+      pid: 401,
+      ppid: 301,
+      proc: (p) =>
+        p === 301
+          ? { ppid: 200, name: "/usr/local/bin/claude" }
+          : (procTable[p] ?? null),
+      procStart: (p) => (p === 100 ? "s-100" : null),
+      sessionsDir,
+      claudeProcStart: (p) => (p === 301 ? "ticks-301" : null),
+      env: {},
+      cwd: "/tmp/inner",
+    });
+    expect(headlessNested).toBeUndefined();
+
+    // Claude Code (pid 300) inside FreeHand shell (pid 100 with inherited FREEHAND_SESSION)
+    const fhHome = join(dir, "fh-home");
+    const fhSessDir = join(fhHome, "sessions", "fh-outer");
+    mkdirSync(fhSessDir, { recursive: true });
+    writeFileSync(
+      join(fhSessDir, "session.json"),
+      JSON.stringify({
+        id: "fh-outer",
+        cwd: "/tmp/fh",
+        pid: 100,
+        proc_start: "fh-100",
+      }),
+    );
+    const nestedInFh = await resolveArtifactsLinkSession(undefined, {
+      home: dir,
+      pid: 400,
+      ppid: 300,
+      proc: (p) =>
+        p === 100
+          ? { ppid: 1, name: "/usr/local/bin/freehand" }
+          : (procTable[p] ?? null),
+      sessionsDir,
+      claudeProcStart: (p) => (p === 300 ? "ticks-300" : null),
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: fhSessDir },
+      userHome: dir,
+      cwd: "/tmp/inner",
+    });
+    expect(nestedInFh?.key).toBe("claude:claude-inner");
+    expect(nestedInFh?.hello?.kind).toBe("claude-code");
+  });
+
+  it("never dials the daemon or sends proof/kind headers when machine token is absent, and enforces origin + async linkMs cap", async () => {
+    let connectCalls = 0;
+    const sentHeaders: Array<{
+      auth: string | null;
+      proof: string | null;
+      kind: string | null;
+    }> = [];
+    const session = {
+      key: "claude:sess-1",
+      hello: {
+        v: 1 as const,
+        id: "hello",
+        type: "hello" as const,
+        kind: "claude-code" as const,
+        client_version: "0.1.0",
+        agent_ref: "sess-1",
+        pid: 100,
+        cwd: "/tmp",
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        attest: { session_id: "sess-1" },
+      },
+    };
+
+    // 1. Missing/revoked token (tokens.get() === undefined): NEVER dials daemon or sends proof/kind
+    const noTokenProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => undefined,
+        refreshToken: async () => undefined,
+      }),
+      connect: async (h) => {
+        connectCalls += 1;
+        return fakeDaemonClient({
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+          onRequest: async () => ({
+            v: 1,
+            id: "1",
+            type: "link_proofed",
+            bound: true,
+          }),
+        })(h);
+      },
+      resolveSession: () => session,
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        sentHeaders.push({
+          auth: h.get("authorization"),
+          proof: h.get(LINK_PROOF_HEADER),
+          kind: h.get(LINK_KIND_HEADER),
+        });
+        return new Response("Unauthorized", { status: 401 });
+      },
+    });
+    await expect(
+      noTokenProxy.call({ name: "publish_artifact" }),
+    ).rejects.toThrow(MachineRevokedError);
+    expect(connectCalls).toBe(0);
+    expect(sentHeaders).toEqual([{ auth: null, proof: null, kind: null }]);
+
+    const request = vi.fn();
+    const oldDaemon = new ArtifactsMcpProxy({
+      instance: "https://instance-b.example",
+      tokens: new SingleFlightTokenStore({ getToken: () => "machine" }),
+      resolveSession: () => session,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link],
+        onRequest: request,
+      }),
+      fetch: async (_url, init) =>
+        jsonRpcResponse({
+          kind: new Headers(init?.headers).get(LINK_KIND_HEADER),
+          proof: new Headers(init?.headers).get(LINK_PROOF_HEADER),
+        }),
+    });
+    expect(await oldDaemon.call({ name: "publish_artifact" })).toEqual({
+      kind: "claude-code",
+      proof: null,
+    });
+    expect(request).not.toHaveBeenCalled();
+
+    // 2. Origin is always sent in link_proof request; bound: false omits proof but sends LINK_KIND_HEADER
+    const seenOrigins: Array<string | undefined> = [];
+    const seenOriginHeaders: Array<{
+      proof: string | null;
+      kind: string | null;
+    }> = [];
+    const originProxy = new ArtifactsMcpProxy({
+      instance: "https://instance-a.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async (f) => {
+          seenOrigins.push(f.origin);
+          return { v: 1, id: "1", type: "link_proofed", bound: false };
+        },
+      }),
+      resolveSession: () => session,
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        seenOriginHeaders.push({
+          proof: h.get(LINK_PROOF_HEADER),
+          kind: h.get(LINK_KIND_HEADER),
+        });
+        return jsonRpcResponse({ ok: true });
+      },
+    });
+    await originProxy.call({ name: "publish_artifact" });
+    expect(seenOrigins).toEqual(["https://instance-a.example.com"]);
+    expect(seenOriginHeaders).toEqual([{ proof: null, kind: "claude-code" }]);
+
+    // 3. Async slow process walk is bounded by linkMs (does not block event loop)
+    vi.useFakeTimers();
+    const slowResolveProxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      linkMs: 50,
+      connect: fakeDaemonClient({
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+        onRequest: async () => ({
+          v: 1,
+          id: "1",
+          type: "link_proofed",
+          bound: true,
+        }),
+      }),
+      resolveSession: (meta) =>
+        resolveArtifactsLinkSession(meta, {
+          ppid: 9999,
+          proc: () => new Promise(() => {}),
+        }),
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        return jsonRpcResponse({
+          proof: h.get(LINK_PROOF_HEADER),
+          kind: h.get(LINK_KIND_HEADER),
+        });
+      },
+    });
+    const slowPending = slowResolveProxy.call({ name: "list_artifacts" });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await slowPending).toEqual({ proof: null, kind: null });
+  });
+
+  it("ignores inherited PID-bearing FreeHand Desktop session when fh.pid is not an ancestor, while resolving PID-less Web and true Desktop descendants", async () => {
+    const dir = makeTmpDir();
+    const fhHome = join(dir, "fh-home");
+
+    // 1. PID-bearing FreeHand Desktop session (pid: 700)
+    const desktopDir = join(fhHome, "sessions", "fh-desktop");
+    mkdirSync(desktopDir, { recursive: true });
+    writeFileSync(
+      join(desktopDir, "session.json"),
+      JSON.stringify({
+        id: "fh-desktop",
+        cwd: "/tmp/fh-desktop",
+        pid: 700,
+        proc_start: "fh-start-700",
+      }),
+    );
+
+    // (a) Non-descendant process (e.g. detached tmux pane or script) inheriting FREEHAND_SESSION
+    // whose fh.pid (700) is NOT in its ancestor chain: must return undefined, NOT dial daemon,
+    // and NOT emit X-OA-Agent-Link-Kind: freehand.
+    const nonDescendantProc: Record<number, { ppid: number; name: string }> = {
+      900: { ppid: 800, name: "/bin/zsh" },
+      800: { ppid: 1, name: "/usr/bin/tmux" },
+    };
+    const nonDescendant = await resolveArtifactsLinkSession(undefined, {
+      pid: 901,
+      ppid: 900,
+      proc: (p) => nonDescendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      userHome: dir,
+    });
+    expect(nonDescendant).toBeUndefined();
+
+    const daemonDeps = {
+      pid: 901,
+      ppid: 900,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      proc: (p: number) =>
+        p === 900 ? { ppid: 1, name: "/usr/bin/python3.12" } : null,
+    };
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ...daemonDeps,
+        persistentFreehand: async (pid) => pid === 900,
+      }),
+    ).toMatchObject({
+      key: "freehand:fh-desktop",
+      hello: {
+        pid: 901,
+        attest: { session_id: "fh-desktop" },
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      },
+    });
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ...daemonDeps,
+        persistentFreehand: async () => false,
+      }),
+    ).toBeUndefined();
+
+    let connectCalls = 0;
+    const sentHeaders: Array<{ proof: string | null; kind: string | null }> =
+      [];
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      connect: async (h) => {
+        connectCalls += 1;
+        return fakeDaemonClient({
+          caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+          onRequest: async () => ({
+            v: 1,
+            id: "1",
+            type: "link_proofed",
+            bound: false,
+          }),
+        })(h);
+      },
+      resolveSession: (meta) =>
+        resolveArtifactsLinkSession(meta, {
+          pid: 901,
+          ppid: 900,
+          proc: (p) => nonDescendantProc[p] ?? null,
+          env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+          userHome: dir,
+        }),
+      fetch: async (_input, init) => {
+        const h = new Headers(init?.headers);
+        sentHeaders.push({
+          proof: h.get(LINK_PROOF_HEADER),
+          kind: h.get(LINK_KIND_HEADER),
+        });
+        return jsonRpcResponse({ ok: true });
+      },
+    });
+    await proxy.call({ name: "publish_artifact" });
+    expect(connectCalls).toBe(0);
+    expect(sentHeaders).toEqual([{ proof: null, kind: null }]);
+
+    // (b1) True descendant of PID-bearing FreeHand Desktop session (fh.pid 700 in ancestor chain)
+    const descendantProc: Record<number, { ppid: number; name: string }> = {
+      750: { ppid: 700, name: "/bin/zsh" },
+      700: { ppid: 1, name: "/usr/local/bin/freehand" },
+    };
+    const desktopDescendant = await resolveArtifactsLinkSession(undefined, {
+      pid: 751,
+      ppid: 750,
+      proc: (p) => descendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: desktopDir },
+      userHome: dir,
+    });
+    expect(desktopDescendant?.key).toBe("freehand:fh-desktop");
+    expect(desktopDescendant?.hello?.kind).toBe("freehand");
+    expect(desktopDescendant?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
+
+    // (b2) PID-less FreeHand Web session (fh.pid === undefined) still resolves to freehand
+    const webDir = join(fhHome, "sessions", "fh-web");
+    mkdirSync(webDir, { recursive: true });
+    writeFileSync(
+      join(webDir, "session.json"),
+      JSON.stringify({
+        id: "fh-web",
+        cwd: "/tmp/fh-web",
+        proc_start: "fh-start-web",
+      }),
+    );
+    const webSession = await resolveArtifactsLinkSession(undefined, {
+      pid: 901,
+      ppid: 900,
+      proc: (p) => nonDescendantProc[p] ?? null,
+      env: { FREEHAND_HOME: fhHome, FREEHAND_SESSION: webDir },
+      userHome: dir,
+    });
+    expect(webSession?.key).toBe("freehand:fh-web");
+    expect(webSession?.hello?.kind).toBe("freehand");
+    expect(webSession?.hello?.caps).toEqual(
+      expect.arrayContaining([ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin]),
+    );
+  });
+});
