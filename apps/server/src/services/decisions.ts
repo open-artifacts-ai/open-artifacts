@@ -1,0 +1,327 @@
+import {
+  type CommentAuthor,
+  type CommentThread,
+  type DecisionEntry,
+  type DecisionsList,
+  viewerPath,
+} from "@oa/shared";
+import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import type { Env } from "../env.js";
+import {
+  authorizePage,
+  type RequestCaller,
+  readableTitles,
+} from "../page-reads/index.js";
+import { type CommentViewer, listThread } from "./comments.js";
+import { inboxOf } from "./inbox.js";
+import { listUserDecisions } from "./user-words.js";
+import { getProfile, personName } from "./users.js";
+
+type MeCaller = Extract<RequestCaller, { kind: "user" }>;
+
+/** Max distinct readable artifacts whose Durable Objects we read to enrich `was` history. */
+const MAX_ENRICH_ARTIFACTS = 8;
+/** Max distinct threads per artifact to enrich from the DO. */
+const MAX_ENRICH_THREADS_PER_ARTIFACT = 8;
+/** Bounded concurrency for lightweight DO thread enrichment. */
+const ENRICH_CONCURRENCY = 4;
+
+const DECISION_KINDS = [
+  "decision",
+  "own_words_answer",
+  "signoff_vote",
+] as const;
+
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (next < items.length) {
+        const idx = next++;
+        const item = items[idx];
+        if (item !== undefined) await fn(item);
+      }
+    },
+  );
+  await Promise.all(workers);
+}
+
+function threadParam(href: string): string {
+  try {
+    return new URL(href, "https://oa.local").searchParams.get("thread") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function stripAskPrefix(text: string, actor: CommentAuthor | null): string {
+  if (actor) {
+    const prefix = `${actor.name} asks: `;
+    if (text.startsWith(prefix)) return text.slice(prefix.length);
+  }
+  return text;
+}
+
+function answerTextOf(
+  kind: "decision" | "own_words_answer" | "signoff_vote",
+  optionLabel: string | null,
+  optionId: string | null,
+  text: string | null,
+): string {
+  if (kind === "own_words_answer") {
+    return text || optionLabel || optionId || "Answered";
+  }
+  if (kind === "signoff_vote") {
+    if (optionId === "ready") return "Ready";
+    return text ? `Not yet — ${text}` : "Not yet";
+  }
+  return optionLabel || text || optionId || "Decided";
+}
+
+/**
+ * #2456 Phase 2 Slice A: lists the caller's decisions (from `user_words`) and
+ * open asks waiting on them (from `inboxOf`), enriched with #2381 pick history
+ * (`was`) from each ask's home Durable Object (bounded to MAX_ENRICH_ARTIFACTS).
+ */
+export async function listMyDecisions(
+  env: Env,
+  caller: MeCaller,
+  opts?: { excludeMemory?: boolean },
+): Promise<DecisionsList> {
+  const [words, inbox, profile] = await Promise.all([
+    listUserDecisions(
+      env,
+      caller,
+      null,
+      {
+        limit: 100,
+        kinds: DECISION_KINDS,
+      },
+      opts,
+    ),
+    inboxOf(env, caller, undefined, opts),
+    getProfile(env, caller.user.id),
+  ]);
+
+  const myName = personName({
+    email: caller.user.email,
+    name: profile.suggestedName,
+    displayName: profile.displayName,
+  });
+  const meActor: CommentAuthor = {
+    kind: "user",
+    id: caller.user.id,
+    name: myName,
+    me: true,
+  };
+
+  const decidedWords = words.entries.filter(
+    (
+      e,
+    ): e is typeof e & {
+      kind: "decision" | "own_words_answer" | "signoff_vote";
+    } =>
+      e.kind === "decision" ||
+      e.kind === "own_words_answer" ||
+      e.kind === "signoff_vote",
+  );
+
+  // Collect titles for all readable decided artifacts via page-reads (enforces
+  // readableSql — excluding revoked shares, trashed pages, and sealed folders —
+  // and chunks by 50).
+  const titleIds = [...new Set(decidedWords.map((e) => e.artifactId))];
+  const titles = await readableTitles(env, caller, titleIds);
+
+  // Group needed threads per readable artifact (deduplicated) for lightweight
+  // DO enrichment of `was` pick history and live withdrawn/replaced checks.
+  const threadsWantedByArtifact = new Map<string, Map<string, Set<string>>>();
+  for (const entry of decidedWords) {
+    if (!titles.has(entry.artifactId)) continue;
+    let byThread = threadsWantedByArtifact.get(entry.artifactId);
+    if (!byThread) {
+      if (threadsWantedByArtifact.size >= MAX_ENRICH_ARTIFACTS) continue;
+      byThread = new Map();
+      threadsWantedByArtifact.set(entry.artifactId, byThread);
+    }
+    let commentIds = byThread.get(entry.threadId);
+    if (!commentIds) {
+      if (byThread.size >= MAX_ENRICH_THREADS_PER_ARTIFACT) continue;
+      commentIds = new Set();
+      byThread.set(entry.threadId, commentIds);
+    }
+    commentIds.add(entry.commentId);
+  }
+
+  const deniedArtifacts = new Set<string>();
+  const loadedThreads = new Map<string, CommentThread>();
+  const guest = isGuestRole(caller.user.role);
+  const capped = capsReads(capOfCaller(caller));
+
+  const enrichJobs = [...threadsWantedByArtifact.entries()];
+  await runBounded(
+    enrichJobs,
+    ENRICH_CONCURRENCY,
+    async ([artifactId, byThread]) => {
+      const auth = await authorizePage(
+        env,
+        caller,
+        artifactId,
+        "comments.read",
+      ).catch(() => null);
+      if (
+        !auth ||
+        auth.artifact.deletedAt != null ||
+        auth.artifact.comments !== 1
+      ) {
+        deniedArtifacts.add(artifactId);
+        return;
+      }
+      const viewer: CommentViewer = {
+        userId: caller.user.id,
+        short: null,
+        guest,
+        capped,
+        moderator: can(
+          auth.level,
+          "comments.moderate",
+          canCtx(caller, auth.artifact),
+        ),
+        owner: meetsLevel(auth.level, "owner"),
+        caller,
+      };
+      for (const [threadId, commentIds] of byThread) {
+        const singleCommentId =
+          commentIds.size === 1 ? [...commentIds][0] : undefined;
+        try {
+          const list = await listThread(
+            env,
+            artifactId,
+            viewer,
+            threadId,
+            singleCommentId,
+          );
+          const thread = list.threads[0];
+          if (thread) {
+            loadedThreads.set(`${artifactId}:${threadId}`, thread);
+          }
+        } catch {
+          // Transient DO failure after authorizePage succeeded: keep the D1
+          // user_words decision entry without `was` enrichment rather than
+          // dropping valid decisions.
+        }
+      }
+    },
+  );
+
+  const items: DecisionEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of decidedWords) {
+    const key = `${entry.artifactId}:${entry.commentId}`;
+    if (seen.has(key)) continue;
+    // Never emit decisions for unreadable/revoked/trashed/sealed artifacts.
+    const title = titles.get(entry.artifactId);
+    if (title === undefined) continue;
+    if (deniedArtifacts.has(entry.artifactId)) continue;
+
+    let was: DecisionEntry["was"];
+    let answer = answerTextOf(
+      entry.kind,
+      entry.optionLabel,
+      entry.optionId,
+      entry.text,
+    );
+    let question = entry.question ?? "";
+    let actor: CommentAuthor = meActor;
+    let decidedByMe = true;
+    let ownWords = entry.kind === "own_words_answer";
+
+    const thread = loadedThreads.get(`${entry.artifactId}:${entry.threadId}`);
+    if (thread) {
+      const comment = thread.comments.find((c) => c.id === entry.commentId);
+      const ask = comment?.ask;
+      if (ask) {
+        if (ask.withdrawn || ask.replacedBy) continue;
+        if (ask.question) question = ask.question;
+        if (ask.answer?.was) {
+          const prevOpt = ask.options.find(
+            (o) => o.id === ask.answer?.was?.optionId,
+          );
+          was = {
+            optionId: ask.answer.was.optionId,
+            label: prevOpt?.label ?? ask.answer.was.optionId,
+            at: ask.answer.was.at,
+          };
+        }
+        if (ask.answer) {
+          const opt = ask.options.find((o) => o.id === ask.answer?.optionId);
+          if (ask.answer.ownWords?.text) {
+            answer = ask.answer.ownWords.text;
+            ownWords = true;
+          } else if (opt?.label) {
+            answer = opt.label;
+            ownWords = false;
+          }
+          if (ask.answer.by && !ask.answer.by.me) {
+            actor = ask.answer.by;
+            decidedByMe = false;
+          } else {
+            actor = meActor;
+            decidedByMe = true;
+          }
+        }
+      }
+    }
+
+    seen.add(key);
+    items.push({
+      id: `dec:${entry.artifactId}:${entry.commentId}`,
+      status: "decided",
+      artifact: { id: entry.artifactId, title },
+      threadId: entry.threadId,
+      commentId: entry.commentId,
+      question,
+      answer,
+      ...(ownWords ? { ownWords: true } : {}),
+      actor,
+      decidedByMe,
+      ...(was ? { was } : {}),
+      at: entry.at,
+      href: `${viewerPath(entry.artifactId)}?thread=${encodeURIComponent(entry.threadId)}`,
+    });
+  }
+
+  // Open asks waiting on the caller (Needs you + Later).
+  for (const x of [...inbox.needsYou, ...inbox.later]) {
+    if (x.kind !== "ask" || !x.artifact) continue;
+    const commentId = x.id.startsWith("ask:") ? x.id.slice(4) : x.id;
+    const key = `${x.artifact.id}:${commentId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      id: x.id,
+      status: "open",
+      artifact: x.artifact,
+      threadId: threadParam(x.href),
+      commentId,
+      question: stripAskPrefix(x.text, x.actor),
+      answer: null,
+      actor: x.actor,
+      decidedByMe: false,
+      at: x.createdAt,
+      href: x.href,
+    });
+  }
+
+  items.sort((a, b) =>
+    b.at > a.at ? 1 : b.at < a.at ? -1 : a.id.localeCompare(b.id),
+  );
+
+  return { items };
+}

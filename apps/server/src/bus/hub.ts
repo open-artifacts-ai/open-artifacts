@@ -6544,16 +6544,37 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** Translate a picker row from this owner's roster into a durable chat binding. */
-  async chatBinding(selection: string): Promise<string | null> {
+  async chatBinding(
+    selection: string,
+  ): Promise<string | { error: "unlinked" } | null> {
     const sql = this.ctx.storage.sql;
     if (selection.startsWith("role:")) {
-      const role = one<{ id: string }>(
+      const role = one<{
+        id: string;
+        agentId: string | null;
+        holderRowId: string | null;
+        identityId: string | null;
+        revokedAt: number | null;
+      }>(
         sql,
-        "select id from roles where org_id = ? and id = ?",
+        `select r.id,
+                r.agent_id as agentId,
+                a.id as holderRowId,
+                a.identity_id as identityId,
+                m.revoked_at as revokedAt
+           from roles r
+           left join agents a on a.org_id = r.org_id and a.id = r.agent_id
+           left join machines m on m.id = a.machine_id
+          where r.org_id = ? and r.id = ?`,
         OWNER_ORG_ID,
         selection.slice(5),
       );
-      return role ? selection : null;
+      if (!role) return null;
+      if (role.agentId !== null) {
+        if (!role.holderRowId || role.revokedAt !== null) return null;
+        if (role.identityId === null) return { error: "unlinked" };
+      }
+      return selection;
     }
     const agent = one<{ identity: string | null }>(
       sql,
@@ -6562,7 +6583,9 @@ export class BusHub extends DurableObject<Env> {
       OWNER_ORG_ID,
       selection,
     );
-    return agent?.identity ?? null;
+    if (!agent) return null;
+    if (agent.identity === null) return { error: "unlinked" };
+    return agent.identity;
   }
 
   /** Resolve the page owner's selected session or role in this hub only. */

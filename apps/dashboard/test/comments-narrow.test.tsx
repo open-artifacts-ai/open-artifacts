@@ -466,7 +466,7 @@ describe("the gold border follows [data-needs-you] (#2503 review)", () => {
 describe("wide windows are unchanged (#2486)", () => {
   beforeEach(() => viewport(1280));
 
-  it("the wide column keeps its band and composer and owns the ask border and count", async () => {
+  it("the wide column keeps its band, composer, ask border, and toolbar asks pill (#4019)", async () => {
     mount(viewerPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     const c = await screen.findByRole("complementary", { name: "Comments" });
@@ -476,10 +476,10 @@ describe("wide windows are unchanged (#2486)", () => {
     expect(c.querySelector("[data-comments-header]")).toBeTruthy();
     expect(within(c).getByRole("button", { name: "Comment" })).toBeVisible();
     expect(c.querySelector("[data-ask]")?.className).not.toContain("ring-1");
-    expect(topPill()).toBeNull();
+    expect(topPill()).toBeTruthy();
   });
 
-  it("the side panel's Comments tab has no count", async () => {
+  it("the side panel's Comments tab has no count and keeps the toolbar asks pill (#4019)", async () => {
     mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
     const p = await panel();
     await within(p).findByText("Which layout?");
@@ -488,7 +488,7 @@ describe("wide windows are unchanged (#2486)", () => {
     expect(trigger).not.toBeNull();
     expect(trigger).not.toHaveAttribute("aria-label");
     expect(p.querySelector("[data-tab-count]")).toBeNull();
-    expect(topPill()).toBeNull();
+    expect(topPill()).toBeTruthy();
   });
 });
 

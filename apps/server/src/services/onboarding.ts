@@ -14,6 +14,7 @@ import {
 } from "@oa/shared";
 import { accessLevel, callerOf } from "../auth/authz.js";
 import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
+import { notSealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
@@ -87,6 +88,7 @@ const SET = `insert into settings (key, value) values (?1, ?2)
 export async function getOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   // The owner's rows from before #2632 are install-wide: read as theirs.
@@ -113,7 +115,7 @@ export async function getOnboarding(
     stmt(
       env.DB,
       `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${opts?.excludeMemory ? `and ${notSealedRaw()}` : ""}
        limit 1`,
     ).bind(userId),
     // An agent is connected: an OAuth grant it used, or a token that was used.
@@ -127,7 +129,7 @@ export async function getOnboarding(
       env.DB,
       `select id, title from artifacts where owner_id = ?1 and deleted_at is null
        and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}
+       and ${NOT_A_WELCOME} ${opts?.excludeMemory ? `and ${notSealedRaw()}` : ""}
        order by created_at, id limit 1`,
     ).bind(userId),
     // #2478: the first times of the three new steps, and of the first mention.
@@ -193,6 +195,7 @@ export async function getOnboarding(
       env,
       userId,
       parseFirstComment(val(commentedKey(userId))),
+      opts?.excludeMemory,
     ),
     agentNamed,
     agentName: agentNamed && !completed ? await agentName(env, userId) : null,
@@ -222,13 +225,15 @@ async function firstCommentOf(
   env: Env,
   userId: string,
   fc: { artifactId: string; at: number } | null,
+  excludeMemory?: boolean,
 ): Promise<{ artifactId: string; title: string } | null> {
   if (!fc) return null;
   try {
     const me = await getUser(env, userId);
     if (!me) return { ...FIRST_COMMENT_KEPT };
     const access = await accessLevel(env, callerOf(me), fc.artifactId);
-    if (!access) return { ...FIRST_COMMENT_KEPT };
+    if (!access || (excludeMemory && access.sealed))
+      return { ...FIRST_COMMENT_KEPT };
     return { artifactId: access.artifact.id, title: access.artifact.title };
   } catch (e) {
     logWarn("onboarding_first_comment_read_failed", {
@@ -477,6 +482,7 @@ export async function setOnboarding(
   env: Env,
   user: Pick<Member, "id" | "role">,
   patch: OnboardingPatch,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Onboarding> {
   const userId = user.id;
   const now = String(Date.now());
@@ -509,7 +515,7 @@ export async function setOnboarding(
   ].filter((s) => s !== null);
   if (writes.length) await env.DB.batch(writes);
   if (patch.completed) await markCompleted(env, user, now);
-  return getOnboarding(env, user);
+  return getOnboarding(env, user, opts);
 }
 
 /** Writes the person's `completed` once; the call that wrote it tells their inviter (or the owner). */
@@ -593,7 +599,7 @@ export async function memberSetups(
     stmt(
       env.DB,
       `select distinct owner_id as id from artifacts where deleted_at is null and not ${SELF_TEST}
-       and ${NOT_A_WELCOME}`,
+       and ${NOT_A_WELCOME} and ${notSealedRaw()}`,
     ),
     // #2890: who ever connected the bus (the same fact as hasConnectedMachine).
     stmt(

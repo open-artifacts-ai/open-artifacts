@@ -11,14 +11,17 @@ import {
   AuthProvidersSchema,
   artifactCan,
   type CapReason,
+  DEFAULT_RUNTIME_FLAGS,
   type DirectoryMode,
   directoryModeOf,
   type FeatureFlag,
   type Me,
+  MeSchema,
+  RuntimeFlagsSchema,
   type SpaceCreateSchema,
   type SpacePatchSchema,
 } from "@oa/shared";
-import type { z } from "zod";
+import { z } from "zod";
 
 export {
   type ArtifactCan,
@@ -62,6 +65,8 @@ export {
   type SignInError,
   SignInErrorSchema,
   type SignInProviderId,
+  type SignInVia,
+  SignInViaSchema,
   SPACE_MANAGER_FIELDS,
   SPACE_MANAGER_MAPPING_ROLES,
   type Space,
@@ -141,3 +146,14 @@ export const readAuthProviders = (raw: unknown): AuthProviders => {
   const out = AuthProvidersSchema.safeParse(raw);
   return out.success ? out.data : ACCESS_ONLY;
 };
+
+/**
+ * Preserve forward-compatible boolean Quonfig flag keys (e.g. `artifacts.esigning`)
+ * sent by newer servers before `@oa/shared`'s `RuntimeFlagsSchema` lists them,
+ * while strictly rejecting non-boolean flag values.
+ */
+export const DashboardMeSchema = MeSchema.extend({
+  flags: RuntimeFlagsSchema.catchall(z.boolean()).default(
+    DEFAULT_RUNTIME_FLAGS,
+  ),
+});

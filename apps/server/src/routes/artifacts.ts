@@ -20,6 +20,7 @@ import {
   authorize,
   caller,
   callerOf,
+  capOfCaller,
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
@@ -172,6 +173,7 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
+    const excludeMemory = !interactiveSession(c);
     // #1499: a folder's direct children, folders then pages. Off (the
     // runtime flag) it is the same 404 as a folder the caller cannot open.
     if (q.data.folderId !== undefined) {
@@ -183,10 +185,11 @@ export function mountArtifacts(app: AppType): void {
           callerOf(user),
           q.data.folderId,
           q.data,
+          { excludeMemory },
         ),
       );
     }
-    return c.json(await list(c.env, callerOf(user), q.data));
+    return c.json(await list(c.env, callerOf(user), q.data, { excludeMemory }));
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -195,7 +198,11 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data, execCtx(c)));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, execCtx(c), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {
@@ -304,9 +311,10 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
+    const who = caller(c);
     const { artifact: a, sealed } = await authorize(
       c.env,
-      caller(c),
+      who,
       id,
       "content.mint",
     );
@@ -335,8 +343,7 @@ export function mountArtifacts(app: AppType): void {
         expiresAt: null,
         version: v,
       });
-    // Bound to the viewer (every install): the content host re-checks
-    // their status and epoch on every file (P3 T11).
+    // Bind the minting session's read cap as well as the viewer and epoch.
     const { prefix, exp } = await signContent(
       c.env,
       id,
@@ -344,7 +351,12 @@ export function mountArtifacts(app: AppType): void {
       Date.now(),
       LIMITS.signedUrlTtlSec,
       "frame",
-      contentViewer(c.env, c.var.user?.id, c.var.sessionEpoch),
+      contentViewer(
+        c.env,
+        c.var.user?.id,
+        c.var.sessionEpoch,
+        capOfCaller(who),
+      ),
     );
     return c.json({
       url: `${origin}${prefix}__view`,

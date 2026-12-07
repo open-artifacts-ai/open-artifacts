@@ -16,6 +16,8 @@ import { z } from "zod";
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
  */
 export const RUNTIME_FLAGS = [
   "folders.enabled",
@@ -24,6 +26,7 @@ export const RUNTIME_FLAGS = [
   "agents.consolidated_view",
   "auth.readonly_tokens",
   "artifacts.streams",
+  "asks.phase2",
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -42,6 +45,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "artifacts.streams": false,
+  "asks.phase2": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -52,6 +56,7 @@ export const RuntimeFlagsSchema = z.object({
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "artifacts.streams": z.boolean(),
+  "asks.phase2": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

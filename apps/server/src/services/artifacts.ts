@@ -67,7 +67,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { notSealedPageSql, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -92,6 +92,7 @@ import {
   scopeCapStatements,
   scopeFullRefusal,
   sharedByName,
+  withMemoryShapeGuard,
 } from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
@@ -168,6 +169,39 @@ const PIN_CHAT = Symbol("pin-chat");
 const PIN_CHAT_SQL =
   "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
+
+/** The one file of a memory page (#1218): its only file, its entry. */
+export const MEMORY_FILE = "memory.md";
+
+const memoryShapeRefusal = () =>
+  new ApiError(
+    "memory_folder",
+    "A memory page is one memory.md file, markdown only, with no live data, viewer or storage. Write one markdown memory.md file and leave capabilities off.",
+  );
+
+/** A write to a sealed page: exactly one memory.md, markdown, entry memory.md. */
+function refuseMemoryShape(v: {
+  format: string;
+  entry: string;
+  paths: readonly string[];
+}): void {
+  if (
+    v.format !== "markdown" ||
+    v.entry !== MEMORY_FILE ||
+    v.paths.length !== 1 ||
+    v.paths[0] !== MEMORY_FILE
+  )
+    throw memoryShapeRefusal();
+}
+
+/** A sealed page's capabilities stay off: any of db, viewer, storage turned on is refused. */
+function refuseMemoryCaps(caps: Record<string, unknown> | undefined): void {
+  if (
+    caps &&
+    (caps.db === true || caps.viewer === true || caps.storage === true)
+  )
+    throw memoryShapeRefusal();
+}
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
 const changedNotices = (
@@ -303,13 +337,25 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
-  // #1499: `folderId` on a create (or a stale use_move on an existing id) is
-  // the folders surface. Off (the runtime flag) it is the same 404 as a
-  // folder that does not exist; non-folder publishes pay no flag lookup.
-  if (input.folderId !== undefined) {
+  // #1499: `folderId`, `folderPath` or `autoFile` on a create (or a stale
+  // use_move on an existing id) is the folders surface. Off (the runtime flag)
+  // it is the same 404 as a folder that does not exist; non-folder publishes
+  // pay no flag lookup.
+  if (
+    input.folderId !== undefined ||
+    input.folderPath !== undefined ||
+    input.autoFile !== undefined
+  ) {
     const { isFoldersEnabled } = await import("./folders.js");
     if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
       throw new ApiError("not_found", "Not found");
+  }
+  if (input.folderId !== undefined && input.folderPath !== undefined) {
+    throw new ApiError(
+      "bad_request",
+      "Pass either folderId or folderPath, not both",
+      { path: "folderPath", reason: "conflict" },
+    );
   }
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
@@ -356,6 +402,8 @@ export async function publish(
   let seen = 0;
   /** `cas` guards the visibility; it may also carry the version (#1216). */
   let visCas = false;
+  /** An existing page in a sealed folder: its versions stay one markdown memory.md (#1218). */
+  let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
@@ -369,7 +417,9 @@ export async function publish(
     const exists =
       mode === "create" &&
       input.spaceId === undefined &&
-      input.folderId === undefined
+      input.folderId === undefined &&
+      input.folderPath === undefined &&
+      input.autoFile === undefined
         ? null
         : await db
             .prepare("select 1 from artifacts where id = ?")
@@ -391,13 +441,18 @@ export async function publish(
       const { level, artifact: a } = access;
       // A sealed folder's page stays private (memory, #1218).
       refuseSealedVisibility(access, input.visibility);
+      sealedPage = access.sealed;
       if (input.spaceId !== undefined)
         throw new ApiError(
           "use_move",
           "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
           { path: "spaceId", reason: "use_move" },
         );
-      if (input.folderId !== undefined)
+      if (
+        input.folderId !== undefined ||
+        input.folderPath !== undefined ||
+        input.autoFile !== undefined
+      )
         throw new ApiError(
           "use_move",
           "folderId is only for a new page. Leave folderId out to publish a new version.",
@@ -530,6 +585,14 @@ export async function publish(
   // A new doc: its Markdown as one file (an existing id never gets here).
   if (!plan && asDoc) plan = planFiles(docPlanInput(input));
   if (!plan) throw notFound();
+  if (sealedPage) {
+    refuseMemoryShape({
+      format: plan.format,
+      entry: plan.entry,
+      paths: plan.files.map((f) => f.path),
+    });
+    refuseMemoryCaps({ ...capabilities, ...input.capabilities });
+  }
   if (expected !== undefined)
     cas = {
       before: [
@@ -563,6 +626,16 @@ export async function publish(
     const f = await folderTarget(env, user, input.folderId, input.spaceId);
     inFolder = f.id;
     spaceId = f.spaceId;
+  } else if (create && input.folderPath !== undefined && !opts.sealedFolderId) {
+    const { resolveFolderPath } = await import("./folders.js");
+    const f = await resolveFolderPath(
+      env,
+      user,
+      input.folderPath,
+      input.spaceId,
+    );
+    inFolder = f.id;
+    spaceId = f.spaceId;
   } else if (
     // A shared space (or the caller's own personal one, by id): 404 when not
     // theirs to see, 403 space_forbidden when seen but not allowed.
@@ -583,6 +656,35 @@ export async function publish(
       { spaceId, visibility: "" },
       input.visibility,
     );
+  }
+  // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
+  // folder in `spaceId` when no explicit folder was provided. Never files into
+  // sealed folders; gracefully stays at root if no confident match exists.
+  if (
+    create &&
+    inFolder === null &&
+    !opts.sealedFolderId &&
+    input.autoFile === true
+  ) {
+    const { AUTO_FILE_MIN_SCORE, folderTarget, suggestFolders } = await import(
+      "./folders.js"
+    );
+    const res = await suggestFolders(env, callerOf(user), {
+      title,
+      description: input.description,
+      format: input.format,
+      spaceId,
+      limit: 1,
+    });
+    const top = res.suggestions[0];
+    if (top && top.score >= AUTO_FILE_MIN_SCORE) {
+      try {
+        const f = await folderTarget(env, user, top.folder.id, spaceId);
+        inFolder = f.id;
+      } catch {
+        // Leave unfiled at root if folder changed or write authority was refused.
+      }
+    }
   }
   const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
   const visibility =
@@ -737,8 +839,13 @@ export async function publish(
       language: plan.language,
       message: input.message ?? null,
       extra,
-      guard,
-      guardArgs,
+      ...withMemoryShapeGuard(
+        sealedPage,
+        plan.format,
+        plan.entry,
+        guard,
+        guardArgs,
+      ),
       cas,
     }),
   );
@@ -816,6 +923,8 @@ export async function publish(
       .prepare("select 1 from artifacts where id = ? and deleted_at is null")
       .bind(id)
       .first();
+    // The row's own memory guard stopped it: a capability turned on meanwhile.
+    if (live && sealedPage) throw memoryShapeRefusal();
     if (live)
       throw visCas
         ? changed()
@@ -1046,7 +1155,7 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
-    ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
+    ...countVersionStmt(db, via, a.userId, a.id, a.now),
   ];
 }
 
@@ -1473,7 +1582,8 @@ export async function getSummary(
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
   if (by) decorated.sharedBy = by;
-  return decorated;
+  const { attachArtifactFolderRefs } = await import("./folder-read.js");
+  return attachArtifactFolderRefs(env, caller, r.artifact, r.sealed, decorated);
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
@@ -1914,13 +2024,20 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
  * listFilterSql, whose per-branch `deleted_at is null` lets SQLite use the
  * partial live indexes; order is the keyset (updated_at desc, id desc).
  */
-export function listQuery(env: Env, caller: Caller, q: ListQuery) {
+export function listQuery(
+  env: Env,
+  caller: Caller,
+  q: ListQuery,
+  opts?: { excludeMemory?: boolean },
+) {
   const db = getDb(env);
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
   const conds: (SQL | undefined)[] = [
     eq(artifacts.archived, q.archived ? 1 : 0),
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
+    // #1218: agents and tokens never list memory items (server-set, not input).
+    opts?.excludeMemory ? notSealedPageSql() : undefined,
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
   conds.push(...artifactFilterConditions(caller, q));
@@ -2001,7 +2118,7 @@ export async function list(
   caller: Caller,
   qIn: ListQuery,
   /** `folder`: the folder as already opened for this request (listFolderChildren). */
-  opts?: { maxBytes?: number; folder?: FolderAccess },
+  opts?: { maxBytes?: number; folder?: FolderAccess; excludeMemory?: boolean },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -2014,7 +2131,11 @@ export async function list(
       throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9), not the space list check; a
     // folder the caller cannot open is a 404. The folder fixes the space.
-    const access = opts?.folder ?? (await openFolder(env, caller, q.folderId));
+    const access =
+      opts?.folder ??
+      (await openFolder(env, caller, q.folderId, {
+        excludeMemory: opts?.excludeMemory,
+      }));
     await checkFolderSpace(env, caller, access, q.spaceId);
     q = { ...q, scope: "all", spaceId: access.folder.spaceId };
   } else if (q.spaceId !== undefined) {
@@ -2033,7 +2154,9 @@ export async function list(
   const entries: ListEntry[] = [];
   let nextCursor: string | null = null;
   if (q.agent === undefined) {
-    const rows = await listQuery(env, caller, q);
+    const rows = await listQuery(env, caller, q, {
+      excludeMemory: opts?.excludeMemory,
+    });
     const page = rows.slice(0, q.limit);
     const last = page[page.length - 1];
     // The level comes from SQL (levelSql, decide's twin). Belt and braces with
@@ -2075,11 +2198,12 @@ export async function list(
     let budgetCut = false;
     let scanCursor = q.cursor;
     for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
-      const raw = await listQuery(env, caller, {
-        ...q,
-        cursor: scanCursor,
-        limit: batchLimit,
-      });
+      const raw = await listQuery(
+        env,
+        caller,
+        { ...q, cursor: scanCursor, limit: batchLimit },
+        { excludeMemory: opts?.excludeMemory },
+      );
       const moreInSql = raw.length > batchLimit;
       let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
       if (batch.length === 0) break;
@@ -2605,10 +2729,17 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<PublishResult> {
-  const { artifact } = await authorize(env, asUser(user), id, "restore");
+  const { artifact, sealed } = await authorize(
+    env,
+    asUser(user),
+    id,
+    "restore",
+  );
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
+    // A memory page is never a doc (#1218).
+    if (sealed) throw memoryShapeRefusal();
     const r = await restoreDocVersion(env, user, agent, id, v);
     return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
   }
@@ -2626,6 +2757,18 @@ export async function restoreVersion(
       format: Format;
     }>();
   if (!src) throw notFound();
+  if (sealed) {
+    refuseMemoryShape({
+      format: src.format,
+      entry: src.entry,
+      paths: (JSON.parse(src.manifest) as { path: string }[]).map(
+        (e) => e.path,
+      ),
+    });
+    refuseMemoryCaps(
+      JSON.parse(artifact.capabilities) as Record<string, unknown>,
+    );
+  }
   const now = Date.now();
   let res: D1Result<{ current_version: number }>[];
   try {
@@ -2640,6 +2783,7 @@ export async function restoreVersion(
         manifest: src.manifest,
         language: src.language,
         message: `Restored v${v}`,
+        ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
       seedSearchStmt(env.DB, id),
       ...scopeCapStatements(env.DB, id),
@@ -2649,7 +2793,7 @@ export async function restoreVersion(
     throw e;
   }
   const version = res[0]?.results[0]?.current_version;
-  if (version === undefined) throw notFound();
+  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -2771,6 +2915,8 @@ export async function patch(
   const { level, artifact: a } = access;
   // A sealed folder's page stays private (memory, #1218).
   refuseSealedVisibility(access, p.visibility);
+  // ... and keeps its runtime capabilities off, whatever route sends them.
+  if (access.sealed) refuseMemoryCaps(p.capabilities);
   // #1100: a doc has no capabilities or live data.
   if (a.doc === 1) refuseDocSettings(p);
   refuseSuspendedPublic(user, p.visibility);

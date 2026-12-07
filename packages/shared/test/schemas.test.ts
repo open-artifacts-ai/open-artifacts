@@ -377,6 +377,7 @@ describe("fix round 3", () => {
         "agents.consolidated_view": false,
         "auth.readonly_tokens": false,
         "artifacts.streams": false,
+        "asks.phase2": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

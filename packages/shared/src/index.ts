@@ -6,6 +6,7 @@ export * from "./bus-notices.js";
 export * from "./chat.js";
 export * from "./comment-email-copy.js";
 export * from "./comments.js";
+export * from "./decisions.js";
 export * from "./doc-frames.js";
 export * from "./errors.js";
 export * from "./flags.js";

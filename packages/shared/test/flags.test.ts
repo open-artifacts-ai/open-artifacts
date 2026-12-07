@@ -16,6 +16,7 @@ describe("runtime flag registry (#3947)", () => {
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "artifacts.streams",
+      "asks.phase2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

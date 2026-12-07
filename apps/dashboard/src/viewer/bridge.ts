@@ -15,6 +15,7 @@ import {
   PageSchema,
   PROTOCOL_ASK_MARK,
   PROTOCOL_ASK_SLOTS,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
   PROTOCOL_PIN_BADGE,
@@ -919,6 +920,16 @@ export function createBridge(opts: BridgeOptions) {
             if (frameProtocol >= PROTOCOL_PIN_CHANGED) return t;
             const { changed: _c, ...rest } = t;
             return rest;
+          })
+          .map((t) => {
+            if (
+              frameProtocol >= PROTOCOL_BLOCK_ANCHORS ||
+              t.anchor.kind !== "text" ||
+              !("blockId" in t.anchor)
+            )
+              return t;
+            const { blockId: _bid, ...anchor } = t.anchor;
+            return { ...t, anchor };
           }),
         ...(ghost && !ghost.path
           ? {
@@ -929,7 +940,14 @@ export function createBridge(opts: BridgeOptions) {
             }
           : {}),
         // Same rule as `changed`: only for a runtime that knows the field.
-        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT ? { draft } : {}),
+        ...(draft && frameProtocol >= PROTOCOL_COMMENT_DRAFT
+          ? {
+              draft:
+                frameProtocol >= PROTOCOL_BLOCK_ANCHORS || !("blockId" in draft)
+                  ? draft
+                  : (({ blockId: _bid, ...rest }) => rest)(draft),
+            }
+          : {}),
       });
     },
     /** #1732: the reader tapped "Comment on selection"; the frame runs its own Comment path. */

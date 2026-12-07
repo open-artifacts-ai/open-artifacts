@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
 import {
   qk,
@@ -75,6 +76,7 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
+import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
@@ -204,6 +206,7 @@ function Viewer({
   org = "",
   chromeless,
   colState,
+  activeState,
   viewState,
   chatTextState,
   slot,
@@ -223,6 +226,8 @@ function Viewer({
   chromeless: boolean;
   /** The column's open/closed choice, kept by the shell across version swaps. */
   colState: [boolean | null, (v: boolean | null) => void];
+  /** #3999: active thread id, kept by the shell across version swaps so open reply composers survive v1 -> v2. */
+  activeState?: Held<string | null>;
   /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
   viewState: Held<PanelView>;
   chatTextState: HeldChatDraft;
@@ -316,6 +321,8 @@ function Viewer({
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
   const versionInfo = useVersionInfo(artifact.id, version).data;
+  const esigningOn = useEsigningFlag();
+  const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
@@ -334,6 +341,8 @@ function Viewer({
     viewerName: viewer?.name ?? viewer?.email ?? null,
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
+    shown,
+    activeState,
     viewState,
     chatTextState,
   });
@@ -942,8 +951,13 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // The visible comments list carries the ask count.
-          inPanel: listShown && cmt.view !== "decisions",
+          // #2486 / #4019: on desktop wide (`column`), the toolbar always keeps "N asks for you"
+          // (closed or open). Only in the tight mid-width panel or open phone sheet does the open
+          // comments list take over the single pill while showing the Comments tab.
+          inPanel:
+            ((surface === "panel" && panelOpen && tab === "comments") ||
+              (surface === "dialog" && dialogOpen)) &&
+            cmt.view === "comments",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
@@ -997,6 +1011,11 @@ function Viewer({
               comments={commentsButton}
               asks={asksButton}
               titleInDoc={isDoc && !!shown}
+              onRequestSignatures={
+                esigningOn && authed && can.edit && !readOnly
+                  ? () => setRequestSignOpen(true)
+                  : undefined
+              }
             />
             <SignupNudge
               authed={authed}
@@ -1025,6 +1044,17 @@ function Viewer({
                 next={viewerPath(artifact.id)}
               />
             )}
+            <EsigningChrome
+              artifact={artifact}
+              version={version}
+              entryPath={versionInfo?.entry}
+              viewer={viewer}
+              canEdit={authed && can.edit && !readOnly}
+              canDelete={authed && can.delete && !readOnly}
+              enabled={esigningOn && shown && gone === null}
+              requestOpen={requestSignOpen}
+              onRequestOpenChange={setRequestSignOpen}
+            />
           </>
         )}
         {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
@@ -1257,6 +1287,7 @@ function ArtifactShell({
   // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
   // unsent words; without this a new version reopened on Comments.
   const viewState = useState<PanelView>("comments");
+  const activeState = useState<string | null>(null);
   const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
@@ -1387,6 +1418,7 @@ function ArtifactShell({
               newest={live.latest}
               chromeless={chromeless}
               colState={colState}
+              activeState={activeState}
               viewState={viewState}
               chatTextState={chatTextState}
               authed={authed}

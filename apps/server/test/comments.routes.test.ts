@@ -324,9 +324,9 @@ describe("threads", () => {
   it("the 201st reply is 409; reads cap replies at 200", async () => {
     const id = await pub({ visibility: "team" });
     const t = await thread(await post(id, viewer));
-    await inDo(id, (i) => {
+    await inDo(id, async (i) => {
       for (let n = 0; n < 200; n++)
-        i.commentsReply({
+        await i.commentsReply({
           threadId: t.id,
           actor: { kind: "user", ref: viewer.userId },
           rate: `u:r${n}`,
@@ -950,8 +950,8 @@ describe("storage and live signal", () => {
 describe("agents", () => {
   it("shows a private token label only to its owner", async () => {
     const id = await pub({ visibility: "team" });
-    await inDo(id, (i) => {
-      i.commentsAdd({
+    await inDo(id, async (i) => {
+      await i.commentsAdd({
         actor: {
           kind: "user",
           ref: viewer.userId,
@@ -962,7 +962,7 @@ describe("agents", () => {
         version: 1,
         body: "from agent",
       });
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: {
           kind: "user",
           ref: viewer.userId,
@@ -1294,7 +1294,7 @@ describe("review fixes (#682)", () => {
       const { listThreads } = await import("../src/runtime/comments-store.js");
       const sql = sqlOf(i);
       i.now = () => 1_800_000_000_000;
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: { kind: "user", ref: viewer.userId },
         rate: "u:a",
         anchor: NOTE as never,
@@ -1303,7 +1303,7 @@ describe("review fixes (#682)", () => {
       });
       // A pinned clock a minute later: the order is by activity, never by id.
       i.now = () => 1_800_000_060_000;
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: { kind: "user", ref: viewer.userId },
         rate: "u:b",
         anchor: NOTE as never,
