@@ -47,6 +47,8 @@ export type DaemonClient = {
     namespaces?: string[];
     /** link_proof: the sha256 hex of this root's proof (needs the welcome's `link` cap). */
     hash?: string;
+    /** link_proof (#3995): optional expected instance origin; daemon binds only if lane hub origin matches. */
+    origin?: string;
     /** A tool call: the reply carries this agent's late-delivery notices. */
     late?: true;
   }) => Promise<DaemonFrame>;

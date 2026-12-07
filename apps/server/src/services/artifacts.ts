@@ -152,6 +152,15 @@ import {
 } from "./manifest.js";
 import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
+import {
+  assignArtifactSlug,
+  clearSlugRedirectIfLiveStmt,
+  isSlugUniqueConflict,
+  isSlugUrlsEnabled,
+  MAX_SLUG_ATTEMPTS,
+  pickRestoreSlug,
+  withSlugMetadata,
+} from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
@@ -336,13 +345,25 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
-  // #1499: `folderId` on a create (or a stale use_move on an existing id) is
-  // the folders surface. Off (the runtime flag) it is the same 404 as a
-  // folder that does not exist; non-folder publishes pay no flag lookup.
-  if (input.folderId !== undefined) {
+  // #1499: `folderId`, `folderPath` or `autoFile` on a create (or a stale
+  // use_move on an existing id) is the folders surface. Off (the runtime flag)
+  // it is the same 404 as a folder that does not exist; non-folder publishes
+  // pay no flag lookup.
+  if (
+    input.folderId !== undefined ||
+    input.folderPath !== undefined ||
+    input.autoFile !== undefined
+  ) {
     const { isFoldersEnabled } = await import("./folders.js");
     if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
       throw new ApiError("not_found", "Not found");
+  }
+  if (input.folderId !== undefined && input.folderPath !== undefined) {
+    throw new ApiError(
+      "bad_request",
+      "Pass either folderId or folderPath, not both",
+      { path: "folderPath", reason: "conflict" },
+    );
   }
   // Under a suspension nothing becomes public: create and new version alike.
   refuseSuspendedPublic(user, input.visibility);
@@ -393,6 +414,10 @@ export async function publish(
   let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
+  /** #3997: existing artifact's owner, title and slug before this publish (for rename redirects). */
+  let prevOwnerId = user.id;
+  let prevTitle: string | null = null;
+  let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
   if (input.id === undefined) {
@@ -404,7 +429,9 @@ export async function publish(
     const exists =
       mode === "create" &&
       input.spaceId === undefined &&
-      input.folderId === undefined
+      input.folderId === undefined &&
+      input.folderPath === undefined &&
+      input.autoFile === undefined
         ? null
         : await db
             .prepare("select 1 from artifacts where id = ?")
@@ -433,13 +460,20 @@ export async function publish(
           "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
           { path: "spaceId", reason: "use_move" },
         );
-      if (input.folderId !== undefined)
+      if (
+        input.folderId !== undefined ||
+        input.folderPath !== undefined ||
+        input.autoFile !== undefined
+      )
         throw new ApiError(
           "use_move",
           "folderId is only for a new page. Leave folderId out to publish a new version.",
           { path: "folderId", reason: "use_move" },
         );
       create = false;
+      prevOwnerId = a.ownerId;
+      prevTitle = a.title;
+      prevSlug = a.slug;
       // #1100: a doc changes through edit_doc; other artifacts never become docs.
       if (a.doc === 1) throw useEditDoc();
       if (asDoc) throw notConvertible();
@@ -576,6 +610,16 @@ export async function publish(
     const f = await folderTarget(env, user, input.folderId, input.spaceId);
     inFolder = f.id;
     spaceId = f.spaceId;
+  } else if (create && input.folderPath !== undefined && !opts.sealedFolderId) {
+    const { resolveFolderPath } = await import("./folders.js");
+    const f = await resolveFolderPath(
+      env,
+      user,
+      input.folderPath,
+      input.spaceId,
+    );
+    inFolder = f.id;
+    spaceId = f.spaceId;
   } else if (
     // A shared space (or the caller's own personal one, by id): 404 when not
     // theirs to see, 403 space_forbidden when seen but not allowed.
@@ -596,6 +640,35 @@ export async function publish(
       { spaceId, visibility: "" },
       input.visibility,
     );
+  }
+  // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
+  // folder in `spaceId` when no explicit folder was provided. Never files into
+  // sealed folders; gracefully stays at root if no confident match exists.
+  if (
+    create &&
+    inFolder === null &&
+    !opts.sealedFolderId &&
+    input.autoFile === true
+  ) {
+    const { AUTO_FILE_MIN_SCORE, folderTarget, suggestFolders } = await import(
+      "./folders.js"
+    );
+    const res = await suggestFolders(env, callerOf(user), {
+      title,
+      description: input.description,
+      format: input.format,
+      spaceId,
+      limit: 1,
+    });
+    const top = res.suggestions[0];
+    if (top && top.score >= AUTO_FILE_MIN_SCORE) {
+      try {
+        const f = await folderTarget(env, user, top.folder.id, spaceId);
+        inFolder = f.id;
+      } catch {
+        // Leave unfiled at root if folder changed or write authority was refused.
+      }
+    }
   }
   const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
   const visibility =
@@ -845,6 +918,19 @@ export async function publish(
           );
     throw notFound();
   }
+  if (create) {
+    if (await isSlugUrlsEnabled(env, user, ctx)) {
+      await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
+    }
+  } else if (
+    input.title !== undefined &&
+    input.title !== prevTitle &&
+    (prevSlug || (await isSlugUrlsEnabled(env, user, ctx)))
+  ) {
+    await assignArtifactSlug(env, prevOwnerId, id, input.title, {
+      recordRedirectFrom: prevSlug,
+    });
+  }
   agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that
   // may have lost access never sees this version; reconnects get hello.
@@ -1066,7 +1152,7 @@ export function allocateVersion(
         ...afterArgs,
         ...guardArgs,
       ),
-    ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
+    ...countVersionStmt(db, via, a.userId, a.id, a.now),
   ];
 }
 
@@ -1493,7 +1579,15 @@ export async function getSummary(
   }
   const by = await sharedByName(env, caller, id, r.shareRole);
   if (by) decorated.sharedBy = by;
-  return decorated;
+  const { attachArtifactFolderRefs } = await import("./folder-read.js");
+  const withFolder = await attachArtifactFolderRefs(
+    env,
+    caller,
+    r.artifact,
+    r.sealed,
+    decorated,
+  );
+  return withSlugMetadata(env, caller, withFolder, r.artifact.slug);
 }
 
 /** The artifact's space row as withSpace reads it (null: no row). */
@@ -2926,6 +3020,15 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
+    if (
+      p.title !== undefined &&
+      p.title !== a.title &&
+      (a.slug || (await isSlugUrlsEnabled(env, user, ctx)))
+    ) {
+      await assignArtifactSlug(env, a.ownerId, id, p.title, {
+        recordRedirectFrom: a.slug,
+      });
+    }
     invalidateAskSlotsCache(id);
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
@@ -3187,34 +3290,51 @@ export async function undelete(
     // The search row went with the delete: the current version is unindexed
     // again (a pdf takes a viewer's text again) and updated_at moves, so a
     // lost enqueue below is the sweeps' (tick and daily) to recover.
+    // #3997: set the restored slug and clear any matching stale redirect inside
+    // the SAME atomic restore batch, retrying on UNIQUE conflict so a failed or
+    // expired restore mutates nothing and concurrent publishes never 500.
+    // Skip slug assignment when the artifact had no slug and the flag is off.
+    const shouldRestoreSlug =
+      a.slug !== null || (await isSlugUrlsEnabled(env, user, ctx));
+    const maxAttempts = shouldRestoreSlug ? MAX_SLUG_ATTEMPTS : 1;
     let r: D1Result | undefined;
-    try {
-      // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
-      [r] = await env.DB.batch([
-        env.DB.prepare(
-          `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?
-          where id = ? and deleted_at >= ?
-            and (folder_id is null or exists (select 1 from folders f
-              where f.id = artifacts.folder_id and f.deleted_at is null))`,
-        ).bind(Date.now(), id, cutoff),
-        // Only when this call restored it (#824).
-        audit(
-          env,
-          "artifact.undelete",
-          { type: "artifact", id },
-          userActor(user.id),
-          { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
-        ),
-        env.DB.prepare(
-          `update versions set text_indexed = 0, index_failed = 0
-         where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
-        ).bind(id),
-        seedSearchStmt(env.DB, id),
-        ...scopeCapStatements(env.DB, id),
-      ]);
-    } catch (e) {
-      if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
-      throw e;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const candidate = shouldRestoreSlug
+        ? await pickRestoreSlug(env, a.ownerId, id, a.title, a.slug, attempt)
+        : null;
+      try {
+        // page-read-ok: writer restores after authorize(undelete); reads the page's own folder state
+        [r] = await env.DB.batch([
+          env.DB.prepare(
+            `update artifacts set deleted_at = null, deleted_via = null, updated_at = ?, slug = ?
+            where id = ? and deleted_at >= ?
+              and (folder_id is null or exists (select 1 from folders f
+                where f.id = artifacts.folder_id and f.deleted_at is null))`,
+          ).bind(Date.now(), candidate, id, cutoff),
+          // Only when this call restored it (#824).
+          audit(
+            env,
+            "artifact.undelete",
+            { type: "artifact", id },
+            userActor(user.id),
+            { spaceId: a.spaceId, when: { sql: "changes() > 0", args: [] } },
+          ),
+          env.DB.prepare(
+            `update versions set text_indexed = 0, index_failed = 0
+           where artifact_id = ?1 and version = (select current_version from artifacts where id = ?1 and deleted_at is null)`,
+          ).bind(id),
+          seedSearchStmt(env.DB, id),
+          ...(candidate
+            ? [clearSlugRedirectIfLiveStmt(env, a.ownerId, candidate, id)]
+            : []),
+          ...scopeCapStatements(env.DB, id),
+        ]);
+        break;
+      } catch (e) {
+        if (isScopeCap(e)) throw scopeFullRefusal("restoring it");
+        if (isSlugUniqueConflict(e) && attempt < maxAttempts - 1) continue;
+        throw e;
+      }
     }
     if (!r?.meta.changes) {
       if (await inTrashedFolder(env, id)) throw parentInTrash();

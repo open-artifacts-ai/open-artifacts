@@ -41,7 +41,9 @@ describe("R.members", () => {
       .run();
     // In their space, but someone else's: not theirs to transfer.
     const notTheirs = await owner("guest");
-    await env.DB.prepare("update artifacts set owner_id = ? where id = ?")
+    await env.DB.prepare(
+      "update artifacts set owner_id = ?, slug = null where id = ?",
+    )
       .bind(member.userId, notTheirs.id)
       .run();
     const rows = await listMembers(env, ["active"]);

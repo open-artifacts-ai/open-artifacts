@@ -229,6 +229,7 @@ export type Access = {
   /** The page's folder is sealed (memory): see CanCtx.sealed. */
   sealed: boolean;
   spaceRank: number;
+  allMembersRole: SpaceRole | null;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
 const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
@@ -295,6 +296,7 @@ export function accessOf(
         commenterPath: row.commenterPath === 1,
         sealed: !!row.sealed,
         spaceRank: row.spaceRank,
+        allMembersRole: (row.allMembersRole as SpaceRole | null) ?? null,
       }
     : null;
 }
@@ -493,6 +495,13 @@ export function firstThumbnailEligible(
 /** The caller's cap: the one source both decide() and can() read. */
 export const capOfCaller = (c: Caller): CapReason | null =>
   c.kind === "user" ? (c.cap ?? null) : null;
+
+/** Internal agent names are visible only to uncapped team members (#1822). */
+export function canReadAgentNames(c: Caller): boolean {
+  return (
+    c.kind === "user" && isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
+  );
+}
 
 /**
  * Whether `actor` may act on an org owner or admin: members.manageAdmins

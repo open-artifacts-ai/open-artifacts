@@ -306,7 +306,7 @@ describe("M1 cross-module", () => {
     expect(vs.sort((a, b) => a - b)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
-  it("revoked share / visibility change stop new URLs and public paths", async () => {
+  it("making an artifact private blocks its public URL, and revoking a share blocks new and issued guest URLs", async () => {
     const tag = newId().slice(0, 6).toLowerCase();
     const owner = await devLogin(`s-${tag}@x.com`);
     const guest = await devLogin(`g-${tag}@x.com`);
@@ -361,7 +361,7 @@ describe("M1 cross-module", () => {
         })
       ).status,
     ).toBe(404);
-    expect((await call(signed)).status).toBe(200); // already-issued: valid until expiry (by design)
+    expect((await call(signed)).status).toBe(404);
   });
 
   it("hostile paths: upload+publish+serve", async () => {

@@ -116,7 +116,15 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       },
     });
     expect(cfg.mcp_servers["open-artifacts"]).toEqual({
-      url: "https://artifacts.leourbina.com/mcp",
+      command: "/usr/bin/node",
+      args: [
+        "/opt/oa-bus/index.js",
+        "mcp-artifacts",
+        "--instance",
+        "https://artifacts.leourbina.com",
+      ],
+      persistent: true,
+      env: { FREEHAND_SESSION: "${FREEHAND_SESSION}", OA_BUS_HOME: busHome },
     });
 
     const agentsMd = readFileSync(freehandAgentsMdFile(home), "utf8");
@@ -298,8 +306,10 @@ describe("FreeHand installer, uninstaller & doctor", () => {
       `oa-bus freehand-hello --home ${busHome}`,
     );
     expect(cfg.mcp_servers["open-artifacts"]).toEqual({
-      url: "https://artifacts.leourbina.com/mcp",
-      headers: { Authorization: "Bearer ${OA_PAT}" },
+      command: "oa-bus",
+      args: ["mcp-artifacts", "--instance", "https://artifacts.leourbina.com"],
+      persistent: true,
+      env: { FREEHAND_SESSION: "${FREEHAND_SESSION}", OA_BUS_HOME: busHome },
     });
 
     // Uninstall removes only our hook and our installer-created entries; preserves object-form user hook!
@@ -477,6 +487,61 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(cfgAfter.hooks.on_session_start).toEqual([siblingHook]);
     expect(cfgAfter.mcp_servers.oa_bus).toEqual(siblingMcp);
   });
+
+  it.each([false, true])(
+    "migrates only the marked HTTP entry, including legacy PAT entries (PAT=%s)",
+    (pat) => {
+      const home = makeTempDir();
+      const busHome = join(home, ".oa-bus");
+      const hub = "https://artifacts.example.org";
+      const configFile = freehandConfigFile(home);
+      const entry = {
+        url: `${hub}/mcp`,
+        ...(pat ? { headers: { Authorization: "Bearer ${OA_PAT}" } } : {}),
+      };
+      mkdirSync(join(home, ".freehand"), { recursive: true });
+      mkdirSync(busHome);
+      writeFileSync(
+        configFile,
+        JSON.stringify({ mcp_servers: { "open-artifacts": entry } }),
+      );
+      writeFileSync(
+        join(busHome, "freehand-open-artifacts.json"),
+        JSON.stringify({ configFile, entry }),
+      );
+      const deps = { home, busHome, hub, busBin: ["oa-bus"] };
+      expect(installFreehand(deps).changed).toBe(true);
+      const read = () =>
+        JSON.parse(readFileSync(configFile, "utf8")).mcp_servers?.[
+          "open-artifacts"
+        ];
+      expect(read()).toMatchObject({
+        args: ["mcp-artifacts", "--instance", hub],
+        env: { FREEHAND_SESSION: "${FREEHAND_SESSION}" },
+      });
+      const installed = read();
+      const markerFile = join(busHome, "freehand-open-artifacts.json");
+      // A stopped migration can leave either config alongside the journal.
+      for (const interrupted of [entry, installed]) {
+        const config = JSON.parse(readFileSync(configFile, "utf8"));
+        config.mcp_servers["open-artifacts"] = interrupted;
+        writeFileSync(configFile, JSON.stringify(config));
+        writeFileSync(
+          markerFile,
+          JSON.stringify({ configFile, entry: installed, previous: entry }),
+        );
+        installFreehand(deps);
+        expect(read()).toEqual(installed);
+        expect(JSON.parse(readFileSync(markerFile, "utf8"))).toEqual({
+          configFile,
+          entry: installed,
+        });
+      }
+      expect(installFreehand(deps).changed).toBe(false);
+      uninstallFreehand(deps);
+      expect(read()).toBeUndefined();
+    },
+  );
 
   it("never clobbers explicit user open-artifacts MCP config and honours FREEHAND_HOME", () => {
     const home = makeTempDir();

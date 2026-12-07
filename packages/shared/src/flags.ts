@@ -15,13 +15,21 @@ import { z } from "zod";
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
+ * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
+ * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
  */
+export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
+
 export const RUNTIME_FLAGS = [
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
   "auth.readonly_tokens",
+  "asks.phase2",
+  FLAG_SLUG_URLS,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -36,6 +44,8 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
+  "asks.phase2": false,
+  "artifacts.slug_urls": false,
 };
 
 /** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
@@ -45,6 +55,8 @@ export const RuntimeFlagsSchema = z.object({
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
+  "asks.phase2": z.boolean(),
+  "artifacts.slug_urls": z.boolean(),
 });
 
 /** `key` names a runtime flag. */

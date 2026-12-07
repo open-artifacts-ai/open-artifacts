@@ -41,9 +41,10 @@ import { emailEnabled, takeAll } from "../email/send.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import { busHub, busOn } from "../services/bus.js";
+import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
 import { listSignInMethods, removeSignInMethod } from "../services/identity.js";
 import {
@@ -332,6 +333,22 @@ export function mountMe(app: AppType): void {
       throw new ApiError("unauthorized", "Login required");
     return c.json(
       await inboxOf(c.env, who, c.req.query("cursor"), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
+  });
+
+  // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.
+  // Gated behind Quonfig `asks.phase2` (fails closed with 404 when off).
+  app.get(R.meDecisions, async (c) => {
+    const user = requireUser(c);
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    if (!flags["asks.phase2"]) throw new ApiError("not_found", "Not found");
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json(
+      await listMyDecisions(c.env, who, {
         excludeMemory: !interactiveSession(c),
       }),
     );
