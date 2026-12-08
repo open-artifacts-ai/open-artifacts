@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.375.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.3...v0.375.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **dashboard:** match approved search filters mock for active chips, Sort, and multi-select Type ([#3805](https://github.com/open-artifacts-ai/open-artifacts/issues/3805)) ([#4111](https://github.com/open-artifacts-ai/open-artifacts/issues/4111)) ([b522554](https://github.com/open-artifacts-ai/open-artifacts/commit/b5225548e12f589e312af25289dddbcb118d8b2a))
+
+## [0.375.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.2...v0.375.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **auth:** close multi-provider OAuth linking security gaps ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#4114](https://github.com/open-artifacts-ai/open-artifacts/issues/4114)) ([97547fe](https://github.com/open-artifacts-ai/open-artifacts/commit/97547fee3578457ff6252ab8258d20026611c6fd))
+
+## [0.375.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.1...v0.375.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** trigger flaky-tracker only on reruns and run incremental daily reconcile ([#4115](https://github.com/open-artifacts-ai/open-artifacts/issues/4115)) ([4fff381](https://github.com/open-artifacts-ai/open-artifacts/commit/4fff381287eca2d1021f805869d720220a8bde01))
+
+## [0.375.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.0...v0.375.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **test:** eliminate handover race in role-holder-face e2e ([#4072](https://github.com/open-artifacts-ai/open-artifacts/issues/4072)) ([#4112](https://github.com/open-artifacts-ai/open-artifacts/issues/4112)) ([85dfa0a](https://github.com/open-artifacts-ai/open-artifacts/commit/85dfa0abc9c4689026ccb988f8bac24a97994ccb))
+
 ## [0.375.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.374.0...v0.375.0) (2026-12-08)
 
 

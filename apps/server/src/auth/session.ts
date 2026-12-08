@@ -9,6 +9,7 @@ import {
   sha256Hex,
 } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
+import { authConfig } from "./config.js";
 import { cookieKeys } from "./keys.js";
 import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 
@@ -23,6 +24,7 @@ export type Session = SessionPayload;
 export type SessionProvider = Session["p"];
 
 const DAY_MS = 86_400_000;
+export const GUEST_MAX_AGE_S = 86_400;
 export const MAX_AGE_S = 30 * 86400;
 const LEGACY_AGE_MS = 7 * DAY_MS;
 const MAX_COOKIE_LEN = 1024;
@@ -71,6 +73,8 @@ export async function signSession(
   },
 ): Promise<string> {
   if (!isId(uid)) throw new Error("invalid uid");
+  if (isLinkOnlyProvider(opts.provider) && !authConfig(env)[opts.provider])
+    throw new Error("Sign-in method is disabled");
   const generation = isLinkOnlyProvider(opts.provider)
     ? (opts.linkGeneration ?? (await providerGeneration(env, opts.provider)))
     : null;
@@ -101,7 +105,49 @@ async function encodeSession(env: Env, payload: Session, now: number) {
   return `${p}.${await hmacSign(key, p)}`;
 }
 
-async function decodeSession(
+/** Standalone consumers also need current provider and logout revocation state. */
+export async function readSession(
+  env: Env,
+  cookieValue: string | undefined,
+  now = Date.now(),
+): Promise<Session | null> {
+  const session = await readSignedSession(env, cookieValue, now);
+  if (!session) return null;
+  if (!(await sessionGenerationValid(env, session))) return null;
+  return (await isSessionRevoked(env, session.sid)) ? null : session;
+}
+
+export async function isSessionRevoked(
+  env: Env,
+  sid: string,
+): Promise<boolean> {
+  const revoked = await stmt(
+    env.DB,
+    "select 1 from revoked_sessions where sid = ?",
+  )
+    .bind(sid)
+    .first();
+  return revoked !== null;
+}
+
+export async function sessionGenerationValid(
+  env: Env,
+  session: Session,
+): Promise<boolean> {
+  if (!isLinkOnlyProvider(session.p)) return true;
+  if (!authConfig(env)[session.p]) return false;
+  try {
+    return (
+      typeof session.g === "string" &&
+      session.g === (await providerGeneration(env, session.p))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Signature, expiry and claims only. Middleware checks live policy in sessionStillValid. */
+export async function readSignedSession(
   env: Env,
   cookieValue: string | undefined,
   now = Date.now(),
@@ -165,27 +211,9 @@ async function decodeSession(
   }
 }
 
-export async function readSession(
-  env: Env,
-  cookie: string | undefined,
-  now = Date.now(),
-) {
-  const s = await decodeSession(env, cookie, now);
-  if (!s) return null;
-  if (isLinkOnlyProvider(s.p) && s.g !== (await providerGeneration(env, s.p)))
-    return null;
-  const revoked = await stmt(
-    env.DB,
-    "select 1 from revoked_sessions where sid = ?",
-  )
-    .bind(s.sid)
-    .first();
-  return revoked ? null : s;
-}
-
 export async function revokeSession(env: Env, cookie: string | undefined) {
   const now = Date.now();
-  const s = await decodeSession(env, cookie, now);
+  const s = await readSignedSession(env, cookie, now);
   if (!s) return;
   const existing = await stmt(
     env.DB,

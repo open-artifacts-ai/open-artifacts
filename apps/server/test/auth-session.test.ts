@@ -18,6 +18,7 @@ import {
   readSession,
   sessionCookie,
   sessionCookieName,
+  sessionGenerationValid,
   signSession,
   sweepRevokedSessions,
 } from "../src/auth/session.js";
@@ -34,7 +35,10 @@ it("provider-off ends only its sessions and re-enabling requires a fresh session
   const { setProviderEnabled } = await import(
     "../src/auth/provider-sessions.js"
   );
-  const e = direct();
+  const e = direct({
+    APPLE_CLIENT_ID: "com.example.oa",
+    APPLE_CLIENT_SECRET: "apple-secret",
+  });
   await setProviderEnabled(e, "apple", true, { kind: "user", id: UID });
   const apple = await signSession(e, UID, now, { provider: "apple", epoch: 0 });
   const google = await signSession(e, UID, now, {
@@ -54,6 +58,39 @@ it("provider-off ends only its sessions and re-enabling requires a fresh session
       now,
     ),
   ).toBeTruthy();
+});
+
+it("removing a link-only provider secret fails closed in readSession and sessionGenerationValid even when listed in AUTH_PROVIDERS", async () => {
+  await env.DB.prepare(
+    "delete from settings where key = 'auth.provider-generation.github'",
+  ).run();
+  const configured = direct({
+    AUTH_PROVIDERS: "google,email,github",
+    GITHUB_CLIENT_ID: "gh-cid",
+    GITHUB_CLIENT_SECRET: "gh-secret",
+  });
+  const token = await signSession(configured, UID, now, {
+    provider: "github",
+    epoch: 0,
+  });
+  const parsed = await readSession(configured, token, now);
+  expect(parsed).toMatchObject({ uid: UID, p: "github", g: "env" });
+
+  const secretRemoved = direct({
+    AUTH_PROVIDERS: "google,email,github",
+    GITHUB_CLIENT_ID: "gh-cid",
+    GITHUB_CLIENT_SECRET: undefined,
+  });
+  expect(await readSession(secretRemoved, token, now)).toBeNull();
+  expect(
+    await sessionGenerationValid(
+      secretRemoved,
+      parsed as NonNullable<typeof parsed>,
+    ),
+  ).toBe(false);
+  await expect(
+    signSession(secretRemoved, UID, now, { provider: "github", epoch: 0 }),
+  ).rejects.toThrow("Sign-in method is disabled");
 });
 const WEEK = 7 * 86400_000;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as never;

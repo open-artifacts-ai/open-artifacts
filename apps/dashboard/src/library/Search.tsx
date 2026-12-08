@@ -73,6 +73,7 @@ export function SearchPage() {
               {(raw.updatedSince || raw.updatedBefore) && (
                 <button
                   type="button"
+                  className="sf-quiet"
                   onClick={() =>
                     set({
                       ...raw,

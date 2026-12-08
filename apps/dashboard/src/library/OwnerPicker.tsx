@@ -1,11 +1,11 @@
 import { MAX_FILTER_OWNERS, OwnerCandidatesSchema, R } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Check } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api/client";
 import { useMe } from "../auth/useMe";
 import { initials } from "../viewer/comments/AuthorFace";
 import { useDebounced } from "../viewer/comments/people";
+import { FilterIcon } from "./icons";
 import type { SearchAddress } from "./useSearchQuery";
 
 export function useOwnerCandidates(q: string, owners?: string, enabled = true) {
@@ -93,7 +93,11 @@ export function OwnerPicker({
                 )
               }
             >
-              {active ? <Check size={16} /> : <span className="sf-cb" />}
+              {active ? (
+                <FilterIcon name="check" />
+              ) : (
+                <span className="sf-cb" />
+              )}
               <OwnerFace name={person.name} me={person.id === meId} />
               {person.id === meId ? "Me" : person.name}
             </button>

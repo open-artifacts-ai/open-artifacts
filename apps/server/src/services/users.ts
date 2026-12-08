@@ -135,6 +135,21 @@ export function insertUser(
     .values({ id: newId(), ...u });
 }
 
+/** First Google link for an address with a live share. Batched with the identity insert. */
+export function insertSharedGuest(
+  env: Env,
+  id: string,
+  email: string,
+  now: number,
+) {
+  return stmt(
+    env.DB,
+    `insert into users(id, email, name, role, created_at)
+    select ?1, ?2, ?3, 'guest', ?4 where ${holdsLiveGrantRaw("?2")}
+    on conflict(email) do nothing`,
+  ).bind(id, email, defaultName(email), now);
+}
+
 /**
  * #2580: a new member by the domain join through an email code, made only
  * while `seatGuard` (SEAT_OK_SQL, services/seat-limit.ts) holds: the seat

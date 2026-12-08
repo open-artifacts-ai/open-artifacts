@@ -32,6 +32,13 @@
 }
 .sf-chip,
 .sf-pill,
+.sf-sort,
+:where(.sf-menu) .sf-opt {
+  font-family:
+    Geist, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.sf-chip,
+.sf-pill,
 .sf-sort {
   gap: 6px;
   border: 1px solid var(--sf-line);
@@ -63,13 +70,16 @@
 .sf-sort[data-state="open"] {
   outline: 2px solid color-mix(in srgb, var(--sf-blue) 45%, transparent);
 }
+.sf-chip[data-active="true"] .sf-trigger {
+  padding-right: 6px;
+}
 .sf-remove {
   display: grid;
   place-items: center;
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  margin: 0 6px 0 -6px;
+  margin-right: 7px;
 }
 .sf-remove:hover {
   background: color-mix(in srgb, var(--sf-blue) 18%, transparent);
@@ -77,8 +87,8 @@
 .sf-sort {
   border-radius: 7px;
   color: var(--sf-muted);
-  gap: 4px;
 }
+
 .sf-stack {
   display: inline-flex;
 }
@@ -113,9 +123,6 @@
   margin-right: -5px;
   border: 2px solid var(--sf-tint);
 }
-.sf-stack {
-  margin-right: 4px;
-}
 .sf-menu {
   display: block;
   width: 280px;
@@ -140,6 +147,7 @@
   border-radius: 6px;
   font-size: 13.5px;
   line-height: 1.48;
+  cursor: pointer;
 }
 .sf-opt[data-active="true"],
 .sf-opt[aria-pressed="true"] {
@@ -156,8 +164,14 @@
 }
 .sf-opt:disabled {
   opacity: 0.5;
+  cursor: default;
 }
-.sf-opt:hover:not(:disabled) {
+.sf-opt:hover:not(
+  :disabled,
+  :has(:disabled),
+  [data-active="true"],
+  [aria-pressed="true"]
+) {
   background: var(--sf-soft);
 }
 .sf-cb {
@@ -239,6 +253,9 @@
   font-size: 12.5px;
   font-weight: 550;
 }
+.sf-token.sf-add {
+  color: var(--sf-muted);
+}
 .sf-token .sf-face {
   width: 24px;
   height: 24px;
@@ -279,6 +296,7 @@
 }
 .sf-setting[aria-checked="true"] span::after {
   left: 18px;
+  background: light-dark(white, #15181c);
 }
 .sf-sheet footer {
   padding: 12px 18px;
@@ -320,7 +338,7 @@
   color: var(--sf-ink);
   background: var(--sf-paper);
 }
-.sf-empty button:last-child {
+.sf-empty button.sf-quiet {
   border-color: transparent;
   background: none;
 }
@@ -328,9 +346,11 @@
   display: none;
 }
 @media (max-width: 639px) {
-  .sf-chips,
-  .sf-sort-prefix {
+  .sf-chips {
     display: none;
+  }
+  .sf-sortmenu {
+    width: var(--radix-popover-content-available-width, calc(100vw - 16px));
   }
   .sf-mobile {
     display: inline-flex;
@@ -342,7 +362,6 @@
 
 label.sf-opt {
   position: relative;
-  cursor: pointer;
 }
 .sf-choice {
   position: absolute;

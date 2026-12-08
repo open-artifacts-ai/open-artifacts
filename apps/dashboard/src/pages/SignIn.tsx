@@ -357,7 +357,10 @@ function HostedSignIn({
   );
   // #2590 G2: the masked address the link names (PROVISIONAL, codeLink.ts).
   const navigate = useNavigate();
-  const wantLink = error === "needs_code" && link === true && !!email;
+  // Link-only callbacks use the same continuation for every unlinked subject.
+  // Older callbacks and Google also supply the needs_code error.
+  const linkStep = error === "needs_code" || (link === true && error === null);
+  const wantLink = linkStep && link === true && !!email;
   const linkQuery = useCodeLink(wantLink);
   const linked = wantLink ? linkQuery : null;
   // No link any more (404): start over, at the sign-in page.
@@ -377,10 +380,10 @@ function HostedSignIn({
     if (linkGone)
       void navigate({
         to: SIGN_IN_PAGE as string,
-        search: { error: "needs_code", next } as never,
+        search: { error: error ?? "failed", next } as never,
         replace: true,
       });
-  }, [linkGone, navigate, next]);
+  }, [linkGone, navigate, next, error]);
   const domain = google?.domains[0];
   const googleHref = google ? startHref(google.start, next) : undefined;
   // Design (#2590): 12px between the heading and a notice under it.
@@ -460,7 +463,7 @@ function HostedSignIn({
   // link=1): the masked address the server holds, and a code for it when
   // codes are on; with codes off, only what to ask for.
   // #2590 G2 (a) with codes off: no link, no address (OA Product).
-  if (error === "needs_code" && !email) {
+  if (linkStep && !email) {
     const googleOnly = Boolean(googleHref) && extraOAuth.length === 0;
     return (
       <>
