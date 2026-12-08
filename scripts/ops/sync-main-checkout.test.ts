@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -252,5 +254,186 @@ describe("scripts/ops/sync-main-checkout.sh (#3783)", () => {
     expect(r2.code).toBe(0);
     expect(r2.lines).toHaveLength(1);
     expect(r2.lines[0]).toContain("operation in progress");
+  });
+
+  it("refuses in-progress git sequencer (paused multi-commit cherry-pick/revert) in regular and linked worktrees", () => {
+    const { base, checkout, pushCommit } = setupRepos();
+    const beforeHead = git(checkout, "rev-parse", "HEAD");
+    pushCommit("upstream.txt", "new\n", "upstream");
+
+    mkdirSync(join(checkout, ".git", "sequencer"), { recursive: true });
+    writeFileSync(join(checkout, ".git", "sequencer", "todo"), "pick abc123\n");
+
+    const r1 = runSync(checkout);
+    expect(r1.code).toBe(0);
+    expect(r1.err).toBe("");
+    expect(r1.lines).toHaveLength(1);
+    expect(r1.lines[0]).toContain("operation in progress");
+    expect(r1.lines[0]).toContain("sequencer");
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
+
+    rmSync(join(checkout, ".git", "sequencer"), {
+      recursive: true,
+      force: true,
+    });
+
+    // Also verify linked worktree resolves sequencer via git rev-parse --git-path.
+    const wt = join(base, "wt-main-copy");
+    git(checkout, "worktree", "add", "-b", "wt-seq", wt);
+    const wtSeqPath = git(wt, "rev-parse", "--git-path", "sequencer");
+    mkdirSync(wtSeqPath, { recursive: true });
+    const r2 = runSync(wt, { SYNC_BRANCH: "wt-seq" });
+    expect(r2.code).toBe(0);
+    expect(r2.lines).toHaveLength(1);
+    expect(r2.lines[0]).toContain("operation in progress");
+    expect(r2.lines[0]).toContain("sequencer");
+  });
+
+  it("refuses option-like, unconfigured, and raw URL SYNC_REMOTE values", () => {
+    const { checkout, remote, pushCommit } = setupRepos();
+    const beforeHead = git(checkout, "rev-parse", "HEAD");
+    pushCommit("upstream.txt", "new\n", "upstream");
+
+    for (const badRemote of [
+      "--upload-pack=false",
+      "-v",
+      "https://example.com/repo.git",
+      remote,
+      "no-such-remote",
+    ]) {
+      const r = runSync(checkout, { SYNC_REMOTE: badRemote });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toContain("skipped");
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
+    }
+  });
+
+  it("sanitizes LF and CR in checkout paths so every output is strictly one line", () => {
+    const { base, remote, pushCommit } = setupRepos();
+    const weirdDir = join(base, "line1\nline2\rline3");
+    git(base, "clone", "--quiet", remote, weirdDir);
+    pushCommit("upstream.txt", "new\n", "upstream");
+
+    // Refusal path (dirty) with LF/CR in path
+    writeFileSync(join(weirdDir, "file.txt"), "dirty\n");
+    const rSkip = runSync(weirdDir);
+    expect(rSkip.code).toBe(0);
+    expect(rSkip.err).toBe("");
+    expect(rSkip.out.endsWith("\n")).toBe(true);
+    expect(rSkip.out.slice(0, -1)).not.toContain("\n");
+    expect(rSkip.out).not.toContain("\r");
+    expect(rSkip.lines).toHaveLength(1);
+    expect(rSkip.lines[0]).toContain("skipped");
+    expect(rSkip.lines[0]).toContain("line1 line2 line3");
+
+    // Clean fast-forward and up-to-date outputs with LF/CR in path
+    git(weirdDir, "checkout", "--", "file.txt");
+    const rFf = runSync(weirdDir);
+    expect(rFf.code).toBe(0);
+    expect(rFf.out.slice(0, -1)).not.toContain("\n");
+    expect(rFf.out).not.toContain("\r");
+    expect(rFf.lines).toHaveLength(1);
+    expect(rFf.lines[0]).toContain("fast-forwarded");
+
+    const rUpToDate = runSync(weirdDir);
+    expect(rUpToDate.code).toBe(0);
+    expect(rUpToDate.out.slice(0, -1)).not.toContain("\n");
+    expect(rUpToDate.out).not.toContain("\r");
+    expect(rUpToDate.lines).toHaveLength(1);
+    expect(rUpToDate.lines[0]).toContain("up to date");
+  });
+
+  it("refuses post-fetch branch switch and mid-fetch operation start, and passes bounded fetch options", () => {
+    const realGit = execFileSync("which", ["git"], {
+      encoding: "utf8",
+    }).trim();
+
+    const makeShim = (
+      mode: "switch-branch" | "start-sequencer",
+      checkoutDir: string,
+    ) => {
+      const shimDir = makeTemp("oa-sync-git-shim-");
+      const logFile = join(shimDir, "fetch-log.txt");
+      const shimScript = join(shimDir, "git");
+      const afterFetch =
+        mode === "switch-branch"
+          ? `"${realGit}" -C "${checkoutDir}" checkout --quiet -b feat/switched-mid-fetch`
+          : `mkdir -p "${checkoutDir}/.git/sequencer"`;
+      writeFileSync(
+        shimScript,
+        `#!/usr/bin/env bash
+set -euo pipefail
+is_fetch=0
+for arg in "$@"; do
+  if [ "$arg" = "fetch" ]; then
+    is_fetch=1
+    break
+  fi
+done
+if [ "$is_fetch" -eq 1 ]; then
+  printf 'ARGS:%s\\nSSH:%s\\n' "$*" "\${GIT_SSH_COMMAND:-}" > "${logFile}"
+  "${realGit}" "$@"
+  ${afterFetch}
+  exit 0
+fi
+exec "${realGit}" "$@"
+`,
+      );
+      chmodSync(shimScript, 0o755);
+      return { shimDir, logFile };
+    };
+
+    // Case 1: branch switched during git fetch
+    {
+      const { checkout, pushCommit } = setupRepos();
+      const beforeHead = git(checkout, "rev-parse", "HEAD");
+      pushCommit("upstream.txt", "new\n", "upstream");
+
+      const { shimDir, logFile } = makeShim("switch-branch", checkout);
+      const env = { ...process.env };
+      delete env.GIT_SSH_COMMAND;
+      const r = spawnSync("bash", [script, checkout], {
+        encoding: "utf8",
+        env: { ...env, PATH: `${shimDir}:${process.env.PATH ?? ""}` },
+      });
+      const lines = (r.stdout ?? "").split("\n").filter((l) => l.length > 0);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("skipped");
+      expect(lines[0]).toContain("feat/switched-mid-fetch");
+      expect(git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(
+        "feat/switched-mid-fetch",
+      );
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
+      expect(git(checkout, "rev-parse", "refs/heads/main")).toBe(beforeHead);
+
+      const log = readFileSync(logFile, "utf8");
+      expect(log).toContain("http.lowSpeedLimit=1");
+      expect(log).toContain("http.lowSpeedTime=15");
+      expect(log).toContain("fetch --quiet -- origin main");
+      expect(log).toContain("ConnectTimeout=10");
+    }
+
+    // Case 2: git sequencer started during git fetch
+    {
+      const { checkout, pushCommit } = setupRepos();
+      const beforeHead = git(checkout, "rev-parse", "HEAD");
+      pushCommit("upstream.txt", "new\n", "upstream");
+
+      const { shimDir } = makeShim("start-sequencer", checkout);
+      const r = runSync(checkout, {
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+      });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(r.lines).toHaveLength(1);
+      expect(r.lines[0]).toContain("skipped");
+      expect(r.lines[0]).toContain("operation in progress");
+      expect(r.lines[0]).toContain("sequencer");
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
+    }
   });
 });

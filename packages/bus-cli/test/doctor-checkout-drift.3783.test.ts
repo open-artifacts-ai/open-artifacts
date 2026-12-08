@@ -212,5 +212,28 @@ describe("oa-bus doctor checkout-drift check (#3783)", () => {
     expect(opts.timeoutMs).toBe(CHECKOUT_DRIFT_TIMEOUT_MS);
     expect(opts.timeoutMs).toBeLessThanOrEqual(5_000);
     expect(opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(opts.env?.GIT_NO_LAZY_FETCH).toBe("1");
+  });
+
+  it("sets GIT_NO_LAZY_FETCH=1 and GIT_TERMINAL_PROMPT=0 on every git subprocess call", async () => {
+    const repo = makeTemp("oa-doctor-lazy-fetch-");
+    mkdirSync(join(repo, ".git"));
+    const exec = vi
+      .fn()
+      .mockResolvedValueOnce({ code: 0, stdout: "0\t3\n", stderr: "" })
+      .mockResolvedValueOnce({ code: 0, stdout: "main\n", stderr: "" });
+
+    const drift = await checkCheckoutDrift(repo, exec);
+    expect(drift).toEqual({ ahead: 0, behind: 3, branch: "main" });
+    expect(exec).toHaveBeenCalledTimes(2);
+    for (const call of exec.mock.calls) {
+      const [, , opts] = call as [
+        string,
+        string[],
+        { timeoutMs?: number; env?: Record<string, string> },
+      ];
+      expect(opts.env?.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(opts.env?.GIT_NO_LAZY_FETCH).toBe("1");
+    }
   });
 });

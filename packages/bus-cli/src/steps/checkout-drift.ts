@@ -40,7 +40,10 @@ export async function checkCheckoutDrift(
 ): Promise<CheckoutDrift | undefined> {
   if (!opts.skipFsProbe && !hasGitAncestor(cwd)) return undefined;
   const timeoutMs = opts.timeoutMs ?? CHECKOUT_DRIFT_TIMEOUT_MS;
-  const gitOpts = { timeoutMs, env: { GIT_TERMINAL_PROMPT: "0" } };
+  const gitOpts = {
+    timeoutMs,
+    env: { GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
+  };
 
   const counts = await exec(
     "git",
