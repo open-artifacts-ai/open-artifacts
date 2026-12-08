@@ -124,3 +124,126 @@ test("phone Type pills persist several selections and remove just one", async ({
   await expect(pdf).toHaveAttribute("aria-pressed", "true");
   await expect(page).toHaveURL(/format=pdf/);
 });
+
+test("Sort popover anchors flush to Sort on wrapped desktop rows and fits mobile viewport", async ({
+  page,
+}) => {
+  // Desktop wrapped filter rows at 768px
+  await page.setViewportSize({ width: 768, height: 800 });
+  await page.goto(
+    "/search?q=notes&owner=me&format=html&formats=html,markdown,pdf&updatedSince=2026-12-01",
+  );
+  const sortBtn = page.getByRole("button", { name: "Sort: Best match" });
+  await sortBtn.click();
+  const sortMenu = page.locator(".sf-sortmenu");
+  await expect(sortMenu).toBeVisible();
+  // Filter chips wrap onto multiple rows while Sort menu settles flush beneath Sort.
+  await expect
+    .poll(async () => {
+      const [sortBox, menuBox, chipsBox] = await Promise.all([
+        sortBtn.boundingBox(),
+        sortMenu.boundingBox(),
+        page.locator(".sf-chips").boundingBox(),
+      ]);
+      if (!sortBox || !menuBox || !chipsBox) return null;
+      return {
+        wrapped: chipsBox.height > sortBox.height + 10,
+        gap: Math.round(menuBox.y - (sortBox.y + sortBox.height)),
+        rightDelta: Math.round(
+          Math.abs(menuBox.x + menuBox.width - (sortBox.x + sortBox.width)),
+        ),
+      };
+    })
+    .toEqual({ wrapped: true, gap: 4, rightDelta: 0 });
+  await page.keyboard.press("Escape");
+
+  // Type menu options use --sf-ink (same color as Updated menu options, not --sf-muted).
+  await page.getByRole("button", { name: /^Type:/ }).click();
+  const typeOptColor = await page
+    .locator(".sf-menu .sf-opt")
+    .first()
+    .evaluate((el) => getComputedStyle(el).color);
+  expect(typeOptColor).toBe("rgb(21, 24, 28)");
+  await page.keyboard.press("Escape");
+
+  // Browse mode: disabled Best match gets no hover background.
+  await page.goto("/search?owner=me");
+  await page.getByRole("button", { name: "Sort: Recently updated" }).click();
+  const bestOpt = page.locator(".sf-sortmenu .sf-opt").first();
+  await bestOpt.hover();
+  expect(
+    await bestOpt.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).toBe("rgba(0, 0, 0, 0)");
+
+  // Mobile 390px: Sort popover spans viewport with 8px margins and label never jumps.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/search?q=notes");
+  const mobileSort = page.getByRole("button", { name: "Sort: Best match" });
+  await mobileSort.click();
+  await expect(sortMenu).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [mSortBox, mMenuBox, clientWidth] = await Promise.all([
+        mobileSort.boundingBox(),
+        sortMenu.boundingBox(),
+        page.evaluate(() => document.documentElement.clientWidth),
+      ]);
+      if (!mSortBox || !mMenuBox) return null;
+      return {
+        gap: Math.round(mMenuBox.y - (mSortBox.y + mSortBox.height)),
+        left: Math.round(mMenuBox.x),
+        rightInset: Math.round(clientWidth - (mMenuBox.x + mMenuBox.width)),
+      };
+    })
+    .toEqual({ gap: 4, left: 8, rightInset: 8 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.keyboard.press("Escape");
+
+  // Phone Filters sheet keeps consistent Sort label/width, dark active toggle knob, and muted Add a person.
+  const sortEl = page.locator(".sf-sort");
+  const sortWidthBefore = (await sortEl.boundingBox())?.width;
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await expect(sortEl).toHaveText("Sort: Best match");
+  expect((await sortEl.boundingBox())?.width).toBe(sortWidthBefore);
+  const addPerson = page.getByRole("button", { name: "Add a person" });
+  expect(await addPerson.evaluate((el) => getComputedStyle(el).color)).toBe(
+    "rgb(174, 182, 195)",
+  );
+  const sharedSwitch = page.getByRole("switch", { name: "Shared with me" });
+  await sharedSwitch.click();
+  await expect(sharedSwitch).toHaveAttribute("aria-checked", "true");
+  const knobBg = await sharedSwitch
+    .locator("span")
+    .evaluate((el) => getComputedStyle(el, "::after").backgroundColor);
+  expect(knobBg).toBe("rgb(21, 24, 28)");
+});
+
+test("Filtered empty state keeps Clear filters bordered with or without Search all time", async ({
+  page,
+}) => {
+  await page.goto("/search?q=zzzz-no-such-artifact&owner=me");
+  const clearBtn = page.locator(".sf-empty").getByRole("button", {
+    name: "Clear filters",
+  });
+  await expect(clearBtn).toBeVisible();
+  expect(
+    await clearBtn.evaluate((el) => getComputedStyle(el).borderTopColor),
+  ).not.toBe("rgba(0, 0, 0, 0)");
+
+  await page.goto(
+    "/search?q=zzzz-no-such-artifact&owner=me&updatedSince=2026-12-01",
+  );
+  const allTimeBtn = page.locator(".sf-empty").getByRole("button", {
+    name: "Search all time",
+  });
+  await expect(allTimeBtn).toBeVisible();
+  expect(
+    await clearBtn.evaluate((el) => getComputedStyle(el).borderTopColor),
+  ).not.toBe("rgba(0, 0, 0, 0)");
+  expect(
+    await allTimeBtn.evaluate((el) => getComputedStyle(el).borderTopColor),
+  ).toBe("rgba(0, 0, 0, 0)");
+});

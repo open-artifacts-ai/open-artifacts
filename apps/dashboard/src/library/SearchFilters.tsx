@@ -1,6 +1,5 @@
 import {
   Popover,
-  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
   Sheet,
@@ -9,7 +8,6 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@oa/ui/shadcn";
-import { Plus, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
@@ -19,6 +17,7 @@ import {
   selectedTypes,
   typeLabels,
 } from "./filterTypes";
+import { FilterIcon } from "./icons";
 import {
   OwnerFace,
   OwnerPicker,
@@ -28,47 +27,16 @@ import {
 import type { SearchAddress } from "./useSearchQuery";
 import "./searchFilters.css";
 
-// Paths and dimensions from the search v2 mock.
-const filterIcons = {
-  caret: { size: 11, stroke: 2.6, path: "M6 9l6 6 6-6" },
-  remove: { size: 11, stroke: 2.8, path: "M6 6l12 12M18 6L6 18" },
-  check: { size: 16, stroke: 2.4, path: "M5 12.5l4.5 4.5L19 7.5" },
-  sort: {
-    size: 14,
-    stroke: 2.2,
-    path: "M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5",
-  },
-};
-
-function FilterIcon({ name }: { name: keyof typeof filterIcons }) {
-  const { size, stroke, path } = filterIcons[name];
-  return (
-    <svg
-      aria-hidden="true"
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={stroke}
-    >
-      <path d={path} />
-    </svg>
-  );
-}
-
 function FilterMenu({
   title,
   label,
   faces,
-  menuClassName = "sf-menu",
   remove,
   children,
 }: {
   title: string;
   label?: string;
   faces?: ReactNode;
-  menuClassName?: string;
   remove?: () => void;
   children: ReactNode;
 }) {
@@ -82,7 +50,7 @@ function FilterMenu({
             {!label && <FilterIcon name="caret" />}
           </button>
         </PopoverTrigger>
-        <PopoverContent align="start" className={menuClassName}>
+        <PopoverContent align="start" className="sf-menu">
           {children}
         </PopoverContent>
       </Popover>
@@ -281,251 +249,227 @@ export function SearchFilters({
   );
   return (
     <div className="sf-bar">
-      <Popover>
-        <PopoverAnchor asChild>
-          <div className="sf-row">
-            <div className="sf-chips">
-              <FilterMenu
-                title="Owner"
-                label={ownerLabel}
-                faces={
-                  <span className="sf-stack">
-                    {owners.map((p) => (
-                      <OwnerFace
-                        key={p.id}
-                        me={p.id === my?.id}
-                        name={p.name}
-                      />
-                    ))}
-                  </span>
-                }
-                remove={() => change(ownerSelection([]))}
+      <div className="sf-row">
+        <div className="sf-chips">
+          <FilterMenu
+            title="Owner"
+            label={ownerLabel}
+            faces={
+              <span className="sf-stack">
+                {owners.map((p) => (
+                  <OwnerFace key={p.id} me={p.id === my?.id} name={p.name} />
+                ))}
+              </span>
+            }
+            remove={() => change(ownerSelection([]))}
+          >
+            <OwnerPicker value={value} change={change} />
+          </FilterMenu>
+          <FilterMenu
+            title="Type"
+            label={types.map((t) => typeLabels[t]).join(", ")}
+            remove={() => change({ format: undefined, formats: undefined })}
+          >
+            {filterTypes.map((t) =>
+              option(
+                typeLabels[t],
+                types.includes(t),
+                () => toggleType(t),
+                false,
+              ),
+            )}
+          </FilterMenu>
+          <FilterMenu
+            title="Updated"
+            label={updated}
+            remove={() => selectPeriod(0)}
+          >
+            {presets.map((p, i) =>
+              option(p, i === 0 ? !updated : p === period, () =>
+                selectPeriod(i),
+              ),
+            )}
+            {option("Pick a date range…", !!updated && !period, () =>
+              setRange(true),
+            )}
+            {range && dates}
+          </FilterMenu>
+          {features.includes("spaces") && (
+            <FilterMenu
+              title="Folder"
+              label={folder}
+              remove={() => change({ space: undefined })}
+            >
+              {folderMenu}
+            </FilterMenu>
+          )}
+          {switches.map((s) => (
+            <button
+              type="button"
+              key={s.label}
+              className="sf-pill"
+              aria-pressed={s.on}
+              onClick={s.toggle}
+            >
+              {s.on && <FilterIcon name="check" />} {s.label}
+            </button>
+          ))}
+        </div>
+        <Sheet>
+          <SheetTrigger asChild>
+            <button
+              type="button"
+              className="sf-pill sf-mobile"
+              data-active={!!n}
+            >
+              <FilterIcon name="filter" />
+              Filters{n ? ` · ${n}` : ""}
+            </button>
+          </SheetTrigger>
+          <SheetContent
+            side="bottom"
+            showCloseButton={false}
+            className="sf-sheet"
+          >
+            <header>
+              <SheetTitle>Filters</SheetTitle>
+              <button
+                type="button"
+                onClick={() => {
+                  setRange(false);
+                  clear();
+                }}
               >
-                <OwnerPicker value={value} change={change} />
-              </FilterMenu>
-              <FilterMenu
-                title="Type"
-                menuClassName="sf-menu sf-typemenu"
-                label={types.map((t) => typeLabels[t]).join(", ")}
-                remove={() => change({ format: undefined, formats: undefined })}
-              >
-                {filterTypes.map((t) =>
-                  option(
-                    typeLabels[t],
-                    types.includes(t),
-                    () => toggleType(t),
-                    false,
-                  ),
-                )}
-              </FilterMenu>
-              <FilterMenu
-                title="Updated"
-                label={updated}
-                remove={() => selectPeriod(0)}
-              >
-                {presets.map((p, i) =>
-                  option(p, i === 0 ? !updated : p === period, () =>
-                    selectPeriod(i),
-                  ),
-                )}
-                {option("Pick a date range…", !!updated && !period, () =>
-                  setRange(true),
-                )}
-                {range && dates}
-              </FilterMenu>
-              {features.includes("spaces") && (
-                <FilterMenu
-                  title="Folder"
-                  label={folder}
-                  remove={() => change({ space: undefined })}
+                Clear
+              </button>
+            </header>
+            <div className="sf-body">
+              <h4>Owner</h4>
+              <div className="sf-flex">
+                {owners.map((p) => (
+                  <button
+                    className="sf-token"
+                    key={p.id}
+                    type="button"
+                    aria-label={`Remove ${p.label}`}
+                    onClick={() =>
+                      change(
+                        ownerSelection(
+                          selected.filter((id) => id !== p.id),
+                          my?.id,
+                        ),
+                      )
+                    }
+                  >
+                    <OwnerFace me={p.id === my?.id} name={p.name} />
+                    {p.label}
+                    <FilterIcon name="remove" />
+                  </button>
+                ))}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button className="sf-token sf-add" type="button">
+                      <FilterIcon name="plus" /> Add a person
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent className="sf-menu">
+                    <OwnerPicker value={value} change={change} />
+                  </PopoverContent>
+                </Popover>
+              </div>
+              <h4>Type</h4>
+              <div className="sf-flex">
+                {filterTypes.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className="sf-pill"
+                    aria-pressed={types.includes(t)}
+                    onClick={() => toggleType(t)}
+                  >
+                    {typeLabels[t]}
+                  </button>
+                ))}
+              </div>
+              <h4>Updated</h4>
+              <div className="sf-flex">
+                {presets.map((p, i) => (
+                  <button
+                    className="sf-pill"
+                    key={p}
+                    type="button"
+                    aria-pressed={i === 0 ? !updated : p === period}
+                    onClick={() => selectPeriod(i)}
+                  >
+                    {p}
+                  </button>
+                ))}
+                <button
+                  className="sf-pill"
+                  type="button"
+                  aria-pressed={!!updated && !period}
+                  onClick={() => setRange((v) => !v)}
                 >
-                  {folderMenu}
-                </FilterMenu>
-              )}
+                  Range…
+                </button>
+              </div>
+              {range && dates}
+              <h4>Show</h4>
               {switches.map((s) => (
                 <button
+                  className="sf-setting"
                   type="button"
                   key={s.label}
-                  className="sf-pill"
-                  aria-pressed={s.on}
+                  role="switch"
+                  aria-checked={s.on}
                   onClick={s.toggle}
                 >
-                  {s.on && <FilterIcon name="check" />} {s.label}
+                  {s.label}
+                  <span />
                 </button>
               ))}
             </div>
-            <Sheet>
-              <SheetTrigger asChild>
-                <button
-                  type="button"
-                  className="sf-pill sf-mobile"
-                  data-active={!!n}
-                >
-                  <svg
-                    aria-hidden="true"
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                  >
-                    <path d="M4 6h16M7 12h10M10 18h4" />
-                  </svg>
-                  Filters{n ? ` · ${n}` : ""}
+            <footer>
+              <SheetClose asChild>
+                <button className="sf-primary" type="button">
+                  Show {count}
+                  {more ? "+" : ""} {count === 1 ? "result" : "results"}
                 </button>
-              </SheetTrigger>
-              <SheetContent
-                side="bottom"
-                showCloseButton={false}
-                className="sf-sheet"
-              >
-                <header>
-                  <SheetTitle>Filters</SheetTitle>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRange(false);
-                      clear();
-                    }}
-                  >
-                    Clear
-                  </button>
-                </header>
-                <div className="sf-body">
-                  <h4>Owner</h4>
-                  <div className="sf-flex">
-                    {owners.map((p) => (
-                      <button
-                        className="sf-token"
-                        key={p.id}
-                        type="button"
-                        aria-label={`Remove ${p.label}`}
-                        onClick={() =>
-                          change(
-                            ownerSelection(
-                              selected.filter((id) => id !== p.id),
-                              my?.id,
-                            ),
-                          )
-                        }
-                      >
-                        <OwnerFace me={p.id === my?.id} name={p.name} />
-                        {p.label}
-                        <X size={12} />
-                      </button>
-                    ))}
-                    <Popover>
-                      <PopoverTrigger asChild>
-                        <button className="sf-token" type="button">
-                          <Plus size={14} /> Add a person
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent className="sf-menu">
-                        <OwnerPicker value={value} change={change} />
-                      </PopoverContent>
-                    </Popover>
-                  </div>
-                  <h4>Type</h4>
-                  <div className="sf-flex">
-                    {filterTypes.map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        className="sf-pill"
-                        aria-pressed={types.includes(t)}
-                        onClick={() => toggleType(t)}
-                      >
-                        {typeLabels[t]}
-                      </button>
-                    ))}
-                  </div>
-                  <h4>Updated</h4>
-                  <div className="sf-flex">
-                    {presets.map((p, i) => (
-                      <button
-                        className="sf-pill"
-                        key={p}
-                        type="button"
-                        aria-pressed={i === 0 ? !updated : p === period}
-                        onClick={() => selectPeriod(i)}
-                      >
-                        {p}
-                      </button>
-                    ))}
-                    <button
-                      className="sf-pill"
-                      type="button"
-                      aria-pressed={!!updated && !period}
-                      onClick={() => setRange((v) => !v)}
-                    >
-                      Range…
-                    </button>
-                  </div>
-                  {range && dates}
-                  <h4>Show</h4>
-                  {switches.map((s) => (
-                    <button
-                      className="sf-setting"
-                      type="button"
-                      key={s.label}
-                      role="switch"
-                      aria-checked={s.on}
-                      onClick={s.toggle}
-                    >
-                      {s.label}
-                      <span />
-                    </button>
-                  ))}
-                </div>
-                <footer>
-                  <SheetClose asChild>
-                    <button className="sf-primary" type="button">
-                      Show {count}
-                      {more ? "+" : ""} {count === 1 ? "result" : "results"}
-                    </button>
-                  </SheetClose>
-                </footer>
-              </SheetContent>
-            </Sheet>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="sf-sort"
-                aria-label={`Sort: ${sort === "best" ? "Best match" : "Recently updated"}`}
-              >
-                <FilterIcon name="sort" />
-                <span>
-                  <span className="sf-sort-prefix">Sort: </span>
-                  {sort === "best" ? "Best match" : "Recently updated"}
-                </span>
-                <FilterIcon name="caret" />
-              </button>
-            </PopoverTrigger>
-          </div>
-        </PopoverAnchor>
-        <PopoverContent
-          align="end"
-          collisionPadding={8}
-          className="sf-menu sf-sortmenu"
-        >
-          {option(
-            "Best match",
-            sort === "best",
-            () => change({ sort: "best" }),
-            true,
-            "Words first, then what’s yours, recent and opened often",
-            !value.q?.trim(),
-          )}
-          {option(
-            "Recently updated",
-            sort === "updated",
-            () => change({ sort: "updated" }),
-            true,
-            "Newest change first",
-          )}
-        </PopoverContent>
-      </Popover>
+              </SheetClose>
+            </footer>
+          </SheetContent>
+        </Sheet>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" className="sf-sort">
+              <FilterIcon name="sort" />
+              Sort: {sort === "best" ? "Best match" : "Recently updated"}
+              <FilterIcon name="caret" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            collisionPadding={8}
+            className="sf-menu sf-sortmenu"
+          >
+            {option(
+              "Best match",
+              sort === "best",
+              () => change({ sort: "best" }),
+              true,
+              "Words first, then what’s yours, recent and opened often",
+              !value.q?.trim(),
+            )}
+            {option(
+              "Recently updated",
+              sort === "updated",
+              () => change({ sort: "updated" }),
+              true,
+              "Newest change first",
+            )}
+          </PopoverContent>
+        </Popover>
+      </div>
       {n > 0 && (
         <button type="button" className="sf-clear" onClick={clear}>
           Clear filters

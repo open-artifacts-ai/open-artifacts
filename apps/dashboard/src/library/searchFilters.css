@@ -33,7 +33,7 @@
 .sf-chip,
 .sf-pill,
 .sf-sort,
-:where(.sf-menu) label.sf-opt {
+:where(.sf-menu) .sf-opt {
   font-family:
     Geist, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -134,9 +134,6 @@
     0 12px 44px light-dark(#1e2b401c, #0006),
     0 2px 7px light-dark(#1e2b4012, transparent);
 }
-.sf-typemenu {
-  color: var(--sf-muted);
-}
 .sf-sortmenu {
   width: 320px;
 }
@@ -150,6 +147,7 @@
   border-radius: 6px;
   font-size: 13.5px;
   line-height: 1.48;
+  cursor: pointer;
 }
 .sf-opt[data-active="true"],
 .sf-opt[aria-pressed="true"] {
@@ -166,8 +164,14 @@
 }
 .sf-opt:disabled {
   opacity: 0.5;
+  cursor: default;
 }
-.sf-opt:hover:not(:disabled, [data-active="true"], [aria-pressed="true"]) {
+.sf-opt:hover:not(
+  :disabled,
+  :has(:disabled),
+  [data-active="true"],
+  [aria-pressed="true"]
+) {
   background: var(--sf-soft);
 }
 .sf-cb {
@@ -249,6 +253,9 @@
   font-size: 12.5px;
   font-weight: 550;
 }
+.sf-token.sf-add {
+  color: var(--sf-muted);
+}
 .sf-token .sf-face {
   width: 24px;
   height: 24px;
@@ -289,6 +296,7 @@
 }
 .sf-setting[aria-checked="true"] span::after {
   left: 18px;
+  background: light-dark(white, #15181c);
 }
 .sf-sheet footer {
   padding: 12px 18px;
@@ -330,7 +338,7 @@
   color: var(--sf-ink);
   background: var(--sf-paper);
 }
-.sf-empty button:last-child {
+.sf-empty button.sf-quiet {
   border-color: transparent;
   background: none;
 }
@@ -338,14 +346,11 @@
   display: none;
 }
 @media (max-width: 639px) {
-  .sf-chips,
-  .sf-row:has(.sf-mobile[data-state="open"]) .sf-sort-prefix {
+  .sf-chips {
     display: none;
   }
   .sf-sortmenu {
-    width: calc(var(--radix-popover-trigger-width) - 16px);
-    right: 8px;
-    position: relative;
+    width: var(--radix-popover-content-available-width, calc(100vw - 16px));
   }
   .sf-mobile {
     display: inline-flex;
@@ -357,7 +362,6 @@
 
 label.sf-opt {
   position: relative;
-  cursor: pointer;
 }
 .sf-choice {
   position: absolute;
