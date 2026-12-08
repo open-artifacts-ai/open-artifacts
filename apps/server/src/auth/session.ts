@@ -1,10 +1,12 @@
 import { isId, type SessionPayload } from "@oa/shared";
+import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import {
   b64urlDecode,
   b64urlEncode,
   hmacSign,
   hmacVerify,
+  sha256Hex,
 } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
 import { cookieKeys } from "./keys.js";
@@ -20,7 +22,9 @@ import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 export type Session = SessionPayload;
 export type SessionProvider = Session["p"];
 
-export const MAX_AGE_S = 7 * 86400;
+const DAY_MS = 86_400_000;
+export const MAX_AGE_S = 30 * 86400;
+const LEGACY_AGE_MS = 7 * DAY_MS;
 const MAX_COOKIE_LEN = 1024;
 const PROVIDERS: readonly SessionProvider[] = [
   "access",
@@ -63,7 +67,6 @@ export async function signSession(
   },
 ): Promise<string> {
   if (!isId(uid)) throw new Error("invalid uid");
-  const { key } = await cookieKeys(env, "oa:session", now);
   const generation = isLinkOnlyProvider(opts.provider)
     ? (opts.linkGeneration ?? (await providerGeneration(env, opts.provider)))
     : null;
@@ -72,6 +75,8 @@ export async function signSession(
   const payload: Session = {
     ...(generation ? { g: generation } : {}),
     uid,
+    sid: crypto.randomUUID(),
+    ...(opts.maxAgeS === undefined ? { renewedAt: now } : {}),
     exp: now + (opts.maxAgeS ?? MAX_AGE_S) * 1000,
     iat: now,
     p: opts.provider,
@@ -83,22 +88,16 @@ export async function signSession(
     ...(opts.authAt !== undefined ? { a: opts.authAt } : {}),
     ...(opts.rowCode ? { m: 1 as const } : {}),
   };
+  return encodeSession(env, payload, now);
+}
+
+async function encodeSession(env: Env, payload: Session, now: number) {
+  const { key } = await cookieKeys(env, "oa:session", now);
   const p = b64urlEncode(utf8Encoder.encode(JSON.stringify(payload)));
   return `${p}.${await hmacSign(key, p)}`;
 }
 
-async function verified(
-  env: Env,
-  p: string,
-  sig: string,
-  now: number,
-): Promise<boolean> {
-  const { key, legacy } = await cookieKeys(env, "oa:session", now);
-  if (await hmacVerify(key, p, sig)) return true;
-  return legacy !== null && hmacVerify(legacy, p, sig);
-}
-
-export async function readSession(
+async function decodeSession(
   env: Env,
   cookieValue: string | undefined,
   now = Date.now(),
@@ -108,7 +107,10 @@ export async function readSession(
     const parts = cookieValue.split(".");
     if (parts.length !== 2) return null;
     const [p, sig] = parts as [string, string];
-    if (!(await verified(env, p, sig, now))) return null;
+    const { key, legacy } = await cookieKeys(env, "oa:session", now);
+    const currentKey = await hmacVerify(key, p, sig);
+    if (!currentKey && !(legacy && (await hmacVerify(legacy, p, sig))))
+      return null;
     const raw = b64urlDecode(p);
     if (!raw) return null;
     const s = JSON.parse(utf8Decoder.decode(raw)) as Partial<Session> | null;
@@ -119,20 +121,26 @@ export async function readSession(
     if (!PROVIDERS.includes(prov)) return null;
     if (s.t !== undefined && typeof s.t !== "string") return null;
     if (s.h !== undefined && typeof s.h !== "string") return null;
-    if (
-      isLinkOnlyProvider(prov) &&
-      (typeof s.g !== "string" || s.g !== (await providerGeneration(env, prov)))
-    )
-      return null;
+    if (isLinkOnlyProvider(prov) && typeof s.g !== "string") return null;
     const e = s.e ?? 0;
     if (!Number.isSafeInteger(e) || e < 0) return null;
     const iat =
       typeof s.iat === "number" && Number.isFinite(s.iat)
         ? s.iat
-        : s.exp - MAX_AGE_S * 1000;
+        : s.exp - LEGACY_AGE_MS;
     const a = typeof s.a === "number" && Number.isFinite(s.a) ? s.a : undefined;
     if (s.m !== undefined && s.m !== 1) return null;
+    if (s.sid !== undefined && typeof s.sid !== "string") return null;
+    if (s.renewedAt !== undefined && !Number.isFinite(s.renewedAt)) return null;
+    // Pre-migration cookies have no nonce. All copies must acquire the same
+    // identity, including when two tabs first renew them concurrently.
+    const sid = s.sid ?? (await sha256Hex(p));
+    const renewedAt =
+      s.renewedAt ??
+      (s.sid === undefined && s.exp - iat === LEGACY_AGE_MS ? iat : undefined);
     return {
+      sid,
+      ...(currentKey && renewedAt !== undefined ? { renewedAt } : {}),
       uid: s.uid,
       exp: s.exp,
       iat,
@@ -147,6 +155,53 @@ export async function readSession(
   } catch {
     return null;
   }
+}
+
+export async function readSession(
+  env: Env,
+  cookie: string | undefined,
+  now = Date.now(),
+) {
+  const s = await decodeSession(env, cookie, now);
+  if (!s) return null;
+  if (isLinkOnlyProvider(s.p) && s.g !== (await providerGeneration(env, s.p)))
+    return null;
+  const revoked = await stmt(
+    env.DB,
+    "select 1 from revoked_sessions where sid = ?",
+  )
+    .bind(s.sid)
+    .first();
+  return revoked ? null : s;
+}
+
+export async function revokeSession(env: Env, cookie: string | undefined) {
+  const now = Date.now();
+  const s = await decodeSession(env, cookie, now);
+  if (!s) return;
+  // A concurrent request or another tab may hold a later renewal of this
+  // same session. Retain the tombstone for a full window from logout.
+  await env.DB.batch([
+    stmt(env.DB, "delete from revoked_sessions where expires_at <= ?").bind(
+      now,
+    ),
+    stmt(
+      env.DB,
+      "insert into revoked_sessions (sid, expires_at) values (?, ?) on conflict(sid) do update set expires_at = max(expires_at, excluded.expires_at)",
+    ).bind(s.sid, Math.max(s.exp, now + MAX_AGE_S * 1000)),
+  ]);
+}
+
+export function renewalDue(s: Session, now: number): boolean {
+  return s.renewedAt !== undefined && now - s.renewedAt >= DAY_MS;
+}
+
+export async function renewSession(env: Env, s: Session, now: number) {
+  return encodeSession(
+    env,
+    { ...s, renewedAt: now, exp: now + MAX_AGE_S * 1000 },
+    now,
+  );
 }
 
 /**

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { AUTH } from "@oa/shared";
+import { AUTH, R } from "@oa/shared";
 import type { Hono } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -102,9 +102,9 @@ describe("session payload", () => {
       provider: "access",
       epoch: 0,
     });
-    expect(await readSession(env, v, now + 1)).toEqual({
+    expect(await readSession(env, v, now + 1)).toMatchObject({
       uid: UID,
-      exp: now + WEEK,
+      exp: now + 30 * 86400_000,
       iat: now,
       p: "access",
       e: 0,
@@ -118,7 +118,7 @@ describe("session payload", () => {
       epoch: 3,
       maxAgeS: 86400,
     });
-    expect(await readSession(env, v, now + 1)).toEqual({
+    expect(await readSession(env, v, now + 1)).toMatchObject({
       uid: UID,
       exp: now + 86400_000,
       iat: now,
@@ -140,7 +140,7 @@ describe("session payload", () => {
 
   it("legacy raw-secret cookies read until LEGACY_KEY_UNTIL, then not", async () => {
     const old = await legacySign({ uid: UID, exp: LEGACY_KEY_UNTIL + WEEK });
-    expect(await readSession(env, old, LEGACY_KEY_UNTIL - 1)).toEqual({
+    expect(await readSession(env, old, LEGACY_KEY_UNTIL - 1)).toMatchObject({
       uid: UID,
       exp: LEGACY_KEY_UNTIL + WEEK,
       iat: LEGACY_KEY_UNTIL,
@@ -169,7 +169,7 @@ describe("session payload", () => {
 
   it("sessionCookie takes Max-Age as a parameter", () => {
     expect(sessionCookie("v", env, 86400)).toContain("Max-Age=86400");
-    expect(sessionCookie("v", env)).toContain("Max-Age=604800");
+    expect(sessionCookie("v", env)).toContain("Max-Age=2592000");
   });
 });
 
@@ -237,6 +237,140 @@ describe("session middleware", () => {
     });
     expect((await who(v, trial())).user).toBe(userId);
     expect((await who(v, direct())).user).toBeNull();
+  });
+});
+
+describe("rolling browser sessions", () => {
+  const app = createApp();
+  const day = 86_400_000;
+  const call = (path: string, value: string, method = "GET", csrf = true) =>
+    app.fetch(
+      new Request(`http://app.localhost${path}`, {
+        method,
+        headers: {
+          cookie: `${SESSION}=${value}`,
+          ...(csrf ? { "x-oa-request": "1" } : {}),
+        },
+      }),
+      env,
+      ctx,
+    );
+  const refreshed = (res: Response) =>
+    res.headers
+      .getSetCookie()
+      .find((line) => line.startsWith(`${SESSION}=`))
+      ?.split(";")[0]
+      ?.slice(SESSION.length + 1);
+
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["current", "seven-day legacy"])(
+    "logout revokes every copy of a %s session, including its renewal",
+    async (format) => {
+      const { userId } = await login(`rolling-${format.split(" ")[0]}@x.com`);
+      const start = Date.now();
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const claims = { provider: "google", epoch: 0, authAt: start } as const;
+      const first =
+        format === "current"
+          ? await signSession(env, userId, start, claims)
+          : await derivedSign({
+              uid: userId,
+              exp: start + WEEK,
+              iat: start,
+              a: start,
+              p: "google",
+              e: 0,
+            });
+      const other = await signSession(env, userId, start, claims);
+      vi.setSystemTime(start + day - 1);
+      expect(refreshed(await call(R.me, first))).toBeUndefined();
+      vi.setSystemTime(start + day);
+      const res = await call(R.me, first);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        auth: { expiresAt: new Date(start + 31 * day).toISOString() },
+      });
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      const renewed = refreshed(res);
+      expect(renewed).toBeTruthy();
+      if (!renewed) throw new Error("Missing session cookie");
+      expect(await readSession(env, renewed)).toMatchObject({
+        sid: (await readSession(env, first))?.sid,
+        iat: start,
+        a: start,
+        renewedAt: start + day,
+        exp: start + 31 * day,
+      });
+      expect(refreshed(await call(R.me, renewed))).toBeUndefined();
+      expect((await call(AUTH.logout, first, "POST", false)).status).toBe(403);
+      expect((await call(R.me, first)).status).toBe(200);
+      const logout = await call(AUTH.logout, first, "POST");
+      expect(logout.status).toBe(204);
+      expect(logout.headers.getSetCookie()).toHaveLength(1);
+      for (const value of [first, renewed]) {
+        expect((await call(R.me, value)).status).toBe(401);
+        expect((await call(R.artifacts, value)).status).toBe(401);
+      }
+      expect((await call(R.me, other)).status).toBe(200);
+    },
+  );
+
+  it.each(["suspend", "bump epoch"])(
+    "refuses renewal after %s",
+    async (change) => {
+      const { userId } = await login(
+        change === "suspend" ? "suspend@x.com" : "bump@x.com",
+      );
+      const start = Date.now();
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const first = await signSession(env, userId, start, {
+        provider: "google",
+        epoch: 0,
+      });
+      vi.setSystemTime(start + day);
+      const renewed = refreshed(await call(R.me, first));
+      if (!renewed) throw new Error("Missing session cookie");
+      if (change === "suspend") {
+        await env.DB.prepare(
+          "update users set status = 'suspended' where id = ?",
+        )
+          .bind(userId)
+          .run();
+      } else {
+        await env.DB.prepare(
+          "update users set session_epoch = session_epoch + 1 where id = ?",
+        )
+          .bind(userId)
+          .run();
+      }
+      vi.setSystemTime(start + 2 * day);
+      const denied = await call(R.me, renewed);
+      expect(denied.status).toBe(401);
+      expect(refreshed(denied)).toBeUndefined();
+    },
+  );
+
+  it("renews past the original expiry, expires after inactivity, and respects fixed TTLs", async () => {
+    const { userId } = await login("idle@x.com");
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    const options = { provider: "google", epoch: 0 } as const;
+    const first = await signSession(env, userId, start, options);
+    const fixed = await signSession(env, userId, start, {
+      ...options,
+      maxAgeS: 86400,
+    });
+    vi.setSystemTime(start + day);
+    expect((await call(R.me, fixed)).status).toBe(401);
+    vi.setSystemTime(start + 29 * day);
+    const renewed = refreshed(await call(R.me, first));
+    if (!renewed) throw new Error("Missing session cookie");
+    vi.setSystemTime(start + 30 * day);
+    expect((await call(R.me, first)).status).toBe(401);
+    expect((await call(R.me, renewed)).status).toBe(200);
+    vi.setSystemTime(start + 59 * day);
+    expect((await call(R.me, renewed)).status).toBe(401);
   });
 });
 
