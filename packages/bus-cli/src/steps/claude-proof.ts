@@ -504,9 +504,13 @@ export function uninstallProof(io: ProofIo, busHome?: string): boolean {
     ];
     if (proof.proxy) {
       const entryPath = path.slice(0, -1);
-      if (
-        isDeepStrictEqual(jsoncValue(t.text, entryPath), proof.proxy.installed)
-      ) {
+      let entry: unknown;
+      try {
+        entry = jsoncValue(t.text, entryPath);
+      } catch {
+        continue;
+      }
+      if (isDeepStrictEqual(entry, proof.proxy.installed)) {
         t.text =
           proof.proxy.before === null
             ? removeJsoncValue(t.text, entryPath)

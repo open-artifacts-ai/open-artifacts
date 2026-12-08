@@ -453,6 +453,9 @@ export function installAgyEntries(
             Object.entries(e).filter(
               ([k]) =>
                 ![
+                  "type",
+                  "transport",
+                  "oauth",
                   "serverUrl",
                   "url",
                   "headers",

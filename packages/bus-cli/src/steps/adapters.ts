@@ -52,6 +52,7 @@ import {
 } from "@oa/bus-daemon";
 import { habitsOff } from "@oa/bus-ipc";
 import { hostSlug } from "@oa/shared/secrets";
+import { requireHubOrigin } from "../machine.ts";
 import { withAgyConfigLock } from "./agy-config-lock.ts";
 import {
   type AgyEntryIo,
@@ -803,7 +804,7 @@ export const agyTargets = (
   const out: AgyTarget[] = [];
   const origin = (hub: string) => {
     try {
-      return new URL(hub).origin;
+      return requireHubOrigin(hub);
     } catch {
       return undefined;
     }
@@ -1019,7 +1020,8 @@ async function piEntry(deps: AdapterDeps, notes: string[]) {
   if (deps.hub === undefined) return;
   try {
     const io = piEntryIo(deps);
-    const name = pendingEntry(io, deps.hub);
+    const origin = requireHubOrigin(deps.hub);
+    const name = pendingEntry(io, origin);
     if (name === undefined) return;
     // omp may read this same folder, and has no registerMcpServer: it would lose its tools.
     if (sharedFile(deps) && hasOmp(deps)) {
@@ -1039,7 +1041,7 @@ async function piEntry(deps: AdapterDeps, notes: string[]) {
       );
       return;
     }
-    moveEntry(io, deps.hub);
+    moveEntry(io, origin);
   } catch (e) {
     notes.push(
       `could not set up the Open Artifacts entry in Pi's mcp.json: ${e instanceof Error ? e.message : String(e)}`,
@@ -1056,7 +1058,7 @@ function ompOrigin(deps: AdapterDeps, notes: string[]) {
   try {
     writeAtomic(
       paths(deps).ompOrigin,
-      `${JSON.stringify({ origin: new URL(deps.hub).origin })}\n`,
+      `${JSON.stringify({ origin: requireHubOrigin(deps.hub) })}\n`,
       0o600,
     );
   } catch (e) {
@@ -1104,7 +1106,7 @@ function opencodeV1Origin(deps: AdapterDeps, notes: string[]) {
   try {
     writeAtomic(
       paths(deps).opencodeV1Origin,
-      `${JSON.stringify({ origin: new URL(deps.hub).origin })}\n`,
+      `${JSON.stringify({ origin: requireHubOrigin(deps.hub) })}\n`,
       0o600,
     );
   } catch (e) {
@@ -1754,7 +1756,7 @@ export async function installAdapters(
   const signed = machineProxyOrigin(deps.busHome ?? join(deps.home, ".oa-bus"));
   const { done, absent, skipped } = await each(
     install,
-    signed ? { ...deps, hub: signed } : deps,
+    deps.hub === undefined && signed ? { ...deps, hub: signed } : deps,
     notes,
   );
   return {

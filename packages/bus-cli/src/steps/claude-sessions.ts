@@ -4,6 +4,7 @@ import type { StatusReply } from "@oa/bus-ipc";
 import { BUS_ROUTES } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "../context.ts";
 import { ago } from "../copy.ts";
+import { requireHubOrigin } from "../machine.ts";
 import { claudeConfigFile } from "./claude-proof.ts";
 import { safeText } from "./claude-proof-check.ts";
 import { isProxy } from "./machine-proxy.ts";
@@ -30,7 +31,7 @@ export type Line = {
 /** A hub address as its origin (ws as http); undefined when it is not a URL. */
 export function hubOrigin(hub: string): string | undefined {
   try {
-    return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+    return requireHubOrigin(hub);
   } catch {
     return undefined;
   }

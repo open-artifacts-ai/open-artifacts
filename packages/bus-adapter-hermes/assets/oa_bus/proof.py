@@ -61,6 +61,8 @@ def proof_servers():
         from hermes_constants import get_hermes_home
         file = get_hermes_home() / "config.yaml"
         servers = load_config().get("mcp_servers", {})
+        if not isinstance(servers, dict):
+            return ()
         return tuple(r["path"][1] for r in entries
                      if Path(r["file"]) == file and r["path"][:1] == ["mcp_servers"]
                      and servers.get(r["path"][1]) == r["installed"])

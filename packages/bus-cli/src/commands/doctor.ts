@@ -94,11 +94,8 @@ const HEALTHZ_TIMEOUT_MS = 10_000;
 const INSTANCE_KEY_MIN_VERSION = "0.218.0";
 
 const sameOrigin = (url: string, hub: string) => {
-  try {
-    return url === "" || new URL(url).origin === new URL(hub).origin;
-  } catch {
-    return false;
-  }
+  const origin = hubOrigin(hub);
+  return url === "" || (origin !== undefined && hubOrigin(url) === origin);
 };
 
 const skipDeps = (ctx: Ctx) => ({
@@ -178,12 +175,8 @@ function ago(ms: number): string {
  * `codex_call_linked` for the entry, else that it links on its first call.
  */
 function codexLinkLines(ctx: Ctx, hub: string): void {
-  let origin: string;
-  try {
-    origin = new URL(hub).origin;
-  } catch {
-    return;
-  }
+  const origin = hubOrigin(hub);
+  if (!origin) return;
   const names = codexOaEntries(ctx.home, origin);
   if (names.length === 0) return;
   let tail = "";

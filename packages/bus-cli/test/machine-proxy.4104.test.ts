@@ -1,10 +1,12 @@
 import {
   chmodSync,
   cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +24,10 @@ import {
 } from "../src/steps/adapters.ts";
 import { freehandConfigFile } from "../src/steps/freehand.ts";
 import { openclawPluginDir } from "../src/steps/openclaw.ts";
+import {
+  installPluginProxy,
+  restorePluginProxy,
+} from "../src/steps/plugin-proxy.ts";
 
 const put = (path: string, data: string) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -106,7 +112,7 @@ it.each(["http", "fresh", "legacy"])(
       for (const [file, keys] of files) {
         const http = (url: string) =>
           file === p.agyMcp
-            ? { serverUrl: url }
+            ? { serverUrl: url, type: "http", transport: "http", oauth: {} }
             : file.includes("opencode") || file.includes("cyberstrike")
               ? { type: "remote", url }
               : { url };
@@ -116,7 +122,7 @@ it.each(["http", "fresh", "legacy"])(
           (file === p.agyMcp || file === p.opencodeConfigs[0])
         ) {
           const argv = [
-            ...deps.busBin,
+            ...(file === p.agyMcp ? deps.busBin : ["/old/oa-bus"]),
             "mcp-proxy",
             "--instance",
             origin,
@@ -150,6 +156,11 @@ it.each(["http", "fresh", "legacy"])(
           ),
         );
       }
+      const hermesFile = join(home, ".hermes", "config.yaml");
+      const dotfile = join(home, "dotfiles", "hermes.yaml");
+      put(dotfile, read(hermesFile));
+      rmSync(hermesFile);
+      symlinkSync(dotfile, hermesFile);
       const original = files.map(([f]) => yaml(read(f)));
       const codex =
         `[mcp_servers.secondary]\nurl = "${other.url}"\n` +
@@ -188,6 +199,16 @@ it.each(["http", "fresh", "legacy"])(
           const entries = keys.reduce((d, k) => d[k], yaml(read(file)));
           const entry = entries["open-artifacts"];
           expect(entry, file).toBeDefined();
+          if (file === p.agyMcp) {
+            for (const key of ["type", "transport", "oauth"])
+              expect(entry).not.toHaveProperty(key);
+          }
+          if (file === hermesFile) {
+            expect(lstatSync(hermesFile).isSymbolicLink()).toBe(true);
+            expect(yaml(read(dotfile)).mcp_servers["open-artifacts"]).toEqual(
+              entry,
+            );
+          }
           expect(
             Array.isArray(entry.command)
               ? entry.command
@@ -221,6 +242,7 @@ it.each(["http", "fresh", "legacy"])(
         ).toEqual(cx["open-artifacts"]?.args);
       }
       expect((await uninstallAdapters(deps)).skipped).toEqual([]);
+      expect(lstatSync(hermesFile).isSymbolicLink()).toBe(true);
       files.forEach(([file, keys], i) => {
         const entries = keys.reduce((d, k) => d[k], yaml(read(file)));
         expect(entries["open-artifacts"]).toEqual(
@@ -236,3 +258,80 @@ it.each(["http", "fresh", "legacy"])(
     }
   },
 );
+
+it.each([
+  "mcp_servers:\n",
+  "mcp_servers: {alias: {command: /previous/oa-bus, args: [mcp-artifacts, --instance, https://primary.test], timeout: 15}}",
+  "mcp_servers: {alias: {url: 'https://primary.test/mcp'}}\n",
+])(
+  "upgrades a Hermes proxy in place and restores its first configuration (%s)",
+  (source) => {
+    const home = mkdtempSync(join(tmpdir(), "oa-proxy-upgrade-"));
+    try {
+      const file = join(home, "config.yaml");
+      const record = join(home, "journal.json");
+      put(file, source);
+      const options = {
+        files: [file],
+        record,
+        format: "hermes" as const,
+        origin,
+        busBin: ["/old/oa-bus"],
+        write: put,
+      };
+      expect(installPluginProxy(options)).toBe(true);
+      const entries = yaml(read(file)).mcp_servers;
+      const name = source.includes("alias") ? "alias" : "open-artifacts";
+      Object.assign(entries[name], { timeout: 42, enabled: true });
+      put(file, JSON.stringify({ mcp_servers: entries }));
+      expect(installPluginProxy(options)).toBe(true);
+      expect(JSON.parse(read(record))[0].installed).toEqual(entries[name]);
+      expect(installPluginProxy(options)).toBe(false);
+      expect(installPluginProxy({ ...options, busBin: ["/new/oa-bus"] })).toBe(
+        true,
+      );
+      expect(yaml(read(file)).mcp_servers).toEqual({
+        [name]: { ...entries[name], command: "/new/oa-bus" },
+      });
+      expect(restorePluginProxy(record, "hermes", put)).toBe(true);
+      expect(yaml(read(file))).toEqual(yaml(source));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("uses the explicit hub when the private machine credential belongs to another instance", async () => {
+  const home = mkdtempSync(join(tmpdir(), "oa-hub-mismatch-"));
+  try {
+    const deps: AdapterDeps = {
+      home,
+      hub: "wss://secondary.test/api/bus/ws",
+      env: {},
+      isolated: true,
+      busBin: ["oa-bus"],
+      assets: { pi: "pi", opencodePlugin: "js" },
+      which: (cmd) => cmd === "omp",
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    };
+    const machine = join(home, ".oa-bus", "machine.json");
+    put(
+      machine,
+      JSON.stringify({
+        hub: origin,
+        label: "test",
+        machine_token: "oa_machine_test",
+      }),
+    );
+    chmodSync(machine, 0o600);
+    const file = join(ompAgentDir(home, {}), "mcp.json");
+    put(file, JSON.stringify({ mcpServers: { primary: direct } }));
+    expect((await installAdapters(deps)).skipped).toEqual([]);
+    expect(JSON.parse(read(paths(deps).ompOrigin))).toEqual({
+      origin: "https://secondary.test",
+    });
+    expect(JSON.parse(read(file)).mcpServers.primary).toEqual(direct);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -26,6 +26,7 @@ type RecordEntry = {
   original: unknown;
   installed: Doc;
   parents: Path[];
+  nullParent?: boolean;
 };
 type Write = (file: string, text: string, mode?: number) => void;
 const object = (v: unknown): v is Doc =>
@@ -49,7 +50,12 @@ function config(file: string, format: Format) {
     set(path: Path, value: unknown) {
       if (yaml) {
         if (value === undefined) yaml.deleteIn(path);
-        else yaml.setIn(path, value);
+        else {
+          const parent = path.slice(0, -1);
+          if (path.length > 1 && get(yaml.toJS(), parent) === null)
+            yaml.setIn(parent, yaml.createNode({}));
+          yaml.setIn(path, value);
+        }
       } else
         text =
           value === undefined
@@ -123,34 +129,30 @@ export function installPluginProxy(opts: {
     const bases = format === "nested" ? [base, ["mcp"]] : [base];
     for (const parent of bases) {
       const entries = get(c.doc, parent);
-      if (entries === undefined) continue;
+      if (entries === undefined || (format === "hermes" && entries === null))
+        continue;
       if (!object(entries))
         throw new Error(`Invalid MCP server map in ${file}`);
       for (const [name, e] of Object.entries(entries)) {
         names.add(name);
         if (!object(e)) continue;
-        if (
-          isDeepStrictEqual(e, want) ||
-          records.some(
-            (r) =>
-              r.file === file &&
-              isDeepStrictEqual(r.path, [...parent, name]) &&
-              isDeepStrictEqual(r.installed, e) &&
-              (array
-                ? isDeepStrictEqual(e.command, want.command)
-                : isDeepStrictEqual(e.args, want.args)),
-          )
-        ) {
-          matched = true;
-          continue;
-        }
-        const argv = Array.isArray(e.command) ? e.command : [];
+        const argv =
+          array && Array.isArray(e.command)
+            ? e.command
+            : typeof e.command === "string" && Array.isArray(e.args)
+              ? e.args
+              : [];
+        const proxy =
+          argv.at(-3) === "mcp-artifacts" &&
+          argv.at(-2) === "--instance" &&
+          argv.at(-1) === origin;
         const legacy =
+          array &&
+          argv.length >= 6 &&
           argv.at(-5) === "mcp-proxy" &&
           argv.at(-4) === "--instance" &&
           argv.at(-3) === origin &&
-          argv.at(-2) === "--token-file" &&
-          isDeepStrictEqual(argv.slice(0, -5), busBin);
+          argv.at(-2) === "--token-file";
         let remote = false;
         if (typeof e.url === "string") {
           try {
@@ -164,7 +166,7 @@ export function installPluginProxy(opts: {
               u.pathname.replace(/\/+$/, "") === "/mcp";
           } catch {}
         }
-        if (!remote && !legacy) continue;
+        if (!remote && !legacy && !proxy) continue;
         matched = true;
         if (
           e.enabled === false ||
@@ -175,29 +177,48 @@ export function installPluginProxy(opts: {
               busHome)
         )
           continue;
-        const kept = Object.fromEntries(
-          Object.entries(e).filter(
-            ([k]) =>
-              ![
-                "type",
-                "transport",
-                "url",
-                "headers",
-                "oauth",
-                "auth",
-                "command",
-                "environment",
-                "env",
-                "args",
-                "cwd",
-              ].includes(k),
-          ),
-        );
+        const installed = { ...e };
+        if (!proxy) {
+          for (const key of [
+            "type",
+            "transport",
+            "url",
+            "headers",
+            "oauth",
+            "auth",
+            "command",
+            "environment",
+            "env",
+            "args",
+            "cwd",
+          ])
+            delete installed[key];
+        }
+        Object.assign(installed, want);
+        const envKey = array ? "environment" : "env";
+        if (proxy && object(e[envKey])) {
+          const env = { ...e[envKey] };
+          delete env.OA_BUS_HOME;
+          Object.assign(env, want[envKey]);
+          if (Object.keys(env).length) installed[envKey] = env;
+          else delete installed[envKey];
+        }
+        const path = [...parent, name];
+        if (
+          isDeepStrictEqual(e, installed) &&
+          records.some(
+            (r) =>
+              r.file === file &&
+              isDeepStrictEqual(r.path, path) &&
+              isDeepStrictEqual(r.installed, installed),
+          )
+        )
+          continue;
         edits.push({
           file,
-          path: [...parent, name],
+          path,
           original: e,
-          installed: { ...kept, ...want },
+          installed,
         });
       }
     }
@@ -224,16 +245,21 @@ export function installPluginProxy(opts: {
       const prior = records.find(
         (r) => r.file === file && isDeepStrictEqual(r.path, edit.path),
       );
-      if (prior)
-        Object.assign(prior, {
-          original: edit.original,
-          installed: edit.installed,
+      if (prior) prior.installed = edit.installed;
+      else
+        records.push({
+          ...edit,
+          parents,
+          ...(format === "hermes" && get(c.doc, base) === null
+            ? { nullParent: true }
+            : {}),
         });
-      else records.push({ ...edit, parents });
-      c.set(edit.path, edit.installed);
+      if (!isDeepStrictEqual(edit.original, edit.installed))
+        c.set(edit.path, edit.installed);
     }
     write(record, JSON.stringify(records), 0o600);
-    write(file, c.text());
+    if (changes.some((e) => !isDeepStrictEqual(e.original, e.installed)))
+      write(file, c.text());
   }
   return edits.length > 0;
 }
@@ -249,6 +275,12 @@ export function restorePluginProxy(
     const c = config(r.file, format);
     if (!isDeepStrictEqual(get(c.doc, r.path), r.installed)) continue;
     c.set(r.path, r.original ?? undefined);
+    if (r.nullParent) {
+      const parent = r.path.slice(0, -1);
+      const entries = get(c.doc, parent);
+      if (object(entries) && Object.keys(entries).length === 1)
+        c.set(parent, null);
+    }
     for (const path of r.parents) c.prune(path);
     write(r.file, c.text());
     changed = true;
