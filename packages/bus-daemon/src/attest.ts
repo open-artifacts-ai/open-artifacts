@@ -6,7 +6,14 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
@@ -17,8 +24,15 @@ import {
   procStartOf,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
-import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
 import {
+  ADAPTER_CAPS,
+  type Hello,
+  SPAWNED_SOURCES,
+  systemTool,
+} from "@oa/bus-ipc";
+import { cwdOfPid } from "./agy-procs.ts";
+import {
+  CODEX_REFUSALS,
   type CodexAttestor,
   codexAttestor,
   devParts,
@@ -33,12 +47,14 @@ import {
   defaultFreehandProcArgv,
   defaultFreehandProcUid,
   type FreeHandPersistentDeps,
+  type FreeHandProcUid,
   freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
   freehandSessionLockPath,
   freehandSessionsDir,
   freehandUidMatches,
+  linuxProcEnv,
   parseFreehandMcpDaemonArgv,
   readFreeHandSession,
   readFreeHandWebJson,
@@ -51,6 +67,7 @@ import {
   T3CODE_READ_TIMEOUT_MS,
   type T3CodeFetch,
   t3codeHome,
+  verifyT3CodeTokenForRuntime,
 } from "./liveness/t3code.ts";
 import {
   type AttachDeps,
@@ -104,6 +121,18 @@ export type AttestDeps = {
   t3codeFetch?: T3CodeFetch;
   /** Timeout for `t3_thread_read` attestation (ms). */
   t3codeReadTimeoutMs?: number;
+  /** Verifies that the T3 Code server PID is listening on its declared port. */
+  t3codeIsListeningOnPort?: (pid: number, port: number) => boolean | null;
+  /** Reads process start time for T3 Code server PID freshness checks. */
+  t3codeProcStart?: (pid: number) => string | null;
+  /** Reads process UID for T3 Code server PID ownership checks. */
+  t3codeProcUid?: (pid: number) => FreeHandProcUid | null;
+  /** Reads caller process environment (`T3CODE_THREAD_ID`) for thread binding. */
+  t3codeProcEnv?: (pid: number) => Record<string, string> | null;
+  /** Reads caller process working directory for workspace binding. */
+  t3codeProcCwd?: (pid: number) => string | null;
+  /** Platform override for T3 Code attestation tests. */
+  t3codePlatform?: NodeJS.Platform;
 };
 
 /**
@@ -169,10 +198,47 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
 
 const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
 
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isSameOrSubdir(candidate: string, root: string): boolean {
+  const canonCandidate = canonicalPath(candidate);
+  const canonRoot = canonicalPath(root);
+  if (canonCandidate === canonRoot) return true;
+  const rel = relative(canonRoot, canonCandidate);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
+  return inspectT3CodeRuntime(t3Home, {
+    isRunning: deps.isRunning ?? isRunning,
+    ...(deps.t3codeIsListeningOnPort !== undefined
+      ? { isListeningOnPort: deps.t3codeIsListeningOnPort }
+      : {}),
+    ...(deps.t3codeProcStart !== undefined
+      ? { procStart: deps.t3codeProcStart }
+      : deps.procStart !== undefined
+        ? { procStart: deps.procStart }
+        : {}),
+    ...(deps.t3codeProcUid !== undefined
+      ? { procUid: deps.t3codeProcUid }
+      : {}),
+    ...(deps.t3codePlatform !== undefined
+      ? { platform: deps.t3codePlatform }
+      : {}),
+  });
+}
+
 /**
  * Synchronous pre-check for T3 Code attestation: verifies `agent_ref` shape
- * (`t3code:<threadId>`), optional metadata consistency, and a live, valid
- * `<T3CODE_HOME>/userdata/server-runtime.json` (no TTY required).
+ * (`t3code:<threadId>`), optional metadata consistency, a live verified
+ * `<T3CODE_HOME>/userdata/server-runtime.json`, caller process ancestry under
+ * the T3 Code server PID, and caller `T3CODE_THREAD_ID` env binding.
  */
 export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   const threadId = parseT3CodeAgentRef(hello.agent_ref);
@@ -195,10 +261,20 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   ) {
     return { ok: false, reason: "T3 Code hello session_id mismatch" };
   }
+  if (hello.t3code?.provider === "codex" && !hello.codex) {
+    return {
+      ok: false,
+      reason: "T3 Code Codex hello is missing Codex identity metadata",
+    };
+  }
+  if (
+    hello.codex?.thread_source &&
+    SPAWNED_SOURCES.has(hello.codex.thread_source)
+  ) {
+    return { ok: false, reason: CODEX_REFUSALS.subagent };
+  }
   const t3Home = deps.t3codeHome ?? t3codeHome();
-  const runtime = inspectT3CodeRuntime(t3Home, {
-    isRunning: deps.isRunning ?? isRunning,
-  });
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
   if (runtime.state === "none") {
     return {
       ok: false,
@@ -214,14 +290,44 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   if (runtime.state === "invalid") {
     return { ok: false, reason: runtime.reason };
   }
+
+  const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
+  if (!chain.includes(runtime.runtime.pid)) {
+    return {
+      ok: false,
+      reason: "caller is not a descendant of the T3 Code server process",
+    };
+  }
+
+  const platform = deps.t3codePlatform ?? process.platform;
+  const readEnv =
+    deps.t3codeProcEnv ??
+    ((pid: number) => (platform === "linux" ? linuxProcEnv(pid) : null));
+  const callerEnv = readEnv(hello.pid);
+  if (callerEnv !== null) {
+    if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
+      return {
+        ok: false,
+        reason:
+          "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+      };
+    }
+  } else if (platform === "linux") {
+    return {
+      ok: false,
+      reason: "could not verify caller process T3CODE_THREAD_ID environment",
+    };
+  }
+
   return { ok: true, pid: runtime.runtime.pid };
 }
 
 /**
- * Full async T3 Code attestation: verifies the live T3 server PID from
- * `server-runtime.json`, reads the mode-`0600` bearer token, and proves the
- * thread exists and is live via `t3_thread_read` (also returning its title and
- * cwd/worktreePath when provided). No TTY required.
+ * Full async T3 Code attestation: verifies the live T3 server PID and listening
+ * port from `server-runtime.json`, caller process ancestry and env binding,
+ * origin/instance-bound mode-`0600` bearer token, Codex subagent checks when
+ * running under Codex, and explicit thread match + workspace binding via
+ * `t3_thread_read`. No TTY required.
  */
 export async function attestT3Code(
   hello: Hello,
@@ -239,11 +345,38 @@ export async function attestT3Code(
   }
 
   const t3Home = deps.t3codeHome ?? t3codeHome();
-  const runtime = inspectT3CodeRuntime(t3Home, {
-    isRunning: deps.isRunning ?? isRunning,
-  });
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
   if (runtime.state !== "ok") {
-    return { ok: false, reason: "T3 Code server is not running" };
+    return {
+      ok: false,
+      reason:
+        runtime.state === "invalid"
+          ? runtime.reason
+          : "T3 Code server is not running",
+    };
+  }
+
+  // Preserve full daemon Codex subagent & call attestation even under T3 Code.
+  if (hello.t3code?.provider === "codex" || hello.codex !== undefined) {
+    if (!hello.codex) {
+      return {
+        ok: false,
+        reason: "T3 Code Codex hello is missing Codex identity metadata",
+      };
+    }
+    let codexCheck = deps.codex;
+    if (!codexCheck) {
+      defaultCodex ??= codexAttestor();
+      codexCheck = defaultCodex;
+    }
+    const cxAttest = await codexCheck.attest({
+      ...hello,
+      kind: "codex",
+      agent_ref: hello.codex.thread_id,
+    });
+    if (!cxAttest.ok) {
+      return { ok: false, reason: cxAttest.reason };
+    }
   }
 
   const busHomeDir = deps.t3codeBusHome ?? defaultBusHome();
@@ -257,9 +390,18 @@ export async function attestT3Code(
           : tokenInfo.reason,
     };
   }
+  const binding = verifyT3CodeTokenForRuntime(
+    tokenInfo.record,
+    runtime.runtime,
+    t3Home,
+  );
+  if (!binding.ok) {
+    return { ok: false, reason: binding.reason };
+  }
 
   const read = await readT3CodeThread({
     runtime: runtime.runtime,
+    expectedOrigin: tokenInfo.record.origin,
     token: tokenInfo.record.token,
     threadId,
     timeoutMs: deps.t3codeReadTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
@@ -277,7 +419,7 @@ export async function attestT3Code(
     }
     return {
       ok: false,
-      reason: `could not verify T3 Code thread via t3_thread_read: ${read.message}`,
+      reason: `could not verify T3 Code thread via t3_thread_read (${read.kind})`,
     };
   }
 
@@ -289,6 +431,23 @@ export async function attestT3Code(
       ok: false,
       reason: `T3 Code thread is ${read.thread.status}`,
     };
+  }
+
+  if (read.thread.cwd) {
+    if (hello.cwd && !isSameOrSubdir(hello.cwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason:
+          "caller working directory does not match T3 Code thread workspace",
+      };
+    }
+    const osCwd = (deps.t3codeProcCwd ?? cwdOfPid)(hello.pid);
+    if (osCwd !== null && !isSameOrSubdir(osCwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason: "caller process cwd does not match T3 Code thread workspace",
+      };
+    }
   }
 
   return {

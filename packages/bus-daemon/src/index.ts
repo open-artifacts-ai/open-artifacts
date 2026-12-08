@@ -616,7 +616,14 @@ export type DaemonDeps = {
     /** OS inspection seams for detached `freehand mcp _daemon` verification. */
     persistent?: FreeHandPersistentDeps;
   };
-  t3code?: T3CodeTransportDeps;
+  t3code?: T3CodeTransportDeps & {
+    /** Seam for walking caller process ancestry during T3 Code attestation. */
+    ancestors?: (pid: number) => number[];
+    /** Seam for reading caller process environment (`T3CODE_THREAD_ID`). */
+    procEnv?: (pid: number) => Record<string, string> | null;
+    /** Seam for reading caller process working directory. */
+    procCwd?: (pid: number) => string | null;
+  };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
    * a connection (its hook says hello once, its MCP server per tool call).
@@ -4491,6 +4498,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
       return { ok: true };
     },
+    onCancelLaunch: (req) => ({
+      removed: pendingLaunches.cancel({
+        mode: req.mode,
+        kind: req.kind,
+        roleName: req.role_name,
+        cwd: req.cwd,
+        ...(req.replaces_ref !== undefined
+          ? { replacesRef: req.replaces_ref }
+          : {}),
+      }),
+    }),
     // #1822: `oa-bus mcp-proof` names the Claude process it runs under. The pid
     // in the request is the caller's claim, not attested (no peer credentials):
     // any process of this OS user can bind. The owner accepted that. What the
@@ -4852,8 +4870,28 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   t3codeBusHome: deps.t3code?.busHome ?? home(),
                   t3codeFetch: deps.t3code?.fetch,
                   t3codeReadTimeoutMs: deps.t3code?.readTimeoutMs,
+                  ancestors: deps.t3code?.ancestors ?? oc.ancestors,
+                  codex: codexCheck,
                   ...(deps.t3code?.isRunning !== undefined
                     ? { isRunning: deps.t3code.isRunning }
+                    : {}),
+                  ...(deps.t3code?.isListeningOnPort !== undefined
+                    ? { t3codeIsListeningOnPort: deps.t3code.isListeningOnPort }
+                    : {}),
+                  ...(deps.t3code?.procStart !== undefined
+                    ? { t3codeProcStart: deps.t3code.procStart }
+                    : {}),
+                  ...(deps.t3code?.procUid !== undefined
+                    ? { t3codeProcUid: deps.t3code.procUid }
+                    : {}),
+                  ...(deps.t3code?.procEnv !== undefined
+                    ? { t3codeProcEnv: deps.t3code.procEnv }
+                    : {}),
+                  ...(deps.t3code?.procCwd !== undefined
+                    ? { t3codeProcCwd: deps.t3code.procCwd }
+                    : {}),
+                  ...(deps.t3code?.platform !== undefined
+                    ? { t3codePlatform: deps.t3code.platform }
                     : {}),
                 })
               : attest(h, {
@@ -5032,7 +5070,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           const t3Running = deps.t3code?.isRunning ?? isRunning;
           const t3Runtime = inspectT3CodeRuntime(
             deps.t3code?.t3codeHome ?? t3codeHome(),
-            { isRunning: t3Running },
+            { ...deps.t3code, isRunning: t3Running },
           );
           if (
             !t3Running(prev.pid) ||
@@ -7278,7 +7316,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     const t3Running = deps.t3code?.isRunning ?? isRunning;
     const t3Runtime = inspectT3CodeRuntime(
       deps.t3code?.t3codeHome ?? t3codeHome(),
-      { isRunning: t3Running },
+      { ...deps.t3code, isRunning: t3Running },
     );
     let closed = false;
     for (const a of agents.all()) {

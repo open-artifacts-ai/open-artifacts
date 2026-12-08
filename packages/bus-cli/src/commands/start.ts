@@ -4,6 +4,7 @@ import {
   inspectT3CodeRuntime,
   inspectT3CodeToken,
   launchT3CodeThread,
+  verifyT3CodeTokenForRuntime,
 } from "@oa/bus-daemon";
 import type { StartableKind } from "@oa/bus-ipc";
 import { BusNameSchema } from "@oa/bus-protocol";
@@ -12,6 +13,7 @@ import { kindLabel } from "../copy.ts";
 import { launchTerminalTab, type TabLaunchSpec } from "../launcher.ts";
 import { t3codeHome } from "../steps/t3code.ts";
 import {
+  cancelLocalLaunch,
   explainDaemonError,
   queryRestoreState,
   registerLocalLaunch,
@@ -163,12 +165,25 @@ export async function executeStart(
         error: `Could not launch T3 Code thread: ${tokenInfo.state === "none" ? `T3 Code session token is missing; run ${ctx.busCmd} install` : tokenInfo.reason}.`,
       };
     }
-    const reg = await registerLocalLaunch(ctx, {
-      mode: "start",
+    const binding = verifyT3CodeTokenForRuntime(
+      tokenInfo.record,
+      runtime.runtime,
+      t3Home,
+    );
+    if (!binding.ok) {
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${binding.reason}.`,
+      };
+    }
+    const launchReq = {
+      mode: "start" as const,
       kind,
       roleName,
       cwd: folder,
-    });
+    };
+    const reg = await registerLocalLaunch(ctx, launchReq);
     if (!reg.ok) {
       if (reg.reason === "role_exists") {
         return {
@@ -183,24 +198,43 @@ export async function executeStart(
         error: `Could not start ${roleName} (${reg.reason ?? "error"}).`,
       };
     }
-    const launched = await launchT3CodeThread({
-      runtime: runtime.runtime,
-      token: tokenInfo.record.token,
-      cwd: folder,
-      title: roleName,
-      message: firstMessage,
-      fetch: async (url, init) => {
-        const res = await ctx.fetch(url, init);
-        return {
-          ok: res.ok,
-          status: res.status,
-          type: res.type,
-          headers: res.headers,
-          text: () => res.text(),
-        };
-      },
-    });
+    const rollbackReservation = async () => {
+      try {
+        await cancelLocalLaunch(ctx, launchReq);
+      } catch {
+        // Best effort: older daemons may not support cancel_launch.
+      }
+    };
+    let launched: Awaited<ReturnType<typeof launchT3CodeThread>>;
+    try {
+      launched = await launchT3CodeThread({
+        runtime: runtime.runtime,
+        expectedOrigin: tokenInfo.record.origin,
+        token: tokenInfo.record.token,
+        cwd: folder,
+        title: roleName,
+        message: firstMessage,
+        fetch: async (url, init) => {
+          const res = await ctx.fetch(url, init);
+          return {
+            ok: res.ok,
+            status: res.status,
+            type: res.type,
+            headers: res.headers,
+            text: () => res.text(),
+          };
+        },
+      });
+    } catch (e) {
+      await rollbackReservation();
+      return {
+        ok: false,
+        reason: "failed",
+        error: `Could not launch T3 Code thread: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
     if (!launched.ok) {
+      await rollbackReservation();
       return {
         ok: false,
         reason: "failed",

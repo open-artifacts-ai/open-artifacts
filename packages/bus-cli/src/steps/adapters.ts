@@ -215,6 +215,8 @@ export type AdapterDeps = {
   exec: Exec;
   /** Optional HTTP client seam (used by T3 Code token verification & OAuth fallback). */
   fetch?: typeof fetch;
+  /** Optional interactive browser opener (used by T3 Code PKCE OAuth fallback). */
+  openBrowser?: (url: string) => Promise<boolean>;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -1510,6 +1512,7 @@ const install: Record<Harness, Step> = {
       which: deps.which,
       exec: deps.exec,
       fetch: deps.fetch,
+      openBrowser: deps.openBrowser,
     });
     notes.push(...r.notes);
     if (!r.ok) throw new Error(r.notes[0] ?? "Could not issue T3 Code token");

@@ -38,6 +38,18 @@ const put = (path: string, data: string) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, data);
 };
+const TEN_HARNESS_BINS = new Set([
+  "claude",
+  "codex",
+  "agy",
+  "opencode",
+  "pi",
+  "omp",
+  "cyberstrike",
+  "freehand",
+  "hermes",
+  "openclaw",
+]);
 const origin = "https://primary.test";
 const other = { url: "https://secondary.test/mcp" };
 const direct = { url: `${origin}/mcp` };
@@ -81,7 +93,7 @@ it.each([
         hermes,
         openclaw,
       },
-      which: () => true,
+      which: (cmd) => TEN_HARNESS_BINS.has(cmd),
       exec: async (cmd, args) => {
         // Exercise the file fallback so doctor can inspect the wired Claude entry.
         if (cmd === "claude") return { code: 1, stdout: "", stderr: "no CLI" };

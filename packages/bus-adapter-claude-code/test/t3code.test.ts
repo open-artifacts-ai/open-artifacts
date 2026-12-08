@@ -1,8 +1,20 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { DaemonClient, Hello } from "@oa/bus-ipc";
 import { describe, expect, it, vi } from "vitest";
-import { antigravityServer } from "../src/antigravity.ts";
+import {
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_NOT_JOINED,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
+  antigravityServer,
+  NOT_UNDER_AGY,
+  writeAgyConversation,
+} from "../src/antigravity.ts";
 import {
   codexServer,
   detectT3CodeThread,
@@ -170,27 +182,41 @@ describe("T3 Code thread detection & identity", () => {
     expect(JSON.stringify(err.content)).toContain("T3CODE_THREAD_ID");
   });
 
-  it("codexServer, antigravityServer, and freehandServer detect T3CODE_THREAD_ID and carry provider metadata", async () => {
+  it("codexServer preserves full identity, thread pinning, and subagent checks under T3CODE_THREAD_ID", async () => {
     const codexHellos: Hello[] = [];
     const codex = codexServer({
       env: () => ({ T3CODE_THREAD_ID: "thr-codex-1" }),
       cwd: () => "/work/codex",
       pid: 1111,
+      ppid: 1110,
       connect: async (h) => {
         codexHellos.push(h);
         return fakeClient();
       },
     });
-    const codexRes = await callMcpTool(codex, "self");
-    expect(codexRes.isError).not.toBe(true);
-    expect(codexHellos[0]).toMatchObject({
-      kind: "t3code",
-      agent_ref: "t3code:thr-codex-1",
-      cwd: "/work/codex",
-      t3code: { thread_id: "thr-codex-1", provider: "codex" },
-    });
 
-    // Codex subagents running inside a T3 Code thread are still refused.
+    // Missing Codex identity metadata is refused even when T3CODE_THREAD_ID is set.
+    const missingMetaRes = await callMcpTool(codex, "self");
+    expect(missingMetaRes.isError).toBe(true);
+    expect(codexHellos).toHaveLength(0);
+
+    // Inconsistent threadId vs turn metadata thread_id is refused.
+    const mismatchedRes = await callMcpTool(
+      codex,
+      "self",
+      {},
+      {
+        threadId: "cx-1",
+        callId: "call_12345678",
+        [TURN_META]: {
+          thread_id: "cx-other",
+        },
+      },
+    );
+    expect(mismatchedRes.isError).toBe(true);
+    expect(codexHellos).toHaveLength(0);
+
+    // Codex subagents running inside a T3 Code thread are refused.
     const subRes = await callMcpTool(
       codex,
       "self",
@@ -206,27 +232,181 @@ describe("T3 Code thread detection & identity", () => {
     );
     expect(subRes.isError).toBe(true);
     expect(JSON.stringify(subRes.content)).toContain(SUBAGENT_REFUSAL);
+    expect(codexHellos).toHaveLength(0);
 
-    const agyHellos: Hello[] = [];
-    const agy = antigravityServer({
-      env: () => ({ T3CODE_THREAD_ID: "thr-agy-1" }),
-      pid: () => 2222,
-      cwd: () => "/work/agy",
-      busHome: () => "/tmp/nonexistent",
-      procStart: () => null,
-      connect: async (h) => {
-        agyHellos.push(h);
-        return fakeClient();
+    // Valid main Codex call carries both t3code and full codex metadata for daemon subagent attestation.
+    const codexRes = await callMcpTool(
+      codex,
+      "self",
+      {},
+      {
+        threadId: "cx-main-1",
+        callId: "call_main_01",
+        [TURN_META]: {
+          thread_id: "cx-main-1",
+          cwd: "/work/codex",
+        },
       },
-    });
-    const agyRes = await callMcpTool(agy, "self");
-    expect(agyRes.isError).not.toBe(true);
-    expect(agyHellos[0]).toMatchObject({
+    );
+    expect(codexRes.isError).not.toBe(true);
+    expect(codexHellos).toHaveLength(1);
+    expect(codexHellos[0]).toMatchObject({
       kind: "t3code",
-      agent_ref: "t3code:thr-agy-1",
-      t3code: { thread_id: "thr-agy-1", provider: "antigravity" },
+      agent_ref: "t3code:thr-codex-1",
+      cwd: "/work/codex",
+      codex: {
+        thread_id: "cx-main-1",
+        call_id: "call_main_01",
+        ppid: 1110,
+      },
+      t3code: { thread_id: "thr-codex-1", provider: "codex" },
     });
 
+    // A second Codex thread on the same MCP server process is refused (thread pinning preserved).
+    const otherThreadRes = await callMcpTool(
+      codex,
+      "self",
+      {},
+      {
+        threadId: "cx-other-2",
+        callId: "call_other_02",
+        [TURN_META]: {
+          thread_id: "cx-other-2",
+          cwd: "/work/codex",
+        },
+      },
+    );
+    expect(otherThreadRes.isError).toBe(true);
+    expect(JSON.stringify(otherThreadRes.content)).toContain("cx-main-1");
+    expect(codexHellos).toHaveLength(1);
+  });
+
+  it("antigravityServer preserves full conversation and subagent refusals under T3CODE_THREAD_ID", async () => {
+    const busDir = mkdtempSync(join(tmpdir(), "oa-t3-agy-"));
+    try {
+      const agyPid = 4444;
+      const procStart = "Tue Dec  8 21:00:00 2026";
+      writeAgyConversation(
+        busDir,
+        {
+          pid: agyPid,
+          procStart,
+          conversationId: "conv-parent",
+          cwd: "/work/agy",
+        },
+        () => true,
+      );
+
+      const agyHellos: Hello[] = [];
+      const agy = antigravityServer({
+        env: () => ({ T3CODE_THREAD_ID: "thr-agy-1" }),
+        pid: () => 2222,
+        ppid: agyPid,
+        proc: (p) => (p === agyPid ? { ppid: 1, name: "/usr/bin/agy" } : null),
+        cwd: () => "/work/agy",
+        busHome: () => busDir,
+        procStart: (p) => (p === agyPid ? procStart : null),
+        connect: async (h) => {
+          agyHellos.push(h);
+          return fakeClient();
+        },
+      });
+
+      // Main joined conversation succeeds and identifies as t3code:<threadId>.
+      const mainRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_CONVERSATION]: "conv-parent",
+          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+        },
+      );
+      expect(mainRes.isError).not.toBe(true);
+      expect(agyHellos).toHaveLength(1);
+      expect(agyHellos[0]).toMatchObject({
+        kind: "t3code",
+        agent_ref: "t3code:thr-agy-1",
+        cwd: "/work/agy",
+        t3code: { thread_id: "thr-agy-1", provider: "antigravity" },
+      });
+
+      // Child subagent (root_conversation_id !== conversation_id) is refused.
+      const subRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_CONVERSATION]: "conv-child",
+          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+        },
+      );
+      expect(subRes.isError).toBe(true);
+      expect(JSON.stringify(subRes.content)).toContain(AGY_SUBAGENT_REFUSAL);
+      expect(agyHellos).toHaveLength(1);
+
+      // root_conversation_id without conversation_id is refused.
+      const rootOnlyRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+        },
+      );
+      expect(rootOnlyRes.isError).toBe(true);
+      expect(JSON.stringify(rootOnlyRes.content)).toContain(AGY_UNATTRIBUTED);
+      expect(agyHellos).toHaveLength(1);
+
+      // Unjoined child conversation_id (even without root_conversation_id) is refused.
+      const unjoinedChildRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_CONVERSATION]: "conv-unjoined-child",
+        },
+      );
+      expect(unjoinedChildRes.isError).toBe(true);
+      expect(JSON.stringify(unjoinedChildRes.content)).toContain(
+        AGY_NOT_JOINED,
+      );
+      expect(agyHellos).toHaveLength(1);
+
+      // Multiple live conversations with omitted conversation_id fails closed.
+      writeAgyConversation(
+        busDir,
+        {
+          pid: agyPid,
+          procStart,
+          conversationId: "conv-second",
+          cwd: "/work/agy",
+        },
+        () => true,
+      );
+      const ambiguousRes = await callMcpTool(agy, "self");
+      expect(ambiguousRes.isError).toBe(true);
+      expect(JSON.stringify(ambiguousRes.content)).toContain(AGY_UNATTRIBUTED);
+      expect(agyHellos).toHaveLength(1);
+
+      // Process not under agy is refused even when T3CODE_THREAD_ID is set.
+      const nonAgy = antigravityServer({
+        env: () => ({ T3CODE_THREAD_ID: "thr-agy-1" }),
+        ppid: 9999,
+        proc: () => ({ ppid: 1, name: "bash" }),
+        busHome: () => busDir,
+        procStart: () => procStart,
+        connect: async () => fakeClient(),
+      });
+      const nonAgyRes = await callMcpTool(nonAgy, "self");
+      expect(nonAgyRes.isError).toBe(true);
+      expect(JSON.stringify(nonAgyRes.content)).toContain(NOT_UNDER_AGY);
+    } finally {
+      rmSync(busDir, { recursive: true, force: true });
+    }
+  });
+
+  it("freehandServer detects T3CODE_THREAD_ID and carries provider metadata", async () => {
     const fhHellos: Hello[] = [];
     const fh = freehandServer({
       env: () => ({ T3CODE_THREAD_ID: "thr-fh-1" }),
@@ -246,7 +426,7 @@ describe("T3 Code thread detection & identity", () => {
     });
   });
 
-  it("resolveArtifactsLinkSession attributes T3CODE_THREAD_ID calls to t3code:<threadId> and refuses subagents", async () => {
+  it("resolveArtifactsLinkSession attributes T3CODE_THREAD_ID calls to t3code:<threadId> and refuses subagents/invalid metadata", async () => {
     const kinds: string[] = [];
     const session = await resolveArtifactsLinkSession(
       {
@@ -276,8 +456,21 @@ describe("T3 Code thread detection & identity", () => {
       kind: "t3code",
       agent_ref: "t3code:thr-link-9",
       cwd: "/work/t3-wt",
+      codex: { thread_id: "cx-1", call_id: "call_12345678", ppid: 5554 },
       t3code: { thread_id: "thr-link-9", provider: "codex" },
     });
+
+    // Incomplete/inconsistent Codex metadata under T3 Code is refused.
+    const badCodex = await resolveArtifactsLinkSession(
+      { threadId: "cx-1" },
+      {
+        pid: 5555,
+        ppid: 5554,
+        cwd: "/work/t3-wt",
+        env: { T3CODE_THREAD_ID: "thr-link-9" },
+      },
+    );
+    expect(badCodex).toBeUndefined();
 
     // Subagent under Antigravity inside T3 Code is refused.
     const agySub = await resolveArtifactsLinkSession(

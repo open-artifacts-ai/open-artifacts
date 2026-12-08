@@ -113,6 +113,7 @@ export function t3codeHello(input: {
   provider?: string;
   title?: string;
   caps?: string[];
+  codex?: Hello["codex"];
 }): Hello | undefined {
   const threadId = parseT3CodeThreadId(input.threadId);
   if (!threadId) return undefined;
@@ -144,6 +145,7 @@ export function t3codeHello(input: {
     attest: {
       session_id: threadId,
     },
+    ...(input.codex ? { codex: input.codex } : {}),
     t3code: {
       thread_id: threadId,
       ...(provider ? { provider } : {}),

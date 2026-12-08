@@ -783,15 +783,29 @@ export async function resolveArtifactsLinkSession(
       metaRec !== undefined &&
       (Object.hasOwn(metaRec, "threadId") || Object.hasOwn(metaRec, TURN_META));
     const hasOpencodeMeta = carriesOpenCodeSession(metaRec);
+    if (Number(hasAgyMeta) + Number(hasCodexMeta) + Number(hasOpencodeMeta) > 1)
+      return undefined;
+    let codexPayload: Hello["codex"] | undefined;
+    let codexCwd: string | undefined;
     if (hasCodexMeta) {
+      if (!metaRec || !(TURN_META in metaRec)) return undefined;
       const call = codexCall(meta);
-      if ("refuse" in call && call.refuse.includes("subagent"))
-        return undefined;
-      if (!("refuse" in call) && EXEC_CALL.test(call.callId)) return undefined;
+      if ("refuse" in call) return undefined;
+      if (EXEC_CALL.test(call.callId)) return undefined;
+      codexCwd = call.cwd;
+      codexPayload = {
+        thread_id: call.threadId,
+        call_id: call.callId,
+        ppid,
+        ...(call.threadSource ? { thread_source: call.threadSource } : {}),
+        ...(call.itemId ? { item_id: call.itemId } : {}),
+        ...(call.turnId ? { turn_id: call.turnId } : {}),
+      };
     }
     if (hasAgyMeta && metaRec) {
       const hasRoot = Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION);
       const named = metaRec[AGY_META_CONVERSATION];
+      if (named !== undefined && !isAgyConversationId(named)) return undefined;
       if (hasRoot) {
         if (typeof named !== "string") return undefined;
         const root = metaRec[AGY_META_ROOT_CONVERSATION];
@@ -808,16 +822,13 @@ export async function resolveArtifactsLinkSession(
             (discoverFreeHandSession(env, deps.userHome ?? homedir())
               ? "freehand"
               : undefined);
-    const codexCwd =
-      hasCodexMeta && !("refuse" in codexCall(meta))
-        ? (codexCall(meta) as { cwd?: string }).cwd
-        : undefined;
     const hello = t3codeHello({
       threadId: t3.threadId,
       pid,
       cwd: codexCwd ?? cwd,
       provider,
       caps: PROXY_LINK_CAPS,
+      ...(codexPayload ? { codex: codexPayload } : {}),
     });
     if (hello) {
       deps.onKind?.("t3code");

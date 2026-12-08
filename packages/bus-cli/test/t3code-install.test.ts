@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -67,7 +68,7 @@ function writeRuntime(t3Home: string, port: number, pid = process.pid): void {
       pid,
       port,
       origin: `http://127.0.0.1:${port}`,
-      startedAt: "2026-12-08T21:00:00Z",
+      startedAt: new Date().toISOString(),
     }),
     { mode: 0o600 },
   );
@@ -157,35 +158,125 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(inspectT3CodeToken(busHome).state).toBe("none");
   });
 
-  it("falls back to loopback MCP OAuth when t3 CLI is absent, and rejects non-loopback OAuth endpoints", async () => {
+  it("hasT3Code requires T3CODE_HOME to be a directory, not a regular file", () => {
+    const home = makeTmp("oa-t3-dircheck-");
+    const regularFile = join(home, "not-a-dir");
+    writeFileSync(regularFile, "plain file");
+    expect(
+      hasT3Code({
+        home,
+        which: () => false,
+        env: { T3CODE_HOME: regularFile },
+      }),
+    ).toBe(false);
+
+    const realDir = join(home, "real-t3-dir");
+    mkdirSync(realDir, { recursive: true });
+    expect(
+      hasT3Code({
+        home,
+        which: () => false,
+        env: { T3CODE_HOME: realDir },
+      }),
+    ).toBe(true);
+  });
+
+  it("falls back to interactive loopback PKCE authorization_code OAuth matching T3 contract, fails cleanly headless, and blocks non-loopback endpoints", async () => {
     const home = makeTmp("oa-t3-oauth-home-");
     const busHome = join(home, ".oa-bus");
     const t3Home = join(home, ".t3");
-    const oauthToken = "t3_oauth_loopback_tok";
+    const oauthToken = "t3_oauth_loopback_pkce_tok";
 
-    const srv = await startMockServer((req, _body, res) => {
+    let registeredClientId = "";
+    let registeredRedirectUri = "";
+    let issuedCode = "";
+    let expectedChallenge = "";
+    let sawClientCredentials = false;
+
+    const srv = await startMockServer((req, body, res) => {
       const origin = `http://127.0.0.1:${srv.port}`;
-      if (req.url === "/.well-known/oauth-authorization-server") {
+      const u = new URL(req.url ?? "/", origin);
+      if (u.pathname === "/.well-known/oauth-authorization-server") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
+            authorization_endpoint: `${origin}/oauth/authorize`,
             token_endpoint: `${origin}/oauth/token`,
             registration_endpoint: `${origin}/oauth/register`,
+            grant_types_supported: ["authorization_code"],
+            code_challenge_methods_supported: ["S256"],
           }),
         );
         return;
       }
-      if (req.url === "/oauth/register") {
-        res.writeHead(200, { "content-type": "application/json" });
+      if (u.pathname === "/oauth/register") {
+        const reg = JSON.parse(body) as {
+          grant_types?: string[];
+          response_types?: string[];
+          token_endpoint_auth_method?: string;
+          redirect_uris?: string[];
+        };
+        if (
+          reg.grant_types?.includes("client_credentials") ||
+          reg.token_endpoint_auth_method !== "none"
+        ) {
+          sawClientCredentials = true;
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "invalid_client_metadata" }));
+          return;
+        }
+        expect(reg.grant_types).toEqual(["authorization_code"]);
+        expect(reg.response_types).toEqual(["code"]);
+        expect(reg.token_endpoint_auth_method).toBe("none");
+        expect(reg.redirect_uris).toHaveLength(1);
+        expect(reg.redirect_uris?.[0]).toMatch(
+          /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
+        );
+        registeredClientId = "t3-public-pkce-client";
+        registeredRedirectUri = reg.redirect_uris?.[0] ?? "";
+        res.writeHead(201, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
-            client_id: "oa-bus-client",
-            client_secret: "oa-bus-secret",
+            client_id: registeredClientId,
+            token_endpoint_auth_method: "none",
           }),
         );
         return;
       }
-      if (req.url === "/oauth/token") {
+      if (u.pathname === "/oauth/authorize") {
+        expect(u.searchParams.get("response_type")).toBe("code");
+        expect(u.searchParams.get("client_id")).toBe(registeredClientId);
+        expect(u.searchParams.get("redirect_uri")).toBe(registeredRedirectUri);
+        expect(u.searchParams.get("code_challenge_method")).toBe("S256");
+        expectedChallenge = u.searchParams.get("code_challenge") ?? "";
+        expect(expectedChallenge.length).toBeGreaterThan(20);
+        const state = u.searchParams.get("state") ?? "";
+        issuedCode = "t3_auth_code_123";
+        const redirectTarget = new URL(registeredRedirectUri);
+        redirectTarget.searchParams.set("code", issuedCode);
+        redirectTarget.searchParams.set("state", state);
+        res.writeHead(302, { location: redirectTarget.toString() });
+        res.end();
+        return;
+      }
+      if (u.pathname === "/oauth/token") {
+        const params = new URLSearchParams(body);
+        if (params.get("grant_type") === "client_credentials") {
+          sawClientCredentials = true;
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unsupported_grant_type" }));
+          return;
+        }
+        expect(params.get("grant_type")).toBe("authorization_code");
+        expect(params.get("code")).toBe(issuedCode);
+        expect(params.get("client_id")).toBe(registeredClientId);
+        expect(params.get("redirect_uri")).toBe(registeredRedirectUri);
+        expect(params.get("client_secret")).toBeNull();
+        const verifier = params.get("code_verifier") ?? "";
+        const computed = createHash("sha256")
+          .update(verifier)
+          .digest("base64url");
+        expect(computed).toBe(expectedChallenge);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ access_token: oauthToken }));
         return;
@@ -196,19 +287,47 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
 
     writeRuntime(t3Home, srv.port);
 
-    const r = await installT3Code({
+    // 1. Headless (no openBrowser) fails cleanly with actionable CLI guidance and never sends client_credentials.
+    const headlessRes = await installT3Code({
       home,
       busHome,
       env: {},
       which: () => false,
       exec: async () => ({ code: 127, stdout: "", stderr: "not found" }),
     });
+    expect(headlessRes.ok).toBe(false);
+    expect(headlessRes.notes.join("\n")).toContain("t3 auth session issue");
+    expect(sawClientCredentials).toBe(false);
+    expect(inspectT3CodeToken(busHome).state).toBe("none");
+
+    // 2. Interactive browser PKCE authorization_code flow succeeds against real T3 contract.
+    const r = await installT3Code({
+      home,
+      busHome,
+      env: {},
+      which: () => false,
+      exec: async () => ({ code: 127, stdout: "", stderr: "not found" }),
+      openBrowser: async (authUrl) => {
+        // Simulate browser navigating to /oauth/authorize and following redirect to loopback callback.
+        const authRes = await fetch(authUrl, { redirect: "manual" });
+        const loc = authRes.headers.get("location");
+        if (loc) await fetch(loc);
+        return true;
+      },
+      oauthTimeoutMs: 5_000,
+    });
     expect(r.ok).toBe(true);
     expect(r.source).toBe("oauth");
+    expect(sawClientCredentials).toBe(false);
     expect(readT3CodeToken(busHome)).toBe(oauthToken);
     expect(statSync(t3codeTokenPath(busHome)).mode & 0o777).toBe(0o600);
+    const tokInfo = inspectT3CodeToken(busHome);
+    expect(tokInfo.state).toBe("ok");
+    if (tokInfo.state === "ok") {
+      expect(tokInfo.record.origin).toBe(srv.origin);
+    }
 
-    // Non-loopback token_endpoint must be refused (SSRF guard)
+    // 3. Non-loopback OAuth endpoints must be refused (SSRF guard) before opening browser.
     const evilHome = makeTmp("oa-t3-oauth-evil-");
     const evilBus = join(evilHome, ".oa-bus");
     const evilT3 = join(evilHome, ".t3");
@@ -217,6 +336,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
+            authorization_endpoint: "https://evil.example.com/oauth/authorize",
             token_endpoint: "https://evil.example.com/oauth/token",
           }),
         );
@@ -226,14 +346,17 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       res.end();
     });
     writeRuntime(evilT3, evilSrv.port);
+    const evilOpen = vi.fn(async () => true);
     const evilRes = await installT3Code({
       home: evilHome,
       busHome: evilBus,
       env: {},
       which: () => false,
       exec: async () => ({ code: 127, stdout: "", stderr: "" }),
+      openBrowser: evilOpen,
     });
     expect(evilRes.ok).toBe(false);
+    expect(evilOpen).not.toHaveBeenCalled();
     expect(inspectT3CodeToken(evilBus).state).toBe("none");
   });
 
@@ -241,7 +364,6 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const home = makeTmp("oa-t3-reissue-");
     const busHome = join(home, ".oa-bus");
     const t3Home = join(home, ".t3");
-    writeT3CodeToken(busHome, { token: "t3_revoked_old", source: "cli" });
 
     const srv = await startMockServer((req, _body, res) => {
       if (req.headers.authorization !== "Bearer t3_fresh_new") {
@@ -257,6 +379,12 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           result: { structuredContent: { threads: [] } },
         }),
       );
+    });
+    writeT3CodeToken(busHome, {
+      token: "t3_revoked_old",
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
     });
     writeRuntime(t3Home, srv.port);
 
@@ -277,7 +405,6 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const busHome = join(home, ".oa-bus");
     const t3Home = join(home, ".t3");
     const secret = "t3_doctor_secret_999";
-    writeT3CodeToken(busHome, { token: secret, source: "cli" });
 
     let rejectAuth = false;
     const srv = await startMockServer((req, _body, res) => {
@@ -298,6 +425,12 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           },
         }),
       );
+    });
+    writeT3CodeToken(busHome, {
+      token: secret,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
     });
     writeRuntime(t3Home, srv.port);
 
@@ -366,16 +499,18 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(uninstallT3Code({ home, busHome }).changed).toBe(true);
   });
 
-  it("oa-bus start --app t3code spawns a thread via t3_thread_launch", async () => {
+  it("oa-bus start --app t3code resolves projectId (or scratch), rejects raw cwd, and rolls back role reservation on launch failure", async () => {
     const home = makeTmp("oa-t3-start-");
     const busHome = join(home, ".oa-bus");
     const t3Home = join(home, ".t3");
     const projDir = join(home, "my-app");
+    const unmatchedDir = join(home, "unmatched-folder");
     mkdirSync(projDir, { recursive: true });
+    mkdirSync(unmatchedDir, { recursive: true });
     const secret = "t3_start_secret";
-    writeT3CodeToken(busHome, { token: secret, source: "cli" });
 
     const launchedCalls: Array<Record<string, unknown>> = [];
+    let failNextLaunch = false;
     const srv = await startMockServer((req, body, res) => {
       if (req.headers.authorization !== `Bearer ${secret}`) {
         res.writeHead(401);
@@ -385,8 +520,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       const parsed = JSON.parse(body) as {
         params?: { name?: string; arguments?: Record<string, unknown> };
       };
-      if (parsed.params?.name === "t3_thread_launch") {
-        launchedCalls.push(parsed.params.arguments ?? {});
+      if (parsed.params?.name === "t3_project_list") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -394,9 +528,71 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
             id: 1,
             result: {
               structuredContent: {
-                threadId: "thr-spawned-7",
-                title: "Billing",
-                cwd: projDir,
+                projects: [
+                  {
+                    id: "proj-my-app",
+                    name: "my-app",
+                    workspaceRoot: projDir,
+                  },
+                ],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (parsed.params?.name === "t3_thread_launch") {
+        const args = parsed.params.arguments ?? {};
+        // Strictly reject raw cwd or missing projectId (enforcing T3 real contract).
+        if (
+          Object.hasOwn(args, "cwd") ||
+          typeof args.projectId !== "string" ||
+          !args.projectId.trim()
+        ) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: "t3_thread_launch requires projectId and does not accept raw cwd",
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        if (failNextLaunch) {
+          failNextLaunch = false;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                isError: true,
+                content: [{ type: "text", text: "Simulated launch error" }],
+              },
+            }),
+          );
+          return;
+        }
+        launchedCalls.push(args);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                threadId: `thr-spawned-${launchedCalls.length}`,
+                title: args.title,
+                cwd: args.projectId === "proj-my-app" ? projDir : unmatchedDir,
               },
             },
           }),
@@ -406,9 +602,18 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       res.writeHead(404);
       res.end();
     });
+    writeT3CodeToken(busHome, {
+      token: secret,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
     writeRuntime(t3Home, srv.port);
 
+    // Stateful role reservations to prove rollback unblocks immediate retry.
+    const activeRoles = new Set<string>();
     const registered: Array<Record<string, unknown>> = [];
+    const canceled: Array<Record<string, unknown>> = [];
     const ctx = {
       stdout: { write: () => {}, isTTY: false },
       stderr: { write: () => {}, isTTY: false },
@@ -423,8 +628,19 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         cli: () => ["oa-bus"],
       },
       registerLaunch: async (req: Record<string, unknown>) => {
+        const key = String(req.roleName ?? "").toLowerCase();
+        if (activeRoles.has(key)) {
+          return { ok: false, reason: "role_exists" as const };
+        }
+        activeRoles.add(key);
         registered.push(req);
-        return { v: 1, id: "1", type: "launch_registered", ok: true };
+        return { ok: true };
+      },
+      cancelLaunch: async (req: Record<string, unknown>) => {
+        const key = String(req.roleName ?? "").toLowerCase();
+        const removed = activeRoles.delete(key);
+        canceled.push(req);
+        return { removed };
       },
       fetch,
       exec: async () => ({ code: 0, stdout: "", stderr: "" }),
@@ -439,6 +655,22 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       copy: copy(plain, "oa-bus"),
     } as unknown as Ctx;
 
+    // 1. First attempt fails during t3_thread_launch -> reservation is rolled back.
+    failNextLaunch = true;
+    const failedOnce = await executeStart(
+      {
+        name: "Billing",
+        app: "t3code",
+        dir: projDir,
+        message: "Investigate invoice retry bug",
+      },
+      ctx,
+    );
+    expect(failedOnce.ok).toBe(false);
+    expect(canceled).toHaveLength(1);
+    expect(activeRoles.has("billing")).toBe(false);
+
+    // 2. Immediate retry with the same roleName succeeds and resolves projectId from t3_project_list.
     const outcome = await executeStart(
       {
         name: "Billing",
@@ -456,24 +688,32 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       folder: projDir,
       appLabel: "T3 Code",
       displayDir: "~/my-app",
-      threadId: "thr-spawned-7",
+      threadId: "thr-spawned-1",
     });
-    expect(registered).toHaveLength(1);
-    expect(registered[0]).toMatchObject({
-      mode: "start",
-      kind: "t3code",
-      roleName: "Billing",
-      cwd: projDir,
+    expect(launchedCalls[0]).toEqual({
+      projectId: "proj-my-app",
+      title: "Billing",
+      message: "Investigate invoice retry bug",
     });
-    expect(launchedCalls).toEqual([
-      {
-        cwd: projDir,
-        title: "Billing",
-        message: "Investigate invoice retry bug",
-      },
-    ]);
 
-    // Missing token fails cleanly before launching
+    // 3. Unmatched folder falls back to projectId: "scratch" (never raw cwd).
+    const scratchOutcome = await executeStart(
+      {
+        name: "ScratchHelper",
+        app: "t3code",
+        dir: unmatchedDir,
+        message: "Quick scratch task",
+      },
+      ctx,
+    );
+    expect(scratchOutcome.ok).toBe(true);
+    expect(launchedCalls[1]).toEqual({
+      projectId: "scratch",
+      title: "ScratchHelper",
+      message: "Quick scratch task",
+    });
+
+    // 4. Missing token fails cleanly before launching
     uninstallT3Code({ home, busHome });
     const failOutcome = await executeStart(
       {

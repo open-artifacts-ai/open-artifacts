@@ -13,6 +13,7 @@ export {
   connectDaemon,
   type DaemonClient,
   DaemonSilentError,
+  daemonCancelLaunch,
   daemonHabits,
   daemonLinkProof,
   daemonLinkProofResult,

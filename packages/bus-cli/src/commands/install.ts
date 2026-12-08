@@ -205,6 +205,7 @@ async function harnessesStep(
     which: ctx.which,
     exec: ctx.exec,
     fetch: ctx.fetch,
+    ...(ctx.stdinIsTTY ? { openBrowser: ctx.openBrowser } : {}),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });

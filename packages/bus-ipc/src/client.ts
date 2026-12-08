@@ -702,3 +702,73 @@ export function daemonRegisterLaunch(opts: {
     });
   });
 }
+
+/**
+ * #4110: releases a previously registered local launch reservation when the
+ * harness spawn fails (no hello; local 0600 socket only).
+ */
+export function daemonCancelLaunch(opts: {
+  path: string;
+  mode: "replace" | "start";
+  kind: StartableKind;
+  roleName: string;
+  cwd: string;
+  replacesRef?: string;
+  timeoutMs?: number;
+}): Promise<{ removed: boolean }> {
+  return new Promise((resolve, reject) => {
+    const sock = connect(opts.path);
+    const decoder = new LineDecoder();
+    const done = (f: () => void) => {
+      clearTimeout(timer);
+      sock.destroy();
+      f();
+    };
+    const timer = setTimeout(
+      () =>
+        done(() =>
+          reject(new DaemonSilentError("daemon did not answer cancel_launch")),
+        ),
+      opts.timeoutMs ?? 3000,
+    );
+    sock.once("error", (e: NodeJS.ErrnoException) =>
+      done(() =>
+        reject(
+          NOT_LISTENING.has(e.code ?? "")
+            ? e
+            : new DaemonSilentError(e.message),
+        ),
+      ),
+    );
+    sock.once("close", () =>
+      done(() => reject(new DaemonSilentError("daemon connection closed"))),
+    );
+    sock.once("connect", () =>
+      sock.write(
+        `${JSON.stringify({
+          v: 1,
+          id: "cancel_launch",
+          type: "cancel_launch",
+          mode: opts.mode,
+          kind: opts.kind,
+          role_name: opts.roleName,
+          cwd: opts.cwd,
+          ...(opts.replacesRef ? { replaces_ref: opts.replacesRef } : {}),
+        })}\n`,
+      ),
+    );
+    sock.on("data", (chunk) => {
+      try {
+        for (const raw of decoder.push(chunk)) {
+          const f = DaemonFrame.parse(raw);
+          if (f.type === "launch_canceled")
+            return done(() => resolve({ removed: f.removed }));
+          if (f.type === "error")
+            return done(() => reject(new Error(f.message)));
+        }
+      } catch (e) {
+        done(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  });
+}

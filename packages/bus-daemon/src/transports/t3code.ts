@@ -15,6 +15,7 @@ import {
   type T3CodeFetch,
   type T3CodeLivenessDeps,
   t3codeHome,
+  verifyT3CodeTokenForRuntime,
 } from "../liveness/t3code.ts";
 
 const MAX_DELIVERED_CACHE = 2048;
@@ -117,11 +118,23 @@ export function createT3CodeTransport(
       );
       return { ok: false, reason: "queued" };
     }
+    const binding = verifyT3CodeTokenForRuntime(
+      tokenInfo.record,
+      runtime.runtime,
+      t3Home,
+    );
+    if (!binding.ok) {
+      deps.log?.(
+        `t3code: refusing delivery to ${agent.ref}: ${binding.reason}`,
+      );
+      return { ok: false, reason: "queued" };
+    }
 
     const message = t3codeMessageText(agent, mail, now());
     const res = await callT3CodeMcpTool({
       origin: runtime.runtime.origin,
       port: runtime.runtime.port,
+      expectedOrigin: tokenInfo.record.origin,
       token: tokenInfo.record.token,
       name: "t3_thread_send",
       arguments: {
@@ -139,10 +152,17 @@ export function createT3CodeTransport(
       return { ok: true };
     }
 
+    const codeParts = [
+      res.status !== undefined ? `HTTP ${res.status}` : "",
+      res.rpcCode !== undefined ? `RPC ${res.rpcCode}` : "",
+    ].filter(Boolean);
+    const errSummary =
+      codeParts.length > 0 ? `${res.kind}, ${codeParts.join(", ")}` : res.kind;
+
     switch (res.kind) {
       case "unauthorized":
         deps.log?.(
-          `t3code: bearer token rejected for ${agent.ref} (${res.message}); run 'oa-bus install' to re-issue`,
+          `t3code: bearer token rejected for ${agent.ref} (${errSummary}); run 'oa-bus install' to re-issue`,
         );
         return { ok: false, reason: "queued" };
       case "not_found":
@@ -150,7 +170,7 @@ export function createT3CodeTransport(
       case "redirect":
       case "invalid_origin":
         deps.log?.(
-          `t3code: refusing unsafe endpoint for ${agent.ref}: ${res.message}`,
+          `t3code: refusing unsafe endpoint for ${agent.ref} (${errSummary})`,
         );
         return { ok: false, reason: "queued" };
       case "timeout":
@@ -161,14 +181,14 @@ export function createT3CodeTransport(
           return { ok: false, reason: "timeout", retryable: true };
         }
         deps.log?.(
-          `t3code: delivery to ${agent.ref} failed (${res.message}); holding mail`,
+          `t3code: delivery to ${agent.ref} failed (${errSummary}); holding mail`,
         );
         return { ok: false, reason: "queued" };
       case "rpc_error":
       case "tool_error":
       case "bad_response":
         deps.log?.(
-          `t3code: delivery to ${agent.ref} failed (${res.message}); holding mail`,
+          `t3code: delivery to ${agent.ref} failed (${errSummary}); holding mail`,
         );
         return { ok: false, reason: "queued" };
     }

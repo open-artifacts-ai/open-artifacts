@@ -422,6 +422,21 @@ export const RegisterLaunchRequest = z
 export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
 
 /**
+ * #4110: local CLI releasing a pending launch reservation when the harness
+ * launch fails so an immediate retry with the same role name is not blocked.
+ */
+export const CancelLaunchRequest = z.strictObject({
+  ...base,
+  type: z.literal("cancel_launch"),
+  mode: z.enum(["replace", "start"]),
+  kind: StartableKindSchema,
+  role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
+  cwd: z.string().min(1).max(4096),
+  replaces_ref: AGENT_REF.optional(),
+});
+export type CancelLaunchRequest = z.infer<typeof CancelLaunchRequest>;
+
+/**
  * A harness adapter telling the daemon its root's proof hash on its own
  * hello'd link (#1856, `ADAPTER_CAPS.link`). It names no agent and no pid: the
  * daemon binds the hash to the agent this connection's hello attested, so a
@@ -872,6 +887,14 @@ export const LaunchRegisteredReply = z.strictObject({
 });
 export type LaunchRegisteredReply = z.infer<typeof LaunchRegisteredReply>;
 
+/** The reply to `cancel_launch` (#4110). */
+export const LaunchCanceledReply = z.strictObject({
+  ...base,
+  type: z.literal("launch_canceled"),
+  removed: z.boolean(),
+});
+export type LaunchCanceledReply = z.infer<typeof LaunchCanceledReply>;
+
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
   WaitingSet,
@@ -893,5 +916,6 @@ export const DaemonFrame = z.discriminatedUnion("type", [
   HabitsReply,
   RestoreStateReply,
   LaunchRegisteredReply,
+  LaunchCanceledReply,
 ]);
 export type DaemonFrame = z.infer<typeof DaemonFrame>;
