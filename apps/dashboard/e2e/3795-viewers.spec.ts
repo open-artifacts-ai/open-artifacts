@@ -212,6 +212,7 @@ for (const w of [1280, 390]) {
             return;
           }
           await opt.first().click({ timeout: 4000 });
+          await card.getByRole("button", { name: "Weigh in: A" }).click();
           rec("text", ((await card.innerText()) ?? "").replace(/\n+/g, " / "));
           const ans = card.locator("[data-ask-answer]");
           await expect(ans.first()).toBeVisible();
@@ -285,6 +286,7 @@ for (const w of [1280, 390]) {
           .getByRole("button", { name: /three columns/ })
           .first()
           .click();
+        await card.getByRole("button", { name: "Decide: A" }).click();
         test.info().annotations.push({
           type: "after-pick",
           description: ((await card.innerText()) ?? "").replace(/\n+/g, " / "),
@@ -337,6 +339,8 @@ for (const w of [1280, 720, 390]) {
       await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
       await expect(elseRow).toHaveCount(0);
       await card.getByRole("button", { name: /two columns/ }).click();
+      await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
+      await card.getByRole("button", { name: "Weigh in: B" }).click();
       const line = card.locator("[data-ask-answer]");
       await expect(line).toHaveText(LINE);
       await expect(line.getByRole("button", { name: "Change" })).toBeVisible();
@@ -355,6 +359,7 @@ for (const w of [1280, 720, 390]) {
       await expect(own).toHaveCount(0);
       await expect(elseRow).toHaveCount(0);
       await a.click();
+      await card.getByRole("button", { name: "Weigh in: A" }).click();
       await expect(card.locator("[data-ask-answer]")).toHaveText(LINE);
       await expect(
         card.getByRole("button", { name: /three columns/ }),
@@ -405,6 +410,7 @@ for (const w of [1280, 720, 390]) {
         guest.getByRole("button", { name: /Something else/ }),
       ).toHaveCount(0);
       await guest.getByRole("button", { name: /two columns/ }).click();
+      await guest.getByRole("button", { name: "Weigh in: B" }).click();
       const guestLine = guest.locator("[data-ask-answer]");
       await expect(guestLine).toBeVisible();
       await expect(guestLine).toHaveText(

@@ -38,11 +38,22 @@ for (const w of [1280, 390]) {
         w >= 960 ? 2 : 1,
       );
 
-      // 1 Decider, "Sam sees: weighing in": one click records the view.
+      // 1 Decider, "Sam sees: weighing in": selecting marks the option; "Weigh in: B" confirms.
       const weigh = page
         .locator("[data-comment]")
         .filter({ hasText: "Which pricing table goes on the landing page?" });
+      await expect(
+        weigh.getByRole("button", { name: "Weigh in", exact: true }),
+      ).toBeDisabled();
       await weigh.getByRole("button", { name: /two columns/ }).click();
+      await expect(weigh.locator("[data-ask-answer]")).toHaveCount(0);
+      const weighConfirm = weigh.getByRole("button", {
+        name: "Weigh in: B",
+        exact: true,
+      });
+      await expect(weighConfirm).toBeEnabled();
+      await shot(weigh, `product-weighing-staged-${w}-${theme}`);
+      await weighConfirm.click();
       const line = weigh.locator("[data-ask-answer]");
       await expect(line).toHaveText(
         "Your view is in. Maya Chen decides.Change",
@@ -51,15 +62,20 @@ for (const w of [1280, 390]) {
         "text-decoration-line",
         "underline",
       );
-      await expect(weigh.getByRole("button", { name: "Weigh in" })).toHaveCount(
-        0,
-      );
       await shot(weigh, `product-weighed-in-${w}-${theme}`);
 
-      // Try it, "The decider writes their own answer".
+      // 1 Decider, "Maya sees: deciding" + Try it, "The decider writes their own answer".
       const own = page
         .locator("[data-comment]")
         .filter({ hasText: "Which hero image goes on the launch post?" });
+      await expect(
+        own.getByRole("button", { name: "Decide", exact: true }),
+      ).toBeDisabled();
+      await own.getByRole("button", { name: /two columns/ }).click();
+      await expect(
+        own.getByRole("button", { name: "Decide: B", exact: true }),
+      ).toBeEnabled();
+      await shot(own, `product-deciding-staged-${w}-${theme}`);
       await own.getByRole("button", { name: /Something else/ }).click();
       await own
         .getByPlaceholder("Say what you'd like instead")
