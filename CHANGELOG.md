@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.2...v0.375.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **auth:** close multi-provider OAuth linking security gaps ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#4114](https://github.com/open-artifacts-ai/open-artifacts/issues/4114)) ([97547fe](https://github.com/open-artifacts-ai/open-artifacts/commit/97547fee3578457ff6252ab8258d20026611c6fd))
+
 ## [0.375.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.1...v0.375.2) (2026-12-08)
 
 
