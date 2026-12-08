@@ -111,6 +111,7 @@ describe("purgeDeleted", () => {
       "fulfilled", // C3: reindexStale
       "fulfilled", // sweepEmailCounters
       "fulfilled", // sweepLoginCodes (P2)
+      "fulfilled", // sweepRevokedSessions (#3874)
       "fulfilled", // checkLatestRelease (B3)
       "fulfilled", // expirePending (P3 T12 directory confirm)
       "fulfilled", // sweepAuditEvents (400-day audit retention)

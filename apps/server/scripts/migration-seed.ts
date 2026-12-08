@@ -81,6 +81,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   login_codes: 2_000,
+  revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
   counters: 5_000,
   creator_months: 5_000, // hosted only: one per creator and UTC month
@@ -1569,6 +1570,15 @@ export const RULES: Record<string, Rule> = {
         actor_kind: "user",
         metadata_json: null,
         created_at: c.time(),
+      };
+    },
+  },
+  revoked_sessions: {
+    rows: (c) => c.count("revoked_sessions"),
+    row(i, c) {
+      return {
+        sid: `${c.id("sid")}_${i}`,
+        expires_at: c.time() + 30 * 86_400_000,
       };
     },
   },

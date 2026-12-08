@@ -1,6 +1,7 @@
 import { planOf } from "@oa/shared";
 import { withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
+import { sweepRevokedSessions } from "./auth/session.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
@@ -354,19 +355,20 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
  * paid) among all its tasks, counted per statement (oauth-store.test.ts
  * "the nightly cron" pins the whole run). Slots:
- *  - NIGHTLY_OTHER_QUERIES: every task before #1499, 34 on an idle night with
- *    the OAuth sweep at its OAUTH_SWEEP_QUERIES.
+ *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 35 on
+ *    an idle night with the OAuth sweep at its OAUTH_SWEEP_QUERIES (including
+ *    sweepRevokedSessions' 1 bounded delete).
  *  - CONFIRM_SWEEP_QUERIES (2): the confirm-effects sweep (two deletes, one batch).
  *  - NIGHTLY_FOLDER_QUERIES: the folder purge, then the outbox backstop, which
  *    takes what the purge left. Idle: 1 + 1. Busiest on Free: one purge pass
  *    (10) then the backstop's empty check and closing count (2), no drain run
  *    (the alarm the purge's writes armed drains). A night with nothing to purge
- *    leaves the backstop 13: one drain run of 8 inside its slot of 10.
+ *    leaves the backstop 12: one drain run of 8 inside its slot of 10.
  * Whatever a task cannot start stays queued and resumes the next night.
- * Free: 34 + 2 + 14 = 50.
+ * Free: 35 + 2 + 13 = 50.
  */
-export const NIGHTLY_OTHER_QUERIES = 34;
-export const NIGHTLY_FOLDER_QUERIES = { free: 14, paid: 900 } as const;
+export const NIGHTLY_OTHER_QUERIES = 35;
+export const NIGHTLY_FOLDER_QUERIES = { free: 13, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 async function folderWork(env: Env, now: number): Promise<number> {
@@ -407,6 +409,7 @@ function daily(
       reindexStale(env, now),
       sweepEmailCounters(env, now),
       sweepLoginCodes(env, now),
+      sweepRevokedSessions(env, now),
       // Hosted: the platform upgrades tenants; no GitHub call (review item 39).
       env.HOSTED === "1" ? null : checkLatestRelease(env, now),
       expirePending(env, now, { cron: true }),

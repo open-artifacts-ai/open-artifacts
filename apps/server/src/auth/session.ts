@@ -26,6 +26,10 @@ const DAY_MS = 86_400_000;
 export const MAX_AGE_S = 30 * 86400;
 const LEGACY_AGE_MS = 7 * DAY_MS;
 const MAX_COOKIE_LEN = 1024;
+const LOGOUT_SWEEP_BATCH = 100;
+export const REVOKED_SESSION_SWEEP_BATCH = 1000;
+const DELETE_EXPIRED_REVOKED =
+  "delete from revoked_sessions where sid in (select sid from revoked_sessions where expires_at <= ? limit ?)";
 const PROVIDERS: readonly SessionProvider[] = [
   "access",
   "google",
@@ -130,7 +134,11 @@ async function decodeSession(
         : s.exp - LEGACY_AGE_MS;
     const a = typeof s.a === "number" && Number.isFinite(s.a) ? s.a : undefined;
     if (s.m !== undefined && s.m !== 1) return null;
-    if (s.sid !== undefined && typeof s.sid !== "string") return null;
+    if (
+      s.sid !== undefined &&
+      (typeof s.sid !== "string" || s.sid.length === 0)
+    )
+      return null;
     if (s.renewedAt !== undefined && !Number.isFinite(s.renewedAt)) return null;
     // Pre-migration cookies have no nonce. All copies must acquire the same
     // identity, including when two tabs first renew them concurrently.
@@ -179,17 +187,32 @@ export async function revokeSession(env: Env, cookie: string | undefined) {
   const now = Date.now();
   const s = await decodeSession(env, cookie, now);
   if (!s) return;
+  const existing = await stmt(
+    env.DB,
+    "select 1 from revoked_sessions where sid = ? and expires_at > ?",
+  )
+    .bind(s.sid, now)
+    .first();
+  if (existing) return;
   // A concurrent request or another tab may hold a later renewal of this
   // same session. Retain the tombstone for a full window from logout.
   await env.DB.batch([
-    stmt(env.DB, "delete from revoked_sessions where expires_at <= ?").bind(
-      now,
-    ),
+    stmt(env.DB, DELETE_EXPIRED_REVOKED).bind(now, LOGOUT_SWEEP_BATCH),
     stmt(
       env.DB,
-      "insert into revoked_sessions (sid, expires_at) values (?, ?) on conflict(sid) do update set expires_at = max(expires_at, excluded.expires_at)",
-    ).bind(s.sid, Math.max(s.exp, now + MAX_AGE_S * 1000)),
+      "insert into revoked_sessions (sid, expires_at) values (?, ?) on conflict(sid) do update set expires_at = excluded.expires_at where revoked_sessions.expires_at <= ?",
+    ).bind(s.sid, Math.max(s.exp, now + MAX_AGE_S * 1000), now),
   ]);
+}
+
+/** Daily cron: deletes a bounded batch of expired revoked_sessions tombstones. */
+export async function sweepRevokedSessions(
+  env: Env,
+  now = Date.now(),
+  batch = REVOKED_SESSION_SWEEP_BATCH,
+): Promise<number> {
+  const r = await stmt(env.DB, DELETE_EXPIRED_REVOKED).bind(now, batch).run();
+  return r.meta.changes ?? 0;
 }
 
 export function renewalDue(s: Session, now: number): boolean {
