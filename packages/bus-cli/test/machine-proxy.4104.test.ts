@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -41,10 +42,19 @@ const origin = "https://primary.test";
 const other = { url: "https://secondary.test/mcp" };
 const direct = { url: `${origin}/mcp` };
 const read = (path: string) => readFileSync(path, "utf8");
-it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
+it.each([
+  "http",
+  "fresh",
+  "legacy",
+  "enrolled",
+  "enrolled-fresh",
+  "add",
+  "add-fresh",
+])(
   "installs all ten harnesses and restores their entries (%s config)",
   async (source) => {
-    const enrolled = ["enrolled", "add", "add-fresh"].includes(source);
+    const enrolled = source.startsWith("enrolled") || source.startsWith("add");
+    const freshSecondary = source.endsWith("-fresh");
     const existing = source !== "fresh";
     const home = mkdtempSync(join(tmpdir(), "oa-all-proxy-"));
     const busHome = join(home, "isolated-bus");
@@ -73,6 +83,8 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
       },
       which: () => true,
       exec: async (cmd, args) => {
+        // Exercise the file fallback so doctor can inspect the wired Claude entry.
+        if (cmd === "claude") return { code: 1, stdout: "", stderr: "no CLI" };
         let stdout = "";
         if (args[0] === "--version")
           stdout = cmd === "opencode" ? "2.2.5" : "0.149.0";
@@ -155,9 +167,7 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
               (value, k) => ({ [k]: value }),
               {
                 ...(existing ? { "open-artifacts": primary } : {}),
-                ...(source !== "add-fresh"
-                  ? { secondary: http(other.url) }
-                  : {}),
+                ...(!freshSecondary ? { secondary: http(other.url) } : {}),
                 third: http("https://third.example/mcp"),
                 unrelated: http("https://other.example/service"),
               },
@@ -173,7 +183,7 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
       const original = files.map(([f]) => yaml(read(f)));
       const codex =
         `[mcp_servers.third]\nurl = "https://third.example/mcp"\n` +
-        (source === "add-fresh"
+        (freshSecondary
           ? ""
           : `[mcp_servers.secondary]\nurl = "${other.url}"\n`) +
         (source === "legacy"
@@ -200,9 +210,8 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
           : secondaryPat;
       put(p.codex, withAlias);
       const secondOrigin = new URL(other.url).origin;
-      const secondName =
-        source === "add-fresh" ? "open-artifacts-second" : "secondary";
-      if (source === "enrolled")
+      const secondName = freshSecondary ? "open-artifacts-second" : "secondary";
+      if (source.startsWith("enrolled"))
         saveInstance(
           {
             name: "second",
@@ -353,7 +362,7 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
           ].args,
         ).toEqual(cx["open-artifacts"]?.args);
       }
-      if (source === "enrolled") {
+      if (source.startsWith("enrolled")) {
         const ctx = fakeCtx({
           userHome: home,
           home: busHome,
@@ -372,12 +381,15 @@ it.each(["http", "fresh", "legacy", "enrolled", "add", "add-fresh"])(
           "codex (https://secondary.test): local machine MCP proxy configured",
         );
         expect(output).toContain(
-          "Antigravity: secondary uses the local machine MCP proxy for https://secondary.test",
+          `Antigravity: ${secondName} uses the local machine MCP proxy for https://secondary.test`,
         );
         expect(output).toContain(
-          "Claude Code (second): the secondary entry (user scope) uses the machine MCP proxy",
+          `Claude Code (second): the ${secondName} entry (user scope) uses the machine MCP proxy`,
         );
         expect(output).not.toContain("ready for third.example");
+        expect(output).not.toContain(
+          "local machine MCP proxy is missing or edited",
+        );
       }
       expect((await uninstallAdapters(deps)).skipped).toEqual([]);
       expect(lstatSync(hermesFile).isSymbolicLink()).toBe(true);
@@ -415,10 +427,6 @@ it.each([
       expect(installPluginProxy(options)).toBe(true);
       const entries = yaml(read(file)).mcp_servers;
       const name = source.includes("alias") ? "alias" : "open-artifacts";
-      Object.assign(entries[name], { timeout: 42, enabled: true });
-      put(file, JSON.stringify({ mcp_servers: entries }));
-      expect(installPluginProxy(options)).toBe(true);
-      expect(JSON.parse(read(record))[0].installed).toEqual(entries[name]);
       expect(installPluginProxy(options)).toBe(false);
       expect(installPluginProxy({ ...options, busBin: ["/new/oa-bus"] })).toBe(
         true,
@@ -434,27 +442,117 @@ it.each([
   },
 );
 
-it("retains a user's edit to a secondary entry across reinstall and uninstall", () => {
-  const home = mkdtempSync(join(tmpdir(), "oa-secondary-edit-"));
+it.each([undefined, false] as const)(
+  "retains user edits across reinstall and uninstall (default name %s)",
+  (defaultName) => {
+    const home = mkdtempSync(join(tmpdir(), "oa-secondary-edit-"));
+    try {
+      const file = join(home, "mcp.json");
+      put(file, JSON.stringify({ mcpServers: { second: other } }));
+      const opts = {
+        files: [file],
+        record: join(home, "record.json"),
+        write: put,
+        format: "pi" as const,
+        origin: new URL(other.url).origin,
+        defaultName,
+        busBin: ["oa-bus"],
+      };
+      expect(installPluginProxy(opts)).toBe(true);
+      const edited = JSON.parse(read(file));
+      edited.mcpServers.second.timeout = 90;
+      put(file, JSON.stringify(edited));
+      expect(installPluginProxy(opts)).toBe(false);
+      expect(restorePluginProxy(opts.record, opts.format, put)).toBe(false);
+      expect(JSON.parse(read(file))).toEqual(edited);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["hermes", "flat"] as const)(
+  "respects another bus home's %s proxy",
+  (format) => {
+    const home = mkdtempSync(join(tmpdir(), "oa-proxy-owner-"));
+    try {
+      const file = join(home, "config.json");
+      const options = {
+        files: [file],
+        format,
+        origin,
+        busBin: ["oa-bus"],
+        write: put,
+      };
+      const first = {
+        ...options,
+        record: join(home, "first.json"),
+        busHome: "/bus/a",
+      };
+      const second = {
+        ...options,
+        record: join(home, "second.json"),
+        busHome: "/bus/b",
+      };
+      expect(installPluginProxy(first)).toBe(true);
+      const before = read(file);
+      expect(installPluginProxy(second)).toBe(true);
+      const map = format === "hermes" ? "mcp_servers" : "mcp";
+      const entries = yaml(read(file))[map];
+      expect(entries["open-artifacts"]).toEqual(
+        yaml(before)[map]["open-artifacts"],
+      );
+      expect(entries["open-artifacts-2"]).toBeDefined();
+      expect(installPluginProxy(second)).toBe(false);
+      expect(restorePluginProxy(second.record, format, put)).toBe(true);
+      expect(yaml(read(file))).toEqual(yaml(before));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("doctor reports private directory, credential modes and per-token revocation for added instances", async () => {
+  const home = mkdtempSync(join(tmpdir(), "oa-proxy-doctor-"));
   try {
-    const file = join(home, "mcp.json");
-    put(file, JSON.stringify({ mcpServers: { second: other } }));
-    const opts = {
-      files: [file],
-      record: join(home, "record.json"),
-      write: put,
-      format: "pi" as const,
-      origin: new URL(other.url).origin,
-      defaultName: false as const,
-      busBin: ["oa-bus"],
+    const busHome = join(home, "bus");
+    const dir = join(busHome, "instances");
+    const file = join(dir, "second.json");
+    put(
+      file,
+      JSON.stringify({ name: "second", hub: other.url, machine_token: TOKEN }),
+    );
+    chmodSync(dir, 0o755);
+    const report = async () => {
+      const ctx = fakeCtx({
+        userHome: home,
+        home: busHome,
+        which: () => false,
+      });
+      await doctor(ctx);
+      return ctx.all().join("\n");
     };
-    expect(installPluginProxy(opts)).toBe(true);
-    const edited = JSON.parse(read(file));
-    edited.mcpServers.second.timeout = 90;
-    put(file, JSON.stringify(edited));
-    expect(installPluginProxy(opts)).toBe(false);
-    expect(restorePluginProxy(opts.record, opts.format, put)).toBe(false);
-    expect(JSON.parse(read(file))).toEqual(edited);
+    expect(await report()).toContain("must have mode 0700");
+    chmodSync(dir, 0o700);
+    chmodSync(file, 0o400);
+    put(
+      join(dir, "second.revoked"),
+      JSON.stringify({
+        token_sha256: createHash("sha256").update(TOKEN).digest("hex"),
+      }),
+    );
+    const output = await report();
+    expect(output).toContain("must have mode 0600");
+    expect(output).toContain("Instance second's credential is revoked");
+    expect(output).not.toContain(TOKEN);
+    put(
+      join(dir, "second.revoked"),
+      JSON.stringify({ token_sha256: "0".repeat(64) }),
+    );
+    chmodSync(file, 0o600);
+    expect(await report()).not.toContain(
+      "Instance second's credential is revoked",
+    );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

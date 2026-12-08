@@ -168,14 +168,20 @@ export function installPluginProxy(opts: {
           } catch {}
         }
         if (!remote && !legacy && !proxy) continue;
+        const envKey = array ? "environment" : "env";
+        const existingEnv = e[envKey];
+        // A different bus owns this name. Leave it intact and find a free one.
+        if (
+          (legacy || proxy) &&
+          (object(existingEnv) ? existingEnv.OA_BUS_HOME : undefined) !==
+            busHome
+        )
+          continue;
         matched = true;
         if (
           e.enabled === false ||
           e.disabled === true ||
-          (remote && e.command !== undefined) ||
-          (legacy &&
-            (object(e.environment) ? e.environment.OA_BUS_HOME : undefined) !==
-              busHome)
+          (remote && e.command !== undefined)
         )
           continue;
         const installed = { ...e };
@@ -196,7 +202,6 @@ export function installPluginProxy(opts: {
             delete installed[key];
         }
         Object.assign(installed, want);
-        const envKey = array ? "environment" : "env";
         if (proxy && object(e[envKey])) {
           const env = { ...e[envKey] };
           delete env.OA_BUS_HOME;
@@ -209,11 +214,7 @@ export function installPluginProxy(opts: {
           (r) => r.file === file && isDeepStrictEqual(r.path, path),
         );
         if (receipt) {
-          if (
-            opts.defaultName !== undefined &&
-            !isDeepStrictEqual(e, receipt.installed)
-          )
-            continue;
+          if (!isDeepStrictEqual(e, receipt.installed)) continue;
           if (
             isDeepStrictEqual(e, installed) &&
             isDeepStrictEqual(receipt.installed, installed)

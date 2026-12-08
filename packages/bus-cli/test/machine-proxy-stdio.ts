@@ -47,6 +47,7 @@ export async function proveBundledProxies(entry: string) {
     path?: string;
     auth?: string;
     ref?: string;
+    hasProof: boolean;
     name?: string;
   }[] = [];
   const logs: string[] = [];
@@ -69,6 +70,7 @@ export async function proveBundledProxies(entry: string) {
         auth: req.headers.authorization,
         name: message.params?.name,
         ref,
+        hasProof: proof !== undefined,
       });
       if (
         req.url !== "/mcp" ||
@@ -192,24 +194,28 @@ export async function proveBundledProxies(entry: string) {
     const run = async (
       kind: "claude" | "agy",
       ref: string,
-      secondary = false,
+      proxyLane: "main" | "second" = "main",
+      sessionLane: "main" | "second" = proxyLane,
     ) => {
+      const sessionCwd = sessionLane === "second" ? secondCwd : home;
+      const name =
+        proxyLane === "main"
+          ? "open-artifacts"
+          : kind === "agy"
+            ? "open-artifacts-second"
+            : "second";
       const config = JSON.parse(
         readFileSync(kind === "agy" ? p.agyMcp : p.claude, "utf8"),
-      ).mcpServers[secondary ? "second" : "open-artifacts"];
-      // A real parent process keeps its stdio child alive. Use a copy of the
-      // host binary so ps and /proc identify it consistently on Linux and macOS.
+      ).mcpServers[name];
+      // The attester reads the kernel's executable name. A named system shell
+      // hosts the proxy and leaves Homebrew Node at its original library path.
       const host = join(home, kind);
-      if (!existsSync(host)) copyFileSync(process.execPath, host);
+      if (!existsSync(host)) copyFileSync("/bin/bash", host);
       const child = spawn(
         host,
-        [
-          "-e",
-          'const c=require("node:child_process").spawn(process.argv[1],JSON.parse(process.argv[2]),{stdio:"inherit"});c.on("exit",code=>process.exit(code??1))',
-          config.command,
-          JSON.stringify(config.args),
-        ],
+        ["-c", '"$@"; exit $?', kind, config.command, ...config.args],
         {
+          cwd: sessionCwd,
           env: { PATH: process.env.PATH, HOME: home, ...config.env },
           stdio: ["pipe", "pipe", "pipe"],
         },
@@ -222,7 +228,7 @@ export async function proveBundledProxies(entry: string) {
           pid,
           procStart: procStartOf(pid) as string,
           conversationId: ref,
-          cwd: home,
+          cwd: sessionCwd,
         });
       else
         writeFileSync(
@@ -232,7 +238,7 @@ export async function proveBundledProxies(entry: string) {
             name: "Claude fixture",
             nameSource: "user",
             procStart: claudeProcStartOf(pid),
-            cwd: secondary ? secondCwd : home,
+            cwd: sessionCwd,
           }),
         );
       const lines = createInterface({ input: child.stdout })[
@@ -270,7 +276,7 @@ export async function proveBundledProxies(entry: string) {
             : {}),
         });
         expect(reply.result?.content, logs.join("\n")).toEqual([
-          { type: "text", text: ref },
+          { type: "text", text: sessionLane === proxyLane ? ref : "unlinked" },
         ]);
       }
       child.stdin.end();
@@ -280,7 +286,19 @@ export async function proveBundledProxies(entry: string) {
       run("agy", "conversation-two"),
     ]);
     await run("claude", "claude-session");
-    await run("claude", "second-session", true);
+    await run("claude", "second-session", "second");
+    await run("agy", "second-conversation", "second");
+    const beforeCrossOrigin = requests.length;
+    await run("claude", "main-session-on-second", "second", "main");
+    const crossOrigin = requests.slice(beforeCrossOrigin).filter((r) => r.name);
+    expect(crossOrigin).toHaveLength(2);
+    for (const request of crossOrigin) {
+      expect(request.expectedToken).toBe(secondToken);
+      expect(request.hasProof).toBe(false);
+    }
+    expect([...secondBindings.values()]).not.toContain(
+      "main-session-on-second",
+    );
     // A listening, unenrolled origin would observe even an unauthenticated initialize.
     let thirdRequests = 0;
     const third = await wsServer(0, (_req, res) => {
@@ -302,7 +320,7 @@ export async function proveBundledProxies(entry: string) {
     );
     expect((await once(rejected, "exit"))[0]).toBe(1);
     expect(thirdRequests).toBe(0);
-    expect(requests).toHaveLength(12);
+    expect(requests).toHaveLength(18);
     expect([...mainBindings.values()]).not.toContain("second-session");
     expect([...secondBindings.values()]).toContain("second-session");
     expect(await uninstall({ purge: false }, ctx)).toBe(0);

@@ -6,10 +6,11 @@ import {
   suggestName,
 } from "@oa/bus-daemon";
 import { stripTerminalControls } from "@oa/bus-ipc";
-import { type Ctx, say, sayErr } from "../context.ts";
+import { type Ctx, isolated, say, sayErr } from "../context.ts";
 import {
   checkAdapters,
   type Harness,
+  restartOpencode,
   wireAddedProxy,
 } from "../steps/adapters.ts";
 import { LoginFailed, login, RedirectRefused } from "./login.ts";
@@ -140,19 +141,20 @@ export async function add(
     which: ctx.which,
     exec: ctx.exec,
     codexApp: ctx.codexApp,
+    isolated: isolated(ctx),
     busBin: ctx.service.argv?.() ?? ctx.service.cli(),
   };
   const harnesses = Object.entries(checkAdapters(deps))
     .filter(([, state]) => state !== "absent")
     .map(([h]) => h as Harness);
   const notes: string[] = [];
-  await wireAddedProxy(
+  const restart = await wireAddedProxy(
     deps,
     harnesses,
     { name, origin: new URL(parsed.hub).origin },
-    true,
     notes,
   );
+  await restartOpencode(deps, notes, restart);
   for (const note of notes) say(ctx, note);
   return 0;
 }

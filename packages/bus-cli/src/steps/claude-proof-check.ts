@@ -212,7 +212,7 @@ export function claudeProofChecks(
       lines: [
         `No Claude Code entry for ${host}.`,
         instance
-          ? `   To connect it: claude mcp add --transport http open-artifacts-${safeText(instance.name, 32)} ${safeUrl(`${instance.hub}/mcp`)}, then run ${ctx.busCmd} install`
+          ? `   To connect it, run ${ctx.busCmd} install`
           : "   Agents using a connector or another client aren't checked.",
       ],
     });

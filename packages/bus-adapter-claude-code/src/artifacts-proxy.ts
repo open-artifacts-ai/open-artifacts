@@ -166,10 +166,10 @@ function tokenRevoked(marker: string, token: string): boolean {
 }
 
 /** Read one enrollment and its per-token revocation marker from the same home. */
-export function readMachineCredential(
+function inspectMachineCredential(
   home: string,
   name?: string,
-): MachineCredential | undefined {
+): MachineCredential | "revoked" | undefined {
   const dir = join(home, "instances");
   if (
     name &&
@@ -206,7 +206,7 @@ export function readMachineCredential(
       const marker = name
         ? join(dir, `${name}.revoked`)
         : join(home, "revoked");
-      if (tokenRevoked(marker, m.machine_token)) return undefined;
+      if (tokenRevoked(marker, m.machine_token)) return "revoked";
       return {
         hub: m.hub,
         label: typeof m.label === "string" ? m.label : "",
@@ -216,6 +216,52 @@ export function readMachineCredential(
     }
   } catch {}
   return undefined;
+}
+
+export function readMachineCredential(
+  home: string,
+  name?: string,
+): MachineCredential | undefined {
+  const credential = inspectMachineCredential(home, name);
+  return credential === "revoked" ? undefined : credential;
+}
+
+/** Diagnose skipped enrollments without including credentials in the report. */
+export function instanceCredentialWarnings(home: string): string[] {
+  const dir = join(home, "instances");
+  const warnings: string[] = [];
+  try {
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) return [`${dir} must be a real directory.`];
+    if (process.getuid && st.uid !== process.getuid())
+      return [`${dir} must belong to the current user.`];
+    if (process.getuid && (st.mode & 0o777) !== 0o700)
+      return [`${dir} must have mode 0700. Run chmod 700 on the directory.`];
+    for (const file of readdirSync(dir).sort()) {
+      if (!/^[a-z0-9-]{1,32}\.json$/.test(file) || file === "main.json")
+        continue;
+      const name = file.slice(0, -5);
+      const path = join(dir, file);
+      const stat = lstatSync(path);
+      if (stat.isFile() && process.getuid && (stat.mode & 0o777) !== 0o600)
+        warnings.push(
+          `${path} must have mode 0600. Run chmod 600 on the credential file.`,
+        );
+      const credential = inspectMachineCredential(home, name);
+      if (!credential)
+        warnings.push(
+          `Instance ${name} has an unreadable or invalid credential file.`,
+        );
+      if (credential === "revoked")
+        warnings.push(
+          `Instance ${name}'s credential is revoked. Enroll it again with oa-bus add.`,
+        );
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+      warnings.push(`Could not inspect credential files in ${dir}.`);
+  }
+  return warnings;
 }
 
 function privateInstanceDir(dir: string): boolean {
@@ -1073,9 +1119,7 @@ export class ArtifactsMcpProxy {
             type: "link_proof",
             hash,
             origin: this.url.origin,
-            ...(this.deps.instanceName
-              ? { instance: this.deps.instanceName }
-              : {}),
+            instance: this.deps.instanceName ?? "main",
           }),
           new Promise<never>((_, rej) => {
             timer = setTimeout(
@@ -1169,16 +1213,25 @@ export class ArtifactsMcpProxy {
           link?.kind === "cyberstrike" ||
           link?.kind === "hermes" ||
           link?.kind === "openclaw";
+        // The plugin binds this audience on its attested daemon connection.
+        const proof =
+          native &&
+          typeof native === "object" &&
+          "origin" in native &&
+          native.origin === this.url.origin &&
+          "proof" in native &&
+          typeof native.proof === "string"
+            ? native.proof
+            : undefined;
         const promote =
           token &&
           !link?.proof &&
           !openCodeV2 &&
           nativeHost &&
-          typeof native === "string" &&
-          /^[A-Za-z0-9_-]{43}$/.test(native);
-        if (!token || link?.proof || openCodeV2 || promote)
-          params = { ...params, arguments: rest };
-        if (promote) headers[LINK_PROOF_HEADER] = native;
+          proof !== undefined &&
+          /^[A-Za-z0-9_-]{43}$/.test(proof);
+        params = { ...params, arguments: rest };
+        if (promote) headers[LINK_PROOF_HEADER] = proof;
       }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);

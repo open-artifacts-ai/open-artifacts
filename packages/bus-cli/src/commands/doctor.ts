@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
+import {
+  enrolledProxyTargets,
+  instanceCredentialWarnings,
+} from "@oa/bus-adapter-claude-code";
 import {
   MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
@@ -347,6 +350,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       say(ctx, c.hubRecall(recall === "hybrid"));
   }
 
+  for (const message of instanceCredentialWarnings(ctx.home)) warn([message]);
   const targets = enrolledProxyTargets(ctx.home);
   const wiring = checkAdapters({
     home: ctx.userHome,
@@ -369,8 +373,43 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "freehand",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
-    for (const target of targets) {
-      if (!target.name && wiring[h] !== "configured") continue;
+    let version: string | undefined;
+    let opencodeIsV1 = false;
+    if (h === "opencode") {
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
+      version = await opencodeVersion(ctx.exec);
+      if (version === undefined) {
+        warn(c.opencodeUnknown());
+        continue;
+      }
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
+        continue;
+      }
+      opencodeIsV1 = supportsOpenCodeV1(version);
+    }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const configured =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
+    const wired =
+      configured &&
+      (h !== "hermes" ||
+        (await hermesEnabled({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        }))) &&
+      (h !== "openclaw" ||
+        (await openclawVerify({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        })) === undefined);
+    for (const target of wired ? targets : []) {
       const label = target.name ? `${h} (${target.origin})` : h;
       const proxy = machineProxyStatus(h, {
         home: ctx.userHome,
@@ -410,7 +449,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
-      if (bad?.problem !== "malformed")
+      if (wired && bad?.problem !== "malformed")
         try {
           const deps = {
             home: ctx.userHome,
@@ -504,44 +543,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
       continue;
     }
-    let version: string | undefined;
-    let opencodeIsV1 = false;
-    if (h === "opencode") {
-      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
-      version = await opencodeVersion(ctx.exec);
-      if (version === undefined) {
-        warn(c.opencodeUnknown());
-        continue;
-      }
-      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
-        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
-        continue;
-      }
-      opencodeIsV1 = supportsOpenCodeV1(version);
-    }
-    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
-    const wired =
-      h === "opencode"
-        ? opencodeIsV1
-          ? opencodeV1Configured(ocDeps)
-          : opencodeV2Configured(ocDeps)
-        : wiring[h] === "configured";
-    if (
-      wired &&
-      (h !== "hermes" ||
-        (await hermesEnabled({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        }))) &&
-      (h !== "openclaw" ||
-        (await openclawVerify({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        })) === undefined)
-    )
-      pass(c.wired(h, version));
+    if (wired) pass(c.wired(h, version));
     else fail(c.notWired(h));
     if (h === "claude") {
       const settings = join(
@@ -574,7 +576,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       if (hub !== undefined || targets.length) {
         for (const chk of [
           ...(hub ? claudeProofChecks(ctx, hub) : []),
-          ...instanceProofChecks(ctx),
+          ...(wired ? instanceProofChecks(ctx) : []),
         ])
           if (chk.level === "pass") pass(chk.lines[0] as string);
           else if (chk.level === "warn") warn(chk.lines);

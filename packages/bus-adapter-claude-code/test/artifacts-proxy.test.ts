@@ -470,7 +470,7 @@ describe("ArtifactsMcpProxy (#3995)", () => {
 function fakeDaemonClient(opts: {
   caps?: string[];
   onRequest: (
-    frame: { type: string; hash?: string; origin?: string },
+    frame: { type: string; hash?: string; origin?: string; instance?: string },
     hello: Hello,
   ) => Promise<unknown>;
   onClose?: () => void;
@@ -487,8 +487,12 @@ function fakeDaemonClient(opts: {
         global: false,
         ...(opts.caps !== undefined ? { caps: opts.caps } : {}),
       },
-      request: (f: { type: string; hash?: string; origin?: string }) =>
-        opts.onRequest(f, hello),
+      request: (f: {
+        type: string;
+        hash?: string;
+        origin?: string;
+        instance?: string;
+      }) => opts.onRequest(f, hello),
       close: () => opts.onClose?.(),
     }) as unknown as DaemonClient;
 }
@@ -922,15 +926,21 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
             });
           },
         });
-        const args = { title: "sample", _oa_agent_proof: native };
-        expect(
-          await proxy.call({ name: "publish_artifact", arguments: args }),
-        ).toEqual({
-          proof: token ? native : null,
-          kind: token ? host : null,
-          args: { title: "sample" },
-        });
-        expect(args._oa_agent_proof).toBe(native);
+        for (const [candidate, matches] of [
+          [{ origin: "https://artifacts.example.com", proof: native }, true],
+          [{ origin: "https://other.example.com", proof: native }, false],
+          [native, false],
+        ] as const) {
+          const args = { title: "sample", _oa_agent_proof: candidate };
+          expect(
+            await proxy.call({ name: "publish_artifact", arguments: args }),
+          ).toEqual({
+            proof: token && matches ? native : null,
+            kind: token ? host : null,
+            args: { title: "sample" },
+          });
+          expect(args._oa_agent_proof).toBe(candidate);
+        }
       }
     },
   );
@@ -1358,6 +1368,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: fakeDaemonClient({
         caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f) => {
+          expect(f.instance).toBe("main");
           seenOrigins.push(f.origin);
           return { v: 1, id: "1", type: "link_proofed", bound: false };
         },

@@ -219,7 +219,14 @@ export type AdapterDeps = {
 
 type ProxyDeps = Pick<
   AdapterDeps,
-  "home" | "busHome" | "env" | "hub" | "busBin" | "exec" | "codexApp"
+  | "home"
+  | "busHome"
+  | "env"
+  | "hub"
+  | "busBin"
+  | "exec"
+  | "codexApp"
+  | "isolated"
 >;
 
 export type Skipped = { harness: Harness; reason: string };
@@ -1101,12 +1108,21 @@ const OC_V1_INSTALLED = "opencode v1 in-process plugin installed";
  * #3577: tells the shared OpenCode v1 / CyberStrike plugin which origin is the
  * approved instance so `_oa_agent_proof` only goes to that instance's MCP tools.
  */
-function opencodeV1Origin(deps: AdapterDeps, notes: string[]) {
-  if (deps.hub === undefined) return;
+function opencodeV1Origin(
+  deps: Pick<AdapterDeps, "home" | "env" | "busHome" | "hub">,
+  notes: string[],
+) {
+  const p = paths(deps);
   try {
+    const targets = enrolledProxyTargets(p.busDir);
+    const origin =
+      targets.find((t) => !t.name)?.origin ??
+      (deps.hub && requireHubOrigin(deps.hub));
+    const origins = targets.map((t) => t.origin).filter((o) => o !== origin);
+    if (!origin && !origins.length) return;
     writeAtomic(
-      paths(deps).opencodeV1Origin,
-      `${JSON.stringify({ origin: requireHubOrigin(deps.hub) })}\n`,
+      p.opencodeV1Origin,
+      `${JSON.stringify({ origin, ...(origins.length ? { origins } : {}) })}\n`,
       0o600,
     );
   } catch (e) {
@@ -1144,7 +1160,7 @@ const insideOpencode = (deps: Pick<AdapterDeps, "env">) =>
   );
 
 /** The service is the account's; this install is not (a throwaway HOME or config folder). */
-const isolatedInstall = (deps: AdapterDeps) => {
+const isolatedInstall = (deps: ProxyDeps) => {
   if (deps.isolated) return true;
   const dir = deps.env?.OPENCODE_CONFIG_DIR;
   if (!dir) return false;
@@ -1157,8 +1173,8 @@ const isolatedInstall = (deps: AdapterDeps) => {
  * plugin changed, never from inside an OpenCode session (that one would die),
  * and never for an isolated install (the service is the account's).
  */
-async function restartOpencode(
-  deps: AdapterDeps,
+export async function restartOpencode(
+  deps: ProxyDeps,
   notes: string[],
   changed: boolean,
 ) {
@@ -1181,7 +1197,7 @@ type Step = (
   deps: AdapterDeps,
   notes: string[],
   done: Harness[],
-) => Promise<"done" | "absent" | "none" | "folder">;
+) => Promise<"done" | "opencode-restart" | "absent" | "none" | "folder">;
 
 const install: Record<Harness, Step> = {
   // Claude rewrites ~/.claude.json while it runs, so its own CLI does the edit.
@@ -1317,8 +1333,7 @@ const install: Record<Harness, Step> = {
           `could not set up the Open Artifacts entry in OpenCode's config: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
-    await restartOpencode(deps, notes, touched.changed);
-    return "done";
+    return touched.changed ? "opencode-restart" : "done";
   },
 
   async cyberstrike(deps, notes) {
@@ -1716,10 +1731,12 @@ async function each(
   const folder: Harness[] = [];
   const absent: Harness[] = [];
   const skipped: Skipped[] = [];
+  let opencodeChanged = false;
   for (const h of HARNESSES) {
     try {
       const r = await steps[h](deps, notes, done);
-      if (r === "done") done.push(h);
+      if (r === "opencode-restart") opencodeChanged = true;
+      if (r === "done" || r === "opencode-restart") done.push(h);
       if (r === "folder") folder.push(h);
       if (r === "absent") absent.push(h);
     } catch (e) {
@@ -1729,7 +1746,7 @@ async function each(
       });
     }
   }
-  return { done, folder, absent, skipped };
+  return { done, folder, absent, skipped, opencodeChanged };
 }
 
 /** Notes the commands do not already show with their own line (a flag of the result). */
@@ -1749,12 +1766,11 @@ export const unshownNotes = (notes: string[]) =>
       !n.startsWith("removed oa_bus from "),
   );
 
-/** Migrate existing entries on install. An explicit add also creates a named entry. */
+/** Wire the enrolled target. Returns whether the v2 OpenCode service needs a restart. */
 export async function wireAddedProxy(
   deps: ProxyDeps,
   harnesses: Harness[],
   target: { origin: string; name: string },
-  create: boolean,
   notes: string[],
 ) {
   const d = { ...deps, hub: target.origin };
@@ -1763,13 +1779,14 @@ export async function wireAddedProxy(
       (t) => t.origin === target.origin && t.name === target.name,
     )
   )
-    return;
-  const defaultName = create ? `open-artifacts-${target.name}` : false;
+    return false;
+  const defaultName = `open-artifacts-${target.name}`;
+  let restart = false;
   for (const h of harnesses) {
     try {
       if (h === "claude") {
         const io = proofIo(d);
-        if (create) io.file = readProofRecord(io.record).config ?? io.file;
+        io.file = readProofRecord(io.record).config ?? io.file;
         notes.push(
           ...installProof(io, target.origin, d.busBin, movedHome(d), {
             machine: true,
@@ -1783,7 +1800,9 @@ export async function wireAddedProxy(
         await withAgyConfigLock(d.home, () => {
           const io = agyEntryIo(d);
           if (io.machine)
-            notes.push(...installAgyEntries(io, [{ ...target, create }]).notes);
+            notes.push(
+              ...installAgyEntries(io, [{ ...target, create: true }]).notes,
+            );
         });
       } else if (h === "codex") {
         await codexEntryStep(d, notes, defaultName);
@@ -1797,11 +1816,11 @@ export async function wireAddedProxy(
           h === "opencode" ? await opencodeVersion(d.exec) : undefined;
         if (h === "opencode" && !version)
           throw new Error("could not read OpenCode version");
-        pluginProxy(
-          d,
-          h,
-          version !== undefined && supportsPromptId(version),
-        ).install(defaultName);
+        const v2 = version !== undefined && supportsPromptId(version);
+        if (h === "opencode" && !v2 && !supportsOpenCodeV1(version)) continue;
+        if ((h === "opencode" && !v2) || h === "cyberstrike")
+          opencodeV1Origin(deps, notes);
+        if (pluginProxy(d, h, v2).install(defaultName) && v2) restart = true;
       }
     } catch (e) {
       notes.push(
@@ -1809,6 +1828,7 @@ export async function wireAddedProxy(
       );
     }
   }
+  return restart;
 }
 
 /** Registers Open Artifacts bus with every harness on PATH; a broken one is skipped, never clobbered. */
@@ -1817,16 +1837,19 @@ export async function installAdapters(
 ): Promise<InstallResult> {
   const notes: string[] = [];
   const signed = machineProxyOrigin(deps.busHome ?? join(deps.home, ".oa-bus"));
-  const { done, absent, skipped } = await each(
+  const { done, absent, skipped, opencodeChanged } = await each(
     install,
     deps.hub === undefined && signed ? { ...deps, hub: signed } : deps,
     notes,
   );
+  let restart = opencodeChanged;
   for (const { origin, name } of enrolledProxyTargets(
     deps.busHome ?? join(deps.home, ".oa-bus"),
   )) {
-    if (name) await wireAddedProxy(deps, done, { origin, name }, false, notes);
+    if (name && (await wireAddedProxy(deps, done, { origin, name }, notes)))
+      restart = true;
   }
+  await restartOpencode(deps, notes, restart);
   return {
     installed: done,
     absent,

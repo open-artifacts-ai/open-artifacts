@@ -3,10 +3,15 @@
 // that link, and our before_tool_call hook adds it to calls to this instance's
 // open-artifacts MCP tools only. Any failure leaves the root unlinked with
 // every tool working. Waits are signals (a promise), never sleeps.
+
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import type { PluginApi } from "../src/api.ts";
 import { registerBus } from "../src/register.ts";
+import { managedTargets } from "../src/singleton.ts";
 import { toolsFor } from "../src/tools.ts";
 import { caller, flush, Hub, newBus, online } from "./support.ts";
 
@@ -166,7 +171,10 @@ describe("which tools get it", () => {
       const s = setup(
         {},
         new Hub(),
-        cfg({ "open-artifacts": {}, [other]: { url: "https://evil.example" } }),
+        cfg({
+          "open-artifacts": { url: "https://oa.example/mcp" },
+          [other]: { url: "https://evil.example" },
+        }),
       );
       const run = await userRun(s);
       for (const name of [
@@ -185,7 +193,7 @@ describe("which tools get it", () => {
       {},
       new Hub(),
       cfg({
-        "open-artifacts": {},
+        "open-artifacts": { url: "https://oa.example/mcp" },
         "open artifacts": { enabled: false },
         other: {},
       }),
@@ -216,9 +224,20 @@ describe("which tools get it", () => {
 
   it("also the instance's own server name when it is set", async () => {
     const s = setup(
-      { mcpServers: () => ["open-artifacts", "oa-staging"] },
+      {
+        mcpServers: () =>
+          new Map(
+            ["open-artifacts", "oa-staging"].map((name) => [
+              name,
+              { origin: "https://oa.example", local: false },
+            ]),
+          ),
+      },
       new Hub(),
-      cfg({ "open-artifacts": {}, "oa-staging": {} }),
+      cfg({
+        "open-artifacts": { url: "https://oa.example/mcp" },
+        "oa-staging": {},
+      }),
     );
     const run = await userRun(s);
     expect(
@@ -228,6 +247,59 @@ describe("which tools get it", () => {
       (await s.call("oa-staging-evil__get_artifact", run)).out,
     ).toBeUndefined();
   });
+
+  it.each(["primary", "second"] as const)(
+    "only sends a %s session proof to its registered origin",
+    async (lane) => {
+      const home = mkdtempSync(join(tmpdir(), "oa-openclaw-"));
+      const origins = {
+        primary: "https://primary.test",
+        second: "https://secondary.test",
+      };
+      const servers = Object.fromEntries(
+        Object.entries(origins).map(([name, origin]) => [
+          name,
+          {
+            command: "oa-bus",
+            args: ["mcp-artifacts", "--instance", origin],
+          },
+        ]),
+      );
+      try {
+        vi.stubEnv("OA_BUS_HOME", home);
+        writeFileSync(
+          join(home, "openclaw-machine-proxy.json"),
+          JSON.stringify(
+            Object.entries(servers).map(([name, installed]) => ({
+              path: ["mcp", "servers", name],
+              installed,
+            })),
+          ),
+        );
+        const hub = new Hub();
+        hub.boundOrigin = origins[lane];
+        const s = setup({ mcpServers: managedTargets }, hub, cfg(servers));
+        const run = await userRun(s);
+        expect(hub.proofs.at(-1)?.origin).toBe(origins[lane]);
+        const arg = (await s.call(`${lane}__get_artifact`, run)).out?.params?.[
+          ARG
+        ] as { origin: string; proof: string };
+        expect(arg.origin).toBe(origins[lane]);
+        expect(sha(arg.proof)).toBe(hub.proofs.at(-1)?.hash);
+        const other = lane === "primary" ? "second" : "primary";
+        expect(
+          (await s.call(`${other}__get_artifact`, run)).out,
+        ).toBeUndefined();
+        servers[lane] = { command: "different-command", args: [] };
+        expect(
+          (await s.call(`${lane}__get_artifact`, run)).out,
+        ).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("adds only the argument, never edits the model's own params", async () => {
     const s = setup();
@@ -257,9 +329,9 @@ describe("which tools get it", () => {
 describe("stays unlinked, every tool working", () => {
   const open = "open-artifacts__get_artifact";
 
-  it("a daemon that did not list link gets no link_proof and no argument", async () => {
+  it("a daemon without origin checks gets no link_proof and no argument", async () => {
     const hub = new Hub();
-    hub.welcomeCaps = undefined;
+    hub.welcomeCaps = ["link"];
     const s = setup({}, hub);
     const run = await userRun(s);
     expect(hub.proofs).toHaveLength(0);
@@ -456,7 +528,7 @@ describe("a hub that was down when the link opened", () => {
   it("never retries for a daemon that did not list link", async () => {
     let t = 1_000_000;
     const hub = new Hub();
-    hub.welcomeCaps = undefined;
+    hub.welcomeCaps = ["link"];
     const s = setup({ now: () => t }, hub);
     await userRun(s);
     t += 600_000;
