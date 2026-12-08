@@ -154,7 +154,7 @@ export type BusDeps = {
   /** Test seam: the idle sweep's period; 0 turns it off. */
   sweepMs?: number;
   /** The MCP server keys that are this instance's. Default: DEFAULT_MCP_SERVERS. */
-  mcpServers?: () => readonly string[];
+  mcpServers?: (servers: object) => readonly string[];
   /** Test seam: 32 random bytes for a proof. */
   random?: () => Buffer;
   /** Test seam: PROOF_MS. */
@@ -465,7 +465,7 @@ export class Bus {
     const enabled = Object.entries(servers).filter(
       ([, v]) => (v as { enabled?: unknown } | null)?.enabled !== false,
     );
-    const names = this.deps.mcpServers?.() ?? DEFAULT_MCP_SERVERS;
+    const names = this.deps.mcpServers?.(servers) ?? DEFAULT_MCP_SERVERS;
     return names.some((raw) => {
       if (!enabled.some(([k]) => k === raw)) return false;
       const base = safeServerName(raw);

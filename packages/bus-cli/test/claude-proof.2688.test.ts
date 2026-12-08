@@ -26,7 +26,11 @@ import {
   installAdapters,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
-import { installProof, isProofHelper } from "../src/steps/claude-proof.ts";
+import {
+  installProof,
+  isProofHelper,
+  uninstallProof,
+} from "../src/steps/claude-proof.ts";
 import { claudeProofChecks } from "../src/steps/claude-proof-check.ts";
 import { fakeCtx, TOKEN } from "./fake.ts";
 
@@ -856,4 +860,39 @@ describe("trust, symlinks and existing installs (#2688)", () => {
       `${BIN} mcp-proof`,
     );
   });
+});
+
+it("restores remaining Claude profiles and clears the proxy records after one profile becomes malformed", () => {
+  const { h, file } = setup("{");
+  try {
+    const record = join(h, "install.json");
+    const other = join(h, "other.json");
+    const installed = {
+      command: BIN,
+      args: ["mcp-artifacts", "--instance", HUB],
+    };
+    writeFileSync(other, JSON.stringify({ mcpServers: { oa: installed } }));
+    writeFileSync(
+      record,
+      JSON.stringify({
+        keep: true,
+        claudeProof: [file, other].map((f) => ({
+          file: f,
+          entry: "oa",
+          original: null,
+          proxy: { before: http(), installed },
+        })),
+      }),
+    );
+    expect(
+      uninstallProof({ file, record, write: (p, t) => writeFileSync(p, t) }),
+    ).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("{");
+    expect(JSON.parse(readFileSync(other, "utf8")).mcpServers.oa).toEqual(
+      http(),
+    );
+    expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({ keep: true });
+  } finally {
+    rmSync(h, { recursive: true, force: true });
+  }
 });

@@ -329,72 +329,36 @@ describe("install and doctor with an added instance", () => {
     exec: async () => ({ code: 0, stdout: "", stderr: "" }),
   });
 
-  it("main-only home: the helper text and the file are exactly what they were", async () => {
-    const w = world(claudeJson());
-    const before = w.read();
-    await installAdapters(deps(w.ctx.userHome));
-    const j = JSON.parse(before);
-    j.mcpServers["open-artifacts"].headersHelper = `${BIN} mcp-proof`;
-    // Only main's entry gained a helper, and it has no --instance in it.
-    const after = parsed(w.read());
-    expect(after.mcpServers["open-artifacts"]?.headersHelper).toBe(
-      `${BIN} mcp-proof`,
-    );
-    expect(after.mcpServers["open-artifacts-b"]?.headersHelper).toBeUndefined();
-    expect(JSON.parse(w.read())).toEqual(j);
-    const once = w.read();
-    await installAdapters(deps(w.ctx.userHome));
-    expect(w.read()).toBe(once);
-    expect(w.read()).not.toContain("--instance");
-  });
-
-  it("with an instance added: install links its entries too, and a second run changes nothing", async () => {
-    const w = world(claudeJson());
-    saveInstance(
-      { name: "b", hub: B, machine_id: "", label: "m", machine_token: TOKEN },
-      w.ctx.home,
-    );
-    await installAdapters(deps(w.ctx.userHome));
-    const a = parsed(w.read());
-    expect(a.mcpServers["open-artifacts"]?.headersHelper).toBe(
-      `${BIN} mcp-proof`,
-    );
-    expect(a.mcpServers["open-artifacts-b"]?.headersHelper).toBe(
-      `${BIN} mcp-proof --instance b`,
-    );
-    const once = w.read();
-    await installAdapters(deps(w.ctx.userHome));
-    expect(w.read()).toBe(once);
-  });
-
-  it("doctor checks each added instance's entries; main's lines are unchanged", async () => {
-    const w = world(claudeJson());
-    saveInstance(
-      { name: "b", hub: B, machine_id: "", label: "m", machine_token: TOKEN },
-      w.ctx.home,
-    );
-    const mainBefore = claudeProofChecks(w.ctx, MAIN);
-    const missing = instanceProofChecks(w.ctx);
-    expect(missing.map((c) => c.level)).toEqual(["fail", "fail"]);
-    expect(missing[0]?.lines[0]).toMatch(
-      /^Claude Code \(b\): the open-artifacts-b entry/,
-    );
-    await installAdapters(deps(w.ctx.userHome));
-    expect(instanceProofChecks(w.ctx).map((c) => c.level)).toEqual([
-      "pass",
-      "pass",
-    ]);
-    // A main-form helper on the instance's entry is not good enough.
-    const j = JSON.parse(w.read());
-    j.mcpServers["open-artifacts-b"].headersHelper = `${BIN} mcp-proof`;
-    writeFileSync(w.file, JSON.stringify(j, null, 2));
-    expect(instanceProofChecks(w.ctx)[0]).toMatchObject({ level: "fail" });
-    // Main's entries are judged on main's address only.
-    expect(claudeProofChecks(w.ctx, MAIN)).not.toEqual(mainBefore);
-    expect(
-      claudeProofChecks(w.ctx, MAIN).every((c) => c.level !== "fail"),
-    ).toBe(true);
-  });
+  it.each([false, true])(
+    "reinstall keeps secondary HTTP entries intact (registered: %s)",
+    async (registered) => {
+      const w = world(claudeJson());
+      if (registered)
+        saveInstance(
+          {
+            name: "b",
+            hub: B,
+            machine_id: "",
+            label: "m",
+            machine_token: TOKEN,
+          },
+          w.ctx.home,
+        );
+      const expected = JSON.parse(w.read());
+      expected.mcpServers["open-artifacts"] = {
+        type: "stdio",
+        command: BIN,
+        args: ["mcp-artifacts", "--instance", MAIN],
+      };
+      for (let i = 0; i < 2; i++) {
+        await installAdapters(deps(w.ctx.userHome));
+        expect(JSON.parse(w.read())).toEqual(expected);
+        expect(claudeProofChecks(w.ctx, MAIN)[0]).toMatchObject({
+          level: "pass",
+        });
+      }
+    },
+  );
 
   it("#3075: daemon start takes over a stopped bus's helper on an added instance's entry, never a running one's", () => {
     const gone = stoppedHome();
@@ -437,7 +401,7 @@ describe("install and doctor with an added instance", () => {
     expect(instanceProofChecks(w.ctx)[0]).toMatchObject({ level: "pass" });
   });
 
-  it("#3075: daemon start leaves the entry of a bus that is still installed but not running (a restart); install, run by a person, takes it", async () => {
+  it("#3075: daemon start leaves the entry of a bus that is still installed but not running (a restart); machine proxy install preserves the secondary helper", async () => {
     const home = stoppedHome();
     writeFileSync(join(home, "install.json"), "{}");
     const helper = `OA_BUS_HOME=${home} oa-bus mcp-proof`;
@@ -462,12 +426,9 @@ describe("install and doctor with an added instance", () => {
     expect(parsed(w.read()).mcpServers["open-artifacts-b"]?.headersHelper).toBe(
       helper,
     );
-    const r = await installAdapters(deps(w.ctx.userHome));
+    await installAdapters(deps(w.ctx.userHome));
     expect(parsed(w.read()).mcpServers["open-artifacts-b"]?.headersHelper).toBe(
-      `${BIN} mcp-proof --instance b`,
-    );
-    expect(JSON.stringify(r.notes)).toContain(
-      `the bus at ${home} no longer runs`,
+      helper,
     );
   });
 

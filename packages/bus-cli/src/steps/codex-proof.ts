@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { mcpUrl } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { parse } from "smol-toml";
@@ -16,17 +17,12 @@ import {
   splitLines,
   str,
 } from "./codex.ts";
+import { isProxy } from "./machine-proxy.ts";
 
 /**
- * #1856: Codex's own remote entry cannot add a per-thread proof, and Codex
- * names a server's tools after its key. So install swaps the instance's
- * bearer-env entry, in its place and under its name, for the local proxy
- * (`oa-bus mcp-proxy --for codex`), editing that one table's own lines as text
- * and keeping the user's lines in this file (0600, in the bus home); uninstall
- * puts them back. The token stays where Codex reads it: a variable's name, in
- * the proxy's args and `env_vars`, never a value. An OAuth entry, or one with
- * another kind of credential, stays as it is: the proxy has no sign-in.
- * The daemon reads `name` from this file to attest the proxy's calls.
+ * Codex names tools after their TOML table. Keep that name, editing only
+ * transport keys and journaling the original table for uninstall. Use the
+ * machine proxy for the signed-in origin and keep explicit PAT credentials.
  */
 
 /** The first Codex that sends `_meta.threadId` on MCP tool calls (#18093). */
@@ -60,7 +56,7 @@ export type CxEntryIo = {
   moved: string;
   /** Writes the config (atomically). */
   write: (text: string) => void;
-  writeMoved: (data: string) => void;
+  writeMoved: (data: string, file?: string) => void;
   /**
    * #3108: where the entries oa-bus does not proxy are recorded (names and the
    * origin, never a value), for the daemon's server check; and how it is written.
@@ -79,6 +75,7 @@ export type CxEntryIo = {
    * never touched.
    */
   patFile?: string;
+  machine?: string;
 };
 
 type Moved = {
@@ -218,27 +215,33 @@ function otherSwapped(
 
 type Plan =
   | { kind: "none" }
+  | { kind: "create"; name: string }
   /** #3108: an entry that signs in by itself (OAuth): left as it is, linked by the daemon's server check. */
   | { kind: "link" }
   | { kind: "note"; note: string }
   | { kind: "ours"; name: string; entry: Doc }
   | { kind: "swap"; name: string; entry: Doc; cred: Cred };
 
-const proxyArgs = (origin: string, cred: Cred) => [
-  PROXY_CMD,
-  "--instance",
-  origin,
-  "--for",
-  "codex",
-  ...(cred.tokenEnv !== undefined
-    ? ["--token-env", cred.tokenEnv]
-    : ["--token-file", cred.tokenFile]),
-];
+const proxyArgs = (origin: string, cred: Cred) =>
+  cred.machine
+    ? ["mcp-artifacts", "--instance", origin]
+    : [
+        PROXY_CMD,
+        "--instance",
+        origin,
+        "--for",
+        "codex",
+        ...(cred.tokenEnv !== undefined
+          ? ["--token-env", cred.tokenEnv]
+          : ["--token-file", cred.tokenFile]),
+      ];
 
 /** How the proxy gets its /mcp credential (#2954: an entry's own, or a file). */
 type Cred =
-  | { tokenEnv: string; tokenFile?: undefined }
+  | { machine: true; tokenEnv?: undefined; tokenFile?: undefined }
+  | { machine?: undefined; tokenEnv: string; tokenFile?: undefined }
   | {
+      machine?: undefined;
       tokenEnv?: undefined;
       tokenFile: string;
     };
@@ -246,6 +249,7 @@ type Cred =
 /** Our own entry: a stdio server running `mcp-proxy --for codex` for this instance. */
 function ourEntry(e: Doc, origin: string): Cred | undefined {
   if (typeof e.command !== "string" || !Array.isArray(e.args)) return undefined;
+  if (isProxy(e, origin)) return { machine: true };
   const a = e.args as unknown[];
   const i = a.lastIndexOf(PROXY_CMD);
   if (i < 0 || a[i + 1] !== "--instance" || a[i + 2] !== origin)
@@ -258,7 +262,12 @@ function ourEntry(e: Doc, origin: string): Cred | undefined {
   return undefined;
 }
 
-function plan(doc: Doc, origin: string, patFile?: string): Plan {
+function plan(
+  doc: Doc,
+  origin: string,
+  patFile?: string,
+  machine?: string,
+): Plan {
   for (const [name, e] of Object.entries(servers(doc))) {
     if (name === CODEX_ENTRY || !isRecord(e)) continue;
     const ours = ourEntry(e, origin);
@@ -266,14 +275,22 @@ function plan(doc: Doc, origin: string, patFile?: string): Plan {
       // #2954: a token-file entry whose PAT is gone has no credential at all,
       // and the proxy keeps starting. Say so on every install and doctor run:
       // the fix is to save the PAT again, or uninstall to get the entry back.
-      if (ours.tokenFile !== undefined && !existsSync(ours.tokenFile))
+      if (
+        ours.tokenFile !== undefined &&
+        !(machine === origin && ours.tokenFile === patFile) &&
+        !existsSync(ours.tokenFile)
+      )
         return {
           kind: "note",
           note: `the ${name} entry in the Codex config reaches Open Artifacts through oa-bus, but its PAT file ${ours.tokenFile} is gone, so Codex has no token and its tools fail. Save a PAT there again, or run ${BUS_CMD} uninstall to put your own entry back.`,
         };
       return { kind: "ours", name, entry: e };
     }
-    if (!isInstance(e, origin) || e.enabled === false) continue;
+    if (!isInstance(e, origin)) continue;
+    if (e.enabled === false) {
+      if (machine === origin) return { kind: "none" };
+      continue;
+    }
     const left = (why: string): Plan => ({
       kind: "note",
       note: `left the ${name} entry in the Codex config as it is: ${why} Its tools still work, but Codex won't show as its own session on pages.`,
@@ -303,13 +320,69 @@ function plan(doc: Doc, origin: string, patFile?: string): Plan {
     // #2954: no token variable of its own. The proxy can still carry the proof
     // when this machine holds a PAT file: the sign-in the entry would use stays
     // exactly as it is, untouched, and oa-bus uninstall puts the entry back.
+    if (machine === origin && blocker === undefined && tokenEnv === undefined)
+      return { kind: "swap", name, entry: e, cred: { machine: true } };
     if (blocker === undefined && patFile !== undefined && existsSync(patFile))
       return { kind: "swap", name, entry: e, cred: { tokenFile: patFile } };
     // #3108: no PAT is asked for. The entry stays untouched; the daemon links
     // its calls by asking the server which call it saw.
     return { kind: "link" };
   }
+  if (machine === origin) {
+    let name = "open-artifacts";
+    for (let i = 2; Object.hasOwn(servers(doc), name); i++)
+      name = `open-artifacts-${i}`;
+    return { kind: "create", name };
+  }
   return { kind: "none" };
+}
+
+/** Legacy PAT attestation reads the primary receipt. Machine attestation reads
+ * config.toml and supports any number of aliases, each with its own backup. */
+function entryPlans(
+  io: CxEntryIo,
+  doc: Doc,
+  origin: string,
+): { io: CxEntryIo; plan: Plan }[] {
+  if (io.machine !== origin)
+    return [{ io, plan: plan(doc, origin, io.patFile, io.machine) }];
+  const candidates = Object.entries(servers(doc)).filter(
+    ([name, e]) =>
+      name !== CODEX_ENTRY &&
+      isRecord(e) &&
+      (ourEntry(e, origin) || isInstance(e, origin)),
+  );
+  const plans = candidates.length
+    ? candidates.map(([name, entry]) =>
+        plan(
+          { mcp_servers: { [name]: entry } },
+          origin,
+          io.patFile,
+          io.machine,
+        ),
+      )
+    : [plan(doc, origin, io.patFile, io.machine)];
+  const pat = plans.find((p) => p.kind === "swap" && p.cred.tokenEnv);
+  const primary =
+    readMoved(io.moved)?.name ?? (pat?.kind === "swap" ? pat.name : undefined);
+  let first = primary;
+  return plans.map((p) => {
+    if (!("name" in p)) return { io, plan: p };
+    const suffix = createHash("sha256").update(p.name).digest("hex");
+    const file = io.moved + "." + suffix;
+    if (!existsSync(file)) first ??= p.name;
+    if (p.name === first) return { io, plan: p };
+    if (p.kind === "swap" && !p.cred.machine)
+      return { io, plan: { kind: "link" } };
+    return {
+      io: {
+        ...io,
+        moved: file,
+        writeMoved: (data) => io.writeMoved(data, file),
+      },
+      plan: p,
+    };
+  });
 }
 
 /**
@@ -322,9 +395,14 @@ export function pendingEntry(
   origin: string,
 ): { name: string } | { note: string } | undefined {
   const { doc } = readToml(io.file);
-  const p = plan(doc, origin, io.patFile);
-  if (p.kind === "swap") {
-    const other = otherSwapped(io, doc, p.name);
+  const all = entryPlans(io, doc, origin);
+  const candidate =
+    all.find((x) => x.plan.kind === "swap" || x.plan.kind === "create") ??
+    all.find((x) => x.plan.kind === "note");
+  if (!candidate) return;
+  const p = candidate.plan;
+  if (p.kind === "swap" || p.kind === "create") {
+    const other = otherSwapped(candidate.io, doc, p.name);
     if (other !== undefined)
       return {
         note: `left the ${p.name} entry in ${io.file} as it is: the ${other} entry is already the oa-bus proxy, and only one can be. Its tools still work, but Codex won't show as its own session on pages.`,
@@ -382,7 +460,11 @@ export type Outcome = { notes: string[] };
  * config that cannot be read. The caller has checked the Codex version.
  */
 export function installEntry(io: CxEntryIo, origin: string): Outcome {
-  const out = swapEntry(io, origin);
+  const out = {
+    notes: entryPlans(io, readToml(io.file).doc, origin).flatMap(
+      (candidate) => swapEntry(candidate.io, origin, candidate.plan).notes,
+    ),
+  };
   // #3108: whatever is left as a remote entry for the instance is recorded,
   // from the config as it is now (a swapped entry is no longer one).
   recordEntries(io, origin);
@@ -440,12 +522,11 @@ export function recordEntries(io: CxEntryIo, origin: string): void {
   } catch {}
 }
 
-function swapEntry(io: CxEntryIo, origin: string): Outcome {
+function swapEntry(io: CxEntryIo, origin: string, p: Plan): Outcome {
   const { text, doc } = readToml(io.file);
-  const p = plan(doc, origin, io.patFile);
   if (p.kind === "note") return { notes: [p.note] };
   if (p.kind === "none" || p.kind === "link") return { notes: [] };
-  if (p.kind === "swap") {
+  if (p.kind === "swap" || p.kind === "create") {
     const other = otherSwapped(io, doc, p.name);
     if (other !== undefined)
       return {
@@ -454,8 +535,41 @@ function swapEntry(io: CxEntryIo, origin: string): Outcome {
         ],
       };
   }
+  if (p.kind === "create") {
+    if (readMoved(io.moved))
+      return { notes: ["Kept the previously recorded Codex MCP entry."] };
+    const block = `[mcp_servers.${str(p.name)}]\n${wantEntry(io, origin, { machine: true }).join("\n")}\n`;
+    const next = text + (text.endsWith("\n") || !text ? "" : "\n") + block;
+    checked(io.file, doc, next, p.name, servers(readTomlText(block))[p.name]);
+    io.writeMoved(
+      JSON.stringify({
+        name: p.name,
+        origin,
+        original: "",
+        swapped: block,
+        lines: [],
+      }),
+    );
+    io.write(next);
+    return { notes: [] };
+  }
   if (p.kind === "ours") {
-    const cred = ourEntry(p.entry, origin) as Cred;
+    const old = ourEntry(p.entry, origin) as Cred;
+    if (old.machine) return { notes: [] };
+    if (
+      io.machine &&
+      (!same(
+        [p.entry.command, ...(p.entry.args as unknown[]).slice(0, -7)],
+        io.busBin,
+      ) ||
+        (isRecord(p.entry.env) ? p.entry.env.OA_BUS_HOME : undefined) !==
+          io.busHome)
+    )
+      return { notes: [`Kept the custom Codex proxy in ${io.file}.`] };
+    const cred =
+      old.tokenFile && old.tokenFile === io.patFile && io.machine === origin
+        ? ({ machine: true } as const)
+        : old;
     const e = edit(text, p.name, OURS, wantEntry(io, origin, cred));
     if (!e) return { notes: [] };
     if (e.next === text) return { notes: [] };
@@ -465,9 +579,24 @@ function swapEntry(io: CxEntryIo, origin: string): Outcome {
     const fresh = plain(
       readTomlText(`[x]\n${wantEntry(io, origin, cred).join("\n")}\n`).x,
     ) as Doc;
-    io.write(checked(io.file, doc, e.next, p.name, { ...want, ...fresh }));
+    const next = checked(io.file, doc, e.next, p.name, { ...want, ...fresh });
     if (m)
       io.writeMoved(`${JSON.stringify({ ...m, swapped: e.after }, null, 2)}\n`);
+    else if (cred.machine) {
+      const lines = linesOf(e.before)
+        .map((l) => l.text)
+        .filter((l) => OURS.includes(keyOf(l) as never));
+      io.writeMoved(
+        JSON.stringify({
+          name: p.name,
+          origin,
+          original: e.before,
+          swapped: e.after,
+          lines,
+        } satisfies Moved),
+      );
+    }
+    io.write(next);
     return { notes: [] };
   }
   const lines = splitLines(text);
@@ -504,9 +633,11 @@ function swapEntry(io: CxEntryIo, origin: string): Outcome {
   return {
     notes: [
       `Codex now reaches Open Artifacts through oa-bus (the ${p.name} entry in ${io.file}). ${
-        p.cred.tokenEnv !== undefined
-          ? `It sends the token in ${p.cred.tokenEnv}.`
-          : `Codex's Pages calls now go out with the PAT in ${p.cred.tokenFile}, not with the sign-in this entry had; that sign-in stays where it is, unused.`
+        p.cred.machine
+          ? "It uses the signed-in machine credential."
+          : p.cred.tokenEnv !== undefined
+            ? `It sends the token in ${p.cred.tokenEnv}.`
+            : `Codex's Pages calls now go out with the PAT in ${p.cred.tokenFile}, not with the sign-in this entry had; that sign-in stays where it is, unused.`
       } To undo, run ${BUS_CMD} uninstall: it puts your entry back.`,
     ],
   };
@@ -518,6 +649,22 @@ function swapEntry(io: CxEntryIo, origin: string): Outcome {
  * Throws when the config cannot be read or written; the moved file stays then.
  */
 export function restoreEntry(io: CxEntryIo): boolean {
+  const dir = dirname(io.moved);
+  const prefix = basename(io.moved) + ".";
+  let put = false;
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (
+        name.startsWith(prefix) &&
+        /^[a-f0-9]{64}$/.test(name.slice(prefix.length))
+      )
+        put = restoreReceipt({ ...io, moved: join(dir, name) }) || put;
+    }
+  }
+  return restoreReceipt(io) || put;
+}
+
+function restoreReceipt(io: CxEntryIo): boolean {
   const m = readMoved(io.moved);
   if (!m) {
     rmSync(io.entries, { force: true });
@@ -533,6 +680,18 @@ export function restoreEntry(io: CxEntryIo): boolean {
       // Untouched since install: the user's own bytes go back. Edited: only
       // our keys come off and the user's lines go back in.
       const same_ = joinLines(lines.slice(at.header, at.to)) === m.swapped;
+      if (!same_) {
+        const installed = servers(readTomlText(m.swapped))[m.name];
+        if (
+          isRecord(installed) &&
+          isProxy(installed, m.origin) &&
+          (!m.original || OURS.some((k) => !same(cur[k], installed[k])))
+        ) {
+          // The user replaced the transport or customized a server we created.
+          rmSync(io.moved, { force: true });
+          return false;
+        }
+      }
       const out = same_
         ? joinLines([
             ...lines.slice(0, at.header),
@@ -547,7 +706,11 @@ export function restoreEntry(io: CxEntryIo): boolean {
       const want = { ...(plain(cur) as Doc) };
       for (const k of OURS) delete want[k];
       const orig = plain(readTomlText(`[x]\n${m.lines.join("\n")}\n`).x) as Doc;
-      io.write(checked(io.file, doc, out, m.name, { ...want, ...orig }));
+      io.write(
+        m.original
+          ? checked(io.file, doc, out, m.name, { ...want, ...orig })
+          : out,
+      );
       put = true;
     }
   }
@@ -576,8 +739,13 @@ export function proxyProgramMissing(
   for (const [name, e] of Object.entries(servers(doc))) {
     if (!isRecord(e) || typeof e.command !== "string") continue;
     const a = Array.isArray(e.args) ? (e.args as unknown[]) : [];
-    const i = a.lastIndexOf(PROXY_CMD);
-    if (i < 0 || a[i + 3] !== "--for" || a[i + 4] !== "codex") continue;
+    const machine = a.lastIndexOf("mcp-artifacts");
+    const i = machine >= 0 ? machine : a.lastIndexOf(PROXY_CMD);
+    if (
+      i < 0 ||
+      (machine < 0 && (a[i + 3] !== "--for" || a[i + 4] !== "codex"))
+    )
+      continue;
     for (const part of [e.command, ...a.slice(0, i)]) {
       if (typeof part !== "string") continue;
       if (isAbsolute(part) ? !existsSync(part) : !which(part))

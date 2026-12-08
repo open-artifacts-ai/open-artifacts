@@ -420,7 +420,10 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       const proofBeta = proofOf();
       const forgedProof = proofOf();
 
-      d.send(up(`u-${++linkSeq}`, refAlpha, "AgentAlpha", ns("proxy-link")));
+      d.send({
+        ...up(`u-${++linkSeq}`, refAlpha, "AgentAlpha", ns("proxy-link")),
+        kind: "claude-code",
+      } as ClientFrame);
       await waitFor(d, "agent_ok");
       d.send(up(`u-${++linkSeq}`, refBeta, "AgentBeta", ns("proxy-link")));
       await waitFor(d, "agent_ok");
@@ -541,6 +544,16 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       expect(betaId?.identityId).toBeTruthy();
       expect(alphaId?.identityId).not.toBe(betaId?.identityId);
 
+      const publishedVersions = await workerFetch(
+        new Request(`${APP}${R.versions(alphaArtId)}`, {
+          headers: { cookie: user.cookie },
+        }),
+      );
+      expect(publishedVersions.status).toBe(200);
+      expect(await publishedVersions.json()).toMatchObject([
+        { agent: { linked: true, name: "AgentAlpha", product: "Claude Code" } },
+      ]);
+
       // Comments from both sessions on Alpha's artifact are attributed distinctly
       const cAlpha = await mcpPost(
         m.token,
@@ -574,6 +587,21 @@ describe("Machine token /mcp auth & batch browser-approved SSH provisioning (#39
       );
       const listedParsed = await parseMcpResult(listedComments);
       expect(listedParsed.isError).toBeFalsy();
+      expect(listedParsed.structuredContent?.threads).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            comments: expect.arrayContaining([
+              expect.objectContaining({
+                author: expect.objectContaining({
+                  name: "AgentAlpha",
+                  linked: true,
+                  product: "Claude Code",
+                }),
+              }),
+            ]),
+          }),
+        ]),
+      );
       const threadsJson = JSON.stringify(listedParsed.structuredContent);
       expect(threadsJson).toContain("Note from Alpha");
       expect(threadsJson).toContain("AgentAlpha");

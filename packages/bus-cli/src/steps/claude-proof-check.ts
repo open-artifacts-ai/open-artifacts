@@ -87,6 +87,13 @@ export function claudeProofChecks(
   const install = `run ${ctx.busCmd} install`;
   for (const e of r.entries) {
     const at = `the ${safeText(e.name)} entry (${where(ctx, e)})`;
+    if (e.state === "proxy") {
+      out.push({
+        level: "pass",
+        lines: [`${cc} ${at} uses the machine MCP proxy.`],
+      });
+      continue;
+    }
     if (e.scope === "project") {
       out.push(
         e.state === "helper" && e.trusted !== false

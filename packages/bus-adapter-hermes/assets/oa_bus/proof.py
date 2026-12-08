@@ -28,6 +28,10 @@ finding the proof sends the call as it was, a call that did not come through
 
 import functools
 import inspect
+import json
+from pathlib import Path
+
+from .sockpath import bus_home
 
 # The reserved argument the instance's /mcp reads and removes.
 ARG = "_oa_agent_proof"
@@ -43,7 +47,27 @@ _CFG = "_oa_proof_cfg"
 
 def proof_servers():
     """The raw server names that are this instance's."""
-    return DEFAULT_SERVERS
+    record = Path(bus_home()) / "hermes-machine-proxy.json"
+    try:
+        entries = json.loads(record.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return DEFAULT_SERVERS
+    except (OSError, ValueError):
+        return ()
+    # The configured name is user-selectable. Only a transport matching the
+    # installed command may receive the plugin's per-call proof.
+    try:
+        from hermes_cli.config import load_config
+        from hermes_constants import get_hermes_home
+        file = get_hermes_home() / "config.yaml"
+        servers = load_config().get("mcp_servers", {})
+        if not isinstance(servers, dict):
+            return ()
+        return tuple(r["path"][1] for r in entries
+                     if Path(r["file"]) == file and r["path"][:1] == ["mcp_servers"]
+                     and servers.get(r["path"][1]) == r["installed"])
+    except (ImportError, KeyError, TypeError, IndexError, OSError, ValueError):
+        return ()
 
 
 def _wire_wrapper(original, cfg):

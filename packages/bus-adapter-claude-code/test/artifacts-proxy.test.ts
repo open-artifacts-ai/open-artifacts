@@ -801,7 +801,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(closedHung).toBe(1);
   });
 
-  it.each(["opencode", "cyberstrike"])(
+  it.each(["opencode", "cyberstrike", "hermes", "openclaw"])(
     "forwards the %s plugin's per-call proof only with machine auth",
     async (host) => {
       const home = makeTmpDir();
@@ -811,13 +811,19 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
           instance: "https://artifacts.example.com",
           tokens: new SingleFlightTokenStore({ getToken: () => token }),
           connect: () => {
-            throw new Error("v1 already owns the session connection");
+            throw new Error(
+              "the native plugin already owns the session connection",
+            );
           },
           resolveSession: (meta, onKind) =>
             resolveArtifactsLinkSession(meta, {
               onKind,
               home,
               ppid: 21,
+              env:
+                host === "hermes" || host === "openclaw"
+                  ? { OA_BUS_ARTIFACTS_PLUGIN: host }
+                  : {},
               proc: () => ({ name: host, ppid: 1 }),
             }),
           fetch: async (_url, init) => {
@@ -1462,3 +1468,22 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     );
   });
 });
+
+it.each(["omp", "pi"])(
+  "a managed %s proxy without its extension socket cannot claim an outer harness",
+  async (plugin) => {
+    const proc = vi.fn(() => ({ ppid: 1, name: "claude" }));
+    const recognized = vi.fn();
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ppid: 1,
+        home: join(tmpdir(), "missing-extension-socket"),
+        env: { OA_BUS_ARTIFACTS_PLUGIN: plugin },
+        proc,
+        onKind: recognized,
+      }),
+    ).toBeUndefined();
+    expect(proc).not.toHaveBeenCalled();
+    expect(recognized).toHaveBeenCalledWith(plugin);
+  },
+);

@@ -16,7 +16,10 @@ import shutil
 import socket
 import tempfile
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import support
 from oa_bus import frames, link as link_mod, register
@@ -30,6 +33,26 @@ from oa_bus.sockpath import daemon_socket_path
 
 def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
+
+
+class ProofServers(unittest.TestCase):
+    def test_registration_with_empty_or_non_mapping_mcp_servers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            record = [{"file": str(home / "config.yaml"), "path": ["mcp_servers", "oa"],
+                       "installed": {"command": "oa-bus"}}]
+            (home / "hermes-machine-proxy.json").write_text(json.dumps(record))
+            # Hermes loads a bare YAML "mcp_servers:" as None.
+            for servers in (None, []):
+                modules = {
+                    "hermes_cli.config": SimpleNamespace(load_config=lambda: {"mcp_servers": servers}),
+                    "hermes_constants": SimpleNamespace(get_hermes_home=lambda: home),
+                }
+                with patch.dict("sys.modules", modules), patch.dict(os.environ, OA_BUS_HOME=directory):
+                    self.assertEqual(proof_mod.proof_servers(), ())
+                    ctx = support.FakeCtx()
+                    register(ctx)
+                    self.assertTrue(ctx.tools)
 
 
 class FakeDaemon:
