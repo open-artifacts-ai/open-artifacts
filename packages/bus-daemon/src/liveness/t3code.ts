@@ -50,6 +50,10 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export type T3CodeListenFamilies = {
   ipv4: boolean;
   ipv6: boolean;
+  /** True when another process (not the T3 server PID) is listening on loopback/wildcard IPv4 on the same port. */
+  otherIpv4?: boolean;
+  /** True when another process (not the T3 server PID) is listening on loopback/wildcard IPv6 on the same port. */
+  otherIpv6?: boolean;
 };
 
 export type T3CodeServerRuntime = {
@@ -251,9 +255,10 @@ function splitHostPort(
 
 /**
  * Parses Linux `/proc/net/tcp` and `/proc/net/tcp6` tables for listening
- * sockets owned by `inodes` on TCP `port`, separating verified IPv4 and IPv6
- * loopback/wildcard listeners. IPv6 `[::]` sockets only satisfy IPv6 (never
- * IPv4, because `IPV6_V6ONLY` may be enabled).
+ * sockets on TCP `port`, separating verified IPv4 and IPv6 loopback/wildcard
+ * listeners owned by `inodes` from listeners owned by any other process.
+ * IPv6 `[::]` sockets only satisfy IPv6 (never IPv4, because `IPV6_V6ONLY`
+ * may be enabled).
  */
 export function parseLinuxListeningFamilies(
   tcpText: string | null,
@@ -264,52 +269,74 @@ export function parseLinuxListeningFamilies(
   if (tcpText === null && tcp6Text === null) return null;
   let ipv4 = false;
   let ipv6 = false;
+  let otherIpv4 = false;
+  let otherIpv6 = false;
   if (tcpText !== null) {
     for (const r of parseProcNetTcp(tcpText)) {
-      if (r.state !== "0A" || !inodes.has(r.inode)) continue;
+      if (r.state !== "0A") continue;
       const parsed = splitHostPort(r.local);
       if (
         parsed &&
         parsed.port === port &&
         IPV4_LISTEN_HOSTS.has(parsed.host)
       ) {
-        ipv4 = true;
+        if (inodes.has(r.inode)) ipv4 = true;
+        else otherIpv4 = true;
       }
     }
   }
   if (tcp6Text !== null) {
     for (const r of parseProcNetTcp(tcp6Text)) {
-      if (r.state !== "0A" || !inodes.has(r.inode)) continue;
+      if (r.state !== "0A") continue;
       const parsed = splitHostPort(r.local);
       if (!parsed || parsed.port !== port) continue;
       if (IPV4_LISTEN_HOSTS.has(parsed.host)) {
         // ::ffff:127.0.0.1 / ::ffff:0.0.0.0 folded to IPv4 by parseProcNetTcp
-        ipv4 = true;
+        if (inodes.has(r.inode)) ipv4 = true;
+        else otherIpv4 = true;
       } else if (IPV6_LISTEN_HOSTS.has(parsed.host)) {
-        ipv6 = true;
+        if (inodes.has(r.inode)) ipv6 = true;
+        else otherIpv6 = true;
       }
     }
   }
-  return { ipv4, ipv6 };
+  return {
+    ipv4,
+    ipv6,
+    ...(otherIpv4 ? { otherIpv4: true } : {}),
+    ...(otherIpv6 ? { otherIpv6: true } : {}),
+  };
 }
 
 /**
- * Parses `lsof -nP -a -p <pid> -iTCP:<port> -sTCP:LISTEN -Ftn` output into
- * verified IPv4 and IPv6 loopback/wildcard listener families. Wildcard `*`
- * satisfies only its explicit `tIPv4` or `tIPv6` record family.
+ * Parses `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fptn` output into verified IPv4
+ * and IPv6 loopback/wildcard listener families. When `targetPid` is supplied,
+ * listeners belonging to other PIDs are recorded in `otherIpv4`/`otherIpv6`.
+ * Wildcard `*` satisfies only its explicit `tIPv4` or `tIPv6` record family.
  */
 export function parseLsofListeningFamilies(
   stdout: string,
   port: number,
+  targetPid?: number,
 ): T3CodeListenFamilies {
   let ipv4 = false;
   let ipv6 = false;
+  let otherIpv4 = false;
+  let otherIpv6 = false;
+  let curPid: number | null = null;
   let curType: "IPv4" | "IPv6" | null = null;
   for (const line of stdout.split(/\r?\n/)) {
     if (!line) continue;
     const tag = line[0];
     const val = line.slice(1);
-    if (tag === "f" || tag === "p") {
+    if (tag === "p") {
+      const parsedPid = Number(val);
+      curPid =
+        Number.isSafeInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+      curType = null;
+      continue;
+    }
+    if (tag === "f") {
       curType = null;
       continue;
     }
@@ -320,29 +347,53 @@ export function parseLsofListeningFamilies(
     if (tag !== "n") continue;
     const parsed = splitHostPort(val);
     if (!parsed || parsed.port !== port) continue;
+    const isOwner = targetPid === undefined || curPid === targetPid;
     const mapped = V4_MAPPED_V6_HOST.exec(parsed.host);
     if (mapped?.[1]) {
-      if (IPV4_LISTEN_HOSTS.has(mapped[1])) ipv4 = true;
+      if (IPV4_LISTEN_HOSTS.has(mapped[1])) {
+        if (isOwner) ipv4 = true;
+        else otherIpv4 = true;
+      }
       continue;
     }
     if (IPV4_LISTEN_HOSTS.has(parsed.host)) {
-      ipv4 = true;
+      if (isOwner) ipv4 = true;
+      else otherIpv4 = true;
     } else if (IPV6_LISTEN_HOSTS.has(parsed.host)) {
-      ipv6 = true;
+      if (isOwner) ipv6 = true;
+      else otherIpv6 = true;
     } else if (parsed.host === "*") {
-      if (curType === "IPv4") ipv4 = true;
-      else if (curType === "IPv6") ipv6 = true;
+      if (curType === "IPv4") {
+        if (isOwner) ipv4 = true;
+        else otherIpv4 = true;
+      } else if (curType === "IPv6") {
+        if (isOwner) ipv6 = true;
+        else otherIpv6 = true;
+      } else if (!isOwner) {
+        otherIpv4 = true;
+        otherIpv6 = true;
+      }
     }
   }
-  return { ipv4, ipv6 };
+  return {
+    ipv4,
+    ipv6,
+    ...(otherIpv4 ? { otherIpv4: true } : {}),
+    ...(otherIpv6 ? { otherIpv6: true } : {}),
+  };
 }
 
 /**
  * Matches a validated loopback `origin` against the server PID's verified
- * listening IP families and returns the exact literal loopback origin to
- * connect to. Prevents cross-family mismatch (e.g. IPv6-only listener
- * satisfying an IPv4 origin or `http://localhost` resolving to an unverified
- * address family).
+ * listening IP families and returns the exact loopback origin to connect to.
+ * - Literal `127.0.0.1` / `[::1]` origins require the PID to own that exact
+ *   family without a conflicting foreign listener on that family.
+ * - `http://localhost` pins to a verified literal IP (`127.0.0.1` or `[::1]`)
+ *   owned exclusively by the server PID.
+ * - `https://localhost` keeps `https://localhost` for TLS SNI/certificate
+ *   verification and accepts single-family (IPv4-only or IPv6-only) or
+ *   dual-stack listeners only when no other process owns either loopback
+ *   family on that port (rejecting dual-stack split-ownership).
  */
 export function matchOriginToListenFamilies(
   origin: string,
@@ -354,22 +405,29 @@ export function matchOriginToListenFamilies(
   const host = u.hostname.toLowerCase();
   const portPart = u.port ? `:${u.port}` : "";
   if (host === "127.0.0.1") {
-    return families.ipv4 ? { ok: true, connectOrigin: safe } : { ok: false };
+    return families.ipv4 && !families.otherIpv4
+      ? { ok: true, connectOrigin: safe }
+      : { ok: false };
   }
   if (host === "[::1]" || host === "::1") {
-    return families.ipv6 ? { ok: true, connectOrigin: safe } : { ok: false };
+    return families.ipv6 && !families.otherIpv6
+      ? { ok: true, connectOrigin: safe }
+      : { ok: false };
   }
   if (host === "localhost") {
     if (u.protocol === "http:") {
-      if (families.ipv4) {
+      if (families.ipv4 && !families.otherIpv4) {
         return { ok: true, connectOrigin: `http://127.0.0.1${portPart}` };
       }
-      if (families.ipv6) {
+      if (families.ipv6 && !families.otherIpv6) {
         return { ok: true, connectOrigin: `http://[::1]${portPart}` };
       }
       return { ok: false };
     }
-    return families.ipv4 && families.ipv6
+    if (families.otherIpv4 || families.otherIpv6) {
+      return { ok: false };
+    }
+    return families.ipv4 || families.ipv6
       ? { ok: true, connectOrigin: safe }
       : { ok: false };
   }
@@ -378,7 +436,8 @@ export function matchOriginToListenFamilies(
 
 /**
  * Probes the OS for which loopback IP families (IPv4 / IPv6) `pid` is actively
- * listening on TCP `port`. Returns `null` when the OS probe fails.
+ * listening on TCP `port`, as well as whether any other process is listening
+ * on loopback IPv4/IPv6 on the same port. Returns `null` when the OS probe fails.
  */
 export function defaultListeningFamilies(
   pid: number,
@@ -418,7 +477,7 @@ export function defaultListeningFamilies(
 
   const r = spawnSync(
     systemTool("lsof"),
-    ["-nP", "-a", "-p", String(pid), `-iTCP:${port}`, "-sTCP:LISTEN", "-Ftn"],
+    ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fptn"],
     {
       encoding: "utf8",
       timeout: PROC_TIMEOUT_MS,
@@ -427,7 +486,7 @@ export function defaultListeningFamilies(
   );
   if (r.error !== undefined || r.signal !== null) return null;
   if (r.status === 0) {
-    return parseLsofListeningFamilies(r.stdout ?? "", port);
+    return parseLsofListeningFamilies(r.stdout ?? "", port, pid);
   }
   if (r.status === 1 && !(r.stdout ?? "").trim() && !(r.stderr ?? "").trim()) {
     return { ipv4: false, ipv6: false };

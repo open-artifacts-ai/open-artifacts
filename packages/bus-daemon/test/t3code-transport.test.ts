@@ -295,6 +295,23 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(
       parseLinuxListeningFamilies(tcpV4Loopback, "", new Set(["11111"]), 3773),
     ).toEqual({ ipv4: true, ipv6: false });
+    // Dual-stack split ownership on Linux: T3 owns IPv4 inode 11111 while another process owns IPv6 inode 22222.
+    expect(
+      parseLinuxListeningFamilies(
+        tcpV4Loopback,
+        tcp6Loopback,
+        new Set(["11111"]),
+        3773,
+      ),
+    ).toEqual({ ipv4: true, ipv6: false, otherIpv6: true });
+    expect(
+      parseLinuxListeningFamilies(
+        tcpV4Loopback,
+        tcp6Loopback,
+        new Set(["22222"]),
+        3773,
+      ),
+    ).toEqual({ ipv4: false, ipv6: true, otherIpv4: true });
     expect(
       parseLinuxListeningFamilies(
         tcpV4NonLoopback,
@@ -314,10 +331,24 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       parseLinuxListeningFamilies(null, null, new Set(["11111"]), 3773),
     ).toBeNull();
 
-    // 2. macOS lsof -Ftn family separation
+    // 2. macOS lsof -Fptn family separation + foreign-PID detection
     expect(
       parseLsofListeningFamilies("p4242\nf12\ntIPv4\nn127.0.0.1:3773\n", 3773),
     ).toEqual({ ipv4: true, ipv6: false });
+    expect(
+      parseLsofListeningFamilies(
+        "p4242\nf12\ntIPv4\nn127.0.0.1:8443\np9999\nf7\ntIPv6\nn[::1]:8443\n",
+        8443,
+        4242,
+      ),
+    ).toEqual({ ipv4: true, ipv6: false, otherIpv6: true });
+    expect(
+      parseLsofListeningFamilies(
+        "p9999\nf7\ntIPv4\nn127.0.0.1:8443\np4242\nf13\ntIPv6\nn[::1]:8443\n",
+        8443,
+        4242,
+      ),
+    ).toEqual({ ipv4: false, ipv6: true, otherIpv4: true });
     expect(
       parseLsofListeningFamilies("p4242\nf12\ntIPv4\nn*:3773\n", 3773),
     ).toEqual({ ipv4: true, ipv6: false });
@@ -333,7 +364,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       ipv6: false,
     });
 
-    // 3. Cross-family matching rules + localhost literal IP pinning
+    // 3. Cross-family matching rules + localhost literal IP pinning + HTTPS SNI & split-ownership guard
     expect(
       matchOriginToListenFamilies("http://127.0.0.1:3773", {
         ipv4: false,
@@ -358,18 +389,56 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         ipv6: true,
       }),
     ).toEqual({ ok: true, connectOrigin: "http://[::1]:3773" });
+    // HTTP localhost pins to the T3-owned literal IP even if another process listens on the other family.
+    expect(
+      matchOriginToListenFamilies("http://localhost:3773", {
+        ipv4: true,
+        ipv6: false,
+        otherIpv6: true,
+      }),
+    ).toEqual({ ok: true, connectOrigin: "http://127.0.0.1:3773" });
+    // Single-family IPv4 HTTPS localhost is accepted (preserving https://localhost for TLS SNI) when no other PID owns IPv6.
     expect(
       matchOriginToListenFamilies("https://localhost:8443", {
         ipv4: true,
         ipv6: false,
       }),
-    ).toEqual({ ok: false });
+    ).toEqual({ ok: true, connectOrigin: "https://localhost:8443" });
+    // Single-family IPv6 HTTPS localhost is accepted (preserving https://localhost for TLS SNI) when no other PID owns IPv4.
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: false,
+        ipv6: true,
+      }),
+    ).toEqual({ ok: true, connectOrigin: "https://localhost:8443" });
+    // Dual-stack HTTPS localhost owned exclusively by T3 PID is accepted.
     expect(
       matchOriginToListenFamilies("https://localhost:8443", {
         ipv4: true,
         ipv6: true,
       }),
     ).toEqual({ ok: true, connectOrigin: "https://localhost:8443" });
+    // Dual-stack split-ownership HTTPS localhost MUST be rejected (both directions).
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: true,
+        ipv6: false,
+        otherIpv6: true,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: false,
+        ipv6: true,
+        otherIpv4: true,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: false,
+        ipv6: false,
+      }),
+    ).toEqual({ ok: false });
 
     // 4. End-to-end inspectT3CodeRuntime + callT3CodeMcpTool pinned connectOrigin
     const t3Home = makeTmp("oa-t3-fam-");
@@ -453,6 +522,53 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       expect(res.ok).toBe(true);
       expect(seenUrls).toEqual(["http://[::1]:3773/mcp"]);
     }
+
+    // End-to-end inspectT3CodeRuntime for HTTPS localhost:
+    // accepts single-family IPv4 or IPv6 (keeping https://localhost for TLS SNI),
+    // and rejects dual-stack split-ownership.
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 4242,
+      port: 8443,
+      origin: "https://localhost:8443",
+      startedAt: "2026-12-08T20:00:00Z",
+    });
+    const httpsV4 = inspectT3CodeRuntime(t3Home, {
+      ...baseRuntimeDeps,
+      listeningFamilies: () => ({ ipv4: true, ipv6: false }),
+    });
+    expect(httpsV4.state).toBe("ok");
+    if (httpsV4.state === "ok") {
+      expect(httpsV4.runtime.connectOrigin).toBe("https://localhost:8443");
+    }
+    const httpsV6 = inspectT3CodeRuntime(t3Home, {
+      ...baseRuntimeDeps,
+      listeningFamilies: () => ({ ipv4: false, ipv6: true }),
+    });
+    expect(httpsV6.state).toBe("ok");
+    if (httpsV6.state === "ok") {
+      expect(httpsV6.runtime.connectOrigin).toBe("https://localhost:8443");
+    }
+    expect(
+      inspectT3CodeRuntime(t3Home, {
+        ...baseRuntimeDeps,
+        listeningFamilies: () => ({
+          ipv4: true,
+          ipv6: false,
+          otherIpv6: true,
+        }),
+      }).state,
+    ).toBe("invalid");
+    expect(
+      inspectT3CodeRuntime(t3Home, {
+        ...baseRuntimeDeps,
+        listeningFamilies: () => ({
+          ipv4: false,
+          ipv6: true,
+          otherIpv4: true,
+        }),
+      }).state,
+    ).toBe("invalid");
   });
 
   it("verifies caller T3CODE_THREAD_ID on macOS (ps eww) and fails closed on mismatch, collisions, or unreadable env", () => {
@@ -465,6 +581,14 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         `${argv}\n`,
       ),
     ).toEqual({ T3CODE_THREAD_ID: "thr-mac-1" });
+
+    // Legitimate earlier multi-word var separated by a clean var and path with apostrophe still succeed
+    expect(
+      parseDarwinPsEnv(
+        `${argv} PWD=/Users/o'brien/My Repo HOME=/Users/o'brien T3CODE_THREAD_ID=thr-mac-2 SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toEqual({ T3CODE_THREAD_ID: "thr-mac-2" });
 
     // Argv collision: T3CODE_THREAD_ID=thr-victim in argv is stripped; real env has sibling thread
     const spoofedArgv = "/bin/sh -c echo T3CODE_THREAD_ID=thr-victim";
@@ -487,6 +611,50 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         `${argv}\n`,
       ),
     ).toEqual({});
+
+    // Embedded text inside another var's quoted value when real T3CODE_THREAD_ID is absent -> ignored ({})
+    expect(
+      parseDarwinPsEnv(
+        `${argv} NOTE="foo T3CODE_THREAD_ID=fake" SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toEqual({});
+    expect(
+      parseDarwinPsEnv(
+        `${argv} NOTE='foo T3CODE_THREAD_ID=fake' SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toEqual({});
+
+    // Embedded text after another var's multi-word value or double space when real T3CODE_THREAD_ID is absent -> fails closed (null)
+    expect(
+      parseDarwinPsEnv(
+        `${argv} NOTE=foo bar T3CODE_THREAD_ID=fake SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toBeNull();
+    expect(
+      parseDarwinPsEnv(
+        `${argv} NOTE=foo  T3CODE_THREAD_ID=fake SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toBeNull();
+
+    // Trailing continuation token after T3CODE_THREAD_ID= (value contains space) -> fails closed (null)
+    expect(
+      parseDarwinPsEnv(
+        `${argv} PATH=/usr/bin T3CODE_THREAD_ID=thr-fake extra SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toBeNull();
+
+    // Non-assignment token at start of env tail (argv drift) -> fails closed (null)
+    expect(
+      parseDarwinPsEnv(
+        `${argv} --extra-flag T3CODE_THREAD_ID=thr-fake PATH=/usr/bin\n`,
+        `${argv}\n`,
+      ),
+    ).toBeNull();
 
     // Ambiguous duplicate T3CODE_THREAD_ID= token inside another var's space-containing value -> fails closed (null)
     expect(

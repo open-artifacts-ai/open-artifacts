@@ -207,12 +207,30 @@ const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
 const T3_PS_TIMEOUT_MS = 1500;
 const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
 
+const DARWIN_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+function unclosedEnvQuote(value: string): '"' | "'" | null {
+  if (value.length === 0) return null;
+  const first = value[0];
+  if (first !== '"' && first !== "'") return null;
+  if (
+    value.length >= 2 &&
+    value.endsWith(first) &&
+    !value.endsWith(`\\${first}`)
+  ) {
+    return null;
+  }
+  return first;
+}
+
 /**
- * Extracts `T3CODE_THREAD_ID` from macOS `ps eww -p <pid> -o command=` output
- * by first stripping the exact argv prefix from `ps -ww -p <pid> -o command=`.
- * Avoids collisions with argv tokens, other variable names, and fails closed
- * (`null`) if the argv prefix does not match or multiple `T3CODE_THREAD_ID=`
- * tokens appear in the environment tail.
+ * Extracts `T3CODE_THREAD_ID` from macOS `ps eww -p <pid> -o args=` output
+ * by first stripping the exact argv prefix from `ps -ww -p <pid> -o args=`,
+ * then parsing the environment tail along POSIX `^[A-Za-z_][A-Za-z0-9_]*=`
+ * assignment boundaries. Fails closed (`null`) if the argv prefix does not
+ * match, the env tail does not start with a valid assignment, `T3CODE_THREAD_ID`
+ * is ambiguous or immediately adjacent to space-containing continuation text,
+ * or multiple `T3CODE_THREAD_ID=` occurrences appear.
  */
 export function parseDarwinPsEnv(
   psWithEnv: string,
@@ -224,26 +242,82 @@ export function parseDarwinPsEnv(
   if (withEnv === withoutEnv) return {};
   if (!withEnv.startsWith(`${withoutEnv} `)) return null;
   const envTail = withEnv.slice(withoutEnv.length + 1);
-  const env: Record<string, string> = {};
-  const matches: string[] = [];
-  for (const token of envTail.split(" ")) {
-    if (!token) continue;
-    if (token.startsWith("T3CODE_THREAD_ID=")) {
-      const value = token.slice("T3CODE_THREAD_ID=".length);
-      if (/\s/.test(value)) return null;
-      matches.push(value);
+  if (!envTail) return null;
+
+  type ParsedEnvEntry = {
+    key: string;
+    value: string;
+    hasSpace: boolean;
+    openQuote: '"' | "'" | null;
+    precededByMultiWord: boolean;
+  };
+
+  const tokens = envTail.split(" ");
+  const entries: ParsedEnvEntry[] = [];
+  for (const token of tokens) {
+    const cur = entries.at(-1);
+    if (cur && cur.openQuote !== null) {
+      cur.value = `${cur.value} ${token}`;
+      cur.hasSpace = true;
+      if (
+        token.endsWith(cur.openQuote) &&
+        !token.endsWith(`\\${cur.openQuote}`)
+      ) {
+        cur.openQuote = null;
+      }
+      continue;
     }
+    const assign = DARWIN_ENV_ASSIGN_RE.exec(token);
+    if (assign?.[1] !== undefined && assign[2] !== undefined) {
+      entries.push({
+        key: assign[1],
+        value: assign[2],
+        hasSpace: false,
+        openQuote: unclosedEnvQuote(assign[2]),
+        precededByMultiWord: cur?.hasSpace ?? false,
+      });
+      continue;
+    }
+    if (!cur) {
+      // Env tail did not start with a valid POSIX KEY=VALUE assignment
+      // (e.g. argv drift or leading space). Fail closed.
+      return null;
+    }
+    cur.value = `${cur.value} ${token}`;
+    cur.hasSpace = true;
   }
+
+  const matches = entries.filter((e) => e.key === "T3CODE_THREAD_ID");
+  if (matches.length === 0) return {};
   if (matches.length > 1) return null;
-  if (matches.length === 1 && matches[0] !== undefined) {
-    env.T3CODE_THREAD_ID = matches[0];
+  const match = matches[0];
+  if (!match) return {};
+  if (
+    match.hasSpace ||
+    match.precededByMultiWord ||
+    match.openQuote !== null ||
+    /\s/.test(match.value) ||
+    match.value.includes('"') ||
+    match.value.includes("'")
+  ) {
+    return null;
   }
-  return env;
+  // If another variable's space-containing value also holds a T3CODE_THREAD_ID=
+  // token, fail closed rather than guessing which assignment is real.
+  if (
+    entries.some(
+      (e) =>
+        e !== match && e.hasSpace && /(?:^|\s)T3CODE_THREAD_ID=/.test(e.value),
+    )
+  ) {
+    return null;
+  }
+  return { T3CODE_THREAD_ID: match.value };
 }
 
 /**
  * Reads an own-UID process's `T3CODE_THREAD_ID` environment variable on macOS
- * via `ps eww -p <pid> -o command=` (stripped of argv via `ps -ww -p <pid> -o command=`).
+ * via `ps eww -p <pid> -o args=` (stripped of argv via `ps -ww -p <pid> -o args=`).
  * Returns `null` on any failure so callers fail closed.
  */
 export function darwinProcEnv(
@@ -265,9 +339,9 @@ export function darwinProcEnv(
         return null;
       }
     });
-  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "command="]);
+  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "args="]);
   if (withoutEnv === null) return null;
-  const withEnv = execPs(["eww", "-p", String(pid), "-o", "command="]);
+  const withEnv = execPs(["eww", "-p", String(pid), "-o", "args="]);
   if (withEnv === null) return null;
   return parseDarwinPsEnv(withEnv, withoutEnv);
 }

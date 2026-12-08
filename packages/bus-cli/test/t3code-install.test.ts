@@ -14,7 +14,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -300,12 +300,23 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(sawClientCredentials).toBe(false);
     expect(inspectT3CodeToken(busHome).state).toBe("none");
 
-    // 2. Interactive browser PKCE authorization_code flow ignores stray/bad-state callbacks
-    //    (replying HTTP 400 and keeping the callback server open) and succeeds on the valid callback.
+    // 2. Interactive browser PKCE authorization_code flow ignores malformed/stray/bad-state callbacks
+    //    (replying HTTP 400/404 and keeping the callback server open) and succeeds on the valid callback.
+    let malformedResponse = "";
     let strayStatus = 0;
     let badStateStatus = 0;
     let badStateErrStatus = 0;
     let validStatus = 0;
+    const sendRawRequest = (port: number, rawHttp: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = createConnection({ host: "127.0.0.1", port }, () => {
+          sock.write(rawHttp);
+        });
+        const chunks: Buffer[] = [];
+        sock.on("data", (c: Buffer) => chunks.push(c));
+        sock.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        sock.on("error", reject);
+      });
     const r = await installT3Code({
       home,
       busHome,
@@ -315,6 +326,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       openBrowser: async (authUrl) => {
         const authParsed = new URL(authUrl);
         const cbBase = new URL(authParsed.searchParams.get("redirect_uri")!);
+        // Malformed request target that reaches the handler and fails new URL(...) -> 400 "Bad request", server stays open
+        malformedResponse = await sendRawRequest(
+          Number(cbBase.port),
+          "GET http://[::1/callback HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
         // Stray favicon probe -> 404, server stays open
         strayStatus = (await fetch(new URL("/favicon.ico", cbBase.origin)))
           .status;
@@ -336,6 +352,8 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       },
       oauthTimeoutMs: 5_000,
     });
+    expect(malformedResponse).toMatch(/^HTTP\/1\.1 400\b/);
+    expect(malformedResponse).toContain("Bad request");
     expect(strayStatus).toBe(404);
     expect(badStateStatus).toBe(400);
     expect(badStateErrStatus).toBe(400);

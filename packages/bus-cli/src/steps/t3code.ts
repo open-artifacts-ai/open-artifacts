@@ -279,7 +279,14 @@ async function tryMcpOAuthFallback(opts: {
 
   let settled = false;
   const cbServer = createServer((req, res) => {
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Bad request");
+      return;
+    }
     if (reqUrl.pathname !== "/callback") {
       res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
       res.end("Not found");
