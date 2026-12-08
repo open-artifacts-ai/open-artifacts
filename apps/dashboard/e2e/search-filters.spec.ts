@@ -102,3 +102,25 @@ test("Type keeps Doc selected for an old Markdown link and adds PDF", async ({
     page.getByRole("button", { name: "Type: Doc, PDF", exact: true }),
   ).toBeVisible();
 });
+
+test("phone Type pills persist several selections and remove just one", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/search?format=markdown");
+  const filters = page.getByRole("button", { name: "Filters · 1" });
+  await filters.click();
+  const doc = page.getByRole("button", { name: "Doc", exact: true });
+  const pdf = page.getByRole("button", { name: "PDF", exact: true });
+  await expect(doc).toHaveAttribute("aria-pressed", "true");
+  await pdf.click();
+  await expect(pdf).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await filters.click();
+  await expect(doc).toHaveAttribute("aria-pressed", "true");
+  await expect(pdf).toHaveAttribute("aria-pressed", "true");
+  await doc.click();
+  await expect(doc).toHaveAttribute("aria-pressed", "false");
+  await expect(pdf).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/format=pdf/);
+});
