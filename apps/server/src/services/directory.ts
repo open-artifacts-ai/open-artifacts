@@ -50,7 +50,11 @@ export async function directoryTenantAllowsSession(
   )
     .bind(userId)
     .first<{ tenant: string }>();
-  return !bound || inDomains(domains, bound.tenant);
+  if (!bound) return true;
+  // Legacy rows bound by MARK_BOUND before tenant backfill have tenant = '';
+  // fall back to the active directory binding's domain (fail closed if absent).
+  const tenant = bound.tenant || (await readBinding(env)).binding?.domain;
+  return inDomains(domains, tenant);
 }
 
 export async function directoryAllowsLinkedSignIn(

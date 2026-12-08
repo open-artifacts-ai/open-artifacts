@@ -1459,4 +1459,61 @@ describe("security regressions (#3087 review)", () => {
     expect(me.instance.signIn.mode).toBe("direct");
     expect(me.instance.signIn.providers).toContain("microsoft");
   });
+
+  it("refuses a protected owner on link-only callback during customer_mismatch without touching last_seen_at or writing auth.signin", async () => {
+    const { e } = providersEnv();
+    const email = uniq("mismatch-owner", "a.com");
+    const uid = await seedUser(email, "owner", {
+      googleSub: `g-owner-${crypto.randomUUID()}`,
+      tenant: "a.com",
+    });
+    const ghId = 42424299;
+    await env.DB.prepare(
+      "update identities set directory_bound = 1 where user_id = ? and provider = 'google'",
+    )
+      .bind(uid)
+      .run();
+    await env.DB.prepare(
+      "insert into identities (provider, subject, tenant, user_id, created_at) values ('github', ?, '', ?, ?)",
+    )
+      .bind(String(ghId), uid, Date.now())
+      .run();
+    await env.DB.prepare(
+      "insert or replace into directory_state (key, value) values ('sync.state', 'customer_mismatch')",
+    ).run();
+    try {
+      fakeGithub({
+        user: { id: ghId, login: "owner-gh", name: "Owner GH", email },
+        emails: [{ email, primary: true, verified: true }],
+      });
+      const start = await get(e, `${AUTH.loginGithub}?next=/a/owner`);
+      expect(start.status).toBe(302);
+      const u = new URL(loc(start));
+      const cb = await get(
+        e,
+        `${AUTH.callbackGithub}?state=${u.searchParams.get("state")}&code=gh-mismatch`,
+        cookieOf(start, /oa_oidc_/) ?? "",
+      );
+      expect(cb.status).toBe(302);
+      expect(loc(cb)).toContain("error=no_access");
+      expect(cookieOf(cb, new RegExp(`${SESSION}=`))).toBeUndefined();
+
+      expect(
+        await env.DB.prepare("select last_seen_at from users where id = ?")
+          .bind(uid)
+          .first<{ last_seen_at: number | null }>(),
+      ).toEqual({ last_seen_at: null });
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from audit_events where action = 'auth.signin' and target_id = ?",
+        )
+          .bind(uid)
+          .first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+    } finally {
+      await env.DB.prepare(
+        "delete from directory_state where key = 'sync.state'",
+      ).run();
+    }
+  });
 });

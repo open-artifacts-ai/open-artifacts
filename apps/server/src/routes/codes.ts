@@ -250,6 +250,7 @@ export async function linkSetCookie(
   const cfg = authConfig(c.env);
   if (!cfg.emailCodes || v.provider === "access" || v.emailVerified !== true)
     return null;
+  if (!cfg[v.provider]) return null;
   const email = normalizeEmail(v.email);
   if (!email) return null;
   try {
@@ -322,10 +323,12 @@ async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
       !LINK_PROVIDERS.includes(provider as LinkProvider)
     )
       return null;
+    const linkProvider = provider as LinkProvider;
+    if (!authConfig(c.env)[linkProvider]) return null;
     if (
-      isLinkOnlyProvider(provider) &&
+      isLinkOnlyProvider(linkProvider) &&
       (typeof out.generation !== "string" ||
-        out.generation !== (await providerGeneration(c.env, provider)))
+        out.generation !== (await providerGeneration(c.env, linkProvider)))
     )
       return null;
     // The sealed address must be the one this key was made for.
@@ -459,6 +462,7 @@ async function verifyLink(
   email: string,
   link: LinkValue,
 ): Promise<Response | null> {
+  if (!authConfig(c.env)[link.p]) return null;
   const elig = await linkEligibility(c.env, email, link.p);
   if (elig.kind === "none") return null;
   const candidate = elig.userId

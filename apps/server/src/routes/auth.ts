@@ -568,7 +568,8 @@ function mountLinkOnlyProvider(
         }
         return toSignIn(r.reason, verified.next, clear, id);
       }
-      // admit() has already checked the bound Workspace identity before touch().
+      // admit() has already checked the bound Workspace identity, customer_mismatch,
+      // and session_epoch before touch().
       const row = await getUserWithEpoch(c.env, r.user.id);
       if (!row || row.sessionEpoch !== r.sessionEpoch) {
         logAuth({ provider: id, outcome: "error", stage: "no_user" });

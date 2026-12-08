@@ -44,7 +44,12 @@ import {
   seatLimitAllows,
   seatLimitRefused,
 } from "./seat-limit.js";
-import { identityLinkStmts, inviteLoginName, toMember } from "./users.js";
+import {
+  getUserWithEpoch,
+  identityLinkStmts,
+  inviteLoginName,
+  toMember,
+} from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
 // (provider, subject) is the only link; email links an existing ACTIVE row at
@@ -102,19 +107,22 @@ const logDrift = () => logAuth({ evt: "email_drift", outcome: "kept" });
 const linkOnly = (p: IdentityProvider): boolean =>
   p !== "google" && p !== "access";
 
+/** Synced user denied by customer_mismatch: link-only logins cannot break-glass. */
+const MISMATCH_BOUND_SQL = `(exists (select 1 from directory_state where key = 'sync.state' and value = 'customer_mismatch')
+  and exists (select 1 from identities i where i.user_id = users.id and i.provider = 'google' and i.directory_bound = 1))`;
+
 /** Name, last-seen and owner role on sign-in; never a guest's role (#2590). */
 async function touch(
   env: Env,
   row: UserRow,
   id: VerifiedIdentity,
   now: number,
+  opts?: { expectedEpoch?: number },
 ): Promise<Member | null> {
+  const isLink = linkOnly(id.provider);
   // An email-bound identity never becomes the owner (#2520).
   // Nor does a link-only provider's.
-  const owner =
-    id.bound || linkOnly(id.provider)
-      ? ""
-      : normalizeEmail(env.OWNER_EMAIL ?? "");
+  const owner = id.bound || isLink ? "" : normalizeEmail(env.OWNER_EMAIL ?? "");
   // The role is kept from the row's CURRENT role, in SQL, never written back
   // from the read above: an admin demotion racing this sign-in sticks (P3 T6).
   // No login path changes a guest's role (#2590): only an admin's invite makes
@@ -133,6 +141,8 @@ async function touch(
          role = case when ?4 = 1 and not exists (select 1 from users where role = 'owner') then 'owner'
                      else role end
        where id = ?3 and status = 'active'
+         and (?6 is null or session_epoch = ?6)
+         and (?7 = 0 or not ${MISMATCH_BOUND_SQL})
        returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, status`,
     ).bind(
       now,
@@ -140,6 +150,8 @@ async function touch(
       row.id,
       owner && row.email === owner ? 1 : 0,
       inviteLoginName(id.name, row.email),
+      opts?.expectedEpoch ?? null,
+      isLink ? 1 : 0,
     ),
     signInAudit(env, row.id, id.provider, id.tenant, {
       sql: "changes() > 0",
@@ -358,14 +370,22 @@ async function admitLinkOnly(
     .first<UserRow & { sessionEpoch: number }>();
   if (linked) {
     if (linked.status !== "active") return { ok: false, reason: "removed" };
+    // Refuse customer_mismatch (including a protected owner, since link-only
+    // sessions cannot break-glass) and epoch drift before touching last_seen_at
+    // or writing an auth.signin audit row.
+    const current = await getUserWithEpoch(env, linked.id);
+    if (!current || current.sessionEpoch !== linked.sessionEpoch)
+      return { ok: false, reason: "no_access" };
     if (
-      !(await directoryAllowsLinkedSignIn(env, member(linked))) ||
+      !(await directoryAllowsLinkedSignIn(env, current.user)) ||
       (await blocked(linked))
     )
       return { ok: false, reason: "no_access" };
-    const user = await touch(env, linked, { ...id, name: null }, now);
-    // Keep the epoch observed with the subject. A racing admin reset must
-    // never issue a session at the new epoch for the removed identity.
+    const user = await touch(env, linked, { ...id, name: null }, now, {
+      expectedEpoch: linked.sessionEpoch,
+    });
+    // Keep the epoch observed with the subject. A racing admin reset or
+    // customer_mismatch must never touch the row or issue a session.
     return user
       ? { ok: true, user, sessionEpoch: linked.sessionEpoch }
       : { ok: false, reason: "removed" };

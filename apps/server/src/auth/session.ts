@@ -7,6 +7,7 @@ import {
   hmacVerify,
 } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
+import { authConfig } from "./config.js";
 import { cookieKeys } from "./keys.js";
 import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 
@@ -65,6 +66,8 @@ export async function signSession(
 ): Promise<string> {
   if (!isId(uid)) throw new Error("invalid uid");
   const { key } = await cookieKeys(env, "oa:session", now);
+  if (isLinkOnlyProvider(opts.provider) && !authConfig(env)[opts.provider])
+    throw new Error("Sign-in method is disabled");
   const generation = isLinkOnlyProvider(opts.provider)
     ? (opts.linkGeneration ?? (await providerGeneration(env, opts.provider)))
     : null;
@@ -116,6 +119,7 @@ export async function sessionGenerationValid(
   session: Session,
 ): Promise<boolean> {
   if (!isLinkOnlyProvider(session.p)) return true;
+  if (!authConfig(env)[session.p]) return false;
   try {
     return (
       typeof session.g === "string" &&
