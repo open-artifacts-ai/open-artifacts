@@ -386,6 +386,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
         : undefined;
     if (proxy === "configured")
       pass(`${h}: local machine MCP proxy configured.`);
+    if (h === "omp" && proxy === "configured")
+      say(
+        ctx,
+        "omp session linking requires a session-local MCP host (mcp.shared=false).",
+      );
     if (proxy === "missing")
       warn([
         `${h}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,

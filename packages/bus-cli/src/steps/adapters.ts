@@ -744,7 +744,14 @@ export function machineProxyStatus(
       const entries = readToml(paths(d).codex).doc.mcp_servers;
       if (isObj(entries)) {
         const values = Object.values(entries).filter(isObj);
-        if (values.some((e) => isProxy(e, origin) && e.enabled !== false))
+        if (
+          values.some(
+            (e) =>
+              isProxy(e, origin) &&
+              e.enabled !== false &&
+              (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === movedHome(d),
+          )
+        )
           return "configured";
         if (
           values.some(
@@ -758,15 +765,6 @@ export function machineProxyStatus(
           return "custom";
       }
       return "missing";
-    }
-    if (h === "freehand") {
-      const servers = readDoc(
-        freehandConfigFile(deps.home, deps.env),
-      ).mcp_servers;
-      return isObj(servers) &&
-        Object.values(servers).some((e) => isObj(e) && isProxy(e, origin))
-        ? "configured"
-        : "missing";
     }
     return pluginProxy(d, h).configured(origin) ? "configured" : "missing";
   } catch {

@@ -210,7 +210,10 @@ export function hasClaudeAncestor(
 export const NOT_UNDER_CLAUDE =
   "This MCP server is for Claude Code; use this harness's own bus tools.";
 
-export function ancestorChain(pid: number): number[] {
+export function ancestorChain(
+  pid: number,
+  platform = process.platform,
+): number[] {
   const out: number[] = [];
   let cur = pid;
   for (let i = 0; i < 12 && cur > 1; i += 1) {
@@ -220,7 +223,7 @@ export function ancestorChain(pid: number): number[] {
       // Linux exposes the parent in stat field 4. Avoid a chain of ps
       // subprocesses inside the MCP request's attestation deadline.
       let linuxParent: number | undefined;
-      if (process.platform === "linux") {
+      if (platform === "linux") {
         try {
           const stat = readFileSync(`/proc/${cur}/stat`, "utf8");
           linuxParent = Number(

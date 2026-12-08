@@ -15,6 +15,7 @@ import { parse as yaml } from "yaml";
 import {
   type AdapterDeps,
   installAdapters,
+  machineProxyStatus,
   ompAgentDir,
   paths,
   uninstallAdapters,
@@ -168,6 +169,17 @@ it.each(["http", "fresh", "legacy"])(
         const result = await installAdapters(deps);
         expect(result.skipped).toEqual([]);
         expect(result.installed).toHaveLength(10);
+        for (const h of [
+          "codex",
+          "opencode",
+          "pi",
+          "omp",
+          "freehand",
+          "hermes",
+          "openclaw",
+          "cyberstrike",
+        ] as const)
+          expect(machineProxyStatus(h, deps), h).toBe("configured");
         for (const [file, keys] of files) {
           const entries = keys.reduce((d, k) => d[k], yaml(read(file)));
           const entry = entries["open-artifacts"];

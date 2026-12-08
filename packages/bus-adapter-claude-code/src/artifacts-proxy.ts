@@ -637,6 +637,14 @@ export async function resolveArtifactsLinkSession(
     return undefined;
   }
 
+  // Pi and omp only authorize their own MCP children through the extension
+  // socket. A shared omp daemon can descend from a different harness.
+  if (plugin === "pi" || plugin === "omp") {
+    const peer = await piArtifactsPeer(home, ppid);
+    deps.onKind?.(peer?.kind ?? plugin);
+    return peer;
+  }
+
   // 0. Check explicit harness `_meta` keys first (mirroring server `nativeSessionOf`).
   const hasAgyMeta =
     metaRec !== undefined &&

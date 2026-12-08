@@ -84,7 +84,7 @@ export function installPluginProxy(opts: {
   const { files, format, record, write, origin, busBin, busHome } = opts;
   const records = journal(record);
   const command = proxyCommand(busBin, origin, busHome);
-  if (format === "hermes" || format === "openclaw")
+  if (["hermes", "openclaw", "pi", "omp"].includes(format))
     Object.assign(command, {
       env: { ...command.env, OA_BUS_ARTIFACTS_PLUGIN: format },
     });
@@ -171,8 +171,8 @@ export function installPluginProxy(opts: {
           e.disabled === true ||
           (remote && e.command !== undefined) ||
           (legacy &&
-            object(e.environment) &&
-            e.environment.OA_BUS_HOME !== busHome)
+            (object(e.environment) ? e.environment.OA_BUS_HOME : undefined) !==
+              busHome)
         )
           continue;
         const kept = Object.fromEntries(
