@@ -1,4 +1,4 @@
-import { mcpUrl, readMachineCredential } from "@oa/bus-adapter-claude-code";
+import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
 import { originOf } from "../machine.ts";
 
 /** The proxy will only accept a private machine credential for this origin. */
@@ -6,15 +6,9 @@ export function machineProxyOrigin(
   home: string,
   hub?: string,
 ): string | undefined {
-  const credential = readMachineCredential(home);
-  if (!credential || credential.open) return undefined;
-  try {
-    const origin = originOf(credential.hub);
-    const target = mcpUrl(origin).origin;
-    return !hub || target === originOf(hub) ? target : undefined;
-  } catch {
-    return undefined;
-  }
+  return enrolledProxyTargets(home).find((t) =>
+    hub ? t.origin === originOf(hub) : !t.name,
+  )?.origin;
 }
 
 export function proxyCommand(

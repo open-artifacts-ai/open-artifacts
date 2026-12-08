@@ -353,6 +353,7 @@ export function installProof(
   opts: {
     guard?: boolean;
     machine?: boolean;
+    defaultName?: string | false;
     configDir?: string;
     instance?: InstanceTarget;
     /** #3075: another bus's helper is taken over when this says that bus has stopped. */
@@ -373,17 +374,23 @@ export function installProof(
   const records = [...proofs];
   let next = text;
   const doc = parseJsonc(text, io.file);
-  const found = findEntries(doc, origin, opts.instance);
+  const found = findEntries(
+    doc,
+    origin,
+    opts.machine ? undefined : opts.instance,
+  );
   let created: Found | undefined;
   if (
     opts.machine &&
+    opts.defaultName !== false &&
     !found.length &&
     !allEntries(doc).some((f) => isProxy(f.entry, origin))
   ) {
     const servers = isRecord(doc.mcpServers) ? doc.mcpServers : {};
-    let name = "open-artifacts";
+    const baseName = opts.defaultName ?? "open-artifacts";
+    let name = baseName;
     for (let i = 2; Object.hasOwn(servers, name); i++)
-      name = `open-artifacts-${i}`;
+      name = `${baseName}-${i}`;
     created = { name, entry: {}, scope: "user", path: ["mcpServers", name] };
     found.push(created);
   }
@@ -622,22 +629,18 @@ export function proofReport(
   } catch {}
   const localNames = new Set<string>();
   if (doc) {
-    if (!opts.instance)
-      for (const f of allEntries(doc)) {
-        if (!isProxy(f.entry, origin)) continue;
-        const owner = isRecord(f.entry.env)
-          ? f.entry.env.OA_BUS_HOME
-          : undefined;
-        report.entries.push({
-          name: f.name,
-          scope: f.scope,
-          project: f.project,
-          state: owner === opts.busHome ? "proxy" : "other-bus",
-          owner: typeof owner === "string" ? owner : undefined,
-        });
-        if (f.scope === "local" && f.project === opts.cwd)
-          localNames.add(f.name);
-      }
+    for (const f of allEntries(doc)) {
+      if (!isProxy(f.entry, origin)) continue;
+      const owner = isRecord(f.entry.env) ? f.entry.env.OA_BUS_HOME : undefined;
+      report.entries.push({
+        name: f.name,
+        scope: f.scope,
+        project: f.project,
+        state: owner === opts.busHome ? "proxy" : "other-bus",
+        owner: typeof owner === "string" ? owner : undefined,
+      });
+      if (f.scope === "local" && f.project === opts.cwd) localNames.add(f.name);
+    }
     for (const f of findEntries(doc, origin, opts.instance)) {
       const base = stateOf(f.entry.headersHelper);
       const form =

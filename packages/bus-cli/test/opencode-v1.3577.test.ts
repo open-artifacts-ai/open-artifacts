@@ -4,10 +4,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OPENCODE_V1_ORIGIN_FILE } from "@oa/bus-adapter-opencode";
+import { saveInstance } from "@oa/bus-daemon";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
 import {
@@ -21,7 +23,7 @@ import {
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
 import { installSkill, skillDir } from "../src/steps/skill.ts";
-import { fakeCtx } from "./fake.ts";
+import { fakeCtx, TOKEN } from "./fake.ts";
 
 const temps: string[] = [];
 afterEach(() => {
@@ -116,6 +118,59 @@ describe("OpenCode v1 & CyberStrike CLI install, upgrade, doctor & uninstall (#3
     expect(existsSync(p.opencodeV1Plugin)).toBe(false);
     expect(execCalls).toEqual([]);
     expect(checkAdapters(deps).opencode).toBe("missing");
+  });
+
+  it("restarts OpenCode v2 after all enrolled entries are on disk", async () => {
+    const home = makeHome();
+    const busHome = join(home, ".oa-bus");
+    const { deps } = makeDeps(home, {
+      busHome,
+      which: (cmd) => cmd === "opencode",
+      ocVersion: "2.0.32",
+      hub: "https://primary.test",
+    });
+    mkdirSync(busHome, { mode: 0o700 });
+    writeFileSync(
+      join(busHome, "machine.json"),
+      JSON.stringify({
+        hub: deps.hub,
+        label: "main",
+        machine_token: TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+    const enrolled = {
+      name: "work",
+      hub: "https://work.test",
+      label: "work",
+      machine_id: "",
+      machine_token: TOKEN,
+    };
+    saveInstance(enrolled, busHome);
+    deps.isolated = false;
+    const restartSnapshots: string[][] = [];
+    const exec = deps.exec;
+    deps.exec = async (cmd, args) => {
+      if (cmd === "opencode" && args.join(" ") === "service restart") {
+        const config = JSON.parse(
+          readFileSync(paths(deps).opencodeConfigs[0] as string, "utf8"),
+        );
+        restartSnapshots.push(Object.keys(config.mcp.servers).sort());
+      }
+      return exec(cmd, args);
+    };
+    expect((await installAdapters(deps)).opencodeRestarted).toBe(true);
+    expect(restartSnapshots).toEqual([
+      ["oa_bus", "open-artifacts", "open-artifacts-work"],
+    ]);
+    saveInstance(
+      { ...enrolled, name: "lab", hub: "https://lab.test" },
+      busHome,
+    );
+    expect((await installAdapters(deps)).opencodeRestarted).toBe(true);
+    expect(restartSnapshots[1]).toContain("open-artifacts-lab");
+    expect((await installAdapters(deps)).opencodeRestarted).toBe(false);
+    expect(restartSnapshots).toHaveLength(2);
   });
 
   it("keeps OpenCode v2 (>= 2.0.0) untouched and cleans up an unmodified v1 plugin on v1 -> v2 upgrade", async () => {

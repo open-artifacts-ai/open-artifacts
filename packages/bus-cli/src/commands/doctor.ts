@@ -1,6 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  enrolledProxyTargets,
+  instanceCredentialWarnings,
+} from "@oa/bus-adapter-claude-code";
+import {
   MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
   supportsOpenCodeV1,
@@ -346,6 +350,8 @@ export async function doctor(ctx: Ctx): Promise<number> {
       say(ctx, c.hubRecall(recall === "hybrid"));
   }
 
+  for (const message of instanceCredentialWarnings(ctx.home)) warn([message]);
+  const targets = enrolledProxyTargets(ctx.home);
   const wiring = checkAdapters({
     home: ctx.userHome,
     busHome: ctx.home,
@@ -367,29 +373,65 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "freehand",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
-    const proxy =
-      wiring[h] === "configured"
-        ? machineProxyStatus(h, {
-            home: ctx.userHome,
-            busHome: ctx.home,
-            env: ctx.env,
-            busBin: ctx.service.argv?.() ?? [],
-            hub,
-          })
-        : undefined;
-    if (proxy === "configured")
-      pass(`${h}: local machine MCP proxy configured.`);
-    if (h === "omp" && proxy === "configured")
-      say(
-        ctx,
-        "omp session linking requires a session-local MCP host (mcp.shared=false).",
-      );
-    if (proxy === "missing")
-      warn([
-        `${h}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,
-      ]);
-    if (proxy === "custom")
-      say(ctx, `${h}: Open Artifacts uses a custom connection.`);
+    let version: string | undefined;
+    let opencodeIsV1 = false;
+    if (h === "opencode") {
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
+      version = await opencodeVersion(ctx.exec);
+      if (version === undefined) {
+        warn(c.opencodeUnknown());
+        continue;
+      }
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
+        continue;
+      }
+      opencodeIsV1 = supportsOpenCodeV1(version);
+    }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const configured =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
+    const wired =
+      configured &&
+      (h !== "hermes" ||
+        (await hermesEnabled({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        }))) &&
+      (h !== "openclaw" ||
+        (await openclawVerify({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        })) === undefined);
+    for (const target of wired ? targets : []) {
+      const label = target.name ? `${h} (${target.origin})` : h;
+      const proxy = machineProxyStatus(h, {
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.() ?? [],
+        hub: target.origin,
+      });
+      if (proxy === "configured")
+        pass(`${label}: local machine MCP proxy configured.`);
+      if (h === "omp" && proxy === "configured")
+        say(
+          ctx,
+          "omp session linking requires a session-local MCP host (mcp.shared=false).",
+        );
+      if (proxy === "missing")
+        warn([
+          `${label}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,
+        ]);
+      if (proxy === "custom")
+        say(ctx, `${label}: Open Artifacts uses a custom connection.`);
+    }
     if (h === "antigravity") {
       const bad = agyProblem({
         home: ctx.userHome,
@@ -407,7 +449,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
-      if (bad?.problem !== "malformed")
+      if (wired && bad?.problem !== "malformed")
         try {
           const deps = {
             home: ctx.userHome,
@@ -416,26 +458,30 @@ export async function doctor(ctx: Ctx): Promise<number> {
             busBin: ctx.service.argv?.() ?? [],
             ...(hub !== undefined ? { hub } : {}),
           };
-          const io = agyEntryIo(deps);
-          const lines = agyPagesState(io, agyTargets(deps));
-          if (io.machine && !lines.length)
-            warn(["Antigravity: the machine MCP proxy entry is missing."]);
-          for (const l of lines)
-            if (l.state === "linked")
-              pass(
-                io.machine
-                  ? `Antigravity: ${safeText(l.name)} uses the local machine MCP proxy.`
-                  : c.agyPagesLinked(l.name, hostOf(l.origin), l.instance),
-              );
-            else if (l.state === "pending")
-              warn(
-                io.machine
-                  ? [
-                      `Antigravity: run ${ctx.busCmd} install to migrate ${safeText(l.name)} to the machine MCP proxy.`,
-                    ]
-                  : c.agyPagesPending(l.name),
-              );
-            else warn(c.agyPagesLeft(l.note));
+          for (const target of targets.length ? targets : agyTargets(deps)) {
+            const io = agyEntryIo({ ...deps, hub: target.origin });
+            const lines = agyPagesState(io, [target]);
+            if (io.machine && !lines.length)
+              warn([
+                `Antigravity: the machine MCP proxy entry for ${target.origin} is missing.`,
+              ]);
+            for (const l of lines)
+              if (l.state === "linked")
+                pass(
+                  io.machine
+                    ? `Antigravity: ${safeText(l.name)} uses the local machine MCP proxy${target.name ? ` for ${target.origin}` : ""}.`
+                    : c.agyPagesLinked(l.name, hostOf(l.origin), l.instance),
+                );
+              else if (l.state === "pending")
+                warn(
+                  io.machine
+                    ? [
+                        `Antigravity: run ${ctx.busCmd} install to migrate ${safeText(l.name)} to the machine MCP proxy.`,
+                      ]
+                    : c.agyPagesPending(l.name),
+                );
+              else warn(c.agyPagesLeft(l.note));
+          }
         } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
@@ -497,44 +543,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       }
       continue;
     }
-    let version: string | undefined;
-    let opencodeIsV1 = false;
-    if (h === "opencode") {
-      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
-      version = await opencodeVersion(ctx.exec);
-      if (version === undefined) {
-        warn(c.opencodeUnknown());
-        continue;
-      }
-      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
-        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
-        continue;
-      }
-      opencodeIsV1 = supportsOpenCodeV1(version);
-    }
-    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
-    const wired =
-      h === "opencode"
-        ? opencodeIsV1
-          ? opencodeV1Configured(ocDeps)
-          : opencodeV2Configured(ocDeps)
-        : wiring[h] === "configured";
-    if (
-      wired &&
-      (h !== "hermes" ||
-        (await hermesEnabled({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        }))) &&
-      (h !== "openclaw" ||
-        (await openclawVerify({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        })) === undefined)
-    )
-      pass(c.wired(h, version));
+    if (wired) pass(c.wired(h, version));
     else fail(c.notWired(h));
     if (h === "claude") {
       const settings = join(
@@ -564,10 +573,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
       else if (plugins?.unconfigured) warn(c.pluginsDoctorUnconfigured());
       else if (plugins) pass(c.pluginsDoctor());
       // #2688: each entry for the instance, at every scope, and what the last automatic fix did.
-      if (hub !== undefined) {
+      if (hub !== undefined || targets.length) {
         for (const chk of [
-          ...claudeProofChecks(ctx, hub),
-          ...instanceProofChecks(ctx),
+          ...(hub ? claudeProofChecks(ctx, hub) : []),
+          ...(wired ? instanceProofChecks(ctx) : []),
         ])
           if (chk.level === "pass") pass(chk.lines[0] as string);
           else if (chk.level === "warn") warn(chk.lines);
@@ -669,12 +678,12 @@ export async function doctor(ctx: Ctx): Promise<number> {
         `${machineFile} is readable by other users; run chmod 600 ${machineFile}.`,
       ]);
     }
-    if (!m.open)
-      say(
-        ctx,
-        `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(m.hub)})`,
-      );
   }
+  for (const target of targets)
+    say(
+      ctx,
+      `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(target.origin)})`,
+    );
   if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
     say(ctx, menubarLine(ctx));
 

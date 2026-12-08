@@ -51,6 +51,7 @@ export {
   procComm,
   procStart,
   readV1Origin,
+  readV1Origins,
   realConnect,
   type V1Connect,
   type V1Kind,

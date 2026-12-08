@@ -76,6 +76,7 @@ export type CxEntryIo = {
    */
   patFile?: string;
   machine?: string;
+  defaultName?: string | false;
 };
 
 type Moved = {
@@ -267,6 +268,7 @@ function plan(
   origin: string,
   patFile?: string,
   machine?: string,
+  defaultName?: string | false,
 ): Plan {
   for (const [name, e] of Object.entries(servers(doc))) {
     if (name === CODEX_ENTRY || !isRecord(e)) continue;
@@ -277,7 +279,10 @@ function plan(
       // the fix is to save the PAT again, or uninstall to get the entry back.
       if (
         ours.tokenFile !== undefined &&
-        !(machine === origin && ours.tokenFile === patFile) &&
+        !(
+          machine === origin &&
+          (ours.tokenFile === patFile || defaultName !== undefined)
+        ) &&
         !existsSync(ours.tokenFile)
       )
         return {
@@ -315,7 +320,15 @@ function plan(
         return left(
           "it signs in with another kind of token that oa-bus can't pass on.",
         );
-      return { kind: "swap", name, entry: e, cred: { tokenEnv } };
+      return {
+        kind: "swap",
+        name,
+        entry: e,
+        cred:
+          machine === origin && defaultName !== undefined
+            ? { machine: true }
+            : { tokenEnv },
+      };
     }
     // #2954: no token variable of its own. The proxy can still carry the proof
     // when this machine holds a PAT file: the sign-in the entry would use stays
@@ -328,10 +341,11 @@ function plan(
     // its calls by asking the server which call it saw.
     return { kind: "link" };
   }
-  if (machine === origin) {
-    let name = "open-artifacts";
+  if (machine === origin && defaultName !== false) {
+    const baseName = defaultName ?? "open-artifacts";
+    let name = baseName;
     for (let i = 2; Object.hasOwn(servers(doc), name); i++)
-      name = `open-artifacts-${i}`;
+      name = `${baseName}-${i}`;
     return { kind: "create", name };
   }
   return { kind: "none" };
@@ -359,9 +373,10 @@ function entryPlans(
           origin,
           io.patFile,
           io.machine,
+          io.defaultName,
         ),
       )
-    : [plan(doc, origin, io.patFile, io.machine)];
+    : [plan(doc, origin, io.patFile, io.machine, io.defaultName)];
   const pat = plans.find((p) => p.kind === "swap" && p.cred.tokenEnv);
   const primary =
     readMoved(io.moved)?.name ?? (pat?.kind === "swap" ? pat.name : undefined);
@@ -370,7 +385,7 @@ function entryPlans(
     if (!("name" in p)) return { io, plan: p };
     const suffix = createHash("sha256").update(p.name).digest("hex");
     const file = io.moved + "." + suffix;
-    if (!existsSync(file)) first ??= p.name;
+    if (io.defaultName === undefined && !existsSync(file)) first ??= p.name;
     if (p.name === first) return { io, plan: p };
     if (p.kind === "swap" && !p.cred.machine)
       return { io, plan: { kind: "link" } };
@@ -567,7 +582,9 @@ function swapEntry(io: CxEntryIo, origin: string, p: Plan): Outcome {
     )
       return { notes: [`Kept the custom Codex proxy in ${io.file}.`] };
     const cred =
-      old.tokenFile && old.tokenFile === io.patFile && io.machine === origin
+      io.machine === origin &&
+      (io.defaultName !== undefined ||
+        (old.tokenFile && old.tokenFile === io.patFile))
         ? ({ machine: true } as const)
         : old;
     const e = edit(text, p.name, OURS, wantEntry(io, origin, cred));
@@ -612,7 +629,7 @@ function swapEntry(io: CxEntryIo, origin: string, p: Plan): Outcome {
     .filter((l) => MOVED_KEYS.includes(keyOf(l.text) as never))
     .map((l) => l.text);
   // `url` is always there; the bearer line only when that is the credential.
-  const need = p.cred.tokenEnv !== undefined ? 2 : 1;
+  const need = p.entry.bearer_token_env_var !== undefined ? 2 : 1;
   const e = edit(text, p.name, MOVED_KEYS, wantEntry(io, origin, p.cred));
   if (!e || mine.length !== need)
     return {

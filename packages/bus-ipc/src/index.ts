@@ -1,6 +1,7 @@
 export {
   BRIEF_RULES,
   BUS_CMD,
+  isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,

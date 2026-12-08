@@ -68,7 +68,13 @@ export function realConnect(
       pid: process.pid,
       cwd: root.cwd,
       proposed_name: root.proposedName,
-      caps: ["mailbox", "pending", "follow", ADAPTER_CAPS.link],
+      caps: [
+        "mailbox",
+        "pending",
+        "follow",
+        ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
+      ],
       ...(tokens.has(root.ref) ? { bind_token: tokens.get(root.ref) } : {}),
       attest: start ? { proc_start: start } : {},
     };

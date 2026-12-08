@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { installCli } from "../src/steps/service.ts";
+import { proveBundledProxies } from "./machine-proxy-stdio.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -65,6 +66,11 @@ afterAll(() => {
 });
 
 describe("the published oa-bus package", () => {
+  it(
+    "authenticates and binds primary and secondary stdio sessions on their own hubs",
+    async () => proveBundledProxies(entry),
+    30000,
+  );
   it("ships dist and assets only", () => {
     expect(files.sort()).toEqual([
       // agy S2: the oa-bus agy plugin's fixed files.

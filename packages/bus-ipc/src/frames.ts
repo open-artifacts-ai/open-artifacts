@@ -425,6 +425,7 @@ export const AdapterLinkProof = z
      * `bound: false` without binding on the wrong instance.
      */
     origin: z.string().min(1).max(256).optional(),
+    instance: LinkProofRequest.shape.instance,
   })
   .strict();
 export type AdapterLinkProof = z.infer<typeof AdapterLinkProof>;

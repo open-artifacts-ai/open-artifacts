@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import frames
+from .proof import proof_servers
 from .sockpath import bus_home, daemon_socket_path, socket_dir_problem
 
 # The IPC marker (CONTRACT.md): the package version, stamped by the CLI's bundler.
@@ -51,7 +52,8 @@ class Link:
         # #1822: this link's proof, in memory only (never written or logged); set once the
         # daemon took its hash. A reconnect is a new Link, so a new proof.
         self.proof = None
-        self._candidate = None  # the proof this link offered; a retry offers the same one
+        self.proof_origin = None
+        self._candidates = None  # one proof per origin; a retry offers the same one
         self._tried_at = None
         self._proving = False
         self._hello = {
@@ -63,7 +65,7 @@ class Link:
             "pid": pid,
             "cwd": cwd,
             "proposed_name": name,
-            "caps": ["mailbox", "pending", "follow", "link"],
+            "caps": ["mailbox", "pending", "follow", "link", "link_origin"],
             **({"bind_token": _BIND_TOKENS[ref]} if ref in _BIND_TOKENS else {}),
             "attest": {"proc_start": proc_start} if proc_start else {},
         }
@@ -113,9 +115,9 @@ class Link:
         `link`. Any failure leaves this root unlinked; the link and every tool keep working."""
         try:
             caps = self.welcome.get("caps")
-            if not isinstance(caps, list) or "link" not in caps:
+            if not isinstance(caps, list) or "link" not in caps or "link_origin" not in caps:
                 return
-            self._candidate = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+            self._candidates = {}
             self._attempt()
         except Exception:
             pass
@@ -124,7 +126,7 @@ class Link:
         """A later turn: offers the same proof again when the daemon did not take it (its hub link
         was down), at most once per PROOF_RETRY_S. Does nothing once taken, or without the cap."""
         try:
-            if self.proof is not None or self._candidate is None or self._ended:
+            if self.proof is not None or self._candidates is None or self._ended:
                 return
             if _monotonic() - self._tried_at < PROOF_RETRY_S:
                 return
@@ -139,10 +141,16 @@ class Link:
             self._proving = True
         try:
             self._tried_at = _monotonic()
-            hash_ = hashlib.sha256(self._candidate.encode("ascii")).hexdigest()
-            r = self.request({"type": "link_proof", "hash": hash_}, PROOF_TIMEOUT_S)
-            if r.get("type") == "link_proofed" and r.get("bound") is True and not self._ended:
-                self.proof = self._candidate
+            for origin in dict.fromkeys(origin for origin, _ in proof_servers().values()):
+                if origin not in self._candidates:
+                    self._candidates[origin] = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+                candidate = self._candidates[origin]
+                hash_ = hashlib.sha256(candidate.encode("ascii")).hexdigest()
+                r = self.request({"type": "link_proof", "hash": hash_, "origin": origin}, PROOF_TIMEOUT_S)
+                if r.get("type") == "link_proofed" and r.get("bound") is True and not self._ended:
+                    self.proof_origin = origin
+                    self.proof = candidate
+                    break
         except Exception:
             pass
         finally:

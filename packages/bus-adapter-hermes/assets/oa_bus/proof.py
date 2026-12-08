@@ -30,14 +30,12 @@ import functools
 import inspect
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .sockpath import bus_home
 
 # The reserved argument the instance's /mcp reads and removes.
 ARG = "_oa_agent_proof"
-
-# The raw MCP server key of an instance's entry: exactly this, nothing else is trusted.
-DEFAULT_SERVERS = ("open-artifacts",)
 
 # id(args copy handed to the handler) -> the proof for that call, only while it is in flight.
 _CALLS = {}
@@ -46,28 +44,41 @@ _CFG = "_oa_proof_cfg"
 
 
 def proof_servers():
-    """The raw server names that are this instance's."""
-    record = Path(bus_home()) / "hermes-machine-proxy.json"
-    try:
-        entries = json.loads(record.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return DEFAULT_SERVERS
-    except (OSError, ValueError):
-        return ()
-    # The configured name is user-selectable. Only a transport matching the
-    # installed command may receive the plugin's per-call proof.
+    """Map exact server keys to (origin, managed stdio) for this Hermes profile."""
     try:
         from hermes_cli.config import load_config
         from hermes_constants import get_hermes_home
         file = get_hermes_home() / "config.yaml"
-        servers = load_config().get("mcp_servers", {})
+        config = load_config()
+        servers = config.get("mcp_servers") if isinstance(config, dict) else None
         if not isinstance(servers, dict):
-            return ()
-        return tuple(r["path"][1] for r in entries
-                     if Path(r["file"]) == file and r["path"][:1] == ["mcp_servers"]
-                     and servers.get(r["path"][1]) == r["installed"])
+            return {}
+        try:
+            entries = json.loads((Path(bus_home()) / "hermes-machine-proxy.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            # Older direct HTTP installations used the default key.
+            entry = servers.get("open-artifacts")
+            if isinstance(entry, dict) and not entry.get("command") and isinstance(entry.get("url"), str):
+                u = urlsplit(entry["url"])
+                if (u.scheme in ("https", "http") and u.hostname and u.username is None and
+                        u.path.rstrip("/") == "/mcp" and not u.query and not u.fragment):
+                    return {"open-artifacts": (f"{u.scheme}://{u.netloc}", False)}
+            return {}
+        result = {}
+        for row in entries:
+            path = row["path"]
+            if Path(row["file"]) != file or len(path) != 2 or path[0] != "mcp_servers":
+                continue
+            entry = servers.get(path[1])
+            if not isinstance(entry, dict) or entry != row["installed"]:
+                continue
+            args = entry.get("args")
+            if (isinstance(args, list) and args[-3:-1] == ["mcp-artifacts", "--instance"]
+                    and isinstance(args[-1], str) and args[-1]):
+                result[path[1]] = (args[-1], True)
+        return result
     except (ImportError, KeyError, TypeError, IndexError, OSError, ValueError):
-        return ()
+        return {}
 
 
 def _wire_wrapper(original, cfg):
@@ -80,8 +91,10 @@ def _wire_wrapper(original, cfg):
             else:
                 args, server_name = (a[3], a[1]) if len(a) > 3 else (None, None)
             proof = _CALLS.get(id(args)) if isinstance(args, dict) else None
-            if proof and isinstance(server_name, str) and server_name in cfg["names"]:
-                send = {**args, ARG: proof}
+            target = cfg["installed"].get(server_name) if proof else None
+            if target and target[0] == proof[0] and cfg["servers"]().get(server_name) == target:
+                origin, value = proof
+                send = {**args, ARG: {"origin": origin, "proof": value} if target[1] else value}
                 if "args" in kw:
                     kw2 = {**kw, "args": send}
                 else:
@@ -164,7 +177,7 @@ def _holder_is_free(cfg):
         return False
 
 
-def install(bus, names, registry=None, handlers=None):
+def install(bus, servers, registry=None, handlers=None):
     """Wraps the two Hermes functions, once per process. True when `bus` is the one in charge of them.
 
     Several Hermes profiles can load this plugin into one process, each with its own Bus. The first
@@ -189,11 +202,11 @@ def install(bus, names, registry=None, handlers=None):
             # Never while it runs, even with no link open: that is another profile, which stays unlinked.
             if not _holder_is_free(cfg):
                 return False
-            cfg["bus"], cfg["names"] = bus, tuple(names)
+            cfg.update(bus=bus, servers=servers, installed=servers())
             return True
         if not (_dispatch_fits(dispatch) and _wire_fits(wire)):
             return False
-        cfg = {"bus": bus, "names": tuple(names)}
+        cfg = {"bus": bus, "servers": servers, "installed": servers()}
         registry.dispatch = _dispatch_wrapper(dispatch, cfg)
         handlers._call_tool_racing_stdio_death = _wire_wrapper(wire, cfg)
         return True

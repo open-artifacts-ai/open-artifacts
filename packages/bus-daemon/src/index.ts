@@ -5395,7 +5395,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
-        linked: (ref, hash, expectedOrigin) => {
+        linked: (ref, hash, expectedOrigin, instance) => {
           // The adapter then adds the argument to its calls: only for a hub
           // whose /mcp strips it (an older one fails a strict tool schema).
           const lane = laneOfRef(ref);
@@ -5409,7 +5409,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             return false;
           }
           const rec = agents.byRef(ref);
-          if (!rec?.live) return false;
+          if (!rec?.live || (instance !== undefined && lane.name !== instance))
+            return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
           persistLinks();
           persistAdapterLinks();

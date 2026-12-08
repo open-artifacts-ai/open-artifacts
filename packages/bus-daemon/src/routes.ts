@@ -236,6 +236,7 @@ export type RouteCtx = {
     ref: string,
     hash: string,
     expectedOrigin?: string,
+    instance?: string,
   ) => boolean | Promise<boolean>;
   /**
    * #3043: the habits a session is told at start: the one short text the bus
@@ -421,7 +422,7 @@ export function routeLocal(
           message: "link_proof is not supported on this connection",
         };
       {
-        const bound = ctx.linked(ref, frame.hash, frame.origin);
+        const bound = ctx.linked(ref, frame.hash, frame.origin, frame.instance);
         if (typeof bound === "boolean") return { type: "link_proofed", bound };
         const answer = (ok: boolean) =>
           reply({ type: "link_proofed", bound: ok, v: 1, id: frame.id });
