@@ -37,20 +37,27 @@ export async function checkDirectorySignIn(
   }
 }
 
-/** A linked method inherits the tenant of the bound Google directory identity. */
+/** Linked methods inherit the tenant of the stored Google directory identity. */
+export async function directoryTenantAllowsSession(
+  env: Env,
+  userId: string,
+): Promise<boolean> {
+  const { domains } = authConfig(env);
+  if (!domains.length) return true;
+  const bound = await stmt(
+    env.DB,
+    "select tenant from identities where user_id=?1 and provider='google' and directory_bound=1",
+  )
+    .bind(userId)
+    .first<{ tenant: string }>();
+  return !bound || inDomains(domains, bound.tenant);
+}
+
 export async function directoryAllowsLinkedSignIn(
   env: Env,
   user: Member,
 ): Promise<boolean> {
-  const bound = await stmt(
-    env.DB,
-    "select tenant from identities where user_id = ?1 and provider = 'google' and directory_bound = 1",
-  )
-    .bind(user.id)
-    .first<{ tenant: string }>();
-  if (!bound) return true;
-  const { domains } = authConfig(env);
-  if (domains.length && !inDomains(domains, bound.tenant)) return false;
+  if (!(await directoryTenantAllowsSession(env, user.id))) return false;
   try {
     await checkDirectorySignIn(env, user);
     return true;

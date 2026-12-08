@@ -51,7 +51,7 @@ import { identityLinkStmts, inviteLoginName, toMember } from "./users.js";
 // most once, never a removed or suspended one.
 
 export type AdmitResult =
-  | { ok: true; user: Member }
+  | { ok: true; user: Member; sessionEpoch?: number }
   | {
       ok: false;
       reason:
@@ -80,7 +80,7 @@ type UserRow = {
 const USER_COLS =
   "u.id, u.email, u.name, u.display_name as displayName, u.role, u.last_seen_at as lastSeenAt, u.status";
 
-const BY_SUBJECT = `select ${USER_COLS} from identities i join users u on u.id = i.user_id
+const BY_SUBJECT = `select ${USER_COLS}, u.session_epoch as sessionEpoch from identities i join users u on u.id = i.user_id
   where i.provider = ?1 and i.subject = ?2 limit 1`;
 // subject: the row's link for THIS provider (?2), so another provider's link
 // is never an identity_conflict.
@@ -355,7 +355,7 @@ async function admitLinkOnly(
       (await outsiderLoginOff(env, r.id, r.email)));
   const linked = await stmt(env.DB, BY_SUBJECT)
     .bind(id.provider, id.subject)
-    .first<UserRow>();
+    .first<UserRow & { sessionEpoch: number }>();
   if (linked) {
     if (linked.status !== "active") return { ok: false, reason: "removed" };
     if (
@@ -363,7 +363,12 @@ async function admitLinkOnly(
       (await blocked(linked))
     )
       return { ok: false, reason: "no_access" };
-    return admitted(await touch(env, linked, { ...id, name: null }, now));
+    const user = await touch(env, linked, { ...id, name: null }, now);
+    // Keep the epoch observed with the subject. A racing admin reset must
+    // never issue a session at the new epoch for the removed identity.
+    return user
+      ? { ok: true, user, sessionEpoch: linked.sessionEpoch }
+      : { ok: false, reason: "removed" };
   }
   return { ok: false, reason: "needs_code" };
 }

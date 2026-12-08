@@ -6,6 +6,7 @@ import {
   type CodeVerifyFailureDetails,
   CodeVerifySchema,
   type Member,
+  newId,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
@@ -28,13 +29,18 @@ import {
 } from "../auth/codes.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { safeNext } from "../auth/oidc.js";
+import { isGuestRole } from "../auth/policy.js";
 import {
   isLinkOnlyProvider,
   providerGeneration,
   providerGenerationKey,
 } from "../auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
-import { sessionCookie, signSession } from "../auth/session.js";
+import {
+  GUEST_MAX_AGE_S,
+  sessionCookie,
+  signSession,
+} from "../auth/session.js";
 import { requireTurnstile } from "../auth/turnstile.js";
 import { stmt } from "../db/stmt.js";
 import { ApiError, appOrigin, errorJson } from "../http/errors.js";
@@ -52,9 +58,10 @@ import {
 } from "../services/seat-limit.js";
 import {
   getUserWithEpoch,
-  identityLinkStmts,
   insertJoiningMember,
+  insertSharedGuest,
   insertUser,
+  inviteLoginName,
 } from "../services/users.js";
 import { forgetTestOtp, noteTestOtp } from "../test-hooks/index.js";
 import {
@@ -79,7 +86,6 @@ const noteOtp =
   __OA_TEST_HOOKS_ALLOWED__ === true &&
   noteTestOtp;
 
-const GUEST_MAX_AGE_S = 86_400;
 const MAX_COOKIE_LEN = 1024;
 /** A longer `next` becomes "/" (and a shorter one too when the cookie would pass MAX_COOKIE_LEN). */
 const MAX_PENDING_NEXT = 512;
@@ -279,7 +285,7 @@ export async function linkSetCookie(
     return null;
   }
 }
-const clearLink = (c: Context<AppEnv>) =>
+export const clearLink = (c: Context<AppEnv>) =>
   `${linkCookieName(c)}=; ${cookieAttrs(c)}; Max-Age=0`;
 
 async function readLink(c: Context<AppEnv>): Promise<LinkValue | null> {
@@ -440,9 +446,9 @@ async function ensureUser(
 }
 
 /**
- * The verified code of a provider link (Google today): makes the guest row
+ * The verified code of a provider link: makes the guest row
  * for a share recipient with none, links the provider's sub to the row
- * (identityLinkStmts), and signs in with that provider as the row's own
+ * and signs in with that provider as the row's own
  * role. Null when it can't be linked (no eligibility now, or the sub is
  * another person's): the caller refuses.
  * Later logins go straight in by subject.
@@ -453,92 +459,96 @@ async function verifyLink(
   email: string,
   link: LinkValue,
 ): Promise<Response | null> {
-  let elig = await linkEligibility(c.env, email, link.p);
+  const elig = await linkEligibility(c.env, email, link.p);
   if (elig.kind === "none") return null;
-  if (elig.userId === null) {
-    if (!(await ensureUser(c, email, "guest"))) return null;
-    elig = await linkEligibility(c.env, email, link.p);
-    if (elig.kind === "none" || elig.userId === null) return null;
-  }
+  const candidate = elig.userId
+    ? await getUserWithEpoch(c.env, elig.userId)
+    : null;
+  if (elig.userId && !candidate) return null;
+  if (
+    link.p !== "google" &&
+    (!candidate ||
+      !link.generation ||
+      !(await directoryAllowsLinkedSignIn(c.env, candidate.user)))
+  )
+    return null;
+
   const now = Date.now();
-  if (link.p === "google") {
-    const results = await c.env.DB.batch<{
-      id: string;
-      status: string;
-      subject: string | null;
-    }>([
-      inviteAcceptAudit(c.env, elig.userId),
-      ...identityLinkStmts(c.env, {
-        provider: link.p,
-        email,
-        name: link.n,
-        role: elig.kind === "guest" ? "guest" : "member",
-        subject: link.s,
-        tenant: "",
-        now,
-      }),
-    ]);
-    const linked = results[3]?.results[0];
-    if (
-      linked?.status !== "active" ||
-      linked.id !== elig.userId ||
-      linked.subject !== link.s
-    )
-      return null;
-  } else {
-    const generation = link.generation;
-    const candidate = await getUserWithEpoch(c.env, elig.userId);
-    if (
-      !generation ||
-      !candidate ||
-      !(await directoryAllowsLinkedSignIn(c.env, candidate.user))
-    )
-      return null;
-    // Bind to the checked row and generation in the write itself. A conflict
-    // returns no row and writes no invitation or sign-in side effects.
-    const added = await stmt(
-      c.env.DB,
-      `insert into identities(provider, subject, tenant, user_id, created_at)
-      select ?1, ?2, '', id, ?3 from users where id=?4 and email=?5 and status='active'
-      and session_epoch=?6
-      and ((?8 = 'env' and not exists(select 1 from settings where key=?7))
-        or exists(select 1 from settings where key=?7 and value=?8))
-      on conflict do nothing returning user_id`,
-    )
-      .bind(
-        link.p,
-        link.s,
-        now,
-        elig.userId,
-        email,
-        candidate.sessionEpoch,
-        providerGenerationKey(link.p),
-        generation,
-      )
-      .first();
-    if (!added) return null;
+  const userId = elig.userId ?? newId();
+  const epoch = candidate?.sessionEpoch ?? 0;
+  const writes: D1PreparedStatement[] = [];
+  if (!candidate) {
+    // Only a Google share recipient can be eligible without an existing row.
+    writes.push(insertSharedGuest(c.env, userId, email, now));
   }
-  const row = await getUserWithEpoch(c.env, elig.userId);
-  if (!row || row.user.email.toLowerCase() !== email) return null;
+  // The target FK is required and both identity keys are unique. Losing the
+  // checked row, its epoch, the provider generation, or either identity key
+  // rolls back the entire batch, including any guest, profile and audit writes.
+  writes.push(
+    stmt(
+      c.env.DB,
+      `insert into identities(provider, subject, tenant, created_at, user_id)
+       values (?1, ?2, '', ?3, (select id from users
+         where id=?4 and email=?5 and status='active' and session_epoch=?6
+           and (?1='google' or (?8='env' and not exists(select 1 from settings where key=?7))
+                or exists(select 1 from settings where key=?7 and value=?8))))`,
+    ).bind(
+      link.p,
+      link.s,
+      now,
+      userId,
+      email,
+      epoch,
+      link.p === "google" ? null : providerGenerationKey(link.p),
+      link.generation ?? null,
+    ),
+    inviteAcceptAudit(c.env, userId),
+    stmt(
+      c.env.DB,
+      `update users set last_seen_at=?1,
+       name=case when invited_at is not null and last_seen_at is null and ?3 is not null then ?4 else name end,
+       display_name=case when invited_at is not null and last_seen_at is null and ?3 is not null then null else display_name end,
+       google_relink=case when ?5='google' then 0 else google_relink end
+       where id=?2`,
+    ).bind(
+      now,
+      userId,
+      link.p === "google" ? inviteLoginName(link.n, email) : null,
+      link.n,
+      link.p,
+    ),
+    signInAudit(c.env, userId, link.p, undefined),
+    stmt(c.env.DB, HOSTED_FIELDS).bind(userId),
+  );
+  let out: D1Result[];
+  try {
+    out = await c.env.DB.batch(writes);
+  } catch (error) {
+    if (
+      /UNIQUE constraint failed: identities\.|NOT NULL constraint failed: identities\.user_id/.test(
+        String(error),
+      )
+    )
+      return null;
+    throw error;
+  }
+  const row = await getUserWithEpoch(c.env, userId);
+  if (
+    !row ||
+    row.sessionEpoch !== epoch ||
+    row.user.email.toLowerCase() !== email
+  )
+    return null;
   const user: Member = row.user;
-  const sess = await signSession(c.env, user.id, now, {
+  const maxAgeS = isGuestRole(user.role) ? GUEST_MAX_AGE_S : undefined;
+  const sess = await signSession(c.env, userId, now, {
     provider: link.p,
     linkGeneration: link.generation,
-    maxAgeS: elig.kind === "guest" ? GUEST_MAX_AGE_S : undefined,
-    epoch: row.sessionEpoch,
+    maxAgeS,
+    epoch,
     ...(link.p === "google" && link.h ? { hd: link.h } : {}),
-    // A code was just typed: a forced re-authentication, as a code login is.
     authAt: now,
   });
-  const out = await c.env.DB.batch([
-    ...(link.p === "google" ? [] : [inviteAcceptAudit(c.env, user.id)]),
-    stmt(c.env.DB, "update users set last_seen_at = ?1 where id = ?2").bind(
-      now,
-      user.id,
-    ),
-    signInAudit(c.env, user.id, link.p, undefined),
-    stmt(c.env.DB, HOSTED_FIELDS).bind(user.id),
-  ]);
   // #2632: a member's own Welcome, once; never throws.
   await seedWelcomeAfter(c, user);
   logAuth({ provider: link.p, outcome: "ok", uid: user.id });
@@ -554,14 +564,7 @@ async function verifyLink(
   res.headers.append("set-cookie", clearPending(c));
   res.headers.append("set-cookie", clearLink(c));
   if (forgetOtp) await forgetOtp(c.env, email, p.ek);
-  res.headers.append(
-    "set-cookie",
-    sessionCookie(
-      sess,
-      c.env,
-      elig.kind === "guest" ? GUEST_MAX_AGE_S : undefined,
-    ),
-  );
+  res.headers.append("set-cookie", sessionCookie(sess, c.env, maxAgeS));
   res.headers.set("cache-control", "no-store");
   return res;
 }

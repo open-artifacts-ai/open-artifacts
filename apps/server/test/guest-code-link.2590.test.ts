@@ -118,10 +118,15 @@ const subjectOf = async (email: string) =>
   )?.s ?? null;
 
 /** Weak Google login, then a code to the same address, verified. */
-async function linkFlow(e: Env, m: ReturnType<typeof mailer>, email: string) {
+async function linkFlow(
+  e: Env,
+  m: ReturnType<typeof mailer>,
+  email: string,
+  ip?: string,
+) {
   const g = await google(e, weak(email));
   const link = cookieOf(g, /oa_glink=/);
-  const req = await post(e, AUTH.codeRequest, { link: true }, link);
+  const req = await post(e, AUTH.codeRequest, { link: true }, link, ip);
   const pending = cookieOf(req, /oa_code=/);
   const code = m.codeFor(email);
   return { g, link, req, pending, code };
@@ -470,9 +475,16 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
       `${link}; ${cookieOf(req, /oa_code=/)}`,
     );
     expect(ok.status).toBe(200);
-    const sess = await readSession(e, cookieOf(ok, SESSION)?.split("=")[1]);
+    const raw = cookieOf(ok, SESSION)?.split("=")[1];
+    const sess = await readSession(e, raw);
     expect(sess).toMatchObject({ uid, p: "github" });
-    expect(sess?.h).toBeUndefined();
+    // Inspect the issued payload as well: readSession also filters hd.
+    const payload = JSON.parse(
+      new TextDecoder().decode(
+        b64urlDecode(raw?.split(".")[0] ?? "") ?? undefined,
+      ),
+    );
+    expect(payload).not.toHaveProperty("h");
     const links = await env.DB.prepare(
       "select provider p, subject s from identities where user_id = ? order by provider",
     )
@@ -743,20 +755,36 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     ).toBe(1);
   });
 
-  it("a Google account already linked to another person links nothing", async () => {
-    const { e, m } = install();
-    const email = uniq("dup", "custom.example");
-    await seedShare(email);
-    const { link, pending, code } = await linkFlow(e, m, email);
-    // Between the callback and the code, that Google account got linked elsewhere.
-    await seedUser(uniq("someone", "a.com"), "member", {
-      googleSub: `sub-${email}`,
-    });
-    const ok = await post(e, AUTH.codeVerify, { code }, `${link}; ${pending}`);
-    expect(ok.status).toBe(401);
-    expect(cookieOf(ok, SESSION)).toBeUndefined();
-    expect(await subjectOf(email)).toBeNull();
-  });
+  it.each(["member", "guest"] as const)(
+    "a refused Google link leaves the %s untouched",
+    async (role) => {
+      const { e, m } = install();
+      const email = uniq("dup", "custom.example");
+      if (role === "guest") await seedShare(email);
+      else await seedUser(email, "member");
+      const ip = role === "guest" ? "192.0.2.175" : "192.0.2.176";
+      const { link, pending, code } = await linkFlow(e, m, email, ip);
+      // Between the callback and the code, that Google account got linked elsewhere.
+      await seedUser(uniq("someone", "a.com"), "member", {
+        googleSub: `sub-${email}`,
+      });
+      const ok = await post(
+        e,
+        AUTH.codeVerify,
+        { code },
+        `${link}; ${pending}`,
+        ip,
+      );
+      expect(ok.status).toBe(401);
+      expect(cookieOf(ok, SESSION)).toBeUndefined();
+      expect(await subjectOf(email)).toBeNull();
+      expect(
+        await env.DB.prepare("select last_seen_at from users where email=?")
+          .bind(email)
+          .first(),
+      ).toEqual(role === "member" ? { last_seen_at: null } : null);
+    },
+  );
 });
 
 describe("reach and shares (#2598)", () => {
