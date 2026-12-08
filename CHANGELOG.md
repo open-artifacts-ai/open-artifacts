@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.374.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.373.0...v0.374.0) (2026-12-08)
+
+
+### Features
+
+* **bus:** wire all supported harnesses onto oa-bus mcp-artifacts proxy ([#4104](https://github.com/open-artifacts-ai/open-artifacts/issues/4104)) ([#4105](https://github.com/open-artifacts-ai/open-artifacts/issues/4105)) ([dce051b](https://github.com/open-artifacts-ai/open-artifacts/commit/dce051bf07ec767e4ea4c63a346f2c4c852afa3f))
+
 ## [0.373.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.3...v0.373.0) (2026-12-07)
 
 
