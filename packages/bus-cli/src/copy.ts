@@ -790,6 +790,24 @@ export function copy(
       namespace: string,
       source: "config" | "git" | "dir" | "cwd",
     ) => `Namespace ${namespace} (from ${sourceText(source)})`,
+    /** doctor (#3783): checkout drift against local origin/main. */
+    checkoutBehind: (behind: number, branch?: string) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const commits = `${behind} commit${behind === 1 ? "" : "s"}`;
+      return [
+        warn(`Checkout is ${commits} behind origin/main (${where})`),
+        next(
+          branch === "main"
+            ? "Run git merge --ff-only origin/main on a clean tree to catch up."
+            : "Update or rebase against origin/main when ready.",
+        ),
+      ];
+    },
+    checkoutUpToDate: (branch?: string, ahead = 0) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const extra = ahead > 0 ? `, ${ahead} ahead` : "";
+      return done(`Checkout is up to date with origin/main (${where}${extra})`);
+    },
     /** A refused or noted config file (#1527): the reason, then the exact fix. Paths arrive already shortened. */
     configFile: (f: {
       file: string;

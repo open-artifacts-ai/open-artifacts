@@ -51,6 +51,7 @@ import {
 import { agyPagesState } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
+import { checkCheckoutDrift } from "../steps/checkout-drift.ts";
 import {
   claudePluginsState,
   claudeVersion,
@@ -720,6 +721,14 @@ export async function doctor(ctx: Ctx): Promise<number> {
       `This repo's .oa-bus.json has an instance key. This version reads it; oa-bus before ${INSTANCE_KEY_MIN_VERSION} refuses the whole file.`,
     );
   if (asksForGlobal(ctx, list.dirs)) warn(c.globalAsked());
+
+  // #3783: report how far this git checkout is behind local origin/main (read-only).
+  const drift = await checkCheckoutDrift(ctx.cwd, ctx.exec);
+  if (drift) {
+    const branch = drift.branch === undefined ? undefined : plain(drift.branch);
+    if (drift.behind > 0) warn(c.checkoutBehind(drift.behind, branch));
+    else pass(c.checkoutUpToDate(branch, drift.ahead));
+  }
 
   say(ctx, "", c.summary(n.failed, n.warnings, n.passed));
   return n.failed > 0 ? 1 : 0;
