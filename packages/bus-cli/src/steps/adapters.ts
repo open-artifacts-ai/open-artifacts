@@ -941,7 +941,8 @@ const cxEntryIo = (deps: AdapterDeps): CxEntryIo => ({
   file: paths(deps).codex,
   moved: paths(deps).codexEntry,
   write: (text) => writeAtomic(paths(deps).codex, text),
-  writeMoved: (data) => writeAtomic(paths(deps).codexEntry, data, 0o600),
+  writeMoved: (data, file = paths(deps).codexEntry) =>
+    writeAtomic(file, data, 0o600),
   entries: paths(deps).codexOaEntries,
   writeEntries: (data) => writeAtomic(paths(deps).codexOaEntries, data, 0o600),
   busBin: deps.busBin,

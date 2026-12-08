@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { mcpUrl } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { parse } from "smol-toml";
@@ -55,7 +56,7 @@ export type CxEntryIo = {
   moved: string;
   /** Writes the config (atomically). */
   write: (text: string) => void;
-  writeMoved: (data: string) => void;
+  writeMoved: (data: string, file?: string) => void;
   /**
    * #3108: where the entries oa-bus does not proxy are recorded (names and the
    * origin, never a value), for the daemon's server check; and how it is written.
@@ -336,6 +337,54 @@ function plan(
   return { kind: "none" };
 }
 
+/** Legacy PAT attestation reads the primary receipt. Machine attestation reads
+ * config.toml and supports any number of aliases, each with its own backup. */
+function entryPlans(
+  io: CxEntryIo,
+  doc: Doc,
+  origin: string,
+): { io: CxEntryIo; plan: Plan }[] {
+  if (io.machine !== origin)
+    return [{ io, plan: plan(doc, origin, io.patFile, io.machine) }];
+  const candidates = Object.entries(servers(doc)).filter(
+    ([name, e]) =>
+      name !== CODEX_ENTRY &&
+      isRecord(e) &&
+      (ourEntry(e, origin) || isInstance(e, origin)),
+  );
+  const plans = candidates.length
+    ? candidates.map(([name, entry]) =>
+        plan(
+          { mcp_servers: { [name]: entry } },
+          origin,
+          io.patFile,
+          io.machine,
+        ),
+      )
+    : [plan(doc, origin, io.patFile, io.machine)];
+  const pat = plans.find((p) => p.kind === "swap" && p.cred.tokenEnv);
+  const primary =
+    readMoved(io.moved)?.name ?? (pat?.kind === "swap" ? pat.name : undefined);
+  let first = primary;
+  return plans.map((p) => {
+    if (!("name" in p)) return { io, plan: p };
+    const suffix = createHash("sha256").update(p.name).digest("hex");
+    const file = io.moved + "." + suffix;
+    if (!existsSync(file)) first ??= p.name;
+    if (p.name === first) return { io, plan: p };
+    if (p.kind === "swap" && !p.cred.machine)
+      return { io, plan: { kind: "link" } };
+    return {
+      io: {
+        ...io,
+        moved: file,
+        writeMoved: (data) => io.writeMoved(data, file),
+      },
+      plan: p,
+    };
+  });
+}
+
 /**
  * Whether an entry waits to be swapped: its name, so the caller can check the
  * Codex version first (only then is it worth asking). A note comes back for
@@ -346,9 +395,14 @@ export function pendingEntry(
   origin: string,
 ): { name: string } | { note: string } | undefined {
   const { doc } = readToml(io.file);
-  const p = plan(doc, origin, io.patFile, io.machine);
+  const all = entryPlans(io, doc, origin);
+  const candidate =
+    all.find((x) => x.plan.kind === "swap" || x.plan.kind === "create") ??
+    all.find((x) => x.plan.kind === "note");
+  if (!candidate) return;
+  const p = candidate.plan;
   if (p.kind === "swap" || p.kind === "create") {
-    const other = otherSwapped(io, doc, p.name);
+    const other = otherSwapped(candidate.io, doc, p.name);
     if (other !== undefined)
       return {
         note: `left the ${p.name} entry in ${io.file} as it is: the ${other} entry is already the oa-bus proxy, and only one can be. Its tools still work, but Codex won't show as its own session on pages.`,
@@ -406,7 +460,11 @@ export type Outcome = { notes: string[] };
  * config that cannot be read. The caller has checked the Codex version.
  */
 export function installEntry(io: CxEntryIo, origin: string): Outcome {
-  const out = swapEntry(io, origin);
+  const out = {
+    notes: entryPlans(io, readToml(io.file).doc, origin).flatMap(
+      (candidate) => swapEntry(candidate.io, origin, candidate.plan).notes,
+    ),
+  };
   // #3108: whatever is left as a remote entry for the instance is recorded,
   // from the config as it is now (a swapped entry is no longer one).
   recordEntries(io, origin);
@@ -464,9 +522,8 @@ export function recordEntries(io: CxEntryIo, origin: string): void {
   } catch {}
 }
 
-function swapEntry(io: CxEntryIo, origin: string): Outcome {
+function swapEntry(io: CxEntryIo, origin: string, p: Plan): Outcome {
   const { text, doc } = readToml(io.file);
-  const p = plan(doc, origin, io.patFile, io.machine);
   if (p.kind === "note") return { notes: [p.note] };
   if (p.kind === "none" || p.kind === "link") return { notes: [] };
   if (p.kind === "swap" || p.kind === "create") {
@@ -592,6 +649,22 @@ function swapEntry(io: CxEntryIo, origin: string): Outcome {
  * Throws when the config cannot be read or written; the moved file stays then.
  */
 export function restoreEntry(io: CxEntryIo): boolean {
+  const dir = dirname(io.moved);
+  const prefix = basename(io.moved) + ".";
+  let put = false;
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (
+        name.startsWith(prefix) &&
+        /^[a-f0-9]{64}$/.test(name.slice(prefix.length))
+      )
+        put = restoreReceipt({ ...io, moved: join(dir, name) }) || put;
+    }
+  }
+  return restoreReceipt(io) || put;
+}
+
+function restoreReceipt(io: CxEntryIo): boolean {
   const m = readMoved(io.moved);
   if (!m) {
     rmSync(io.entries, { force: true });
@@ -607,7 +680,18 @@ export function restoreEntry(io: CxEntryIo): boolean {
       // Untouched since install: the user's own bytes go back. Edited: only
       // our keys come off and the user's lines go back in.
       const same_ = joinLines(lines.slice(at.header, at.to)) === m.swapped;
-      if (!m.original && !same_) return false;
+      if (!same_) {
+        const installed = servers(readTomlText(m.swapped))[m.name];
+        if (
+          isRecord(installed) &&
+          isProxy(installed, m.origin) &&
+          (!m.original || OURS.some((k) => !same(cur[k], installed[k])))
+        ) {
+          // The user replaced the transport or customized a server we created.
+          rmSync(io.moved, { force: true });
+          return false;
+        }
+      }
       const out = same_
         ? joinLines([
             ...lines.slice(0, at.header),

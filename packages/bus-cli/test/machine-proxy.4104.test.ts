@@ -164,7 +164,11 @@ it.each(["http", "fresh", "legacy"])(
           : existing
             ? `[mcp_servers.open-artifacts]\nurl = "${direct.url}"\n`
             : "");
-      put(p.codex, codex);
+      const withAlias =
+        source === "http"
+          ? codex + `[mcp_servers.second_primary_name]\nurl = "${direct.url}"\n`
+          : codex;
+      put(p.codex, withAlias);
       for (let i = 0; i < 2; i++) {
         const result = await installAdapters(deps);
         expect(result.skipped).toEqual([]);
@@ -205,6 +209,10 @@ it.each(["http", "fresh", "legacy"])(
           "--instance",
           origin,
         ]);
+        if (source === "http")
+          expect(cx.second_primary_name?.args).toEqual(
+            cx["open-artifacts"]?.args,
+          );
         expect(cx.secondary?.url).toBe(other.url);
         expect(
           JSON.parse(read(freehandConfigFile(home))).mcp_servers[
@@ -222,7 +230,7 @@ it.each(["http", "fresh", "legacy"])(
           other.url,
         );
       });
-      expect(toml(read(p.codex))).toEqual(toml(codex));
+      expect(toml(read(p.codex))).toEqual(toml(withAlias));
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
