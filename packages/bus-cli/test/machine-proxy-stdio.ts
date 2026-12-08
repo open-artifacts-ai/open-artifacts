@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  copyFileSync,
+  symlinkSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -191,6 +191,8 @@ export async function proveBundledProxies(entry: string) {
         ctx.all().join("\n"),
       ).toBe(0);
 
+    for (const kind of ["agy", "claude"] as const)
+      symlinkSync("/bin/bash", join(home, kind));
     const run = async (
       kind: "claude" | "agy",
       ref: string,
@@ -210,7 +212,6 @@ export async function proveBundledProxies(entry: string) {
       // The attester reads the kernel's executable name. A named system shell
       // hosts the proxy and leaves Homebrew Node at its original library path.
       const host = join(home, kind);
-      if (!existsSync(host)) copyFileSync("/bin/bash", host);
       const child = spawn(
         host,
         ["-c", '"$@"; exit $?', kind, config.command, ...config.args],
