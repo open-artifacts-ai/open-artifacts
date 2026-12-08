@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.3...v0.375.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **dashboard:** match approved search filters mock for active chips, Sort, and multi-select Type ([#3805](https://github.com/open-artifacts-ai/open-artifacts/issues/3805)) ([#4111](https://github.com/open-artifacts-ai/open-artifacts/issues/4111)) ([b522554](https://github.com/open-artifacts-ai/open-artifacts/commit/b5225548e12f589e312af25289dddbcb118d8b2a))
+
 ## [0.375.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.2...v0.375.3) (2026-12-08)
 
 
