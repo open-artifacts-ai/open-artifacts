@@ -236,7 +236,7 @@ export function SignoffRows({
               key={person.id}
               data-signoff-row=""
               data-signoff-me={person.me ? "" : undefined}
-              className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)] first:border-t-0"
+              className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
             >
               <SignoffFace a={person} />
               <span className="min-w-0 flex-1 break-words">
@@ -922,18 +922,20 @@ const words = (s: string) =>
     ?.join(" ") ?? "";
 
 function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
+  const askCardsV2 = useFlag("comments.ask_cards_v2");
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const preview = blockText(parseMarkdown(c.body));
   const context = words(preview);
   const question = words(blockText(parseMarkdown(c.ask?.question ?? "")));
-  // #3777: hide only when the body repeats or is contained within the question;
-  // a body that adds words beyond the question (or is edited to add words) stays visible.
-  if (
-    !preview.trim() ||
-    (context && question && ` ${question} `.includes(` ${context} `))
-  )
-    return null;
+  // #3777 (behind comments.ask_cards_v2): hide only when the body repeats or is
+  // contained within the question; a body that adds words beyond the question
+  // stays visible. Flag-off preserves exact origin/main behavior.
+  const repeatsQuestion = askCardsV2
+    ? ` ${question} `.includes(` ${context} `)
+    : ` ${context} `.includes(` ${question} `) ||
+      ` ${question} `.includes(` ${context} `);
+  if (!preview.trim() || (context && question && repeatsQuestion)) return null;
   return (
     <div className={`flex min-w-0 items-baseline gap-1 ${TXT} ${MUTED}`}>
       <div
@@ -1724,7 +1726,9 @@ export function AskBlock({
         onError: (e) => setErr(e),
         onSuccess: () => {
           setOwnOpen(false);
+          setChanging(false);
           setSelectedOpt(null);
+          setShowUnpicked(false);
         },
       },
     );
@@ -1743,7 +1747,11 @@ export function AskBlock({
     };
     answer.mutate(v, {
       onError: failed,
-      onSuccess: () => setSelectedOpt(null),
+      onSuccess: () => {
+        setChanging(false);
+        setSelectedOpt(null);
+        setShowUnpicked(false);
+      },
     });
   };
   const sendingPick = isSendingAnswer(ask.answer) || answer.isPending;
@@ -2293,115 +2301,159 @@ export function AskBlock({
                   const pct = views.length
                     ? (optViews.length / views.length) * 100
                     : 0;
+                  const barTone = isDecision
+                    ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)]"
+                    : isSelected
+                      ? "border-[var(--oa-accent)] bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)]"
+                      : showRecOutline
+                        ? "border-[var(--oa-success-fg)] bg-transparent hover:bg-[var(--oa-chrome)]/40"
+                        : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40";
+                  const barContent = (
+                    <>
+                      <span className="flex w-full items-baseline justify-between gap-2">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
+                          {letters && (
+                            <span
+                              data-option-key=""
+                              className="shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 py-px font-mono text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-accent-fg)]"
+                            >
+                              {letter(i)}
+                            </span>
+                          )}
+                          <b className="font-semibold text-foreground">
+                            {o.label}
+                          </b>
+                          {optBox && isDecision && ask.answer?.by.me ? (
+                            <span
+                              data-option-pick=""
+                              className="shrink-0 text-[11.5px] font-semibold text-[var(--oa-accent-fg)]"
+                            >
+                              ✓ Your pick
+                            </span>
+                          ) : (
+                            !risky &&
+                            ask.answer &&
+                            optionIdOf(ask.answer) === o.id &&
+                            !isSendingAnswer(ask.answer) && (
+                              <DecidedTag by={actor(ask.answer.by, "You")} />
+                            )
+                          )}
+                          {rec && !decidedCard && (
+                            <span className="shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]">
+                              Recommended
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          data-option-count=""
+                          className="shrink-0 font-normal text-[var(--oa-text-2)]"
+                        >
+                          {optViews.length}
+                        </span>
+                      </span>
+                      {o.detail && !decidedCard && (
+                        <span
+                          className={`mt-0.5 block text-[13px] font-normal ${MUTED}`}
+                        >
+                          <MarkdownInline body={o.detail} links={false} />
+                        </span>
+                      )}
+                      {why && (
+                        <span
+                          id={whyId}
+                          aria-hidden="true"
+                          className={`mt-0.5 block text-[13px] font-normal ${MUTED}`}
+                        >
+                          Why: {why}
+                        </span>
+                      )}
+                      <span
+                        data-option-bar=""
+                        className="mt-1 block h-1.5 w-full overflow-hidden rounded-[3px] bg-[var(--oa-chrome)]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          data-option-meter=""
+                          className="block h-full rounded-[3px] bg-[var(--oa-accent)]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </span>
+                      {optViews.length > 0 && (
+                        <span
+                          data-option-faces=""
+                          className="mt-1.5 flex flex-wrap items-center gap-1"
+                        >
+                          <span className="sr-only">
+                            Picked by{" "}
+                            {optViews
+                              .map(
+                                (p) =>
+                                  `${p.by.name}${p.guest ? " (guest)" : ""}`,
+                              )
+                              .join(", ")}
+                          </span>
+                          {optViews.map((p, idx) => (
+                            <OptionFace
+                              // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
+                              key={`${p.by.id ?? p.by.name}-${idx}`}
+                              a={p.by}
+                              guest={!!p.guest}
+                            />
+                          ))}
+                        </span>
+                      )}
+                    </>
+                  );
+                  const barPicture = !ask.confirm && !risky ? o.picture : null;
                   return (
                     <li key={o.id}>
-                      <button
-                        type="button"
-                        data-option={o.id}
-                        data-option-barrow=""
-                        data-recommended-outline={
-                          showRecOutline ? "" : undefined
-                        }
-                        aria-describedby={whyId}
-                        aria-pressed={isSelected}
-                        disabled={optionDisabled}
-                        onClick={handleOptionClick}
-                        className={`block w-full cursor-pointer rounded-[9px] border px-2 py-1.5 text-left text-[14px] transition-colors disabled:cursor-default ${
-                          isDecision
-                            ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)]"
-                            : isSelected
-                              ? "border-[var(--oa-accent)] bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)]"
-                              : showRecOutline
-                                ? "border-[var(--oa-success-fg)] bg-transparent hover:bg-[var(--oa-chrome)]/40"
-                                : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40"
-                        }`}
-                      >
-                        <span className="flex w-full items-baseline justify-between gap-2">
-                          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 [overflow-wrap:anywhere]">
-                            {letters && (
-                              <span
-                                data-option-key=""
-                                className="shrink-0 rounded bg-[var(--oa-accent-soft)] px-1.5 py-px font-mono text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-accent-fg)]"
-                              >
-                                {letter(i)}
-                              </span>
-                            )}
-                            <b className="font-semibold text-foreground">
-                              {o.label}
-                            </b>
-                            {!risky &&
-                              ask.answer &&
-                              optionIdOf(ask.answer) === o.id &&
-                              !isSendingAnswer(ask.answer) && (
-                                <DecidedTag by={actor(ask.answer.by, "You")} />
-                              )}
-                            {rec && !decidedCard && (
-                              <span
-                                className={`shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]`}
-                              >
-                                Recommended
-                              </span>
-                            )}
-                          </span>
-                          <span
-                            data-option-count=""
-                            className="shrink-0 font-normal text-[var(--oa-text-2)]"
-                          >
-                            {optViews.length}
-                          </span>
-                        </span>
-                        {o.detail && !decidedCard && (
-                          <span
-                            className={`mt-0.5 block text-[13px] font-normal ${MUTED}`}
-                          >
-                            <MarkdownInline body={o.detail} links={false} />
-                          </span>
-                        )}
-                        {why && (
-                          <span
-                            id={whyId}
-                            aria-hidden="true"
-                            className={`mt-0.5 block text-[13px] font-normal ${MUTED}`}
-                          >
-                            Why: {why}
-                          </span>
-                        )}
-                        <span
-                          data-option-bar=""
-                          className="mt-1 block h-1.5 w-full overflow-hidden rounded-[3px] bg-[var(--oa-chrome)]"
+                      {barPicture ? (
+                        <div
+                          data-option-box=""
+                          data-recommended-outline={
+                            showRecOutline ? "" : undefined
+                          }
+                          className={`relative flex items-start gap-2.5 rounded-[9px] border px-2 py-1.5 transition-colors ${barTone}`}
                         >
-                          <span
-                            aria-hidden="true"
-                            data-option-meter=""
-                            className="block h-full rounded-[3px] bg-[var(--oa-accent)]"
-                            style={{ width: `${pct}%` }}
+                          <OptionPicture
+                            artifactId={artifactId}
+                            pictureId={barPicture.pictureId}
+                            description={o.detail || o.label}
+                            who={{
+                              name: c.author.name,
+                              when: versionDate(c.createdAt),
+                            }}
                           />
-                        </span>
-                        {optViews.length > 0 && (
-                          <span
-                            data-option-faces=""
-                            className="mt-1.5 flex flex-wrap items-center gap-1"
+                          <button
+                            type="button"
+                            data-option={o.id}
+                            data-option-barrow=""
+                            aria-describedby={whyId}
+                            aria-pressed={isSelected}
+                            disabled={optionDisabled}
+                            onClick={handleOptionClick}
+                            className="static block min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] before:absolute before:inset-0 before:rounded-[9px] before:content-[''] disabled:cursor-default"
                           >
-                            <span className="sr-only">
-                              Picked by{" "}
-                              {optViews
-                                .map(
-                                  (p) =>
-                                    `${p.by.name}${p.guest ? " (guest)" : ""}`,
-                                )
-                                .join(", ")}
-                            </span>
-                            {optViews.map((p, idx) => (
-                              <OptionFace
-                                // biome-ignore lint/suspicious/noArrayIndexKey: two guests can share a name and have no id
-                                key={`${p.by.id ?? p.by.name}-${idx}`}
-                                a={p.by}
-                                guest={!!p.guest}
-                              />
-                            ))}
-                          </span>
-                        )}
-                      </button>
+                            {barContent}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          data-option={o.id}
+                          data-option-barrow=""
+                          data-recommended-outline={
+                            showRecOutline ? "" : undefined
+                          }
+                          aria-describedby={whyId}
+                          aria-pressed={isSelected}
+                          disabled={optionDisabled}
+                          onClick={handleOptionClick}
+                          className={`block w-full cursor-pointer rounded-[9px] border px-2 py-1.5 text-left text-[14px] transition-colors disabled:cursor-default ${barTone}`}
+                        >
+                          {barContent}
+                        </button>
+                      )}
                     </li>
                   );
                 }
@@ -2530,12 +2582,12 @@ export function AskBlock({
                             : askCardsV2
                               ? `h-auto min-h-10 w-full items-start justify-start gap-2 rounded-[9px] px-[11px] py-[9px] text-left text-[14px] whitespace-normal ${
                                   isDecision
-                                    ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)] hover:bg-[var(--oa-success-soft)] disabled:opacity-100"
+                                    ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)] hover:bg-[var(--oa-success-soft)] dark:bg-[var(--oa-success-soft)] dark:hover:bg-[var(--oa-success-soft)] disabled:opacity-100"
                                     : isSelected
-                                      ? `border-[var(--oa-accent)] bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                      ? `border-[var(--oa-accent)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
                                       : showRecOutline
-                                        ? "border-[var(--oa-success-fg)] bg-[var(--oa-surface)] disabled:opacity-100"
-                                        : "border-[var(--oa-border)] bg-[var(--oa-surface)] disabled:opacity-100"
+                                        ? "border-[var(--oa-success-fg)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
+                                        : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
                                 }`
                               : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
                                   !sel && !isDecision

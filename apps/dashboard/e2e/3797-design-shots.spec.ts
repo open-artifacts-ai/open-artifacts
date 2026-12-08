@@ -41,9 +41,24 @@ for (const w of [1280, 720, 390]) {
       await expect(card.getByText(/Something else/)).toHaveCount(0);
       await expect(card.locator("[data-option]")).toHaveCount(2);
       // "✓ Maya Chen decided" sits on the chosen option, in its label row.
+      const a = card.locator('[data-option="a"]');
       const b = card.locator('[data-option="b"]');
       await expect(b.locator("[data-decided-tag]")).toHaveText(
         "✓ Maya Chen decided",
+      );
+      // Winning option keeps its distinct green fill (--oa-success-soft) vs unpicked (--oa-surface) in both light and dark.
+      const winBg = await b.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+      const loseBg = await a.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+      expect(winBg).not.toBe(loseBg);
+      expect(winBg).toBe(
+        theme === "dark" ? "rgb(23, 48, 34)" : "rgb(227, 243, 232)",
+      );
+      expect(loseBg).toBe(
+        theme === "dark" ? "rgb(28, 31, 35)" : "rgb(255, 255, 255)",
       );
       await expect(card.getByText("Recommended")).toHaveCount(0);
       await expect(

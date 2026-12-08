@@ -1280,6 +1280,61 @@ describe("#2381 deciders on the card", () => {
     noDecisionAction();
   });
 
+  it("#3795: reconfirming the same weigh-in after Change exits edit mode cleanly", async () => {
+    enableAskCardsV2();
+    let picks = [pick(priya, "a")];
+    let posts = 0;
+    const makeThread = () =>
+      askThread(
+        {},
+        {
+          to: [maya, priya, me],
+          decider: maya,
+          role: "weigh",
+          picks,
+        },
+      );
+    serveThreads(() => [makeThread()]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          const body = (await request.json()) as { optionId: string };
+          posts += 1;
+          picks = [...picks.filter((p) => !p.by.me), pick(me, body.optionId)];
+          return HttpResponse.json(makeThread().comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const optB = await within(c).findByRole("button", { name: /Side by side/ });
+    // First weigh-in on B.
+    fireEvent.click(optB);
+    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: B" }));
+    await waitFor(() => expect(posts).toBe(1));
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
+        "Your view is in. Maya decides.Change",
+      ),
+    );
+    // Click Change -> select B again -> click Weigh in: B.
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    expect(within(c).getByRole("button", { name: "Cancel" })).toBeVisible();
+    fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
+    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: B" }));
+    await waitFor(() => expect(posts).toBe(2));
+    // Edit mode exits even though the picked option ID did not change.
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
+        "Your view is in. Maya decides.Change",
+      ),
+    );
+    expect(within(c).queryByRole("alert")).toBeNull();
+    expect(within(c).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
+  });
+
   it("#3795 + #3803: behind comments.ask_cards_v2, decider marks an option then clicks 'Decide: B', recommended gets green outline, and Something else is a muted dashed row", async () => {
     enableAskCardsV2();
     let sent: unknown = null;
@@ -2101,6 +2156,78 @@ describe("#2381 deciders on the card", () => {
         ?.closest("li")
         ?.querySelectorAll("[data-option-faces] [data-avatar]").length,
     ).toBe(1);
+  });
+
+  it("#3800/#3804: pictured options render OptionPicture thumbnail and enlarge control in the four-person bar layout", async () => {
+    enableAskCardsV2();
+    const zed = person("zed", "Zed");
+    const lee = person("lee", "Lee");
+    const dana = person("dana", "Dana");
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          options: [
+            {
+              id: "a",
+              label: "The Changelog",
+              detail: "Dense header layout",
+              picture: { pictureId: "HeroPicA11111111" },
+            },
+            {
+              id: "b",
+              label: "Shipped",
+              detail: "Card grid layout",
+              picture: { pictureId: "HeroPicB11111111" },
+            },
+            { id: "c", label: "What's new" },
+          ],
+          to: [me, zed, maya, sam, priya, lee, dana],
+          decider: zed,
+          role: "weigh",
+          picks: [
+            pick(maya, "a"),
+            pick(sam, "a"),
+            pick(priya, "a"),
+            pick(lee, "b"),
+          ],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelectorAll("[data-option-barrow]").length).toBe(3),
+    );
+    // Both pictured bar rows render OptionPicture thumbnails with ⤢ enlarge controls.
+    const liA = c.querySelector('[data-option="a"]')?.closest("li");
+    const liB = c.querySelector('[data-option="b"]')?.closest("li");
+    const liC = c.querySelector('[data-option="c"]')?.closest("li");
+    expect(liA?.querySelector("[data-option-box]")).not.toBeNull();
+    expect(liA?.querySelector("[data-picture]")).not.toBeNull();
+    expect(liA?.querySelector("[data-picture-enlarge]")?.textContent).toBe("⤢");
+    expect(
+      within(liA as HTMLElement).getByRole("button", {
+        name: "Enlarge picture: Dense header layout",
+      }),
+    ).toBeVisible();
+    expect(liB?.querySelector("[data-picture]")).not.toBeNull();
+    expect(liB?.querySelector("[data-picture-enlarge]")?.textContent).toBe("⤢");
+    expect(liC?.querySelector("[data-picture]")).toBeNull();
+    // Clicking the bar row button still stages the option without opening the lightbox.
+    fireEvent.click(c.querySelector('[data-option="a"]') as HTMLButtonElement);
+    expect(
+      within(c).getByRole("button", { name: "Weigh in: A" }),
+    ).toBeEnabled();
+    // Clicking the enlarge control opens the picture lightbox.
+    fireEvent.click(
+      within(liA as HTMLElement).getByRole("button", {
+        name: "Enlarge picture: Dense header layout",
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
+    );
   });
 
   it("#3797: behind comments.ask_cards_v2, a decided ask stays a card with header 'asked', chosen tag, no Recommended chip, and no Reply link", async () => {
@@ -4010,22 +4137,56 @@ describe("#2344 the comment body on an ask", () => {
       expect(b.querySelector("a")).toBeNull();
   });
   it("hides the body when it only repeats the question", async () => {
+    serveThreads(() => [withBody("Decision: **WHICH** layout!")]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(c.querySelector("[data-ask-body]")).toBeNull();
+  });
+  it("#3777: flag OFF preserves exact origin/main behavior by hiding body and More when body repeats the question and appends extra text", async () => {
+    serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(c.querySelector("[data-ask-body]")).toBeNull();
+    expect(within(c).queryByRole("button", { name: "More" })).toBeNull();
+  });
+  const enableV2 = () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "comments.ask_cards_v2": true,
+          },
+        }),
+      ),
+    );
+  };
+  it("#3777: behind comments.ask_cards_v2, hides body when it only repeats the question", async () => {
+    enableV2();
     serveThreads(() => [withBody("**WHICH** layout!")]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-body]")).toBeNull();
   });
-  it("#3777: shows comment body text that adds words to the question", async () => {
+  it("#3777: behind comments.ask_cards_v2, shows comment body text that adds words to the question", async () => {
+    enableV2();
     serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
-    const body = c.querySelector("[data-ask-body]");
-    expect(body).not.toBeNull();
-    expect(body?.textContent).toBe("Which layout? Check mobile widths first.");
+    const body = await waitFor(() => {
+      const el = c.querySelector("[data-ask-body]");
+      if (!el) throw new Error("missing ask body");
+      return el;
+    });
+    expect(body.textContent).toBe("Which layout? Check mobile widths first.");
   });
-  it("#3777: shows edited ask body when revision appends words after the question", async () => {
+  it("#3777: behind comments.ask_cards_v2, shows edited ask body when revision appends words after the question", async () => {
+    enableV2();
     serveThreads(() => [
       withBody(
         "Use the new opening runbook? (revised)",
@@ -4036,9 +4197,12 @@ describe("#2344 the comment body on an ask", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Use the new opening runbook?");
-    const body = c.querySelector("[data-ask-body]");
-    expect(body).not.toBeNull();
-    expect(body?.textContent).toBe("Use the new opening runbook? (revised)");
+    const body = await waitFor(() => {
+      const el = c.querySelector("[data-ask-body]");
+      if (!el) throw new Error("missing ask body");
+      return el;
+    });
+    expect(body.textContent).toBe("Use the new opening runbook? (revised)");
   });
   it("hides the body when empty", async () => {
     serveThreads(() => [withBody("")]);
