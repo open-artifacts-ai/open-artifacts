@@ -114,6 +114,10 @@ export async function proveBundledProxies(entry: string) {
     server_version: "1",
     caps: [BUS_CAPS.ids, BUS_CAPS.link, BUS_CAPS.linkArg],
   };
+  let markSecondReady!: () => void;
+  const secondReady = new Promise<void>((resolve) => {
+    markSecondReady = resolve;
+  });
   second.wss.on("connection", (ws) =>
     ws.on("message", (raw) => {
       if (String(raw) === PING) {
@@ -121,7 +125,11 @@ export async function proveBundledProxies(entry: string) {
         return;
       }
       const f = JSON.parse(String(raw));
-      if (f.type === "hello") ws.send(JSON.stringify(welcome));
+      if (f.type === "hello") {
+        ws.send(JSON.stringify(welcome));
+        ws.once("pong", () => markSecondReady());
+        ws.ping();
+      }
       if (f.type === "link_bind") {
         secondBindings.set(f.hash, f.agent_ref);
         ws.send(JSON.stringify({ v: 1, id: f.id, type: "link_bound" }));
@@ -153,6 +161,7 @@ export async function proveBundledProxies(entry: string) {
     caps: [BUS_CAPS.ids, BUS_CAPS.link, BUS_CAPS.linkArg],
   });
   await hub.quiet();
+  await secondReady;
   const origin = `http://127.0.0.1:${(hub.wss.address() as { port: number }).port}`;
   writeFileSync(
     join(busHome, "machine.json"),
@@ -234,6 +243,7 @@ export async function proveBundledProxies(entry: string) {
         writeFileSync(
           join(sessions, `${pid}.json`),
           JSON.stringify({
+            pid,
             sessionId: ref,
             name: "Claude fixture",
             nameSource: "user",
