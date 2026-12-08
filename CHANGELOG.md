@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.1...v0.375.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** trigger flaky-tracker only on reruns and run incremental daily reconcile ([#4115](https://github.com/open-artifacts-ai/open-artifacts/issues/4115)) ([4fff381](https://github.com/open-artifacts-ai/open-artifacts/commit/4fff381287eca2d1021f805869d720220a8bde01))
+
 ## [0.375.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.0...v0.375.1) (2026-12-08)
 
 
