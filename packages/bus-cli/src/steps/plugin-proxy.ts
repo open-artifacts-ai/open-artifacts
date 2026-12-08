@@ -79,6 +79,7 @@ function journal(file: string): RecordEntry[] {
 }
 
 export function installPluginProxy(opts: {
+  defaultName?: string | false;
   files: string[];
   format: Format;
   record: string;
@@ -204,16 +205,21 @@ export function installPluginProxy(opts: {
           else delete installed[envKey];
         }
         const path = [...parent, name];
-        if (
-          isDeepStrictEqual(e, installed) &&
-          records.some(
-            (r) =>
-              r.file === file &&
-              isDeepStrictEqual(r.path, path) &&
-              isDeepStrictEqual(r.installed, installed),
+        const receipt = records.find(
+          (r) => r.file === file && isDeepStrictEqual(r.path, path),
+        );
+        if (receipt) {
+          if (
+            opts.defaultName !== undefined &&
+            !isDeepStrictEqual(e, receipt.installed)
           )
-        )
-          continue;
+            continue;
+          if (
+            isDeepStrictEqual(e, installed) &&
+            isDeepStrictEqual(receipt.installed, installed)
+          )
+            continue;
+        }
         edits.push({
           file,
           path,
@@ -223,9 +229,10 @@ export function installPluginProxy(opts: {
       }
     }
   }
-  if (!matched && files[0]) {
-    let name = "open-artifacts";
-    for (let i = 2; names.has(name); i++) name = `open-artifacts-${i}`;
+  if (!matched && files[0] && opts.defaultName !== false) {
+    const baseName = opts.defaultName ?? "open-artifacts";
+    let name = baseName;
+    for (let i = 2; names.has(name); i++) name = `${baseName}-${i}`;
     edits.push({
       file: files[0],
       path: [...base, name],
@@ -271,7 +278,7 @@ export function restorePluginProxy(
 ) {
   const records = journal(record);
   let changed = false;
-  for (const r of records) {
+  for (const r of records.reverse()) {
     const c = config(r.file, format);
     if (!isDeepStrictEqual(get(c.doc, r.path), r.installed)) continue;
     c.set(r.path, r.original ?? undefined);

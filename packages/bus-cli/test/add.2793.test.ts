@@ -364,6 +364,10 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
     return readFileSync(file, "utf8");
   };
 
+  const proxy = {
+    command: "oa-bus",
+    args: ["mcp-artifacts", "--instance", "https://a.example.com"],
+  };
   it("does not bind the main origin's slug-only PAT on add", async () => {
     const ctx = fakeCtx(
       {
@@ -390,21 +394,15 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
           "utf8",
         ),
       ).mcpServers["open-artifacts-work"],
-    ).toEqual({ serverUrl: "https://a.example.com/mcp" });
+    ).toEqual(proxy);
     expect(ctx.all().join("\n")).not.toContain(PAT);
   });
-  it("creates a direct native HTTP entry when add finds no agy config, even with a PAT file (#3393)", async () => {
+  it("creates a named machine proxy when add finds no agy config", async () => {
     const config = JSON.parse(await run(true, ""));
-    expect(config.mcpServers["open-artifacts-work"]).toEqual({
-      serverUrl: "https://a.example.com/mcp",
-    });
+    expect(config.mcpServers["open-artifacts-work"]).toEqual(proxy);
   });
-  it("leaves an existing direct HTTP PAT entry intact without swapping to a proxy (#3393)", async () => {
-    const e = JSON.parse(await run(true)).mcpServers["oa-work"];
-    expect(e).toEqual({
-      serverUrl: "https://a.example.com/mcp",
-      headers: { Authorization: `Bearer ${PAT}` },
-    });
+  it("migrates the matching PAT entry without copying its token into the command", async () => {
+    expect(JSON.parse(await run(true)).mcpServers["oa-work"]).toEqual(proxy);
   });
 
   it("leaves the entry alone when agy is absent", async () => {

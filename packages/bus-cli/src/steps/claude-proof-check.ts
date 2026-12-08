@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { listInstances } from "@oa/bus-daemon";
+import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
 import { wiredTo } from "../bus-cmd.ts";
 import { type Ctx, tilde } from "../context.ts";
 import { originOf } from "../machine.ts";
@@ -228,11 +228,9 @@ export function claudeProofChecks(
 
 /** #2793 S4: the same checks for each added instance's entries. Nothing for a home with only main. */
 export function instanceProofChecks(ctx: Ctx): ProofCheck[] {
-  return listInstances(ctx.home)
-    .filter((i) => !i.main && i.hub !== "")
-    .flatMap((i) =>
-      claudeProofChecks(ctx, i.hub, { name: i.name, hub: i.hub }),
-    );
+  return enrolledProxyTargets(ctx.home).flatMap(({ name, origin }) =>
+    name ? claudeProofChecks(ctx, origin, { name, hub: origin }) : [],
+  );
 }
 
 /** What the daemon's last automatic re-apply changed, from the event log, when it ran in the last 7 days. */

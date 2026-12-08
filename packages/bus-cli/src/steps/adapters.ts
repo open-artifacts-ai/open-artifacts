@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
 import { HERMES_PLUGIN } from "@oa/bus-adapter-hermes";
 import {
   type Doc,
@@ -46,7 +47,6 @@ import {
   CODEX_PROXY_ENTRY_FILE,
   codexBinFile,
   codexBinPin,
-  listInstances,
   readState,
   versionDir,
 } from "@oa/bus-daemon";
@@ -217,6 +217,11 @@ export type AdapterDeps = {
   staging?: { now?: number; alive?: (pid: number) => boolean };
 };
 
+type ProxyDeps = Pick<
+  AdapterDeps,
+  "home" | "busHome" | "env" | "hub" | "busBin" | "exec" | "codexApp"
+>;
+
 export type Skipped = { harness: Harness; reason: string };
 export type InstallResult = {
   installed: Harness[];
@@ -362,7 +367,7 @@ function writeAdapterAsset(busDir: string, file: string, text: string) {
   writeAtomic(assetRecord(busDir, file), digest(text), 0o600);
 }
 
-export const paths = (deps: AdapterDeps) => {
+export const paths = (deps: Pick<AdapterDeps, "home" | "busHome" | "env">) => {
   const env = deps.env ?? {};
   const opencode =
     env.OPENCODE_CONFIG_DIR ??
@@ -473,7 +478,8 @@ const hasOmp = (deps: Pick<AdapterDeps, "home" | "which" | "env">) =>
   present(join(deps.home, ".bun/bin/omp"));
 
 /** Pi's and oh-my-pi's extension files are one: the one file serves both. */
-const sharedFile = (deps: AdapterDeps) => paths(deps).omp === paths(deps).pi;
+const sharedFile = (deps: Parameters<typeof paths>[0]) =>
+  paths(deps).omp === paths(deps).pi;
 
 /** A missing file is an empty document; anything but a JSON object is refused. */
 function readDoc(path: string): Doc {
@@ -676,7 +682,7 @@ type PluginHarness =
   | "omp"
   | "freehand";
 function pluginProxy(
-  deps: AdapterDeps,
+  deps: Omit<ProxyDeps, "exec">,
   harness: PluginHarness,
   nested = false,
 ) {
@@ -714,12 +720,13 @@ function pluginProxy(
   return {
     configured: (origin: string) =>
       pluginProxyConfigured(existing, format, origin, busHome),
-    install() {
+    install(defaultName?: string | false) {
       const origin = signedOrigin(deps);
       return origin
         ? installPluginProxy({
             files: existing.length ? existing : files.slice(0, 1),
             format,
+            defaultName,
             record,
             write: writeAtomic,
             busBin: deps.busBin,
@@ -797,28 +804,16 @@ export const agyEntryIo = (
   };
 };
 
-/** agy S5: main, and each added instance by its name (the --name form). */
+/** Primary target, including legacy installs without a machine credential. */
 export const agyTargets = (
   deps: Pick<AdapterDeps, "home" | "busHome" | "hub">,
 ): AgyTarget[] => {
-  const out: AgyTarget[] = [];
-  const origin = (hub: string) => {
-    try {
-      return requireHubOrigin(hub);
-    } catch {
-      return undefined;
-    }
-  };
-  const main = deps.hub === undefined ? undefined : origin(deps.hub);
-  if (main !== undefined) out.push({ origin: main });
-  const bus = deps.busHome ?? join(deps.home, ".oa-bus");
-  if (signedOrigin(deps)) return out;
-  for (const i of listInstances(bus)) {
-    if (i.main || i.hub === "") continue;
-    const o = origin(i.hub);
-    if (o !== undefined && o !== main) out.push({ origin: o, name: i.name });
+  if (!deps.hub) return [];
+  try {
+    return [{ origin: requireHubOrigin(deps.hub) }];
+  } catch {
+    return [];
   }
-  return out;
 };
 
 /**
@@ -842,7 +837,11 @@ function save(path: string, before: Doc, next: Doc): boolean {
   return true;
 }
 
-async function run(deps: AdapterDeps, cmd: string, args: string[]) {
+async function run(
+  deps: Pick<AdapterDeps, "exec">,
+  cmd: string,
+  args: string[],
+) {
   try {
     return await deps.exec(cmd, args);
   } catch (e) {
@@ -875,16 +874,16 @@ function instanceProofs(
   const out: ProofResult[] = [];
   const bus = deps.busHome ?? join(deps.home, ".oa-bus");
   const io = proofIo(deps);
-  for (const i of listInstances(bus)) {
-    if (i.main || i.hub === "") continue;
+  for (const { origin, name } of enrolledProxyTargets(bus)) {
+    if (!name) continue;
     out.push(
       installProof(
         opts.file ? { ...io, file: opts.file } : io,
-        i.hub,
+        origin,
         deps.busBin,
         movedHome(deps),
         {
-          instance: { name: i.name, hub: i.hub },
+          instance: { name, hub: origin },
           // The daemon takes only a retired bus's entry; a person running
           // install also takes one whose daemon is not running.
           stopped: stoppedBus(deps, opts.guard === true),
@@ -906,10 +905,6 @@ function claudeProof(deps: AdapterDeps, notes: string[]) {
         configDir: deps.env?.CLAUDE_CONFIG_DIR,
       }).notes,
     );
-    // #2793 S4: each added instance's entries get their own helper form. A
-    // home with only main lists none, so nothing else is read or written.
-    if (!signedOrigin(deps))
-      for (const r of instanceProofs(deps)) notes.push(...r.notes);
   } catch (e) {
     notes.push(
       `could not add the proof helper to the Claude entry: ${e instanceof Error ? e.message : String(e)}`,
@@ -937,7 +932,7 @@ const ocEntryIo = (
   ...(movedHome(deps) ? { busHome: movedHome(deps) as string } : {}),
 });
 
-const cxEntryIo = (deps: AdapterDeps): CxEntryIo => ({
+const cxEntryIo = (deps: Omit<ProxyDeps, "exec">): CxEntryIo => ({
   machine: signedOrigin(deps),
   file: paths(deps).codex,
   moved: paths(deps).codexEntry,
@@ -965,10 +960,15 @@ const patTokenFile = (deps: Pick<AdapterDeps, "home" | "hub">): string => {
  * that sends the thread id with each call (0.123 or later); an older or
  * unknown one keeps its entry. Never stops the install.
  */
-async function codexEntryStep(deps: AdapterDeps, notes: string[]) {
+async function codexEntryStep(
+  deps: ProxyDeps,
+  notes: string[],
+  defaultName?: string | false,
+) {
   if (deps.hub === undefined) return;
   try {
-    const io = cxEntryIo(deps);
+    const io = { ...cxEntryIo(deps), defaultName };
+    if (defaultName !== undefined && !io.machine) return;
     const pending = pendingCxEntry(io, deps.hub);
     if (pending === undefined) {
       // Already ours, or none: bring an earlier proxy entry up to date.
@@ -1004,7 +1004,7 @@ async function codexEntryStep(deps: AdapterDeps, notes: string[]) {
   }
 }
 
-const piEntryIo = (deps: AdapterDeps): PiEntryIo => ({
+const piEntryIo = (deps: Parameters<typeof paths>[0]): PiEntryIo => ({
   file: paths(deps).piMcp,
   moved: paths(deps).piEntry,
   write: writeAtomic,
@@ -1345,7 +1345,8 @@ const install: Record<Harness, Step> = {
     );
     if (signedOrigin(deps)) {
       const io = piEntryIo(deps);
-      if (movedPiOrigin(io) === signedOrigin(deps)) restoreEntry(io);
+      const moved = movedPiOrigin(io);
+      if (moved && signedOrigin({ ...deps, hub: moved })) restoreEntry(io);
       pluginProxy(deps, "pi").install();
     } else await piEntry(deps, notes);
     return "done";
@@ -1748,6 +1749,68 @@ export const unshownNotes = (notes: string[]) =>
       !n.startsWith("removed oa_bus from "),
   );
 
+/** Migrate existing entries on install. An explicit add also creates a named entry. */
+export async function wireAddedProxy(
+  deps: ProxyDeps,
+  harnesses: Harness[],
+  target: { origin: string; name: string },
+  create: boolean,
+  notes: string[],
+) {
+  const d = { ...deps, hub: target.origin };
+  if (
+    !enrolledProxyTargets(d.busHome ?? join(d.home, ".oa-bus")).some(
+      (t) => t.origin === target.origin && t.name === target.name,
+    )
+  )
+    return;
+  const defaultName = create ? `open-artifacts-${target.name}` : false;
+  for (const h of harnesses) {
+    try {
+      if (h === "claude") {
+        const io = proofIo(d);
+        if (create) io.file = readProofRecord(io.record).config ?? io.file;
+        notes.push(
+          ...installProof(io, target.origin, d.busBin, movedHome(d), {
+            machine: true,
+            defaultName,
+            configDir: d.env?.CLAUDE_CONFIG_DIR,
+            instance: { name: target.name, hub: target.origin },
+            stopped: stoppedBus(d, false),
+          }).notes,
+        );
+      } else if (h === "antigravity") {
+        await withAgyConfigLock(d.home, () => {
+          const io = agyEntryIo(d);
+          if (io.machine)
+            notes.push(...installAgyEntries(io, [{ ...target, create }]).notes);
+        });
+      } else if (h === "codex") {
+        await codexEntryStep(d, notes, defaultName);
+      } else {
+        if (h === "omp" && sharedFile(d) && harnesses.includes("pi")) continue;
+        if (h === "pi") {
+          const io = piEntryIo(d);
+          if (movedPiOrigin(io) === target.origin) restoreEntry(io);
+        }
+        const version =
+          h === "opencode" ? await opencodeVersion(d.exec) : undefined;
+        if (h === "opencode" && !version)
+          throw new Error("could not read OpenCode version");
+        pluginProxy(
+          d,
+          h,
+          version !== undefined && supportsPromptId(version),
+        ).install(defaultName);
+      }
+    } catch (e) {
+      notes.push(
+        `${h}: could not wire ${target.origin}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+}
+
 /** Registers Open Artifacts bus with every harness on PATH; a broken one is skipped, never clobbered. */
 export async function installAdapters(
   deps: AdapterDeps,
@@ -1759,6 +1822,11 @@ export async function installAdapters(
     deps.hub === undefined && signed ? { ...deps, hub: signed } : deps,
     notes,
   );
+  for (const { origin, name } of enrolledProxyTargets(
+    deps.busHome ?? join(deps.home, ".oa-bus"),
+  )) {
+    if (name) await wireAddedProxy(deps, done, { origin, name }, false, notes);
+  }
   return {
     installed: done,
     absent,

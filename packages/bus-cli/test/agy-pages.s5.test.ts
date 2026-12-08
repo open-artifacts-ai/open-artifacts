@@ -155,7 +155,7 @@ describe("Antigravity pages entry (agy S5)", () => {
         .allow.filter((r: string) => r.startsWith("mcp(open-artifacts"))
         .sort(),
     ).toEqual(
-      ["open-artifacts-2", "open-artifacts-staging"]
+      ["open-artifacts-2"]
         .flatMap((name) => tools.map((tool) => `mcp(${name}/${tool})`))
         .sort(),
     );
@@ -179,9 +179,7 @@ describe("Antigravity pages entry (agy S5)", () => {
     put(join(h, ".open-artifacts/artifacts-example-com-pat-token"), PAT);
     const r = await installAdapters(deps);
     expect(entry(read(file))).toEqual({ serverUrl: `${HUB}/mcp` });
-    expect(entry(read(file), "open-artifacts-other")).toEqual({
-      serverUrl: `${other}/mcp`,
-    });
+    expect(entry(read(file), "open-artifacts-other")).toBeUndefined();
     expect(r.notes.join("\n")).not.toContain(PAT);
     const before = read(file);
     put(

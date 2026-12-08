@@ -28,6 +28,7 @@ export {
   type ArtifactsLinkSession,
   ArtifactsMcpProxy,
   type ArtifactsProxyDeps,
+  enrolledProxyTargets,
   type MachineCredential,
   MachineRevokedError,
   type ResolveSessionDeps,

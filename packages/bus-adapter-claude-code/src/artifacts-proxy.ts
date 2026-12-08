@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -21,6 +22,7 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   Hello,
+  isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
@@ -118,31 +120,73 @@ export type MachineCredential = {
 };
 
 export function originOf(hub: string): string {
-  return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+  const url = new URL(hub);
+  if (
+    !["ws:", "wss:", "http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    throw new Error("Invalid Open Artifacts hub URL");
+  return url.origin.replace(/^ws(s?):/, "http$1:");
 }
 
-/**
- * Reads `~/.oa-bus/machine.json` and returns the machine credential if valid
- * and not marked revoked (`~/.oa-bus/revoked`).
- * Never logs or prints `token`.
- */
+export function artifactsAuthLock(home: string, origin: string): string {
+  const suffix = createHash("sha256")
+    .update(originOf(origin))
+    .digest("hex")
+    .slice(0, 32);
+  return join(home, `mcp-auth-${suffix}.lock`);
+}
+
+const readFlags =
+  constants.O_RDONLY |
+  (constants.O_NONBLOCK ?? 0) |
+  (constants.O_NOFOLLOW ?? 0);
+
+function tokenRevoked(marker: string, token: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(marker, readFlags);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return true;
+    const hash = JSON.parse(readFileSync(fd, "utf8")).token_sha256;
+    return (
+      typeof hash !== "string" ||
+      !/^[0-9a-f]{64}$/.test(hash) ||
+      hash === createHash("sha256").update(token).digest("hex")
+    );
+  } catch {
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Read one enrollment and its per-token revocation marker from the same home. */
 export function readMachineCredential(
   home: string,
+  name?: string,
 ): MachineCredential | undefined {
-  try {
-    lstatSync(join(home, "revoked"));
+  const dir = join(home, "instances");
+  if (
+    name &&
+    (!/^[a-z0-9-]{1,32}$/.test(name) ||
+      name === "main" ||
+      !privateInstanceDir(dir))
+  )
     return undefined;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-  }
-  const file = join(home, "machine.json");
+  const file = name ? join(dir, `${name}.json`) : join(home, "machine.json");
   let text: string;
   let mode: number;
   try {
-    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openSync(file, readFlags);
     try {
       const st = fstatSync(fd);
-      if (!st.isFile()) return undefined;
+      if (!st.isFile() || (process.getuid && st.uid !== process.getuid()))
+        return undefined;
       mode = st.mode;
       text = readFileSync(fd, "utf8");
     } finally {
@@ -155,23 +199,69 @@ export function readMachineCredential(
     const m = JSON.parse(text) as Record<string, unknown>;
     if (
       typeof m.hub === "string" &&
-      typeof m.label === "string" &&
-      typeof m.machine_token === "string" &&
-      m.machine_token.startsWith("oa_machine_")
+      (!name || m.name === name) &&
+      (name !== undefined || typeof m.label === "string") &&
+      isMachineToken(m.machine_token)
     ) {
+      const marker = name
+        ? join(dir, `${name}.revoked`)
+        : join(home, "revoked");
+      if (tokenRevoked(marker, m.machine_token)) return undefined;
       return {
         hub: m.hub,
-        label: m.label,
+        label: typeof m.label === "string" ? m.label : "",
         token: m.machine_token,
-        open: process.platform !== "win32" && (mode & 0o077) !== 0,
+        open: process.platform !== "win32" && (mode & 0o777) !== 0o600,
       };
     }
   } catch {}
   return undefined;
 }
 
+function privateInstanceDir(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    return (
+      st.isDirectory() &&
+      (!process.getuid ||
+        (st.uid === process.getuid() && (st.mode & 0o777) === 0o700))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Main wins duplicate origins. Return only routing information, never tokens. */
+export function enrolledProxyTargets(
+  home: string,
+): { origin: string; name?: string }[] {
+  const dir = join(home, "instances");
+  const names: (string | undefined)[] = [undefined];
+  if (privateInstanceDir(dir)) {
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir).sort();
+    } catch {
+      /* The directory may have been removed. */
+    }
+    for (const file of files)
+      if (/^[a-z0-9-]{1,32}\.json$/.test(file)) names.push(file.slice(0, -5));
+  }
+  const targets: { origin: string; name?: string }[] = [];
+  for (const name of names) {
+    const cred = readMachineCredential(home, name);
+    if (!cred || cred.open) continue;
+    try {
+      const origin = mcpUrl(originOf(cred.hub)).origin;
+      if (!targets.some((t) => t.origin === origin))
+        targets.push({ origin, name });
+    } catch {}
+  }
+  return targets;
+}
+
 /**
- * Reads the machine token only if `machine.json` exists, is not revoked, is not
+ * Reads the token only if its enrollment exists, is not revoked, is not
  * group/world-readable (`open === false`), and its `hub` origin matches
  * `expectedOrigin`. Prevents leaking `oa_machine_...` tokens to mismatched
  * origins or trusting insecurely permissioned files.
@@ -180,13 +270,15 @@ export function readSafeMachineToken(
   home: string,
   expectedOrigin: string,
   onWarn?: (msg: string) => void,
+  name?: string,
 ): string | undefined {
-  const cred = readMachineCredential(home);
+  const cred = readMachineCredential(home, name);
   if (!cred) return undefined;
   if (cred.open) {
-    onWarn?.(
-      `Refusing to use ${join(home, "machine.json")}: file permissions are too open. Run 'chmod 600 ${join(home, "machine.json")}'.`,
-    );
+    const file = name
+      ? join(home, "instances", name + ".json")
+      : join(home, "machine.json");
+    onWarn?.(`Refusing to use ${file}: credential files must have mode 0600.`);
     return undefined;
   }
   let credOrigin: string;
@@ -309,7 +401,7 @@ export type TokenStoreDeps = {
   refreshToken?: (
     failedToken: string | undefined,
   ) => Promise<string | undefined>;
-  /** Optional cross-process lockfile path (e.g. `~/.oa-bus/mcp-auth.lock`). */
+  /** Optional cross-process lockfile for this credential origin. */
   lockPath?: string;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
@@ -340,8 +432,9 @@ export class SingleFlightTokenStore {
    * Concurrent callers share the exact same in-flight refresh Promise.
    */
   async refresh(failedToken: string | undefined): Promise<string | undefined> {
-    if (this.current !== undefined && this.current !== failedToken) {
-      return this.current;
+    const latest = this.get();
+    if (latest !== undefined && latest !== failedToken) {
+      return latest;
     }
     if (this.inFlight) return this.inFlight;
 
@@ -782,6 +875,7 @@ export async function resolveArtifactsLinkSession(
 export type ArtifactsProxyDeps = {
   /** The Open Artifacts instance origin (https, or http on loopback). */
   instance: string;
+  instanceName?: string;
   /** Token store (shared machine credential + single-flight refresh). */
   tokens: SingleFlightTokenStore;
   fetch?: typeof fetch;
@@ -979,6 +1073,9 @@ export class ArtifactsMcpProxy {
             type: "link_proof",
             hash,
             origin: this.url.origin,
+            ...(this.deps.instanceName
+              ? { instance: this.deps.instanceName }
+              : {}),
           }),
           new Promise<never>((_, rej) => {
             timer = setTimeout(

@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -8,9 +7,10 @@ import {
 import { connectDaemon } from "@oa/bus-ipc";
 import {
   ArtifactsMcpProxy,
+  artifactsAuthLock,
+  enrolledProxyTargets,
   originOf,
   type ResolveSessionDeps,
-  readMachineCredential,
   readSafeMachineToken,
   resolveArtifactsLinkSession,
   SingleFlightTokenStore,
@@ -20,8 +20,7 @@ import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
 /**
  * Starts the per-machine local stdio MCP proxy for Open Artifacts (#3995).
- * Reads the machine-scoped credential from `<OA_BUS_HOME>/machine.json` (0600)
- * and forwards MCP tool calls to `<instance>/mcp`.
+ * Pin the credential file and upstream origin for the lifetime of the proxy.
  */
 export async function startArtifactsProxy(
   opts: {
@@ -31,38 +30,34 @@ export async function startArtifactsProxy(
   } = {},
 ): Promise<void> {
   const home = opts.home ?? busHome();
-  const initial = readMachineCredential(home);
-  const instance =
-    opts.instance ?? (initial ? originOf(initial.hub) : undefined);
-  if (!instance) {
+  const target = enrolledProxyTargets(home).find((t) =>
+    opts.instance ? t.origin === originOf(opts.instance) : !t.name,
+  );
+  if (!target)
     throw new Error(
-      "No Open Artifacts instance configured. Run 'oa-bus install' or pass --instance <url>.",
+      "No matching private, enrolled Open Artifacts credential. Check the instance, permissions and revocation state.",
     );
-  }
-  const expectedOrigin = originOf(instance);
-  if (initial) {
-    if (initial.open) {
-      throw new Error(
-        `Refusing to use ${join(home, "machine.json")}: file permissions are too open. Run 'chmod 600 ${join(home, "machine.json")}'.`,
-      );
-    }
-    const credOrigin = originOf(initial.hub);
-    if (credOrigin !== expectedOrigin) {
-      throw new Error(
-        `--instance origin (${expectedOrigin}) does not match machine.json hub origin (${credOrigin}). Refusing to send machine credentials to a different origin.`,
-      );
-    }
-  }
+  const expectedOrigin = target.origin;
   const tokens = new SingleFlightTokenStore({
-    getToken: () =>
-      readSafeMachineToken(home, expectedOrigin, (msg) => {
-        process.stderr.write(`${msg}\n`);
-      }),
-    lockPath: join(home, "mcp-auth.lock"),
+    getToken: () => {
+      const token = readSafeMachineToken(
+        home,
+        expectedOrigin,
+        undefined,
+        target.name,
+      );
+      if (!token)
+        throw new Error(
+          "Open Artifacts credential unavailable for the enrolled origin.",
+        );
+      return token;
+    },
+    lockPath: artifactsAuthLock(home, expectedOrigin),
   });
   const socket = daemonSocketPath(home);
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
+    instanceName: target.name,
     tokens,
     connect: (hello) => {
       // A short socket folder another user could reach is never dialed.

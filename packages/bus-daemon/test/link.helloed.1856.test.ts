@@ -61,6 +61,29 @@ describe("helloed link_proof (#1856)", () => {
     ]);
   });
 
+  it("refuses a different named instance even with the connection's own origin", async () => {
+    const h = await start();
+    const client = await h.adapter("A", listed);
+    const origin = `http://127.0.0.1:${(h.wss.address() as { port: number }).port}`;
+    expect(
+      await client.request({
+        type: "link_proof",
+        hash: HASH,
+        origin,
+        instance: "second",
+      }),
+    ).toMatchObject({ type: "link_proofed", bound: false });
+    expect(
+      await client.request({
+        type: "link_proof",
+        hash: HASH2,
+        origin,
+        instance: "main",
+      }),
+    ).toMatchObject({ type: "link_proofed", bound: true });
+    expect(h.of("link_bind").map((f) => f.hash)).toEqual([HASH2]);
+  });
+
   it("cannot name another agent: agent_ref or pid in the frame is refused and binds nothing", async () => {
     const h = await start();
     const a = await h.adapter("A", listed);

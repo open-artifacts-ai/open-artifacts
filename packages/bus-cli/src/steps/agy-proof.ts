@@ -34,7 +34,7 @@ const TOKEN_MARK = "{{oa-bus:pages-token}}";
 /** A bearer token as one JSON string holds it without escapes. */
 const PLAIN_TOKEN = /^[A-Za-z0-9._~+/=-]{8,4096}$/;
 
-export type AgyTarget = { origin: string; name?: string };
+export type AgyTarget = { origin: string; name?: string; create?: boolean };
 
 export type AgyEntryIo = {
   /** agy's mcp_config.json. */
@@ -546,7 +546,7 @@ export function installAgyEntries(
       }
     }
 
-    if (!hasInstance) {
+    if (!hasInstance && t.create !== false) {
       let url: URL;
       try {
         url = mcpUrl(t.origin);
