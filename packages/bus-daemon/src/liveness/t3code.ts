@@ -23,7 +23,7 @@ import {
   resolveT3CodeHome,
 } from "@oa/bus-adapter-claude-code";
 import { systemTool } from "@oa/bus-ipc";
-import { parseLsofNames, parseProcNetTcp } from "../presence/attached.ts";
+import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
 import {
@@ -47,11 +47,22 @@ export const T3CODE_LAUNCH_TIMEOUT_MS = 15_000;
 const MAX_MCP_RESPONSE_BYTES = 4 * 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
+export type T3CodeListenFamilies = {
+  ipv4: boolean;
+  ipv6: boolean;
+};
+
 export type T3CodeServerRuntime = {
   version: 1;
   pid: number;
   port: number;
   origin: string;
+  /**
+   * Verified literal loopback origin matching the server PID's listening IP
+   * family (`http://127.0.0.1:<port>` or `http://[::1]:<port>` when `origin`
+   * uses `http://localhost`, otherwise identical to `origin`).
+   */
+  connectOrigin?: string;
   mcpUrl: string;
   startedAt: string;
 };
@@ -135,8 +146,17 @@ export type T3CodeMcpResult =
 export type T3CodeLivenessDeps = {
   isRunning?: (pid: number) => boolean;
   uid?: number;
-  /** Verifies that `pid` is actively listening on TCP `port`. Fail-closed (`true` required). */
-  isListeningOnPort?: (pid: number, port: number) => boolean | null;
+  /** Verifies that `pid` is actively listening on TCP `port` (and optional `host`). Fail-closed (`true` required). */
+  isListeningOnPort?: (
+    pid: number,
+    port: number,
+    host?: string,
+  ) => boolean | null;
+  /** Returns verified loopback IPv4/IPv6 listening families for `pid` on TCP `port`. */
+  listeningFamilies?: (
+    pid: number,
+    port: number,
+  ) => T3CodeListenFamilies | null;
   /** Reads process start time (`ps -o lstart=` in UTC) to reject recycled PIDs newer than `startedAt`. */
   procStart?: (pid: number) => string | null;
   /** Reads process real/effective UID to reject foreign-owned PIDs. */
@@ -201,14 +221,14 @@ export function isLoopbackT3Origin(
 
 const MAX_PID_START_SKEW_SEC = 60;
 const PROC_TIMEOUT_MS = 1500;
-const LISTEN_LOOPBACK_OR_ANY_HOSTS = new Set([
-  "127.0.0.1",
-  "0.0.0.0",
+const IPV4_LISTEN_HOSTS = new Set(["127.0.0.1", "0.0.0.0"]);
+const IPV6_LISTEN_HOSTS = new Set([
   "[::1]",
   "[::]",
   "[0:0:0:0:0:0:0:1]",
   "[0:0:0:0:0:0:0:0]",
 ]);
+const V4_MAPPED_V6_HOST = /^\[::ffff:(\d+\.\d+\.\d+\.\d+)\]$/i;
 
 function canonicalT3Path(p: string): string {
   try {
@@ -230,15 +250,141 @@ function splitHostPort(
 }
 
 /**
- * Checks whether `pid` is actively listening on loopback (or wildcard) TCP `port`.
- * Returns `true` when verified, `false` when the process is not listening on `port`,
- * and `null` when the OS probe failed.
+ * Parses Linux `/proc/net/tcp` and `/proc/net/tcp6` tables for listening
+ * sockets owned by `inodes` on TCP `port`, separating verified IPv4 and IPv6
+ * loopback/wildcard listeners. IPv6 `[::]` sockets only satisfy IPv6 (never
+ * IPv4, because `IPV6_V6ONLY` may be enabled).
  */
-export function defaultIsListeningOnPort(
+export function parseLinuxListeningFamilies(
+  tcpText: string | null,
+  tcp6Text: string | null,
+  inodes: ReadonlySet<string>,
+  port: number,
+): T3CodeListenFamilies | null {
+  if (tcpText === null && tcp6Text === null) return null;
+  let ipv4 = false;
+  let ipv6 = false;
+  if (tcpText !== null) {
+    for (const r of parseProcNetTcp(tcpText)) {
+      if (r.state !== "0A" || !inodes.has(r.inode)) continue;
+      const parsed = splitHostPort(r.local);
+      if (
+        parsed &&
+        parsed.port === port &&
+        IPV4_LISTEN_HOSTS.has(parsed.host)
+      ) {
+        ipv4 = true;
+      }
+    }
+  }
+  if (tcp6Text !== null) {
+    for (const r of parseProcNetTcp(tcp6Text)) {
+      if (r.state !== "0A" || !inodes.has(r.inode)) continue;
+      const parsed = splitHostPort(r.local);
+      if (!parsed || parsed.port !== port) continue;
+      if (IPV4_LISTEN_HOSTS.has(parsed.host)) {
+        // ::ffff:127.0.0.1 / ::ffff:0.0.0.0 folded to IPv4 by parseProcNetTcp
+        ipv4 = true;
+      } else if (IPV6_LISTEN_HOSTS.has(parsed.host)) {
+        ipv6 = true;
+      }
+    }
+  }
+  return { ipv4, ipv6 };
+}
+
+/**
+ * Parses `lsof -nP -a -p <pid> -iTCP:<port> -sTCP:LISTEN -Ftn` output into
+ * verified IPv4 and IPv6 loopback/wildcard listener families. Wildcard `*`
+ * satisfies only its explicit `tIPv4` or `tIPv6` record family.
+ */
+export function parseLsofListeningFamilies(
+  stdout: string,
+  port: number,
+): T3CodeListenFamilies {
+  let ipv4 = false;
+  let ipv6 = false;
+  let curType: "IPv4" | "IPv6" | null = null;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const tag = line[0];
+    const val = line.slice(1);
+    if (tag === "f" || tag === "p") {
+      curType = null;
+      continue;
+    }
+    if (tag === "t") {
+      curType = val === "IPv4" || val === "IPv6" ? val : null;
+      continue;
+    }
+    if (tag !== "n") continue;
+    const parsed = splitHostPort(val);
+    if (!parsed || parsed.port !== port) continue;
+    const mapped = V4_MAPPED_V6_HOST.exec(parsed.host);
+    if (mapped?.[1]) {
+      if (IPV4_LISTEN_HOSTS.has(mapped[1])) ipv4 = true;
+      continue;
+    }
+    if (IPV4_LISTEN_HOSTS.has(parsed.host)) {
+      ipv4 = true;
+    } else if (IPV6_LISTEN_HOSTS.has(parsed.host)) {
+      ipv6 = true;
+    } else if (parsed.host === "*") {
+      if (curType === "IPv4") ipv4 = true;
+      else if (curType === "IPv6") ipv6 = true;
+    }
+  }
+  return { ipv4, ipv6 };
+}
+
+/**
+ * Matches a validated loopback `origin` against the server PID's verified
+ * listening IP families and returns the exact literal loopback origin to
+ * connect to. Prevents cross-family mismatch (e.g. IPv6-only listener
+ * satisfying an IPv4 origin or `http://localhost` resolving to an unverified
+ * address family).
+ */
+export function matchOriginToListenFamilies(
+  origin: string,
+  families: T3CodeListenFamilies,
+): { ok: true; connectOrigin: string } | { ok: false } {
+  const safe = isLoopbackT3Origin(origin);
+  if (!safe) return { ok: false };
+  const u = new URL(safe);
+  const host = u.hostname.toLowerCase();
+  const portPart = u.port ? `:${u.port}` : "";
+  if (host === "127.0.0.1") {
+    return families.ipv4 ? { ok: true, connectOrigin: safe } : { ok: false };
+  }
+  if (host === "[::1]" || host === "::1") {
+    return families.ipv6 ? { ok: true, connectOrigin: safe } : { ok: false };
+  }
+  if (host === "localhost") {
+    if (u.protocol === "http:") {
+      if (families.ipv4) {
+        return { ok: true, connectOrigin: `http://127.0.0.1${portPart}` };
+      }
+      if (families.ipv6) {
+        return { ok: true, connectOrigin: `http://[::1]${portPart}` };
+      }
+      return { ok: false };
+    }
+    return families.ipv4 && families.ipv6
+      ? { ok: true, connectOrigin: safe }
+      : { ok: false };
+  }
+  return { ok: false };
+}
+
+/**
+ * Probes the OS for which loopback IP families (IPv4 / IPv6) `pid` is actively
+ * listening on TCP `port`. Returns `null` when the OS probe fails.
+ */
+export function defaultListeningFamilies(
   pid: number,
   port: number,
   platform: NodeJS.Platform = process.platform,
-): boolean | null {
+): T3CodeListenFamilies | null {
   if (platform === "linux") {
     const inodes = new Set<string>();
     try {
@@ -255,34 +401,24 @@ export function defaultIsListeningOnPort(
     } catch {
       return null;
     }
-    const rows = [];
-    let readAny = false;
-    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-      try {
-        rows.push(...parseProcNetTcp(readFileSync(table, "utf8")));
-        readAny = true;
-      } catch {
-        // tcp6 may be absent on IPv4-only kernels
-      }
+    let tcpText: string | null = null;
+    let tcp6Text: string | null = null;
+    try {
+      tcpText = readFileSync("/proc/net/tcp", "utf8");
+    } catch {
+      // absent or unreadable
     }
-    if (!readAny) return null;
-    for (const r of rows) {
-      if (r.state !== "0A" || !inodes.has(r.inode)) continue;
-      const parsed = splitHostPort(r.local);
-      if (
-        parsed &&
-        parsed.port === port &&
-        LISTEN_LOOPBACK_OR_ANY_HOSTS.has(parsed.host)
-      ) {
-        return true;
-      }
+    try {
+      tcp6Text = readFileSync("/proc/net/tcp6", "utf8");
+    } catch {
+      // tcp6 may be absent on IPv4-only kernels
     }
-    return false;
+    return parseLinuxListeningFamilies(tcpText, tcp6Text, inodes, port);
   }
 
   const r = spawnSync(
     systemTool("lsof"),
-    ["-nP", "-a", "-p", String(pid), `-iTCP:${port}`, "-sTCP:LISTEN", "-Fn"],
+    ["-nP", "-a", "-p", String(pid), `-iTCP:${port}`, "-sTCP:LISTEN", "-Ftn"],
     {
       encoding: "utf8",
       timeout: PROC_TIMEOUT_MS,
@@ -291,20 +427,34 @@ export function defaultIsListeningOnPort(
   );
   if (r.error !== undefined || r.signal !== null) return null;
   if (r.status === 0) {
-    return parseLsofNames(r.stdout ?? "").some((n) => {
-      const parsed = splitHostPort(n);
-      if (!parsed || parsed.port !== port) return false;
-      return (
-        parsed.host === "*" ||
-        parsed.host === "localhost" ||
-        LISTEN_LOOPBACK_OR_ANY_HOSTS.has(parsed.host)
-      );
-    });
+    return parseLsofListeningFamilies(r.stdout ?? "", port);
   }
   if (r.status === 1 && !(r.stdout ?? "").trim() && !(r.stderr ?? "").trim()) {
-    return false;
+    return { ipv4: false, ipv6: false };
   }
   return null;
+}
+
+/**
+ * Checks whether `pid` is actively listening on loopback (or wildcard) TCP
+ * `port` for the requested `host` (or either loopback family when `host` is
+ * omitted). Returns `true` when verified, `false` when not listening on that
+ * address family/port, and `null` when the OS probe failed.
+ */
+export function defaultIsListeningOnPort(
+  pid: number,
+  port: number,
+  platform: NodeJS.Platform = process.platform,
+  host?: string,
+): boolean | null {
+  const families = defaultListeningFamilies(pid, port, platform);
+  if (families === null) return null;
+  if (host === undefined) return families.ipv4 || families.ipv6;
+  const norm = host.toLowerCase();
+  if (norm === "127.0.0.1") return families.ipv4;
+  if (norm === "[::1]" || norm === "::1") return families.ipv6;
+  if (norm === "localhost") return families.ipv4 || families.ipv6;
+  return false;
 }
 
 const READ_FLAGS =
@@ -519,21 +669,80 @@ export function inspectT3CodeRuntime(
       path: runtimeFile,
     };
   }
-  const listening = (
-    deps.isListeningOnPort ??
-    ((p: number, pt: number) => defaultIsListeningOnPort(p, pt, deps.platform))
-  )(pid, port);
-  if (listening !== true) {
-    return {
-      state: "invalid",
-      reason:
-        listening === false
-          ? `T3 Code server process ${pid} is not listening on port ${port}`
-          : `could not verify that T3 Code server process ${pid} is listening on port ${port}`,
-      path: runtimeFile,
-    };
+  const originUrl = new URL(origin);
+  const originHost = originUrl.hostname.toLowerCase();
+  let connectOrigin = origin;
+  if (deps.isListeningOnPort !== undefined) {
+    if (originHost === "localhost") {
+      const v4 = deps.isListeningOnPort(pid, port, "127.0.0.1");
+      const v6 = deps.isListeningOnPort(pid, port, "[::1]");
+      if (originUrl.protocol === "http:") {
+        const portPart = originUrl.port ? `:${originUrl.port}` : "";
+        if (v4 === true) {
+          connectOrigin = `http://127.0.0.1${portPart}`;
+        } else if (v6 === true) {
+          connectOrigin = `http://[::1]${portPart}`;
+        } else {
+          return {
+            state: "invalid",
+            reason:
+              v4 === false && v6 === false
+                ? `T3 Code server process ${pid} is not listening on ${originHost}:${port}`
+                : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+            path: runtimeFile,
+          };
+        }
+      } else if (v4 !== true || v6 !== true) {
+        return {
+          state: "invalid",
+          reason:
+            v4 === false || v6 === false
+              ? `T3 Code server process ${pid} is not listening on ${originHost}:${port}`
+              : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+          path: runtimeFile,
+        };
+      }
+    } else {
+      const listening = deps.isListeningOnPort(pid, port, originHost);
+      if (listening !== true) {
+        return {
+          state: "invalid",
+          reason:
+            listening === false
+              ? `T3 Code server process ${pid} is not listening on ${originHost}:${port}`
+              : `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+          path: runtimeFile,
+        };
+      }
+    }
+  } else {
+    const families = (
+      deps.listeningFamilies ??
+      ((p: number, pt: number) =>
+        defaultListeningFamilies(p, pt, deps.platform))
+    )(pid, port);
+    if (families === null) {
+      return {
+        state: "invalid",
+        reason: `could not verify that T3 Code server process ${pid} is listening on ${originHost}:${port}`,
+        path: runtimeFile,
+      };
+    }
+    const matched = matchOriginToListenFamilies(origin, families);
+    if (!matched.ok) {
+      return {
+        state: "invalid",
+        reason: `T3 Code server process ${pid} is not listening on ${originHost}:${port}`,
+        path: runtimeFile,
+      };
+    }
+    connectOrigin = matched.connectOrigin;
   }
-  return { state: "ok", runtime, path: runtimeFile };
+  return {
+    state: "ok",
+    runtime: { ...runtime, connectOrigin },
+    path: runtimeFile,
+  };
 }
 
 /**
@@ -915,6 +1124,7 @@ const defaultFetch: T3CodeFetch = async (url, init) => {
  */
 export async function callT3CodeMcpTool(opts: {
   origin: string;
+  connectOrigin?: string;
   port?: number;
   expectedOrigin?: string;
   token: string;
@@ -941,6 +1151,36 @@ export async function callT3CodeMcpTool(opts: {
       };
     }
   }
+  let fetchOrigin = safeOrigin;
+  if (opts.connectOrigin !== undefined) {
+    const safeConnect = isLoopbackT3Origin(opts.connectOrigin, opts.port);
+    if (!safeConnect) {
+      return {
+        ok: false,
+        kind: "invalid_origin",
+        message: "Refusing non-loopback T3 Code connect origin",
+      };
+    }
+    const origUrl = new URL(safeOrigin);
+    const connUrl = new URL(safeConnect);
+    const origHost = origUrl.hostname.toLowerCase();
+    const connHost = connUrl.hostname.toLowerCase();
+    const sameOrigin = safeConnect === safeOrigin;
+    const validLocalhostPin =
+      origHost === "localhost" &&
+      origUrl.protocol === "http:" &&
+      connUrl.protocol === origUrl.protocol &&
+      connUrl.port === origUrl.port &&
+      (connHost === "127.0.0.1" || connHost === "[::1]" || connHost === "::1");
+    if (!sameOrigin && !validLocalhostPin) {
+      return {
+        ok: false,
+        kind: "invalid_origin",
+        message: "Refusing T3 Code connect origin mismatch",
+      };
+    }
+    fetchOrigin = safeConnect;
+  }
   if (!isSafeTokenString(opts.token)) {
     return {
       ok: false,
@@ -957,7 +1197,7 @@ export async function callT3CodeMcpTool(opts: {
   timer.unref();
 
   try {
-    const res = await httpFetch(`${safeOrigin}/mcp`, {
+    const res = await httpFetch(`${fetchOrigin}/mcp`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${opts.token}`,
@@ -1197,7 +1437,7 @@ export function extractT3CodeThreadInfo(raw: unknown): T3CodeThreadInfo | null {
 
 /** Calls `t3_thread_read({ threadId })` on the local T3 Code MCP server. */
 export async function readT3CodeThread(opts: {
-  runtime: Pick<T3CodeServerRuntime, "origin" | "port">;
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
   threadId: string;
@@ -1223,6 +1463,7 @@ export async function readT3CodeThread(opts: {
   }
   const res = await callT3CodeMcpTool({
     origin: opts.runtime.origin,
+    connectOrigin: opts.runtime.connectOrigin,
     port: opts.runtime.port,
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,
@@ -1245,7 +1486,7 @@ export async function readT3CodeThread(opts: {
 
 /** Calls `t3_thread_list({})` on the local T3 Code MCP server. */
 export async function listT3CodeThreads(opts: {
-  runtime: Pick<T3CodeServerRuntime, "origin" | "port">;
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
   timeoutMs?: number;
@@ -1262,6 +1503,7 @@ export async function listT3CodeThreads(opts: {
 > {
   const res = await callT3CodeMcpTool({
     origin: opts.runtime.origin,
+    connectOrigin: opts.runtime.connectOrigin,
     port: opts.runtime.port,
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,
@@ -1317,7 +1559,7 @@ export function extractT3CodeProjectInfo(
 
 /** Calls `t3_project_list({})` on the local T3 Code MCP server. */
 export async function listT3CodeProjects(opts: {
-  runtime: Pick<T3CodeServerRuntime, "origin" | "port">;
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
   timeoutMs?: number;
@@ -1334,6 +1576,7 @@ export async function listT3CodeProjects(opts: {
 > {
   const res = await callT3CodeMcpTool({
     origin: opts.runtime.origin,
+    connectOrigin: opts.runtime.connectOrigin,
     port: opts.runtime.port,
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,
@@ -1347,13 +1590,28 @@ export async function listT3CodeProjects(opts: {
     ? res.data
     : res.data &&
         typeof res.data === "object" &&
+        !Array.isArray(res.data) &&
         Array.isArray((res.data as { projects?: unknown }).projects)
       ? (res.data as { projects: unknown[] }).projects
-      : [];
+      : null;
+  if (items === null) {
+    return {
+      ok: false,
+      kind: "bad_response",
+      message: "t3_project_list returned a malformed project list",
+    };
+  }
   const projects: T3CodeProjectInfo[] = [];
   for (const item of items) {
     const info = extractT3CodeProjectInfo(item);
-    if (info) projects.push(info);
+    if (!info) {
+      return {
+        ok: false,
+        kind: "bad_response",
+        message: "t3_project_list contained an invalid project entry",
+      };
+    }
+    projects.push(info);
   }
   return { ok: true, projects };
 }
@@ -1390,7 +1648,7 @@ export function resolveT3CodeProjectId(
  * project matches — never sends raw `cwd` to `t3_thread_launch`.
  */
 export async function launchT3CodeThread(opts: {
-  runtime: Pick<T3CodeServerRuntime, "origin" | "port">;
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
   cwd: string;
@@ -1425,24 +1683,14 @@ export async function launchT3CodeThread(opts: {
       fetch: opts.fetch,
     });
     if (!listed.ok) {
-      if (
-        listed.kind === "unauthorized" ||
-        listed.kind === "invalid_origin" ||
-        listed.kind === "redirect" ||
-        listed.kind === "timeout" ||
-        listed.kind === "network"
-      ) {
-        return listed;
-      }
-      projectId = "scratch";
-    } else {
-      projectId =
-        resolveT3CodeProjectId(listed.projects, opts.cwd) ?? "scratch";
+      return listed;
     }
+    projectId = resolveT3CodeProjectId(listed.projects, opts.cwd) ?? "scratch";
   }
 
   const res = await callT3CodeMcpTool({
     origin: opts.runtime.origin,
+    connectOrigin: opts.runtime.connectOrigin,
     port: opts.runtime.port,
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,

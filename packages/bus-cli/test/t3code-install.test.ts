@@ -300,7 +300,12 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(sawClientCredentials).toBe(false);
     expect(inspectT3CodeToken(busHome).state).toBe("none");
 
-    // 2. Interactive browser PKCE authorization_code flow succeeds against real T3 contract.
+    // 2. Interactive browser PKCE authorization_code flow ignores stray/bad-state callbacks
+    //    (replying HTTP 400 and keeping the callback server open) and succeeds on the valid callback.
+    let strayStatus = 0;
+    let badStateStatus = 0;
+    let badStateErrStatus = 0;
+    let validStatus = 0;
     const r = await installT3Code({
       home,
       busHome,
@@ -308,14 +313,33 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       which: () => false,
       exec: async () => ({ code: 127, stdout: "", stderr: "not found" }),
       openBrowser: async (authUrl) => {
-        // Simulate browser navigating to /oauth/authorize and following redirect to loopback callback.
+        const authParsed = new URL(authUrl);
+        const cbBase = new URL(authParsed.searchParams.get("redirect_uri")!);
+        // Stray favicon probe -> 404, server stays open
+        strayStatus = (await fetch(new URL("/favicon.ico", cbBase.origin)))
+          .status;
+        // Bad-state callback -> 400, server stays open
+        const badUrl = new URL(cbBase.toString());
+        badUrl.searchParams.set("code", "forged_code");
+        badUrl.searchParams.set("state", "wrong_state");
+        badStateStatus = (await fetch(badUrl)).status;
+        // Bad-state error callback -> 400, server stays open
+        const badErrUrl = new URL(cbBase.toString());
+        badErrUrl.searchParams.set("error", "access_denied");
+        badErrUrl.searchParams.set("state", "wrong_state");
+        badStateErrStatus = (await fetch(badErrUrl)).status;
+        // Real matching callback -> 200, flow succeeds
         const authRes = await fetch(authUrl, { redirect: "manual" });
         const loc = authRes.headers.get("location");
-        if (loc) await fetch(loc);
+        if (loc) validStatus = (await fetch(loc)).status;
         return true;
       },
       oauthTimeoutMs: 5_000,
     });
+    expect(strayStatus).toBe(404);
+    expect(badStateStatus).toBe(400);
+    expect(badStateErrStatus).toBe(400);
+    expect(validStatus).toBe(200);
     expect(r.ok).toBe(true);
     expect(r.source).toBe("oauth");
     expect(sawClientCredentials).toBe(false);
@@ -511,6 +535,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
 
     const launchedCalls: Array<Record<string, unknown>> = [];
     let failNextLaunch = false;
+    let projectListMode: "ok" | "http500" | "malformed" = "ok";
     const srv = await startMockServer((req, body, res) => {
       if (req.headers.authorization !== `Bearer ${secret}`) {
         res.writeHead(401);
@@ -521,6 +546,22 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         params?: { name?: string; arguments?: Record<string, unknown> };
       };
       if (parsed.params?.name === "t3_project_list") {
+        if (projectListMode === "http500") {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "db down" }));
+          return;
+        }
+        if (projectListMode === "malformed") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: { structuredContent: { wrongKey: [] } },
+            }),
+          );
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
@@ -712,6 +753,38 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       title: "ScratchHelper",
       message: "Quick scratch task",
     });
+
+    // 3b. t3_project_list HTTP 500 or malformed response fails closed, never launches into scratch,
+    //     and rolls back the role reservation.
+    const launchedBeforeFail = launchedCalls.length;
+    projectListMode = "http500";
+    const list500 = await executeStart(
+      {
+        name: "ListFail500",
+        app: "t3code",
+        dir: projDir,
+        message: "Should abort on 500",
+      },
+      ctx,
+    );
+    expect(list500.ok).toBe(false);
+    expect(launchedCalls).toHaveLength(launchedBeforeFail);
+    expect(activeRoles.has("listfail500")).toBe(false);
+
+    projectListMode = "malformed";
+    const listMalformed = await executeStart(
+      {
+        name: "ListFailBad",
+        app: "t3code",
+        dir: projDir,
+        message: "Should abort on malformed",
+      },
+      ctx,
+    );
+    expect(listMalformed.ok).toBe(false);
+    expect(launchedCalls).toHaveLength(launchedBeforeFail);
+    expect(activeRoles.has("listfailbad")).toBe(false);
+    projectListMode = "ok";
 
     // 4. Missing token fails cleanly before launching
     uninstallT3Code({ home, busHome });

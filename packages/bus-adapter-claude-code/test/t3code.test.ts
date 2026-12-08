@@ -331,7 +331,18 @@ describe("T3 Code thread detection & identity", () => {
         t3code: { thread_id: "thr-agy-1", provider: "antigravity" },
       });
 
-      // Child subagent (root_conversation_id !== conversation_id) is refused.
+      // Child subagent (root_conversation_id !== conversation_id) is refused under T3 Code,
+      // even when the child conversation itself has a joined record.
+      writeAgyConversation(
+        busDir,
+        {
+          pid: agyPid,
+          procStart,
+          conversationId: "conv-child",
+          cwd: "/work/agy",
+        },
+        () => true,
+      );
       const subRes = await callMcpTool(
         agy,
         "self",
@@ -344,6 +355,39 @@ describe("T3 Code thread detection & identity", () => {
       expect(subRes.isError).toBe(true);
       expect(JSON.stringify(subRes.content)).toContain(AGY_SUBAGENT_REFUSAL);
       expect(agyHellos).toHaveLength(1);
+
+      // Non-T3 Antigravity (no T3CODE_THREAD_ID) preserves named-conversation behavior (#3593):
+      // a joined child conversation with root_conversation_id !== conversation_id still speaks as itself.
+      const nonT3Hellos: Hello[] = [];
+      const nonT3Agy = antigravityServer({
+        env: () => ({}),
+        pid: () => 2223,
+        ppid: agyPid,
+        proc: (p) => (p === agyPid ? { ppid: 1, name: "/usr/bin/agy" } : null),
+        cwd: () => "/work/agy",
+        busHome: () => busDir,
+        procStart: (p) => (p === agyPid ? procStart : null),
+        connect: async (h) => {
+          nonT3Hellos.push(h);
+          return fakeClient("agy-child");
+        },
+      });
+      const nonT3ChildRes = await callMcpTool(
+        nonT3Agy,
+        "self",
+        {},
+        {
+          [AGY_META_CONVERSATION]: "conv-child",
+          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+        },
+      );
+      expect(nonT3ChildRes.isError).not.toBe(true);
+      expect(nonT3Hellos).toHaveLength(1);
+      expect(nonT3Hellos[0]).toMatchObject({
+        kind: "antigravity",
+        agent_ref: "conv-child",
+        cwd: "/work/agy",
+      });
 
       // root_conversation_id without conversation_id is refused.
       const rootOnlyRes = await callMcpTool(

@@ -4878,6 +4878,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                   ...(deps.t3code?.isListeningOnPort !== undefined
                     ? { t3codeIsListeningOnPort: deps.t3code.isListeningOnPort }
                     : {}),
+                  ...(deps.t3code?.listeningFamilies !== undefined
+                    ? { t3codeListeningFamilies: deps.t3code.listeningFamilies }
+                    : {}),
                   ...(deps.t3code?.procStart !== undefined
                     ? { t3codeProcStart: deps.t3code.procStart }
                     : {}),

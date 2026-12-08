@@ -21,7 +21,13 @@ import { t3codeHello } from "@oa/bus-adapter-claude-code";
 import { connectDaemon } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../src/agents.ts";
-import { attest, attestT3Code } from "../src/attest.ts";
+import {
+  attest,
+  attestT3Code,
+  attestT3CodeSync,
+  darwinProcEnv,
+  parseDarwinPsEnv,
+} from "../src/attest.ts";
 import { CODEX_REFUSALS, type CodexAttestor } from "../src/codex-attest.ts";
 import type { Mail } from "../src/deliver.ts";
 import {
@@ -30,6 +36,11 @@ import {
   inspectT3CodeRuntime,
   inspectT3CodeToken,
   isLoopbackT3Origin,
+  launchT3CodeThread,
+  listT3CodeProjects,
+  matchOriginToListenFamilies,
+  parseLinuxListeningFamilies,
+  parseLsofListeningFamilies,
   readT3CodeRuntime,
   readT3CodeThread,
   readT3CodeToken,
@@ -270,6 +281,423 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     mkdirSync(targetDir, { recursive: true });
     symlinkSync(targetDir, join(symDirHome, "userdata"));
     expect(inspectT3CodeRuntime(symDirHome, okDeps).state).toBe("invalid");
+  });
+
+  it("verifies listener bind IP address family + port and prevents cross-family satisfaction", async () => {
+    // 1. Linux /proc/net/tcp & /proc/net/tcp6 family separation (port 3773 = 0x0EBD)
+    const tcpHeader =
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    const tcpV4Loopback = `${tcpHeader}   0: 0100007F:0EBD 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11111 1\n`;
+    const tcpV4NonLoopback = `${tcpHeader}   0: 0200007F:0EBD 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11111 1\n`;
+    const tcp6Loopback = `${tcpHeader}   0: 00000000000000000000000001000000:0EBD 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22222 1\n`;
+    const tcp6Wildcard = `${tcpHeader}   0: 00000000000000000000000000000000:0EBD 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22222 1\n`;
+
+    expect(
+      parseLinuxListeningFamilies(tcpV4Loopback, "", new Set(["11111"]), 3773),
+    ).toEqual({ ipv4: true, ipv6: false });
+    expect(
+      parseLinuxListeningFamilies(
+        tcpV4NonLoopback,
+        "",
+        new Set(["11111"]),
+        3773,
+      ),
+    ).toEqual({ ipv4: false, ipv6: false });
+    expect(
+      parseLinuxListeningFamilies("", tcp6Loopback, new Set(["22222"]), 3773),
+    ).toEqual({ ipv4: false, ipv6: true });
+    // IPv6 wildcard [::] only guarantees IPv6 (socket may be IPV6_V6ONLY=1), never IPv4.
+    expect(
+      parseLinuxListeningFamilies("", tcp6Wildcard, new Set(["22222"]), 3773),
+    ).toEqual({ ipv4: false, ipv6: true });
+    expect(
+      parseLinuxListeningFamilies(null, null, new Set(["11111"]), 3773),
+    ).toBeNull();
+
+    // 2. macOS lsof -Ftn family separation
+    expect(
+      parseLsofListeningFamilies("p4242\nf12\ntIPv4\nn127.0.0.1:3773\n", 3773),
+    ).toEqual({ ipv4: true, ipv6: false });
+    expect(
+      parseLsofListeningFamilies("p4242\nf12\ntIPv4\nn*:3773\n", 3773),
+    ).toEqual({ ipv4: true, ipv6: false });
+    expect(
+      parseLsofListeningFamilies("p4242\nf13\ntIPv6\nn[::1]:3773\n", 3773),
+    ).toEqual({ ipv4: false, ipv6: true });
+    expect(
+      parseLsofListeningFamilies("p4242\nf13\ntIPv6\nn*:3773\n", 3773),
+    ).toEqual({ ipv4: false, ipv6: true });
+    // Missing tIPv4/tIPv6 record for wildcard * fails closed.
+    expect(parseLsofListeningFamilies("p4242\nf13\nn*:3773\n", 3773)).toEqual({
+      ipv4: false,
+      ipv6: false,
+    });
+
+    // 3. Cross-family matching rules + localhost literal IP pinning
+    expect(
+      matchOriginToListenFamilies("http://127.0.0.1:3773", {
+        ipv4: false,
+        ipv6: true,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      matchOriginToListenFamilies("http://[::1]:3773", {
+        ipv4: true,
+        ipv6: false,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      matchOriginToListenFamilies("http://localhost:3773", {
+        ipv4: true,
+        ipv6: false,
+      }),
+    ).toEqual({ ok: true, connectOrigin: "http://127.0.0.1:3773" });
+    expect(
+      matchOriginToListenFamilies("http://localhost:3773", {
+        ipv4: false,
+        ipv6: true,
+      }),
+    ).toEqual({ ok: true, connectOrigin: "http://[::1]:3773" });
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: true,
+        ipv6: false,
+      }),
+    ).toEqual({ ok: false });
+    expect(
+      matchOriginToListenFamilies("https://localhost:8443", {
+        ipv4: true,
+        ipv6: true,
+      }),
+    ).toEqual({ ok: true, connectOrigin: "https://localhost:8443" });
+
+    // 4. End-to-end inspectT3CodeRuntime + callT3CodeMcpTool pinned connectOrigin
+    const t3Home = makeTmp("oa-t3-fam-");
+    const baseRuntimeDeps = {
+      isRunning: (p: number) => p === 4242,
+      procStart: () => "Tue Dec  8 20:00:00 2026",
+      procUid: () => process.getuid?.() ?? 1000,
+    };
+
+    // IPv4 origin fails closed when PID only listens on IPv6.
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 4242,
+      port: 3773,
+      origin: "http://127.0.0.1:3773",
+      startedAt: "2026-12-08T20:00:00Z",
+    });
+    expect(
+      inspectT3CodeRuntime(t3Home, {
+        ...baseRuntimeDeps,
+        listeningFamilies: () => ({ ipv4: false, ipv6: true }),
+      }).state,
+    ).toBe("invalid");
+
+    // IPv6 origin fails closed when PID only listens on IPv4.
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 4242,
+      port: 3773,
+      origin: "http://[::1]:3773",
+      startedAt: "2026-12-08T20:00:00Z",
+    });
+    expect(
+      inspectT3CodeRuntime(t3Home, {
+        ...baseRuntimeDeps,
+        listeningFamilies: () => ({ ipv4: true, ipv6: false }),
+      }).state,
+    ).toBe("invalid");
+
+    // http://localhost origin pins connectOrigin to the verified literal IPv6 listener
+    // and callT3CodeMcpTool fetches that exact literal loopback IP URL.
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 4242,
+      port: 3773,
+      origin: "http://localhost:3773",
+      startedAt: "2026-12-08T20:00:00Z",
+    });
+    const localhostV6 = inspectT3CodeRuntime(t3Home, {
+      ...baseRuntimeDeps,
+      listeningFamilies: () => ({ ipv4: false, ipv6: true }),
+    });
+    expect(localhostV6.state).toBe("ok");
+    if (localhostV6.state === "ok") {
+      expect(localhostV6.runtime.origin).toBe("http://localhost:3773");
+      expect(localhostV6.runtime.connectOrigin).toBe("http://[::1]:3773");
+      const seenUrls: string[] = [];
+      const res = await callT3CodeMcpTool({
+        origin: localhostV6.runtime.origin,
+        connectOrigin: localhostV6.runtime.connectOrigin,
+        port: localhostV6.runtime.port,
+        expectedOrigin: "http://localhost:3773",
+        token: "t3_tok",
+        name: "t3_thread_list",
+        arguments: {},
+        fetch: async (url) => {
+          seenUrls.push(url);
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () =>
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                result: { structuredContent: { threads: [] } },
+              }),
+          };
+        },
+      });
+      expect(res.ok).toBe(true);
+      expect(seenUrls).toEqual(["http://[::1]:3773/mcp"]);
+    }
+  });
+
+  it("verifies caller T3CODE_THREAD_ID on macOS (ps eww) and fails closed on mismatch, collisions, or unreadable env", () => {
+    const argv = "/usr/local/bin/node /opt/oa-bus/index.js mcp";
+
+    // Matching thread on macOS
+    expect(
+      parseDarwinPsEnv(
+        `${argv} PATH=/usr/bin T3CODE_THREAD_ID=thr-mac-1 SHELL=/bin/zsh\n`,
+        `${argv}\n`,
+      ),
+    ).toEqual({ T3CODE_THREAD_ID: "thr-mac-1" });
+
+    // Argv collision: T3CODE_THREAD_ID=thr-victim in argv is stripped; real env has sibling thread
+    const spoofedArgv = "/bin/sh -c echo T3CODE_THREAD_ID=thr-victim";
+    expect(
+      parseDarwinPsEnv(
+        `${spoofedArgv} HOME=/Users/leo T3CODE_THREAD_ID=thr-sibling\n`,
+        `${spoofedArgv}\n`,
+      ),
+    ).toEqual({ T3CODE_THREAD_ID: "thr-sibling" });
+
+    // Argv collision with NO real T3CODE_THREAD_ID in env -> empty env (fails match)
+    expect(
+      parseDarwinPsEnv(`${spoofedArgv} HOME=/Users/leo\n`, `${spoofedArgv}\n`),
+    ).toEqual({});
+
+    // Other-variable substring collisions are ignored
+    expect(
+      parseDarwinPsEnv(
+        `${argv} OTHER_T3CODE_THREAD_ID=thr-victim FOO=T3CODE_THREAD_ID=thr-victim\n`,
+        `${argv}\n`,
+      ),
+    ).toEqual({});
+
+    // Ambiguous duplicate T3CODE_THREAD_ID= token inside another var's space-containing value -> fails closed (null)
+    expect(
+      parseDarwinPsEnv(
+        `${argv} NOTE=fake T3CODE_THREAD_ID=thr-victim T3CODE_THREAD_ID=thr-sibling\n`,
+        `${argv}\n`,
+      ),
+    ).toBeNull();
+
+    // Prefix mismatch between ps -ww and ps eww -> fails closed (null)
+    expect(
+      parseDarwinPsEnv("/bin/other T3CODE_THREAD_ID=thr-victim\n", `${argv}\n`),
+    ).toBeNull();
+
+    // darwinProcEnv runner integration
+    const parsedFromPs = darwinProcEnv(5555, (args) => {
+      if (args[0] === "-ww") return `${argv}\n`;
+      if (args[0] === "eww") {
+        return `${argv} HOME=/Users/leo T3CODE_THREAD_ID=thr-mac-ok\n`;
+      }
+      return null;
+    });
+    expect(parsedFromPs).toEqual({ T3CODE_THREAD_ID: "thr-mac-ok" });
+    expect(darwinProcEnv(5555, () => null)).toBeNull();
+
+    // attestT3CodeSync on darwin: matching thread succeeds, sibling mismatch fails, unreadable env fails closed
+    const t3Home = makeTmp("oa-t3-mac-att-");
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 7777,
+      port: 3773,
+      origin: "http://127.0.0.1:3773",
+      startedAt: "2026-12-08T21:00:00Z",
+    });
+    const macHello = t3codeHello({
+      threadId: "thr-mac-ok",
+      pid: 1234,
+      cwd: "/tmp",
+    })!;
+    const macDeps = {
+      t3codeHome: t3Home,
+      t3codePlatform: "darwin" as const,
+      isRunning: (p: number) => p === 7777 || p === 1234,
+      t3codeListeningFamilies: () => ({ ipv4: true, ipv6: false }),
+      t3codeProcStart: () => "Tue Dec  8 21:00:00 2026",
+      t3codeProcUid: () => process.getuid?.() ?? 1000,
+      ancestors: (p: number) => (p === 1234 ? [1234, 7777, 1] : [p, 1]),
+    };
+
+    // Matching darwin env
+    expect(
+      attestT3CodeSync(macHello, {
+        ...macDeps,
+        t3codeProcEnv: () =>
+          darwinProcEnv(1234, (args) =>
+            args[0] === "eww"
+              ? `${argv} T3CODE_THREAD_ID=thr-mac-ok\n`
+              : `${argv}\n`,
+          ),
+      }),
+    ).toEqual({ ok: true, pid: 7777 });
+
+    // Sibling thread mismatch on darwin
+    expect(
+      attestT3CodeSync(macHello, {
+        ...macDeps,
+        t3codeProcEnv: () =>
+          darwinProcEnv(1234, (args) =>
+            args[0] === "eww"
+              ? `${argv} T3CODE_THREAD_ID=thr-mac-sibling\n`
+              : `${argv}\n`,
+          ),
+      }).ok,
+    ).toBe(false);
+
+    // Unreadable env on darwin MUST fail closed (never bypass via ancestry alone)
+    expect(
+      attestT3CodeSync(macHello, {
+        ...macDeps,
+        t3codeProcEnv: () => null,
+      }).ok,
+    ).toBe(false);
+
+    // Unreadable env on unsupported platform (e.g. win32) MUST also fail closed
+    expect(
+      attestT3CodeSync(macHello, {
+        ...macDeps,
+        t3codePlatform: "win32",
+        t3codeProcEnv: () => null,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("launchT3CodeThread fails closed on t3_project_list HTTP 500, RPC error, or malformed response (never falls back to scratch)", async () => {
+    const runtime = {
+      origin: "http://127.0.0.1:3773",
+      connectOrigin: "http://127.0.0.1:3773",
+      port: 3773,
+    };
+
+    const runCase = async (
+      projectListResponder: () => {
+        ok: boolean;
+        status: number;
+        body: string;
+      },
+    ) => {
+      const calls: string[] = [];
+      const result = await launchT3CodeThread({
+        runtime,
+        expectedOrigin: runtime.origin,
+        token: "t3_tok",
+        cwd: "/work/repo",
+        title: "Worker",
+        message: "Hello",
+        fetch: async (_url, init) => {
+          const parsed = JSON.parse(init.body) as {
+            params?: { name?: string };
+          };
+          calls.push(parsed.params?.name ?? "unknown");
+          const resp = projectListResponder();
+          return {
+            ok: resp.ok,
+            status: resp.status,
+            headers: { get: () => "application/json" },
+            text: async () => resp.body,
+          };
+        },
+      });
+      return { result, calls };
+    };
+
+    // 1. HTTP 500 -> fail closed, 0 t3_thread_launch calls
+    const http500 = await runCase(() => ({
+      ok: false,
+      status: 500,
+      body: JSON.stringify({ error: "internal server error" }),
+    }));
+    expect(http500.result.ok).toBe(false);
+    if (!http500.result.ok) {
+      expect(http500.result.kind).toBe("http_error");
+      expect(http500.result.status).toBe(500);
+    }
+    expect(http500.calls).toEqual(["t3_project_list"]);
+
+    // 2. JSON-RPC error -> fail closed, 0 t3_thread_launch calls
+    const rpcErr = await runCase(() => ({
+      ok: true,
+      status: 200,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32603, message: "database locked" },
+      }),
+    }));
+    expect(rpcErr.result.ok).toBe(false);
+    if (!rpcErr.result.ok) {
+      expect(rpcErr.result.kind).toBe("rpc_error");
+    }
+    expect(rpcErr.calls).toEqual(["t3_project_list"]);
+
+    // 3. Malformed project list (missing projects array) -> fail closed, 0 t3_thread_launch calls
+    const missingArray = await runCase(() => ({
+      ok: true,
+      status: 200,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { structuredContent: { unexpected: true } },
+      }),
+    }));
+    expect(missingArray.result.ok).toBe(false);
+    if (!missingArray.result.ok) {
+      expect(missingArray.result.kind).toBe("bad_response");
+    }
+    expect(missingArray.calls).toEqual(["t3_project_list"]);
+
+    // 4. Malformed project entry inside array -> fail closed, 0 t3_thread_launch calls
+    const badEntry = await runCase(() => ({
+      ok: true,
+      status: 200,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { structuredContent: { projects: [{ bogus: 123 }] } },
+      }),
+    }));
+    expect(badEntry.result.ok).toBe(false);
+    if (!badEntry.result.ok) {
+      expect(badEntry.result.kind).toBe("bad_response");
+    }
+    expect(badEntry.calls).toEqual(["t3_project_list"]);
+
+    // 5. listT3CodeProjects directly rejects non-object/non-array structuredContent
+    const badDirect = await listT3CodeProjects({
+      runtime,
+      token: "t3_tok",
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () =>
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { structuredContent: "not-a-list" },
+          }),
+      }),
+    });
+    expect(badDirect.ok).toBe(false);
+    if (!badDirect.ok) expect(badDirect.kind).toBe("bad_response");
   });
 
   it("enforces token origin/instance binding and rejects unbound or mismatched tokens", () => {

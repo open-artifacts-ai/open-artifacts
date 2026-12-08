@@ -66,6 +66,7 @@ import {
   readT3CodeThread,
   T3CODE_READ_TIMEOUT_MS,
   type T3CodeFetch,
+  type T3CodeLivenessDeps,
   t3codeHome,
   verifyT3CodeTokenForRuntime,
 } from "./liveness/t3code.ts";
@@ -121,8 +122,14 @@ export type AttestDeps = {
   t3codeFetch?: T3CodeFetch;
   /** Timeout for `t3_thread_read` attestation (ms). */
   t3codeReadTimeoutMs?: number;
-  /** Verifies that the T3 Code server PID is listening on its declared port. */
-  t3codeIsListeningOnPort?: (pid: number, port: number) => boolean | null;
+  /** Verifies that the T3 Code server PID is listening on its declared host/port. */
+  t3codeIsListeningOnPort?: (
+    pid: number,
+    port: number,
+    host?: string,
+  ) => boolean | null;
+  /** Returns verified loopback IPv4/IPv6 listening families for the T3 Code server PID. */
+  t3codeListeningFamilies?: T3CodeLivenessDeps["listeningFamilies"];
   /** Reads process start time for T3 Code server PID freshness checks. */
   t3codeProcStart?: (pid: number) => string | null;
   /** Reads process UID for T3 Code server PID ownership checks. */
@@ -197,6 +204,82 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
 }
 
 const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
+const T3_PS_TIMEOUT_MS = 1500;
+const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
+
+/**
+ * Extracts `T3CODE_THREAD_ID` from macOS `ps eww -p <pid> -o command=` output
+ * by first stripping the exact argv prefix from `ps -ww -p <pid> -o command=`.
+ * Avoids collisions with argv tokens, other variable names, and fails closed
+ * (`null`) if the argv prefix does not match or multiple `T3CODE_THREAD_ID=`
+ * tokens appear in the environment tail.
+ */
+export function parseDarwinPsEnv(
+  psWithEnv: string,
+  psWithoutEnv: string,
+): Record<string, string> | null {
+  const withEnv = psWithEnv.replace(/\r?\n$/, "");
+  const withoutEnv = psWithoutEnv.replace(/\r?\n$/, "");
+  if (!withoutEnv) return null;
+  if (withEnv === withoutEnv) return {};
+  if (!withEnv.startsWith(`${withoutEnv} `)) return null;
+  const envTail = withEnv.slice(withoutEnv.length + 1);
+  const env: Record<string, string> = {};
+  const matches: string[] = [];
+  for (const token of envTail.split(" ")) {
+    if (!token) continue;
+    if (token.startsWith("T3CODE_THREAD_ID=")) {
+      const value = token.slice("T3CODE_THREAD_ID=".length);
+      if (/\s/.test(value)) return null;
+      matches.push(value);
+    }
+  }
+  if (matches.length > 1) return null;
+  if (matches.length === 1 && matches[0] !== undefined) {
+    env.T3CODE_THREAD_ID = matches[0];
+  }
+  return env;
+}
+
+/**
+ * Reads an own-UID process's `T3CODE_THREAD_ID` environment variable on macOS
+ * via `ps eww -p <pid> -o command=` (stripped of argv via `ps -ww -p <pid> -o command=`).
+ * Returns `null` on any failure so callers fail closed.
+ */
+export function darwinProcEnv(
+  pid: number,
+  runPs?: (args: string[]) => string | null,
+): Record<string, string> | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const execPs =
+    runPs ??
+    ((args: string[]): string | null => {
+      try {
+        return execFileSync(systemTool("ps"), args, {
+          encoding: "utf8",
+          timeout: T3_PS_TIMEOUT_MS,
+          maxBuffer: T3_PS_MAX_BUFFER,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      } catch {
+        return null;
+      }
+    });
+  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "command="]);
+  if (withoutEnv === null) return null;
+  const withEnv = execPs(["eww", "-p", String(pid), "-o", "command="]);
+  if (withEnv === null) return null;
+  return parseDarwinPsEnv(withEnv, withoutEnv);
+}
+
+function defaultT3CodeProcEnv(
+  pid: number,
+  platform: NodeJS.Platform,
+): Record<string, string> | null {
+  if (platform === "linux") return linuxProcEnv(pid);
+  if (platform === "darwin") return darwinProcEnv(pid);
+  return null;
+}
 
 function canonicalPath(p: string): string {
   try {
@@ -219,6 +302,9 @@ function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
     isRunning: deps.isRunning ?? isRunning,
     ...(deps.t3codeIsListeningOnPort !== undefined
       ? { isListeningOnPort: deps.t3codeIsListeningOnPort }
+      : {}),
+    ...(deps.t3codeListeningFamilies !== undefined
+      ? { listeningFamilies: deps.t3codeListeningFamilies }
       : {}),
     ...(deps.t3codeProcStart !== undefined
       ? { procStart: deps.t3codeProcStart }
@@ -302,20 +388,19 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   const platform = deps.t3codePlatform ?? process.platform;
   const readEnv =
     deps.t3codeProcEnv ??
-    ((pid: number) => (platform === "linux" ? linuxProcEnv(pid) : null));
+    ((pid: number) => defaultT3CodeProcEnv(pid, platform));
   const callerEnv = readEnv(hello.pid);
-  if (callerEnv !== null) {
-    if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
-      return {
-        ok: false,
-        reason:
-          "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
-      };
-    }
-  } else if (platform === "linux") {
+  if (callerEnv === null) {
     return {
       ok: false,
       reason: "could not verify caller process T3CODE_THREAD_ID environment",
+    };
+  }
+  if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
+    return {
+      ok: false,
+      reason:
+        "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
     };
   }
 

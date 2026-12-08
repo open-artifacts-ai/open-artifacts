@@ -50,7 +50,12 @@ export function isT3CodeConfigured(deps: {
 
 export type T3CodeInstallDeps = Pick<
   T3CodeLivenessDeps,
-  "isRunning" | "isListeningOnPort" | "procStart" | "procUid" | "platform"
+  | "isRunning"
+  | "isListeningOnPort"
+  | "listeningFamilies"
+  | "procStart"
+  | "procUid"
+  | "platform"
 > & {
   home: string;
   busHome?: string;
@@ -117,6 +122,20 @@ function safeLoopbackEndpoint(
   return `${safeOrigin}${u.pathname}${u.search}`;
 }
 
+function pinnedFetchUrl(
+  url: string,
+  runtime: Pick<T3CodeServerRuntime, "origin" | "connectOrigin">,
+): string {
+  if (
+    runtime.connectOrigin &&
+    runtime.connectOrigin !== runtime.origin &&
+    url.startsWith(runtime.origin)
+  ) {
+    return `${runtime.connectOrigin}${url.slice(runtime.origin.length)}`;
+  }
+  return url;
+}
+
 type OAuthFallbackOutcome =
   | { ok: true; token: string }
   | { ok: false; reason: "headless" | "unsupported" | "failed" };
@@ -175,12 +194,15 @@ async function tryMcpOAuthFallback(opts: {
       "/.well-known/oauth-protected-resource",
       "/.well-known/oauth-protected-resource/mcp",
     ]) {
-      const metaRes = await fetchFn(`${runtime.origin}${path}`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        redirect: "manual",
-        signal: metaController.signal,
-      }).catch(() => undefined);
+      const metaRes = await fetchFn(
+        pinnedFetchUrl(`${runtime.origin}${path}`, runtime),
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          redirect: "manual",
+          signal: metaController.signal,
+        },
+      ).catch(() => undefined);
       if (
         !metaRes ||
         !metaRes.ok ||
@@ -208,7 +230,10 @@ async function tryMcpOAuthFallback(opts: {
         );
         if (authServer === runtime.origin) {
           const asRes = await fetchFn(
-            `${authServer}/.well-known/oauth-authorization-server`,
+            pinnedFetchUrl(
+              `${authServer}/.well-known/oauth-authorization-server`,
+              runtime,
+            ),
             {
               method: "GET",
               headers: { Accept: "application/json" },
@@ -252,22 +277,45 @@ async function tryMcpOAuthFallback(opts: {
     resolveCallback = resolve;
   });
 
+  let settled = false;
   const cbServer = createServer((req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (reqUrl.pathname !== "/callback") {
-      res.writeHead(404);
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
       res.end("Not found");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Method not allowed");
+      return;
+    }
+    if (settled) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("T3 Code authorization already completed.");
       return;
     }
     const gotState = reqUrl.searchParams.get("state");
     const code = reqUrl.searchParams.get("code");
     const err = reqUrl.searchParams.get("error");
-    if (err || !code || gotState !== state) {
+    if (gotState !== state) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Invalid OAuth state.");
+      return;
+    }
+    if (err) {
+      settled = true;
       res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
       res.end("T3 Code authorization failed. You can close this tab.");
       resolveCallback?.(null);
       return;
     }
+    if (!code) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Missing authorization code.");
+      return;
+    }
+    settled = true;
     res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
     res.end("T3 Code authorized for oa-bus. You can close this tab.");
     resolveCallback?.(code);
@@ -291,22 +339,25 @@ async function tryMcpOAuthFallback(opts: {
       const regTimer = setTimeout(() => regController.abort(), 5_000);
       regTimer.unref();
       try {
-        const regRes = await fetchFn(registrationEndpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
+        const regRes = await fetchFn(
+          pinnedFetchUrl(registrationEndpoint, runtime),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              client_name: "oa-bus",
+              redirect_uris: [redirectUri],
+              grant_types: ["authorization_code"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            }),
+            redirect: "manual",
+            signal: regController.signal,
           },
-          body: JSON.stringify({
-            client_name: "oa-bus",
-            redirect_uris: [redirectUri],
-            grant_types: ["authorization_code"],
-            response_types: ["code"],
-            token_endpoint_auth_method: "none",
-          }),
-          redirect: "manual",
-          signal: regController.signal,
-        }).catch(() => undefined);
+        ).catch(() => undefined);
         if (
           !regRes ||
           !regRes.ok ||
@@ -368,7 +419,7 @@ async function tryMcpOAuthFallback(opts: {
         code_verifier: codeVerifier,
         resource: runtime.mcpUrl,
       });
-      const tokRes = await fetchFn(tokenEndpoint, {
+      const tokRes = await fetchFn(pinnedFetchUrl(tokenEndpoint, runtime), {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -425,6 +476,9 @@ export async function installT3Code(
     ...(deps.isRunning !== undefined ? { isRunning: deps.isRunning } : {}),
     ...(deps.isListeningOnPort !== undefined
       ? { isListeningOnPort: deps.isListeningOnPort }
+      : {}),
+    ...(deps.listeningFamilies !== undefined
+      ? { listeningFamilies: deps.listeningFamilies }
       : {}),
     ...(deps.procStart !== undefined ? { procStart: deps.procStart } : {}),
     ...(deps.procUid !== undefined ? { procUid: deps.procUid } : {}),
@@ -565,7 +619,8 @@ export async function inspectT3Code(deps: {
   which: (cmd: string) => boolean;
   fetch?: typeof fetch;
   isRunning?: (pid: number) => boolean;
-  isListeningOnPort?: (pid: number, port: number) => boolean | null;
+  isListeningOnPort?: T3CodeLivenessDeps["isListeningOnPort"];
+  listeningFamilies?: T3CodeLivenessDeps["listeningFamilies"];
   procStart?: (pid: number) => string | null;
   procUid?: T3CodeLivenessDeps["procUid"];
   platform?: NodeJS.Platform;
@@ -580,6 +635,9 @@ export async function inspectT3Code(deps: {
     ...(deps.isRunning !== undefined ? { isRunning: deps.isRunning } : {}),
     ...(deps.isListeningOnPort !== undefined
       ? { isListeningOnPort: deps.isListeningOnPort }
+      : {}),
+    ...(deps.listeningFamilies !== undefined
+      ? { listeningFamilies: deps.listeningFamilies }
       : {}),
     ...(deps.procStart !== undefined ? { procStart: deps.procStart } : {}),
     ...(deps.procUid !== undefined ? { procUid: deps.procUid } : {}),

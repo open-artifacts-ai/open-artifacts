@@ -133,6 +133,7 @@ export function createT3CodeTransport(
     const message = t3codeMessageText(agent, mail, now());
     const res = await callT3CodeMcpTool({
       origin: runtime.runtime.origin,
+      connectOrigin: runtime.runtime.connectOrigin,
       port: runtime.runtime.port,
       expectedOrigin: tokenInfo.record.origin,
       token: tokenInfo.record.token,

@@ -832,9 +832,12 @@ export function antigravityServer(deps: AntigravityDeps): Server {
       // A named conversation of the wrong type or shape is never guessed at.
       if (named !== undefined && !isAgyConversationId(named))
         return refused(AGY_UNATTRIBUTED);
-      // Refuse Antigravity subagents where root_conversation_id is present and
-      // differs from conversation_id (or where conversation_id is omitted alongside it).
-      if (metaRec && Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION)) {
+      // Under T3 Code, all calls in the process share one t3code:<threadId>
+      // identity, so refuse Antigravity subagents where root_conversation_id is
+      // present and differs from conversation_id (or where conversation_id is
+      // omitted alongside it). Non-T3 Antigravity keeps its per-conversation
+      // behavior (#3593).
+      if (t3 && metaRec && Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION)) {
         if (typeof named !== "string") return refused(AGY_UNATTRIBUTED);
         const root = metaRec[AGY_META_ROOT_CONVERSATION];
         if (root !== undefined && root !== named)
