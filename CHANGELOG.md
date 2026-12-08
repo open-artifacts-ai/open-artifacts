@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.374.0...v0.375.0) (2026-12-08)
+
+
+### Features
+
+* **bus:** wire all enrolled instances through oa-bus mcp-artifacts ([#4107](https://github.com/open-artifacts-ai/open-artifacts/issues/4107)) ([#4108](https://github.com/open-artifacts-ai/open-artifacts/issues/4108)) ([4577457](https://github.com/open-artifacts-ai/open-artifacts/commit/45774571313a3ee2ac08e653a7b1415e9f8ced9a))
+
 ## [0.374.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.373.0...v0.374.0) (2026-12-08)
 
 
