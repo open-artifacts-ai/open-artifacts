@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.4...v0.375.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* **dashboard:** align Ask cards with approved design of record ([#3794](https://github.com/open-artifacts-ai/open-artifacts/issues/3794)-[#3804](https://github.com/open-artifacts-ai/open-artifacts/issues/3804)) ([#4116](https://github.com/open-artifacts-ai/open-artifacts/issues/4116)) ([3a8bd98](https://github.com/open-artifacts-ai/open-artifacts/commit/3a8bd98296fa987a7317f12e26f12b8ab48cce13))
+
 ## [0.375.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.3...v0.375.4) (2026-12-08)
 
 
