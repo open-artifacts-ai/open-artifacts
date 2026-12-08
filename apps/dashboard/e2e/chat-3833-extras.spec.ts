@@ -186,4 +186,123 @@ for (const scheme of ["light", "dark"] as const)
         });
       }
     });
+
+    test(`unanswered page messages follow 5m / stopped rules at ${width}px, ${scheme} (#3833)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width, height: 844 });
+      await page.clock.install({ time: new Date("2026-12-03T12:00:00Z") });
+      await page.addInitScript((id) => {
+        const real = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          const method = (
+            init?.method ?? (input instanceof Request ? input.method : "GET")
+          ).toUpperCase();
+          const res = await real(input, init);
+          if (method !== "GET" || !url.endsWith(`/artifacts/${id}/chat`))
+            return res;
+          const data = await res.json();
+          const stopped = new URLSearchParams(window.location.search).has(
+            "e2eStopped",
+          );
+          const base = {
+            inReplyTo: null,
+            done: false,
+            suggestedByPage: false,
+          };
+          data.agent = "Cycling Coach";
+          data.answering = !stopped;
+          data.messages = stopped
+            ? [
+                {
+                  ...base,
+                  id: "pg-stopped-fresh",
+                  author: { kind: "page", id: null, name: "page" },
+                  text: "Plan next week",
+                  createdAt: "2026-12-03T11:59:30Z",
+                },
+              ]
+            : [
+                {
+                  ...base,
+                  id: "pg-stale",
+                  author: { kind: "page", id: null, name: "page" },
+                  text: "Synced Garmin",
+                  createdAt: "2026-12-03T11:54:00Z", // 6m old (>= 5m)
+                },
+                {
+                  ...base,
+                  id: "pg-fresh",
+                  author: { kind: "page", id: null, name: "page" },
+                  text: "Ride logged: Wed · Endurance 2h",
+                  createdAt: "2026-12-03T11:58:00Z", // 2m old (< 5m)
+                },
+              ];
+          return new Response(JSON.stringify(data), {
+            status: res.status,
+            headers: res.headers,
+          });
+        };
+      }, ID);
+
+      // (a) Fresh (< 5m, answering) hidden; (b) stale (>= 5m, answering) shown with "(no answer yet)".
+      await page.goto(`/a/${ID}?mock=bus`);
+      await page
+        .getByRole("button", { name: /^Comments/ })
+        .first()
+        .click();
+      await page.getByRole("tab", { name: "Chat", exact: true }).click();
+      const log = page.getByRole("log", { name: "Messages" });
+      await expect(log).toBeVisible();
+
+      const staleRow = log.locator("article.sys", { hasText: "Synced Garmin" });
+      await expect(staleRow).toBeVisible();
+      await expect(staleRow).toHaveText(
+        /^Page, for .+: Synced Garmin \(no answer yet\)$/,
+      );
+      await expect(
+        log.getByText("Ride logged: Wed · Endurance 2h"),
+      ).toHaveCount(0);
+
+      // Advancing clock by 3m brings pg-fresh to 5m old -> reveals with "(no answer yet)".
+      await page.clock.fastForward("03:00");
+      const freshRevealed = log.locator("article.sys", {
+        hasText: "Ride logged: Wed · Endurance 2h",
+      });
+      await expect(freshRevealed).toBeVisible();
+      await expect(freshRevealed).toHaveText(
+        /^Page, for .+: Ride logged: Wed · Endurance 2h \(no answer yet\)$/,
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+
+      // (c) Stopped agent (answering: false) shows fresh (< 5m) unanswered page message immediately.
+      await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
+      await page.goto(`/a/${ID}?mock=bus&e2eStopped=1`);
+      await page
+        .getByRole("button", { name: /^Comments/ })
+        .first()
+        .click();
+      await page.getByRole("tab", { name: "Chat", exact: true }).click();
+      const stoppedLog = page.getByRole("log", { name: "Messages" });
+      const stoppedRow = stoppedLog.locator("article.sys", {
+        hasText: "Plan next week",
+      });
+      await expect(stoppedRow).toBeVisible();
+      await expect(stoppedRow).toHaveText(
+        /^Page, for .+: Plan next week \(no answer yet\)$/,
+      );
+      await expect(page.locator(".oa-chat .stop")).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    });
   }

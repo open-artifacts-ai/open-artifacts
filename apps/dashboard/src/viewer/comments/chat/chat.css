@@ -252,6 +252,33 @@
   border-radius: 8px;
   padding: 4px 9px;
 }
+.oa-chat .sys summary {
+  cursor: pointer;
+  list-style: none;
+}
+.oa-chat .sys summary::-webkit-details-marker {
+  display: none;
+}
+.oa-chat .sys summary::after {
+  content: " ▸";
+  opacity: 0.7;
+}
+.oa-chat .sys details[open] > summary::after {
+  content: " ▾";
+}
+.oa-chat .sys pre {
+  margin: 4px 0 2px;
+  font:
+    11.5px / 1.4 ui-monospace,
+    Menlo,
+    monospace;
+  background: var(--oa-chat-card);
+  border: 1px solid var(--oa-chat-line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  white-space: pre-wrap;
+  color: var(--oa-chat-fg);
+}
 
 .oa-chat .btn {
   display: inline-block;

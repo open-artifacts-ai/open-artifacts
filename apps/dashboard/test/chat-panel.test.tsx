@@ -1,8 +1,12 @@
 import { type ChatMessage, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  ChatMessages,
+  PAGE_UNANSWERED_AFTER_MS,
+} from "../src/viewer/comments/chat/ChatMessages";
 import { arts, installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -182,6 +186,219 @@ it("does not quote person messages on agent replies, quotes answered page-code m
     .closest(".b.me") as HTMLElement;
   expect(ownBubble.querySelector("p")).toBeNull();
   expect(ownBubble.querySelector("small")?.textContent).toBe("You");
+});
+
+it("hides fresh unanswered page messages while answering, reveals them at 5m with (no answer yet), and shows immediately when stopped (#3833)", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const now = new Date("2026-12-03T12:00:00.000Z");
+  vi.setSystemTime(now);
+  const meId = fixtures.me.user.id;
+  const fresh: ChatMessage = {
+    ...note,
+    id: "pg-fresh",
+    author: { kind: "page", id: null, name: "page" },
+    text: "Ride logged",
+    suggestedByPage: false,
+    createdAt: "2026-12-03T11:59:00.000Z", // 1m old (< 5m)
+  };
+  const stale: ChatMessage = {
+    ...note,
+    id: "pg-stale",
+    author: { kind: "page", id: null, name: "page" },
+    text: "Synced Garmin",
+    data: { rides: 2 },
+    suggestedByPage: false,
+    createdAt: "2026-12-03T11:55:00.000Z", // 5m old (>= 5m)
+  };
+  const handledPage: ChatMessage = {
+    ...note,
+    id: "pg-handled",
+    author: { kind: "page", id: null, name: "page" },
+    text: "Updated totals",
+    suggestedByPage: false,
+    createdAt: "2026-12-03T11:40:00.000Z", // 20m old, but handled
+  };
+  const handledReply: ChatMessage = {
+    ...note,
+    id: "ag-handled",
+    author: { kind: "agent", id: "session", name: "Cycling Coach" },
+    inReplyTo: "pg-handled",
+    text: "",
+    done: true,
+    suggestedByPage: false,
+    createdAt: "2026-12-03T11:40:05.000Z",
+  };
+
+  const { rerender } = render(
+    <ChatMessages
+      artifactId={artifact.id}
+      messages={[handledPage, handledReply, stale, fresh]}
+      viewerId={meId}
+      ownerId={meId}
+      ownerName="Leo"
+      answering={true}
+    />,
+  );
+
+  const log = screen.getByRole("log", { name: "Messages" });
+  // (a) Fresh unanswered page message (< 5m, answering) is hidden.
+  expect(within(log).queryByText("Ride logged")).toBeNull();
+  // (b) Stale unanswered page message (>= 5m) shows as standalone .sys row with "(no answer yet)".
+  const staleRow = within(log)
+    .getByText("Synced Garmin")
+    .closest("article.sys") as HTMLElement;
+  expect(staleRow).not.toBeNull();
+  expect(staleRow.querySelector("summary")?.textContent).toBe(
+    "Page, for Leo: Synced Garmin (no answer yet)",
+  );
+  expect(staleRow.querySelector("pre")?.textContent).toContain('"rides": 2');
+  // Wordless handled page message never shows as "(no answer yet)".
+  expect(log.querySelectorAll("article.sys")).toHaveLength(1);
+  expect(within(log).getByText("Handled without a reply.")).toBeVisible();
+
+  // Advancing to 4m59.999s after fresh.createdAt keeps fresh hidden.
+  act(() => {
+    vi.advanceTimersByTime(PAGE_UNANSWERED_AFTER_MS - 60_000 - 1);
+  });
+  expect(within(log).queryByText("Ride logged")).toBeNull();
+
+  // Crossing the 5-minute threshold reveals fresh automatically with "(no answer yet)".
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  const revealedRow = within(log)
+    .getByText("Ride logged")
+    .closest("article.sys") as HTMLElement;
+  expect(revealedRow).not.toBeNull();
+  expect(revealedRow.textContent).toBe(
+    "Page, for Leo: Ride logged (no answer yet)",
+  );
+
+  // (c) When agent is stopped (answering=false), even a 0s-old unanswered page message shows immediately.
+  const brandNew: ChatMessage = {
+    ...note,
+    id: "pg-stopped",
+    author: { kind: "page", id: null, name: "page" },
+    text: "Plan next week",
+    suggestedByPage: false,
+    createdAt: new Date(Date.now()).toISOString(),
+  };
+  rerender(
+    <ChatMessages
+      artifactId={artifact.id}
+      messages={[brandNew]}
+      viewerId={meId}
+      ownerId={meId}
+      ownerName="Leo"
+      answering={false}
+    />,
+  );
+  const stoppedRow = within(log)
+    .getByText("Plan next week")
+    .closest("article.sys") as HTMLElement;
+  expect(stoppedRow).not.toBeNull();
+  expect(stoppedRow.textContent).toBe(
+    "Page, for Leo: Plan next week (no answer yet)",
+  );
+});
+
+it("wires conversation.answering=true through ChatPanel for fresh and stale unanswered page messages (#3833)", async () => {
+  const meId = fixtures.me.user.id;
+  const freshAt = new Date(Date.now() - 60_000).toISOString();
+  const staleAt = new Date(
+    Date.now() - PAGE_UNANSWERED_AFTER_MS - 60_000,
+  ).toISOString();
+  server.use(
+    http.get(`*${R.artifact(artifact.id)}`, () =>
+      HttpResponse.json({
+        ...artifact,
+        comments: false,
+        chat: true,
+        access: "owner",
+        owner: { ...artifact.owner, id: meId, name: "Leo" },
+      }),
+    ),
+    http.get(`*${R.chat(artifact.id)}`, () =>
+      HttpResponse.json({
+        agent: "Cycling Coach",
+        answering: true,
+        unread: null,
+        messages: [
+          {
+            ...note,
+            id: "pg-stale",
+            author: { kind: "page", id: null, name: "page" },
+            text: "Stale event",
+            suggestedByPage: false,
+            createdAt: staleAt,
+          },
+          {
+            ...note,
+            id: "pg-fresh",
+            author: { kind: "page", id: null, name: "page" },
+            text: "Fresh event",
+            suggestedByPage: false,
+            createdAt: freshAt,
+          },
+        ],
+      }),
+    ),
+  );
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  const log = await screen.findByRole("log", { name: "Messages" });
+  const staleRow = (await within(log).findByText("Stale event")).closest(
+    "article.sys",
+  ) as HTMLElement;
+  expect(staleRow.textContent).toBe(
+    "Page, for Leo: Stale event (no answer yet)",
+  );
+  expect(within(log).queryByText("Fresh event")).toBeNull();
+});
+
+it("wires conversation.answering=false through ChatPanel so fresh unanswered page messages show immediately when stopped (#3833)", async () => {
+  const meId = fixtures.me.user.id;
+  const freshAt = new Date(Date.now() - 60_000).toISOString();
+  server.use(
+    http.get(`*${R.artifact(artifact.id)}`, () =>
+      HttpResponse.json({
+        ...artifact,
+        comments: false,
+        chat: true,
+        access: "owner",
+        owner: { ...artifact.owner, id: meId, name: "Leo" },
+      }),
+    ),
+    http.get(`*${R.chat(artifact.id)}`, () =>
+      HttpResponse.json({
+        agent: "Cycling Coach",
+        answering: false,
+        unread: null,
+        messages: [
+          {
+            ...note,
+            id: "pg-fresh-stopped",
+            author: { kind: "page", id: null, name: "page" },
+            text: "Fresh stopped event",
+            suggestedByPage: false,
+            createdAt: freshAt,
+          },
+        ],
+      }),
+    ),
+  );
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat" }));
+  const stoppedLog = await screen.findByRole("log", { name: "Messages" });
+  const stoppedRow = (
+    await within(stoppedLog).findByText("Fresh stopped event")
+  ).closest("article.sys") as HTMLElement;
+  expect(stoppedRow.textContent).toBe(
+    "Page, for Leo: Fresh stopped event (no answer yet)",
+  );
 });
 
 it("leaves Chat out when the artifact has disabled it", async () => {
