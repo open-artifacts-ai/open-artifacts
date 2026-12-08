@@ -1254,12 +1254,18 @@ export function parseSsUnixListeningVfs(
     const line = raw.replace(/\r$/, "").trim();
     if (!line.startsWith("u_str")) continue;
     const m =
-      /^u_str\s+LISTEN\s+\d+\s+\d+\s+(\/.+)\s+(\d+)\s+\*\s+0\b[^\n]*?\bino:(\d+)\s+dev:(\d+)\/(\d+)(?:\s|$)/.exec(
+      /^u_str\s+LISTEN\s+\d+\s+\d+\s+(\/.+)\s+(-?\d+)\s+\*\s+0\b[^\n]*?\bino:(\d+)\s+dev:(\d+)\/(\d+)(?:\s|$)/.exec(
         line,
       );
     if (!m) continue;
     const path = m[1] as string;
-    const sockInode = m[2] as string;
+    // Some iproute2 builds print the kernel's u32 socket inode as signed.
+    const printed = BigInt(m[2] as string);
+    if (printed < -2147483648n) continue;
+    const sockInode =
+      printed < 0n
+        ? BigInt.asUintN(32, printed).toString()
+        : printed.toString();
     if (!socketInodes.has(sockInode) || path.includes("\0")) continue;
     const vfsIno = BigInt(m[3] as string);
     const hi = BigInt(m[4] as string);

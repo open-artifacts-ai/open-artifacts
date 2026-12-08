@@ -281,7 +281,7 @@ export function isOurFreehandHook(
  * the expanded session path in its persistent proxy key, preventing two
  * simultaneous sessions in the same cwd from sharing one proxy / bus identity.
  */
-function persistentFreehandEntry(
+export function persistentFreehandEntry(
   busBin: string[],
   args: string[],
   busHome?: string,

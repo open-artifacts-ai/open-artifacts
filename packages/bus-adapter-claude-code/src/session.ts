@@ -217,7 +217,21 @@ export function ancestorChain(pid: number): number[] {
     out.push(cur);
     let ppid: number;
     try {
-      ppid = Number(psField("ppid", cur));
+      // Linux exposes the parent in stat field 4. Avoid a chain of ps
+      // subprocesses inside the MCP request's attestation deadline.
+      let linuxParent: number | undefined;
+      if (process.platform === "linux") {
+        try {
+          const stat = readFileSync(`/proc/${cur}/stat`, "utf8");
+          linuxParent = Number(
+            stat
+              .slice(stat.lastIndexOf(")") + 1)
+              .trim()
+              .split(/\s+/)[1],
+          );
+        } catch {}
+      }
+      ppid = linuxParent ?? Number(psField("ppid", cur));
     } catch {
       break; // ps timed out: a shorter chain, not a thrown call
     }

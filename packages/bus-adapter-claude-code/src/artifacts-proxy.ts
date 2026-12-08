@@ -629,6 +629,14 @@ export async function resolveArtifactsLinkSession(
       ? (meta as Record<string, unknown>)
       : undefined;
 
+  // Shared plugin hosts already bind proofs on their session-specific bus
+  // connections. Their stdio server can be a descendant of another harness.
+  const plugin = env.OA_BUS_ARTIFACTS_PLUGIN;
+  if (plugin === "hermes" || plugin === "openclaw") {
+    deps.onKind?.(plugin);
+    return undefined;
+  }
+
   // 0. Check explicit harness `_meta` keys first (mirroring server `nativeSessionOf`).
   const hasAgyMeta =
     metaRec !== undefined &&
@@ -1052,7 +1060,10 @@ export class ArtifactsMcpProxy {
         const meta = "_meta" in params ? params._meta : undefined;
         const openCodeV2 = carriesOpenCodeSession(meta);
         const nativeHost =
-          link?.kind === "opencode" || link?.kind === "cyberstrike";
+          link?.kind === "opencode" ||
+          link?.kind === "cyberstrike" ||
+          link?.kind === "hermes" ||
+          link?.kind === "openclaw";
         const promote =
           token &&
           !link?.proof &&

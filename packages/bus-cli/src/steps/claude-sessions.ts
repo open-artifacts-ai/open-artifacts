@@ -6,6 +6,7 @@ import { type Ctx, tilde } from "../context.ts";
 import { ago } from "../copy.ts";
 import { claudeConfigFile } from "./claude-proof.ts";
 import { safeText } from "./claude-proof-check.ts";
+import { isProxy } from "./machine-proxy.ts";
 
 /**
  * #2688: which live Claude sessions are not linked, and why. A session is
@@ -105,6 +106,10 @@ function matching(servers: unknown, origin: string, sse = false): string[] {
   if (!isObj(servers)) return [];
   const names: string[] = [];
   for (const [name, e] of Object.entries(servers)) {
+    if (!sse && isObj(e) && isProxy(e, origin)) {
+      names.push(name);
+      continue;
+    }
     if (!isObj(e) || typeof e.url !== "string") continue;
     if (sse && e.type !== "sse") continue;
     try {

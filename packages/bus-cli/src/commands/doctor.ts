@@ -38,6 +38,7 @@ import {
   checkAdapters,
   codexProxyProblem,
   type Harness,
+  machineProxyStatus,
   opencodeProxyProblem,
   opencodeV1Configured,
   opencodeV2Configured,
@@ -373,6 +374,24 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "freehand",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
+    const proxy =
+      wiring[h] === "configured"
+        ? machineProxyStatus(h, {
+            home: ctx.userHome,
+            busHome: ctx.home,
+            env: ctx.env,
+            busBin: ctx.service.argv?.() ?? [],
+            hub,
+          })
+        : undefined;
+    if (proxy === "configured")
+      pass(`${h}: local machine MCP proxy configured.`);
+    if (proxy === "missing")
+      warn([
+        `${h}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,
+      ]);
+    if (proxy === "custom")
+      say(ctx, `${h}: Open Artifacts uses a custom connection.`);
     if (h === "antigravity") {
       const bad = agyProblem({
         home: ctx.userHome,
@@ -399,10 +418,25 @@ export async function doctor(ctx: Ctx): Promise<number> {
             busBin: ctx.service.argv?.() ?? [],
             ...(hub !== undefined ? { hub } : {}),
           };
-          for (const l of agyPagesState(agyEntryIo(deps), agyTargets(deps)))
+          const io = agyEntryIo(deps);
+          const lines = agyPagesState(io, agyTargets(deps));
+          if (io.machine && !lines.length)
+            warn(["Antigravity: the machine MCP proxy entry is missing."]);
+          for (const l of lines)
             if (l.state === "linked")
-              pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
-            else if (l.state === "pending") warn(c.agyPagesPending(l.name));
+              pass(
+                io.machine
+                  ? `Antigravity: ${safeText(l.name)} uses the local machine MCP proxy.`
+                  : c.agyPagesLinked(l.name, hostOf(l.origin), l.instance),
+              );
+            else if (l.state === "pending")
+              warn(
+                io.machine
+                  ? [
+                      `Antigravity: run ${ctx.busCmd} install to migrate ${safeText(l.name)} to the machine MCP proxy.`,
+                    ]
+                  : c.agyPagesPending(l.name),
+              );
             else warn(c.agyPagesLeft(l.note));
         } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
@@ -637,10 +671,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
         `${machineFile} is readable by other users; run chmod 600 ${machineFile}.`,
       ]);
     }
-    say(
-      ctx,
-      `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(m.hub)})`,
-    );
+    if (!m.open)
+      say(
+        ctx,
+        `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(m.hub)})`,
+      );
   }
   if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
     say(ctx, menubarLine(ctx));
