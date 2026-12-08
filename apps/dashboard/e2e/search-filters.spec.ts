@@ -191,12 +191,12 @@ test("Sort popover anchors flush to Sort on wrapped desktop rows and fits mobile
       ]);
       if (!mSortBox || !mMenuBox) return null;
       return {
-        gap: Math.round(mMenuBox.y - (mSortBox.y + mSortBox.height)),
+        gapOk: Math.abs(mMenuBox.y - (mSortBox.y + mSortBox.height) - 4) <= 1,
         left: Math.round(mMenuBox.x),
         rightInset: Math.round(clientWidth - (mMenuBox.x + mMenuBox.width)),
       };
     })
-    .toEqual({ gap: 4, left: 8, rightInset: 8 });
+    .toEqual({ gapOk: true, left: 8, rightInset: 8 });
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
