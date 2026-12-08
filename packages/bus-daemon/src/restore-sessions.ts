@@ -61,7 +61,7 @@ export function isRestorableKind(kind: string): kind is RestorableKind {
 }
 
 export function isStartableKind(kind: string): kind is StartableKind {
-  return kind === "opencode" || isRestorableKind(kind);
+  return kind === "opencode" || kind === "t3code" || isRestorableKind(kind);
 }
 
 /** Scope + lowercased role name key so restore shows one line per role. */

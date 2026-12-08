@@ -22,7 +22,8 @@ export type HarnessName =
   | "hermes"
   | "openclaw"
   | "antigravity"
-  | "freehand";
+  | "freehand"
+  | "t3code";
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -34,6 +35,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -47,6 +49,7 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -1504,7 +1507,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), or OpenCode (4).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

@@ -110,9 +110,18 @@ export function resolveNamespace(
       );
   const remoteUrl = (deps.gitRemote ?? gitRemote)(cwd);
   const root = (deps.gitRoot ?? gitRoot)(cwd);
+  // #4110: worktrees of a local repo without a remote share the parent repo's
+  // namespace via `git rev-parse --git-common-dir` when it resolves to `<repo>/.git`.
+  const common = root ? commonOf(cwd, cwd, deps) : null;
+  const commonRoot =
+    common && basename(common) === ".git" ? dirname(common) : null;
   let derived = namespaceFrom({
     remoteUrl,
-    gitRootName: root ? basename(root) : null,
+    gitRootName: commonRoot
+      ? basename(commonRoot)
+      : root
+        ? basename(root)
+        : null,
     cwd,
   });
   const source =

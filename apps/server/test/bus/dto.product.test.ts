@@ -30,6 +30,7 @@ describe("agent list app (agy S6)", () => {
     ["openclaw", "OpenClaw"],
     ["antigravity", "Antigravity"],
     ["freehand", "FreeHand"],
+    ["t3code", "T3 Code"],
   ])("a %s agent lists its app as %s", (kind, product) => {
     const d = agentDto(row(kind), true);
     expect(d).toMatchObject({ kind, product });

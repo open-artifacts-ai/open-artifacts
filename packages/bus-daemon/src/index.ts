@@ -93,6 +93,7 @@ import {
   type Attest,
   agyCommOf,
   attest,
+  attestT3Code,
   claudeProcStartOf,
   commOf,
   freehandSessionLockState,
@@ -225,6 +226,7 @@ import {
   readFreeHandSession,
   readFreeHandWebJson,
 } from "./liveness/freehand.ts";
+import { inspectT3CodeRuntime, t3codeHome } from "./liveness/t3code.ts";
 import {
   gitRecordRoot,
   type Namespace,
@@ -294,6 +296,10 @@ import {
   spawnExec,
 } from "./transports/opencode.ts";
 import { PiTransport } from "./transports/pi.ts";
+import {
+  createT3CodeTransport,
+  type T3CodeTransportDeps,
+} from "./transports/t3code.ts";
 import { runningVersion } from "./update/layout.ts";
 import { loginActive } from "./update/login-flag.ts";
 import { parseVersion } from "./update/policy.ts";
@@ -331,6 +337,7 @@ export * from "./instances.ts";
 export * from "./leads/templates.ts";
 export * from "./liveness/claude.ts";
 export * from "./liveness/freehand.ts";
+export * from "./liveness/t3code.ts";
 export * from "./namespace.ts";
 export * from "./namespaces.ts";
 export * from "./outbox.ts";
@@ -349,6 +356,7 @@ export * from "./transports/codex.ts";
 export * from "./transports/freehand.ts";
 export * from "./transports/opencode.ts";
 export * from "./transports/pi.ts";
+export * from "./transports/t3code.ts";
 export { ReleaseError, type ReleaseErrorCode } from "./update/errors.ts";
 export { type FetchedRelease, fetchRelease } from "./update/fetch.ts";
 export * from "./update/layout.ts";
@@ -608,6 +616,7 @@ export type DaemonDeps = {
     /** OS inspection seams for detached `freehand mcp _daemon` verification. */
     persistent?: FreeHandPersistentDeps;
   };
+  t3code?: T3CodeTransportDeps;
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
    * a connection (its hook says hello once, its MCP server per tool call).
@@ -1579,6 +1588,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const ag = deps.antigravity ?? {};
   const freehandT = createFreeHandTransport({
     ...(deps.freehand ?? {}),
+    log,
+  });
+  const t3codeT = createT3CodeTransport({
+    ...(deps.t3code ?? {}),
+    busHome: deps.t3code?.busHome ?? home(),
     log,
   });
   const agRunning = ag.isRunning ?? isRunning;
@@ -3635,6 +3649,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? Promise.resolve({ ok: false as const, reason: "queued" as const })
           : agyT.deliver(agent, mail),
       freehand: (agent, mail) => freehandT(agent, mail),
+      t3code: (agent, mail) => t3codeT(agent, mail),
       ...deps.transports,
     },
     onClosed: (a, closedBy) => {
@@ -4831,45 +4846,55 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ((h) =>
           h.kind === "codex"
             ? codexCheck.attest(h)
-            : attest(h, {
-                // The dir liveness reads: a session is attested where it is seen.
-                sessionsDir: claudeSessions.dir,
-                openSessions: openCodeSessionsFor,
-                ancestors:
-                  h.kind === "freehand"
-                    ? (deps.freehand?.ancestors ?? oc.ancestors)
-                    : oc.ancestors,
-                comm: oc.comm,
-                codex: codexCheck,
-                ...(deps.freehand?.freehandHome !== undefined
-                  ? { freehandHome: deps.freehand.freehandHome }
-                  : {}),
-                ...(deps.freehand?.sessionsDir !== undefined
-                  ? { freehandSessionsDir: deps.freehand.sessionsDir }
-                  : deps.freehand?.freehandHome !== undefined
-                    ? {
-                        freehandSessionsDir: freehandSessionsDir(
-                          deps.freehand.freehandHome,
-                        ),
-                      }
+            : h.kind === "t3code"
+              ? attestT3Code(h, {
+                  t3codeHome: deps.t3code?.t3codeHome,
+                  t3codeBusHome: deps.t3code?.busHome ?? home(),
+                  t3codeFetch: deps.t3code?.fetch,
+                  t3codeReadTimeoutMs: deps.t3code?.readTimeoutMs,
+                  ...(deps.t3code?.isRunning !== undefined
+                    ? { isRunning: deps.t3code.isRunning }
                     : {}),
-                ...(deps.freehand?.isRunning !== undefined
-                  ? { isRunning: deps.freehand.isRunning }
-                  : {}),
-                ...(deps.freehand?.procStart !== undefined
-                  ? { procStart: deps.freehand.procStart }
-                  : {}),
-                ...(deps.freehand?.lockHolder !== undefined
-                  ? { freehandLockHolder: deps.freehand.lockHolder }
-                  : {}),
-                ...(deps.freehand?.lockHolders !== undefined
-                  ? { freehandLockHolders: deps.freehand.lockHolders }
-                  : {}),
-                freehandPersistent: {
-                  busHome: home(),
-                  ...(deps.freehand?.persistent ?? {}),
-                },
-              }))
+                })
+              : attest(h, {
+                  // The dir liveness reads: a session is attested where it is seen.
+                  sessionsDir: claudeSessions.dir,
+                  openSessions: openCodeSessionsFor,
+                  ancestors:
+                    h.kind === "freehand"
+                      ? (deps.freehand?.ancestors ?? oc.ancestors)
+                      : oc.ancestors,
+                  comm: oc.comm,
+                  codex: codexCheck,
+                  ...(deps.freehand?.freehandHome !== undefined
+                    ? { freehandHome: deps.freehand.freehandHome }
+                    : {}),
+                  ...(deps.freehand?.sessionsDir !== undefined
+                    ? { freehandSessionsDir: deps.freehand.sessionsDir }
+                    : deps.freehand?.freehandHome !== undefined
+                      ? {
+                          freehandSessionsDir: freehandSessionsDir(
+                            deps.freehand.freehandHome,
+                          ),
+                        }
+                      : {}),
+                  ...(deps.freehand?.isRunning !== undefined
+                    ? { isRunning: deps.freehand.isRunning }
+                    : {}),
+                  ...(deps.freehand?.procStart !== undefined
+                    ? { procStart: deps.freehand.procStart }
+                    : {}),
+                  ...(deps.freehand?.lockHolder !== undefined
+                    ? { freehandLockHolder: deps.freehand.lockHolder }
+                    : {}),
+                  ...(deps.freehand?.lockHolders !== undefined
+                    ? { freehandLockHolders: deps.freehand.lockHolders }
+                    : {}),
+                  freehandPersistent: {
+                    busHome: home(),
+                    ...(deps.freehand?.persistent ?? {}),
+                  },
+                }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
       const admit = (check: Attest): HelloResult | { error: string } => {
@@ -4997,6 +5022,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             }
           }
         }
+        // A T3 Code thread reconnecting after T3 server restart moves to the new server PID.
+        if (
+          prev?.live &&
+          prev.kind === "t3code" &&
+          hello.kind === "t3code" &&
+          prev.pid !== pid
+        ) {
+          const t3Running = deps.t3code?.isRunning ?? isRunning;
+          const t3Runtime = inspectT3CodeRuntime(
+            deps.t3code?.t3codeHome ?? t3codeHome(),
+            { isRunning: t3Running },
+          );
+          if (
+            !t3Running(prev.pid) ||
+            (t3Runtime.state === "ok" && t3Runtime.runtime.pid === pid)
+          ) {
+            prev.pid = pid;
+          }
+        }
         if (prev?.live) {
           if (
             prev.kind !== hello.kind ||
@@ -5035,6 +5079,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             )
               renameFromAdapter(prev, hello.proposed_name, true);
             persistAgy();
+          }
+          if (prev.kind === "t3code" && check.title) {
+            const fitted = fitName(check.title, 64);
+            if (fitted) renameFromAdapter(prev, fitted, false);
           }
           return {
             bus_name: prev.busName,
@@ -5085,8 +5133,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ? (prev.sessionName ?? prev.proposedName)
                 : undefined))
             : undefined;
+        const t3Title =
+          hello.kind === "t3code" && check.title
+            ? fitName(check.title, 64) || undefined
+            : undefined;
         const proposedName =
-          codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
+          codexName ??
+          agyChosenName ??
+          t3Title ??
+          hello.proposed_name ??
+          hello.agent_ref;
         const adapterChoseName =
           hello.kind === "codex"
             ? codexNameChosen(prev, codexTitle) || hello.name_chosen === true
@@ -7218,6 +7274,29 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (closed) announceSessions();
   };
 
+  const syncT3Code = () => {
+    const t3Running = deps.t3code?.isRunning ?? isRunning;
+    const t3Runtime = inspectT3CodeRuntime(
+      deps.t3code?.t3codeHome ?? t3codeHome(),
+      { isRunning: t3Running },
+    );
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "t3code" || !a.live) continue;
+      const gone =
+        t3Runtime.state === "none" ||
+        t3Runtime.state === "dead_pid" ||
+        (t3Runtime.state === "ok" && t3Runtime.runtime.pid !== a.pid) ||
+        !t3Running(a.pid);
+      if (!gone) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      closed = true;
+      ev("agent_leave", agentFields(a, "process_gone"));
+    }
+    if (closed) announceSessions();
+  };
+
   const sync = () => {
     for (const [what, fn] of [
       ["claude", syncClaude],
@@ -7225,6 +7304,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       ["codex", syncCodex],
       ["antigravity", syncAntigravity],
       ["freehand", syncFreeHand],
+      ["t3code", syncT3Code],
     ] as const) {
       try {
         fn();

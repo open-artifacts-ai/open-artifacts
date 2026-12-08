@@ -13,6 +13,7 @@ import {
   claudeSessionsDir,
   isAgy,
   notASession,
+  parseT3CodeAgentRef,
   procStartOf,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
@@ -26,6 +27,7 @@ import {
   lockHoldersLinux,
   parseLsofLockedHolders,
 } from "./codex-attest.ts";
+import { home as defaultBusHome } from "./config.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
   defaultFreehandProcArgv,
@@ -42,6 +44,14 @@ import {
   readFreeHandWebJson,
   verifyFreehandPersistentDaemon,
 } from "./liveness/freehand.ts";
+import {
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  readT3CodeThread,
+  T3CODE_READ_TIMEOUT_MS,
+  type T3CodeFetch,
+  t3codeHome,
+} from "./liveness/t3code.ts";
 import {
   type AttachDeps,
   attachedTo,
@@ -86,6 +96,14 @@ export type AttestDeps = {
   freehandPersistent?: FreeHandPersistentDeps;
   /** Process liveness seam for tests; defaults to `isRunning`. */
   isRunning?: (pid: number) => boolean;
+  /** Override `$T3CODE_HOME` for T3 Code attestation. */
+  t3codeHome?: string;
+  /** Override `<OA_BUS_HOME>` for reading `t3code-token.json` during T3 Code attestation. */
+  t3codeBusHome?: string;
+  /** HTTP client seam for `t3_thread_read` attestation. */
+  t3codeFetch?: T3CodeFetch;
+  /** Timeout for `t3_thread_read` attestation (ms). */
+  t3codeReadTimeoutMs?: number;
 };
 
 /**
@@ -93,7 +111,14 @@ export type AttestDeps = {
  * `pid` is the session's process when it is not the adapter (Claude's MCP server).
  */
 export type Attest =
-  | { ok: true; cwd?: string; pid?: number; linkOnly?: true; webHosted?: true }
+  | {
+      ok: true;
+      cwd?: string;
+      pid?: number;
+      title?: string;
+      linkOnly?: true;
+      webHosted?: true;
+    }
   | { ok: false; reason: string };
 
 let defaultCodex: CodexAttestor | undefined;
@@ -137,7 +162,141 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
       return defaultCodex.attestNow(hello);
     case "freehand":
       return attestFreeHand(hello, deps);
+    case "t3code":
+      return attestT3CodeSync(hello, deps);
   }
+}
+
+const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
+
+/**
+ * Synchronous pre-check for T3 Code attestation: verifies `agent_ref` shape
+ * (`t3code:<threadId>`), optional metadata consistency, and a live, valid
+ * `<T3CODE_HOME>/userdata/server-runtime.json` (no TTY required).
+ */
+export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+    };
+  }
+  if (
+    hello.t3code?.thread_id !== undefined &&
+    hello.t3code.thread_id !== threadId
+  ) {
+    return { ok: false, reason: "T3 Code hello thread_id mismatch" };
+  }
+  if (
+    hello.attest.session_id !== undefined &&
+    hello.attest.session_id !== threadId &&
+    hello.attest.session_id !== hello.agent_ref
+  ) {
+    return { ok: false, reason: "T3 Code hello session_id mismatch" };
+  }
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3CodeRuntime(t3Home, {
+    isRunning: deps.isRunning ?? isRunning,
+  });
+  if (runtime.state === "none") {
+    return {
+      ok: false,
+      reason: "T3 Code server is not running (missing server-runtime.json)",
+    };
+  }
+  if (runtime.state === "dead_pid") {
+    return {
+      ok: false,
+      reason: `T3 Code server process ${runtime.runtime.pid} is not running`,
+    };
+  }
+  if (runtime.state === "invalid") {
+    return { ok: false, reason: runtime.reason };
+  }
+  return { ok: true, pid: runtime.runtime.pid };
+}
+
+/**
+ * Full async T3 Code attestation: verifies the live T3 server PID from
+ * `server-runtime.json`, reads the mode-`0600` bearer token, and proves the
+ * thread exists and is live via `t3_thread_read` (also returning its title and
+ * cwd/worktreePath when provided). No TTY required.
+ */
+export async function attestT3Code(
+  hello: Hello,
+  deps: AttestDeps = {},
+): Promise<Attest> {
+  const pre = attestT3CodeSync(hello, deps);
+  if (!pre.ok) return pre;
+
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+    };
+  }
+
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3CodeRuntime(t3Home, {
+    isRunning: deps.isRunning ?? isRunning,
+  });
+  if (runtime.state !== "ok") {
+    return { ok: false, reason: "T3 Code server is not running" };
+  }
+
+  const busHomeDir = deps.t3codeBusHome ?? defaultBusHome();
+  const tokenInfo = inspectT3CodeToken(busHomeDir);
+  if (tokenInfo.state !== "ok") {
+    return {
+      ok: false,
+      reason:
+        tokenInfo.state === "none"
+          ? "T3 Code session token is missing; run 'oa-bus install'"
+          : tokenInfo.reason,
+    };
+  }
+
+  const read = await readT3CodeThread({
+    runtime: runtime.runtime,
+    token: tokenInfo.record.token,
+    threadId,
+    timeoutMs: deps.t3codeReadTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
+    fetch: deps.t3codeFetch,
+  });
+  if (!read.ok) {
+    if (read.kind === "unauthorized") {
+      return {
+        ok: false,
+        reason: "T3 Code session token was rejected; run 'oa-bus install'",
+      };
+    }
+    if (read.kind === "not_found") {
+      return { ok: false, reason: "T3 Code thread was not found" };
+    }
+    return {
+      ok: false,
+      reason: `could not verify T3 Code thread via t3_thread_read: ${read.message}`,
+    };
+  }
+
+  if (
+    read.thread.status &&
+    CLOSED_T3_STATUSES.has(read.thread.status.toLowerCase())
+  ) {
+    return {
+      ok: false,
+      reason: `T3 Code thread is ${read.thread.status}`,
+    };
+  }
+
+  return {
+    ok: true,
+    pid: runtime.runtime.pid,
+    ...(read.thread.cwd ? { cwd: read.thread.cwd } : {}),
+    ...(read.thread.title ? { title: read.thread.title } : {}),
+  };
 }
 
 export type FreeHandSessionLockState =

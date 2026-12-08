@@ -127,6 +127,7 @@ const PRODUCTS: Record<string, string> = {
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 
 /** The longest hub kind token a comment author carries. */

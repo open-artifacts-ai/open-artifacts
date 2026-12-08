@@ -1149,8 +1149,10 @@ type Identity = {
   ref: string;
   cwd: string;
   name: string;
-  kind: "pi" | "omp";
+  kind: "pi" | "omp" | "t3code";
   nameChosen: boolean;
+  t3codeThreadId?: string;
+  t3codeProvider?: "pi" | "omp";
 };
 type Link = {
   ref: string;
@@ -1356,8 +1358,24 @@ function open(
           "link",
           "link_origin",
         ],
-        bind_token: bindTokens.get(id.ref),
-        attest: start ? { proc_start: start } : {},
+        bind_token: id.kind === "t3code" ? undefined : bindTokens.get(id.ref),
+        attest:
+          id.kind === "t3code" && id.t3codeThreadId
+            ? {
+                session_id: id.t3codeThreadId,
+                ...(start ? { proc_start: start } : {}),
+              }
+            : start
+              ? { proc_start: start }
+              : {},
+        ...(id.kind === "t3code" && id.t3codeThreadId
+          ? {
+              t3code: {
+                thread_id: id.t3codeThreadId,
+                ...(id.t3codeProvider ? { provider: id.t3codeProvider } : {}),
+              },
+            }
+          : {}),
       }),
     );
   });
@@ -2186,8 +2204,34 @@ export default function oaBus(pi: Pi): void {
     return link;
   };
 
+  const t3ThreadId = (): string | undefined => {
+    const raw = process.env.T3CODE_THREAD_ID?.trim();
+    if (
+      !raw ||
+      raw === "." ||
+      raw === ".." ||
+      !/^[A-Za-z0-9_.-]{1,121}$/.test(raw)
+    )
+      return undefined;
+    return raw;
+  };
+
   const identityOf = (ctx: Ctx): Identity => {
-    const kind = ctx.agent !== undefined ? "omp" : "pi";
+    const baseKind = ctx.agent !== undefined ? "omp" : "pi";
+    const t3Id = t3ThreadId();
+    if (t3Id) {
+      const name = nameOf(ctx.sessionManager.getSessionName?.(), "");
+      return {
+        ref: `t3code:${t3Id}`,
+        cwd: ctx.cwd,
+        name: name || "t3code",
+        kind: "t3code",
+        nameChosen: false,
+        t3codeThreadId: t3Id,
+        t3codeProvider: baseKind,
+      };
+    }
+    const kind = baseKind;
     const ref = ctx.sessionManager.getSessionId();
     const name = nameOf(ctx.sessionManager.getSessionName?.(), "");
     return {

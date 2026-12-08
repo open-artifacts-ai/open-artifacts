@@ -22,6 +22,7 @@ const FILES = [
   "opencode-v1-mcp-origin.json",
   "codex-mcp-entry.json",
   "codex-oa-entries.json",
+  "t3code-token.json",
   "revoked",
   "update.json",
   // The rescue shim the service runs (#2552): written only by an install.
@@ -38,6 +39,7 @@ const FILES = [
 /** Leftovers of an interrupted atomic write or socket close. */
 const TEMP = [
   /^\.machine\.json\.[0-9a-f]+\.tmp$/,
+  /^\.t3code-token\.json\.\d+\.[0-9a-f]+\.tmp$/,
   /^(install|sent|claude-held(\.injected)?|opencode-uncertain)\.json\.\d+\.tmp$/,
   // The adapters' atomic writes: <file>.<pid>.<hex>.tmp.
   /^install\.json\.\d+\.[0-9a-f]+\.tmp$/,

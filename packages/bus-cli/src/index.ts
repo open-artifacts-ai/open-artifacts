@@ -8,7 +8,8 @@ export type Harness =
   | "codex"
   | "pi"
   | "antigravity"
-  | "freehand";
+  | "freehand"
+  | "t3code";
 export type Command = (
   | {
       cmd: "install";
@@ -139,6 +140,7 @@ const HARNESSES = [
   "pi",
   "antigravity",
   "freehand",
+  "t3code",
 ];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
 const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> <dir>, or link list`;
@@ -250,7 +252,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|open-artifacts>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -465,7 +467,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         throw new Error("--instance only applies to oa-bus mcp open-artifacts");
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|open-artifacts>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
         );
       return { cmd, harness: harness as Harness };
     }

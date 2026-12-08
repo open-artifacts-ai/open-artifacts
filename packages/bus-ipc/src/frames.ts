@@ -192,6 +192,17 @@ export const Hello = z.object({
       turn_id: z.string().min(1).max(256).optional(),
     })
     .optional(),
+  /**
+   * #4110: T3 Code thread identity when a provider runtime runs inside T3 Code
+   * (`T3CODE_THREAD_ID`). Optional: other kinds never send it.
+   */
+  t3code: z
+    .object({
+      thread_id: AGENT_REF,
+      /** Underlying provider runtime (e.g. "claude-code", "codex", "pi", "antigravity"). */
+      provider: z.string().min(1).max(64).optional(),
+    })
+    .optional(),
 });
 export type Hello = z.infer<typeof Hello>;
 
@@ -370,10 +381,11 @@ export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
 export type RestorableKind = z.infer<typeof RestorableKindSchema>;
 
-/** OpenCode launch names are persisted for reconnect, without offering terminal restore. */
+/** OpenCode and T3 Code launch names are persisted for reconnect, without offering terminal restore. */
 export const StartableKindSchema = z.enum([
   ...RestorableKindSchema.options,
   "opencode",
+  "t3code",
 ]);
 export type StartableKind = z.infer<typeof StartableKindSchema>;
 
@@ -404,7 +416,9 @@ export const RegisterLaunchRequest = z
     /** Required when `mode === "replace"`: the saved session ref to take over. */
     replaces_ref: AGENT_REF.optional(),
   })
-  .refine((r) => r.mode === "start" || r.kind !== "opencode");
+  .refine(
+    (r) => r.mode === "start" || (r.kind !== "opencode" && r.kind !== "t3code"),
+  );
 export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
 
 /**

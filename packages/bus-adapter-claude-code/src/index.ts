@@ -105,4 +105,17 @@ export {
   socketDirProblem,
   unsafeSocketDir,
 } from "./socket-path.ts";
+export {
+  detectT3CodeThread,
+  parseT3CodeAgentRef,
+  parseT3CodeThreadId,
+  resolveT3CodeHome,
+  T3CODE_REF_PREFIX,
+  T3CODE_THREAD_ENV,
+  type T3CodeDetectedThread,
+  type T3CodeServerDeps,
+  t3codeAgentRef,
+  t3codeHello,
+  t3codeServer,
+} from "./t3code.ts";
 export { callTool, TOOLS, type ToolResult } from "./tools.ts";

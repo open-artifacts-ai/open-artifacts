@@ -204,6 +204,7 @@ async function harnessesStep(
     assets: readAssets(),
     which: ctx.which,
     exec: ctx.exec,
+    fetch: ctx.fetch,
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });

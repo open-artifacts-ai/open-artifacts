@@ -11,6 +11,7 @@ export const AGENT_KINDS = [
   "codex",
   "antigravity",
   "freehand",
+  "t3code",
 ] as const;
 export const AgentKindSchema = z.enum(AGENT_KINDS);
 export type AgentKind = z.infer<typeof AgentKindSchema>;

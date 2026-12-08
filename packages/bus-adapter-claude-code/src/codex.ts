@@ -15,6 +15,7 @@ import {
   SPAWNED_SOURCES,
 } from "@oa/bus-ipc";
 import { busHome } from "./session.ts";
+import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
 import { callTool, TOOLS, type ToolResult } from "./tools.ts";
 
 /** Codex sets this on every tools/call, next to `threadId` and `callId`; the model does not control it. */
@@ -157,6 +158,8 @@ export type CodexDeps = {
   pid?: number;
   ppid?: number;
   busHome?: string;
+  env?: () => Record<string, string | undefined>;
+  cwd?: () => string;
 };
 
 /**
@@ -184,16 +187,37 @@ export function codexServer(deps: CodexDeps): Server {
   }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     try {
-      const call = codexCall(req.params._meta);
-      if ("refuse" in call) return refused(call.refuse);
-      const hello = codexHello(call, pid, ppid);
-      if (!hello) return refused(NO_IDENTITY);
-      // Pinned only by a call whose hello is valid: a bad first call claims nothing.
-      thread ??= call.threadId;
-      if (call.threadId !== thread)
-        return refused(
-          `oa-bus: this Open Artifacts bus server belongs to Codex thread ${thread}, not ${call.threadId}.`,
-        );
+      const env = (deps.env ?? (() => process.env))();
+      const t3 = detectT3CodeThread(env);
+      let hello: Hello | undefined;
+      if (t3) {
+        // Still refuse Codex subagents running inside a T3 Code thread.
+        const maybeCodex = codexCall(req.params._meta);
+        if ("refuse" in maybeCodex && maybeCodex.refuse === SUBAGENT_REFUSAL)
+          return refused(SUBAGENT_REFUSAL);
+        const cwd =
+          !("refuse" in maybeCodex) && maybeCodex.cwd
+            ? maybeCodex.cwd
+            : (deps.cwd ?? (() => process.cwd()))();
+        hello = t3codeHello({
+          threadId: t3.threadId,
+          pid,
+          cwd,
+          provider: "codex",
+        });
+        if (!hello) return refused(NO_IDENTITY);
+      } else {
+        const call = codexCall(req.params._meta);
+        if ("refuse" in call) return refused(call.refuse);
+        hello = codexHello(call, pid, ppid);
+        if (!hello) return refused(NO_IDENTITY);
+        // Pinned only by a call whose hello is valid: a bad first call claims nothing.
+        thread ??= call.threadId;
+        if (call.threadId !== thread)
+          return refused(
+            `oa-bus: this Open Artifacts bus server belongs to Codex thread ${thread}, not ${call.threadId}.`,
+          );
+      }
       let client: DaemonClient;
       try {
         client = await deps.connect(hello);

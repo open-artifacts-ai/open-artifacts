@@ -87,6 +87,7 @@ import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
+import { inspectT3Code } from "../steps/t3code.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
@@ -371,6 +372,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "openclaw",
     "antigravity",
     "freehand",
+    "t3code",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
     let version: string | undefined;
@@ -540,6 +542,58 @@ export async function doctor(ctx: Ctx): Promise<number> {
             "FreeHand has no active inbox: 1 session and no live web.json (inbound mail will be held until FreeHand runs).",
           ]);
         }
+      }
+      continue;
+    } else if (h === "t3code") {
+      const t3 = await inspectT3Code({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        which: ctx.which,
+        fetch: ctx.fetch,
+      });
+      if (t3.token.state === "ok") {
+        pass(c.wired(h));
+      } else if (t3.token.state === "open") {
+        fail([
+          `T3 Code token ${tilde(ctx, t3.token.path)} must have mode 0600. Run chmod 600 on it.`,
+        ]);
+      } else if (t3.token.state === "invalid") {
+        fail([
+          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install.`,
+        ]);
+      } else {
+        fail(c.notWired(h));
+      }
+
+      if (t3.runtime.state === "ok") {
+        pass(
+          `T3 Code server reachable at ${t3.runtime.runtime.origin} (PID ${t3.runtime.runtime.pid}).`,
+        );
+      } else if (t3.runtime.state === "dead_pid") {
+        warn([
+          `T3 Code server-runtime.json points to dead PID ${t3.runtime.runtime.pid}. Restart T3 Code to wake threads.`,
+        ]);
+      } else if (t3.runtime.state === "invalid") {
+        fail([
+          `T3 Code runtime ${tilde(ctx, t3.runtime.path)} is invalid: ${t3.runtime.reason}.`,
+        ]);
+      } else {
+        warn([
+          `T3 Code server is not running (no ${tilde(ctx, t3.runtime.path)}). Start T3 Code to wake threads.`,
+        ]);
+      }
+
+      if (t3.mcpAuth?.state === "ok") {
+        pass(
+          `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
+        );
+      } else if (t3.mcpAuth?.state === "unauthorized") {
+        fail([
+          `T3 Code bearer token was rejected by ${t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code"}. Run ${ctx.busCmd} install to re-issue.`,
+        ]);
+      } else if (t3.mcpAuth?.state === "unreachable") {
+        warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
       }
       continue;
     }
