@@ -144,6 +144,7 @@ for (const [viewer, fixture, extra, mayPick] of VIEWERS) {
     }
     await expect(empty).toBeEnabled();
     await empty.click();
+    await card.getByRole("button", { name: "Weigh in: C" }).click();
     // The empty option gains the viewer's face and name; the other two do not move.
     await expect(
       row(card, "c").locator("[data-option-faces] [data-avatar]"),

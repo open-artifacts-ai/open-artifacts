@@ -7,6 +7,8 @@
   cursor: pointer;
 }
 .pass-box {
+  flex: 0 0 100%;
+  width: 100%;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
   border-radius: 10px;

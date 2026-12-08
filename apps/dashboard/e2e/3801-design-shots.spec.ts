@@ -111,10 +111,10 @@ for (const w of [1280, 720, 390]) {
             link.evaluate((e) => e.getBoundingClientRect().top),
           ]);
           expect(linkTop).toBeGreaterThan(optBottom);
-          // One click commits: no "Weigh in" button is drawn.
+          // Two-step confirm (#3795): quiet "Weigh in" button sits beside "I'll decide this" in the footer.
           await expect(
-            card.getByRole("button", { name: /^Weigh in/ }),
-          ).toHaveCount(0);
+            card.getByRole("button", { name: "Weigh in", exact: true }),
+          ).toBeDisabled();
         } else {
           await expect(link).toHaveCount(0);
         }

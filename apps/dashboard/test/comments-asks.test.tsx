@@ -1216,7 +1216,7 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("#3795: behind comments.ask_cards_v2, a person weighing in never sees the decision action, before or after their pick", async () => {
+  it("#3795: behind comments.ask_cards_v2, a person weighing in marks an option then confirms with 'Weigh in: A' and never sees the decision action", async () => {
     enableAskCardsV2();
     let picks = [pick(priya, "b")];
     let sent: unknown = null;
@@ -1243,16 +1243,33 @@ describe("#2381 deciders on the card", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    await within(c).findByText("Maya decides; you can weigh in");
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-decider]")?.textContent).toContain(
+        "Maya decides",
+      ),
+    );
     const noDecisionAction = () => {
       expect(
         within(c).queryByRole("button", { name: "Decide: my own answer" }),
       ).toBeNull();
+      expect(within(c).queryByRole("button", { name: /^Decide/ })).toBeNull();
       expect(within(c).queryByText(/Something else/)).toBeNull();
       expect(c.querySelector("[data-own-words-box]")).toBeNull();
     };
     noDecisionAction();
+    // Before selecting an option, "Weigh in" is shown disabled under the options.
+    const weighBtn0 = within(c).getByRole("button", { name: "Weigh in" });
+    expect(weighBtn0).toBeDisabled();
+    // Selecting option A marks it without sending.
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    expect(sent).toBeNull();
+    expect(
+      within(c).getByRole("button", { name: /List only/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const weighConfirm = within(c).getByRole("button", { name: "Weigh in: A" });
+    expect(weighConfirm).toBeEnabled();
+    // Confirming commits the weigh-in.
+    fireEvent.click(weighConfirm);
     await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
     await waitFor(() =>
       expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
@@ -1261,6 +1278,53 @@ describe("#2381 deciders on the card", () => {
     );
     expect(within(c).queryByText(/decided/)).toBeNull();
     noDecisionAction();
+  });
+
+  it("#3795 + #3803: behind comments.ask_cards_v2, decider marks an option then clicks 'Decide: B', recommended gets green outline, and Something else is a muted dashed row", async () => {
+    enableAskCardsV2();
+    let sent: unknown = null;
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          picks: [pick(sam, "a")],
+        },
+      ),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const decide0 = await within(c).findByRole("button", { name: "Decide" });
+    expect(decide0).toBeDisabled();
+    // Recommended option (B: Side by side) has a green outline while unselected.
+    const recBtn = within(c).getByRole("button", { name: /Side by side/ });
+    expect(recBtn).toHaveAttribute("data-recommended-outline");
+    expect(recBtn.className).toContain("border-[var(--oa-success-fg)]");
+    // "Something else…" is a muted dashed row with regular font weight, not bold.
+    const ownBtn = within(c).getByRole("button", { name: "Something else…" });
+    expect(ownBtn).toHaveAttribute("data-own-dashed");
+    expect(ownBtn.className).toContain("border-dashed");
+    expect(ownBtn.className).toContain("font-normal");
+    expect(ownBtn.querySelector("b")).toBeNull();
+    // Clicking option B marks it without sending; confirm button becomes "Decide: B".
+    fireEvent.click(recBtn);
+    expect(sent).toBeNull();
+    expect(recBtn).toHaveAttribute("aria-pressed", "true");
+    const decideB = within(c).getByRole("button", { name: "Decide: B" });
+    expect(decideB).toBeEnabled();
+    fireEvent.click(decideB);
+    await waitFor(() => expect(sent).toEqual({ optionId: "b" }));
   });
 
   it("#3795: behind comments.ask_cards_v2, a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
@@ -1961,7 +2025,7 @@ describe("#2381 deciders on the card", () => {
         expect(names("b")).toBe("Picked by Dana (guest)");
       });
 
-  it("#3800: clicking an empty option as a weigher behind comments.ask_cards_v2 adds picker face and accessible name", async () => {
+  it("#3800: selecting an empty bar row and confirming as a weigher behind comments.ask_cards_v2 adds picker face and accessible name", async () => {
     enableAskCardsV2();
     const lee = person("lee", "Lee");
     const dana = person("dana", "Dana");
@@ -2003,6 +2067,14 @@ describe("#2381 deciders on the card", () => {
     await waitFor(() =>
       expect(c.querySelectorAll("[data-option-faces]").length).toBe(2),
     );
+    // Bar rows replace full option buttons; tally count sits in who-box and footer note sits below.
+    expect(c.querySelectorAll("[data-option-barrow]").length).toBe(3);
+    expect(c.querySelector("[data-ask-bars-count]")?.textContent).toBe(
+      "5 of 6 weighed in",
+    );
+    expect(c.querySelector("[data-ask-tally]")?.textContent).toBe(
+      "The tally decides nothing. Zed picks.",
+    );
     const emptyOption = c.querySelector<HTMLButtonElement>('[data-option="c"]');
     expect(emptyOption).not.toBeNull();
     expect(emptyOption?.disabled).toBe(false);
@@ -2010,6 +2082,11 @@ describe("#2381 deciders on the card", () => {
       emptyOption?.closest("li")?.querySelector("[data-option-faces]"),
     ).toBeNull();
     fireEvent.click(emptyOption as HTMLButtonElement);
+    // Selecting marks the bar row without committing until "Weigh in: C" is clicked.
+    expect(
+      emptyOption?.closest("li")?.querySelector("[data-option-faces]"),
+    ).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: C" }));
     await waitFor(() =>
       expect(
         c
@@ -2261,6 +2338,89 @@ describe("#2381 deciders on the card", () => {
       expect(foot.textContent).not.toContain(clockTime(deliveryAt));
     });
   }
+
+  it("#3797: behind comments.ask_cards_v2, own-words delivered footer says the agent was told and reads the text", async () => {
+    enableAskCardsV2();
+    serveThreads(() => {
+      const t = askThread(
+        {},
+        {
+          to: [me],
+          decider: me,
+          role: "decide",
+          closed: true,
+          answer: {
+            by: me,
+            at: answerAt,
+            typed: true,
+            yes: false,
+            ownWords: { text: "Ideas 1 + 3 + 5" },
+          },
+          answerDelivery: { state: "delivered", at: deliveryAt },
+        },
+      );
+      return [
+        {
+          ...t,
+          comments: [
+            {
+              ...t.comments[0],
+              author: {
+                kind: "agent",
+                id: "a-prod",
+                name: "OA Product",
+                me: false,
+              },
+            },
+          ],
+        },
+      ];
+    });
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const foot = await waitFor(() => {
+      const el = c.querySelector("[data-ask-decided-foot]");
+      if (!el) throw new Error("missing decided footer");
+      return el as HTMLElement;
+    });
+    expect(foot.textContent).toBe(
+      `Decided ${decidedClock}. OA Product was told and reads the text.`,
+    );
+  });
+
+  it("#3772: why sits inside recommended option in muted text, hides when decided, and option detail never truncates literal ⋯", async () => {
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread(
+        {},
+        {
+          options: [
+            {
+              id: "a",
+              label: "Keep six rows",
+              detail:
+                "All six table rows, including moving Resolve and ⋯ to the thread header",
+            },
+            { id: "b", label: "Trim to three", detail: "Shorter table" },
+          ],
+          recommended: { optionId: "a", why: "Keeps every row visible." },
+          to: [me],
+          decider: me,
+          role: "decide",
+          picks: [],
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const rec = await within(c).findByRole("button", {
+      name: /Keep six rows/,
+    });
+    expect(rec).toHaveTextContent("Why: Keeps every row visible.");
+    const detailSpan = within(rec).getByText(/moving Resolve and ⋯/);
+    expect(detailSpan.className).not.toContain("truncate");
+    expect(detailSpan.className).not.toContain("line-clamp");
+  });
 
   it("#3797: flag OFF (default prod) preserves legacy decided-ask fold bar and Reply link", async () => {
     serveThreads(() => [
@@ -3850,11 +4010,35 @@ describe("#2344 the comment body on an ask", () => {
       expect(b.querySelector("a")).toBeNull();
   });
   it("hides the body when it only repeats the question", async () => {
-    serveThreads(() => [withBody("Decision: **WHICH** layout!")]);
+    serveThreads(() => [withBody("**WHICH** layout!")]);
     mount(viewerPath(OWNED));
     const c = await col();
     await within(c).findByText("Which layout?");
     expect(c.querySelector("[data-ask-body]")).toBeNull();
+  });
+  it("#3777: shows comment body text that adds words to the question", async () => {
+    serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    const body = c.querySelector("[data-ask-body]");
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toBe("Which layout? Check mobile widths first.");
+  });
+  it("#3777: shows edited ask body when revision appends words after the question", async () => {
+    serveThreads(() => [
+      withBody(
+        "Use the new opening runbook? (revised)",
+        {},
+        { question: "Use the new opening runbook?" },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Use the new opening runbook?");
+    const body = c.querySelector("[data-ask-body]");
+    expect(body).not.toBeNull();
+    expect(body?.textContent).toBe("Use the new opening runbook? (revised)");
   });
   it("hides the body when empty", async () => {
     serveThreads(() => [withBody("")]);

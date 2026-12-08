@@ -82,9 +82,6 @@ for (const w of [1280, 720, 390]) {
       await expect(mine.locator("[data-ask-decided-foot]")).toHaveText(
         "Decided 12:00.",
       );
-      await expect(
-        mine.getByText("You answered in your own words"),
-      ).toBeVisible();
       const change = mine.getByRole("button", { name: "Change", exact: true });
       await expect(change).toBeVisible();
       await expect(change).toHaveCSS("text-decoration-line", "underline");
