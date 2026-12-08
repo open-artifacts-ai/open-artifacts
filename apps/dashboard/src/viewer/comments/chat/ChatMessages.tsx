@@ -62,6 +62,21 @@ export function ChatMessages({
   sendSeq?: number;
 }) {
   const byId = new Map(messages.map((m) => [m.id, m]));
+  // #3833 / Q4sDbMHTGRbFn2LC / Z14syeBvxdvafFXc ("On the reply"):
+  // Answered page-code messages fold into a single `.re` quote above the agent's
+  // reply rather than rendering a separate row; unanswered ones stay visible.
+  const answeredPageIds = new Set<string>();
+  for (const m of messages) {
+    if (m.author.kind !== "agent" || !m.inReplyTo) continue;
+    const target = byId.get(m.inReplyTo);
+    if (
+      target?.author.kind === "page" &&
+      (target.text || target.data !== undefined)
+    ) {
+      answeredPageIds.add(target.id);
+    }
+  }
+  const pagePrefix = ownerName ? `Page, for ${ownerName}` : "Page";
   const logRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
   const pinnedRef = useRef(true);
@@ -173,6 +188,7 @@ export function ChatMessages({
   return (
     <div ref={logRef} role="log" aria-label="Messages" className="chat-log">
       {messages.map((m) => {
+        if (m.author.kind === "page" && answeredPageIds.has(m.id)) return null;
         const own = Boolean(
           viewerId &&
             m.author.kind === "user" &&
@@ -182,27 +198,25 @@ export function ChatMessages({
         const label = own
           ? "You"
           : m.author.kind === "page"
-            ? `Page, for ${ownerName}`
+            ? pagePrefix
             : m.author.name;
         const replied = m.inReplyTo ? byId.get(m.inReplyTo) : undefined;
+        const repliedPage =
+          m.author.kind === "agent" &&
+          replied?.author.kind === "page" &&
+          (replied.text || replied.data !== undefined)
+            ? replied
+            : undefined;
+        const pageQuote = repliedPage
+          ? repliedPage.text
+            ? `${pagePrefix}: ${repliedPage.text}`
+            : pagePrefix
+          : null;
+        const bodyText = m.text || (m.done ? "Handled without a reply." : "");
         if (!own && m.author.kind !== "agent")
           return (
             <article key={m.id} className="min-w-0 [overflow-wrap:anywhere]">
-              <strong>{label}</strong>
-              {replied?.text && (
-                <blockquote className="border-l-2 pl-2 text-muted-foreground">
-                  {replied.text}
-                </blockquote>
-              )}
-              {replied?.pictures?.map((p, index) => (
-                <a
-                  className="block underline"
-                  key={p.id}
-                  href={R.chatPicture(artifactId, p.id)}
-                >
-                  View referenced photo {index + 1}
-                </a>
-              ))}
+              <strong className="block">{label}</strong>
               {m.pictures?.map((p, index) => (
                 <a key={p.id} href={R.chatPicture(artifactId, p.id)}>
                   <img
@@ -212,9 +226,9 @@ export function ChatMessages({
                   />
                 </a>
               ))}
-              <p className="whitespace-pre-wrap">
-                {m.text || (m.done ? "Handled without a reply." : "")}
-              </p>
+              {bodyText && (
+                <p className="m-0 whitespace-pre-wrap">{bodyText}</p>
+              )}
               {m.suggestedByPage && <small>suggested by the page</small>}
             </article>
           );
@@ -224,20 +238,26 @@ export function ChatMessages({
             className={`b ${own ? "me" : "ag"} min-w-0 [overflow-wrap:anywhere]`}
           >
             <small>{label}</small>
-            {replied?.text && (
-              <blockquote className="border-l-2 pl-2 text-muted-foreground">
-                {replied.text}
-              </blockquote>
-            )}
-            {replied?.pictures?.map((p, index) => (
-              <a
-                className="block underline"
-                key={p.id}
-                href={R.chatPicture(artifactId, p.id)}
-              >
-                View referenced photo {index + 1}
-              </a>
-            ))}
+            {repliedPage &&
+              pageQuote &&
+              (repliedPage.data !== undefined ? (
+                <details className="re">
+                  <summary>{pageQuote}</summary>
+                  <pre>{JSON.stringify(repliedPage.data, null, 2)}</pre>
+                </details>
+              ) : (
+                <blockquote className="re">{pageQuote}</blockquote>
+              ))}
+            {m.author.kind === "agent" &&
+              replied?.pictures?.map((p, index) => (
+                <a
+                  className="block underline"
+                  key={p.id}
+                  href={R.chatPicture(artifactId, p.id)}
+                >
+                  View referenced photo {index + 1}
+                </a>
+              ))}
             {m.pictures?.map((p, index) => (
               <a
                 key={p.id}
@@ -251,9 +271,7 @@ export function ChatMessages({
                 />
               </a>
             ))}
-            <p className="whitespace-pre-wrap">
-              {m.text || (m.done ? "Handled without a reply." : "")}
-            </p>
+            {bodyText && <div className="whitespace-pre-wrap">{bodyText}</div>}
             {m.suggestedByPage && <small>suggested by the page</small>}
           </div>
         );

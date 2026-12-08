@@ -63,7 +63,125 @@ it("opens a chat-only page for a viewer and preserves authorship and wordless re
   expect(
     screen.getByRole("link", { name: "View referenced photo 1" }),
   ).toHaveAttribute("href", R.chatPicture(artifact.id, "meal"));
-  expect(screen.getAllByText("Hello")).toHaveLength(2);
+  // #3833: agent replies to person messages must not re-quote the person's text.
+  expect(screen.getAllByText("Hello")).toHaveLength(1);
+});
+
+it("does not quote person messages on agent replies, quotes answered page-code messages once via .re, and adds no blank margin between sender and text (#3833)", async () => {
+  const meId = fixtures.me.user.id;
+  server.use(
+    http.get(`*${R.artifact(artifact.id)}`, () =>
+      HttpResponse.json({
+        ...artifact,
+        comments: true,
+        chat: true,
+        access: "owner",
+        owner: { ...artifact.owner, id: meId, name: "Leo" },
+      }),
+    ),
+    http.get(`*${R.chat(artifact.id)}`, () =>
+      HttpResponse.json({
+        agent: "Cycling Coach",
+        answering: true,
+        unread: null,
+        messages: [
+          {
+            ...note,
+            id: "pg-1",
+            author: { kind: "page", id: null, name: "page" },
+            text: "Ride logged: Tue · Threshold 2×20, TSS 92",
+            data: { type: "ride_logged", tss: 92 },
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "ag-1",
+            author: { kind: "agent", id: "session", name: "Cycling Coach" },
+            inReplyTo: "pg-1",
+            text: "Logged. Best second interval this block.",
+            done: true,
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "me-1",
+            author: { kind: "user", id: meId, name: "Leo" },
+            text: "Thursday feels like too much. Can I swap it?",
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "ag-2",
+            author: { kind: "agent", id: "session", name: "Cycling Coach" },
+            inReplyTo: "me-1",
+            text: "Moved VO2 5×4 to Saturday.",
+            done: true,
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "pg-2",
+            author: { kind: "page", id: null, name: "page" },
+            text: "Plan next week",
+            suggestedByPage: false,
+          },
+          {
+            ...note,
+            id: "ag-3",
+            author: { kind: "agent", id: "session", name: "Cycling Coach" },
+            inReplyTo: "pg-2",
+            text: "Next week is on the page.",
+            done: true,
+            suggestedByPage: false,
+          },
+        ],
+      }),
+    ),
+  );
+  mount(`/a/${artifact.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Chat" }), {
+    button: 0,
+  });
+  const log = await screen.findByRole("log", { name: "Messages" });
+  await within(log).findByText("Moved VO2 5×4 to Saturday.");
+
+  // Person message appears once, with no blockquote above the agent reply.
+  expect(
+    within(log).getAllByText("Thursday feels like too much. Can I swap it?"),
+  ).toHaveLength(1);
+  const personReply = within(log)
+    .getByText("Moved VO2 5×4 to Saturday.")
+    .closest(".b.ag") as HTMLElement;
+  expect(personReply.querySelector(".re, blockquote")).toBeNull();
+
+  // Answered page messages do not duplicate as standalone <article> rows;
+  // each shows once as a .re quote inside its agent reply.
+  expect(log.querySelectorAll("article")).toHaveLength(0);
+  const rideReply = within(log)
+    .getByText("Logged. Best second interval this block.")
+    .closest(".b.ag") as HTMLElement;
+  const rideDetails = rideReply.querySelector("details.re");
+  expect(rideDetails).not.toBeNull();
+  expect(rideDetails?.querySelector("summary")?.textContent).toBe(
+    "Page, for Leo: Ride logged: Tue · Threshold 2×20, TSS 92",
+  );
+  expect(rideDetails?.querySelector("pre")?.textContent).toContain(
+    '"ride_logged"',
+  );
+
+  const planReply = within(log)
+    .getByText("Next week is on the page.")
+    .closest(".b.ag") as HTMLElement;
+  const planQuote = planReply.querySelector("blockquote.re");
+  expect(planQuote?.textContent).toBe("Page, for Leo: Plan next week");
+
+  // Own message has no <p> margin wrapper between <small>You</small> and text.
+  const ownBubble = within(log)
+    .getByText("Thursday feels like too much. Can I swap it?")
+    .closest(".b.me") as HTMLElement;
+  expect(ownBubble.querySelector("p")).toBeNull();
+  expect(ownBubble.querySelector("small")?.textContent).toBe("You");
 });
 
 it("leaves Chat out when the artifact has disabled it", async () => {

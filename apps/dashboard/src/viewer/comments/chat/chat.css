@@ -111,6 +111,42 @@
   margin: 3px 0;
 }
 
+/* Page-message reply quote, ported verbatim from Z14syeBvxdvafFXc ("On the reply"). */
+.oa-chat .re {
+  display: block;
+  font-size: 11px;
+  color: var(--oa-chat-mut);
+  border-left: 2px solid var(--oa-chat-amb);
+  padding-left: 6px;
+  margin: 2px 0 4px;
+}
+.oa-chat .re summary {
+  cursor: pointer;
+  list-style: none;
+}
+.oa-chat .re summary::-webkit-details-marker {
+  display: none;
+}
+.oa-chat .re summary::after {
+  content: " ▸";
+}
+.oa-chat .re[open] > summary::after {
+  content: " ▾";
+}
+.oa-chat .re pre {
+  margin: 4px 0 2px;
+  font:
+    11.5px / 1.4 ui-monospace,
+    Menlo,
+    monospace;
+  background: var(--oa-chat-card);
+  border: 1px solid var(--oa-chat-line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  white-space: pre-wrap;
+  color: var(--oa-chat-fg);
+}
+
 .oa-chat .pic {
   display: block;
   border-radius: 9px;
