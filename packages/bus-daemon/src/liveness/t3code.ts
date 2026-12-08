@@ -259,18 +259,24 @@ function splitHostPort(
  * listeners owned by `inodes` from listeners owned by any other process.
  * IPv6 `[::]` sockets only satisfy IPv6 (never IPv4, because `IPV6_V6ONLY`
  * may be enabled).
+ *
+ * Unreadable tables (`null`) are never treated as empty: a `null` `tcpText`
+ * sets `otherIpv4 = true`, and a `null` `tcp6Text` sets `otherIpv6 = true`
+ * unless `opts.ipv6Absent` is `true` (`ENOENT` on `/proc/net/tcp6`, meaning
+ * IPv6 is disabled in the kernel).
  */
 export function parseLinuxListeningFamilies(
   tcpText: string | null,
   tcp6Text: string | null,
   inodes: ReadonlySet<string>,
   port: number,
+  opts?: { ipv6Absent?: boolean },
 ): T3CodeListenFamilies | null {
   if (tcpText === null && tcp6Text === null) return null;
   let ipv4 = false;
   let ipv6 = false;
-  let otherIpv4 = false;
-  let otherIpv6 = false;
+  let otherIpv4 = tcpText === null;
+  let otherIpv6 = tcp6Text === null && !opts?.ipv6Absent;
   if (tcpText !== null) {
     for (const r of parseProcNetTcp(tcpText)) {
       if (r.state !== "0A") continue;
@@ -443,15 +449,21 @@ export function defaultListeningFamilies(
   pid: number,
   port: number,
   platform: NodeJS.Platform = process.platform,
+  linuxProc?: {
+    readdir?: (path: string) => string[];
+    readlink?: (path: string) => string;
+    readFile?: (path: string) => string;
+  },
 ): T3CodeListenFamilies | null {
   if (platform === "linux") {
+    const ls = linuxProc?.readdir ?? ((p: string) => readdirSync(p));
+    const rl = linuxProc?.readlink ?? ((p: string) => readlinkSync(p));
+    const rf = linuxProc?.readFile ?? ((p: string) => readFileSync(p, "utf8"));
     const inodes = new Set<string>();
     try {
-      for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+      for (const fd of ls(`/proc/${pid}/fd`)) {
         try {
-          const m = /^socket:\[(\d+)\]$/.exec(
-            readlinkSync(`/proc/${pid}/fd/${fd}`),
-          );
+          const m = /^socket:\[(\d+)\]$/.exec(rl(`/proc/${pid}/fd/${fd}`));
           if (m?.[1]) inodes.add(m[1]);
         } catch {
           // fd closed concurrently
@@ -462,17 +474,23 @@ export function defaultListeningFamilies(
     }
     let tcpText: string | null = null;
     let tcp6Text: string | null = null;
+    let ipv6Absent = false;
     try {
-      tcpText = readFileSync("/proc/net/tcp", "utf8");
+      tcpText = rf("/proc/net/tcp");
     } catch {
-      // absent or unreadable
+      // Unreadable /proc/net/tcp: fail closed on IPv4 (otherIpv4 = true).
     }
     try {
-      tcp6Text = readFileSync("/proc/net/tcp6", "utf8");
-    } catch {
-      // tcp6 may be absent on IPv4-only kernels
+      tcp6Text = rf("/proc/net/tcp6");
+    } catch (e) {
+      // Distinguish ENOENT (IPv6 disabled in kernel) from read errors (EACCES/EIO/etc.).
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        ipv6Absent = true;
+      }
     }
-    return parseLinuxListeningFamilies(tcpText, tcp6Text, inodes, port);
+    return parseLinuxListeningFamilies(tcpText, tcp6Text, inodes, port, {
+      ipv6Absent,
+    });
   }
 
   const r = spawnSync(

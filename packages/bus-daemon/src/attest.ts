@@ -231,6 +231,12 @@ function unclosedEnvQuote(value: string): '"' | "'" | null {
  * match, the env tail does not start with a valid assignment, `T3CODE_THREAD_ID`
  * is ambiguous or immediately adjacent to space-containing continuation text,
  * or multiple `T3CODE_THREAD_ID=` occurrences appear.
+ *
+ * Note: macOS `ps eww` flattens NUL env separators to spaces (so parsing is
+ * inherently best-effort against adversarial same-UID env values). Within the
+ * same-UID local trust boundary, `attestT3Code` layers server-PID ancestry,
+ * workspace `cwd` binding, explicit `t3_thread_read` thread-ID verification,
+ * and strict `T3CODE_THREAD_ID` matching rather than relying on `ps eww` alone.
  */
 export function parseDarwinPsEnv(
   psWithEnv: string,

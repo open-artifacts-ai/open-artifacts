@@ -32,6 +32,7 @@ import { CODEX_REFUSALS, type CodexAttestor } from "../src/codex-attest.ts";
 import type { Mail } from "../src/deliver.ts";
 import {
   callT3CodeMcpTool,
+  defaultListeningFamilies,
   extractT3CodeThreadInfo,
   inspectT3CodeRuntime,
   inspectT3CodeToken,
@@ -330,6 +331,113 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(
       parseLinuxListeningFamilies(null, null, new Set(["11111"]), 3773),
     ).toBeNull();
+    // Unreadable /proc/net/tcp (null) with verified IPv6 listener sets otherIpv4=true and rejects https://localhost.
+    const unreadableTcp = parseLinuxListeningFamilies(
+      null,
+      tcp6Loopback,
+      new Set(["22222"]),
+      3773,
+    );
+    expect(unreadableTcp).toEqual({
+      ipv4: false,
+      ipv6: true,
+      otherIpv4: true,
+    });
+    if (unreadableTcp) {
+      expect(
+        matchOriginToListenFamilies("https://localhost:3773", unreadableTcp),
+      ).toEqual({ ok: false });
+    }
+    // Unreadable /proc/net/tcp6 (read error, not ENOENT) with verified IPv4 listener sets otherIpv6=true and rejects https://localhost.
+    const unreadableTcp6 = parseLinuxListeningFamilies(
+      tcpV4Loopback,
+      null,
+      new Set(["11111"]),
+      3773,
+    );
+    expect(unreadableTcp6).toEqual({
+      ipv4: true,
+      ipv6: false,
+      otherIpv6: true,
+    });
+    if (unreadableTcp6) {
+      expect(
+        matchOriginToListenFamilies("https://localhost:3773", unreadableTcp6),
+      ).toEqual({ ok: false });
+    }
+    // ENOENT /proc/net/tcp6 (IPv6 disabled in kernel) with verified IPv4 listener leaves otherIpv6 unset and accepts https://localhost.
+    const absentTcp6 = parseLinuxListeningFamilies(
+      tcpV4Loopback,
+      null,
+      new Set(["11111"]),
+      3773,
+      { ipv6Absent: true },
+    );
+    expect(absentTcp6).toEqual({ ipv4: true, ipv6: false });
+    if (absentTcp6) {
+      expect(
+        matchOriginToListenFamilies("https://localhost:3773", absentTcp6),
+      ).toEqual({ ok: true, connectOrigin: "https://localhost:3773" });
+    }
+
+    // defaultListeningFamilies on Linux distinguishes ENOENT on /proc/net/tcp6 from read errors (EACCES/EIO).
+    const errnoErr = (code: string) =>
+      Object.assign(new Error(code), { code }) as NodeJS.ErrnoException;
+    const linuxTcpUnreadable = defaultListeningFamilies(4242, 3773, "linux", {
+      readdir: () => ["3"],
+      readlink: () => "socket:[22222]",
+      readFile: (p) => {
+        if (p === "/proc/net/tcp") throw errnoErr("EACCES");
+        return tcp6Loopback;
+      },
+    });
+    expect(linuxTcpUnreadable).toEqual({
+      ipv4: false,
+      ipv6: true,
+      otherIpv4: true,
+    });
+    if (linuxTcpUnreadable) {
+      expect(
+        matchOriginToListenFamilies(
+          "https://localhost:3773",
+          linuxTcpUnreadable,
+        ),
+      ).toEqual({ ok: false });
+    }
+
+    const linuxTcp6ReadErr = defaultListeningFamilies(4242, 3773, "linux", {
+      readdir: () => ["3"],
+      readlink: () => "socket:[11111]",
+      readFile: (p) => {
+        if (p === "/proc/net/tcp6") throw errnoErr("EIO");
+        return tcpV4Loopback;
+      },
+    });
+    expect(linuxTcp6ReadErr).toEqual({
+      ipv4: true,
+      ipv6: false,
+      otherIpv6: true,
+    });
+    if (linuxTcp6ReadErr) {
+      expect(
+        matchOriginToListenFamilies("https://localhost:3773", linuxTcp6ReadErr),
+      ).toEqual({ ok: false });
+    }
+
+    const linuxTcp6Enoent = defaultListeningFamilies(4242, 3773, "linux", {
+      readdir: () => ["3"],
+      readlink: () => "socket:[11111]",
+      readFile: (p) => {
+        if (p === "/proc/net/tcp6") throw errnoErr("ENOENT");
+        return tcpV4Loopback;
+      },
+    });
+    expect(linuxTcp6Enoent).toEqual({ ipv4: true, ipv6: false });
+    if (linuxTcp6Enoent) {
+      expect(
+        matchOriginToListenFamilies("https://localhost:3773", linuxTcp6Enoent),
+      ).toEqual({ ok: true, connectOrigin: "https://localhost:3773" });
+    }
 
     // 2. macOS lsof -Fptn family separation + foreign-PID detection
     expect(
