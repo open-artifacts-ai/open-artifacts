@@ -7,6 +7,7 @@ import {
   hmacVerify,
 } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
+import { authConfig } from "./config.js";
 import { cookieKeys } from "./keys.js";
 import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 
@@ -20,6 +21,7 @@ import { isLinkOnlyProvider, providerGeneration } from "./provider-sessions.js";
 export type Session = SessionPayload;
 export type SessionProvider = Session["p"];
 
+export const GUEST_MAX_AGE_S = 86_400;
 export const MAX_AGE_S = 7 * 86400;
 const MAX_COOKIE_LEN = 1024;
 const PROVIDERS: readonly SessionProvider[] = [
@@ -64,6 +66,8 @@ export async function signSession(
 ): Promise<string> {
   if (!isId(uid)) throw new Error("invalid uid");
   const { key } = await cookieKeys(env, "oa:session", now);
+  if (isLinkOnlyProvider(opts.provider) && !authConfig(env)[opts.provider])
+    throw new Error("Sign-in method is disabled");
   const generation = isLinkOnlyProvider(opts.provider)
     ? (opts.linkGeneration ?? (await providerGeneration(env, opts.provider)))
     : null;
@@ -98,7 +102,36 @@ async function verified(
   return legacy !== null && hmacVerify(legacy, p, sig);
 }
 
+/** Standalone consumers also need current provider revocation state. */
 export async function readSession(
+  env: Env,
+  cookieValue: string | undefined,
+  now = Date.now(),
+): Promise<Session | null> {
+  const session = await readSignedSession(env, cookieValue, now);
+  return session && (await sessionGenerationValid(env, session))
+    ? session
+    : null;
+}
+
+export async function sessionGenerationValid(
+  env: Env,
+  session: Session,
+): Promise<boolean> {
+  if (!isLinkOnlyProvider(session.p)) return true;
+  if (!authConfig(env)[session.p]) return false;
+  try {
+    return (
+      typeof session.g === "string" &&
+      session.g === (await providerGeneration(env, session.p))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Signature, expiry and claims only. Middleware checks live policy in sessionStillValid. */
+export async function readSignedSession(
   env: Env,
   cookieValue: string | undefined,
   now = Date.now(),
@@ -119,11 +152,7 @@ export async function readSession(
     if (!PROVIDERS.includes(prov)) return null;
     if (s.t !== undefined && typeof s.t !== "string") return null;
     if (s.h !== undefined && typeof s.h !== "string") return null;
-    if (
-      isLinkOnlyProvider(prov) &&
-      (typeof s.g !== "string" || s.g !== (await providerGeneration(env, prov)))
-    )
-      return null;
+    if (isLinkOnlyProvider(prov) && typeof s.g !== "string") return null;
     const e = s.e ?? 0;
     if (!Number.isSafeInteger(e) || e < 0) return null;
     const iat =

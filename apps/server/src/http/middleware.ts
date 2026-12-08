@@ -22,10 +22,12 @@ import { authConfig } from "../auth/config.js";
 import { sessionCredId, setCred } from "../auth/cred.js";
 import { verifyPat } from "../auth/pat.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import { isLinkOnlyProvider } from "../auth/provider-sessions.js";
 import {
-  readSession,
+  readSignedSession,
   type Session,
   sessionCookieName,
+  sessionGenerationValid,
 } from "../auth/session.js";
 import { planError } from "../billing/plan.js";
 import { BANNER_AFTER_MS } from "../directory/health.js";
@@ -35,6 +37,7 @@ import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { audit, userActor } from "../services/audit.js";
+import { directoryTenantAllowsSession } from "../services/directory.js";
 import { getSettings } from "../services/members.js";
 import {
   getMismatchOwner,
@@ -309,13 +312,18 @@ export function rowCodeStillOk(
  * still a verified domain, and a domain-code session ends once Google is on.
  * A row's code session (m) also needs rowCodeStillOk.
  */
-export function sessionStillValid(
+export async function sessionStillValid(
   env: Env,
   s: Session,
   sessionEpoch: number,
   user?: Pick<Member, "role" | "email">,
-): boolean {
+): Promise<boolean> {
   if ((s.e ?? 0) !== sessionEpoch) return false;
+  if (isLinkOnlyProvider(s.p)) {
+    if (!authConfig(env)[s.p] || !(await sessionGenerationValid(env, s)))
+      return false;
+    if (!(await directoryTenantAllowsSession(env, s.uid))) return false;
+  }
   if (s.m === 1) return !!user && rowCodeStillOk(env, s, user);
   if (s.t === undefined) return true;
   const cfg = authConfig(env);
@@ -390,7 +398,10 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("sessionEpoch", row.sessionEpoch);
     }
   } else {
-    const s = await readSession(c.env, getCookie(c, sessionCookieName(c.env)));
+    const s = await readSignedSession(
+      c.env,
+      getCookie(c, sessionCookieName(c.env)),
+    );
     const row = s
       ? await getUserWithEpoch(c.env, s.uid, { cookie: true })
       : null;
@@ -401,7 +412,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     else if (
       s &&
       row &&
-      sessionStillValid(c.env, s, row.sessionEpoch, row.user) &&
+      (await sessionStillValid(c.env, s, row.sessionEpoch, row.user)) &&
       !sessionCapped(row.capSince, s.iat, Date.now())
     ) {
       // The cap travels on the member itself (authz CAP, set once by getUser
@@ -520,7 +531,8 @@ const auditBreakGlass = (
  */
 async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !sessionStillValid(c.env, s, row.sessionEpoch, row.user)) return;
+  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
+    return;
   const now = Date.now();
   // The 401 still names the session that asked: its use is audited as such.
   setCred({ kind: "session", id: sessionCredId(s) });
@@ -545,7 +557,8 @@ async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
  */
 async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !sessionStillValid(c.env, s, row.sessionEpoch, row.user)) return;
+  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
+    return;
   const now = Date.now();
   if (!breakGlassFresh(s, now))
     throw new ApiError(
