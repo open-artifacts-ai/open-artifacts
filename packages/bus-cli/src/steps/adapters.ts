@@ -161,6 +161,12 @@ import {
   pluginProxyConfigured,
   restorePluginProxy,
 } from "./plugin-proxy.ts";
+import {
+  hasT3Code,
+  installT3Code,
+  isT3CodeConfigured,
+  uninstallT3Code,
+} from "./t3code.ts";
 
 export { OMP_ORIGIN_FILE };
 
@@ -181,7 +187,8 @@ export type Harness =
   | "hermes"
   | "openclaw"
   | "antigravity"
-  | "freehand";
+  | "freehand"
+  | "t3code";
 
 export type AdapterDeps = {
   /** The user's home: harness configs live under it. */
@@ -206,6 +213,10 @@ export type AdapterDeps = {
   };
   which: (cmd: string) => boolean;
   exec: Exec;
+  /** Optional HTTP client seam (used by T3 Code token verification & OAuth fallback). */
+  fetch?: typeof fetch;
+  /** Optional interactive browser opener (used by T3 Code PKCE OAuth fallback). */
+  openBrowser?: (url: string) => Promise<boolean>;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -289,6 +300,7 @@ const HARNESSES: Harness[] = [
   "openclaw",
   "antigravity",
   "freehand",
+  "t3code",
 ];
 
 /** CyberStrike's config root: $CYBERSTRIKE_CONFIG_DIR, else $XDG_CONFIG_HOME/cyberstrike, else ~/.config/cyberstrike. */
@@ -752,7 +764,8 @@ export function machineProxyStatus(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "hub" | "busBin">,
 ): "configured" | "missing" | "custom" | undefined {
   const origin = signedOrigin(deps);
-  if (!origin || h === "antigravity" || h === "claude") return undefined;
+  if (!origin || h === "antigravity" || h === "claude" || h === "t3code")
+    return undefined;
   const d = deps as AdapterDeps;
   try {
     if (h === "codex") {
@@ -1489,6 +1502,22 @@ const install: Record<Harness, Step> = {
     if (!r.ok) throw new Error(r.notes[0] ?? "FreeHand config is malformed");
     return "done";
   },
+
+  async t3code(deps, notes) {
+    if (!hasT3Code(deps)) return "absent";
+    const r = await installT3Code({
+      home: deps.home,
+      busHome: deps.busHome,
+      env: deps.env,
+      which: deps.which,
+      exec: deps.exec,
+      fetch: deps.fetch,
+      openBrowser: deps.openBrowser,
+    });
+    notes.push(...r.notes);
+    if (!r.ok) throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    return "done";
+  },
 };
 
 // Uninstall works from the files, so it also cleans up after a harness the
@@ -1720,6 +1749,15 @@ const uninstall: Record<Harness, Step> = {
     notes.push(...r.notes);
     return r.changed ? "done" : "none";
   },
+
+  async t3code(deps, notes) {
+    const r = uninstallT3Code({
+      home: deps.home,
+      busHome: deps.busHome,
+    });
+    notes.push(...r.notes);
+    return r.changed ? "done" : "none";
+  },
 };
 
 async function each(
@@ -1806,6 +1844,7 @@ export async function wireAddedProxy(
         });
       } else if (h === "codex") {
         await codexEntryStep(d, notes, defaultName);
+      } else if (h === "t3code") {
       } else {
         if (h === "omp" && sharedFile(d) && harnesses.includes("pi")) continue;
         if (h === "pi") {
@@ -1987,7 +2026,9 @@ export function checkAdapters(
               ? hasAgy(deps)
               : h === "freehand"
                 ? hasFreehand(deps)
-                : deps.which(h))
+                : h === "t3code"
+                  ? hasT3Code(deps)
+                  : deps.which(h))
       ? "absent"
       : safely(ok)
         ? "configured"
@@ -2070,6 +2111,12 @@ export function checkAdapters(
         busHome: deps.busHome,
         ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
         env: deps.env,
+      }),
+    ),
+    t3code: state("t3code", () =>
+      isT3CodeConfigured({
+        home: deps.home,
+        busHome: deps.busHome,
       }),
     ),
   };

@@ -61,7 +61,7 @@ export function isRestorableKind(kind: string): kind is RestorableKind {
 }
 
 export function isStartableKind(kind: string): kind is StartableKind {
-  return kind === "opencode" || isRestorableKind(kind);
+  return kind === "opencode" || kind === "t3code" || isRestorableKind(kind);
 }
 
 /** Scope + lowercased role name key so restore shows one line per role. */
@@ -332,6 +332,36 @@ export class PendingLaunches {
     );
     if (fifoIdx !== -1) return this.#items.splice(fifoIdx, 1)[0];
     return undefined;
+  }
+
+  /** Releases a matching pending launch reservation (e.g. when spawn fails). */
+  cancel(
+    input: {
+      mode: "replace" | "start";
+      kind: StartableKind;
+      roleName: string;
+      cwd: string;
+      replacesRef?: string;
+    },
+    now = Date.now(),
+  ): boolean {
+    this.#prune(now);
+    const canon = canonicalFolder(input.cwd);
+    const target = input.roleName.toLowerCase();
+    for (let i = this.#items.length - 1; i >= 0; i--) {
+      const x = this.#items[i] as PendingLaunch;
+      if (
+        x.mode === input.mode &&
+        x.kind === input.kind &&
+        x.canonicalCwd === canon &&
+        x.roleName.toLowerCase() === target &&
+        (input.mode !== "replace" || x.replacesRef === input.replacesRef)
+      ) {
+        this.#items.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
   }
 
   size(now = Date.now()): number {

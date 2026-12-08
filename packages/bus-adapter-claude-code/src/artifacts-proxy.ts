@@ -64,6 +64,7 @@ import {
   sessionHello,
   statStartTicks,
 } from "./session.ts";
+import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -767,6 +768,74 @@ export async function resolveArtifactsLinkSession(
     meta && typeof meta === "object" && !Array.isArray(meta)
       ? (meta as Record<string, unknown>)
       : undefined;
+
+  // #4110: T3 Code exports T3CODE_THREAD_ID into every provider runtime
+  // (Claude SDK, Codex, Pi, ACP/Antigravity, Muse, OpenCode, FreeHand).
+  // Attribute the call to `t3code:<threadId>` while still refusing Codex or
+  // Antigravity subagents running inside the thread.
+  const t3 = detectT3CodeThread(env);
+  if (t3) {
+    const hasAgyMeta =
+      metaRec !== undefined &&
+      (Object.hasOwn(metaRec, AGY_META_CONVERSATION) ||
+        Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION));
+    const hasCodexMeta =
+      metaRec !== undefined &&
+      (Object.hasOwn(metaRec, "threadId") || Object.hasOwn(metaRec, TURN_META));
+    const hasOpencodeMeta = carriesOpenCodeSession(metaRec);
+    if (Number(hasAgyMeta) + Number(hasCodexMeta) + Number(hasOpencodeMeta) > 1)
+      return undefined;
+    let codexPayload: Hello["codex"] | undefined;
+    let codexCwd: string | undefined;
+    if (hasCodexMeta) {
+      if (!metaRec || !(TURN_META in metaRec)) return undefined;
+      const call = codexCall(meta);
+      if ("refuse" in call) return undefined;
+      if (EXEC_CALL.test(call.callId)) return undefined;
+      codexCwd = call.cwd;
+      codexPayload = {
+        thread_id: call.threadId,
+        call_id: call.callId,
+        ppid,
+        ...(call.threadSource ? { thread_source: call.threadSource } : {}),
+        ...(call.itemId ? { item_id: call.itemId } : {}),
+        ...(call.turnId ? { turn_id: call.turnId } : {}),
+      };
+    }
+    if (hasAgyMeta && metaRec) {
+      const hasRoot = Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION);
+      const named = metaRec[AGY_META_CONVERSATION];
+      if (named !== undefined && !isAgyConversationId(named)) return undefined;
+      if (hasRoot) {
+        if (typeof named !== "string") return undefined;
+        const root = metaRec[AGY_META_ROOT_CONVERSATION];
+        if (root !== undefined && root !== named) return undefined;
+      }
+    }
+    const provider = hasCodexMeta
+      ? "codex"
+      : hasAgyMeta
+        ? "antigravity"
+        : hasOpencodeMeta
+          ? "opencode"
+          : env.OA_BUS_ARTIFACTS_PLUGIN ||
+            (discoverFreeHandSession(env, deps.userHome ?? homedir())
+              ? "freehand"
+              : undefined);
+    const hello = t3codeHello({
+      threadId: t3.threadId,
+      pid,
+      cwd: codexCwd ?? cwd,
+      provider,
+      caps: PROXY_LINK_CAPS,
+      ...(codexPayload ? { codex: codexPayload } : {}),
+    });
+    if (hello) {
+      deps.onKind?.("t3code");
+      return { key: t3.agentRef, hello };
+    }
+    return undefined;
+  }
 
   // Shared plugin hosts already bind proofs on their session-specific bus
   // connections. Their stdio server can be a descendant of another harness.

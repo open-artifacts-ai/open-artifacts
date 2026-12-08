@@ -1,6 +1,11 @@
 export {
   AGY_DEFAULT_NAME,
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_NOT_JOINED,
   AGY_SENT_MAX,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
   type AgyConversation,
   type AgyMailboxState,
   AgySentIds,
@@ -14,6 +19,7 @@ export {
   clearAgyWatch,
   findAgy,
   isAgy,
+  NOT_UNDER_AGY,
   nameFromTitle,
   type Proc,
   parseSessionStart,
@@ -105,4 +111,17 @@ export {
   socketDirProblem,
   unsafeSocketDir,
 } from "./socket-path.ts";
+export {
+  detectT3CodeThread,
+  parseT3CodeAgentRef,
+  parseT3CodeThreadId,
+  resolveT3CodeHome,
+  T3CODE_REF_PREFIX,
+  T3CODE_THREAD_ENV,
+  type T3CodeDetectedThread,
+  type T3CodeServerDeps,
+  t3codeAgentRef,
+  t3codeHello,
+  t3codeServer,
+} from "./t3code.ts";
 export { callTool, TOOLS, type ToolResult } from "./tools.ts";

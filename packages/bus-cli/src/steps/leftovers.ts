@@ -69,6 +69,7 @@ export function leftoverTargets(deps: Deps): {
       // the oa-bus plugin (agy S2) and the skill (agy S4).
       skill("antigravity"),
       skill("freehand"),
+      skill("t3code"),
       join(deps.home, ".gemini", "config", "plugins"),
       join(deps.home, ".gemini", "config"),
       join(deps.home, ".gemini"),
