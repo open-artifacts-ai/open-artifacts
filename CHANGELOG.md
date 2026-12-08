@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.375.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.5...v0.375.6) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chat:** remove unmocked reply quotes, floating button overlap, and blank sender line ([#3833](https://github.com/open-artifacts-ai/open-artifacts/issues/3833)) ([#4123](https://github.com/open-artifacts-ai/open-artifacts/issues/4123)) ([732b351](https://github.com/open-artifacts-ai/open-artifacts/commit/732b351de63a7a198654a718757d09610963efc5))
+
 ## [0.375.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.4...v0.375.5) (2026-12-08)
 
 
