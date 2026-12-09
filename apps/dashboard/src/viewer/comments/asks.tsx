@@ -937,7 +937,9 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
       ` ${question} `.includes(` ${context} `);
   if (!preview.trim() || (context && question && repeatsQuestion)) return null;
   return (
-    <div className={`flex min-w-0 items-baseline gap-1 ${TXT} ${MUTED}`}>
+    <div
+      className={`flex min-w-0 items-baseline gap-1 leading-[1.45] ${TXT} ${MUTED}`}
+    >
       <div
         id={id}
         className={expanded ? "min-w-0 flex-1" : "min-w-0 truncate"}
