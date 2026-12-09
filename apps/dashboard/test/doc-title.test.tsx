@@ -323,12 +323,16 @@ describe("doc viewer title", () => {
     fireEvent.change(input, { target: { value: "Renamed Early" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    // User focuses the TitleBar Rename button before the room grants editing.
+    // User focuses the TitleBar Rename button before the room grants editing,
+    // then blurs it back to document.body so only the focus-capture cancellation
+    // listener prevents .ProseMirror from stealing focus once editing is granted.
     const renameButton = await screen.findByTitle("Rename");
     act(() => renameButton.focus());
     expect(renameButton).toHaveFocus();
+    act(() => renameButton.blur());
+    expect(document.activeElement).toBe(document.body);
 
-    // Once the room grants editing and syncs, focus must stay on Rename (never stolen by .ProseMirror).
+    // Once the room grants editing and syncs, .ProseMirror must never receive focus.
     act(() => roomFactory.current.made.last?.connect(false));
     await screen.findByRole("toolbar");
     await waitFor(() =>
@@ -337,12 +341,12 @@ describe("doc viewer title", () => {
         "true",
       ),
     );
-    expect(renameButton).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
 
     act(() => roomFactory.current.made.last?.connect());
     await waitFor(() => expect(isFresh(OWNED)).toBe(false));
-    expect(renameButton).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
   });
 

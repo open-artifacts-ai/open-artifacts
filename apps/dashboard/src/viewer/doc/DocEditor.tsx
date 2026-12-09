@@ -260,7 +260,7 @@ export function DocEditor(props: DocEditorProps) {
         target instanceof Element &&
         target !== document.body &&
         target !== document.documentElement &&
-        !target.closest(".ProseMirror")
+        !target.classList.contains("ProseMirror")
       ) {
         pendingFocusBodyRef.current = false;
       }
@@ -594,7 +594,7 @@ function Loaded({
       active instanceof Element &&
       active !== document.body &&
       active !== document.documentElement &&
-      !editor.view.dom.contains(active)
+      active !== editor.view.dom
     ) {
       return;
     }
