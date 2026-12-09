@@ -44,13 +44,7 @@ import { GetStarted } from "./GetStarted";
 import { LibraryIcon } from "./icons";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
-import {
-  AGENT_LINE,
-  DocsGate,
-  NewDocButton,
-  useCanCreate,
-  useGate,
-} from "./NewDoc";
+import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
@@ -327,8 +321,8 @@ export function Library({ scope }: { scope: Scope }) {
   // Docs (#1100): absent from /me while the doc switch is off.
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
   const gate = useGate();
-  const showDocsNote =
-    docs !== undefined &&
+  const showDocsGate =
+    docs === "needs_paid" &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -336,14 +330,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   const results = (
     <>
-      {showDocsNote &&
-        (docs === "needs_paid" ? (
-          <DocsGate gateRef={gate.ref} />
-        ) : (
-          <p className="text-[length:var(--oa-text-sm)] text-muted-foreground">
-            {AGENT_LINE}
-          </p>
-        ))}
+      {showDocsGate && <DocsGate gateRef={gate.ref} />}
       {!filtered && !space && scope === "all" && !showRevoked && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
