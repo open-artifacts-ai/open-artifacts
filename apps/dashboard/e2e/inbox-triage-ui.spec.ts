@@ -577,11 +577,11 @@ for (const vp of [
       await expect(awayToggle).toBeVisible();
       await awayToggle.click();
       const oauthGroupCb = page.locator(
-        '[data-inbox-group-checkbox="a_oauth"]',
+        '[data-inbox-group-checkbox="away:a_oauth"]',
       );
       await expect(oauthGroupCb).toBeVisible();
       await expect(
-        page.locator('[data-inbox-page-group="a_oauth"]'),
+        page.locator('[data-inbox-page-group="away:a_oauth"]'),
       ).toHaveAttribute("data-collapsed", "true");
       await oauthGroupCb.check();
       await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
@@ -594,7 +594,7 @@ for (const vp of [
       await page.locator("[data-inbox-bulk-done]").click();
       await expect(bulkBar).toBeHidden();
       await expect(
-        page.locator('[data-inbox-page-group="a_oauth"]'),
+        page.locator('[data-inbox-page-group="away:a_oauth"]'),
       ).toHaveCount(0);
       expect(bulkCalls[1]).toEqual({
         action: "done",

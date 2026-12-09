@@ -715,7 +715,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     fireEvent.click(screen.getByRole("button", { name: "Group: Page" }));
     const groupCb = await waitFor(() => {
       const el = document.querySelector(
-        '[data-inbox-group-checkbox="a_rel"]',
+        '[data-inbox-group-checkbox="live:a_rel"]',
       ) as HTMLInputElement | null;
       expect(el).not.toBeNull();
       return el as HTMLInputElement;
@@ -1798,5 +1798,325 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     fireEvent.keyDown(nameInput3, { key: "Escape" });
     expect(screen.queryByLabelText("Saved filter name")).toBeNull();
     expect(document.activeElement).toBe(renameBtn);
+  });
+
+  it("namespaces page-group keys by section (live: vs away:) so expanding or Snooze all on Live never collides with Away for the same page", async () => {
+    const liveRel2: InboxSearchItem = {
+      ...LIVE_1,
+      id: "ask:c_live_rel_2",
+      decision: LIVE_1.decision
+        ? {
+            ...LIVE_1.decision,
+            commentId: "c_live_rel_2",
+            question: "Second live release ask?",
+          }
+        : undefined,
+    };
+    const awayRel1: InboxSearchItem = {
+      ...AWAY_1,
+      id: "ask:c_away_rel_1",
+      artifact: LIVE_1.artifact,
+      folder: LIVE_1.folder,
+      liveBucket: "away",
+      decision: AWAY_1.decision
+        ? {
+            ...AWAY_1.decision,
+            commentId: "c_away_rel_1",
+            question: "First away release ask?",
+          }
+        : undefined,
+    };
+    const awayRel2: InboxSearchItem = {
+      ...AWAY_2,
+      id: "ask:c_away_rel_2",
+      artifact: LIVE_1.artifact,
+      folder: LIVE_1.folder,
+      liveBucket: "away",
+      decision: AWAY_2.decision
+        ? {
+            ...AWAY_2.decision,
+            commentId: "c_away_rel_2",
+            question: "Second away release ask?",
+          }
+        : undefined,
+    };
+
+    const { bulkRequests } = setupMock({
+      items: [LIVE_1, liveRel2, awayRel1, awayRel2],
+    });
+    mount("/inbox?group=page");
+
+    const liveGroup = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-inbox-page-group="live:a_rel"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+
+    // Open Away drawer so both live:a_rel and away:a_rel are mounted at the same time.
+    fireEvent.click(
+      screen.getByRole("button", { name: /Away or stale agents/ }),
+    );
+    const awayGroup = document.querySelector(
+      '[data-inbox-page-group="away:a_rel"]',
+    ) as HTMLElement;
+    expect(awayGroup).not.toBeNull();
+    expect(liveGroup).toHaveAttribute("data-collapsed", "true");
+    expect(awayGroup).toHaveAttribute("data-collapsed", "true");
+
+    // Expanding live:a_rel expands ONLY the Live group, leaving away:a_rel collapsed.
+    fireEvent.click(
+      within(liveGroup).getByRole("button", {
+        name: "Release Checklist v0.42",
+      }),
+    );
+    expect(liveGroup).not.toHaveAttribute("data-collapsed");
+    expect(awayGroup).toHaveAttribute("data-collapsed", "true");
+    expect(
+      within(liveGroup).getByText("Second live release ask?"),
+    ).toBeInTheDocument();
+    expect(within(awayGroup).queryByText("First away release ask?")).toBeNull();
+
+    // Clicking Snooze all on live:a_rel opens ONLY ONE menu (inside live:a_rel), never a duplicate in away:a_rel.
+    const liveSnoozeBtn = within(liveGroup).getByRole("button", {
+      name: /Snooze all/i,
+    });
+    const awaySnoozeBtn = within(awayGroup).getByRole("button", {
+      name: /Snooze all/i,
+    });
+    fireEvent.click(liveSnoozeBtn);
+    expect(document.querySelectorAll("[data-inbox-snooze-menu]")).toHaveLength(
+      1,
+    );
+    expect(liveSnoozeBtn).toHaveAttribute("aria-expanded", "true");
+    expect(awaySnoozeBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Picking a duration snoozes ONLY the 2 live items.
+    fireEvent.click(
+      within(liveGroup).getByRole("menuitem", { name: /1 hour/i }),
+    );
+    await waitFor(() => expect(bulkRequests).toHaveLength(1));
+    expect(bulkRequests[0]?.body).toMatchObject({
+      action: "snooze",
+      until: "1h",
+      itemIds: ["ask:c_live_1", "ask:c_live_rel_2"],
+    });
+
+    // Clicking Done all on away:a_rel targets ONLY the 2 away items.
+    fireEvent.click(
+      within(awayGroup).getByRole("button", { name: /Done all/i }),
+    );
+    await waitFor(() => expect(bulkRequests).toHaveLength(2));
+    expect(bulkRequests[1]?.body).toEqual({
+      action: "done",
+      itemIds: ["ask:c_away_rel_1", "ask:c_away_rel_2"],
+    });
+  });
+
+  it("handles paginated page groups clearly: shows loaded vs total counts, labels actions for loaded items, and keeps 1-item spillover as a group", async () => {
+    const allItems = Array.from({ length: 26 }, (_, idx) => ({
+      ...LIVE_1,
+      id: `ask:pg_${idx + 1}`,
+      decision: LIVE_1.decision
+        ? {
+            ...LIVE_1.decision,
+            commentId: `pg_${idx + 1}`,
+            question: `Release gate #${idx + 1}?`,
+          }
+        : undefined,
+    }));
+    const bulkRequests: InboxBulkBody[] = [];
+
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags[INBOX_SEARCH_V2_FLAG] = true;
+        me.flags["folders.enabled"] = true;
+        me.inbox = { needsYou: allItems.length, unreadUpdates: 0 };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
+      http.get(`*${R.inboxFacets}`, () =>
+        HttpResponse.json({ kind: "from", q: "", facets: [] }),
+      ),
+      http.get(`*${R.inboxSearch}`, ({ request }) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get("page") ?? "1") || 1;
+        const slice = allItems.slice((page - 1) * 25, page * 25);
+        const head = slice[0] as InboxSearchItem;
+        return HttpResponse.json({
+          items: slice,
+          groups: [
+            {
+              key: "live:a_rel",
+              artifact: head.artifact,
+              folder: head.folder,
+              count: slice.length,
+              totalInGroup: allItems.length,
+              latestAt: head.createdAt,
+              items: slice,
+            },
+          ],
+          total: allItems.length,
+          page,
+          pageSize: 25,
+          hasMore: page * 25 < allItems.length,
+          scope: "needs_you",
+          group: "page",
+          parsed: parseInboxQuery(""),
+          splitLiveAway: {
+            enabled: true,
+            staleDays: 7,
+            liveCount: allItems.length,
+            awayCount: 0,
+          },
+        });
+      }),
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const body = (await request.json()) as InboxBulkBody;
+        bulkRequests.push(body);
+        return HttpResponse.json({
+          action: body.action,
+          updated: body.itemIds?.length ?? 0,
+          skipped: 0,
+        });
+      }),
+    );
+
+    mount("/inbox?group=page");
+
+    // Page 1: 25 of 26 items loaded -> accurate count pill + "Snooze 25 shown" / "Done 25 shown" (never misleading "Done all").
+    const page1Group = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-inbox-page-group="live:a_rel"]',
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(within(page1Group).getByText("25 of 26 items")).toBeInTheDocument();
+    expect(
+      within(page1Group).getByRole("button", {
+        name: "Snooze 25 loaded items in Release Checklist v0.42",
+      }),
+    ).toHaveTextContent("Snooze 25 shown");
+    const done25Btn = within(page1Group).getByRole("button", {
+      name: "Mark 25 loaded items done in Release Checklist v0.42",
+    });
+    expect(done25Btn).toHaveTextContent("Done 25 shown");
+    expect(within(page1Group).queryByText("Done all")).toBeNull();
+    expect(within(page1Group).queryByText("Snooze all")).toBeNull();
+
+    fireEvent.click(done25Btn);
+    await waitFor(() => expect(bulkRequests).toHaveLength(1));
+    expect(bulkRequests[0]?.itemIds).toHaveLength(25);
+
+    // Page 2: 1 spillover item of the 26-item group -> still renders as a group header showing "1 of 26 items".
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await waitFor(() => {
+      const grp = document.querySelector(
+        '[data-inbox-page-group="live:a_rel"]',
+      ) as HTMLElement | null;
+      expect(grp).not.toBeNull();
+      expect(
+        within(grp as HTMLElement).getByText("1 of 26 items"),
+      ).toBeInTheDocument();
+    });
+    const page2Group = document.querySelector(
+      '[data-inbox-page-group="live:a_rel"]',
+    ) as HTMLElement;
+    const done1Btn = within(page2Group).getByRole("button", {
+      name: "Mark 1 loaded item done in Release Checklist v0.42",
+    });
+    expect(done1Btn).toHaveTextContent("Done 1 shown");
+    fireEvent.click(done1Btn);
+    await waitFor(() => expect(bulkRequests).toHaveLength(2));
+    expect(bulkRequests[1]).toEqual({
+      action: "done",
+      itemIds: ["ask:pg_26"],
+    });
+  });
+
+  it("disables save form inputs while a save is in flight and bumps draftSeq on edit so a stale save completion never closes or discards newer edits", async () => {
+    let releaseCreate = () => {};
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    setupMock({
+      delayFilterCreate: () => createGate,
+    });
+    mount("/inbox?q=agent%3Alive");
+
+    const saveBtn = await screen.findByRole("button", { name: "Save filter" });
+    fireEvent.click(saveBtn);
+
+    const saveForm = screen.getByRole("form", { name: "Save inbox filter" });
+    const nameInput = within(saveForm).getByLabelText("Saved filter name");
+    const queryInput = within(saveForm).getByLabelText("Saved filter query");
+    const pinCheck = within(saveForm).getByLabelText(
+      "Pin to quick presets bar",
+    );
+    const cancelBtn = within(saveForm).getByRole("button", { name: "Cancel" });
+    const submitBtn = within(saveForm).getByRole("button", {
+      name: "Save filter",
+    });
+
+    fireEvent.change(nameInput, { target: { value: "In-flight draft" } });
+    fireEvent.click(submitBtn);
+
+    // All save form controls are disabled while the request is in flight.
+    await waitFor(() => {
+      expect(nameInput).toBeDisabled();
+      expect(queryInput).toBeDisabled();
+      expect(pinCheck).toBeDisabled();
+      expect(cancelBtn).toBeDisabled();
+      expect(
+        within(saveForm).getByRole("button", { name: "Saving…" }),
+      ).toBeDisabled();
+    });
+
+    // Even if a synthetic edit fires while in flight, draftSeq bumps so the stale completion NEVER closes or discards the newer edit.
+    fireEvent.change(nameInput, { target: { value: "Newer edited name" } });
+    releaseCreate();
+
+    await waitFor(() => {
+      expect(
+        within(saveForm).getByRole("button", { name: "Save filter" }),
+      ).toBeEnabled();
+    });
+    expect(document.querySelector("[data-inbox-save-popover]")).not.toBeNull();
+    expect(within(saveForm).getByLabelText("Saved filter name")).toHaveValue(
+      "Newer edited name",
+    );
+  });
+
+  it("suppresses / and ? global shortcuts while an inline save form or popover is open (e.g. focused on Cancel)", async () => {
+    setupMock();
+    mount("/inbox?q=agent%3Alive");
+
+    const searchInput = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+    const saveQueryBtn = screen.getByRole("button", { name: "Save filter" });
+    fireEvent.click(saveQueryBtn);
+
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    cancelBtn.focus();
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Pressing / while focused on Cancel inside the open save form must NEVER dismiss the form or steal focus.
+    fireEvent.keyDown(cancelBtn, { key: "/" });
+    expect(document.querySelector("[data-inbox-save-popover]")).not.toBeNull();
+    expect(document.activeElement).not.toBe(searchInput);
+    expect(
+      screen.queryByRole("listbox", { name: "Search qualifier suggestions" }),
+    ).toBeNull();
+
+    // Pressing ? while focused on Cancel inside the open save form must NEVER dismiss the form or open shortcuts.
+    fireEvent.keyDown(cancelBtn, { key: "?" });
+    expect(document.querySelector("[data-inbox-save-popover]")).not.toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
   });
 });

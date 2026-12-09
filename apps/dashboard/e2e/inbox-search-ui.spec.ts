@@ -654,9 +654,9 @@ for (const vp of [
         oauthGroup.getByRole("button", { name: /Snooze all/i }),
       ).toBeVisible();
       // Singleton live pages render as ordinary flat rows with no group header.
-      await expect(page.locator('[data-inbox-page-group="a_rel"]')).toHaveCount(
-        0,
-      );
+      await expect(
+        page.locator('[data-inbox-page-group="live:a_rel"]'),
+      ).toHaveCount(0);
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `05-group-by-page-${vp.label}-${theme}`);
 
