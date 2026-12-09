@@ -259,8 +259,29 @@ export function useLiveVersions(o: {
   }, [decide]);
   // The highest version enqueued so far (the first shown one to start).
   const known = useRef(0);
+  // Versions saved by our own active inline-edit session: never trigger a
+  // spurious "vN available" chip or iframe remount (#4143).
+  const ownInlineVersions = useRef(new Set<number>());
+  const recordInlineVersion = useCallback(
+    (version: number) => {
+      ownInlineVersions.current.add(version);
+      known.current = Math.max(known.current, version);
+      setLatest((l) => Math.max(l, version));
+      setHeld((h) => (h && h.version <= version ? null : h));
+      qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
+        a && version > a.currentVersion ? { ...a, currentVersion: version } : a,
+      );
+      void qc.invalidateQueries({ queryKey: ["versions", id] });
+    },
+    [qc, id],
+  );
   const enqueue = useCallback(
     (u: LiveUpdate, refetch = true) => {
+      if (ownInlineVersions.current.has(u.version)) {
+        known.current = Math.max(known.current, u.version);
+        setLatest((l) => Math.max(l, u.version));
+        return;
+      }
       if (u.version <= Math.max(known.current, now.current.shown ?? 0)) return;
       known.current = u.version;
       pending.current = u;
@@ -459,6 +480,23 @@ export function useLiveVersions(o: {
     setPreload({ ...n.held, prev: n.shown, mode: "view" });
   }, []);
 
+  /** Jump straight to `targetVersion` (or latest known) after an inline-edit conflict reload (#4143). */
+  const jumpToLatest = useCallback((targetVersion?: number) => {
+    const n = now.current;
+    const next = Math.max(
+      targetVersion ?? 0,
+      n.latest,
+      n.o.data?.currentVersion ?? 0,
+    );
+    if (next > 0) {
+      known.current = Math.max(known.current, next);
+      setLatest((l) => Math.max(l, next));
+      setHeld(null);
+      setPreload(null);
+      setShown(next);
+    }
+  }, []);
+
   return {
     shown,
     latest,
@@ -473,6 +511,8 @@ export function useLiveVersions(o: {
     touched,
     check,
     undelete,
+    recordInlineVersion,
+    jumpToLatest,
     /** A note expired: clears it only if it is still the one shown. */
     clearSwapped: useCallback(
       (version: number) => setSwapped((s) => expireSwapped(s, version)),

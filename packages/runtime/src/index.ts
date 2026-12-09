@@ -702,7 +702,16 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
   if (!bridge.raw && (kind === "html" || kind === "markdown"))
     void loadSchemas()
-      .then((s) => s.createAskSlots?.(bridge, opts.signal))
+      .then((s) => {
+        s.createAskSlots?.(bridge, opts.signal);
+        s.createInlineEdit?.(bridge, kind, opts.signal, {
+          get: () => api.theme,
+          on: (cb) => {
+            themeCbs.add(cb);
+            return () => themeCbs.delete(cb);
+          },
+        });
+      })
       .catch(() => {});
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.

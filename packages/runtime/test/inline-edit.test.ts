@@ -1,0 +1,378 @@
+import {
+  type ArtifactToShell,
+  InlineEditPatchSchema,
+  PROTOCOL_INLINE_EDIT,
+  parseArtifactMessage,
+} from "@oa/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stampBlockIds } from "../src/block-ids.js";
+import { createRuntime } from "../src/index.js";
+import {
+  buildInlineEditLocator,
+  collectEditableLeaves,
+  computeElementPath,
+  isSafeLeafTextElement,
+} from "../src/inline-edit.js";
+import * as schemas from "../src/schemas.js";
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+};
+
+let parent: { postMessage: ReturnType<typeof vi.fn> };
+let ctl: AbortController;
+const realParent = window.parent;
+
+const inlineMsgs = (): ArtifactToShell[] =>
+  parent.postMessage.mock.calls
+    .map((c) => c[0] as ArtifactToShell)
+    .filter((m) => m.type.startsWith("inlineEdit."));
+
+const fromShell = (data: unknown, source: unknown = parent) =>
+  window.dispatchEvent(
+    new MessageEvent("message", { data, source: source as Window }),
+  );
+
+const sendShell = async (data: object) => {
+  fromShell({ oa: 1, ...data });
+  await flushMicrotasks();
+};
+
+async function bootRuntime(kind: "html" | "markdown" = "html") {
+  document.head.innerHTML =
+    kind === "markdown" ? '<meta name="oa-format" content="markdown">' : "";
+  createRuntime({
+    loadSchemas: () => Promise.resolve(schemas),
+    signal: ctl.signal,
+  });
+  await flushMicrotasks();
+  await sendShell({
+    type: "welcome",
+    capabilities: { db: false, viewer: false, storage: false },
+    viewer: null,
+    theme: "light",
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  parent = { postMessage: vi.fn() };
+  Object.defineProperty(window, "parent", {
+    value: parent,
+    configurable: true,
+  });
+  ctl = new AbortController();
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  for (const n of Array.from(
+    document.documentElement.querySelectorAll("[data-oa-inline-edit-overlay]"),
+  )) {
+    n.remove();
+  }
+});
+
+afterEach(() => {
+  ctl.abort();
+  vi.useRealTimers();
+  Object.defineProperty(window, "parent", {
+    value: realParent,
+    configurable: true,
+  });
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  for (const n of Array.from(
+    document.documentElement.querySelectorAll("[data-oa-inline-edit-overlay]"),
+  )) {
+    n.remove();
+  }
+});
+
+describe("safe leaf-text walker (#4143 Slice 2)", () => {
+  it("selects strictly safe leaf text elements and skips forbidden tags, non-leaves, and handlers", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="hero-title">Q4 Revenue</h1>
+        <p>Plain summary text</p>
+        <div class="wrapper"><span id="kpi">$1.42M</span></div>
+        <div class="non-leaf">Text with <strong>nested</strong> child</div>
+        <div class="empty-box">   </div>
+        <ul><li>First item</li></ul>
+        <table><tr><th>Metric</th><td>1,284</td></tr></table>
+        <dl><dt>Term</dt><dd>Definition</dd></dl>
+        <blockquote>Quoted note</blockquote>
+        <figure><figcaption>Caption text</figcaption></figure>
+        <script>window.__untouched = 1;</script>
+        <style>.x { color: red; }</style>
+        <svg viewBox="0 0 10 10"><text>Chart</text></svg>
+        <canvas>Fallback</canvas>
+        <button type="button">Export CSV</button>
+        <input value="field" />
+        <textarea>area</textarea>
+        <select><option>Opt 1</option></select>
+        <iframe src="about:blank"></iframe>
+        <video><p>fallback</p></video>
+        <audio><p>fallback</p></audio>
+        <a href="https://example.com"><span>Link text</span></a>
+        <p onclick="evil()">Clickable paragraph</p>
+        <div data-oa-ask="q1"><p>Ask slot text</p></div>
+        <div data-oa-readonly=""><p>Readonly text</p></div>
+        <p data-oa-editable="false">Locked text</p>
+      </main>
+    `;
+
+    const leaves = collectEditableLeaves(document.body, { format: "html" });
+    const texts = leaves.map((el) => el.textContent?.trim());
+
+    expect(texts).toEqual([
+      "Q4 Revenue",
+      "Plain summary text",
+      "$1.42M",
+      "First item",
+      "Metric",
+      "1,284",
+      "Term",
+      "Definition",
+      "Quoted note",
+      "Caption text",
+    ]);
+
+    // Verify every forbidden element is rejected by isSafeLeafTextElement.
+    for (const sel of [
+      "script",
+      "style",
+      "svg",
+      "svg text",
+      "canvas",
+      "button",
+      "input",
+      "textarea",
+      "select",
+      "option",
+      "iframe",
+      ".non-leaf",
+      ".empty-box",
+      "a span",
+      "p[onclick]",
+      "[data-oa-ask] p",
+      "[data-oa-readonly] p",
+      '[data-oa-editable="false"]',
+    ]) {
+      const el = document.querySelector(sel);
+      expect(el, `missing ${sel}`).not.toBeNull();
+      expect(
+        isSafeLeafTextElement(el as Element, { format: "html" }),
+        `expected ${sel} to be non-editable`,
+      ).toBe(false);
+    }
+  });
+
+  it("uses author data-oa-id when genuine and canonical element_path for runtime-stamped data-oa-id", () => {
+    document.body.innerHTML = `
+      <article>
+        <h1 data-oa-id="author-h1">Author Heading</h1>
+        <p>Unmarked paragraph</p>
+      </article>
+    `;
+    // Simulate comments runtime stamping `data-oa-id` onto the unmarked <p>.
+    stampBlockIds(document.body);
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+    expect(p.getAttribute("data-oa-id")).toMatch(/^oa-b-/);
+
+    const leaves = collectEditableLeaves(document.body, { format: "html" });
+    expect(
+      buildInlineEditLocator(h1, "html", leaves, "Author Heading"),
+    ).toEqual({
+      kind: "oa_id",
+      oaId: "author-h1",
+    });
+    expect(
+      buildInlineEditLocator(p, "html", leaves, "Unmarked paragraph"),
+    ).toEqual({
+      kind: "element_path",
+      path: "body > article:nth-of-type(1) > p:nth-of-type(1)",
+    });
+    expect(computeElementPath(p)).toBe(
+      "body > article:nth-of-type(1) > p:nth-of-type(1)",
+    );
+  });
+
+  it("skips dynamically script-mutated nodes", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>Static Title</h1>
+        <div id="live-counter">0</div>
+      </main>
+    `;
+    await bootRuntime("html");
+
+    // Simulate page script mutating #live-counter and inserting a dynamic <p>.
+    const counter = document.getElementById("live-counter") as HTMLElement;
+    counter.textContent = "42";
+    const dynamicP = document.createElement("p");
+    dynamicP.textContent = "Injected by script";
+    document.body.querySelector("main")?.appendChild(dynamicP);
+    await flushMicrotasks();
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    expect(h1.hasAttribute("contenteditable")).toBe(true);
+    expect(counter.hasAttribute("contenteditable")).toBe(false);
+    expect(dynamicP.hasAttribute("contenteditable")).toBe(false);
+  });
+});
+
+describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2)", () => {
+  it("stays completely inert until shell sends inlineEdit.mode active=true", async () => {
+    document.body.innerHTML = `<h1>Hello</h1><p>World</p>`;
+    await bootRuntime("html");
+
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+  });
+
+  it("emits valid Slice 1 patches on edit/flush and cleanly tears down on exit", async () => {
+    document.body.innerHTML = `
+      <style>.keep { color: blue; }</style>
+      <main>
+        <h1 data-oa-id="title-1">Q4 Snapshot</h1>
+        <p>Original body</p>
+        <button type="button">Run</button>
+      </main>
+      <script>window.__scriptKept = true;</script>
+    `;
+    await bootRuntime("html");
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const stateOn = inlineMsgs().find((m) => m.type === "inlineEdit.state");
+    expect(stateOn).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.state",
+      active: true,
+      editableCount: 2,
+    });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+    const btn = document.querySelector("button") as HTMLElement;
+    expect(h1.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(p.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(btn.hasAttribute("data-oa-inline-protected")).toBe(true);
+    expect(btn.hasAttribute("contenteditable")).toBe(false);
+
+    // Edit heading and request immediate flush (Done flow).
+    h1.textContent = "Q4 Final Snapshot";
+    h1.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({ type: "inlineEdit.flush", requestId: "req-1" });
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    expect(parseArtifactMessage(patchMsg)).not.toBeNull();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Snapshot",
+          afterText: "Q4 Final Snapshot",
+        },
+      ]);
+      expect(InlineEditPatchSchema.safeParse(patchMsg.patches[0]).success).toBe(
+        true,
+      );
+    }
+    const flushedMsg = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed",
+    );
+    expect(flushedMsg).toMatchObject({
+      type: "inlineEdit.flushed",
+      requestId: "req-1",
+    });
+
+    // Exit edit mode -> clean teardown preserving <style>, <script>, and DOM.
+    await sendShell({ type: "inlineEdit.mode", active: false });
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-protected]")).toBeNull();
+    expect(document.querySelector("style")?.textContent).toBe(
+      ".keep { color: blue; }",
+    );
+    expect(document.querySelector("script")?.textContent).toBe(
+      "window.__scriptKept = true;",
+    );
+    expect(PROTOCOL_INLINE_EDIT).toBeGreaterThanOrEqual(15);
+  });
+
+  it("strips HTML markup on paste so pasted markup can never inject DOM nodes", async () => {
+    document.body.innerHTML = `<p>Start</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.focus();
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? " safe text <img src=x onerror=alert(1)>"
+            : "<b>bold</b><script>alert(1)</script>",
+      },
+    });
+    p.dispatchEvent(pasteEvent);
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    // Zero child elements injected into <p>.
+    expect(p.children.length).toBe(0);
+    expect(p.querySelector("img")).toBeNull();
+    expect(p.querySelector("script")).toBeNull();
+    expect(p.textContent).toContain("safe text <img src=x onerror=alert(1)>");
+  });
+
+  it("edits Markdown blocks with markdown_block locators while protecting frontmatter and code fences", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <p data-oa-editable="false">title: Locked Frontmatter</p>
+        <h1 data-oa-md-line="5" data-oa-md-kind="heading">Release Notes</h1>
+        <p data-oa-md-line="7" data-oa-md-kind="paragraph">Initial summary</p>
+        <div class="oa-codeblock" data-lang="ts" data-oa-editable="false"><pre><code>const x = 1;</code></pre></div>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const fm = document.querySelector(
+      '[data-oa-editable="false"]',
+    ) as HTMLElement;
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector('p[data-oa-md-line="7"]') as HTMLElement;
+    const code = document.querySelector(".oa-codeblock code") as HTMLElement;
+
+    expect(fm.hasAttribute("contenteditable")).toBe(false);
+    expect(code.hasAttribute("contenteditable")).toBe(false);
+    expect(h1.hasAttribute("contenteditable")).toBe(true);
+    expect(p.hasAttribute("contenteditable")).toBe(true);
+
+    p.textContent = "Updated summary";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+          beforeText: "Initial summary",
+          afterText: "Updated summary",
+        },
+      ]);
+    }
+  });
+});

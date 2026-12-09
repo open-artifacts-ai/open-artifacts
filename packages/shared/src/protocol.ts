@@ -8,6 +8,7 @@ import {
 import { ASK_SLOT_KEY, ASK_SLOTS_MAX } from "./ask-slots.js";
 import { ERROR_CODES } from "./errors.js";
 import { FORMATS } from "./formats.js";
+import { INLINE_EDIT_LIMITS, InlineEditPatchSchema } from "./inline-edit.js";
 import { LIMITS } from "./limits.js";
 import { shellNonce } from "./nonce.js";
 import {
@@ -60,7 +61,9 @@ export const PROTOCOL_BLOCK_ANCHORS = 12;
 export const PROTOCOL_LIVE_ASKS = 13;
 /** The runtime can chain wheel input from shell overlays into the artifact. */
 export const PROTOCOL_ASK_SLOT_WHEEL = 14;
-export const PROTOCOL_VERSION = PROTOCOL_ASK_SLOT_WHEEL;
+/** #4143: surgical in-place HTML & Markdown leaf-text editing over the two-origin bridge. */
+export const PROTOCOL_INLINE_EDIT = 15;
+export const PROTOCOL_VERSION = PROTOCOL_INLINE_EDIT;
 export const ASK_SLOT_WHEEL_MAX = 10_000;
 const wheelDelta = z
   .number()
@@ -471,6 +474,31 @@ export const ArtifactToShellSchema = z.union([
       })
       .optional(),
   }),
+  /** #4143: surgical leaf-text edit patches from the sandboxed content frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.patch"),
+    patches: z
+      .array(InlineEditPatchSchema)
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPatches),
+  }),
+  /** #4143: frame confirmation of inline edit activation/teardown and editable leaf count. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.state"),
+    active: z.boolean(),
+    editableCount: z.number().int().min(0).max(100_000),
+  }),
+  /** #4143: frame acknowledgement after flushing all dirty inline-edited leaves. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.flushed"),
+    requestId: z.string().min(1).max(64),
+  }),
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;
 
@@ -639,6 +667,18 @@ export const ShellToArtifactSchema = z.union([
     event: z.literal("stream.status"),
     name: StreamNameSchema,
     status: z.enum(["connected", "offline"]),
+  }),
+  /** #4143: enable or disable direct in-place leaf-text editing inside the sandboxed frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.mode"),
+    active: z.boolean(),
+  }),
+  /** #4143: request immediate flush of any dirty edited leaves before exiting edit mode. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.flush"),
+    requestId: z.string().min(1).max(64),
   }),
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;

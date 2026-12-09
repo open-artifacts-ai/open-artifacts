@@ -9,6 +9,7 @@ import {
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
+  type InlineEditPatch,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
@@ -20,6 +21,7 @@ import {
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_INLINE_EDIT,
   PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
@@ -89,6 +91,14 @@ export interface BridgeOptions {
   formatOf?: () => string | undefined;
   /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
   slidesEnabled?: () => boolean;
+  /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
+  inlineEditEnabled?: () => boolean;
+  /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
+  onInlineEditPatch?: (patches: InlineEditPatch[]) => void;
+  /** Inline edit activation/teardown confirmation from the frame (#4143). */
+  onInlineEditState?: (active: boolean, editableCount: number) => void;
+  /** Inline edit flush acknowledgement from the frame (#4143). */
+  onInlineEditFlushed?: (requestId: string) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -761,6 +771,10 @@ export function createBridge(opts: BridgeOptions) {
     (opts.version === artifact.currentVersion ? artifact.format : undefined);
   const isSlides = () =>
     (opts.slidesEnabled?.() ?? false) && format() === "slides";
+  const isInlineEditable = () =>
+    (opts.inlineEditEnabled?.() ?? false) &&
+    (format() === "html" || format() === "markdown") &&
+    frameProtocol >= PROTOCOL_INLINE_EDIT;
   const disableSlidesFrame = () => {
     if (disposed || !slidesActive) return;
     slidesActive = false;
@@ -885,6 +899,16 @@ export function createBridge(opts: BridgeOptions) {
       case "comment.pin":
         if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
+        break;
+      case "inlineEdit.patch":
+        if (isInlineEditable()) opts.onInlineEditPatch?.(m.patches);
+        break;
+      case "inlineEdit.state":
+        if (isInlineEditable())
+          opts.onInlineEditState?.(m.active, m.editableCount);
+        break;
+      case "inlineEdit.flushed":
+        if (isInlineEditable()) opts.onInlineEditFlushed?.(m.requestId);
         break;
     }
   };
@@ -1069,6 +1093,18 @@ export function createBridge(opts: BridgeOptions) {
     /** After a live swap: scroll to the previous version's position. */
     scrollTo(pos: ScrollPos) {
       reply({ oa: 1, type: "scroll.to", top: pos.top, max: pos.max });
+    },
+    /** #4143: activate or tear down direct in-place leaf-text editing in the sandboxed frame. */
+    setInlineEditMode(active: boolean) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (active && !isInlineEditable()) return;
+      reply({ oa: 1, type: "inlineEdit.mode", active });
+    },
+    /** #4143: ask the sandboxed frame to flush any currently dirty edited leaf immediately. */
+    flushInlineEdit(requestId: string): boolean {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return false;
+      reply({ oa: 1, type: "inlineEdit.flush", requestId });
+      return true;
     },
   };
 }

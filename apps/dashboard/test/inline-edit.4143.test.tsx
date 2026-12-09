@@ -1,0 +1,539 @@
+// #4143 Slice 2: Direct In-Place HTML & Markdown Editing — flag gating, ACL,
+// bridge security, silent auto-save coalescing, error/409 conflict banners, and Done flush.
+import {
+  type ArtifactSummary,
+  INLINE_EDIT_FLAG,
+  type InlineEditPatch,
+  PROTOCOL_INLINE_EDIT,
+  R,
+} from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBridge } from "../src/viewer/bridge";
+import { frameLoad } from "../src/viewer/frame";
+import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
+import {
+  coalesceInlinePatches,
+  useInlineEdit,
+} from "../src/viewer/useInlineEdit";
+import { installHarness, mount, server } from "./harness";
+import { FIRST_LOAD_MS } from "./timeouts";
+
+installHarness();
+
+const LANDING = (() => {
+  const found = fixtures.artifacts.find((a) => a.title === "Landing page");
+  if (!found) throw new Error("Landing page fixture missing");
+  return found;
+})();
+
+const DOCS_MD = (() => {
+  const found = fixtures.artifacts.find((a) => a.format === "markdown");
+  if (!found) throw new Error("Markdown fixture missing");
+  return found;
+})();
+
+const ME = fixtures.me;
+
+function withInlineEditFlag(on: boolean) {
+  server.use(
+    ...createHandlers({
+      flags: { [INLINE_EDIT_FLAG]: on },
+    }),
+  );
+}
+
+function makeFakeIframe() {
+  const postMessage = vi.fn();
+  const contentWindow = { postMessage } as unknown as Window;
+  const iframe = document.createElement("iframe");
+  Object.defineProperty(iframe, "contentWindow", {
+    value: contentWindow,
+    configurable: true,
+  });
+  document.body.appendChild(iframe);
+  return { iframe, contentWindow, postMessage };
+}
+
+function postFromFrame(source: unknown, data: unknown, origin = "null") {
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data,
+      origin,
+      source: source as Window,
+    }),
+  );
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", () => {
+  it("rejects untrusted origins, wrong nonce, malformed locators, and flag-off frames", () => {
+    const { iframe, contentWindow, postMessage } = makeFakeIframe();
+    let enabled = false;
+    const onPatch = vi.fn();
+    const onState = vi.fn();
+    const onFlushed = vi.fn();
+    const b = createBridge({
+      iframe,
+      url: "https://content.example.com/c/tok/a1/v1/index.html",
+      artifact: LANDING,
+      version: LANDING.currentVersion,
+      viewer: { email: ME.user.email, name: ME.user.name },
+      theme: "light",
+      inlineEditEnabled: () => enabled,
+      onInlineEditPatch: onPatch,
+      onInlineEditState: onState,
+      onInlineEditFlushed: onFlushed,
+      onPdfText: () => {},
+      onThumb: () => {},
+    });
+
+    const nonce = frameLoad(iframe)?.nonce;
+    expect(nonce).toBeTruthy();
+
+    // Handshake hello with PROTOCOL_INLINE_EDIT.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "hello",
+      protocol: PROTOCOL_INLINE_EDIT,
+      kind: "html",
+    });
+
+    const validPatch: InlineEditPatch = {
+      locator: { kind: "oa_id", oaId: "h1-title" },
+      beforeText: "Old",
+      afterText: "New",
+    };
+
+    // Flag/eligibility OFF: never sends inlineEdit.mode=true and drops patches.
+    b.setInlineEditMode(true);
+    expect(
+      postMessage.mock.calls.some((c) => c[0]?.type === "inlineEdit.mode"),
+    ).toBe(false);
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Enable eligibility.
+    enabled = true;
+    b.setInlineEditMode(true);
+    expect(
+      postMessage.mock.calls.some(
+        (c) => c[0]?.type === "inlineEdit.mode" && c[0]?.active === true,
+      ),
+    ).toBe(true);
+
+    // Untrusted non-opaque origin rejected.
+    postFromFrame(
+      contentWindow,
+      { oa: 1, nonce, type: "inlineEdit.patch", patches: [validPatch] },
+      "https://evil.example.com",
+    );
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Wrong nonce rejected.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce: "forged-nonce",
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Malformed locator / non-string afterText rejected by strict Zod schema.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [
+        {
+          locator: { kind: "element_path", path: "javascript:alert(1)" },
+          beforeText: "Old",
+          afterText: "New",
+        },
+      ],
+    });
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1-title" },
+          beforeText: "Old",
+          afterText: 12345,
+        },
+      ],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Valid opaque-origin + valid nonce + valid schema passes.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).toHaveBeenCalledTimes(1);
+    expect(onPatch).toHaveBeenCalledWith([validPatch]);
+
+    b.dispose();
+    iframe.remove();
+  });
+});
+
+describe("Pen icon visibility: flag gating, ACL, format, and historical versions (#4143 Slice 2)", () => {
+  it("hides pen icon 100% when artifacts.inline_edit flag is OFF", async () => {
+    withInlineEditFlag(false);
+    mount(`/a/${LANDING.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+    expect(document.querySelector("[data-inline-edit-banner]")).toBeNull();
+  });
+
+  it("shows pen icon for Owner on latest HTML artifact when flag is ON, and opens banner with exact copy", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${LANDING.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+
+    const pen = document.querySelector(
+      "[data-inline-edit-pen]",
+    ) as HTMLButtonElement | null;
+    expect(pen).not.toBeNull();
+    expect(pen?.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(pen as HTMLButtonElement);
+    expect(pen?.getAttribute("aria-pressed")).toBe("true");
+    const banner = await screen.findByText(
+      /Everyone editing sees it as you type/i,
+    );
+    expect(banner.closest("[data-inline-edit-banner]")?.textContent).toContain(
+      "Click anywhere to type. Everyone editing sees it as you type, and it saves as you pause. Some parts can't be edited.",
+    );
+    expect(document.querySelector("[data-inline-edit-ask]")).not.toBeNull();
+    expect(document.querySelector("[data-inline-edit-done]")).not.toBeNull();
+  });
+
+  it("shows pen icon for Owner on non-Doc Markdown artifact when flag is ON", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${DOCS_MD.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: DOCS_MD.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).not.toBeNull();
+  });
+
+  it("hides pen icon for Viewers and Commenters (can.edit === false)", async () => {
+    for (const role of ["viewer", "commenter"] as const) {
+      server.use(
+        http.get(`*/api/v1/artifacts/${LANDING.id}`, () =>
+          HttpResponse.json({
+            ...LANDING,
+            access: "viewer",
+            ...(role === "commenter"
+              ? { shareRole: "commenter" as const }
+              : {}),
+            can: {
+              edit: false,
+              delete: false,
+              share: false,
+              setVisibility: false,
+              transfer: false,
+              move: false,
+              comment: role === "commenter",
+              dataWrite: false,
+              chat: false,
+            },
+          } satisfies ArtifactSummary),
+        ),
+        ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+      );
+
+      mount(`/a/${LANDING.id}`);
+      await screen.findByRole(
+        "heading",
+        { name: LANDING.title },
+        { timeout: FIRST_LOAD_MS },
+      );
+      expect(
+        document.querySelector("[data-access-label]")?.textContent,
+      ).toMatch(role === "viewer" ? /Viewer/i : /Commenter/i);
+      expect(
+        document.querySelector("[data-inline-edit-pen]"),
+        `pen icon must be hidden for ${role}`,
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("hides pen icon when viewing an older historical version", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${LANDING.id}/v/1`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+  });
+});
+
+describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Done flush (#4143 Slice 2)", () => {
+  it("coalesces consecutive leaf edits and drops no-op reverts", () => {
+    const map = new Map<string, InlineEditPatch>();
+    const loc = { kind: "oa_id" as const, oaId: "kpi-1" };
+    coalesceInlinePatches(map, [
+      { locator: loc, beforeText: "$1.42M", afterText: "$1.50M" },
+      { locator: loc, beforeText: "$1.50M", afterText: "$1.60M" },
+    ]);
+    expect(Array.from(map.values())).toEqual([
+      { locator: loc, beforeText: "$1.42M", afterText: "$1.60M" },
+    ]);
+    // Reverting back to original text drops the pending patch.
+    coalesceInlinePatches(map, [
+      { locator: loc, beforeText: "$1.60M", afterText: "$1.42M" },
+    ]);
+    expect(map.size).toBe(0);
+  });
+
+  it("debounces silent auto-save with sessionId + expectedVersion, shows ZERO success toast, surfaces 500 & 409 banners, and flushes cleanly on Done", async () => {
+    const requests: Array<{
+      editSessionId: string;
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    let mode: "ok" | "error500" | "conflict409" = "ok";
+    let serverVersion = 2;
+
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        if (mode === "error500") {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Upstream error" } },
+            { status: 500 },
+          );
+        }
+        if (mode === "conflict409") {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "version_conflict",
+                message: "Version 5 is current.",
+                details: {
+                  currentVersion: 5,
+                  expectedVersion: body.expectedVersion,
+                },
+              },
+            },
+            { status: 409 },
+          );
+        }
+        const prev = body.expectedVersion;
+        const coalesced = serverVersion > 2 && prev === serverVersion;
+        if (!coalesced) serverVersion = prev + 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: serverVersion,
+          previousVersion: prev,
+          coalesced,
+          editSessionId: body.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    let lastFlushReqId: string | null = null;
+    const flushInlineEdit = vi.fn((reqId: string) => {
+      lastFlushReqId = reqId;
+      return true;
+    });
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit,
+    } as unknown as ReturnType<typeof createBridge>;
+    const onSaved = vi.fn();
+    const onReloadLatest = vi.fn();
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        onSaved,
+        onReloadLatest,
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // Enter edit mode.
+    act(() => apiRef.enter());
+    expect(setInlineEditMode).toHaveBeenCalledWith(true);
+
+    // Emit two rapid edits to the same leaf -> coalesced into one silent auto-save!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Draft",
+          afterText: "Q4 Final",
+        },
+      ]);
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final",
+          afterText: "Q4 Final!",
+        },
+      ]);
+    });
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.expectedVersion).toBe(2);
+    expect(requests[0]?.editSessionId).toMatch(/^ie-/);
+    expect(requests[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "title-1" },
+        beforeText: "Q4 Draft",
+        afterText: "Q4 Final!",
+      },
+    ]);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    // Q1 silent auto-save: ZERO error, ZERO "Saved" banner/toast!
+    expect(document.querySelector("[data-inline-edit-error]")).toBeNull();
+    expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\bSaved\b/i);
+
+    const firstSessionId = requests[0]?.editSessionId;
+
+    // Trigger 500 error -> error strip appears with Retry.
+    mode = "error500";
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final!",
+          afterText: "Q4 Final!!",
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).not.toBeNull(),
+    );
+    expect(requests[1]?.editSessionId).toBe(firstSessionId);
+    expect(requests[1]?.expectedVersion).toBe(3);
+
+    // Retry succeeds -> error strip clears.
+    mode = "ok";
+    fireEvent.click(
+      document.querySelector("[data-inline-edit-retry]") as HTMLButtonElement,
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+
+    // Trigger 409 version conflict -> amber conflict banner with Keep my edits (v6) & Reload latest.
+    mode = "conflict409";
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final!!",
+          afterText: "Q4 Final v6",
+        },
+      ]);
+    });
+    const conflictEl = await waitFor(() => {
+      const el = document.querySelector("[data-inline-edit-conflict]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(conflictEl.textContent).toContain("Version v5 was published");
+    const keepBtn = document.querySelector(
+      "[data-inline-edit-keep]",
+    ) as HTMLButtonElement;
+    expect(keepBtn.textContent).toContain("Keep my edits (v6)");
+
+    // Clicking Keep my edits retries with expectedVersion=5 and succeeds.
+    mode = "ok";
+    fireEvent.click(keepBtn);
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull(),
+    );
+    expect(requests.at(-1)?.expectedVersion).toBe(5);
+
+    // Done flow: requests frame flush, receives final patch + flushed ack, saves, and exits cleanly!
+    const donePromise = act(async () => {
+      const p = apiRef.done();
+      await Promise.resolve();
+      expect(flushInlineEdit).toHaveBeenCalledTimes(1);
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final v6",
+          afterText: "Q4 Done",
+        },
+      ]);
+      if (lastFlushReqId) apiRef.onFrameFlushed(lastFlushReqId);
+      await p;
+    });
+    await donePromise;
+
+    expect(requests.at(-1)?.patches[0]?.afterText).toBe("Q4 Done");
+    expect(setInlineEditMode).toHaveBeenCalledWith(false);
+    expect(apiRef.active).toBe(false);
+  });
+});

@@ -1,0 +1,978 @@
+import {
+  BLOCK_ID_RE,
+  INLINE_EDIT_FORBIDDEN_TAGS,
+  INLINE_EDIT_MARKDOWN_BLOCK_KINDS,
+  INLINE_EDIT_SAFE_TAGS,
+  type InlineEditLocator,
+  type InlineEditMarkdownBlockKind,
+  type InlineEditPatch,
+} from "@oa/shared";
+import { isRuntimeStampedBlockId } from "./block-ids.js";
+import type { Bridge } from "./bridge.js";
+import type { ThemeSource } from "./comments.js";
+
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+const SAFE_TAGS: ReadonlySet<string> = new Set(INLINE_EDIT_SAFE_TAGS);
+const FORBIDDEN_TAGS: ReadonlySet<string> = new Set(INLINE_EDIT_FORBIDDEN_TAGS);
+const EXTRA_FORBIDDEN_ANCESTORS: ReadonlySet<string> = new Set([
+  "pre",
+  "code",
+  "a",
+]);
+const MD_BLOCK_KINDS: ReadonlySet<string> = new Set(
+  INLINE_EDIT_MARKDOWN_BLOCK_KINDS,
+);
+const SINGLE_LINE_HTML_TAGS: ReadonlySet<string> = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "span",
+  "td",
+  "th",
+  "dt",
+  "dd",
+  "figcaption",
+]);
+const EVENT_HANDLER_ATTR_RE = /^on[a-z]/i;
+const PROTECTED_WIDGET_TAGS: ReadonlySet<string> = new Set([
+  "svg",
+  "canvas",
+  "button",
+  "input",
+  "textarea",
+  "select",
+  "iframe",
+  "object",
+  "embed",
+  "video",
+  "audio",
+]);
+const BLOCKED_INPUT_TYPES: ReadonlySet<string> = new Set([
+  "formatBold",
+  "formatItalic",
+  "formatUnderline",
+  "formatStrikeThrough",
+  "formatSuperscript",
+  "formatSubscript",
+  "formatJustifyFull",
+  "formatJustifyCenter",
+  "formatJustifyRight",
+  "formatJustifyLeft",
+  "formatIndent",
+  "formatOutdent",
+  "formatRemove",
+  "formatSetBlockTextDirection",
+  "formatSetInlineTextDirection",
+  "formatBackColor",
+  "formatFontColor",
+  "formatFontName",
+  "insertLink",
+  "insertOrderedList",
+  "insertUnorderedList",
+  "insertHorizontalRule",
+  "insertFromDrop",
+  "insertFromPasteAsQuotation",
+]);
+
+const LEAF_ATTR = "data-oa-inline-leaf";
+const PROTECTED_ATTR = "data-oa-inline-protected";
+const OVERLAY_ATTR = "data-oa-inline-edit-overlay";
+const STYLE_FALLBACK_ATTR = "data-oa-inline-edit-style";
+const LOCAL_DEBOUNCE_MS = 180;
+
+const normalizeNewlines = (text: string): string =>
+  text.replace(/\r\n?/g, "\n");
+
+function hasEventHandlerAttr(el: Element): boolean {
+  for (let i = 0; i < el.attributes.length; i++) {
+    const attr = el.attributes[i];
+    if (attr && EVENT_HANDLER_ATTR_RE.test(attr.name)) return true;
+  }
+  return false;
+}
+
+function isProtectedMarker(el: Element): boolean {
+  if (
+    el.hasAttribute("data-oa-ask") ||
+    el.hasAttribute("data-oa-slot") ||
+    el.hasAttribute("data-oa-readonly") ||
+    el.hasAttribute("data-oa-chrome") ||
+    el.hasAttribute("data-oa-comment-marker")
+  ) {
+    return true;
+  }
+  const ce = el.getAttribute("contenteditable")?.trim().toLowerCase();
+  if (ce === "false") return true;
+  const oe = el.getAttribute("data-oa-editable")?.trim().toLowerCase();
+  if (oe === "false") return true;
+  if (el.classList.contains("oa-codeblock") || el.classList.contains("mermaid"))
+    return true;
+  return false;
+}
+
+function hasOnlyTextChildNodes(el: Element): boolean {
+  const nodes = el.childNodes;
+  if (nodes.length === 0) return false;
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i]?.nodeType !== 3 /* Node.TEXT_NODE */) return false;
+  }
+  return (el.textContent ?? "").trim().length > 0;
+}
+
+export interface SafeLeafOptions {
+  format: "html" | "markdown";
+  scriptMutated?: ReadonlySet<Element> | WeakSet<Element>;
+}
+
+/**
+ * Determines whether `el` is a safe leaf text element eligible for surgical
+ * `contentEditable="plaintext-only"` inline editing (#4143).
+ */
+export function isSafeLeafTextElement(
+  el: Element,
+  opts: SafeLeafOptions,
+): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.namespaceURI !== HTML_NS) return false;
+  const tag = el.localName.toLowerCase();
+  if (!SAFE_TAGS.has(tag)) return false;
+  if (opts.format === "markdown") {
+    // In rendered Markdown, only annotated blocks or classic text blocks are
+    // eligible (skip layout wrappers like <div class="oa-doc">).
+    const hasMdMeta =
+      el.hasAttribute("data-oa-md-line") && el.hasAttribute("data-oa-md-kind");
+    if (!hasMdMeta && (tag === "div" || tag === "span")) return false;
+  }
+  if (isProtectedMarker(el) || hasEventHandlerAttr(el)) return false;
+  if (opts.scriptMutated?.has(el)) return false;
+
+  // Walk every ancestor up to documentElement.
+  for (let cur = el.parentElement; cur; cur = cur.parentElement) {
+    const pTag = cur.localName.toLowerCase();
+    if (cur.namespaceURI !== HTML_NS) return false;
+    if (FORBIDDEN_TAGS.has(pTag) || EXTRA_FORBIDDEN_ANCESTORS.has(pTag)) {
+      return false;
+    }
+    if (isProtectedMarker(cur) || hasEventHandlerAttr(cur)) return false;
+    if (opts.scriptMutated?.has(cur)) return false;
+  }
+
+  return hasOnlyTextChildNodes(el);
+}
+
+/**
+ * Computes the exact deterministic structural path (`body > ... > tag:nth-of-type(n)`)
+ * expected by Slice 1's `applyHtmlInlinePatches`.
+ */
+export function computeElementPath(el: Element): string {
+  const parts: string[] = [];
+  let cur: Element | null = el;
+  while (cur) {
+    const tag = cur.localName.toLowerCase();
+    if (tag === "body") {
+      parts.push("body");
+      break;
+    }
+    if (tag === "html") {
+      parts.push("html");
+      break;
+    }
+    const parent: Element | null = cur.parentElement;
+    let nth = 1;
+    if (parent) {
+      for (
+        let sib = parent.firstElementChild;
+        sib;
+        sib = sib.nextElementSibling
+      ) {
+        if (sib === cur) break;
+        if (sib.localName.toLowerCase() === tag) nth++;
+      }
+    }
+    parts.push(`${tag}:nth-of-type(${nth})`);
+    cur = parent;
+  }
+  return parts.reverse().join(" > ");
+}
+
+function inferMarkdownBlockKind(el: Element): InlineEditMarkdownBlockKind {
+  const explicit = el.getAttribute("data-oa-md-kind");
+  if (explicit && MD_BLOCK_KINDS.has(explicit)) {
+    return explicit as InlineEditMarkdownBlockKind;
+  }
+  const tag = el.localName.toLowerCase();
+  if (/^h[1-6]$/.test(tag)) return "heading";
+  if (tag === "li") return "list_item";
+  if (tag === "td" || tag === "th") return "table_cell";
+  if (tag === "blockquote" || el.closest("blockquote")) return "blockquote";
+  if (el.closest("li")) return "list_item";
+  return "paragraph";
+}
+
+function escapeAttrVal(v: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(v);
+  }
+  return v.replace(/([.:\\"[\]])/g, "\\$1");
+}
+
+/**
+ * Computes the exact Slice 1 `InlineEditLocator` for a safe leaf element.
+ * - For HTML: prefers genuine author-supplied `data-oa-id` (ignoring runtime-stamped
+ *   comment IDs from `block-ids.ts`), otherwise uses canonical `element_path`.
+ * - For Markdown: uses `markdown_block` with `line`, `blockKind`, and `occurrence`
+ *   disambiguation when duplicate text exists on the same line or document.
+ */
+export function buildInlineEditLocator(
+  el: HTMLElement,
+  format: "html" | "markdown",
+  allLeaves: readonly HTMLElement[],
+  beforeText: string,
+): InlineEditLocator {
+  if (format === "markdown") {
+    const lineRaw = el.getAttribute("data-oa-md-line");
+    const line =
+      lineRaw && /^[1-9]\d{0,5}$/.test(lineRaw) ? Number(lineRaw) : undefined;
+    const blockKind = inferMarkdownBlockKind(el);
+    if (line !== undefined) {
+      let sameLineMatches = 0;
+      let occurrence = 0;
+      for (const other of allLeaves) {
+        const otherLine = other.getAttribute("data-oa-md-line");
+        if (otherLine !== lineRaw) continue;
+        const otherText = normalizeNewlines(other.textContent ?? "");
+        if (other === el) {
+          occurrence = sameLineMatches;
+          sameLineMatches++;
+        } else if (otherText.includes(beforeText)) {
+          sameLineMatches++;
+        }
+      }
+      return {
+        kind: "markdown_block",
+        line,
+        blockKind,
+        ...(sameLineMatches > 1 ? { occurrence } : {}),
+      };
+    }
+
+    // Fallback when rendered Markdown lacks `data-oa-md-line`: disambiguate by occurrence.
+    let sameKindMatches = 0;
+    let occurrence = 0;
+    for (const other of allLeaves) {
+      if (inferMarkdownBlockKind(other) !== blockKind) continue;
+      const otherText = normalizeNewlines(other.textContent ?? "");
+      if (other === el) {
+        occurrence = sameKindMatches;
+        sameKindMatches++;
+      } else if (otherText.includes(beforeText)) {
+        sameKindMatches++;
+      }
+    }
+    return {
+      kind: "markdown_block",
+      blockKind,
+      ...(sameKindMatches > 1 ? { occurrence } : {}),
+    };
+  }
+
+  const rawOaId = el.getAttribute("data-oa-id");
+  if (
+    rawOaId &&
+    BLOCK_ID_RE.test(rawOaId) &&
+    !isRuntimeStampedBlockId(el) &&
+    el.ownerDocument
+  ) {
+    const matches = Array.from(
+      el.ownerDocument.querySelectorAll(
+        `[data-oa-id="${escapeAttrVal(rawOaId)}"]`,
+      ),
+    ).filter((n) => !isRuntimeStampedBlockId(n));
+    const idx = matches.indexOf(el);
+    if (idx >= 0) {
+      return {
+        kind: "oa_id",
+        oaId: rawOaId,
+        ...(matches.length > 1 ? { occurrence: idx } : {}),
+      };
+    }
+  }
+
+  return {
+    kind: "element_path",
+    path: computeElementPath(el),
+  };
+}
+
+/** Collects all safe leaf text elements under `root`. */
+export function collectEditableLeaves(
+  root: Element,
+  opts: SafeLeafOptions,
+): HTMLElement[] {
+  const searchRoot =
+    opts.format === "markdown"
+      ? (root.querySelector("article.oa-doc") ?? root)
+      : root;
+  const out: HTMLElement[] = [];
+  const doc = searchRoot.ownerDocument;
+  const walker = doc.createTreeWalker(searchRoot, 1 /* SHOW_ELEMENT */, {
+    acceptNode(node) {
+      const el = node as Element;
+      const tag = el.localName.toLowerCase();
+      if (
+        el.namespaceURI !== HTML_NS ||
+        FORBIDDEN_TAGS.has(tag) ||
+        EXTRA_FORBIDDEN_ANCESTORS.has(tag) ||
+        isProtectedMarker(el) ||
+        hasEventHandlerAttr(el) ||
+        opts.scriptMutated?.has(el)
+      ) {
+        return 2 /* FILTER_REJECT */;
+      }
+      return 1 /* FILTER_ACCEPT */;
+    },
+  });
+
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const el = n as Element;
+    if (isSafeLeafTextElement(el, opts)) {
+      out.push(el);
+    }
+  }
+  return out;
+}
+
+/** Collects top-level protected non-editable widgets under `root` for hover/click hints. */
+export function collectProtectedElements(
+  root: Element,
+  scriptMutated?: ReadonlySet<Element> | WeakSet<Element>,
+): Element[] {
+  const out: Element[] = [];
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, 1 /* SHOW_ELEMENT */, {
+    acceptNode(node) {
+      const el = node as Element;
+      const tag = el.localName.toLowerCase();
+      if (
+        tag === "script" ||
+        tag === "style" ||
+        tag === "noscript" ||
+        tag === "template" ||
+        el.hasAttribute("data-oa-chrome")
+      ) {
+        return 2 /* FILTER_REJECT */;
+      }
+      const isProtectedWidget =
+        PROTECTED_WIDGET_TAGS.has(tag) ||
+        el.classList.contains("oa-codeblock") ||
+        el.classList.contains("mermaid") ||
+        el.hasAttribute("data-oa-readonly") ||
+        el.getAttribute("data-oa-editable")?.trim().toLowerCase() === "false" ||
+        scriptMutated?.has(el);
+      if (isProtectedWidget) {
+        out.push(el);
+        // Do not descend into an already-marked protected widget subtree.
+        return 2 /* FILTER_REJECT */;
+      }
+      return 3 /* FILTER_SKIP */;
+    },
+  });
+  while (walker.nextNode()) {
+    // collected in acceptNode
+  }
+  return out;
+}
+
+function pageCss(theme: "light" | "dark"): string {
+  const accent = theme === "dark" ? "#7f9cff" : "#2350d0";
+  const borderStrong = theme === "dark" ? "#676e78" : "#848b95";
+  return `
+[${LEAF_ATTR}]{cursor:text;border-radius:6px;transition:background 120ms ease,box-shadow 120ms ease,outline-color 120ms ease}
+[${LEAF_ATTR}]:hover{background:color-mix(in srgb,${accent} 6%,transparent);outline:1px dashed ${accent};outline-offset:2px}
+[${LEAF_ATTR}]:focus{outline:1.5px solid ${accent};outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,${accent} 16%,transparent)}
+[${PROTECTED_ATTR}]{cursor:not-allowed}
+[${PROTECTED_ATTR}]:hover{outline:1px dashed ${borderStrong};outline-offset:2px}
+@media print{[${LEAF_ATTR}],[${PROTECTED_ATTR}]{outline:none!important;box-shadow:none!important;background:transparent!important}}
+`;
+}
+
+const HINT_CSS = `
+:host{all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483640}
+.hint{position:fixed;display:none;align-items:center;gap:6px;padding:4px 9px;border-radius:6px;background:#ffffff;border:1px solid #bec4cd;color:#454c56;font:500 11.5px/1.35 "Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 6px 18px rgba(20,24,30,.12);white-space:nowrap;max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis}
+.hint.show{display:inline-flex}
+.hint.dark{background:#1c1f23;border-color:#3b414a;color:#b7bdc6;box-shadow:0 8px 24px rgba(0,0,0,.44)}
+.lock{width:11px;height:11px;flex:none}
+`;
+
+function supportsPlaintextOnly(el: HTMLElement): boolean {
+  try {
+    el.setAttribute("contenteditable", "plaintext-only");
+    return el.contentEditable === "plaintext-only";
+  } catch {
+    return false;
+  }
+}
+
+function insertPlainTextAtSelection(el: HTMLElement, text: string): void {
+  const doc = el.ownerDocument;
+  const win = doc.defaultView;
+  const sel = win?.getSelection();
+  if (sel && sel.rangeCount > 0) {
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      range.deleteContents();
+      const textNode = doc.createTextNode(text);
+      range.insertNode(textNode);
+      range.setStartAfter(textNode);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      el.normalize();
+      return;
+    }
+  }
+  el.textContent = (el.textContent ?? "") + text;
+}
+
+/** Ensures an edited leaf keeps strictly plain text nodes (never injected child tags). */
+function normalizeLeafPlainText(el: HTMLElement, singleLine: boolean): string {
+  let raw = normalizeNewlines(el.textContent ?? "");
+  if (singleLine) raw = raw.replace(/\n+/g, " ");
+  raw = raw.replaceAll("\u0000", "");
+  let hasNonText = false;
+  for (let i = 0; i < el.childNodes.length; i++) {
+    if (el.childNodes[i]?.nodeType !== 3) {
+      hasNonText = true;
+      break;
+    }
+  }
+  if (hasNonText) {
+    el.textContent = raw;
+  }
+  return raw;
+}
+
+interface LeafState {
+  el: HTMLElement;
+  locator: InlineEditLocator;
+  lastSentText: string;
+  prevContentEditable: string | null;
+  singleLine: boolean;
+}
+
+export interface InlineEditRuntime {
+  isActive(): boolean;
+  setActive(active: boolean): void;
+  flush(requestId?: string): void;
+  dispose(): void;
+}
+
+export function createInlineEdit(
+  bridge: Pick<Bridge, "on" | "send">,
+  format: "html" | "markdown",
+  signal?: AbortSignal,
+  theme?: ThemeSource,
+): InlineEditRuntime {
+  let active = false;
+  let disposed = false;
+  let plaintextSupported: boolean | null = null;
+  const leaves = new Map<HTMLElement, LeafState>();
+  const protectedEls = new Set<Element>();
+  const dirty = new Set<HTMLElement>();
+  let localTimer: ReturnType<typeof setTimeout> | undefined;
+  let adoptedSheet: CSSStyleSheet | null = null;
+  let fallbackStyle: HTMLStyleElement | null = null;
+  let overlayHost: HTMLDivElement | null = null;
+  let hintEl: HTMLDivElement | null = null;
+  let pinnedHintTarget: Element | null = null;
+  let activeEditable: HTMLElement | null = null;
+  let internalDomWrite = false;
+  const scriptMutated = new WeakSet<Element>();
+  let mutationObserver: MutationObserver | null = null;
+
+  const currentTheme = (): "light" | "dark" => theme?.get() ?? "light";
+
+  // Track dynamically script-mutated nodes on HTML pages after DOMContentLoaded.
+  const startMutationTracking = () => {
+    if (
+      disposed ||
+      format !== "html" ||
+      typeof MutationObserver === "undefined" ||
+      !document.body ||
+      mutationObserver
+    ) {
+      return;
+    }
+    mutationObserver = new MutationObserver((records) => {
+      if (internalDomWrite) return;
+      for (const rec of records) {
+        const targetEl =
+          rec.target.nodeType === 1
+            ? (rec.target as Element)
+            : rec.target.parentElement;
+        if (!targetEl || targetEl.closest("[data-oa-chrome]")) continue;
+        if (
+          activeEditable &&
+          (targetEl === activeEditable || activeEditable.contains(targetEl))
+        ) {
+          continue;
+        }
+        if (rec.type === "childList") {
+          for (const added of Array.from(rec.addedNodes)) {
+            if (added.nodeType === 1) {
+              const el = added as Element;
+              if (!el.hasAttribute("data-oa-chrome")) scriptMutated.add(el);
+            } else if (targetEl !== document.body) {
+              scriptMutated.add(targetEl);
+            }
+          }
+        } else if (rec.type === "characterData" && targetEl !== document.body) {
+          scriptMutated.add(targetEl);
+        }
+      }
+    });
+    mutationObserver.observe(document.body, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  };
+
+  if (format === "html") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", startMutationTracking, {
+        once: true,
+      });
+    } else {
+      startMutationTracking();
+    }
+  }
+
+  const applyStyles = () => {
+    const css = pageCss(currentTheme());
+    try {
+      if (!adoptedSheet) {
+        adoptedSheet = new CSSStyleSheet();
+        adoptedSheet.replaceSync(css);
+        document.adoptedStyleSheets = [
+          ...document.adoptedStyleSheets,
+          adoptedSheet,
+        ];
+      } else {
+        adoptedSheet.replaceSync(css);
+      }
+    } catch {
+      // Fallback for environments without constructable stylesheets (e.g. jsdom).
+      if (!fallbackStyle) {
+        fallbackStyle = document.createElement("style");
+        fallbackStyle.setAttribute("data-oa-chrome", "");
+        fallbackStyle.setAttribute(STYLE_FALLBACK_ATTR, "");
+        document.head?.appendChild(fallbackStyle);
+      }
+      fallbackStyle.textContent = css;
+    }
+    if (hintEl) {
+      hintEl.classList.toggle("dark", currentTheme() === "dark");
+    }
+  };
+
+  const removeStyles = () => {
+    if (adoptedSheet) {
+      try {
+        document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
+          (s) => s !== adoptedSheet,
+        );
+      } catch {
+        // ignore
+      }
+      adoptedSheet = null;
+    }
+    if (fallbackStyle) {
+      fallbackStyle.remove();
+      fallbackStyle = null;
+    }
+  };
+
+  const ensureOverlay = () => {
+    if (overlayHost) return;
+    overlayHost = document.createElement("div");
+    overlayHost.setAttribute("data-oa-chrome", "");
+    overlayHost.setAttribute(OVERLAY_ATTR, "");
+    const shadow = overlayHost.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = HINT_CSS;
+    hintEl = document.createElement("div");
+    hintEl.className = `hint${currentTheme() === "dark" ? " dark" : ""}`;
+    hintEl.setAttribute("role", "status");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "lock");
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("x", "3.5");
+    rect.setAttribute("y", "7.5");
+    rect.setAttribute("width", "9");
+    rect.setAttribute("height", "6");
+    rect.setAttribute("rx", "1.2");
+    rect.setAttribute("fill", "none");
+    rect.setAttribute("stroke", "currentColor");
+    rect.setAttribute("stroke-width", "1.4");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M5.5 7.5V5.3a2.5 2.5 0 0 1 5 0v2.2");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.4");
+    path.setAttribute("stroke-linecap", "round");
+    svg.append(rect, path);
+    const label = document.createElement("span");
+    label.textContent = "Protected element · use Ask Agent";
+    hintEl.append(svg, label);
+    shadow.append(style, hintEl);
+    document.documentElement.appendChild(overlayHost);
+  };
+
+  const hideHint = () => {
+    pinnedHintTarget = null;
+    hintEl?.classList.remove("show");
+  };
+
+  const showHintFor = (target: Element) => {
+    if (!active || !hintEl) return;
+    const rect = target.getBoundingClientRect();
+    const vw = window.innerWidth || 800;
+    const left = Math.max(8, Math.min(rect.left, vw - 260));
+    const top = Math.max(8, rect.top > 34 ? rect.top - 30 : rect.bottom + 6);
+    hintEl.style.left = `${left}px`;
+    hintEl.style.top = `${top}px`;
+    hintEl.classList.add("show");
+  };
+
+  const removeOverlay = () => {
+    hideHint();
+    overlayHost?.remove();
+    overlayHost = null;
+    hintEl = null;
+  };
+
+  const emitDirty = () => {
+    clearTimeout(localTimer);
+    localTimer = undefined;
+    if (dirty.size === 0) return;
+    const patches: InlineEditPatch[] = [];
+    for (const el of dirty) {
+      const state = leaves.get(el);
+      if (!state) continue;
+      const afterText = normalizeLeafPlainText(el, state.singleLine);
+      if (afterText === state.lastSentText) continue;
+      // Markdown Slice 1 rejects empty beforeText; never emit invalid patches.
+      if (format === "markdown" && state.lastSentText.length === 0) continue;
+      patches.push({
+        locator: state.locator,
+        beforeText: state.lastSentText,
+        afterText,
+      });
+      state.lastSentText = afterText;
+    }
+    dirty.clear();
+    if (patches.length > 0) {
+      bridge.send({ oa: 1, type: "inlineEdit.patch", patches });
+    }
+  };
+
+  const scheduleEmit = () => {
+    clearTimeout(localTimer);
+    localTimer = setTimeout(emitDirty, LOCAL_DEBOUNCE_MS);
+  };
+
+  const onInput = (e: Event) => {
+    if (!active) return;
+    const target = e.currentTarget as HTMLElement | null;
+    if (!target || !leaves.has(target)) return;
+    dirty.add(target);
+    scheduleEmit();
+  };
+
+  const onFocusIn = (e: Event) => {
+    const target = e.currentTarget as HTMLElement | null;
+    if (target && leaves.has(target)) {
+      activeEditable = target;
+      hideHint();
+    }
+  };
+
+  const onBlur = (e: Event) => {
+    const target = e.currentTarget as HTMLElement | null;
+    if (!target || !leaves.has(target)) return;
+    if (activeEditable === target) activeEditable = null;
+    dirty.add(target);
+    emitDirty();
+  };
+
+  const onBeforeInput = (e: Event) => {
+    if (!active) return;
+    const ie = e as InputEvent;
+    if (ie.inputType && BLOCKED_INPUT_TYPES.has(ie.inputType)) {
+      e.preventDefault();
+    }
+  };
+
+  const onPaste = (e: Event) => {
+    if (!active) return;
+    const ce = e as ClipboardEvent;
+    const target = e.currentTarget as HTMLElement | null;
+    const state = target ? leaves.get(target) : undefined;
+    if (!target || !state) return;
+    e.preventDefault();
+    let plain = ce.clipboardData?.getData("text/plain") ?? "";
+    plain = normalizeNewlines(plain).replaceAll("\u0000", "");
+    if (state.singleLine) {
+      plain = plain.replace(/\n+/g, " ");
+    }
+    internalDomWrite = true;
+    try {
+      insertPlainTextAtSelection(target, plain);
+    } finally {
+      internalDomWrite = false;
+    }
+    dirty.add(target);
+    scheduleEmit();
+  };
+
+  const onDrop = (e: Event) => {
+    if (!active) return;
+    e.preventDefault();
+  };
+
+  const onKeyDown = (e: Event) => {
+    if (!active) return;
+    const ke = e as KeyboardEvent;
+    const target = e.currentTarget as HTMLElement | null;
+    const state = target ? leaves.get(target) : undefined;
+    if (!target || !state) return;
+    if (ke.key === "Escape") {
+      ke.preventDefault();
+      target.blur();
+      return;
+    }
+    if (ke.key === "Enter") {
+      if (state.singleLine) {
+        ke.preventDefault();
+        dirty.add(target);
+        emitDirty();
+        target.blur();
+        return;
+      }
+      if (plaintextSupported === false) {
+        ke.preventDefault();
+        internalDomWrite = true;
+        try {
+          insertPlainTextAtSelection(target, "\n");
+        } finally {
+          internalDomWrite = false;
+        }
+        dirty.add(target);
+        scheduleEmit();
+      }
+    }
+  };
+
+  const onProtectedEnter = (e: Event) => {
+    if (!active || pinnedHintTarget) return;
+    const target = e.currentTarget as Element | null;
+    if (target) showHintFor(target);
+  };
+
+  const onProtectedLeave = () => {
+    if (!pinnedHintTarget) hideHint();
+  };
+
+  const onProtectedClick = (e: Event) => {
+    if (!active) return;
+    const target = e.currentTarget as Element | null;
+    if (!target) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (pinnedHintTarget === target) {
+      hideHint();
+    } else {
+      pinnedHintTarget = target;
+      showHintFor(target);
+    }
+  };
+
+  const onDocumentPointerDown = (e: Event) => {
+    if (!pinnedHintTarget) return;
+    const t = e.target as Node | null;
+    if (t && !pinnedHintTarget.contains(t)) {
+      hideHint();
+    }
+  };
+
+  const deactivate = (notify: boolean) => {
+    if (!active) return;
+    emitDirty();
+    active = false;
+    activeEditable = null;
+    clearTimeout(localTimer);
+    localTimer = undefined;
+    dirty.clear();
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    internalDomWrite = true;
+    try {
+      for (const state of leaves.values()) {
+        const { el, prevContentEditable } = state;
+        el.removeEventListener("input", onInput);
+        el.removeEventListener("focusin", onFocusIn);
+        el.removeEventListener("blur", onBlur);
+        el.removeEventListener("beforeinput", onBeforeInput);
+        el.removeEventListener("paste", onPaste);
+        el.removeEventListener("drop", onDrop);
+        el.removeEventListener("keydown", onKeyDown);
+        el.removeAttribute(LEAF_ATTR);
+        if (prevContentEditable === null) {
+          el.removeAttribute("contenteditable");
+        } else {
+          el.setAttribute("contenteditable", prevContentEditable);
+        }
+      }
+      leaves.clear();
+      for (const el of protectedEls) {
+        el.removeEventListener("mouseenter", onProtectedEnter);
+        el.removeEventListener("mouseleave", onProtectedLeave);
+        el.removeEventListener("click", onProtectedClick, true);
+        el.removeAttribute(PROTECTED_ATTR);
+      }
+      protectedEls.clear();
+      removeStyles();
+      removeOverlay();
+    } finally {
+      internalDomWrite = false;
+    }
+    if (notify) {
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.state",
+        active: false,
+        editableCount: 0,
+      });
+    }
+  };
+
+  const activate = () => {
+    if (disposed || active || !document.body) return;
+    active = true;
+    internalDomWrite = true;
+    try {
+      applyStyles();
+      ensureOverlay();
+      const eligible = collectEditableLeaves(document.body, {
+        format,
+        scriptMutated,
+      });
+      for (const el of eligible) {
+        const beforeText = normalizeNewlines(el.textContent ?? "");
+        const locator = buildInlineEditLocator(
+          el,
+          format,
+          eligible,
+          beforeText,
+        );
+        const prevContentEditable = el.getAttribute("contenteditable");
+        if (plaintextSupported === null) {
+          plaintextSupported = supportsPlaintextOnly(el);
+        }
+        el.setAttribute(
+          "contenteditable",
+          plaintextSupported ? "plaintext-only" : "true",
+        );
+        el.setAttribute(LEAF_ATTR, "");
+        const singleLine =
+          format === "markdown" ||
+          SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
+        leaves.set(el, {
+          el,
+          locator,
+          lastSentText: beforeText,
+          prevContentEditable,
+          singleLine,
+        });
+        el.addEventListener("input", onInput);
+        el.addEventListener("focusin", onFocusIn);
+        el.addEventListener("blur", onBlur);
+        el.addEventListener("beforeinput", onBeforeInput);
+        el.addEventListener("paste", onPaste);
+        el.addEventListener("drop", onDrop);
+        el.addEventListener("keydown", onKeyDown);
+      }
+      const prot = collectProtectedElements(document.body, scriptMutated);
+      for (const el of prot) {
+        if (leaves.has(el as HTMLElement)) continue;
+        el.setAttribute(PROTECTED_ATTR, "");
+        el.addEventListener("mouseenter", onProtectedEnter);
+        el.addEventListener("mouseleave", onProtectedLeave);
+        el.addEventListener("click", onProtectedClick, true);
+        protectedEls.add(el);
+      }
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    } finally {
+      internalDomWrite = false;
+    }
+    bridge.send({
+      oa: 1,
+      type: "inlineEdit.state",
+      active: true,
+      editableCount: leaves.size,
+    });
+  };
+
+  const flush = (requestId?: string) => {
+    if (active) {
+      if (activeEditable && leaves.has(activeEditable)) {
+        dirty.add(activeEditable);
+      }
+      emitDirty();
+    }
+    if (requestId) {
+      bridge.send({ oa: 1, type: "inlineEdit.flushed", requestId });
+    }
+  };
+
+  const offBridge = bridge.on((m) => {
+    if (disposed) return;
+    if (m.type === "inlineEdit.mode") {
+      if (m.active) activate();
+      else deactivate(true);
+    } else if (m.type === "inlineEdit.flush") {
+      flush(m.requestId);
+    }
+  });
+
+  const offTheme = theme?.on(() => {
+    if (active) applyStyles();
+  });
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    deactivate(false);
+    offBridge();
+    offTheme?.();
+    mutationObserver?.disconnect();
+    mutationObserver = null;
+  };
+
+  signal?.addEventListener("abort", dispose, { once: true });
+
+  return {
+    isActive: () => active,
+    setActive: (next: boolean) => {
+      if (next) activate();
+      else deactivate(true);
+    },
+    flush,
+    dispose,
+  };
+}
