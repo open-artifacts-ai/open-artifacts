@@ -38,12 +38,7 @@ import {
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentsBusyOn } from "./bus.js";
-import {
-  askerFaces,
-  type CommentViewer,
-  listComments,
-  listThread,
-} from "./comments.js";
+import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisions } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
@@ -53,7 +48,7 @@ type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = { excludeMemory?: boolean; foldersEnabled?: boolean };
 
 const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
-const OUTSIDER_COMMENT_CONCURRENCY = 4;
+const OUTSIDER_COMMENT_CONCURRENCY = 6;
 
 const isOutsiderViewer = (caller: MeCaller): boolean =>
   isGuestRole(caller.user.role) || capsReads(capOfCaller(caller));
@@ -120,10 +115,10 @@ type OutsiderTarget =
  * Loads comment projections with `guest: true` for guest / read-capped viewers
  * so another user's `@agent` mentions (including multi-word bus names) are
  * masked identically to the comment view before returning or free-text
- * matching. Groups reads by artifact in bounded parallel: single-thread
- * artifacts use `listThread` (1 DO RPC); multi-thread artifacts use
- * `listComments` (1 DO RPC for the artifact, with bounded-parallel `listThread`
- * fallback only if truncated). Never runs for uncapped full members.
+ * matching. Deduplicates by `artifactId:threadId`, authorizes each artifact
+ * once, and fetches ONLY the exact requested threads via `listThread` in
+ * bounded parallel (never calling `listComments`, hydrating unrelated threads,
+ * or running ask-index reconciliation). Never runs for uncapped full members.
  */
 async function loadOutsiderComments(
   env: Env,
@@ -147,6 +142,14 @@ async function loadOutsiderComments(
     }
     commentIds.add(ref.commentId);
   }
+
+  type ThreadTask = {
+    artifactId: string;
+    viewer: CommentViewer;
+    threadId: string;
+    commentIds: Set<string>;
+  };
+  const threadTasks: ThreadTask[] = [];
 
   await runBounded(
     [...byArtifact.entries()],
@@ -178,95 +181,39 @@ async function loadOutsiderComments(
         owner: meetsLevel(auth.level, "owner"),
         caller,
       };
-      if (byThread.size === 1) {
-        const entry = [...byThread.entries()][0];
-        if (!entry) return;
-        const [threadId, commentIds] = entry;
-        const singleCommentId =
-          commentIds.size === 1 ? [...commentIds][0] : undefined;
-        try {
-          const list = await listThread(
-            env,
-            artifactId,
-            viewer,
-            threadId,
-            singleCommentId,
-          );
-          const thread = list.threads[0];
-          if (!thread) return;
-          for (const comment of thread.comments) {
-            if (commentIds.has(comment.id)) {
-              out.set(`${artifactId}:${comment.id}`, comment);
-            }
-          }
-        } catch {
-          // Transient DO failure or deleted thread: caller fails closed.
-        }
-        return;
+      for (const [threadId, commentIds] of byThread) {
+        threadTasks.push({ artifactId, viewer, threadId, commentIds });
       }
+    },
+  );
 
-      // Multiple threads on the same artifact: read the artifact's threads in
-      // ONE DO RPC via listComments instead of N serial listThread calls.
-      const wantedComments = new Set<string>();
-      for (const ids of byThread.values()) {
-        for (const id of ids) wantedComments.add(id);
-      }
-      let truncated = false;
+  await runBounded(
+    threadTasks,
+    OUTSIDER_COMMENT_CONCURRENCY,
+    async ({ artifactId, viewer, threadId, commentIds }) => {
+      const singleCommentId =
+        commentIds.size === 1 ? [...commentIds][0] : undefined;
       try {
-        const list = await listComments(env, auth, "all", viewer);
-        truncated = list.truncated;
-        for (const thread of list.threads) {
-          for (const comment of thread.comments) {
-            if (wantedComments.has(comment.id)) {
-              out.set(`${artifactId}:${comment.id}`, comment);
-            }
+        const list = await listThread(
+          env,
+          artifactId,
+          viewer,
+          threadId,
+          singleCommentId,
+        );
+        const thread = list.threads[0];
+        if (!thread) return;
+        for (const comment of thread.comments) {
+          if (commentIds.has(comment.id)) {
+            out.set(`${artifactId}:${comment.id}`, comment);
           }
         }
       } catch {
-        // Transient DO failure: caller fails closed with zero raw body words.
-        return;
+        // Transient DO failure or deleted thread: caller fails closed.
       }
-
-      if (!truncated) return;
-
-      // Only if listComments was truncated (>500 threads), fetch any still-missing
-      // threads in bounded parallel.
-      const missingThreads: [string, Set<string>][] = [];
-      for (const [threadId, commentIds] of byThread) {
-        const missing = new Set<string>();
-        for (const id of commentIds) {
-          if (!out.has(`${artifactId}:${id}`)) missing.add(id);
-        }
-        if (missing.size > 0) missingThreads.push([threadId, missing]);
-      }
-      await runBounded(
-        missingThreads,
-        OUTSIDER_COMMENT_CONCURRENCY,
-        async ([threadId, commentIds]) => {
-          const singleCommentId =
-            commentIds.size === 1 ? [...commentIds][0] : undefined;
-          try {
-            const list = await listThread(
-              env,
-              artifactId,
-              viewer,
-              threadId,
-              singleCommentId,
-            );
-            const thread = list.threads[0];
-            if (!thread) return;
-            for (const comment of thread.comments) {
-              if (commentIds.has(comment.id)) {
-                out.set(`${artifactId}:${comment.id}`, comment);
-              }
-            }
-          } catch {
-            // Fail closed on unavailable thread.
-          }
-        },
-      );
     },
   );
+
   return out;
 }
 
@@ -347,6 +294,7 @@ function applyOutsiderProjection(
   target: OutsiderTarget,
   outsiderComments: Map<string, Comment>,
   mentionRefs: Map<string, InboxMentionRef>,
+  viewerUserId: string,
 ): InboxSearchItem {
   const actorName = item.actor?.name ?? "Someone";
   const title = item.artifact?.title ?? "";
@@ -474,14 +422,42 @@ function applyOutsiderProjection(
     const ask = projected.ask;
     const question = ask.question;
     let answer: string | null = null;
+    let ownWords = false;
     if (ask.answer) {
       const opt = ask.options.find((o) => o.id === ask.answer?.optionId);
       if (ask.answer.ownWords?.text !== undefined) {
         answer = ask.answer.ownWords.text;
+        ownWords = true;
       } else if (opt?.label !== undefined) {
         answer = opt.label;
       } else {
         answer = ask.answer.optionId ?? "Decided";
+      }
+    } else {
+      const myPick = ask.picks?.find(
+        (p) =>
+          p.by.me === true ||
+          (p.by.id !== undefined && p.by.id === viewerUserId),
+      );
+      if (myPick) {
+        const opt = ask.options.find((o) => o.id === myPick.optionId);
+        if (myPick.ownWords?.text !== undefined) {
+          answer = myPick.ownWords.text;
+          ownWords = true;
+        } else if (ask.shape === "signoff") {
+          if (myPick.optionId === "ready") {
+            answer = opt?.label ?? "Ready";
+          } else {
+            const base = opt?.label ?? "Not yet";
+            answer = myPick.reason ? `${base} — ${myPick.reason}` : base;
+          }
+        } else if (opt?.label !== undefined) {
+          answer = myPick.reason
+            ? `${opt.label} — ${myPick.reason}`
+            : opt.label;
+        } else {
+          answer = myPick.optionId ?? myPick.reason ?? "Decided";
+        }
       }
     }
     let was: NonNullable<InboxSearchItem["decision"]>["was"];
@@ -497,7 +473,11 @@ function applyOutsiderProjection(
     }
     const text = answer ? `${question} — ${answer}` : question;
     if (!item.decision) return { ...item, text };
-    const { was: _prevWas, ...decRest } = item.decision;
+    const {
+      was: _prevWas,
+      ownWords: _prevOwnWords,
+      ...decRest
+    } = item.decision;
     return {
       ...item,
       text,
@@ -505,6 +485,8 @@ function applyOutsiderProjection(
         ...decRest,
         question,
         answer,
+        ...(ownWords ? { ownWords: true } : {}),
+        changed: was !== undefined,
         ...(was ? { was } : {}),
       },
     };
@@ -513,7 +495,7 @@ function applyOutsiderProjection(
   // Fail closed when DO projection is unavailable for a decided item.
   const text = title ? `Decision on ${title}` : "Decision";
   if (!item.decision) return { ...item, text };
-  const { was: _prevWas, ...decRest } = item.decision;
+  const { was: _prevWas, ownWords: _prevOwnWords, ...decRest } = item.decision;
   return {
     ...item,
     text,
@@ -521,6 +503,7 @@ function applyOutsiderProjection(
       ...decRest,
       question: "",
       answer: null,
+      changed: false,
     },
   };
 }
@@ -587,6 +570,7 @@ async function hydrateOutsiderCandidates(
       c.outsiderTarget,
       outsiderComments,
       mentionRefs,
+      caller.user.id,
     );
     return {
       ...c,
@@ -788,6 +772,7 @@ async function gatherInboxCandidates(
   nowMs: number,
   foldersEnabled: boolean,
   outsider: boolean,
+  enrichDecisions: boolean,
 ): Promise<CandidateItem[]> {
   const needInbox =
     scope === "needs_you" || scope === "decisions" || scope === "all";
@@ -809,6 +794,7 @@ async function gatherInboxCandidates(
       ? listMyDecisions(env, caller, {
           ...opts,
           inbox: inboxPromise as Promise<Inbox>,
+          enrich: enrichDecisions,
         })
       : Promise.resolve<{ items: DecisionEntry[] } | null>(null),
   ]);
@@ -1242,6 +1228,7 @@ export async function searchInbox(
     nowMs,
     foldersEnabled,
     outsider,
+    !outsider,
   );
 
   // Apply all non-text structural filters BEFORE any guest DO projection fetch.
@@ -1424,6 +1411,7 @@ export async function inboxFacets(
     nowMs,
     foldersEnabled,
     outsider,
+    false,
   );
   const needle = query.q.trim().toLowerCase();
   const counts = new Map<string, InboxFacetItem>();

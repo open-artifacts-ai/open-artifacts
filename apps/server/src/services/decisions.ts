@@ -93,7 +93,11 @@ function answerTextOf(
 export async function listMyDecisions(
   env: Env,
   caller: MeCaller,
-  opts?: { excludeMemory?: boolean; inbox?: Inbox | Promise<Inbox> },
+  opts?: {
+    excludeMemory?: boolean;
+    inbox?: Inbox | Promise<Inbox>;
+    enrich?: boolean;
+  },
 ): Promise<DecisionsList> {
   const [words, inbox, profile] = await Promise.all([
     listUserDecisions(
@@ -141,86 +145,89 @@ export async function listMyDecisions(
   const titleIds = [...new Set(decidedWords.map((e) => e.artifactId))];
   const titles = await readableTitles(env, caller, titleIds);
 
-  // Group needed threads per readable artifact (deduplicated) for lightweight
-  // DO enrichment of `was` pick history and live withdrawn/replaced checks.
-  const threadsWantedByArtifact = new Map<string, Map<string, Set<string>>>();
-  for (const entry of decidedWords) {
-    if (!titles.has(entry.artifactId)) continue;
-    let byThread = threadsWantedByArtifact.get(entry.artifactId);
-    if (!byThread) {
-      if (threadsWantedByArtifact.size >= MAX_ENRICH_ARTIFACTS) continue;
-      byThread = new Map();
-      threadsWantedByArtifact.set(entry.artifactId, byThread);
-    }
-    let commentIds = byThread.get(entry.threadId);
-    if (!commentIds) {
-      if (byThread.size >= MAX_ENRICH_THREADS_PER_ARTIFACT) continue;
-      commentIds = new Set();
-      byThread.set(entry.threadId, commentIds);
-    }
-    commentIds.add(entry.commentId);
-  }
-
   const deniedArtifacts = new Set<string>();
   const loadedThreads = new Map<string, CommentThread>();
-  const guest = isGuestRole(caller.user.role);
-  const capped = capsReads(capOfCaller(caller));
 
-  const enrichJobs = [...threadsWantedByArtifact.entries()];
-  await runBounded(
-    enrichJobs,
-    ENRICH_CONCURRENCY,
-    async ([artifactId, byThread]) => {
-      const auth = await authorizePage(
-        env,
-        caller,
-        artifactId,
-        "comments.read",
-      ).catch(() => null);
-      if (
-        !auth ||
-        auth.artifact.deletedAt != null ||
-        auth.artifact.comments !== 1
-      ) {
-        deniedArtifacts.add(artifactId);
-        return;
+  if (opts?.enrich !== false) {
+    // Group needed threads per readable artifact (deduplicated) for lightweight
+    // DO enrichment of `was` pick history and live withdrawn/replaced checks.
+    const threadsWantedByArtifact = new Map<string, Map<string, Set<string>>>();
+    for (const entry of decidedWords) {
+      if (!titles.has(entry.artifactId)) continue;
+      let byThread = threadsWantedByArtifact.get(entry.artifactId);
+      if (!byThread) {
+        if (threadsWantedByArtifact.size >= MAX_ENRICH_ARTIFACTS) continue;
+        byThread = new Map();
+        threadsWantedByArtifact.set(entry.artifactId, byThread);
       }
-      const viewer: CommentViewer = {
-        userId: caller.user.id,
-        short: null,
-        guest,
-        capped,
-        moderator: can(
-          auth.level,
-          "comments.moderate",
-          canCtx(caller, auth.artifact),
-        ),
-        owner: meetsLevel(auth.level, "owner"),
-        caller,
-      };
-      for (const [threadId, commentIds] of byThread) {
-        const singleCommentId =
-          commentIds.size === 1 ? [...commentIds][0] : undefined;
-        try {
-          const list = await listThread(
-            env,
-            artifactId,
-            viewer,
-            threadId,
-            singleCommentId,
-          );
-          const thread = list.threads[0];
-          if (thread) {
-            loadedThreads.set(`${artifactId}:${threadId}`, thread);
-          }
-        } catch {
-          // Transient DO failure after authorizePage succeeded: keep the D1
-          // user_words decision entry without `was` enrichment rather than
-          // dropping valid decisions.
+      let commentIds = byThread.get(entry.threadId);
+      if (!commentIds) {
+        if (byThread.size >= MAX_ENRICH_THREADS_PER_ARTIFACT) continue;
+        commentIds = new Set();
+        byThread.set(entry.threadId, commentIds);
+      }
+      commentIds.add(entry.commentId);
+    }
+
+    const guest = isGuestRole(caller.user.role);
+    const capped = capsReads(capOfCaller(caller));
+
+    const enrichJobs = [...threadsWantedByArtifact.entries()];
+    await runBounded(
+      enrichJobs,
+      ENRICH_CONCURRENCY,
+      async ([artifactId, byThread]) => {
+        const auth = await authorizePage(
+          env,
+          caller,
+          artifactId,
+          "comments.read",
+        ).catch(() => null);
+        if (
+          !auth ||
+          auth.artifact.deletedAt != null ||
+          auth.artifact.comments !== 1
+        ) {
+          deniedArtifacts.add(artifactId);
+          return;
         }
-      }
-    },
-  );
+        const viewer: CommentViewer = {
+          userId: caller.user.id,
+          short: null,
+          guest,
+          capped,
+          moderator: can(
+            auth.level,
+            "comments.moderate",
+            canCtx(caller, auth.artifact),
+          ),
+          owner: meetsLevel(auth.level, "owner"),
+          caller,
+        };
+        for (const [threadId, commentIds] of byThread) {
+          const singleCommentId =
+            commentIds.size === 1 ? [...commentIds][0] : undefined;
+          try {
+            const list = await listThread(
+              env,
+              artifactId,
+              viewer,
+              threadId,
+              singleCommentId,
+            );
+            const thread = list.threads[0];
+            if (thread) {
+              loadedThreads.set(`${artifactId}:${threadId}`, thread);
+            }
+          } catch {
+            // Transient DO failure after authorizePage succeeded: keep the D1
+            // user_words decision entry without `was` enrichment rather than
+            // dropping valid decisions.
+          }
+        }
+      },
+    );
+  }
 
   const items: DecisionEntry[] = [];
   const seen = new Set<string>();

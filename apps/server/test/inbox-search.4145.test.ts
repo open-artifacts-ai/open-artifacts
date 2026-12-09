@@ -1317,17 +1317,17 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(failDecProbe.items).toEqual([]);
   });
 
-  it("avoids serial N-thread DO reads for guests on /facets, /search?limit=1, and filtered/batched searches (#4145 v2 finding 3)", async () => {
+  it("avoids DO reads on guest /facets and filtered /search, and fetches only requested threads via listThread without listComments (#4145 v2 finding 3 & v3 findings 1-2)", async () => {
     const frank = await mk("frank-budget");
     const page1 = await mkPage(alice, "Budget Page One");
     const page2 = await mkPage(alice, "Budget Page Two");
     await putShare(E_ON, alice.member, page1, {
       email: frank.email,
-      role: "commenter",
+      role: "editor",
     });
     await putShare(E_ON, alice.member, page2, {
       email: frank.email,
-      role: "commenter",
+      role: "editor",
     });
 
     // Create 6 distinct threads on page1 and 2 distinct threads on page2,
@@ -1375,6 +1375,54 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     }
     expect(page1Threads).toHaveLength(6);
     expect(page2Threads).toHaveLength(2);
+
+    // Also give Frank an open ask AND a decided decision on page1 so
+    // listMyDecisions has both open and decided items before he is downgraded.
+    const openAskThread = await addThread(
+      E_ON,
+      { id: page1, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Open budget ask",
+        ask: {
+          question: "Approve Q1 budget envelope?",
+          options: OPTS,
+          to: [{ key: frank.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    expect(openAskThread.comments[0]?.id).toBeTruthy();
+
+    const decidedAskThread = await addThread(
+      E_ON,
+      { id: page1, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Decided budget ask",
+        ask: {
+          question: "Freeze Q4 spending?",
+          options: OPTS,
+          to: [{ key: frank.userId }],
+          decider: { key: frank.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decidedAskCommentId = decidedAskThread.comments[0]?.id ?? "";
+    expect(decidedAskCommentId).toBeTruthy();
+    const frankDecideRes = await api(
+      app,
+      R.commentAnswer(page1, decidedAskThread.id, decidedAskCommentId),
+      frank.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+      E_ON,
+    );
+    expect(frankDecideRes.status).toBe(200);
 
     // Downgrade Frank to guest.
     await E.DB.prepare("update users set role = 'guest' where id = ?1")
@@ -1431,27 +1479,45 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       touchedArtifacts.clear();
     };
 
-    // 1. Guest /facets MUST make ZERO comment DO reads!
-    resetCounts();
-    const facetsRes = await facetsApi(
-      frank.cookie,
-      { kind: "page", scope: "all" },
-      countingEnv,
-    );
-    expect(facetsRes.status).toBe(200);
-    const facetsBody = InboxFacetsResponseSchema.parse(await facetsRes.json());
-    expect(facetsBody.facets.some((f) => f.id === page1 && f.count >= 6)).toBe(
-      true,
-    );
-    expect(facetsBody.facets.some((f) => f.id === page2 && f.count >= 2)).toBe(
-      true,
-    );
-    expect(commentsGetCalls).toBe(0);
-    expect(commentsListCalls).toBe(0);
+    // 1. Guest /facets with scope=all AND scope=decisions MUST make ZERO thread DO reads
+    //    even when the guest has both open and decided decisions (v3 finding 1).
+    for (const scope of ["all", "decisions"] as const) {
+      resetCounts();
+      const facetsRes = await facetsApi(
+        frank.cookie,
+        { kind: "page", scope },
+        countingEnv,
+      );
+      expect(facetsRes.status).toBe(200);
+      const facetsBody = InboxFacetsResponseSchema.parse(
+        await facetsRes.json(),
+      );
+      expect(facetsBody.facets.some((f) => f.id === page1)).toBe(true);
+      if (scope === "all") {
+        expect(facetsBody.facets.some((f) => f.id === page2)).toBe(true);
+      }
+      expect(commentsGetCalls).toBe(0);
+      expect(commentsListCalls).toBe(0);
+    }
 
-    // 2. Guest /search?limit=1 (no free-text q) MUST hydrate ONLY the 1 paginated item
-    //    (1 single commentsGet call, NEVER 8 thread reads!).
-    //    Note: total is 10 (8 reply updates + 2 share updates from putShare).
+    // 2. Guest /search with scope=decisions or scope=all and a structural filter that
+    //    matches zero items MUST make ZERO thread DO reads (v3 finding 1: enrich=false).
+    for (const scope of ["all", "decisions"] as const) {
+      resetCounts();
+      const emptyRes = await searchApi(
+        frank.cookie,
+        { scope, q: "artifact:nonexistent-page-id" },
+        countingEnv,
+      );
+      expect(emptyRes.status).toBe(200);
+      const emptyBody = InboxSearchResponseSchema.parse(await emptyRes.json());
+      expect(emptyBody.items).toEqual([]);
+      expect(commentsGetCalls).toBe(0);
+      expect(commentsListCalls).toBe(0);
+    }
+
+    // 3. Guest /search?limit=1 (no free-text q) MUST hydrate ONLY the 1 paginated item
+    //    (1 single commentsGet call, ZERO commentsList calls).
     resetCounts();
     const limit1Res = await searchApi(
       frank.cookie,
@@ -1461,12 +1527,30 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(limit1Res.status).toBe(200);
     const limit1Body = InboxSearchResponseSchema.parse(await limit1Res.json());
     expect(limit1Body.items).toHaveLength(1);
-    expect(limit1Body.total).toBe(10);
+    expect(limit1Body.total).toBeGreaterThanOrEqual(10);
     expect(limit1Body.hasMore).toBe(true);
-    expect(commentsGetCalls + commentsListCalls).toBe(1);
+    expect(commentsGetCalls).toBe(1);
+    expect(commentsListCalls).toBe(0);
 
-    // 3. Structural filter (artifact:<page2>) runs BEFORE DO reads:
-    //    never touches page1's DO, and batches page2's 2 threads into ONE commentsList call!
+    // 4. Guest /search?limit=2 on ONE artifact with 6+ threads MUST fetch ONLY the 2
+    //    selected threads via commentsGet and NEVER call listComments (v3 finding 2).
+    resetCounts();
+    const limit2Res = await searchApi(
+      frank.cookie,
+      { scope: "updates", q: `artifact:${page1} type:reply`, limit: "2" },
+      countingEnv,
+    );
+    expect(limit2Res.status).toBe(200);
+    const limit2Body = InboxSearchResponseSchema.parse(await limit2Res.json());
+    expect(limit2Body.items).toHaveLength(2);
+    expect(limit2Body.total).toBe(6);
+    expect(touchedArtifacts.has(page1)).toBe(true);
+    expect(touchedArtifacts.has(page2)).toBe(false);
+    expect(commentsGetCalls).toBe(2);
+    expect(commentsListCalls).toBe(0);
+
+    // 5. Structural filter (artifact:<page2>) runs BEFORE DO reads:
+    //    never touches page1's DO, fetches ONLY page2's 2 requested threads via commentsGet.
     resetCounts();
     const filteredRes = await searchApi(
       frank.cookie,
@@ -1480,11 +1564,11 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(filteredBody.items).toHaveLength(2);
     expect(touchedArtifacts.has(page1)).toBe(false);
     expect(touchedArtifacts.has(page2)).toBe(true);
-    expect(commentsListCalls).toBe(1);
-    expect(commentsGetCalls).toBe(0);
+    expect(commentsGetCalls).toBe(2);
+    expect(commentsListCalls).toBe(0);
 
-    // 4. Free-text search across all 8 updates on 2 artifacts batches per artifact
-    //    (2 commentsList calls total, ZERO serial per-thread commentsGet calls!).
+    // 6. Free-text search across all 8 reply updates on 2 artifacts fetches ONLY the 8
+    //    requested threads via bounded-parallel commentsGet (ZERO commentsList calls).
     resetCounts();
     const textAllRes = await searchApi(
       frank.cookie,
@@ -1496,8 +1580,185 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       await textAllRes.json(),
     );
     expect(textAllBody.items).toHaveLength(8);
-    expect(commentsListCalls).toBe(2);
-    expect(commentsGetCalls).toBe(0);
+    expect(commentsGetCalls).toBe(8);
+    expect(commentsListCalls).toBe(0);
+  });
+
+  it("preserves a guest's pending sign-off vote (Ready and Not yet with masked reason) in decision output and free-text search (#4145 v3 finding 3)", async () => {
+    const heidi = await mk("heidi-signoff");
+    const pageId = await mkPage(alice, "Signoff Review Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: heidi.email,
+      role: "editor",
+    });
+
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      pageId,
+      alice.userId,
+      true,
+      true,
+    );
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    const signoffOptions = [
+      { id: "ready", label: "Ready" },
+      { id: "not_yet", label: "Not yet" },
+    ];
+
+    // Sign-off #1: Alice + Heidi are both signers; Heidi votes "ready" while Alice hasn't voted (pending).
+    const readyThread = await addThread(
+      scoutBusEnv,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Release sign-off",
+        ask: {
+          shape: "signoff",
+          question: "Sign off on v2 release?",
+          options: signoffOptions,
+          to: [{ key: alice.userId }, { key: heidi.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const readyCommentId = readyThread.comments[0]?.id ?? "";
+    expect(readyCommentId).toBeTruthy();
+    const readyVote = await api(
+      app,
+      R.commentAnswer(pageId, readyThread.id, readyCommentId),
+      heidi.cookie,
+      { method: "POST", body: { optionId: "ready" } },
+      scoutBusEnv,
+    );
+    expect(readyVote.status).toBe(200);
+
+    // Sign-off #2: Heidi votes "not_yet" with a reason mentioning @Scout Live (pending / split).
+    const holdThread = await addThread(
+      scoutBusEnv,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Migration sign-off",
+        mentions: [{ key: scoutKey as string }],
+        ask: {
+          shape: "signoff",
+          question: "Sign off on schema migration?",
+          options: signoffOptions,
+          to: [{ key: alice.userId }, { key: heidi.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const holdCommentId = holdThread.comments[0]?.id ?? "";
+    expect(holdCommentId).toBeTruthy();
+    const holdVote = await api(
+      app,
+      R.commentAnswer(pageId, holdThread.id, holdCommentId),
+      heidi.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: "not_yet",
+          reason: "Waiting on @Scout Live benchmarks",
+        },
+      },
+      scoutBusEnv,
+    );
+    expect(holdVote.status).toBe(200);
+
+    // Downgrade Heidi to guest while both sign-offs remain pending (ask.answer is unset).
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(heidi.userId)
+      .run();
+
+    // 1. Listing scope=decisions preserves BOTH pending sign-off votes from ask.picks.
+    const decRes = await searchApi(heidi.cookie, { scope: "decisions" });
+    expect(decRes.status).toBe(200);
+    const decBody = InboxSearchResponseSchema.parse(await decRes.json());
+    const readyItem = decBody.items.find(
+      (i) => i.decision?.commentId === readyCommentId,
+    );
+    const holdItem = decBody.items.find(
+      (i) => i.decision?.commentId === holdCommentId,
+    );
+    expect(readyItem?.decision?.answer).toBe("Ready");
+    expect(readyItem?.text).toContain("Ready");
+    expect(holdItem?.decision?.answer).toContain("Not yet");
+    expect(holdItem?.decision?.answer).toContain("benchmarks");
+    expect(holdItem?.decision?.answer).not.toContain("Scout");
+    expect(holdItem?.decision?.answer).not.toContain("Live");
+    expect(holdItem?.text).toContain("Not yet");
+    expect(holdItem?.text).toContain("benchmarks");
+
+    // 2. Free-text search on scope=decisions finds BOTH pending sign-off votes
+    //    and never matches masked @agent names.
+    const searchReady = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(heidi.cookie, { q: "Ready", scope: "decisions" })
+      ).json(),
+    );
+    expect(searchReady.items.map((i) => i.decision?.commentId)).toContain(
+      readyCommentId,
+    );
+
+    const searchBenchmarks = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(heidi.cookie, { q: "benchmarks", scope: "decisions" })
+      ).json(),
+    );
+    expect(searchBenchmarks.items.map((i) => i.decision?.commentId)).toEqual([
+      holdCommentId,
+    ]);
+
+    for (const probe of ["Scout", "Live"]) {
+      const probeRes = InboxSearchResponseSchema.parse(
+        await (
+          await searchApi(heidi.cookie, { q: probe, scope: "decisions" })
+        ).json(),
+      );
+      expect(probeRes.items).toEqual([]);
+    }
   });
 
   it("skips folder enrichment and hides all folder names/IDs when folders.enabled is false (#4145 finding 2)", async () => {
