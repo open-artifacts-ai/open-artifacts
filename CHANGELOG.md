@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.382.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.381.1...v0.382.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** add Yjs Suggesting mode, suggestion cards, and Commenter ACL behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142)) ([#4150](https://github.com/open-artifacts-ai/open-artifacts/issues/4150)) ([a774fd7](https://github.com/open-artifacts-ai/open-artifacts/commit/a774fd75cef25efb5646ee26a00799d36f172e7c))
+
 ## [0.381.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.381.0...v0.381.1) (2026-12-09)
 
 
