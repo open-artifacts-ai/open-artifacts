@@ -63,7 +63,7 @@ export const RECALL_TOP_K = 100;
  * returns no meaning hits. Starting value: tune on staging with synthetic
  * records before the issue closes.
  */
-export const RECALL_MIN_SCORE = 0.45;
+export const RECALL_MIN_SCORE = 0.65;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
 const BATCH = 16;
