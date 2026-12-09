@@ -135,6 +135,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
+  // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
+  "GET /api/v1/inbox/search": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "GET /api/v1/inbox/facets": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
   // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
   "GET /api/v1/me/decisions": { user: "the caller" },
   "POST /api/v1/me/inbox/read": { user: "the caller" },

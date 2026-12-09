@@ -1,0 +1,915 @@
+// #4145 Slice 1: GET /api/v1/inbox/search and GET /api/v1/inbox/facets behind
+// Quonfig `inbox.search_v2` (fail-closed 404 when off, full GitHub-style
+// qualifiers, group=date|page, pagination, splitLiveAway, facets autocomplete,
+// and strict per-user/folder/guest/token ACL isolation).
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import {
+  type InboxFacetsResponse,
+  InboxFacetsResponseSchema,
+  type InboxSearchResponse,
+  InboxSearchResponseSchema,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
+import {
+  createSealedFolder,
+  createSealedPage,
+  makeFolder,
+} from "../src/page-reads/index.js";
+import { publish } from "../src/services/artifacts.js";
+import { addThread, type CommentWho } from "../src/services/comments.js";
+import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
+import { getUser } from "../src/services/users.js";
+import { hubOf } from "./bus/helpers.js";
+import { api, login } from "./helpers.js";
+
+const app = createApp();
+const E = env as unknown as Env;
+const E_ON = {
+  ...E,
+  FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=true",
+} as Env;
+const tag = newId().slice(0, 6).toLowerCase();
+
+type U = { cookie: string; userId: string; member: Member; email: string };
+async function mk(
+  prefix: string,
+  role: "member" | "guest" = "member",
+): Promise<U> {
+  const email = `${prefix}-${tag}@x.com`;
+  const l = await login(email, role);
+  const m = await getUser(E, l.userId);
+  if (!m) throw new Error("no user");
+  return { ...l, member: m, email };
+}
+
+const OPTS = [
+  { id: "yes", label: "Yes, ship it" },
+  { id: "no", label: "Hold back" },
+];
+
+async function mkPage(
+  owner: U,
+  title: string,
+  folderId?: string | null,
+): Promise<string> {
+  const a = await publish(
+    E_ON,
+    owner.member,
+    {
+      title,
+      format: "html",
+      content: "<p>hello</p>",
+      comments: true,
+      visibility: "private",
+      ...(folderId ? { folderId } : {}),
+    } as never,
+    null,
+    undefined,
+    "create",
+  );
+  return a.id;
+}
+
+async function seedBusAgent(
+  owner: U,
+  identityId: string,
+  name: string,
+  kind: string,
+  opts: { live: boolean; waiting?: boolean; at: number },
+) {
+  await E.DB.prepare(
+    "insert or ignore into bus_machines (id, user_id, label, token_hash, created_at, last_used_at) values (?, ?, 'devbox', ?, 0, 1)",
+  )
+    .bind(`m-${owner.userId}`, owner.userId, `h-${owner.userId}`)
+    .run();
+  await runInDurableObject(await hubOf(owner.userId), (_i, st) => {
+    st.storage.sql.exec(
+      `insert or replace into agents (id, org_id, namespace, name, kind, machine_id, native_ref, live, updated_at, status, status_at, identity_id)
+       values (?, 'owner', 'ns', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `ag-${identityId}`,
+      name,
+      kind,
+      `m-${owner.userId}`,
+      `ref-${identityId}`,
+      opts.live ? 1 : 0,
+      opts.at,
+      opts.waiting ? "waiting_on_owner" : null,
+      opts.waiting ? opts.at : null,
+      identityId,
+    );
+  });
+}
+
+async function searchApi(
+  cookieOrToken: string | null,
+  params: Record<string, string> = {},
+  envOverride: Env = E_ON,
+) {
+  const qs = new URLSearchParams(params).toString();
+  const path = qs ? `${R.inboxSearch}?${qs}` : R.inboxSearch;
+  return api(app, path, cookieOrToken, {}, envOverride);
+}
+
+async function facetsApi(
+  cookieOrToken: string | null,
+  params: Record<string, string> = {},
+  envOverride: Env = E_ON,
+) {
+  const qs = new URLSearchParams(params).toString();
+  const path = qs ? `${R.inboxFacets}?${qs}` : R.inboxFacets;
+  return api(app, path, cookieOrToken, {}, envOverride);
+}
+
+describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () => {
+  let alice: U;
+  let bob: U;
+  let guest: U;
+
+  let productFolderId: string;
+  let secretFolderId: string;
+
+  let roadmapPageId: string;
+  let billingPageId: string;
+  let secretSharedPageId: string;
+  let aliceOnlyPageId: string;
+
+  let liveAgentAskCommentId: string;
+  let awayAgentAskCommentId: string;
+  let snoozedAskCommentId: string;
+  let approvalAskCommentId: string;
+  let staleHumanAskCommentId: string;
+  let decidedChangedCommentId: string;
+  let readUpdateId: string;
+
+  const liveIdentity = `id-live-${tag}`;
+  const awayIdentity = `id-away-${tag}`;
+
+  beforeAll(async () => {
+    alice = await mk("alice");
+    bob = await mk("bob");
+    guest = await mk("guest", "guest");
+
+    // Create two personal folders for Alice.
+    const pf = await makeFolder(E_ON, alice.member, {
+      spaceId: alice.userId,
+      name: "Product Specs",
+    });
+    productFolderId = pf.id;
+
+    const sf = await makeFolder(E_ON, alice.member, {
+      spaceId: alice.userId,
+      name: "Secret Merger Folder",
+    });
+    secretFolderId = sf.id;
+
+    // Pages:
+    roadmapPageId = await mkPage(alice, "Q4 Roadmap", productFolderId);
+    billingPageId = await mkPage(alice, "Billing Migration"); // unfiled (folder:none)
+    secretSharedPageId = await mkPage(
+      alice,
+      "Shared Press Release",
+      secretFolderId,
+    );
+    aliceOnlyPageId = await mkPage(
+      alice,
+      "Alice Private Vault",
+      secretFolderId,
+    );
+
+    // Share secretSharedPageId directly with Bob (NOT the folder!) and guest.
+    await putShare(E_ON, alice.member, secretSharedPageId, {
+      email: bob.email,
+      role: "viewer",
+    });
+    await putShare(E_ON, alice.member, secretSharedPageId, {
+      email: guest.email,
+      role: "viewer",
+    });
+
+    const now = Date.now();
+    // Seed one live waiting Claude Code agent and one away Codex agent on Alice's bus.
+    await seedBusAgent(alice, liveIdentity, "Scout Live", "claude-code", {
+      live: true,
+      waiting: true,
+      at: now - 60_000,
+    });
+    await seedBusAgent(alice, awayIdentity, "Runner Away", "codex", {
+      live: false,
+      waiting: false,
+      at: now - 3600_000,
+    });
+
+    const liveAgentWho: CommentWho = {
+      kind: "user",
+      id: alice.userId,
+      agent: {
+        name: "Scout Live",
+        version: null,
+        identity: {
+          identityId: liveIdentity,
+          namespace: "ns",
+          kind: "claude-code",
+          name: "Scout Live",
+        },
+      },
+    };
+    const awayAgentWho: CommentWho = {
+      kind: "user",
+      id: alice.userId,
+      agent: {
+        name: "Runner Away",
+        version: null,
+        identity: {
+          identityId: awayIdentity,
+          namespace: "ns",
+          kind: "codex",
+          name: "Runner Away",
+        },
+      },
+    };
+
+    // 1. Live waiting agent ask on roadmapPageId (in Product Specs folder).
+    const t1 = await addThread(
+      E_ON,
+      { id: roadmapPageId, format: "html", currentVersion: 1 } as never,
+      liveAgentWho,
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Launch gate ready?",
+        ask: {
+          question: "Deploy launch gate now?",
+          options: OPTS,
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    liveAgentAskCommentId = t1.comments[0]?.id ?? "";
+
+    // 2. Away agent ask on billingPageId (folder:none).
+    const t2 = await addThread(
+      E_ON,
+      { id: billingPageId, format: "html", currentVersion: 1 } as never,
+      awayAgentWho,
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Backfill job?",
+        ask: {
+          question: "Run Stripe backfill?",
+          options: OPTS,
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    awayAgentAskCommentId = t2.comments[0]?.id ?? "";
+
+    // 3. Snoozed human ask on roadmapPageId.
+    const t3 = await addThread(
+      E_ON,
+      { id: roadmapPageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Defer check",
+        ask: {
+          question: "Postpone quarterly review?",
+          options: OPTS,
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    snoozedAskCommentId = t3.comments[0]?.id ?? "";
+    const laterRes = await api(
+      app,
+      R.meInboxLater(`ask:${snoozedAskCommentId}`),
+      alice.cookie,
+      { method: "POST", body: { until: "hour" } },
+      E_ON,
+    );
+    expect(laterRes.status).toBe(200);
+
+    // 4. Approval ask (confirm=1) on billingPageId.
+    const t4 = await addThread(
+      E_ON,
+      { id: billingPageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Production delete?",
+        ask: {
+          question: "Delete old cluster?",
+          options: [
+            { id: "del", label: "Delete cluster", action: "command" },
+            { id: "keep", label: "Keep cluster" },
+          ],
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    approvalAskCommentId = t4.comments[0]?.id ?? "";
+
+    // 5. Stale (>7d) human ask on aliceOnlyPageId (backdate asked_at to 10 days ago).
+    const t5 = await addThread(
+      E_ON,
+      { id: aliceOnlyPageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Old vault ask",
+        ask: {
+          question: "Archive legacy vault keys?",
+          options: OPTS,
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    staleHumanAskCommentId = t5.comments[0]?.id ?? "";
+    const tenDaysAgo = new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString();
+    await E.DB.prepare(
+      "update artifact_asks set asked_at = ?1 where comment_id = ?2",
+    )
+      .bind(tenDaysAgo, staleHumanAskCommentId)
+      .run();
+
+    // 6. Decided & changed ask on roadmapPageId (Alice answers yes, then changes to no).
+    const t6 = await addThread(
+      E_ON,
+      { id: roadmapPageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Rollout cadence?",
+        ask: {
+          question: "Pick rollout cadence",
+          options: OPTS,
+          to: [{ key: alice.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    decidedChangedCommentId = t6.comments[0]?.id ?? "";
+    const ans1 = await api(
+      app,
+      R.commentAnswer(roadmapPageId, t6.id, decidedChangedCommentId),
+      alice.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+      E_ON,
+    );
+    expect(ans1.status).toBe(200);
+    const ans2 = await api(
+      app,
+      R.commentAnswer(roadmapPageId, t6.id, decidedChangedCommentId),
+      alice.cookie,
+      { method: "POST", body: { optionId: "no" } },
+      E_ON,
+    );
+    expect(ans2.status).toBe(200);
+
+    // 7. Updates for Alice: one unread reply from Bob, one read share, one unread comment.
+    await writeInboxItems(E_ON, [
+      {
+        userId: alice.userId,
+        kind: "reply",
+        key: `reply:r1-${tag}`,
+        artifactId: roadmapPageId,
+        threadId: t1.id,
+        commentId: `r1-${tag}`,
+        actor: { kind: "user", ref: bob.userId, name: "Bob Builder" },
+        excerpt: "Looks solid, let us ship the rate limiter fix",
+        at: now - 30_000,
+      },
+      {
+        userId: alice.userId,
+        kind: "share",
+        key: `share:s1-${tag}`,
+        artifactId: billingPageId,
+        actor: { kind: "user", ref: bob.userId, name: "Bob Builder" },
+        excerpt: "Billing Migration",
+        at: now - 120_000,
+      },
+      {
+        userId: alice.userId,
+        kind: "comment",
+        key: `comment:c1-${tag}`,
+        artifactId: aliceOnlyPageId,
+        actor: { kind: "user", ref: bob.userId, name: "Bob Builder" },
+        excerpt: "Confidential merger clause",
+        at: Date.parse("2026-11-15T10:00:00.000Z"),
+      },
+    ]);
+
+    // Mark the share update read.
+    const shareRow = await E.DB.prepare(
+      "select id from inbox_items where user_id = ?1 and key = ?2",
+    )
+      .bind(alice.userId, `share:s1-${tag}`)
+      .first<{ id: string }>();
+    readUpdateId = shareRow?.id ?? "";
+    expect(readUpdateId).toBeTruthy();
+    await markRead(E_ON, alice.userId, [readUpdateId]);
+
+    // 8. Also write an update item for Bob & guest on secretSharedPageId (directly shared, NOT folder-shared).
+    await writeInboxItems(E_ON, [
+      {
+        userId: bob.userId,
+        kind: "comment",
+        key: `comment:bob-shared-${tag}`,
+        artifactId: secretSharedPageId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice Owner" },
+        excerpt: "Press release draft ready for review",
+        at: now - 10_000,
+      },
+      {
+        userId: guest.userId,
+        kind: "comment",
+        key: `comment:guest-shared-${tag}`,
+        artifactId: secretSharedPageId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice Owner" },
+        excerpt: "Press release draft ready for review",
+        at: now - 10_000,
+      },
+    ]);
+  });
+
+  it("fails closed with 404 on /search and /facets when inbox.search_v2 is OFF, leaving /me/inbox unchanged", async () => {
+    expect((await searchApi(alice.cookie, { q: "is:unread" }, E)).status).toBe(
+      404,
+    );
+    expect((await searchApi(null, {}, E)).status).toBe(404);
+    expect((await facetsApi(alice.cookie, { kind: "page" }, E)).status).toBe(
+      404,
+    );
+    expect((await facetsApi(null, { kind: "page" }, E)).status).toBe(404);
+    // Existing /me/inbox stays untouched
+    expect((await api(app, R.meInbox, alice.cookie, {}, E)).status).toBe(200);
+  });
+
+  it("requires authentication when inbox.search_v2 is ON and rejects invalid params cleanly", async () => {
+    expect((await searchApi(null, {}, E_ON)).status).toBe(401);
+    expect((await facetsApi(null, { kind: "page" }, E_ON)).status).toBe(401);
+    expect((await facetsApi(alice.cookie, {}, E_ON)).status).toBe(400);
+    expect(
+      (await facetsApi(alice.cookie, { kind: "invalid" }, E_ON)).status,
+    ).toBe(400);
+    expect((await searchApi(alice.cookie, { limit: "999" }, E_ON)).status).toBe(
+      400,
+    );
+  });
+
+  it("supports is:, type:/reason:, from:/author:, agent:, page:/artifact:, folder:, date ranges, negation, and free text", async () => {
+    // is:waiting + agent:live + agent:claude-code
+    const rWaiting = await searchApi(alice.cookie, {
+      q: "is:waiting agent:live agent:claude-code",
+      scope: "needs_you",
+    });
+    expect(rWaiting.status).toBe(200);
+    const waitingBody = InboxSearchResponseSchema.parse(await rWaiting.json());
+    expect(waitingBody.items.map((i) => i.id)).toEqual([
+      `ask:${liveAgentAskCommentId}`,
+    ]);
+    expect(waitingBody.items[0]?.agentState).toBe("live");
+    expect(waitingBody.items[0]?.agentHarness).toBe("claude-code");
+
+    // agent:away + agent:codex
+    const rAway = await searchApi(alice.cookie, {
+      q: "agent:away agent:codex",
+      scope: "needs_you",
+    });
+    const awayBody = InboxSearchResponseSchema.parse(await rAway.json());
+    expect(awayBody.items.map((i) => i.id)).toEqual([
+      `ask:${awayAgentAskCommentId}`,
+    ]);
+
+    // is:snoozed vs -is:snoozed
+    const rSnoozed = await searchApi(alice.cookie, {
+      q: "is:snoozed",
+      scope: "needs_you",
+    });
+    const snoozedBody = InboxSearchResponseSchema.parse(await rSnoozed.json());
+    expect(snoozedBody.items.map((i) => i.id)).toEqual([
+      `ask:${snoozedAskCommentId}`,
+    ]);
+
+    const rNotSnoozed = await searchApi(alice.cookie, {
+      q: "-is:snoozed",
+      scope: "needs_you",
+    });
+    const notSnoozedBody = InboxSearchResponseSchema.parse(
+      await rNotSnoozed.json(),
+    );
+    expect(
+      notSnoozedBody.items.some((i) => i.id === `ask:${snoozedAskCommentId}`),
+    ).toBe(false);
+
+    // is:approval
+    const rApproval = await searchApi(alice.cookie, {
+      q: "is:approval",
+      scope: "needs_you",
+    });
+    const approvalBody = InboxSearchResponseSchema.parse(
+      await rApproval.json(),
+    );
+    expect(approvalBody.items.map((i) => i.id)).toEqual([
+      `ask:${approvalAskCommentId}`,
+    ]);
+
+    // is:decided is:changed in scope=decisions
+    const rChanged = await searchApi(alice.cookie, {
+      q: "is:decided is:changed",
+      scope: "decisions",
+    });
+    const changedBody = InboxSearchResponseSchema.parse(await rChanged.json());
+    expect(changedBody.items.map((i) => i.id)).toEqual([
+      `dec:${roadmapPageId}:${decidedChangedCommentId}`,
+    ]);
+    expect(changedBody.items[0]?.decision?.changed).toBe(true);
+    expect(changedBody.items[0]?.decision?.was?.optionId).toBe("yes");
+
+    // is:read / is:done vs is:unread in scope=updates
+    const rRead = await searchApi(alice.cookie, {
+      q: "is:read is:done",
+      scope: "updates",
+    });
+    const readBody = InboxSearchResponseSchema.parse(await rRead.json());
+    expect(readBody.items.map((i) => i.id)).toEqual([readUpdateId]);
+
+    // reason: alias & negation -type:share
+    const rReply = await searchApi(alice.cookie, {
+      q: 'reason:reply -type:share "rate limiter"',
+      scope: "updates",
+    });
+    const replyBody = InboxSearchResponseSchema.parse(await rReply.json());
+    expect(replyBody.items).toHaveLength(1);
+    expect(replyBody.items[0]?.kind).toBe("reply");
+
+    // from:agent vs from:human vs author:me
+    const rFromAgent = await searchApi(alice.cookie, {
+      q: "from:agent -agent:away",
+      scope: "needs_you",
+    });
+    const fromAgentBody = InboxSearchResponseSchema.parse(
+      await rFromAgent.json(),
+    );
+    expect(fromAgentBody.items.map((i) => i.id)).toEqual([
+      `ask:${liveAgentAskCommentId}`,
+    ]);
+
+    const rFromMe = await searchApi(alice.cookie, {
+      q: "author:me is:decided",
+      scope: "decisions",
+    });
+    const fromMeBody = InboxSearchResponseSchema.parse(await rFromMe.json());
+    expect(fromMeBody.items.map((i) => i.id)).toEqual([
+      `dec:${roadmapPageId}:${decidedChangedCommentId}`,
+    ]);
+
+    // page: by title & artifact: by ID
+    const rPageId = await searchApi(alice.cookie, {
+      q: `artifact:${billingPageId} type:ask`,
+      scope: "needs_you",
+    });
+    const pageIdBody = InboxSearchResponseSchema.parse(await rPageId.json());
+    expect(pageIdBody.items.map((i) => i.id).sort()).toEqual(
+      [`ask:${awayAgentAskCommentId}`, `ask:${approvalAskCommentId}`].sort(),
+    );
+
+    // folder:"Product Specs" vs folder:none
+    const rFolder = await searchApi(alice.cookie, {
+      q: 'folder:"Product Specs"',
+      scope: "needs_you",
+    });
+    const folderBody = InboxSearchResponseSchema.parse(await rFolder.json());
+    expect(
+      folderBody.items.every((i) => i.folder?.id === productFolderId),
+    ).toBe(true);
+    expect(folderBody.items.length).toBeGreaterThanOrEqual(2);
+
+    const rNoFolder = await searchApi(alice.cookie, {
+      q: "folder:none",
+      scope: "needs_you",
+    });
+    const noFolderBody = InboxSearchResponseSchema.parse(
+      await rNoFolder.json(),
+    );
+    expect(noFolderBody.items.every((i) => i.folder === null)).toBe(true);
+    expect(
+      noFolderBody.items.some((i) => i.id === `ask:${awayAgentAskCommentId}`),
+    ).toBe(true);
+
+    // Date qualifiers: updated:2026-11-01..2026-11-30 & before:7d & after:24h
+    const rDateRange = await searchApi(alice.cookie, {
+      q: "updated:2026-11-01..2026-11-30",
+      scope: "updates",
+    });
+    const dateRangeBody = InboxSearchResponseSchema.parse(
+      await rDateRange.json(),
+    );
+    expect(dateRangeBody.items).toHaveLength(1);
+    expect(dateRangeBody.items[0]?.excerpt).toContain("Confidential merger");
+
+    const rStale = await searchApi(alice.cookie, {
+      q: "before:7d",
+      scope: "needs_you",
+    });
+    const staleBody = InboxSearchResponseSchema.parse(await rStale.json());
+    expect(staleBody.items.map((i) => i.id)).toEqual([
+      `ask:${staleHumanAskCommentId}`,
+    ]);
+
+    // Negated free text
+    const rNegText = await searchApi(alice.cookie, {
+      q: `artifact:${billingPageId} -Stripe`,
+      scope: "needs_you",
+    });
+    const negTextBody = InboxSearchResponseSchema.parse(await rNegText.json());
+    expect(negTextBody.items.map((i) => i.id)).toEqual([
+      `ask:${approvalAskCommentId}`,
+    ]);
+  });
+
+  it("supports splitLiveAway on scope=needs_you (live/recent above away/stale >7d)", async () => {
+    const res = await searchApi(alice.cookie, {
+      scope: "needs_you",
+    });
+    expect(res.status).toBe(200);
+    const body = InboxSearchResponseSchema.parse(await res.json());
+    expect(body.splitLiveAway).toBeDefined();
+    expect(body.splitLiveAway?.enabled).toBe(true);
+    expect(body.splitLiveAway?.staleDays).toBe(7);
+    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(3); // live agent + recent snoozed + recent approval
+    expect(body.splitLiveAway?.awayCount).toBe(2); // away agent + stale 10d human ask
+
+    const firstAwayIdx = body.items.findIndex((i) => i.liveBucket === "away");
+    expect(firstAwayIdx).toBeGreaterThan(0);
+    for (let i = 0; i < firstAwayIdx; i++) {
+      expect(body.items[i]?.liveBucket).toBe("live");
+    }
+    for (let i = firstAwayIdx; i < body.items.length; i++) {
+      expect(body.items[i]?.liveBucket).toBe("away");
+    }
+  });
+
+  it("supports group=page vs group=date and deterministic pagination (page/limit/hasMore)", async () => {
+    const rGrouped = await searchApi(alice.cookie, {
+      scope: "all",
+      group: "page",
+      page: "1",
+      limit: "25",
+    });
+    expect(rGrouped.status).toBe(200);
+    const grouped = InboxSearchResponseSchema.parse(await rGrouped.json());
+    expect(grouped.groups).toBeDefined();
+    expect(grouped.groups?.length).toBeGreaterThanOrEqual(3);
+    const totalFromGroups = (grouped.groups ?? []).reduce(
+      (s, g) => s + g.count,
+      0,
+    );
+    expect(totalFromGroups).toBe(grouped.items.length);
+
+    const rDate = await searchApi(alice.cookie, {
+      scope: "all",
+      group: "date",
+      page: "1",
+      limit: "2",
+    });
+    const p1 = InboxSearchResponseSchema.parse(await rDate.json());
+    expect(p1.groups).toBeUndefined();
+    expect(p1.items).toHaveLength(2);
+    expect(p1.page).toBe(1);
+    expect(p1.pageSize).toBe(2);
+    expect(p1.total).toBeGreaterThan(4);
+    expect(p1.hasMore).toBe(true);
+
+    const rDate2 = await searchApi(alice.cookie, {
+      scope: "all",
+      group: "date",
+      page: "2",
+      limit: "2",
+    });
+    const p2 = InboxSearchResponseSchema.parse(await rDate2.json());
+    expect(p2.items).toHaveLength(2);
+    expect(p2.page).toBe(2);
+    // Disjoint pages
+    const ids1 = new Set(p1.items.map((i) => i.id));
+    for (const item of p2.items) expect(ids1.has(item.id)).toBe(false);
+  });
+
+  it("returns top-10 ACL-filtered facets with live counts for page, folder, and from", async () => {
+    const rPages = await facetsApi(alice.cookie, { kind: "page" });
+    expect(rPages.status).toBe(200);
+    const pages = InboxFacetsResponseSchema.parse(await rPages.json());
+    expect(
+      pages.facets.some((f) => f.id === roadmapPageId && f.count >= 3),
+    ).toBe(true);
+    expect(pages.facets.length).toBeLessThanOrEqual(10);
+
+    const rPageFiltered = await facetsApi(alice.cookie, {
+      kind: "page",
+      q: "billing",
+    });
+    const filteredPages = InboxFacetsResponseSchema.parse(
+      await rPageFiltered.json(),
+    );
+    expect(filteredPages.facets.map((f) => f.id)).toEqual([billingPageId]);
+
+    const rFolders = await facetsApi(alice.cookie, { kind: "folder" });
+    const folders = InboxFacetsResponseSchema.parse(await rFolders.json());
+    expect(
+      folders.facets.some((f) => f.id === productFolderId && f.count >= 1),
+    ).toBe(true);
+    expect(folders.facets.some((f) => f.value === "none" && f.count >= 1)).toBe(
+      true,
+    );
+
+    const rFrom = await facetsApi(alice.cookie, { kind: "from" });
+    const fromFacets = InboxFacetsResponseSchema.parse(await rFrom.json());
+    expect(fromFacets.facets.length).toBeGreaterThan(0);
+    // Never leak email addresses in from facets
+    for (const f of fromFacets.facets) {
+      expect(f.label).not.toContain("@");
+      expect(f.value).not.toContain("@");
+    }
+  });
+
+  it("strictly enforces ACL isolation: Bob & guest never see Alice's private pages, private folders, or revoked shares", async () => {
+    // 1. Bob searches all — sees ONLY items on secretSharedPageId (its share + comment),
+    //    NEVER aliceOnlyPageId / roadmapPageId / billingPageId,
+    //    and NEVER sees Alice's "Secret Merger Folder" name because Bob only has a direct page share!
+    const bobAllRes = await searchApi(bob.cookie, { scope: "all" });
+    expect(bobAllRes.status).toBe(200);
+    const bobAll = InboxSearchResponseSchema.parse(await bobAllRes.json());
+    expect(bobAll.items.length).toBeGreaterThanOrEqual(1);
+    expect(
+      bobAll.items.every(
+        (i) => i.artifact?.id === secretSharedPageId && i.folder === null,
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(bobAll)).not.toContain("Secret Merger Folder");
+    expect(JSON.stringify(bobAll)).not.toContain("Alice Private Vault");
+    expect(JSON.stringify(bobAll)).not.toContain("Q4 Roadmap");
+
+    // 2. Bob probes Alice's private folder name via search -> 0 results!
+    const bobProbe = await searchApi(bob.cookie, {
+      q: 'folder:"Secret Merger Folder"',
+      scope: "all",
+    });
+    const bobProbeBody = InboxSearchResponseSchema.parse(await bobProbe.json());
+    expect(bobProbeBody.items).toEqual([]);
+
+    // 3. Bob's facets never leak Alice's private pages, private folders, or private actors.
+    for (const kind of ["page", "folder", "from"] as const) {
+      const fRes = await facetsApi(bob.cookie, { kind });
+      expect(fRes.status).toBe(200);
+      const fBody: InboxFacetsResponse = InboxFacetsResponseSchema.parse(
+        await fRes.json(),
+      );
+      const serialized = JSON.stringify(fBody);
+      expect(serialized).not.toContain("Secret Merger Folder");
+      expect(serialized).not.toContain("Product Specs");
+      expect(serialized).not.toContain("Alice Private Vault");
+      expect(serialized).not.toContain("Q4 Roadmap");
+      expect(serialized).not.toContain("Scout Live");
+    }
+
+    // 4. Guest user (read-capped: writeInboxItems writes no update rows for guests) gets 200 with zero private leaks.
+    const guestRes = await searchApi(guest.cookie, { scope: "all" });
+    expect(guestRes.status).toBe(200);
+    const guestBody = InboxSearchResponseSchema.parse(await guestRes.json());
+    expect(guestBody.items).toEqual([]);
+    expect(JSON.stringify(guestBody)).not.toContain("Secret Merger Folder");
+    expect(JSON.stringify(guestBody)).not.toContain("Alice Private Vault");
+    const guestFacets = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(guest.cookie, { kind: "folder" })).json(),
+    );
+    expect(guestFacets.facets).toEqual([]);
+
+    // 5. Revoke Bob's share on secretSharedPageId -> disappears immediately from search AND facets!
+    await deleteShare(E_ON, alice.member, secretSharedPageId, bob.email);
+    const bobAfter = InboxSearchResponseSchema.parse(
+      await (await searchApi(bob.cookie, { scope: "all" })).json(),
+    );
+    expect(bobAfter.items).toEqual([]);
+    const bobFacetsAfter = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(bob.cookie, { kind: "page" })).json(),
+    );
+    expect(bobFacetsAfter.facets).toEqual([]);
+  });
+
+  it("enforces token scope and sealed memory exclusion: read-only PAT gets 403, full PAT excludes sealed memory pages", async () => {
+    const roPat = (await createPat(E_ON, alice.userId, "ro-inbox-test", "read"))
+      .token;
+    const fullPat = (
+      await createPat(E_ON, alice.userId, "full-inbox-test", "full")
+    ).token;
+
+    // Read-only PAT is refused by READONLY_TOKEN_ROUTES.
+    expect((await searchApi(roPat, {}, E_ON)).status).toBe(403);
+    expect((await facetsApi(roPat, { kind: "page" }, E_ON)).status).toBe(403);
+
+    // Create a sealed Memory page with an update item for Alice.
+    const sealedFolder = await createSealedFolder(
+      E_ON,
+      alice.userId,
+      null,
+      "Memory",
+    );
+    const memPage = await createSealedPage(
+      E_ON,
+      alice.member,
+      sealedFolder.id,
+      {
+        title: "Secret Memory Diary",
+        format: "markdown",
+        content: "# Memory",
+        comments: true,
+      } as never,
+    );
+    const memPageId = memPage.id;
+    await writeInboxItems(E_ON, [
+      {
+        userId: alice.userId,
+        kind: "comment",
+        key: `comment:mem-${tag}`,
+        artifactId: memPageId,
+        actor: { kind: "user", ref: bob.userId, name: "Bob Builder" },
+        excerpt: "Personal memory note",
+        at: Date.now(),
+      },
+    ]);
+
+    // Interactive browser session sees it; non-interactive PAT NEVER sees sealed memory items or facets.
+    const browserRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(alice.cookie, { q: "Memory Diary", scope: "updates" })
+      ).json(),
+    );
+    expect(browserRes.items.some((i) => i.artifact?.id === memPageId)).toBe(
+      true,
+    );
+
+    const patRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(fullPat, { q: "Memory Diary", scope: "updates" })
+      ).json(),
+    );
+    expect(patRes.items).toEqual([]);
+
+    const patFacets = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(fullPat, { kind: "page", q: "Memory Diary" })
+      ).json(),
+    );
+    expect(patFacets.facets).toEqual([]);
+  });
+
+  it("handles malformed, oversized, and SQL-injection-shaped queries gracefully without errors", async () => {
+    const sqli = await searchApi(alice.cookie, {
+      q: `'; DROP TABLE artifacts; --`,
+      scope: "all",
+    });
+    expect(sqli.status).toBe(200);
+    const sqliBody: InboxSearchResponse = InboxSearchResponseSchema.parse(
+      await sqli.json(),
+    );
+    expect(
+      sqliBody.parsed.warnings.some((w) => w.code === "unterminated_quote"),
+    ).toBe(true);
+
+    const badQuals = await searchApi(alice.cookie, {
+      q: `is:bogus unknown:foo updated:9999-99-99`,
+      scope: "all",
+    });
+    expect(badQuals.status).toBe(200);
+    const badQualsBody = InboxSearchResponseSchema.parse(await badQuals.json());
+    expect(badQualsBody.parsed.warnings).toHaveLength(3);
+
+    const huge = await searchApi(alice.cookie, {
+      q: "x ".repeat(400),
+      scope: "all",
+    });
+    expect(huge.status).toBe(200);
+    const hugeBody = InboxSearchResponseSchema.parse(await huge.json());
+    expect(hugeBody.parsed.truncated).toBe(true);
+    expect(
+      hugeBody.parsed.warnings.some((w) => w.code === "query_too_long"),
+    ).toBe(true);
+  });
+});

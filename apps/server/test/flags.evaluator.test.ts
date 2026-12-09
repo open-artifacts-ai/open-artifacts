@@ -70,6 +70,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "asks.phase2": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
+      "inbox.search_v2": false,
     });
   });
 
