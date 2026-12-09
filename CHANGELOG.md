@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.395.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.1...v0.395.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **folders:** match Library compact subfolder chips and fold Select inline in Folder View ([#4195](https://github.com/open-artifacts-ai/open-artifacts/issues/4195)) ([217734d](https://github.com/open-artifacts-ai/open-artifacts/commit/217734de21983ec82ab0d9e84e58be98b691a8d4))
+
 ## [0.395.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.0...v0.395.1) (2026-12-09)
 
 
