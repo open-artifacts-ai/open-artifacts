@@ -285,6 +285,7 @@ export function FolderMoveDialog({
     try {
       if (target.kind === "artifacts") {
         const batchEntries = preview.batchEntries ?? [];
+        const alreadyMovedIds = preview.alreadyMovedIds ?? [];
         const committable: Array<{
           entry: PageAccessPreviewEntry;
           confirmToken: string;
@@ -308,7 +309,7 @@ export function FolderMoveDialog({
             });
           }
         }
-        if (committable.length === 0) {
+        if (committable.length === 0 && alreadyMovedIds.length === 0) {
           throw (
             failed[0]?.error ??
             new ApiClientError(
@@ -350,23 +351,21 @@ export function FolderMoveDialog({
         for (const entry of batchEntries) {
           void qc.invalidateQueries({ queryKey: qk.artifact(entry.id) });
         }
-        for (const id of preview.alreadyMovedIds ?? []) {
+        for (const id of alreadyMovedIds) {
           void qc.invalidateQueries({ queryKey: qk.artifact(id) });
         }
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
         void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
-        if (succeeded.length === 0) {
+        const allMovedIds = [...alreadyMovedIds, ...succeeded.map((s) => s.id)];
+        if (allMovedIds.length === 0) {
           throw failed[0]?.error ?? new Error("Couldn't move pages.");
         }
-        const movedIds = [
-          ...(preview.alreadyMovedIds ?? []),
-          ...succeeded.map((s) => s.id),
-        ];
+        const totalCount = alreadyMovedIds.length + batchEntries.length;
         if (failed.length > 0) {
           const reason = folderPreviewError(failed[0]?.error).message;
           toast({
-            title: `Moved ${succeeded.length} of ${batchEntries.length} pages; ${failed.length} failed.`,
+            title: `Moved ${allMovedIds.length} of ${totalCount} pages; ${failed.length} failed.`,
             description: reason,
             tone: "warning",
           });
@@ -376,7 +375,7 @@ export function FolderMoveDialog({
             tone: "success",
           });
         }
-        onMoved?.(preview.destId, movedIds);
+        onMoved?.(preview.destId, allMovedIds);
         onClose();
         return;
       }

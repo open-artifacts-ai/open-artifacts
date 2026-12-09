@@ -17,6 +17,7 @@ import {
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fk } from "../src/api/folders";
+import { qk } from "../src/api/queries";
 import { validateDropTarget } from "../src/folders/FolderDndContext";
 import { clampMenuPosition } from "../src/library/ContextMenu";
 import {
@@ -593,6 +594,280 @@ describe("Library DnD & Context Menu (#4194)", () => {
       );
       await findVisibleToast(/Undid move for 1 of 2 pages; 1 failed\./i);
       expect(undoCommittedIds).toEqual([a1.id]);
+    });
+
+    it("includes total failure count in danger toast title when all pages fail on Undo or Drop (#4200 Codex v3)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      let forwardFailAll = false;
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? a0;
+
+            if (body.folderId === "FldResearch00003") {
+              if (!body.confirmToken) {
+                if (forwardFailAll && id === a0.id) {
+                  return HttpResponse.json({
+                    preview: true,
+                    confirmToken: null,
+                    expiresAt: null,
+                    gains: [],
+                    losses: { people: 0, pages: 0, folders: 0 },
+                    roleChanges: [],
+                    trashedOpens: { people: 0, pages: 0, folders: 0 },
+                    publicLinksLost: { lost: false, pages: 0 },
+                  });
+                }
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: `tok-fwd-${id}`,
+                  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              if (forwardFailAll) {
+                return HttpResponse.json(
+                  {
+                    error: {
+                      code: "internal",
+                      message: "Forward commit rejected",
+                    },
+                  },
+                  { status: 500 },
+                );
+              }
+              return HttpResponse.json(found);
+            }
+
+            // Undo: a0 returns tokenless preview, a1 returns valid preview then rejects commit.
+            if (!body.confirmToken) {
+              if (id === a0.id) {
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: null,
+                  expiresAt: null,
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-undo-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "internal",
+                  message: "Undo commit rejected",
+                },
+              },
+              { status: 500 },
+            );
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      // 1. Move 2 pages cleanly, then click Undo -> 1 tokenless preview + 1 rejected commit = 2 total failed.
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const chip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldResearch00003"]',
+        );
+        if (!el) throw new Error("Waiting for Research Notes chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card0, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(chip, { dataTransfer: dt });
+      fireEvent.drop(chip, { dataTransfer: dt });
+
+      const movedToastTitle = await findVisibleToast(
+        /Moved 2 pages to Research Notes/i,
+      );
+      const movedToast = movedToastTitle.closest(
+        "[data-sonner-toast]",
+      ) as HTMLElement;
+      fireEvent.click(within(movedToast).getByRole("button", { name: "Undo" }));
+
+      await findVisibleToast(/Could not undo 2 pages/i);
+
+      // 2. Forward drop with 1 tokenless preview + 1 rejected commit -> 2 total failed.
+      forwardFailAll = true;
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+      const card0Again = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const dt2 = makeDataTransfer();
+      fireEvent.dragStart(card0Again, {
+        dataTransfer: dt2,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(chip, { dataTransfer: dt2 });
+      fireEvent.drop(chip, { dataTransfer: dt2 });
+
+      await findVisibleToast(/Could not move 2 pages/i);
+    });
+
+    it("preserves original relative sibling order on partial optimistic rollback ([A, B, C] -> [B, C], never [C, B]) (#4200 Codex v3)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a = arts[0];
+      const b = arts[1];
+      const c = arts[2];
+      let holdRefetch = false;
+      let releaseRefetch!: () => void;
+      const refetchGate = new Promise<void>((resolve) => {
+        releaseRefetch = resolve;
+      });
+
+      const designSpecsFolder: Folder = {
+        id: "FldDesignSpecs02",
+        spaceId: fixtures.me.user.id,
+        parentId: "FldQ4Launch00001",
+        name: "Design Specs",
+        kind: "normal",
+        depth: 2,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+        deletedAt: null,
+      };
+
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, async () => {
+          if (holdRefetch) {
+            await refetchGate;
+          }
+          return HttpResponse.json({
+            folders: [designSpecsFolder],
+            items: holdRefetch ? [b, c] : [a, b, c],
+            nextCursor: null,
+          });
+        }),
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-order-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            holdRefetch = true;
+            if (id === a.id) {
+              return HttpResponse.json(a);
+            }
+            return HttpResponse.json(
+              { error: { code: "internal", message: "Item B move failed" } },
+              { status: 500 },
+            );
+          },
+        ),
+      );
+
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await screen.findByRole("link", { name: a.title });
+      await screen.findByRole("link", { name: b.title });
+      await screen.findByRole("link", { name: c.title });
+
+      // Select A and B (leaving C in place) and drag onto Design Specs.
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${b.title}`));
+
+      const cardA = screen
+        .getByRole("link", { name: a.title })
+        .closest("article") as HTMLElement;
+      const subChip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldDesignSpecs02"]',
+        );
+        if (!el) throw new Error("Waiting for Design Specs chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(cardA, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(subChip, { dataTransfer: dt });
+      fireEvent.drop(subChip, { dataTransfer: dt });
+
+      await findVisibleToast(/Moved 1 of 2 pages; 1 failed\./i);
+
+      // Before server refetch resolves, inspect optimistic rollback order directly in cache and DOM:
+      // A succeeded (removed), B rolled back BEFORE C -> [B, C], never [C, B]!
+      const cached = lastClient.getQueryData<InfiniteData<FolderChildren>>(
+        fk.children("FldQ4Launch00001"),
+      );
+      expect(cached?.pages[0]?.items.map((it) => it.id)).toEqual([b.id, c.id]);
+
+      const renderedIds = Array.from(document.querySelectorAll("article")).map(
+        (article) =>
+          within(article as HTMLElement)
+            .getAllByRole("link")
+            .map((l) => l.textContent)
+            .find((t) => t === b.title || t === c.title),
+      );
+      expect(renderedIds).toEqual([b.title, c.title]);
+
+      releaseRefetch();
     });
 
     it("shows AccessPreviewBox confirmation modal before moving into a shared folder, and handles preview_stale", async () => {
@@ -1574,6 +1849,163 @@ describe("Library DnD & Context Menu (#4194)", () => {
       expect(screen.getByText("1 selected")).toBeInTheDocument();
       expect(screen.getByLabelText(`Select ${a0.title}`)).not.toBeChecked();
       expect(screen.getByLabelText(`Select ${a1.title}`)).toBeChecked();
+    });
+
+    it("bulk Move dialog accounts for preview-moved pages when remaining confirmed pages fail or return a fresh preview (#4200 Codex v3)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      const a2 = arts[2];
+      let scenario: "two-page-fresh-preview" | "three-page-mixed" =
+        "two-page-fresh-preview";
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? a0;
+
+            if (!body.confirmToken) {
+              // a0 moves immediately during preview (server returns ArtifactSummary, no confirmation needed).
+              if (id === a0.id) {
+                return HttpResponse.json(found);
+              }
+              // Remaining pages require confirmation.
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-prev-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 1, pages: 1, folders: 0 }],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+
+            if (scenario === "two-page-fresh-preview") {
+              // Confirmed page a1 returns a fresh preview while a0 ALREADY moved during preview!
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-fresh-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 2, pages: 1, folders: 0 }],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+
+            // Three-page mixed: a0 moved in preview, a1 succeeds on confirm, a2 fails with 500.
+            if (id === a1.id) {
+              return HttpResponse.json(found);
+            }
+            return HttpResponse.json(
+              { error: { code: "internal", message: "Third page failed" } },
+              { status: 500 },
+            );
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      const invalidateSpy = vi.spyOn(lastClient, "invalidateQueries");
+
+      // Case 1: 2 pages selected; a0 moves during preview, a1 returns fresh preview on confirm.
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+      expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      fireEvent.contextMenu(card0, { clientX: 240, clientY: 240 });
+      const multiMenu = await screen.findByRole("menu", {
+        name: "Actions for 2 pages selected",
+      });
+      fireEvent.click(
+        within(multiMenu).getByRole("menuitem", {
+          name: /Move 2 pages to folder…/i,
+        }),
+      );
+
+      const dlg = await screen.findByRole("dialog", { name: "Move 2 pages" });
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: /Research Notes/i }),
+      );
+      fireEvent.click(within(dlg).getByRole("button", { name: "Move here" }));
+      const confirmBtn = await within(dlg).findByRole("button", {
+        name: "Confirm move",
+      });
+      fireEvent.click(confirmBtn);
+
+      // Must NOT throw before calling onMoved: closes dialog, invalidates queries,
+      // shows mixed toast including preview-moved a0, and removes only a0 from selection.
+      await findVisibleToast(/Moved 1 of 2 pages; 1 failed\./i);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Move 2 pages" }),
+        ).not.toBeInTheDocument();
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: qk.artifact(a0.id),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: qk.artifact(a1.id),
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: fk.all });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+      expect(screen.getByLabelText(`Select ${a0.title}`)).not.toBeChecked();
+      expect(screen.getByLabelText(`Select ${a1.title}`)).toBeChecked();
+
+      // Case 2: 3 pages selected (a1 is still selected; add a0 & a2):
+      // a0 moves in preview, a1 succeeds on confirm, a2 fails -> "Moved 2 of 3 pages; 1 failed."
+      scenario = "three-page-mixed";
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a2.title}`));
+      expect(screen.getByText("3 selected")).toBeInTheDocument();
+
+      fireEvent.contextMenu(card0, { clientX: 240, clientY: 240 });
+      const multiMenu3 = await screen.findByRole("menu", {
+        name: "Actions for 3 pages selected",
+      });
+      fireEvent.click(
+        within(multiMenu3).getByRole("menuitem", {
+          name: /Move 3 pages to folder…/i,
+        }),
+      );
+
+      const dlg3 = await screen.findByRole("dialog", { name: "Move 3 pages" });
+      fireEvent.click(
+        await within(dlg3).findByRole("button", { name: /Research Notes/i }),
+      );
+      fireEvent.click(within(dlg3).getByRole("button", { name: "Move here" }));
+      fireEvent.click(
+        await within(dlg3).findByRole("button", { name: "Confirm move" }),
+      );
+
+      await findVisibleToast(/Moved 2 of 3 pages; 1 failed\./i);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Move 3 pages" }),
+        ).not.toBeInTheDocument();
+      });
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+      expect(screen.getByLabelText(`Select ${a0.title}`)).not.toBeChecked();
+      expect(screen.getByLabelText(`Select ${a1.title}`)).not.toBeChecked();
+      expect(screen.getByLabelText(`Select ${a2.title}`)).toBeChecked();
     });
 
     it("shows minimal single-group Guest menu with zero dividers for read-only guests", async () => {

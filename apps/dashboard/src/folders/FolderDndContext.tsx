@@ -136,6 +136,8 @@ type RemovedFolderItem = {
   queryKey: readonly unknown[];
   pageIndex: number;
   itemIndex: number;
+  followingIds: readonly string[];
+  precedingIds: readonly string[];
   item: ArtifactSummary;
 };
 
@@ -199,12 +201,15 @@ function applyOptimisticMove(
         let items = p.items;
         if (leavingIds.size > 0) {
           const kept: ArtifactSummary[] = [];
+          const pageIds = p.items.map((it) => it.id);
           p.items.forEach((it, itemIndex) => {
             if (leavingIds.has(it.id)) {
               pushRemoved(it.id, {
                 queryKey: key,
                 pageIndex,
                 itemIndex,
+                followingIds: pageIds.slice(itemIndex + 1),
+                precedingIds: pageIds.slice(0, itemIndex),
                 item: it,
               });
             } else {
@@ -384,7 +389,30 @@ function applyOptimisticMove(
         for (const entry of toRestore) {
           const targetPage = pages[entry.pageIndex] ?? pages[0];
           if (!targetPage) continue;
-          const idx = Math.min(entry.itemIndex, targetPage.items.length);
+          const indexById = new Map(
+            targetPage.items.map((it, i) => [it.id, i]),
+          );
+          let insertIdx: number | undefined;
+          for (const nextId of entry.followingIds) {
+            const foundIdx = indexById.get(nextId);
+            if (foundIdx !== undefined) {
+              insertIdx = foundIdx;
+              break;
+            }
+          }
+          if (insertIdx === undefined) {
+            for (let i = entry.precedingIds.length - 1; i >= 0; i--) {
+              const prevId = entry.precedingIds[i];
+              const foundIdx =
+                prevId !== undefined ? indexById.get(prevId) : undefined;
+              if (foundIdx !== undefined) {
+                insertIdx = foundIdx + 1;
+                break;
+              }
+            }
+          }
+          const idx =
+            insertIdx ?? Math.min(entry.itemIndex, targetPage.items.length);
           targetPage.items.splice(idx, 0, entry.item);
         }
         return { ...old, pages };
@@ -455,6 +483,27 @@ type FailedMoveEntry = {
   item: DraggedArtifact;
   error: unknown;
 };
+
+class BatchMoveError extends Error {
+  readonly failedCount: number;
+  readonly isUndo: boolean;
+  readonly firstError: unknown;
+  readonly stale: boolean;
+
+  constructor(failed: readonly FailedMoveEntry[], isUndo: boolean) {
+    const firstError = failed[0]?.error;
+    const reason = folderPreviewError(firstError).message;
+    const title = isUndo
+      ? `Could not undo ${failed.length} pages`
+      : `Could not move ${failed.length} pages`;
+    super(`${title}. ${reason}`);
+    this.name = "BatchMoveError";
+    this.failedCount = failed.length;
+    this.isUndo = isUndo;
+    this.firstError = firstError;
+    this.stale = failed.some((f) => folderPreviewError(f.error).stale);
+  }
+}
 
 type PendingAccessMove = {
   /** Shared destination folder name, or null when an Undo spans multiple original locations. */
@@ -684,6 +733,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       const totalCount = totalSucceeded.length + totalFailed.length;
 
       if (totalSucceeded.length === 0) {
+        if (totalFailed.length > 1) {
+          throw new BatchMoveError(totalFailed, isUndo);
+        }
         throw totalFailed[0]?.error ?? new Error("Couldn't move pages.");
       }
 
@@ -823,13 +875,17 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
             title:
               alreadyMoved.length > 0
                 ? `Undid move for ${alreadyMoved.length} of ${movedEntries.length} pages; ${previewFailed.length} failed.`
-                : reason,
+                : previewFailed.length > 1
+                  ? `Could not undo ${previewFailed.length} pages`
+                  : reason,
             description:
               alreadyMoved.length > 0
                 ? previewFailed.length === 1 && firstFailed
                   ? `Couldn't move "${firstFailed.item.title}": ${reason}`
                   : `${previewFailed.length} pages couldn't be moved. ${reason}`
-                : undefined,
+                : previewFailed.length > 1
+                  ? reason
+                  : undefined,
             tone: alreadyMoved.length > 0 ? "warning" : "danger",
           });
         } else if (alreadyMoved.length > 0) {
@@ -901,13 +957,17 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           title:
             alreadyMoved.length > 0
               ? `Undid move for ${alreadyMoved.length} of ${movedEntries.length} pages; ${allPreviewFailed.length} failed.`
-              : reason,
+              : allPreviewFailed.length > 1
+                ? `Could not undo ${allPreviewFailed.length} pages`
+                : reason,
           description:
             alreadyMoved.length > 0
               ? allPreviewFailed.length === 1 && firstFailed
                 ? `Couldn't move "${firstFailed.item.title}": ${reason}`
                 : `${allPreviewFailed.length} pages couldn't be moved. ${reason}`
-              : undefined,
+              : allPreviewFailed.length > 1
+                ? reason
+                : undefined,
           tone: alreadyMoved.length > 0 ? "warning" : "danger",
         });
         return;
@@ -920,13 +980,21 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           priorFailed: allPreviewFailed,
         });
       } catch (err) {
-        toast({
-          title:
-            err instanceof ApiClientError
-              ? err.message
-              : "Couldn't undo the move.",
-          tone: "danger",
-        });
+        if (err instanceof BatchMoveError) {
+          toast({
+            title: `Could not undo ${err.failedCount} pages`,
+            description: folderPreviewError(err.firstError).message,
+            tone: "danger",
+          });
+        } else {
+          toast({
+            title:
+              err instanceof ApiClientError
+                ? err.message
+                : "Couldn't undo the move.",
+            tone: "danger",
+          });
+        }
       }
     },
     [commitMoves, invalidateMoveQueries],
@@ -1011,6 +1079,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           }
         }
         if (committable.length === 0) {
+          if (tokenlessFailed.length > 1) {
+            throw new BatchMoveError(tokenlessFailed, false);
+          }
           throw (
             tokenlessFailed[0]?.error ??
             new Error("Couldn't confirm move for these pages.")
@@ -1021,11 +1092,19 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           priorFailed: tokenlessFailed,
         });
       } catch (err) {
-        const info = folderPreviewError(err);
-        toast({
-          title: info.message,
-          tone: "danger",
-        });
+        if (err instanceof BatchMoveError) {
+          toast({
+            title: `Could not move ${err.failedCount} pages`,
+            description: folderPreviewError(err.firstError).message,
+            tone: "danger",
+          });
+        } else {
+          const info = folderPreviewError(err);
+          toast({
+            title: info.message,
+            tone: "danger",
+          });
+        }
       }
     },
     [commitMoves, invalidateMoveQueries],
@@ -1127,8 +1206,12 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       });
       setPendingAccess(null);
     } catch (err) {
-      const info = folderPreviewError(err);
-      setConfirmError({ stale: info.stale, message: info.message });
+      if (err instanceof BatchMoveError) {
+        setConfirmError({ stale: err.stale, message: err.message });
+      } else {
+        const info = folderPreviewError(err);
+        setConfirmError({ stale: info.stale, message: info.message });
+      }
     } finally {
       setConfirmBusy(false);
     }
@@ -1157,8 +1240,12 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       }
       setPendingAccess({ ...pendingAccess, entries: refreshed });
     } catch (err) {
-      const info = folderPreviewError(err);
-      setConfirmError({ stale: info.stale, message: info.message });
+      if (err instanceof BatchMoveError) {
+        setConfirmError({ stale: err.stale, message: err.message });
+      } else {
+        const info = folderPreviewError(err);
+        setConfirmError({ stale: info.stale, message: info.message });
+      }
     } finally {
       setConfirmBusy(false);
     }
