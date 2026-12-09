@@ -715,6 +715,17 @@ function Viewer({
       }
     };
   }, [shown, onInlineEditBusy]);
+  const exitSourceSavesRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    void artifact.id;
+    const saves = exitSourceSavesRef.current;
+    return () => {
+      for (const end of Array.from(saves)) {
+        end();
+      }
+      saves.clear();
+    };
+  }, [artifact.id]);
   const activeEditError = sourceMode ? sourceEdit.error : inlineEdit.error;
   const canInlineEdit =
     baseCanInlineEdit && (viewingLatestForInlineEdit || anyEditActive);
@@ -1663,7 +1674,17 @@ function Viewer({
       }
     : undefined;
   const exitSourceMode = async (enterInlineAfter = false) => {
-    const endSave = onInlineSaveStart?.();
+    const rawEnd = onInlineSaveStart?.();
+    let ended = false;
+    const endSave = () => {
+      if (ended) return;
+      ended = true;
+      exitSourceSavesRef.current.delete(endSave);
+      rawEnd?.();
+    };
+    if (rawEnd) {
+      exitSourceSavesRef.current.add(endSave);
+    }
     try {
       const { ok, saved, version: savedVer } = await sourceEdit.flush();
       if (!ok) return;
@@ -1682,7 +1703,7 @@ function Viewer({
         inlineEdit.enter();
       }
     } finally {
-      endSave?.();
+      endSave();
     }
   };
   const openSourceMode = async () => {
@@ -2262,18 +2283,28 @@ function ArtifactShell({
       inlineBusyRef.current.saving ||
       inlineSaveCountRef.current > 0,
   });
+  const shellUnmountedRef = useRef(false);
+  useEffect(() => {
+    shellUnmountedRef.current = false;
+    return () => {
+      shellUnmountedRef.current = true;
+    };
+  }, []);
   const beginInlineSave = useCallback(() => {
     inlineSaveCountRef.current += 1;
-    setInlineSaveInFlight(true);
-    const endLive = live.beginInlineSave();
+    if (!shellUnmountedRef.current) setInlineSaveInFlight(true);
     let ended = false;
-    return () => {
+    const releaseLocal = () => {
       if (ended) return;
       ended = true;
       inlineSaveCountRef.current = Math.max(0, inlineSaveCountRef.current - 1);
-      if (inlineSaveCountRef.current === 0) {
+      if (inlineSaveCountRef.current === 0 && !shellUnmountedRef.current) {
         setInlineSaveInFlight(false);
       }
+    };
+    const endLive = live.beginInlineSave(releaseLocal);
+    return () => {
+      releaseLocal();
       endLive();
     };
   }, [live.beginInlineSave]);

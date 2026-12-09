@@ -27,10 +27,13 @@ import { useEditSource } from "../src/viewer/useEditSource";
 import {
   INLINE_EDIT_DEBOUNCE_MS,
   useInlineEdit,
+  WS_AUTOSAVE_GUARD_TIMEOUT_MS,
 } from "../src/viewer/useInlineEdit";
 import {
+  ANNOUNCE_GAP_MS,
   DEBOUNCE_MS,
   type FrameState,
+  INLINE_SAVE_SAFETY_TIMEOUT_MS,
   useLiveVersions,
 } from "../src/viewer/useLiveVersions";
 import { installClock, settle } from "./clock";
@@ -266,6 +269,169 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     });
     await settle(DEBOUNCE_MS + 200);
     expect(result.current.preload?.version).toBe(4);
+  });
+
+  it("replays external N+1 that arrived BEFORE save started and whose debounce fired DURING the save", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // External v3 arrives BEFORE save starts (so known.current becomes 3 and debounce starts).
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS / 2);
+
+    // Inline save starts before v3's debounce fires.
+    let endSave!: () => void;
+    act(() => {
+      endSave = result.current.beginInlineSave();
+    });
+
+    // v3's debounce fires DURING the save -> held in heldDuringSave rather than acting.
+    await settle(DEBOUNCE_MS);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toBeNull();
+
+    // Save settles without recording v3 (e.g. failed or no-op) -> v3 MUST NOT be dropped by known.current!
+    act(() => {
+      endSave();
+    });
+    await settle(50);
+    expect(result.current.preload?.version).toBe(3);
+    expect(result.current.latest).toBe(3);
+
+    // Preload finishes -> swaps cleanly to v3.
+    act(() => {
+      result.current.ready(3);
+    });
+    expect(result.current.shown).toBe(3);
+    expect(result.current.swapped?.version).toBe(3);
+  });
+
+  it("promotes deferred N+1 when preload(N) became held(N) on frame touch and recordInlineVersion(N) clears held(N)", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // v3 starts preloading.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    // v4 arrives while v3 is preloading -> parked in deferred.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    // User touches the frame -> preload(3) clears and turns into held(3); deferred(4) remains parked.
+    frameState.touched = true;
+    act(() => {
+      result.current.touched();
+    });
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held?.version).toBe(3);
+
+    // recordInlineVersion(3) clears held(3) and MUST promote deferred(4) cleanly (as held chip since touched)!
+    act(() => {
+      result.current.recordInlineVersion(3);
+    });
+    await settle(50);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held?.version).toBe(4);
+    await settle(ANNOUNCE_GAP_MS + 50);
+    expect(result.current.announcement).toContain("Version 4 is available");
+  });
+
+  it("auto-releases a leaked/stalled beginInlineSave guard after the bounded safety timeout and lets external updates through", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // Acquire a save guard and intentionally NEVER call its disposer (simulates a stalled POST).
+    act(() => {
+      result.current.beginInlineSave();
+    });
+
+    // External v3 arrives while guard is active -> held while within timeout.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 500);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toBeNull();
+
+    // Advance past the bounded safety timeout + debounce -> guard auto-releases and v3 proceeds!
+    await settle(INLINE_SAVE_SAFETY_TIMEOUT_MS + DEBOUNCE_MS + 200);
+    expect(result.current.preload?.version).toBe(3);
+    expect(result.current.latest).toBe(3);
   });
 });
 
@@ -799,6 +965,162 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
       events.emitVersion(artId, { version: 4 });
     });
     await settle(DEBOUNCE_MS + 200);
+    expect(result.current.live.preload?.version).toBe(4);
+  });
+
+  it("WS room autosave race without clicking Done: R.events(N) beating room saved(N) by > DEBOUNCE_MS produces zero chip/swap, and bounded safety timer prevents wedging", async () => {
+    const artId = LANDING.id;
+    let wsInstance!: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onclose: ((ev: { code: number }) => void) | null;
+      onerror: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    };
+
+    const createWebSocket = () => {
+      wsInstance = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: () => {},
+        close: () => {
+          wsInstance.readyState = 3;
+        },
+      };
+      return wsInstance as unknown as WebSocket;
+    };
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+      applyInlineEditRemotePatch: vi.fn(),
+      setInlineEditRemoteFocus: vi.fn(),
+    } as unknown as Parameters<
+      typeof useInlineEdit
+    >[0]["getBridge"] extends () => infer B
+      ? NonNullable<B>
+      : never;
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () => {
+        const live = useLiveVersions({
+          id: artId,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        });
+        const ie = useInlineEdit({
+          artifactId: artId,
+          version: 2,
+          currentVersion: Math.max(2, live.latest),
+          eligible: true,
+          getBridge: () => fakeBridge,
+          onSaveStart: live.beginInlineSave,
+          onSaved: (res) => live.recordInlineVersion(res.version),
+          createWebSocket,
+        });
+        return { live, ie };
+      },
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(artId)).toBe(1));
+
+    // Enter edit mode and connect WS room.
+    act(() => {
+      result.current.ie.enter();
+    });
+    act(() => {
+      wsInstance.onopen?.();
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          type: "hello",
+          editorKey: "ed-1",
+          editSessionId: "ie-room-auto",
+          baseVersion: 2,
+          editors: [],
+          liveLeaves: [],
+        }),
+      });
+    });
+
+    // Send a room autosave patch WITHOUT clicking Done.
+    act(() => {
+      result.current.ie.onFramePatches([
+        {
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "h1-title" },
+          beforeText: "Landing page",
+          afterText: "Landing page autosaved",
+        },
+      ]);
+    });
+
+    // R.events(3) arrives BEFORE room 'saved'(3) by > DEBOUNCE_MS!
+    act(() => {
+      events.emitVersion(artId, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 500);
+    expect(result.current.live.preload).toBeNull();
+    expect(result.current.live.held).toBeNull();
+    expect(result.current.live.swapped).toBeNull();
+    expect(result.current.ie.error).toBeNull();
+
+    // Room now emits 'saved'(3) -> recordInlineVersion(3) + releases autosave guard.
+    act(() => {
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          type: "saved",
+          version: 3,
+          previousVersion: 2,
+          coalesced: false,
+          contentHash: "e".repeat(64),
+          editSessionId: "ie-room-auto",
+          ackedSeqs: { "ed-1": [1] },
+        }),
+      });
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.live.preload).toBeNull();
+    expect(result.current.live.held).toBeNull();
+    expect(result.current.live.swapped).toBeNull();
+    expect(result.current.live.latest).toBe(3);
+
+    // Bounded safety timer check: a patch that triggers NO room 'saved' never wedges live updates.
+    act(() => {
+      result.current.ie.onFramePatches([
+        {
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "h1-title" },
+          beforeText: "Landing page autosaved",
+          afterText: "Landing page autosaved",
+        },
+      ]);
+    });
+    act(() => {
+      events.emitVersion(artId, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.live.preload).toBeNull();
+
+    await settle(WS_AUTOSAVE_GUARD_TIMEOUT_MS + DEBOUNCE_MS + 200);
     expect(result.current.live.preload?.version).toBe(4);
   });
 });
