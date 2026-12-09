@@ -2960,6 +2960,18 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a rendered suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
+  const lastRailRevealTick = useRef(api.revealed.tick);
+  useEffect(() => {
+    if (api.revealed.tick === lastRailRevealTick.current) return;
+    lastRailRevealTick.current = api.revealed.tick;
+    if (
+      railFilter === "suggestions" &&
+      api.revealed.id &&
+      !pairedThreadIds.has(api.revealed.id)
+    ) {
+      setRailFilter("all");
+    }
+  }, [api.revealed.id, api.revealed.tick, pairedThreadIds, railFilter]);
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved" && isStandalone(t),
   ).length;

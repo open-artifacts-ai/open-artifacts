@@ -162,7 +162,9 @@ export function CommentsDialog({
   const dragged = useRef(false);
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
+    if (!ref.current?.contains(document.activeElement)) {
+      ref.current?.focus({ preventScroll: true });
+    }
     return () => opener?.focus?.({ preventScroll: true });
   }, [opener]);
   return (
