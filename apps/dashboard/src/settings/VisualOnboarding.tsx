@@ -384,26 +384,42 @@ export function CopyBox({
 }) {
   const id = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copied, setCopied] = useState(false);
   const frozen = useFrozen();
 
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   const copy = () => {
+    const clearPending = () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
     const succeeded = () => {
+      clearPending();
       setCopied(true);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 2000);
       toast({ title: "Copied", tone: "success" });
     };
-    const failed = () =>
+    const failed = () => {
+      clearPending();
+      setCopied(false);
       toast({
         title: "Couldn't copy",
         description: "Select it and copy it yourself.",
         tone: "danger",
       });
+    };
     const tryFallback = () => {
       if (fallbackCopyText(value, textareaRef.current)) succeeded();
       else failed();

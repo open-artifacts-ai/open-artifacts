@@ -51,7 +51,7 @@ export const MEMBER_STEPS = {
   connectorIntro:
     "Using Claude on the web / mobile or ChatGPT? Open Settings → Connectors, add Open Artifacts with this address:",
   connectorNote:
-    "After signing in, paste the starter prompt below into any chat. Regular chats do not auto-reply to @comments.",
+    "After signing in, paste the starter prompt above into any chat. Regular chats do not auto-reply to @comments.",
   connectorHelp: "Step-by-step guide",
   stalled:
     'No reply yet. Your agent may not be listening. Ask it: "Check the bus."',

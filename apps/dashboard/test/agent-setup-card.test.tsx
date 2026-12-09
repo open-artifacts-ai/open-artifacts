@@ -144,6 +144,42 @@ describe("AgentSetupCard", () => {
     }
   });
 
+  it("clears the Copied state when an immediate retry fails after a successful copy", async () => {
+    const prevExec = document.execCommand;
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: vi.fn().mockReturnValue(false),
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Copy setup prompt" }),
+      );
+      const copiedBtn = await screen.findByRole("button", { name: /^Copied$/ });
+      fireEvent.click(copiedBtn);
+      await screen.findByText(/couldn't copy/i);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull(),
+      );
+      expect(
+        screen.getByRole("button", { name: "Copy setup prompt" }),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
+  });
+
   it("falls back to textarea + document.execCommand when navigator.clipboard is unavailable or fails", async () => {
     const prevExec = document.execCommand;
     const exec = vi.fn().mockReturnValue(true);

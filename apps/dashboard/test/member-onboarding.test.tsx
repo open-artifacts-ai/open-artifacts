@@ -286,6 +286,9 @@ describe("a member's Library card", () => {
     ).toBeTruthy();
     expect(c.textContent).toContain("Claude (Web / Mobile Chat)");
     expect(c.textContent).toContain("ChatGPT");
+    expect(c.textContent).toContain(
+      "After signing in, paste the starter prompt above into any chat.",
+    );
     const link = screen.getByRole("link", { name: "Step-by-step guide" });
     expect(link.getAttribute("href")).toBe(
       "https://open-artifacts.com/docs/claude-and-chatgpt/",
