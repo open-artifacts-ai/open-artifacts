@@ -1485,4 +1485,238 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
       expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
     );
   });
+
+  it("connects live WebSocket room, renders collaborator presence pill, relays focus & remote patches, and falls back to HTTP if WS fails (#4143 slice 3)", async () => {
+    class MockLiveWs {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 0;
+      sent: string[] = [];
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = MockLiveWs.CLOSED;
+        this.onclose?.({ code, reason } as CloseEvent);
+      }
+      emitOpen() {
+        this.readyState = MockLiveWs.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      emitServer(msg: Record<string, unknown>) {
+        this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
+      }
+    }
+
+    const sockets: MockLiveWs[] = [];
+    const setInlineEditMode = vi.fn();
+    const applyInlineEditRemotePatch = vi.fn();
+    const setInlineEditRemoteFocus = vi.fn();
+    let lastFlushReqId = "";
+    const flushInlineEdit = vi.fn((reqId: string) => {
+      lastFlushReqId = reqId;
+      return true;
+    });
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit,
+      applyInlineEditRemotePatch,
+      setInlineEditRemoteFocus,
+    } as never;
+
+    const onSaved = vi.fn();
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: "Cd5fGhJkLm6nPqRs",
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        onSaved,
+        debounceMs: 10,
+        createWebSocket: (url) => {
+          const s = new MockLiveWs(url);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          editors={ie.editors}
+          selfEditorKey={ie.selfEditorKey}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toContain(
+      "/api/v1/artifacts/Cd5fGhJkLm6nPqRs/inline-edit/ws",
+    );
+
+    // Solo connect: no collaborator presence chip yet.
+    act(() => {
+      sockets[0]?.emitOpen();
+      sockets[0]?.emitServer({
+        type: "hello",
+        editorKey: "ed-lu",
+        baseVersion: 2,
+        editSessionId: "ie-room-sess-1",
+        editors: [
+          {
+            editorKey: "ed-lu",
+            userId: "u-lu",
+            displayName: "Leo Urbina",
+            initials: "LU",
+            color: "#0d9488",
+            focusedLeafId: null,
+            focusedLocator: null,
+          },
+        ],
+        liveLeaves: [
+          {
+            leafId: "leaf-0",
+            locator: { kind: "oa_id", oaId: "h1" },
+            baseText: "Old",
+            text: "Hydrated Live Heading",
+            updatedBy: "ed-ar",
+          },
+        ],
+      });
+    });
+
+    expect(apiRef.liveConnected).toBe(true);
+    expect(document.querySelector("[data-inline-edit-presence]")).toBeNull();
+    expect(applyInlineEditRemotePatch).toHaveBeenCalledWith({
+      leafId: "leaf-0",
+      locator: { kind: "oa_id", oaId: "h1" },
+      afterText: "Hydrated Live Heading",
+      editorKey: "ed-ar",
+    });
+
+    // Remote collaborator Alex Rivera joins & focuses leaf-1 -> presence pill `AR LU 2 editing live` + remoteFocus pushed to iframe!
+    act(() => {
+      sockets[0]?.emitServer({
+        type: "presence",
+        editors: [
+          {
+            editorKey: "ed-ar",
+            userId: "u-ar",
+            displayName: "Alex Rivera",
+            initials: "AR",
+            color: "#0d9488",
+            focusedLeafId: "leaf-1",
+            focusedLocator: { kind: "oa_id", oaId: "p1" },
+          },
+          {
+            editorKey: "ed-lu",
+            userId: "u-lu",
+            displayName: "Leo Urbina",
+            initials: "LU",
+            color: "#7c3aed",
+            focusedLeafId: null,
+            focusedLocator: null,
+          },
+        ],
+      });
+    });
+
+    const pill = document.querySelector("[data-inline-edit-presence]");
+    expect(pill).not.toBeNull();
+    expect(pill?.textContent).toContain("AR");
+    expect(pill?.textContent).toContain("LU");
+    expect(pill?.textContent).toContain("2 editing live");
+    expect(setInlineEditRemoteFocus).toHaveBeenLastCalledWith([
+      {
+        editorKey: "ed-ar",
+        displayName: "Alex Rivera",
+        color: "#0d9488",
+        leafId: "leaf-1",
+        locator: { kind: "oa_id", oaId: "p1" },
+      },
+    ]);
+
+    // Local focus & patch sent immediately over WS (no HTTP POST).
+    act(() => {
+      apiRef.onFrameFocus("leaf-0", { kind: "oa_id", oaId: "h1" });
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "Hydrated Live Heading",
+          afterText: "Live Typed Heading",
+        },
+      ]);
+    });
+    const sentMsgs = (sockets[0]?.sent ?? []).map((s) => JSON.parse(s));
+    expect(sentMsgs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "focus", leafId: "leaf-0" }),
+        expect.objectContaining({
+          type: "patch",
+          leafId: "leaf-0",
+          afterText: "Live Typed Heading",
+        }),
+      ]),
+    );
+
+    // Server broadcasts `saved` silently -> updates sessionVersion, zero toast/error!
+    act(() => {
+      sockets[0]?.emitServer({
+        type: "saved",
+        version: 3,
+        previousVersion: 2,
+        coalesced: false,
+        contentHash: "a".repeat(64),
+        editSessionId: "ie-room-sess-1",
+      });
+    });
+    expect(apiRef.sessionVersion).toBe(3);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-inline-edit-error]")).toBeNull();
+
+    // Done flushes over WS and exits cleanly!
+    await act(async () => {
+      const donePromise = apiRef.done();
+      await Promise.resolve();
+      if (lastFlushReqId) apiRef.onFrameFlushed(lastFlushReqId);
+      await Promise.resolve();
+      await Promise.resolve();
+      const flushSent = (sockets[0]?.sent ?? [])
+        .map((s) => JSON.parse(s))
+        .find((m: { type?: string }) => m.type === "flush") as
+        | { requestId?: string }
+        | undefined;
+      expect(flushSent?.requestId).toBeTruthy();
+      sockets[0]?.emitServer({
+        type: "flushed",
+        requestId: flushSent?.requestId ?? "",
+        ok: true,
+        version: 3,
+      });
+      await donePromise;
+    });
+    expect(apiRef.active).toBe(false);
+    expect(setInlineEditMode).toHaveBeenCalledWith(false);
+  });
 });

@@ -465,6 +465,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: INLINE_EDIT_FLAG,
   }),
+  [`GET ${ARTS}/inline-edit/ws`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
   // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).

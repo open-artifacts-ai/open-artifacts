@@ -1,3 +1,4 @@
+import type { InlineEditEditorPresence } from "@oa/shared";
 import type { InlineEditError } from "./useInlineEdit";
 
 /** Exact 16x16 Pen icon from Design of Record (52wt4fx944mGy6Yd). */
@@ -68,6 +69,10 @@ export interface InlineEditBannerProps {
   active: boolean;
   flushing: boolean;
   error: InlineEditError | null;
+  /** Connected live editors in the InlineEditRoom (#4143 Slice 3). */
+  editors?: readonly InlineEditEditorPresence[];
+  /** Current client's editorKey inside `editors`. */
+  selfEditorKey?: string | null;
   onAskAgent?: () => void;
   onDone: () => void;
   onRetry: () => void;
@@ -75,15 +80,20 @@ export interface InlineEditBannerProps {
   onReloadLatest: () => void;
 }
 
+const MAX_VISIBLE_AVATARS = 4;
+
 /**
  * Slim top edit banner + error/conflict alert strips directly under TitleBar (#4143).
  * Ported directly from Design of Record (52wt4fx944mGy6Yd).
  * Silent auto-save (Q1): shows ZERO success indicator on 200; surfaces alerts ONLY on failure or 409 conflict.
+ * Live presence (Q2): renders collaborator avatar pill (`AR LU  2 editing live`) when >= 1 collaborator is connected.
  */
 export function InlineEditBanner({
   active,
   flushing,
   error,
+  editors = [],
+  selfEditorKey = null,
   onAskAgent,
   onDone,
   onRetry,
@@ -91,6 +101,19 @@ export function InlineEditBanner({
   onReloadLatest,
 }: InlineEditBannerProps) {
   if (!active) return null;
+
+  const remoteEditors = editors.filter((e) => e.editorKey !== selfEditorKey);
+  const selfEditor = editors.find((e) => e.editorKey === selfEditorKey) ?? null;
+  // Show collaborator presence chip when >= 1 collaborator is connected alongside you (2+ editing live).
+  const showPresence = remoteEditors.length >= 1;
+  // Order remote collaborators first, self last — matches mock `AR LU  2 editing live`.
+  const orderedEditors = selfEditor
+    ? [...remoteEditors, selfEditor]
+    : [...remoteEditors];
+  const visibleAvatars = orderedEditors.slice(0, MAX_VISIBLE_AVATARS);
+  const extraCount = Math.max(0, orderedEditors.length - visibleAvatars.length);
+  const presenceNames = orderedEditors.map((e) => e.displayName).join(", ");
+  const totalCount = orderedEditors.length;
 
   return (
     <div data-oa-inline-editing="">
@@ -103,6 +126,42 @@ export function InlineEditBanner({
           </span>
         </div>
         <div className="oa-ie-actions">
+          {showPresence && (
+            <output
+              className="oa-ie-presence"
+              data-inline-edit-presence=""
+              title={`Editing live: ${presenceNames}`}
+              aria-label={`${totalCount} editing live: ${presenceNames}`}
+            >
+              <span className="oa-ie-av-stack" aria-hidden="true">
+                {visibleAvatars.map((ed) => {
+                  const isSelf = ed.editorKey === selfEditorKey;
+                  return (
+                    <span
+                      key={ed.editorKey}
+                      className={`oa-ie-av ${isSelf ? "oa-ie-av-self" : "oa-ie-av-collab"}`}
+                      style={
+                        isSelf
+                          ? undefined
+                          : ({
+                              "--oa-av-color": ed.color,
+                            } as React.CSSProperties)
+                      }
+                    >
+                      {ed.initials}
+                    </span>
+                  );
+                })}
+                {extraCount > 0 && (
+                  <span className="oa-ie-av oa-ie-av-extra">+{extraCount}</span>
+                )}
+              </span>
+              <span className="oa-ie-presence-full">
+                {totalCount} editing live
+              </span>
+              <span className="oa-ie-presence-short">{totalCount} live</span>
+            </output>
+          )}
           {onAskAgent && (
             <button
               type="button"

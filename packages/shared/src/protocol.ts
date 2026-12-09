@@ -8,7 +8,13 @@ import {
 import { ASK_SLOT_KEY, ASK_SLOTS_MAX } from "./ask-slots.js";
 import { ERROR_CODES } from "./errors.js";
 import { FORMATS } from "./formats.js";
-import { INLINE_EDIT_LIMITS, InlineEditPatchSchema } from "./inline-edit.js";
+import {
+  INLINE_EDIT_LIMITS,
+  INLINE_EDIT_ROOM_LIMITS,
+  InlineEditLocatorSchema,
+  InlineEditPatchSchema,
+  InlineEditRemoteFocusEntrySchema,
+} from "./inline-edit.js";
 import { LIMITS } from "./limits.js";
 import { shellNonce } from "./nonce.js";
 import {
@@ -530,6 +536,14 @@ export const ArtifactToShellSchema = z.union([
     type: z.literal("inlineEdit.dirty"),
     dirty: z.boolean(),
   }),
+  /** #4143 Slice 3: lightweight leaf focus/blur event from the frame for live collaborator presence. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.focus"),
+    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).nullable(),
+    locator: InlineEditLocatorSchema.nullable().optional(),
+  }),
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;
 
@@ -710,6 +724,26 @@ export const ShellToArtifactSchema = z.union([
     oa: z.literal(1),
     type: z.literal("inlineEdit.flush"),
     requestId: z.string().min(1).max(64),
+  }),
+  /** #4143 Slice 3: apply a remote collaborator's live text edit to a leaf inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.remotePatch"),
+    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars),
+    locator: InlineEditLocatorSchema,
+    afterText: z
+      .string()
+      .max(INLINE_EDIT_LIMITS.maxPatchTextChars)
+      .refine((s) => !s.includes("\u0000"), "Text must not contain NUL bytes"),
+    editorKey: z.string().min(1).max(64).optional(),
+  }),
+  /** #4143 Slice 3: update active remote collaborator focus outlines & name pills inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("inlineEdit.remoteFocus"),
+    editors: z
+      .array(InlineEditRemoteFocusEntrySchema)
+      .max(INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom),
   }),
 ]);
 export type ShellToArtifact = z.infer<typeof ShellToArtifactSchema>;

@@ -18,6 +18,7 @@ import {
   accessCtx,
   authorize,
   type Caller,
+  callerOf,
   planOfMember,
   suspendedMember,
 } from "../auth/authz.js";
@@ -29,15 +30,20 @@ import { putIdempotent } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import {
+  INLINE_EDIT_USER_HEADER,
+  INLINE_EDIT_VERSION_HEADER,
+} from "../inline-edit/room.js";
 import { logError } from "../log.js";
 import { enqueueIndex, versionEvent } from "../services/artifacts.js";
 import { apiFormat, storedFormat } from "../services/doc-format.js";
 import { applyInlineEditPatches } from "../services/inline-edit-patch.js";
 import { EDIT_MAX_BYTES, type ManifestEntry } from "../services/manifest.js";
 import { seedSearchStmt } from "../services/search.js";
+import { getUser } from "../services/users.js";
 import { sha256Sink } from "../util/digest.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
-import type { RequestCaller } from "./caller.js";
+import { mintRequestCaller, type RequestCaller } from "./caller.js";
 import { authorizePage, type PageProof, pageOf } from "./proof.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
@@ -477,6 +483,108 @@ type CurrentVersionRow = {
   has_signature_request: number;
 };
 
+export type OnInlineEditCommitted = (
+  version: number,
+  event: ReturnType<typeof versionEvent>,
+) => Promise<void> | void;
+
+function editorDisplayName(user: Member): string {
+  const raw = (user.name ?? "").trim();
+  if (raw) return raw.slice(0, 80);
+  const local = user.email.split("@")[0]?.trim();
+  return (local || "Editor").slice(0, 80);
+}
+
+function editorInitials(displayName: string): string {
+  const parts = displayName
+    .trim()
+    .split(/[\s._-]+/)
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
+  }
+  const single = parts[0] ?? "E";
+  return single.slice(0, 2).toUpperCase();
+}
+
+/** Validates that a verified artifact proof is eligible for inline editing (HTML/Markdown, non-doc, non-slides, non-sealed). */
+export function assertInlineEditEligible(
+  proof: PageProof<"view">,
+): "html" | "markdown" {
+  const a = proof.artifact;
+  if (proof.sealed) {
+    throw new ApiError(
+      "forbidden",
+      "Inline editing is not supported on memory pages.",
+    );
+  }
+  const artifactFormat = apiFormat(a.format, a.doc, a.slides);
+  if (
+    a.doc === 1 ||
+    a.slides === 1 ||
+    (artifactFormat !== "html" && artifactFormat !== "markdown")
+  ) {
+    throw new ApiError(
+      "unsupported_format",
+      `Inline editing is only supported for html and markdown artifacts (got ${artifactFormat}).`,
+      { format: artifactFormat },
+    );
+  }
+  return artifactFormat;
+}
+
+/**
+ * Connects a verified interactive owner/editor to the artifact's live
+ * InlineEditRoom WebSocket inside ArtifactRuntime (#4143 Slice 3).
+ */
+export async function connectInlineEditRoom(
+  env: Env,
+  proof: PageProof<"view">,
+  user: Member,
+  authzAt: number,
+): Promise<Response> {
+  assertInlineEditEligible(proof);
+  const id = pageOf(proof, "view");
+  const displayName = editorDisplayName(user);
+  const initials = editorInitials(displayName);
+  const { ACTOR_HEADER, AUTHZ_AT_HEADER, runtimeStub } = await import(
+    "../runtime/do.js"
+  );
+  return runtimeStub(env, id).fetch("https://runtime.invalid/inline-edit", {
+    headers: {
+      Upgrade: "websocket",
+      [ACTOR_HEADER]: `u:${user.id}`,
+      [AUTHZ_AT_HEADER]: String(authzAt),
+      [INLINE_EDIT_VERSION_HEADER]: String(proof.artifact.currentVersion),
+      [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+        userId: user.id,
+        displayName,
+        initials,
+      }),
+    },
+  });
+}
+
+/**
+ * Persists coalesced edits from InlineEditRoom through Slice 1's surgical patch
+ * engine after re-verifying live flag + Owner/Editor ACL (#4143 Slice 3).
+ */
+export async function persistInlineEditFromRoom(
+  env: Env,
+  artifactId: string,
+  userId: string,
+  input: InlineEditInput,
+  onCommitted?: OnInlineEditCommitted,
+): Promise<InlineEditResult> {
+  const user = await getUser(env, userId);
+  if (!user) {
+    throw new ApiError("forbidden", "Inline editing access was revoked.");
+  }
+  const who = mintRequestCaller(callerOf(user));
+  const proof = await authorizeInlineEdit(env, who, user, artifactId);
+  return applyInlineEdit(env, proof, user, input, undefined, onCommitted);
+}
+
 /**
  * Applies surgical leaf-text patches to an HTML or Markdown artifact with
  * session-coalesced versioning (#4143):
@@ -496,31 +604,12 @@ export async function applyInlineEdit(
   user: Member,
   input: InlineEditInput,
   ctx?: Ctx,
+  onCommitted?: OnInlineEditCommitted,
 ): Promise<InlineEditResult> {
   const id = pageOf(proof, "view");
   const a = proof.artifact;
 
-  // Reject sealed/memory pages cleanly.
-  if (proof.sealed) {
-    throw new ApiError(
-      "forbidden",
-      "Inline editing is not supported on memory pages.",
-    );
-  }
-
-  // Supported formats: html and markdown only.
-  const artifactFormat = apiFormat(a.format, a.doc, a.slides);
-  if (
-    a.doc === 1 ||
-    a.slides === 1 ||
-    (artifactFormat !== "html" && artifactFormat !== "markdown")
-  ) {
-    throw new ApiError(
-      "unsupported_format",
-      `Inline editing is only supported for html and markdown artifacts (got ${artifactFormat}).`,
-      { format: artifactFormat },
-    );
-  }
+  assertInlineEditEligible(proof);
 
   // Bound total patch text payload before touching D1/R2.
   let patchBytes = 0;
@@ -831,16 +920,12 @@ export async function applyInlineEdit(
       // Opportunistically sweep expired unreferenced keys past the grace window.
       await later(ctx, sweepSupersededInlineEditKeys(env, now));
       // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
-      await later(
-        ctx,
-        enqueueIndex(
-          env,
-          id,
-          coalescedVersion,
-          true,
-          versionEvent(user, null, now),
-        ),
-      );
+      const ev = versionEvent(user, null, now);
+      if (onCommitted) {
+        await onCommitted(coalescedVersion, ev);
+      } else {
+        await later(ctx, enqueueIndex(env, id, coalescedVersion, true, ev));
+      }
       return {
         id,
         version: coalescedVersion,
@@ -1010,10 +1095,12 @@ export async function applyInlineEdit(
   }
 
   // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
-  await later(
-    ctx,
-    enqueueIndex(env, id, newVersion, true, versionEvent(user, null, now)),
-  );
+  const ev = versionEvent(user, null, now);
+  if (onCommitted) {
+    await onCommitted(newVersion, ev);
+  } else {
+    await later(ctx, enqueueIndex(env, id, newVersion, true, ev));
+  }
 
   return {
     id,

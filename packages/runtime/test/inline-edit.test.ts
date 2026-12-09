@@ -797,4 +797,128 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       },
     ]);
   });
+
+  it("emits inlineEdit.focus on leaf focus/blur, applies remotePatch cleanly without clobbering active typing, and renders remoteFocus cues (#4143 slice 3)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Original Heading</h1>
+        <p data-oa-id="p1">Original Paragraph</p>
+      </main>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+
+    // 1. Focus & blur emit lightweight inlineEdit.focus messages.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOn = inlineMsgs().find(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+        m.type === "inlineEdit.focus" && m.leafId !== null,
+    );
+    expect(focusOn).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: "leaf-0",
+      locator: { kind: "oa_id", oaId: "h1" },
+    });
+
+    h1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOff = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus",
+      )
+      .at(-1);
+    expect(focusOff).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: null,
+    });
+
+    // 2. Remote patch on unfocused leaf updates text & lastSentText cleanly without emitting a local patch.
+    const patchCountBefore = inlineMsgs().filter(
+      (m) => m.type === "inlineEdit.patch",
+    ).length;
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-1",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Remote Updated Paragraph",
+      editorKey: "ed-alex",
+    });
+    expect(p.textContent).toBe("Remote Updated Paragraph");
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+    expect(
+      inlineMsgs().filter((m) => m.type === "inlineEdit.patch").length,
+    ).toBe(patchCountBefore);
+
+    // Subsequent local edit on p uses "Remote Updated Paragraph" as beforeText!
+    p.textContent = "Remote Updated Paragraph + Local";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.flush",
+      requestId: "req-after-remote",
+    });
+    const afterRemotePatch = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+          m.type === "inlineEdit.patch",
+      )
+      .at(-1);
+    expect(afterRemotePatch?.patches[0]).toMatchObject({
+      beforeText: "Remote Updated Paragraph",
+      afterText: "Remote Updated Paragraph + Local",
+    });
+
+    // 3. Remote patch does NOT clobber actively-focused local typing while dirty.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    h1.textContent = "Typing locally...";
+    h1.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-0",
+      locator: { kind: "oa_id", oaId: "h1" },
+      afterText: "Remote Clobber Attempt",
+      editorKey: "ed-alex",
+    });
+    expect(h1.textContent).toBe("Typing locally...");
+
+    // 4. Remote focus renders collaborator outline attribute & Shadow DOM name pill, and clears on deactivate.
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-alex",
+          displayName: "Alex Rivera",
+          color: "#0d9488",
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p.getAttribute("data-oa-inline-remote-focus")).toBe("ed-alex");
+    const overlay = document.querySelector("[data-oa-inline-edit-overlay]");
+    const tag = overlay?.shadowRoot?.querySelector(".remote-tag");
+    expect(tag?.textContent).toBe("Alex Rivera · editing");
+
+    // Clearing remote focus removes both attribute and pill.
+    await sendShell({ type: "inlineEdit.remoteFocus", editors: [] });
+    expect(p.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+    expect(overlay?.shadowRoot?.querySelector(".remote-tag")).toBeNull();
+
+    // Untrusted origin remotePatch/remoteFocus are ignored.
+    await sendShell(
+      {
+        type: "inlineEdit.remotePatch",
+        leafId: "leaf-1",
+        locator: { kind: "oa_id", oaId: "p1" },
+        afterText: "Evil Untrusted",
+      },
+      "https://evil.example.com",
+    );
+    expect(p.textContent).toBe("Remote Updated Paragraph + Local");
+  });
 });

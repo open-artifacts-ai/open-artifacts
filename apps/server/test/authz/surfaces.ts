@@ -712,6 +712,64 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
+  // #4143 Slice 3: real-time multi-editor WebSocket room (interactive Owner/Editor only).
+  withReal(
+    rest(
+      "ws inline-edit",
+      "publish",
+      [`GET ${ARTS}/inline-edit/ws`],
+      byCookie(
+        exact(
+          "GET",
+          (id) => `${A(id)}/inline-edit/ws`,
+          () => ({}),
+          status(426),
+          (r) =>
+            r.status === 403 &&
+            (r.code === "forbidden" ||
+              r.code === "human_session_required" ||
+              r.code === "insufficient_scope"),
+        ),
+      ),
+    ),
+    async (base, cred, id, io) => {
+      const headers: Record<string, string> = { upgrade: "websocket" };
+      if (cred.cookie) headers.cookie = cred.cookie;
+      else if (cred.token) headers.authorization = `Bearer ${cred.token}`;
+      const r = await doFetch(
+        io,
+        new Request(`${base}${A(id)}/inline-edit/ws`, { headers }),
+      );
+      const ws = (
+        r as Response & {
+          webSocket?: { accept(): void; close(c: number, why: string): void };
+        }
+      ).webSocket;
+      if (ws) {
+        ws.accept();
+        ws.close(1000, "probe");
+      }
+      const text = r.status === 101 ? "" : await r.text();
+      let code = "";
+      try {
+        code =
+          (JSON.parse(text) as { error?: { code: string } }).error?.code ?? "";
+      } catch {}
+      if (
+        r.status === 403 &&
+        (code === "forbidden" ||
+          code === "human_session_required" ||
+          code === "insufficient_scope")
+      ) {
+        return "deny";
+      }
+      return classify(
+        `${A(id)}/inline-edit/ws`,
+        { status: r.status, code, body: text },
+        status(101),
+      );
+    },
+  ),
   // #1100: edit_doc over REST. The world's artifacts aren't docs, so an
   // allowed caller reaches 400 not_a_doc after the publish check (nothing written).
   rest(

@@ -1,9 +1,14 @@
 import {
   type BridgeInlineEditPatch,
+  type InlineEditClientMessage,
+  type InlineEditEditorPresence,
+  type InlineEditLiveLeaf,
   type InlineEditLocator,
   type InlineEditPatch,
+  type InlineEditRemoteFocusEntry,
   type InlineEditResult,
   InlineEditResultSchema,
+  InlineEditServerMessageSchema,
   R,
 } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,6 +22,36 @@ type Bridge = ReturnType<typeof createBridge>;
 export const INLINE_EDIT_DEBOUNCE_MS = 650;
 /** Max wait for the iframe to acknowledge `inlineEdit.flush` on Done. */
 const FLUSH_ACK_TIMEOUT_MS = 1_500;
+/** Max wait for the WebSocket room to acknowledge `flush` on Done. */
+const WS_FLUSH_TIMEOUT_MS = 3_000;
+const WS_PING_INTERVAL_MS = 25_000;
+const WS_RECONNECT_BASE_MS = 1_000;
+const WS_RECONNECT_MAX_MS = 15_000;
+
+function inlineEditWsUrl(path: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}`;
+}
+
+function remoteFocusOf(
+  editors: readonly InlineEditEditorPresence[],
+  selfEditorKey: string | null,
+): InlineEditRemoteFocusEntry[] {
+  const out: InlineEditRemoteFocusEntry[] = [];
+  for (const ed of editors) {
+    if (ed.editorKey === selfEditorKey || !ed.focusedLeafId) continue;
+    out.push({
+      editorKey: ed.editorKey,
+      displayName: ed.displayName,
+      color: ed.color,
+      leafId: ed.focusedLeafId,
+      ...(ed.focusedLocator !== undefined
+        ? { locator: ed.focusedLocator }
+        : {}),
+    });
+  }
+  return out;
+}
 
 export type InlineEditError =
   | { kind: "error"; message: string }
@@ -190,6 +225,8 @@ export interface UseInlineEditOptions {
   debounceMs?: number;
   /** Override frame flush ack timeout in unit tests. */
   flushAckTimeoutMs?: number;
+  /** Optional custom WebSocket factory (used in unit tests). */
+  createWebSocket?: (url: string) => WebSocket;
 }
 
 export interface InlineEditController {
@@ -200,6 +237,12 @@ export interface InlineEditController {
   sessionVersion: number | null;
   /** Number of editable leaves reported by the iframe. */
   editableCount: number;
+  /** Connected live editors in the room (#4143 Slice 3). */
+  editors: InlineEditEditorPresence[];
+  /** This client's editorKey in the room, or null when offline / HTTP-only fallback. */
+  selfEditorKey: string | null;
+  /** Whether the real-time multi-editor WebSocket room is currently connected. */
+  liveConnected: boolean;
   enter: () => void;
   done: () => Promise<void>;
   toggle: () => void;
@@ -218,6 +261,11 @@ export interface InlineEditController {
   onFrameErrorCleared: (leafId: string) => void;
   /** Bridge hook: call when iframe emits `inlineEdit.dirty` (zero-debounce edit signal). */
   onFrameDirty: (dirty: boolean) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.focus` (#4143 Slice 3). */
+  onFrameFocus: (
+    leafId: string | null,
+    locator?: InlineEditLocator | null,
+  ) => void;
   /** Resync edit mode after iframe `hello`. */
   resyncFrame: () => void;
 }
@@ -233,12 +281,17 @@ export function useInlineEdit({
   onReloadLatest,
   debounceMs = INLINE_EDIT_DEBOUNCE_MS,
   flushAckTimeoutMs = FLUSH_ACK_TIMEOUT_MS,
+  createWebSocket,
 }: UseInlineEditOptions): InlineEditController {
   const [active, setActive] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [error, setError] = useState<InlineEditError | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number | null>(null);
   const [editableCount, setEditableCount] = useState(0);
+  const [editors, setEditors] = useState<InlineEditEditorPresence[]>([]);
+  const [selfEditorKey, setSelfEditorKey] = useState<string | null>(null);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [wsGeneration, setWsGeneration] = useState(0);
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -264,6 +317,8 @@ export function useInlineEdit({
   onSavedRef.current = onSaved;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const getBridgeRef = useRef(getBridge);
+  getBridgeRef.current = getBridge;
 
   const sessionIdRef = useRef<string | null>(null);
   const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
@@ -275,7 +330,94 @@ export function useInlineEdit({
   const flushWaitersRef = useRef<
     Map<string, (acked: boolean, hasError: boolean) => void>
   >(new Map());
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsReadyRef = useRef(false);
+  const wsEverConnectedRef = useRef(false);
+  const wsReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const wsPingTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(
+    undefined,
+  );
+  const wsReconnectAttemptRef = useRef(0);
+  const wsFlushWaitersRef = useRef<
+    Map<
+      string,
+      (res: { ok: boolean; version?: number; error?: string }) => void
+    >
+  >(new Map());
+  const clientSeqRef = useRef(0);
+  const editorsRef = useRef<InlineEditEditorPresence[]>([]);
+  const selfEditorKeyRef = useRef<string | null>(null);
+  const liveLeavesRef = useRef<InlineEditLiveLeaf[]>([]);
+  const localFocusRef = useRef<{
+    leafId: string | null;
+    locator: InlineEditLocator | null;
+  }>({ leafId: null, locator: null });
+  const createWebSocketRef = useRef(createWebSocket);
+  createWebSocketRef.current = createWebSocket;
   const unmountedRef = useRef(false);
+
+  const sendWsMessage = useCallback((msg: InlineEditClientMessage): boolean => {
+    const ws = wsRef.current;
+    if (ws?.readyState !== 1 /* WebSocket.OPEN */) return false;
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const syncRemoteFocusToFrame = useCallback(
+    (
+      nextEditors: readonly InlineEditEditorPresence[],
+      selfKey: string | null,
+    ) => {
+      getBridgeRef
+        .current()
+        ?.setInlineEditRemoteFocus?.(remoteFocusOf(nextEditors, selfKey));
+    },
+    [],
+  );
+
+  const teardownWs = useCallback(() => {
+    clearTimeout(wsReconnectTimerRef.current);
+    wsReconnectTimerRef.current = undefined;
+    clearInterval(wsPingTimerRef.current);
+    wsPingTimerRef.current = undefined;
+    wsReadyRef.current = false;
+    wsEverConnectedRef.current = false;
+    wsReconnectAttemptRef.current = 0;
+    const prev = wsRef.current;
+    wsRef.current = null;
+    if (prev) {
+      prev.onopen = null;
+      prev.onmessage = null;
+      prev.onerror = null;
+      prev.onclose = null;
+      try {
+        prev.close(1000, "done");
+      } catch {
+        // ignore
+      }
+    }
+    for (const resolve of wsFlushWaitersRef.current.values()) {
+      resolve({ ok: false });
+    }
+    wsFlushWaitersRef.current.clear();
+    const hadPresence =
+      editorsRef.current.length > 0 || selfEditorKeyRef.current !== null;
+    editorsRef.current = [];
+    selfEditorKeyRef.current = null;
+    liveLeavesRef.current = [];
+    if (!unmountedRef.current && hadPresence) {
+      setEditors([]);
+      setSelfEditorKey(null);
+      setLiveConnected(false);
+    }
+    getBridgeRef.current()?.setInlineEditRemoteFocus?.([]);
+  }, []);
 
   const setErrorSync = useCallback(
     (
@@ -328,17 +470,19 @@ export function useInlineEdit({
     return () => {
       unmountedRef.current = true;
       clearTimeout(debounceTimerRef.current);
+      teardownWs();
       for (const resolve of flushWaitersRef.current.values()) {
         resolve(false, false);
       }
       flushWaitersRef.current.clear();
     };
-  }, []);
+  }, [teardownWs]);
 
   // Fail closed: if hard eligibility turns off (flag off, gone, access revoked), exit cleanly.
   useEffect(() => {
     if (!eligible && activeRef.current) {
       clearTimeout(debounceTimerRef.current);
+      teardownWs();
       pendingRef.current.clear();
       pendingLeafSeqRef.current.clear();
       editedInCurrentSessionRef.current = false;
@@ -349,7 +493,7 @@ export function useInlineEdit({
       setActive(false);
       getBridge()?.setInlineEditMode(false);
     }
-  }, [eligible, getBridge, setErrorSync]);
+  }, [eligible, getBridge, setErrorSync, teardownWs]);
 
   const flushNow = useCallback(
     async (overrideExpectedVersion?: number): Promise<boolean> => {
@@ -520,6 +664,308 @@ export function useInlineEdit({
     }, debounceMs);
   }, [debounceMs, flushNow]);
 
+  // Connect to InlineEditRoom WebSocket while edit mode is active (#4143 Slice 3).
+  // Gracefully falls back to Slice 2 HTTP-only saves when WS is unavailable.
+  useEffect(() => {
+    // Reading wsGeneration triggers a clean room reconnect after keepMine/conflict recovery.
+    void wsGeneration;
+    if (!active || !eligible) {
+      teardownWs();
+      return;
+    }
+    const wsFactory =
+      createWebSocketRef.current ??
+      (typeof WebSocket !== "undefined"
+        ? (url: string) => new WebSocket(url)
+        : null);
+    if (!wsFactory) return;
+
+    let cancelled = false;
+    const connect = () => {
+      if (cancelled || unmountedRef.current || !activeRef.current) return;
+      let ws: WebSocket;
+      try {
+        ws = wsFactory(inlineEditWsUrl(R.inlineEditWs(artifactId)));
+      } catch {
+        return;
+      }
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled || wsRef.current !== ws) {
+          try {
+            ws.close(1000, "stale");
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        clearInterval(wsPingTimerRef.current);
+        wsPingTimerRef.current = setInterval(() => {
+          sendWsMessage({ type: "ping" });
+        }, WS_PING_INTERVAL_MS);
+      };
+
+      ws.onmessage = (ev) => {
+        if (cancelled || wsRef.current !== ws || typeof ev.data !== "string") {
+          return;
+        }
+        let raw: unknown;
+        try {
+          raw = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        const parsed = InlineEditServerMessageSchema.safeParse(raw);
+        if (!parsed.success) return;
+        const msg = parsed.data;
+
+        if (msg.type === "hello") {
+          wsReadyRef.current = true;
+          wsEverConnectedRef.current = true;
+          wsReconnectAttemptRef.current = 0;
+          setLiveConnected(true);
+          selfEditorKeyRef.current = msg.editorKey;
+          setSelfEditorKey(msg.editorKey);
+          sessionIdRef.current = msg.editSessionId;
+          expectedVersionRef.current = Math.max(
+            expectedVersionRef.current,
+            msg.baseVersion,
+          );
+          editorsRef.current = msg.editors;
+          setEditors(msg.editors);
+          liveLeavesRef.current = msg.liveLeaves;
+
+          const b = getBridgeRef.current();
+          if (b) {
+            for (const leaf of msg.liveLeaves) {
+              b.applyInlineEditRemotePatch?.({
+                leafId: leaf.leafId,
+                locator: leaf.locator,
+                afterText: leaf.text,
+                editorKey: leaf.updatedBy,
+              });
+            }
+            b.setInlineEditRemoteFocus?.(
+              remoteFocusOf(msg.editors, msg.editorKey),
+            );
+          }
+          if (localFocusRef.current.leafId !== null) {
+            sendWsMessage({
+              type: "focus",
+              leafId: localFocusRef.current.leafId,
+              locator: localFocusRef.current.locator,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === "presence") {
+          editorsRef.current = msg.editors;
+          setEditors(msg.editors);
+          syncRemoteFocusToFrame(msg.editors, selfEditorKeyRef.current);
+          return;
+        }
+
+        if (msg.type === "focus") {
+          let found = false;
+          const next = editorsRef.current.map((ed) => {
+            if (ed.editorKey !== msg.editorKey) return ed;
+            found = true;
+            return {
+              ...ed,
+              focusedLeafId: msg.leafId,
+              focusedLocator: msg.locator ?? null,
+            };
+          });
+          if (!found) {
+            next.push({
+              editorKey: msg.editorKey,
+              userId: msg.userId,
+              displayName: msg.displayName,
+              initials: msg.initials,
+              color: msg.color,
+              focusedLeafId: msg.leafId,
+              focusedLocator: msg.locator ?? null,
+            });
+          }
+          editorsRef.current = next;
+          setEditors(next);
+          syncRemoteFocusToFrame(next, selfEditorKeyRef.current);
+          return;
+        }
+
+        if (msg.type === "patch") {
+          // Update cached live leaves so an iframe reload/resync keeps remote edits.
+          const prevLeaves = liveLeavesRef.current.filter(
+            (l) => l.leafId !== msg.leafId,
+          );
+          prevLeaves.push({
+            leafId: msg.leafId,
+            locator: msg.locator,
+            baseText: msg.beforeText,
+            text: msg.afterText,
+            updatedBy: msg.editorKey,
+          });
+          liveLeavesRef.current = prevLeaves;
+          getBridgeRef.current()?.applyInlineEditRemotePatch?.({
+            leafId: msg.leafId,
+            locator: msg.locator,
+            afterText: msg.afterText,
+            editorKey: msg.editorKey,
+          });
+          return;
+        }
+
+        if (msg.type === "saved") {
+          expectedVersionRef.current = Math.max(
+            expectedVersionRef.current,
+            msg.version,
+          );
+          const nextSessionVer =
+            sessionVersionRef.current === null
+              ? msg.version
+              : Math.max(sessionVersionRef.current, msg.version);
+          sessionVersionRef.current = nextSessionVer;
+          setSessionVersion(nextSessionVer);
+          liveLeavesRef.current = [];
+          pendingRef.current.clear();
+          pendingLeafSeqRef.current.clear();
+          const stillNewerConflict =
+            errorRef.current?.kind === "conflict" &&
+            errorRef.current.currentVersion !== undefined &&
+            errorRef.current.currentVersion > msg.version;
+          if (!stillNewerConflict && frameLeafErrorsRef.current.size === 0) {
+            setErrorSync(null);
+          }
+          onSavedRef.current?.({
+            id: artifactId,
+            version: msg.version,
+            previousVersion: msg.previousVersion,
+            coalesced: msg.coalesced,
+            editSessionId: msg.editSessionId,
+            contentHash: msg.contentHash,
+            appliedPatches: 1,
+            url: "",
+          });
+          return;
+        }
+
+        if (msg.type === "conflict") {
+          clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = undefined;
+          setErrorSync(
+            {
+              kind: "conflict",
+              currentVersion: msg.currentVersion,
+              message: msg.message,
+            },
+            "conflict",
+          );
+          return;
+        }
+
+        if (msg.type === "flushed") {
+          const resolve = wsFlushWaitersRef.current.get(msg.requestId);
+          if (resolve) {
+            wsFlushWaitersRef.current.delete(msg.requestId);
+            resolve({
+              ok: msg.ok,
+              ...(msg.version !== undefined ? { version: msg.version } : {}),
+              ...(msg.error !== undefined ? { error: msg.error } : {}),
+            });
+          }
+          return;
+        }
+
+        if (msg.type === "error") {
+          if (errorRef.current?.kind !== "conflict") {
+            setErrorSync({ kind: "error", message: msg.message }, "api");
+          }
+        }
+      };
+
+      ws.onclose = (ev) => {
+        if (wsRef.current !== ws) return;
+        clearInterval(wsPingTimerRef.current);
+        wsPingTimerRef.current = undefined;
+        wsRef.current = null;
+        const wasReady = wsReadyRef.current;
+        wsReadyRef.current = false;
+        if (!unmountedRef.current) {
+          setLiveConnected(false);
+          setEditors([]);
+          setSelfEditorKey(null);
+        }
+        editorsRef.current = [];
+        selfEditorKeyRef.current = null;
+        getBridgeRef.current()?.setInlineEditRemoteFocus?.([]);
+        for (const resolve of wsFlushWaitersRef.current.values()) {
+          resolve({ ok: false });
+        }
+        wsFlushWaitersRef.current.clear();
+
+        if (cancelled || unmountedRef.current || !activeRef.current) return;
+
+        // Access revoked: fail closed and exit edit mode cleanly.
+        if (ev.code === 4403) {
+          clearTimeout(debounceTimerRef.current);
+          pendingRef.current.clear();
+          pendingLeafSeqRef.current.clear();
+          editedInCurrentSessionRef.current = false;
+          frameDirtyRef.current = false;
+          frameLeafErrorsRef.current.clear();
+          setErrorSync(null);
+          activeRef.current = false;
+          setActive(false);
+          getBridgeRef.current()?.setInlineEditMode(false);
+          return;
+        }
+
+        // If edits were queued while WS dropped, fall back to HTTP auto-save so nothing is lost.
+        if (
+          pendingRef.current.size > 0 &&
+          errorRef.current?.kind !== "conflict"
+        ) {
+          scheduleSave();
+        }
+
+        // Only reconnect if the WS endpoint previously succeeded (avoid noisy reconnect loops in HTTP-only fallback).
+        if (wasReady || wsEverConnectedRef.current) {
+          const delay =
+            ev.code === 4408
+              ? 250
+              : Math.min(
+                  WS_RECONNECT_MAX_MS,
+                  WS_RECONNECT_BASE_MS * 2 ** wsReconnectAttemptRef.current,
+                );
+          wsReconnectAttemptRef.current += 1;
+          wsReconnectTimerRef.current = setTimeout(connect, delay);
+        }
+      };
+
+      ws.onerror = () => {
+        // Close event follows and triggers graceful fallback/reconnect.
+      };
+    };
+
+    connect();
+    return () => {
+      cancelled = true;
+      teardownWs();
+    };
+  }, [
+    active,
+    eligible,
+    artifactId,
+    wsGeneration,
+    scheduleSave,
+    sendWsMessage,
+    setErrorSync,
+    syncRemoteFocusToFrame,
+    teardownWs,
+  ]);
+
   const onFramePatches = useCallback(
     (patches: BridgeInlineEditPatch[]) => {
       if (!activeRef.current || !eligibleRef.current || patches.length === 0) {
@@ -563,6 +1009,30 @@ export function useInlineEdit({
         debounceTimerRef.current = undefined;
         return;
       }
+
+      // Live multi-editor sync (Q2): broadcast immediately over WS when room is connected;
+      // the room DO handles coalesced persistence on pause / Done / disconnect.
+      if (wsReadyRef.current) {
+        let allSent = true;
+        for (const p of patches) {
+          const leafId = p.leafId ?? locatorKey(p.locator);
+          const sent = sendWsMessage({
+            type: "patch",
+            leafId,
+            locator: p.locator,
+            beforeText: p.beforeText,
+            afterText: p.afterText,
+            clientSeq: ++clientSeqRef.current,
+          });
+          if (!sent) allSent = false;
+        }
+        if (allSent) {
+          clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = undefined;
+          return;
+        }
+      }
+
       if (pendingRef.current.size > 0) {
         scheduleSave();
       } else {
@@ -570,13 +1040,47 @@ export function useInlineEdit({
         debounceTimerRef.current = undefined;
       }
     },
-    [scheduleSave, setErrorSync],
+    [scheduleSave, sendWsMessage, setErrorSync],
   );
 
-  const onFrameState = useCallback((frameActive: boolean, count: number) => {
-    if (!eligibleRef.current) return;
-    setEditableCount(frameActive ? count : 0);
-  }, []);
+  const onFrameState = useCallback(
+    (frameActive: boolean, count: number) => {
+      if (!eligibleRef.current) return;
+      setEditableCount(frameActive ? count : 0);
+      if (frameActive && wsReadyRef.current) {
+        const b = getBridge();
+        if (b) {
+          for (const leaf of liveLeavesRef.current) {
+            b.applyInlineEditRemotePatch?.({
+              leafId: leaf.leafId,
+              locator: leaf.locator,
+              afterText: leaf.text,
+              editorKey: leaf.updatedBy,
+            });
+          }
+          b.setInlineEditRemoteFocus?.(
+            remoteFocusOf(editorsRef.current, selfEditorKeyRef.current),
+          );
+        }
+      }
+    },
+    [getBridge],
+  );
+
+  const onFrameFocus = useCallback(
+    (leafId: string | null, locator?: InlineEditLocator | null) => {
+      localFocusRef.current = { leafId, locator: locator ?? null };
+      if (!activeRef.current || !eligibleRef.current || !wsReadyRef.current) {
+        return;
+      }
+      sendWsMessage({
+        type: "focus",
+        leafId,
+        locator: locator ?? null,
+      });
+    },
+    [sendWsMessage],
+  );
 
   const onFrameFlushed = useCallback(
     (requestId: string, hasError?: boolean) => {
@@ -677,6 +1181,39 @@ export function useInlineEdit({
     getBridge()?.setInlineEditMode(true);
   }, [version, currentVersion, getBridge, setErrorSync]);
 
+  const requestWsFlush = useCallback(async (): Promise<boolean> => {
+    if (!wsReadyRef.current) return false;
+    const reqId = `wsfl-${newNonce()}`;
+    if (!sendWsMessage({ type: "flush", requestId: reqId })) {
+      return false;
+    }
+    const res = await new Promise<{
+      ok: boolean;
+      version?: number;
+      error?: string;
+    }>((resolve) => {
+      let settled = false;
+      const finish = (v: { ok: boolean; version?: number; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        wsFlushWaitersRef.current.delete(reqId);
+        resolve(v);
+      };
+      const timer = setTimeout(
+        () => finish({ ok: false }),
+        WS_FLUSH_TIMEOUT_MS,
+      );
+      wsFlushWaitersRef.current.set(reqId, finish);
+    });
+    if (res.ok) {
+      pendingRef.current.clear();
+      pendingLeafSeqRef.current.clear();
+      return true;
+    }
+    return false;
+  }, [sendWsMessage]);
+
   const done = useCallback(async () => {
     if (!activeRef.current) return;
     setFlushing(true);
@@ -707,7 +1244,20 @@ export function useInlineEdit({
           setErrorSync(null);
         }
       }
-      const ok = await flushNow();
+      let ok: boolean;
+      if (wsReadyRef.current && errorRef.current?.kind !== "conflict") {
+        ok = await requestWsFlush();
+        if (
+          !ok &&
+          !unmountedRef.current &&
+          errorRef.current === null &&
+          pendingRef.current.size > 0
+        ) {
+          ok = await flushNow();
+        }
+      } else {
+        ok = await flushNow();
+      }
       if (unmountedRef.current) return;
       if (
         ok &&
@@ -715,16 +1265,25 @@ export function useInlineEdit({
         frameLeafErrorsRef.current.size === 0 &&
         errorRef.current === null
       ) {
+        teardownWs();
         getBridge()?.setInlineEditMode(false);
         editedInCurrentSessionRef.current = false;
         frameDirtyRef.current = false;
+        localFocusRef.current = { leafId: null, locator: null };
         activeRef.current = false;
         setActive(false);
       }
     } finally {
       if (!unmountedRef.current) setFlushing(false);
     }
-  }, [requestFrameFlush, flushNow, getBridge, setErrorSync]);
+  }, [
+    requestFrameFlush,
+    requestWsFlush,
+    flushNow,
+    teardownWs,
+    getBridge,
+    setErrorSync,
+  ]);
 
   const toggle = useCallback(() => {
     if (activeRef.current) {
@@ -771,6 +1330,8 @@ export function useInlineEdit({
   const keepMine = useCallback(async () => {
     const cur = errorRef.current;
     const target = cur?.kind === "conflict" ? cur.currentVersion : undefined;
+    const hadWs = wsReadyRef.current || wsEverConnectedRef.current;
+    if (hadWs) teardownWs();
     if (frameDirtyRef.current && pendingRef.current.size === 0) {
       setFlushing(true);
       try {
@@ -782,25 +1343,30 @@ export function useInlineEdit({
         if (!unmountedRef.current) setFlushing(false);
       }
     }
-    await flushNow(target);
-  }, [flushNow, requestFrameFlush]);
+    const ok = await flushNow(target);
+    if (ok && hadWs && !unmountedRef.current && activeRef.current) {
+      setWsGeneration((g) => g + 1);
+    }
+  }, [flushNow, requestFrameFlush, teardownWs]);
 
   const reloadLatest = useCallback(() => {
     const cur = errorRef.current;
     const target = cur?.kind === "conflict" ? cur.currentVersion : undefined;
     clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = undefined;
+    teardownWs();
     pendingRef.current.clear();
     pendingLeafSeqRef.current.clear();
     editedInCurrentSessionRef.current = false;
     frameDirtyRef.current = false;
     frameLeafErrorsRef.current.clear();
+    localFocusRef.current = { leafId: null, locator: null };
     setErrorSync(null);
     activeRef.current = false;
     setActive(false);
     getBridge()?.setInlineEditMode(false);
     onReloadLatestRef.current?.(target);
-  }, [getBridge, setErrorSync]);
+  }, [getBridge, setErrorSync, teardownWs]);
 
   const resyncFrame = useCallback(() => {
     if (activeRef.current && eligibleRef.current) {
@@ -814,6 +1380,9 @@ export function useInlineEdit({
     error,
     sessionVersion,
     editableCount,
+    editors,
+    selfEditorKey,
+    liveConnected,
     enter,
     done,
     toggle,
@@ -826,6 +1395,7 @@ export function useInlineEdit({
     onFrameError,
     onFrameErrorCleared,
     onFrameDirty,
+    onFrameFocus,
     resyncFrame,
   };
 }

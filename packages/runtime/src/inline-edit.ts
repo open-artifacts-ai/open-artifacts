@@ -7,6 +7,7 @@ import {
   INLINE_EDIT_SAFE_TAGS,
   type InlineEditLocator,
   type InlineEditMarkdownBlockKind,
+  type InlineEditRemoteFocusEntry,
 } from "@oa/shared";
 import { isRuntimeStampedBlockId } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
@@ -79,6 +80,7 @@ const BLOCKED_INPUT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const LEAF_ATTR = "data-oa-inline-leaf";
+const REMOTE_FOCUS_ATTR = "data-oa-inline-remote-focus";
 const PROTECTED_ATTR = "data-oa-inline-protected";
 const OVERLAY_ATTR = "data-oa-inline-edit-overlay";
 const STYLE_FALLBACK_ATTR = "data-oa-inline-edit-style";
@@ -389,14 +391,16 @@ export function collectProtectedElements(
 
 function pageCss(theme: "light" | "dark"): string {
   const accent = theme === "dark" ? "#7f9cff" : "#2350d0";
+  const collab = theme === "dark" ? "#2dd4bf" : "#0d9488";
   const borderStrong = theme === "dark" ? "#676e78" : "#848b95";
   return `
 [${LEAF_ATTR}]{cursor:text;border-radius:6px;transition:background 120ms ease,box-shadow 120ms ease,outline-color 120ms ease}
 [${LEAF_ATTR}]:hover{background:color-mix(in srgb,${accent} 6%,transparent);outline:1px dashed ${accent};outline-offset:2px}
 [${LEAF_ATTR}]:focus{outline:1.5px solid ${accent};outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,${accent} 16%,transparent)}
+[${REMOTE_FOCUS_ATTR}]{outline:1.5px solid var(--oa-remote-color,${collab});outline-offset:2px;background:color-mix(in srgb,var(--oa-remote-color,${collab}) 7%,transparent)}
 [${PROTECTED_ATTR}]{cursor:not-allowed}
 [${PROTECTED_ATTR}]:hover{outline:1px dashed ${borderStrong};outline-offset:2px}
-@media print{[${LEAF_ATTR}],[${PROTECTED_ATTR}]{outline:none!important;box-shadow:none!important;background:transparent!important}}
+@media print{[${LEAF_ATTR}],[${REMOTE_FOCUS_ATTR}],[${PROTECTED_ATTR}]{outline:none!important;box-shadow:none!important;background:transparent!important}}
 `;
 }
 
@@ -406,6 +410,8 @@ const HINT_CSS = `
 .hint.show{display:inline-flex}
 .hint.dark{background:#1c1f23;border-color:#3b414a;color:#b7bdc6;box-shadow:0 8px 24px rgba(0,0,0,.44)}
 .lock{width:11px;height:11px;flex:none}
+.remote-tags{position:fixed;inset:0;pointer-events:none}
+.remote-tag{position:fixed;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;color:#ffffff;font:600 10.5px/1.3 "Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(20,24,30,.14);max-width:calc(100vw - 16px);overflow:hidden;text-overflow:ellipsis}
 `;
 
 function supportsPlaintextOnly(el: HTMLElement): boolean {
@@ -483,6 +489,7 @@ export function createInlineEdit(
   let plaintextSupported: boolean | null = null;
   let nextLeafId = 0;
   const leaves = new Map<HTMLElement, LeafState>();
+  const leavesById = new Map<string, LeafState>();
   const protectedEls = new Set<Element>();
   const dirty = new Set<HTMLElement>();
   const oversizedLeaves = new Set<HTMLElement>();
@@ -492,6 +499,8 @@ export function createInlineEdit(
   let fallbackStyle: HTMLStyleElement | null = null;
   let overlayHost: HTMLDivElement | null = null;
   let hintEl: HTMLDivElement | null = null;
+  let remoteTagLayer: HTMLDivElement | null = null;
+  let remoteFocusEntries: InlineEditRemoteFocusEntry[] = [];
   let pinnedHintTarget: Element | null = null;
   let activeEditable: HTMLElement | null = null;
   let internalDomWrite = false;
@@ -635,7 +644,9 @@ export function createInlineEdit(
     const label = document.createElement("span");
     label.textContent = "Protected element · use Ask Agent";
     hintEl.append(svg, label);
-    shadow.append(style, hintEl);
+    remoteTagLayer = document.createElement("div");
+    remoteTagLayer.className = "remote-tags";
+    shadow.append(style, remoteTagLayer, hintEl);
     document.documentElement.appendChild(overlayHost);
   };
 
@@ -660,6 +671,155 @@ export function createInlineEdit(
     overlayHost?.remove();
     overlayHost = null;
     hintEl = null;
+    remoteTagLayer = null;
+  };
+
+  const locatorsEqual = (
+    a: InlineEditLocator,
+    b: InlineEditLocator,
+  ): boolean => {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === "oa_id" && b.kind === "oa_id") {
+      return a.oaId === b.oaId && a.occurrence === b.occurrence;
+    }
+    if (a.kind === "element_path" && b.kind === "element_path") {
+      return a.path === b.path && a.occurrence === b.occurrence;
+    }
+    if (a.kind === "markdown_block" && b.kind === "markdown_block") {
+      return (
+        a.line === b.line &&
+        a.blockKind === b.blockKind &&
+        a.occurrence === b.occurrence
+      );
+    }
+    return false;
+  };
+
+  const findLeaf = (
+    leafId: string,
+    locator?: InlineEditLocator | null,
+  ): LeafState | undefined => {
+    const direct = leavesById.get(leafId);
+    if (direct) return direct;
+    if (!locator) return undefined;
+    for (const state of leaves.values()) {
+      if (locatorsEqual(state.locator, locator)) return state;
+    }
+    return undefined;
+  };
+
+  const clearRemoteFocusDom = () => {
+    const prevWrite = internalDomWrite;
+    internalDomWrite = true;
+    try {
+      for (const state of leaves.values()) {
+        if (state.el.hasAttribute(REMOTE_FOCUS_ATTR)) {
+          state.el.removeAttribute(REMOTE_FOCUS_ATTR);
+          state.el.style.removeProperty("--oa-remote-color");
+        }
+      }
+    } finally {
+      internalDomWrite = prevWrite;
+    }
+    if (remoteTagLayer) {
+      remoteTagLayer.textContent = "";
+    }
+  };
+
+  const renderRemoteFocus = () => {
+    clearRemoteFocusDom();
+    if (!active || remoteFocusEntries.length === 0) return;
+    const vw = window.innerWidth || 800;
+    const compact = vw <= 520;
+    const prevWrite = internalDomWrite;
+    internalDomWrite = true;
+    try {
+      for (const entry of remoteFocusEntries) {
+        const state = findLeaf(entry.leafId, entry.locator ?? null);
+        if (!state) continue;
+        state.el.setAttribute(REMOTE_FOCUS_ATTR, entry.editorKey);
+        state.el.style.setProperty("--oa-remote-color", entry.color);
+        if (!remoteTagLayer) continue;
+        const rect = state.el.getBoundingClientRect();
+        const tag = document.createElement("span");
+        tag.className = "remote-tag";
+        tag.setAttribute("data-oa-remote-editor", entry.editorKey);
+        tag.style.background = entry.color;
+        const shownName = compact
+          ? (entry.displayName.trim().split(/\s+/)[0] ?? entry.displayName)
+          : entry.displayName;
+        tag.textContent = `${shownName} · editing`;
+        const left = Math.max(8, Math.min(rect.left + 8, vw - 160));
+        const top = Math.max(
+          4,
+          rect.top > 20 ? rect.top - 15 : rect.bottom + 4,
+        );
+        tag.style.left = `${left}px`;
+        tag.style.top = `${top}px`;
+        remoteTagLayer.appendChild(tag);
+      }
+    } finally {
+      internalDomWrite = prevWrite;
+    }
+  };
+
+  const onViewportChange = () => {
+    if (active && remoteFocusEntries.length > 0) {
+      renderRemoteFocus();
+    }
+  };
+
+  const applyRemotePatch = (
+    leafId: string,
+    locator: InlineEditLocator,
+    afterText: string,
+  ) => {
+    if (!active) return;
+    const state = findLeaf(leafId, locator);
+    if (!state) return;
+    let next = normalizeNewlines(afterText).replaceAll("\u0000", "");
+    if (state.singleLine) next = next.replace(/\n+/g, " ");
+    const curText = normalizeNewlines(state.el.textContent ?? "");
+    if (curText === next) {
+      state.lastSentText = next;
+      dirty.delete(state.el);
+      oversizedLeaves.delete(state.el);
+      return;
+    }
+    const isFocused = activeEditable === state.el;
+    // Never clobber an actively-focused local leaf while un-emitted local typing is in progress.
+    if (isFocused && dirty.has(state.el)) {
+      return;
+    }
+    let savedOffset: number | null = null;
+    const sel = isFocused ? window.getSelection() : null;
+    if (isFocused && sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (state.el.contains(range.startContainer)) {
+        savedOffset = range.startOffset;
+      }
+    }
+    const prevWrite = internalDomWrite;
+    internalDomWrite = true;
+    try {
+      state.el.textContent = next;
+      if (isFocused && sel && savedOffset !== null && state.el.firstChild) {
+        const clamped = Math.min(savedOffset, next.length);
+        const range = document.createRange();
+        range.setStart(state.el.firstChild, clamped);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } finally {
+      internalDomWrite = prevWrite;
+    }
+    state.lastSentText = next;
+    dirty.delete(state.el);
+    oversizedLeaves.delete(state.el);
+    if (remoteFocusEntries.length > 0) {
+      renderRemoteFocus();
+    }
   };
 
   const formatLimit = (n: number): string =>
@@ -825,16 +985,31 @@ export function createInlineEdit(
 
   const onFocusIn = (e: Event) => {
     const target = e.currentTarget as HTMLElement | null;
-    if (target && leaves.has(target)) {
+    const state = target ? leaves.get(target) : undefined;
+    if (target && state) {
       activeEditable = target;
       hideHint();
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.focus",
+        leafId: state.leafId,
+        locator: state.locator,
+      });
     }
   };
 
   const onBlur = (e: Event) => {
     const target = e.currentTarget as HTMLElement | null;
     if (!target || !leaves.has(target)) return;
-    if (activeEditable === target) activeEditable = null;
+    if (activeEditable === target) {
+      activeEditable = null;
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.focus",
+        leafId: null,
+        locator: null,
+      });
+    }
     dirty.add(target);
     emitDirty();
   };
@@ -949,9 +1124,13 @@ export function createInlineEdit(
     dirty.clear();
     oversizedLeaves.clear();
     dirtySignaled = false;
+    remoteFocusEntries = [];
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    window.removeEventListener("scroll", onViewportChange, true);
+    window.removeEventListener("resize", onViewportChange);
     internalDomWrite = true;
     try {
+      clearRemoteFocusDom();
       for (const state of leaves.values()) {
         const { el, prevContentEditable } = state;
         el.removeEventListener("input", onInput);
@@ -969,6 +1148,7 @@ export function createInlineEdit(
         }
       }
       leaves.clear();
+      leavesById.clear();
       for (const el of protectedEls) {
         el.removeEventListener("mouseenter", onProtectedEnter);
         el.removeEventListener("mouseleave", onProtectedLeave);
@@ -1024,14 +1204,16 @@ export function createInlineEdit(
         const singleLine =
           format === "markdown" ||
           SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
-        leaves.set(el, {
+        const leafState: LeafState = {
           el,
           leafId: `leaf-${nextLeafId++}`,
           locator,
           lastSentText: beforeText,
           prevContentEditable,
           singleLine,
-        });
+        };
+        leaves.set(el, leafState);
+        leavesById.set(leafState.leafId, leafState);
         el.addEventListener("input", onInput);
         el.addEventListener("focusin", onFocusIn);
         el.addEventListener("blur", onBlur);
@@ -1050,6 +1232,14 @@ export function createInlineEdit(
         protectedEls.add(el);
       }
       document.addEventListener("pointerdown", onDocumentPointerDown, true);
+      window.addEventListener("scroll", onViewportChange, {
+        capture: true,
+        passive: true,
+      });
+      window.addEventListener("resize", onViewportChange, { passive: true });
+      if (remoteFocusEntries.length > 0) {
+        renderRemoteFocus();
+      }
     } finally {
       internalDomWrite = false;
     }
@@ -1081,13 +1271,23 @@ export function createInlineEdit(
 
   const offBridge = bridge.on((m, origin) => {
     if (disposed) return;
-    if (m.type === "inlineEdit.mode" || m.type === "inlineEdit.flush") {
+    if (
+      m.type === "inlineEdit.mode" ||
+      m.type === "inlineEdit.flush" ||
+      m.type === "inlineEdit.remotePatch" ||
+      m.type === "inlineEdit.remoteFocus"
+    ) {
       if (!bridge.appOrigin || origin !== bridge.appOrigin) return;
       if (m.type === "inlineEdit.mode") {
         if (m.active) activate();
         else deactivate(true);
-      } else {
+      } else if (m.type === "inlineEdit.flush") {
         flush(m.requestId);
+      } else if (m.type === "inlineEdit.remotePatch") {
+        applyRemotePatch(m.leafId, m.locator, m.afterText);
+      } else if (m.type === "inlineEdit.remoteFocus") {
+        remoteFocusEntries = m.editors;
+        if (active) renderRemoteFocus();
       }
     }
   });

@@ -2959,6 +2959,82 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   gap: 7px;
   flex: none;
 }
+/* Live collaborator presence pill (#4143 Slice 3) — ported verbatim from Design of Record (52wt4fx944mGy6Yd). */
+.oa-ie-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 3px;
+  border-radius: 999px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--oa-text-2);
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.oa-ie-av-stack {
+  display: inline-flex;
+  align-items: center;
+}
+.oa-ie-av {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  flex: none;
+  line-height: 1;
+}
+.oa-ie-av + .oa-ie-av {
+  margin-left: -6px;
+}
+.oa-ie-av-self {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border: 1.5px solid var(--oa-accent);
+}
+.oa-ie-av-collab {
+  background: color-mix(
+    in srgb,
+    var(--oa-av-color, #0d9488) 14%,
+    var(--oa-surface)
+  );
+  color: var(--oa-av-color, #0d9488);
+  border: 1.5px solid var(--oa-av-color, #0d9488);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-ie-av-collab {
+    background: color-mix(
+      in srgb,
+      var(--oa-av-color, #2dd4bf) 20%,
+      var(--oa-surface)
+    );
+    color: color-mix(in srgb, var(--oa-av-color, #2dd4bf) 72%, #ffffff);
+    border-color: color-mix(in srgb, var(--oa-av-color, #2dd4bf) 80%, #ffffff);
+  }
+}
+:root[data-theme="dark"] .oa-ie-av-collab {
+  background: color-mix(
+    in srgb,
+    var(--oa-av-color, #2dd4bf) 20%,
+    var(--oa-surface)
+  );
+  color: color-mix(in srgb, var(--oa-av-color, #2dd4bf) 72%, #ffffff);
+  border-color: color-mix(in srgb, var(--oa-av-color, #2dd4bf) 80%, #ffffff);
+}
+.oa-ie-av-extra {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1.5px solid var(--oa-border);
+  font-size: 9.5px;
+}
+.oa-ie-presence-short {
+  display: none;
+}
 .oa-ie-btn {
   display: inline-flex;
   align-items: center;
@@ -3056,6 +3132,21 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-ie-actions {
     width: 100%;
     gap: 6px;
+  }
+  .oa-ie-presence {
+    padding: 2px 7px 2px 3px;
+    font-size: 11px;
+  }
+  .oa-ie-av {
+    width: 20px;
+    height: 20px;
+    font-size: 9.5px;
+  }
+  .oa-ie-presence-full {
+    display: none;
+  }
+  .oa-ie-presence-short {
+    display: inline;
   }
   .oa-ie-btn-ask {
     flex: 1;

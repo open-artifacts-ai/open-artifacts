@@ -10,6 +10,8 @@ import {
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
+  type InlineEditLocator,
+  type InlineEditRemoteFocusEntry,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
@@ -105,6 +107,11 @@ export interface BridgeOptions {
   onInlineEditErrorCleared?: (leafId: string) => void;
   /** Immediate zero-debounce dirty signal from the frame on first edit keystroke (#4143). */
   onInlineEditDirty?: (dirty: boolean) => void;
+  /** Live leaf focus/blur event from the frame for collaborator presence (#4143 Slice 3). */
+  onInlineEditFocus?: (
+    leafId: string | null,
+    locator?: InlineEditLocator | null,
+  ) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -932,6 +939,11 @@ export function createBridge(opts: BridgeOptions) {
       case "inlineEdit.dirty":
         if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
         break;
+      case "inlineEdit.focus":
+        if (isInlineEditable()) {
+          opts.onInlineEditFocus?.(m.leafId, m.locator ?? null);
+        }
+        break;
     }
   };
 
@@ -1140,6 +1152,34 @@ export function createBridge(opts: BridgeOptions) {
       } catch {
         return false;
       }
+    },
+    /** #4143 Slice 3: apply a remote collaborator's live text edit inside the sandboxed frame. */
+    applyInlineEditRemotePatch(patch: {
+      leafId: string;
+      locator: InlineEditLocator;
+      afterText: string;
+      editorKey?: string;
+    }) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remotePatch",
+        leafId: patch.leafId,
+        locator: patch.locator,
+        afterText: patch.afterText,
+        ...(patch.editorKey ? { editorKey: patch.editorKey } : {}),
+      });
+    },
+    /** #4143 Slice 3: render remote collaborator focus outlines & name pills inside the frame. */
+    setInlineEditRemoteFocus(editors: InlineEditRemoteFocusEntry[]) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remoteFocus",
+        editors,
+      });
     },
   };
 }

@@ -1687,6 +1687,7 @@ describe("the frame can't change the bridge's artifact", () => {
     expect(typeof b.setArtifact).toBe("function");
     expect(Object.keys(b).sort()).toEqual(
       [
+        "applyInlineEditRemotePatch",
         "clearSelection",
         "commentOnSelection",
         "disableSlides",
@@ -1702,6 +1703,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "setComments",
         "setCommentsMode",
         "setInlineEditMode",
+        "setInlineEditRemoteFocus",
         "setTheme",
         "slide",
       ].sort(),
