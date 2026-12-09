@@ -187,6 +187,24 @@ export function formatMovePreviewBody(args: {
     }
   }
 
+  if (preview.commentReadChanges && remaining > 60) {
+    const { gained, lost } = preview.commentReadChanges;
+    if (gained.people > 0) {
+      const note = `${gained.people} ${gained.people === 1 ? "person" : "people"} will gain comment read access on ${plural(gained.pages, "page")}.`;
+      if (note.length + 2 <= remaining) {
+        blocks.push(note);
+        remaining -= 2 + note.length;
+      }
+    }
+    if (lost.people > 0) {
+      const note = `${lost.people} ${lost.people === 1 ? "person" : "people"} will lose comment read access on ${plural(lost.pages, "page")}.`;
+      if (note.length + 2 <= remaining) {
+        blocks.push(note);
+        remaining -= 2 + note.length;
+      }
+    }
+  }
+
   if (
     (preview.trashedOpens.pages > 0 || preview.trashedOpens.folders > 0) &&
     remaining > 60
@@ -210,6 +228,9 @@ const stripToken = (preview: AccessChangePreview) => ({
   roleChanges: preview.roleChanges,
   trashedOpens: preview.trashedOpens,
   publicLinksLost: preview.publicLinksLost,
+  ...(preview.commentReadChanges
+    ? { commentReadChanges: preview.commentReadChanges }
+    : {}),
   ...(preview.guestReactivated ? { guestReactivated: true } : {}),
 });
 
@@ -219,6 +240,7 @@ const widensAccess = (
 ): boolean =>
   changes.gained.length > 0 ||
   changes.roleChanges.some((c) => ROLE_RANK[c.to] > ROLE_RANK[c.from]) ||
+  (preview.commentReadChanges?.gained.people ?? 0) > 0 ||
   preview.trashedOpens.pages > 0 ||
   preview.trashedOpens.folders > 0;
 

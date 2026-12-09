@@ -86,24 +86,31 @@ export async function recheck(
   env: Env,
   page: string,
   was: Caller,
-  action: "view" | "comments.read" = "view",
+  action:
+    | "view"
+    | "comments.read"
+    | "comments.enabled"
+    | "chat.enabled" = "view",
 ): Promise<void> {
   const who = await callerNow(env, was);
   if (!who) throw notFound();
+  const predicate =
+    action === "view"
+      ? readableSql(who)
+      : action === "comments.read"
+        ? commentsReadableSql(who)
+        : action === "comments.enabled"
+          ? and(commentsReadableSql(who), eq(artifacts.comments, 1))
+          : and(
+              commentsReadableSql(who),
+              sql`(${artifacts.chat} = 1 or (${artifacts.chat} is null and ${artifacts.comments} = 1))`,
+            );
   const [row] = await pageDb(env)
     .select({ ok: sql<number>`1`.as("page_reads_recheck") })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        eq(artifacts.id, page),
-        action === "comments.read"
-          ? commentsReadableSql(who)
-          : readableSql(who),
-        sameUserSql(who),
-      ),
-    )
+    .where(and(eq(artifacts.id, page), predicate, sameUserSql(who)))
     .limit(1);
   if (!row) throw notFound();
 }

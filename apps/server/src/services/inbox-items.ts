@@ -627,7 +627,7 @@ export type InboxOpts = {
 export const unsealed = (opts?: InboxOpts) =>
   opts?.excludeMemory ? notSealedPageSql() : undefined;
 
-/** My item rows on a page I can still read (not deleted); comment-derived items require comments.read. */
+/** My item rows on a page I can still read (not deleted); comment-derived items require comments.read and comments enabled (#4201). */
 const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
   and(
     level === "needs_you"
@@ -639,7 +639,7 @@ const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
     eq(inboxItems.level, level),
-    sql`${artifacts.deletedAt} is null`,
+    sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
 export type ItemRow = {

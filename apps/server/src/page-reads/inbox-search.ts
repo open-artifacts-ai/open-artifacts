@@ -78,7 +78,10 @@ export async function readInboxUpdateRows(
     .where(
       and(
         readableSql(who),
-        or(eq(inboxItems.kind, "share"), commentsReadableSql(who)),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
@@ -131,6 +134,7 @@ export async function readInboxMentionRefs(
     .where(
       and(
         commentsReadableSql(who),
+        eq(artifacts.comments, 1),
         listFilterSql(who, "all"),
         eq(inboxItems.userId, who.user.id),
         isNull(artifacts.deletedAt),
@@ -400,7 +404,10 @@ export async function readInboxBulkTargetsByIds(
           .where(
             and(
               readableSql(who),
-              or(eq(inboxItems.kind, "share"), commentsReadableSql(who)),
+              or(
+                eq(inboxItems.kind, "share"),
+                and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+              ),
               listFilterSql(who, "all"),
               sealedCond,
               eq(inboxItems.userId, who.user.id),
@@ -449,11 +456,12 @@ export async function readInboxBulkTargetsByIds(
           .leftJoin(shares, callerShareOn(who))
           .where(
             and(
-              readableSql(who),
+              commentsReadableSql(who),
               listFilterSql(who, "all"),
               sealedCond,
               eq(heldRequests.receiverId, who.user.id),
               isNull(artifacts.deletedAt),
+              eq(artifacts.comments, 1),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
               sql`${heldRequests.id} in (select value from json_each(${JSON.stringify(requestIds)}))`,
@@ -549,7 +557,8 @@ export async function readInboxBulkTargetsByArtifact(
   if (!visiblePage) {
     return { readable: false, items: [] };
   }
-  const canReadComments = visiblePage.canReadComments === 1;
+  const canReadComments =
+    visiblePage.canReadComments === 1 && visiblePage.comments === 1;
 
   if (opts.action === "read" || opts.action === "done") {
     const rows = await db
@@ -632,7 +641,7 @@ export async function readInboxBulkTargetsByArtifact(
           )
           .limit(limit)
       : Promise.resolve([]),
-    opts.action === "snooze"
+    opts.action === "snooze" && canReadComments
       ? db
           .select({
             id: heldRequests.id,

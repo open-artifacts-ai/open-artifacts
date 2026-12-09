@@ -235,9 +235,18 @@ const HELD_QUOTE_MS = 1500;
 export const guestsMayComment = (a: ArtifactSummary) =>
   a.visibility === "public" && a.commenters !== "signed-in";
 
-/** #4201: the server's can.readComments wins when present; older servers and anonymous public viewers default to true. */
+/**
+ * #4201: the server's can.readComments wins when present; on older servers
+ * without can.readComments, fail closed for pure Viewers instead of defaulting
+ * to true.
+ */
 export const canReadComments = (a: ArtifactSummary) =>
-  a.can?.readComments ?? true;
+  a.can?.readComments ??
+  Boolean(
+    a.can?.comment ||
+      a.can?.edit ||
+      (a.visibility === "public" && a.comments !== false),
+  );
 
 /**
  * The server's can.comment wins when present: it already weighs the caller's
@@ -330,7 +339,10 @@ export function useCommentsController({
     q.error instanceof ApiClientError &&
     (q.error.status === 404 || q.error.code === "comments_off");
   const enabled = wanted && !unavailable;
-  const all = q.data?.threads;
+  // #4201: never return stale cached TanStack Query threads/counts once
+  // comments are disabled (e.g. after a live downgrade from Commenter to Viewer).
+  const all = enabled ? q.data?.threads : undefined;
+  const openCount = enabled ? (q.data?.open ?? 0) : 0;
   // Pinned to an older version by the address: not merely "behind" a current
   // version that a live event just raised before the swap.
   const older = pinned && version !== artifact.currentVersion;
@@ -747,10 +759,12 @@ export function useCommentsController({
       pinChosen,
       setMode: (m) => setWantPin(m === "pin"),
       older,
-      open: q.data?.open ?? 0,
-      listedOpen: older
-        ? threads.filter((t) => t.status === "open").length
-        : (q.data?.open ?? 0),
+      open: openCount,
+      listedOpen: enabled
+        ? older
+          ? threads.filter((t) => t.status === "open").length
+          : openCount
+        : 0,
       loading: q.isPending && enabled,
       error: q.error,
       refetch: () => void refetch(),
@@ -842,7 +856,7 @@ export function useCommentsController({
       id,
       version,
       older,
-      q.data?.open,
+      openCount,
       q.isPending,
       q.error,
       refetch,

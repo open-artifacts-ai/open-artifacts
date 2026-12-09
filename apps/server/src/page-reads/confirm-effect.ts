@@ -1453,6 +1453,8 @@ type Vec = EffectVec;
 const actBit = (v: Vec, idx: number): number =>
   v.acts && v.acts[idx] === "1" ? 1 : 0;
 
+const COMMENTS_READ_BIT = PAGE_EFFECT_ACTIONS.indexOf("comments.read");
+
 /**
  * Maps an effective resource vector to the ShareRole word that best summarizes
  * the principal's effective capabilities on that resource (accounting for
@@ -1502,6 +1504,10 @@ export function summarizeEffect(
   const trashedPeople = new Set<string>();
   const trashedPages = new Set<string>();
   const trashedFolders = new Set<string>();
+  const commentReadGainPeople = new Set<string>();
+  const commentReadGainPages = new Set<string>();
+  const commentReadLossPeople = new Set<string>();
+  const commentReadLossPages = new Set<string>();
   let guestReactivated = false;
 
   for (const row of rows) {
@@ -1528,7 +1534,8 @@ export function summarizeEffect(
         aRank > bRank ||
         actBit(a, 1) > actBit(b, 1) ||
         actBit(a, 2) > actBit(b, 2) ||
-        actBit(a, 3) > actBit(b, 3);
+        actBit(a, 3) > actBit(b, 3) ||
+        actBit(a, COMMENTS_READ_BIT) > actBit(b, COMMENTS_READ_BIT);
       if (gained) {
         trashedPeople.add(row.principal);
         if (row.resource_kind === "artifact") trashedPages.add(row.resource_id);
@@ -1566,6 +1573,23 @@ export function summarizeEffect(
       bucket.people.add(row.principal);
       if (row.resource_kind === "artifact") bucket.pages.add(row.resource_id);
       else bucket.folders.add(row.resource_id);
+    } else if (
+      bWord !== null &&
+      aWord !== null &&
+      bWord === aWord &&
+      row.resource_kind === "artifact"
+    ) {
+      // #4201: Detect comments.read gain/loss when both sides display as Viewer
+      // (e.g. a capped guest/restricted viewer moving between Viewer and Editor grants).
+      const bRead = actBit(b, COMMENTS_READ_BIT);
+      const aRead = actBit(a, COMMENTS_READ_BIT);
+      if (aRead > bRead) {
+        commentReadGainPeople.add(row.principal);
+        commentReadGainPages.add(row.resource_id);
+      } else if (aRead < bRead) {
+        commentReadLossPeople.add(row.principal);
+        commentReadLossPages.add(row.resource_id);
+      }
     }
   }
 
@@ -1612,6 +1636,20 @@ export function summarizeEffect(
       folders: trashedFolders.size,
     },
     publicLinksLost: { lost: false, pages: 0 },
+    ...(commentReadGainPeople.size > 0 || commentReadLossPeople.size > 0
+      ? {
+          commentReadChanges: {
+            gained: {
+              people: commentReadGainPeople.size,
+              pages: commentReadGainPages.size,
+            },
+            lost: {
+              people: commentReadLossPeople.size,
+              pages: commentReadLossPages.size,
+            },
+          },
+        }
+      : {}),
     ...(guestReactivated ? { guestReactivated: true } : {}),
     ...(opts.overBound ? { overBound: true } : {}),
   };

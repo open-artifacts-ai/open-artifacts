@@ -1,25 +1,41 @@
 import { env } from "cloudflare:workers";
 import {
+  type AccessChangePreview,
   type ArtifactEvent,
   ArtifactEventSchema,
   type ArtifactSummary,
   type AskSlot,
   type CommentList,
+  type CommentThread,
+  type HeldList,
   type Inbox,
+  type InboxSearchResponse,
   type Member,
   newId,
   R,
 } from "@oa/shared";
 import { eq } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { type CanCtx, can } from "../src/auth/policy.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts, users } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
+import { moveArtifactFolder } from "../src/page-reads/index.js";
+import { listHeld, recordHolds } from "../src/services/agent-requests.js";
 import { publish } from "../src/services/artifacts.js";
+import { installDelivery } from "../src/services/bus-delivery.js";
+import { askerAgents } from "../src/services/comment-agents.js";
+import {
+  follow,
+  notifyChanged,
+  notifyCommented,
+} from "../src/services/follows.js";
+import { recordShareItem } from "../src/services/inbox-items.js";
+import { deliverMemberPush, queuePush } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
+import { vapidKeys } from "../src/services/web-push.js";
 import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
@@ -851,5 +867,724 @@ describe("Public artifacts preserve commenters=everyone / signed-in / off (#4201
     expect(
       (await api(app, R.comments(pubEveryone), guestViewer.cookie)).status,
     ).toBe(200);
+  });
+});
+
+describe("Security hardening regressions (#4201)", () => {
+  it("1. member Viewer copy copies page content with ZERO comments or comment pictures copied", async () => {
+    const srcId = await pub({ visibility: "private", comments: "everyone" });
+    await share(srcId, memberViewer.email, "viewer");
+    await share(srcId, memberCommenter.email, "commenter");
+
+    const picId = await uploadPicture(srcId, owner, "comment");
+    const tRes = await postComment(srcId, owner, "Confidential open thread", {
+      pictures: [{ pictureId: picId }],
+    });
+    expect(tRes.status).toBe(201);
+    const openThread = (await tRes.json()) as CommentThread;
+
+    // Also add a resolved thread.
+    const rRes = await postComment(
+      srcId,
+      owner,
+      "Confidential resolved thread",
+    );
+    expect(rRes.status).toBe(201);
+    const resolvedThread = (await rRes.json()) as CommentThread;
+    expect(
+      (
+        await api(
+          app,
+          R.commentThread(srcId, resolvedThread.id),
+          owner.cookie,
+          {
+            method: "PATCH",
+            body: { status: "resolved" },
+          },
+        )
+      ).status,
+    ).toBe(200);
+    expect(openThread.id).toBeTruthy();
+
+    // Uncapped member Viewer copies with copyComments: true -> page copies, ZERO comments/pictures copied!
+    const vCopyRes = await api(
+      app,
+      R.copyArtifact(srcId),
+      memberViewer.cookie,
+      {
+        method: "POST",
+        body: { copyComments: true },
+      },
+    );
+    expect(vCopyRes.status).toBe(201);
+    const vCopy = (await vCopyRes.json()) as ArtifactSummary;
+    expect(vCopy.id).not.toBe(srcId);
+
+    // Owner of the copy checks comments & comment_pictures on the copy -> ZERO!
+    const vCopyComments = (await (
+      await api(app, R.comments(vCopy.id), memberViewer.cookie)
+    ).json()) as CommentList;
+    expect(vCopyComments.threads).toEqual([]);
+    expect(vCopyComments.open).toBe(0);
+    const vCopyPics = await E.DB.prepare(
+      "select id from comment_pictures where artifact_id = ?",
+    )
+      .bind(vCopy.id)
+      .all();
+    expect(vCopyPics.results).toEqual([]);
+
+    // Control: Commenter copying with copyComments: true DOES copy threads & pictures.
+    const cCopyRes = await api(
+      app,
+      R.copyArtifact(srcId),
+      memberCommenter.cookie,
+      {
+        method: "POST",
+        body: { copyComments: true },
+      },
+    );
+    expect(cCopyRes.status).toBe(201);
+    const cCopy = (await cCopyRes.json()) as ArtifactSummary;
+    const cCopyComments = (await (
+      await api(app, R.comments(cCopy.id), memberCommenter.cookie)
+    ).json()) as CommentList;
+    expect(cCopyComments.threads).toHaveLength(2);
+    const cCopyPics = await E.DB.prepare(
+      "select id from comment_pictures where artifact_id = ?",
+    )
+      .bind(cCopy.id)
+      .all();
+    expect(cCopyPics.results).toHaveLength(1);
+  });
+
+  it("2. downgraded Viewer cannot read held agent requests or see them in inbox or inbox search", async () => {
+    const id = await pub({ visibility: "private", comments: "everyone" });
+    await share(id, memberCommenter.email, "commenter");
+
+    // Post a comment with an ask via owner's agent and hold an agent request for memberCommenter.
+    const ownerPat = await createPat(E, owner.userId, "Held Ask Agent");
+    const ownerClient = await connect(ownerPat.token);
+    let threadId = "";
+    let commentId = "";
+    try {
+      const askRes = await tool(ownerClient, "add_comment", {
+        id,
+        body: "Secret held prompt body",
+        ask: {
+          question: "Secret held question?",
+          options: [
+            { id: "a", label: "Secret option A" },
+            { id: "b", label: "Secret option B" },
+          ],
+          to: [{ key: memberCommenter.userId }],
+        },
+      });
+      expect(askRes.isError).toBeFalsy();
+      const sc = askRes.structuredContent as {
+        threadId: string;
+        commentId: string;
+      };
+      threadId = sc.threadId;
+      commentId = sc.commentId;
+    } finally {
+      await close(ownerClient);
+    }
+
+    await recordHolds(E, owner.userId, id, threadId, commentId, [
+      {
+        agent: {
+          key: `agent-${tag}`,
+          name: "Helper",
+          namespace: "ns",
+          owner: memberCommenter.userId,
+        },
+        way: "ask",
+      },
+    ]);
+
+    // Before downgrade: held request is visible in inbox and held list.
+    const inboxBefore = (await (
+      await api(app, R.meInbox, memberCommenter.cookie)
+    ).json()) as Inbox;
+    const heldItemBefore = inboxBefore.needsYou.find(
+      (i) => i.kind === "request" && i.artifact?.id === id,
+    );
+    expect(heldItemBefore).toBeDefined();
+    const heldId = heldItemBefore?.id.replace(/^request:/, "") as string;
+
+    // Downgrade memberCommenter -> pure Viewer on the private page.
+    const downRes = await share(id, memberCommenter.email, "viewer");
+    expect(downRes.status).toBe(200);
+
+    try {
+      // 1) listHeld / GET /api/v1/agent-requests/held hides it completely.
+      const heldAfter = await listHeld(E, memberCommenter.userId);
+      expect(heldAfter.requests.some((r) => r.artifact.id === id)).toBe(false);
+      const heldApiRes = await api(app, R.agentAskHeld, memberCommenter.cookie);
+      expect(heldApiRes.status).toBe(200);
+      const heldApi = (await heldApiRes.json()) as HeldList;
+      expect(heldApi.requests.some((r) => r.artifact.id === id)).toBe(false);
+
+      // 2) not-now and allow on the held request return 404.
+      expect(
+        (
+          await api(
+            app,
+            `${R.agentAskHeld}/${heldId}/not-now`,
+            memberCommenter.cookie,
+            { method: "POST" },
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await api(
+            app,
+            `${R.agentAskHeld}/${heldId}/allow`,
+            memberCommenter.cookie,
+            {
+              method: "POST",
+              body: {
+                level: "once",
+                items: [{ commentId, wordsHash: "0".repeat(64) }],
+              },
+            },
+          )
+        ).status,
+      ).toBe(404);
+
+      // 3) Inbox & inbox search hide the held request, sender, and count.
+      const inboxAfter = (await (
+        await api(app, R.meInbox, memberCommenter.cookie)
+      ).json()) as Inbox;
+      expect(
+        [...inboxAfter.needsYou, ...inboxAfter.later].some(
+          (i) => i.kind === "request" && i.artifact?.id === id,
+        ),
+      ).toBe(false);
+
+      const searchEnv: Env = {
+        ...E,
+        FLAG_OVERRIDES: "inbox.search_v2=true",
+      };
+      const searchRes = await api(
+        app,
+        `${R.inboxSearch}?scope=needs_you`,
+        memberCommenter.cookie,
+        undefined,
+        searchEnv,
+      );
+      expect(searchRes.status).toBe(200);
+      const searchBody = (await searchRes.json()) as InboxSearchResponse;
+      expect(
+        searchBody.items.some(
+          (i) => i.kind === "request" && i.artifact?.id === id,
+        ),
+      ).toBe(false);
+    } finally {
+      // Restore memberCommenter role for any subsequent tests.
+      await share(id, memberCommenter.email, "commenter");
+    }
+  });
+
+  it("3. live-downgrade WS test: already-connected Commenter downgraded to Viewer stops receiving broadcastComments immediately", async () => {
+    const id = await pub({ visibility: "private", comments: "everyone" });
+    const liveUser = await mk("ws-down", "member");
+    await share(id, liveUser.email, "commenter");
+
+    const sock = await openEvents(id, liveUser);
+    const closed = new Promise<number>((resolve) => {
+      sock.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+
+    // Initial hello frame arrives.
+    const hello = await sock.next();
+    expect(hello.type).toBe("hello");
+
+    // While Commenter: posting a comment broadcasts to this socket.
+    expect((await postComment(id, owner, "Before downgrade")).status).toBe(201);
+    const beforeFrame = await sock.next();
+    expect(beforeFrame).toEqual({ type: "comments", open: 1 });
+
+    // Downgrade directly to Viewer (must close socket synchronously before response returns).
+    const downRes = await share(id, liveUser.email, "viewer");
+    expect(downRes.status).toBe(200);
+
+    // Socket closes with 4403 immediately (having received gone:changed, NEVER a new comments broadcast).
+    expect(await closed).toBe(4403);
+
+    // Post another comment after downgrade: socket must NOT receive any open: 2 comments frame.
+    expect((await postComment(id, owner, "After downgrade")).status).toBe(201);
+    const commentFrames = sock.frames.filter((f) => f.type === "comments");
+    expect(commentFrames).toEqual([{ type: "comments", open: 1 }]);
+
+    // Verify folder-share downgrade also closes an already-connected socket synchronously.
+    const fEnv: Env = {
+      ...E,
+      FLAG_OVERRIDES: "folders.enabled=true",
+    };
+    const folderId = await insertFolder({
+      spaceId: owner.userId,
+      createdBy: owner.userId,
+    });
+    const fPageId = await pub({ visibility: "private", comments: "everyone" });
+    await getDb(E)
+      .update(artifacts)
+      .set({ folderId })
+      .where(eq(artifacts.id, fPageId));
+    await insertShareRow({
+      resourceId: folderId,
+      granteeId: liveUser.email,
+      role: "commenter",
+      createdBy: owner.userId,
+    });
+
+    const fSock = await openEvents(fPageId, liveUser);
+    const fClosed = new Promise<number>((resolve) => {
+      fSock.ws.addEventListener("close", (e) => resolve(e.code));
+    });
+    expect((await fSock.next()).type).toBe("hello");
+    expect((await postComment(fPageId, owner, "Folder before")).status).toBe(
+      201,
+    );
+    expect(await fSock.next()).toEqual({ type: "comments", open: 1 });
+
+    // Downgrade folder share commenter -> viewer via API.
+    const fDown = await api(
+      app,
+      R.folderShares(folderId),
+      owner.cookie,
+      {
+        method: "PUT",
+        body: { email: liveUser.email, role: "viewer" },
+      },
+      fEnv,
+    );
+    expect(fDown.status).toBe(200);
+    expect(await fClosed).toBe(4403);
+
+    expect((await postComment(fPageId, owner, "Folder after")).status).toBe(
+      201,
+    );
+    expect(fSock.frames.filter((f) => f.type === "comments")).toEqual([
+      { type: "comments", open: 1 },
+    ]);
+  });
+
+  it("4. pure Viewer agent gets no comment/ask-answer notices and inbox-mutes denies protected thread probing", async () => {
+    const id = await pub({ visibility: "private", comments: "everyone" });
+    const followerUser = await mk("flw-vwr", "member");
+    await share(id, followerUser.email, "viewer");
+
+    const delivered: {
+      userId: string;
+      kind: string;
+      artifactId: string | undefined;
+    }[] = [];
+    const prev = installDelivery({
+      deliver: async (_env, userId, notice) => {
+        delivered.push({
+          userId,
+          kind: notice.kind,
+          artifactId: notice.artifactId,
+        });
+        return "delivered";
+      },
+    });
+    try {
+      await follow(
+        E,
+        followerUser.userId,
+        { namespace: "ns", name: "bot" },
+        id,
+      );
+
+      // Pure Viewer follower gets NO `commented` notice, while keeping `changed` notices.
+      await notifyCommented(E, id, 1, owner.userId);
+      expect(
+        delivered.some(
+          (d) =>
+            d.userId === followerUser.userId &&
+            d.artifactId === id &&
+            d.kind === "commented",
+        ),
+      ).toBe(false);
+
+      await notifyChanged(E, id, 2, owner.userId);
+      expect(
+        delivered.some(
+          (d) =>
+            d.userId === followerUser.userId &&
+            d.artifactId === id &&
+            d.kind === "changed",
+        ),
+      ).toBe(true);
+
+      // Asker agent whose owner is a pure Viewer gets NO ask-answer target.
+      const targets = await askerAgents(E, id, followerUser.userId, {
+        namespace: "ns",
+        name: "bot",
+      });
+      expect(targets).toEqual([]);
+    } finally {
+      installDelivery(prev);
+    }
+
+    // inbox-mutes with agentKey on a protected thread returns 404 for pure Viewer.
+    const tRes = await postComment(id, owner, "Protected thread");
+    expect(tRes.status).toBe(201);
+    const thread = (await tRes.json()) as CommentThread;
+    const muteRes = await api(app, R.meInboxMutes, followerUser.cookie, {
+      method: "POST",
+      body: {
+        kind: "agent",
+        artifactId: id,
+        threadId: thread.id,
+        agentKey: "some-agent-key",
+      },
+    });
+    expect(muteRes.status).toBe(404);
+  });
+
+  it("6. cross-page ask cards recheck intermediate homes on cache hits/misses, strip unreadable replacement links, and set private, no-store headers", async () => {
+    const reader = await mk("xask-rdr", "member");
+    const boardId = await pub({ visibility: "private", comments: "everyone" });
+    const homeA = await pub({ visibility: "private", comments: "everyone" });
+    const homeB = await pub({ visibility: "private", comments: "everyone" });
+
+    await share(boardId, reader.email, "commenter");
+    await share(homeA, reader.email, "commenter");
+    await share(homeB, reader.email, "commenter");
+
+    // Post ask A on homeA and ask B on homeB via owner's agent; withdraw ask A with replacedBy -> ask B.
+    const ownerPat = await createPat(E, owner.userId, "Cross Ask Agent");
+    const ownerClient = await connect(ownerPat.token);
+    let tAId = "";
+    let cA = "";
+    let tBId = "";
+    let cB = "";
+    try {
+      const askARes = await tool(ownerClient, "add_comment", {
+        id: homeA,
+        body: "Ask A",
+        ask: {
+          question: "Original question?",
+          options: [
+            { id: "y", label: "Yes" },
+            { id: "n", label: "No" },
+          ],
+          to: [{ key: owner.userId }],
+        },
+      });
+      expect(askARes.isError).toBeFalsy();
+      const scA = askARes.structuredContent as {
+        threadId: string;
+        commentId: string;
+      };
+      tAId = scA.threadId;
+      cA = scA.commentId;
+
+      const askBRes = await tool(ownerClient, "add_comment", {
+        id: homeB,
+        body: "Ask B",
+        ask: {
+          question: "Replacement question?",
+          options: [
+            { id: "y", label: "Yes" },
+            { id: "n", label: "No" },
+          ],
+          to: [{ key: owner.userId }],
+        },
+      });
+      expect(askBRes.isError).toBeFalsy();
+      const scB = askBRes.structuredContent as {
+        threadId: string;
+        commentId: string;
+      };
+      tBId = scB.threadId;
+      cB = scB.commentId;
+    } finally {
+      await close(ownerClient);
+    }
+
+    // Place ask A (on homeA) into boardId's slot FIRST, then withdraw ask A with replacedBy -> ask B
+    // so the slot resolves across intermediate homeA to homeB.
+    expect(
+      (
+        await api(app, R.askSlot(boardId, "s1"), owner.cookie, {
+          method: "PUT",
+          body: { homeArtifactId: homeA, threadId: tAId, commentId: cA },
+        })
+      ).status,
+    ).toBe(200);
+
+    const withdrawRes = await api(
+      app,
+      R.commentWithdraw(homeA, tAId, cA),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          replacedBy: { artifactId: homeB, threadId: tBId, commentId: cB },
+        },
+      },
+    );
+    expect(withdrawRes.status).toBe(200);
+
+    // Prime cache while reader has commenter access on boardId, homeA, and homeB.
+    const slotRes1 = await api(app, R.askSlots(boardId), reader.cookie);
+    expect(slotRes1.status).toBe(200);
+    expect(slotRes1.headers.get("cache-control")).toBe("private, no-store");
+    const slots1 = (await slotRes1.json()) as AskSlot[];
+    expect(slots1).toHaveLength(1);
+    expect(slots1[0]?.home.artifactId).toBe(homeB);
+
+    // Downgrade reader on INTERMEDIATE homeA to pure Viewer -> cached ask-slots MUST drop the card immediately!
+    expect((await share(homeA, reader.email, "viewer")).status).toBe(200);
+    const slotRes2 = await api(app, R.askSlots(boardId), reader.cookie);
+    expect(slotRes2.status).toBe(200);
+    expect(slotRes2.headers.get("cache-control")).toBe("private, no-store");
+    expect((await slotRes2.json()) as AskSlot[]).toEqual([]);
+
+    // Restore homeA to commenter and downgrade FINAL homeB to pure Viewer -> replacement link on homeA MUST be stripped!
+    expect((await share(homeA, reader.email, "commenter")).status).toBe(200);
+    expect((await share(homeB, reader.email, "viewer")).status).toBe(200);
+    const homeAComments = (await (
+      await api(app, R.comments(homeA), reader.cookie)
+    ).json()) as CommentList;
+    const withdrawnComment = homeAComments.threads
+      .flatMap((t) => t.comments)
+      .find((c) => c.id === cA);
+    expect(withdrawnComment?.ask?.withdrawn).toBeDefined();
+    expect(withdrawnComment?.ask?.withdrawn?.replacedBy).toBeUndefined();
+
+    // Comment picture on private/authenticated page serves Cache-Control: private, no-store,
+    // while anonymous public picture preserves private, max-age=300.
+    const privPic = await uploadPicture(homeA, owner, "comment");
+    expect(
+      (
+        await postComment(homeA, owner, "With pic", {
+          pictures: [{ pictureId: privPic }],
+        })
+      ).status,
+    ).toBe(201);
+    const authedPicRes = await api(
+      app,
+      R.commentPicture(homeA, privPic),
+      reader.cookie,
+    );
+    expect(authedPicRes.status).toBe(200);
+    expect(authedPicRes.headers.get("cache-control")).toBe("private, no-store");
+
+    const pubId = await pub({ visibility: "public", comments: "everyone" });
+    const pubPic = await uploadPicture(pubId, owner, "comment");
+    expect(
+      (
+        await postComment(pubId, owner, "Public pic", {
+          pictures: [{ pictureId: pubPic }],
+        })
+      ).status,
+    ).toBe(201);
+    const anonPicRes = await api(app, R.commentPicture(pubId, pubPic), null);
+    expect(anonPicRes.status).toBe(200);
+    expect(anonPicRes.headers.get("cache-control")).toBe(
+      "private, max-age=300",
+    );
+  });
+
+  it("7. turning comments OFF hides prior comment excerpts in inbox/search and stops queued comment pushes", async () => {
+    const id = await pub({ visibility: "private", comments: "everyone" });
+    const user = await mk("cmt-off", "member");
+    await share(id, user.email, "commenter");
+
+    // Seed a share update and a real reply update for `user`, plus a queued comment push.
+    const now = Date.now();
+    await recordShareItem(E, {
+      artifactId: id,
+      title: "Toggle Page",
+      email: user.email,
+      sharer: owner.userId,
+      sharerName: "Owner",
+      createdAt: now - 1000,
+    });
+    const tRes = await postComment(id, user, "Question from user");
+    expect(tRes.status).toBe(201);
+    const thread = (await tRes.json()) as CommentThread;
+    const replyRes = await api(
+      app,
+      R.commentReplies(id, thread.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { body: "Visible before comments off" },
+      },
+    );
+    expect(replyRes.status).toBe(201);
+    const replyComment = (await replyRes.json()) as { id: string };
+    const cid = replyComment.id;
+
+    // Confirm reply excerpt is visible in inbox & inbox search while comments are ON.
+    const inboxOn = (await (
+      await api(app, R.meInbox, user.cookie)
+    ).json()) as Inbox;
+    expect(
+      inboxOn.updates.some((u) => u.artifact?.id === id && u.kind === "reply"),
+    ).toBe(true);
+
+    // Queue a pending push for a reply on this page (with an enrolled device).
+    const subId = newId();
+    const devKeys = await vapidKeys(E);
+    await E.DB.prepare(
+      `insert into push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at)
+       values (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        subId,
+        user.userId,
+        `https://push.example.test/${subId}`,
+        devKeys.publicKey,
+        "AAAAAAAAAAAAAAAAAAAAAA",
+        now,
+      )
+      .run();
+    await E.DB.prepare(
+      `insert or replace into notification_prefs (user_id, interrupt, needs_you_browser, browser_all_asks, updated_at)
+       values (?, 'everything', 1, 1, ?)`,
+    )
+      .bind(user.userId, now)
+      .run();
+    await queuePush(
+      E,
+      [user.userId],
+      {
+        key: `reply:${cid}`,
+        kind: "ask",
+        artifactId: id,
+        threadId: thread.id,
+        askerName: "Owner",
+        excerpt: "Visible before comments off",
+      },
+      now - 10_000,
+    );
+    await E.DB.prepare(
+      "update push_pending set send_after = ? where user_id = ? and artifact_id = ?",
+    )
+      .bind(now - 5_000, user.userId, id)
+      .run();
+
+    // Turn comments OFF on the page.
+    const patchRes = await api(app, R.artifact(id), owner.cookie, {
+      method: "PATCH",
+      body: { comments: false },
+    });
+    expect(patchRes.status).toBe(200);
+
+    // Inbox and inbox search must HIDE the reply excerpt while KEEPING the share update!
+    const inboxOff = (await (
+      await api(app, R.meInbox, user.cookie)
+    ).json()) as Inbox;
+    expect(
+      inboxOff.updates.some((u) => u.artifact?.id === id && u.kind === "reply"),
+    ).toBe(false);
+    expect(
+      inboxOff.updates.some((u) => u.artifact?.id === id && u.kind === "share"),
+    ).toBe(true);
+
+    const searchEnv: Env = {
+      ...E,
+      FLAG_OVERRIDES: "inbox.search_v2=true",
+    };
+    const searchOff = (await (
+      await api(
+        app,
+        `${R.inboxSearch}?scope=updates`,
+        user.cookie,
+        undefined,
+        searchEnv,
+      )
+    ).json()) as InboxSearchResponse;
+    expect(
+      searchOff.items.some((i) => i.artifact?.id === id && i.kind === "reply"),
+    ).toBe(false);
+    expect(
+      searchOff.items.some((i) => i.artifact?.id === id && i.kind === "share"),
+    ).toBe(true);
+
+    // Queued push must be dropped (zero push sends) when comments are OFF.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const res = await deliverMemberPush(E, user.userId, now);
+      expect(res.sent).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("10. confirmation preview reports comments.read gain/loss when moving a private page between Viewer and Editor grants for a capped Guest", async () => {
+    const fEnv: Env = {
+      ...E,
+      FLAG_OVERRIDES: "folders.enabled=true",
+    };
+    const cappedGuest = await mk("cap-gst", "guest");
+    const viewerFolder = await insertFolder({
+      spaceId: owner.userId,
+      createdBy: owner.userId,
+    });
+    const editorFolder = await insertFolder({
+      spaceId: owner.userId,
+      createdBy: owner.userId,
+    });
+    await insertShareRow({
+      resourceId: viewerFolder,
+      granteeId: cappedGuest.email,
+      role: "viewer",
+      createdBy: owner.userId,
+    });
+    await insertShareRow({
+      resourceId: editorFolder,
+      granteeId: cappedGuest.email,
+      role: "editor",
+      createdBy: owner.userId,
+    });
+
+    const pageId = await pub({ visibility: "private", comments: "everyone" });
+    await getDb(E)
+      .update(artifacts)
+      .set({ folderId: viewerFolder })
+      .where(eq(artifacts.id, pageId));
+
+    // Preview moving page from viewerFolder -> editorFolder:
+    // Both sides display as Viewer for a capped Guest, yet comments.read is gained!
+    const previewGain = (await moveArtifactFolder(
+      fEnv,
+      owner.member,
+      pageId,
+      { folderId: editorFolder },
+      { interactive: true },
+    )) as AccessChangePreview;
+    expect(previewGain.preview).toBe(true);
+    expect(previewGain.commentReadChanges).toEqual({
+      gained: { people: 1, pages: 1 },
+      lost: { people: 0, pages: 0 },
+    });
+
+    // Reverse move (editorFolder -> viewerFolder): reports comments.read loss!
+    await getDb(E)
+      .update(artifacts)
+      .set({ folderId: editorFolder })
+      .where(eq(artifacts.id, pageId));
+    const previewLoss = (await moveArtifactFolder(
+      fEnv,
+      owner.member,
+      pageId,
+      { folderId: viewerFolder },
+      { interactive: true },
+    )) as AccessChangePreview;
+    expect(previewLoss.preview).toBe(true);
+    expect(previewLoss.commentReadChanges).toEqual({
+      gained: { people: 0, pages: 0 },
+      lost: { people: 1, pages: 1 },
+    });
   });
 });

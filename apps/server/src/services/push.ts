@@ -724,7 +724,10 @@ async function stillWanted(
     const [lvl] = await accessLevels(env, [caller], id);
     if (lvl?.artifact) {
       readable.add(id);
-      if (can(lvl.level, "comments.read", accessCtx(caller, lvl)))
+      if (
+        lvl.artifact.comments === 1 &&
+        can(lvl.level, "comments.read", accessCtx(caller, lvl))
+      )
         commentsReadable.add(id);
     }
   }
@@ -1003,15 +1006,20 @@ async function drainMember(
   );
   drops.muted = claimedRows.length - due.length;
   const muteKept = due.length;
-  due = await stillWanted(env, userId, due, now);
-  drops.no_longer_wanted = muteKept - due.length;
-  if (due.length === 0) {
-    logDrops(userId, drops);
-    return 0;
-  }
   let ok = 0;
   let removed = 0;
-  for (const s of subs) {
+  for (const [idx, s] of subs.entries()) {
+    // #4201: recheck live eligibility before every device send so a downgrade
+    // or comments-off switch (initial or mid-drain) stops further deliveries.
+    due = await stillWanted(env, userId, due, now);
+    if (idx === 0) drops.no_longer_wanted = muteKept - due.length;
+    if (due.length === 0) {
+      if (idx === 0) {
+        logDrops(userId, drops);
+        return 0;
+      }
+      break;
+    }
     // Every enrolled device gets it; one device's failure never stops the others.
     let r: Awaited<ReturnType<typeof sendPush>>;
     try {

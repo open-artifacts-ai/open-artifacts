@@ -12,7 +12,13 @@ import type {
   Member,
 } from "@oa/shared";
 import { and, inArray, isNull } from "drizzle-orm";
-import { accessLevel, callerOf, listFilterSql } from "../auth/authz.js";
+import {
+  accessCtx,
+  accessLevel,
+  callerOf,
+  listFilterSql,
+} from "../auth/authz.js";
+import { can } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { artifacts } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -121,8 +127,14 @@ async function muteTarget(
     };
   }
   if ("agentKey" in body) {
-    // #2921: one of the caller's own agents in a thread they can read, by the identity stored when it joined.
-    if (!(await accessLevel(env, callerOf(user), body.artifactId)))
+    // #2921, #4201: one of the caller's own agents in a thread they can read (requires comments.read & comments on).
+    const caller = callerOf(user);
+    const access = await accessLevel(env, caller, body.artifactId);
+    if (
+      !access ||
+      access.artifact.comments !== 1 ||
+      !can(access.level, "comments.read", accessCtx(caller, access))
+    )
       throw new ApiError("not_found", "Not found");
     const { ownThreadAgentIdentity } = await import("./comments.js");
     const a = await ownThreadAgentIdentity(

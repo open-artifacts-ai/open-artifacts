@@ -4,7 +4,7 @@ import type { CommentThread, Comment as CommentView } from "@oa/shared";
 import { canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
-import { authorizePage } from "../../page-reads/index.js";
+import { authorizePage, recheck } from "../../page-reads/index.js";
 import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
@@ -402,7 +402,14 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           t.user.id,
           "agent",
         );
+        try {
+          await recheck(env, i.id, caller, "comments.enabled");
+        } catch (e) {
+          await hit.body.cancel().catch(() => {});
+          throw e;
+        }
         const preview = await previewForAgent(env, hit);
+        await recheck(env, i.id, caller, "comments.enabled");
         return {
           content: [
             {

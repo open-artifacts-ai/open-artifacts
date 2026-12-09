@@ -48,9 +48,9 @@ async function release<S, T>(
   stored: S,
   present: (stored: S) => Promise<T>,
 ): Promise<T> {
-  await recheck(env, page, proof.caller, "comments.read");
+  await recheck(env, page, proof.caller, "comments.enabled");
   const out = await present(stored);
-  await recheck(env, page, proof.caller, "comments.read");
+  await recheck(env, page, proof.caller, "comments.enabled");
   return out;
 }
 
@@ -301,11 +301,11 @@ export async function readInboxAskForSnoozeNotice(
   const row = rows[0];
   if (!row) return null;
   try {
-    await recheck(env, row.artifactId, who, "comments.read");
+    await recheck(env, row.artifactId, who, "comments.enabled");
     const t = await storeCall(() =>
       runtimeStub(env, row.artifactId).commentsGet(row.threadId),
     );
-    await recheck(env, row.artifactId, who, "comments.read");
+    await recheck(env, row.artifactId, who, "comments.enabled");
     const c = t.comments.find((x) => x.id === ask.commentId);
     if (c?.author.kind !== "user" || !c.author.agent) return null;
     return {

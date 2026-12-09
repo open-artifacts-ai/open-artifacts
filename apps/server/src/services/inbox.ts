@@ -141,7 +141,7 @@ export async function needsYouCount(
         eq(inboxItems.userId, caller.user.id),
         eq(inboxItems.level, "needs_you"),
         isNull(inboxItems.readAt),
-        sql`${artifacts.deletedAt} is null`,
+        sql`${artifacts.deletedAt} is null and comments = 1`,
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${now})`,
       ),
     );
@@ -392,7 +392,7 @@ const heldRequestRows = async (
   const rows = (
     await env.DB.prepare(
       `select r.id, r.sender_id, r.artifact_id, r.created_at, a.title as title
-         from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+         from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null and a.comments = 1
         where r.receiver_id = ?1 and (r.quiet_until is null or r.quiet_until <= ?2)
           and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
           ${opts?.excludeMemory ? `and ${notSealedRaw("a")}` : ""}

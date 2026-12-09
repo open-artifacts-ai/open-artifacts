@@ -17,6 +17,8 @@ export function hasAccessChanges(p: AccessChangePreview): boolean {
     p.gains.length > 0 ||
     p.losses.people > 0 ||
     p.roleChanges.length > 0 ||
+    (p.commentReadChanges?.gained.people ?? 0) > 0 ||
+    (p.commentReadChanges?.lost.people ?? 0) > 0 ||
     p.trashedOpens.people > 0 ||
     p.publicLinksLost.lost ||
     Boolean(p.guestReactivated)
@@ -34,6 +36,16 @@ export function accessPreviewLines(p: AccessChangePreview): string[] {
   for (const rc of p.roleChanges) {
     lines.push(
       `${plural(rc.people, "person", "people")} will change from ${shareRoleLabel(rc.from)} to ${shareRoleLabel(rc.to)} on ${scopePhrase(rc.pages, rc.folders)}.`,
+    );
+  }
+  if (p.commentReadChanges?.gained.people) {
+    lines.push(
+      `${plural(p.commentReadChanges.gained.people, "person", "people")} will gain comment read access on ${plural(p.commentReadChanges.gained.pages, "page")}.`,
+    );
+  }
+  if (p.commentReadChanges?.lost.people) {
+    lines.push(
+      `${plural(p.commentReadChanges.lost.people, "person", "people")} will lose comment read access on ${plural(p.commentReadChanges.lost.pages, "page")}.`,
     );
   }
   if (p.losses.people > 0) {

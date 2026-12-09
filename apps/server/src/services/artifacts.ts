@@ -3010,10 +3010,15 @@ export async function patch(
     await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
+    (p.comments === false && a.comments === 1)
+  ) {
+    await closeRuntimeSockets(env, [id], "access changed");
+  } else if (
     p.capabilities !== undefined ||
     (dataWriters !== undefined && dataWriters !== dataWritersOf(a))
-  )
+  ) {
     await closeRuntimeSockets(env, [id], "access changed", ctx);
+  }
   const out = await getSummary(env, asUser(user), id);
   const warning = dataWritersWarning(out);
   return warning ? { ...out, warning } : out;

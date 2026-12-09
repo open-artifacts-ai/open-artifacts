@@ -4,6 +4,7 @@ import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { execCtx, requestCaller } from "../http/middleware.js";
+import { recheck } from "../page-reads/index.js";
 import { getChatPicture, isPageChatEnabled } from "../services/chat.js";
 import {
   getPicture,
@@ -72,7 +73,9 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
   });
 
   app.get(picture, async (c) => {
-    const { id } = chat ? await openChat(c) : await open(c, "comments.read");
+    const { id, who, artifact } = chat
+      ? await openChat(c)
+      : await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
     const hit = chat
       ? await getChatPicture(c.env, id, pictureId)
@@ -83,11 +86,21 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
           c.var.user?.id ?? null,
           interactiveSession(c) ? "browser" : "agent",
         );
+    // #4201: recheck live comments.read before releasing bytes.
+    try {
+      await recheck(c.env, id, who, chat ? "chat.enabled" : "comments.enabled");
+    } catch (e) {
+      await hit.body.cancel().catch(() => {});
+      throw e;
+    }
+    // #4201: prevent post-downgrade browser cache reuse on authenticated or non-public pictures.
+    const noStore =
+      chat || c.var.user != null || artifact.visibility !== "public";
     return new Response(hit.body, {
       status: 200,
       headers: {
         ...SERVED,
-        ...(chat ? { "cache-control": "private, no-store" } : {}),
+        ...(noStore ? { "cache-control": "private, no-store" } : {}),
         "content-type": hit.type,
         "content-length": String(hit.bytes),
       },

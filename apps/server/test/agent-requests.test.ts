@@ -1994,7 +1994,7 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     const g = await login(`ar-gm-${tag}@x.com`, "guest");
     await putShare(E, owner.member, s.id, {
       email: `ar-gm-${tag}@x.com`,
-      role: "viewer",
+      role: "commenter",
     });
     const agent = {
       kind: "user" as const,
