@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.389.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.388.0...v0.389.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** grouped in-doc @-mentions & smart chips behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 3) ([#4167](https://github.com/open-artifacts-ai/open-artifacts/issues/4167)) ([b2908e1](https://github.com/open-artifacts-ai/open-artifacts/commit/b2908e1cf40724f5487188c5540a1aa21804bd7b))
+
+## [0.388.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.387.0...v0.388.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add D1 saved filters CRUD and bulk triage API behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 2) ([#4169](https://github.com/open-artifacts-ai/open-artifacts/issues/4169)) ([8471efa](https://github.com/open-artifacts-ai/open-artifacts/commit/8471efa4e32842f72ce4543fce741979e5491363))
+
+## [0.387.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.386.0...v0.387.0) (2026-12-09)
+
+
+### Features
+
+* **library:** simplify header to 1 compact row, single Filter popover, unified Agent picker & Upload dropzone ([#4163](https://github.com/open-artifacts-ai/open-artifacts/issues/4163)) ([#4165](https://github.com/open-artifacts-ai/open-artifacts/issues/4165)) ([5ebc392](https://github.com/open-artifacts-ai/open-artifacts/commit/5ebc392cf84664ade21e4d3249d8212188c6fad5))
+
 ## [0.386.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.385.0...v0.386.0) (2026-12-09)
 
 

@@ -1,4 +1,4 @@
-import { getSchema, Mark } from "@tiptap/core";
+import { getSchema, Mark, Node } from "@tiptap/core";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
@@ -17,6 +17,25 @@ import {
 import { GOLDEN } from "./golden.ts";
 
 const suggestionAttrs = {
+  suggestionId: { default: null },
+  authorId: { default: null },
+  authorName: { default: "" },
+  authorKind: { default: "user" },
+  createdAt: { default: "" },
+};
+
+const smartChipAttrs = {
+  kind: { default: "agent" },
+  label: { default: "" },
+  agentKey: { default: null },
+  product: { default: null },
+  appKind: { default: null },
+  personId: { default: null },
+  handle: { default: null },
+  artifactId: { default: null },
+  artifactFormat: { default: null },
+  date: { default: null },
+  suggestionType: { default: null },
   suggestionId: { default: null },
   authorId: { default: null },
   authorName: { default: "" },
@@ -54,6 +73,14 @@ const tiptapSchema = getSchema([
     inclusive: false,
     excludes: "suggestionDelete suggestionInsert",
     addAttributes: () => suggestionAttrs,
+  }),
+  Node.create({
+    name: "smartChip",
+    inline: true,
+    group: "inline",
+    atom: true,
+    selectable: true,
+    addAttributes: () => smartChipAttrs,
   }),
 ]);
 

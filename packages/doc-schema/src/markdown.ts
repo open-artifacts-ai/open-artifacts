@@ -8,8 +8,11 @@ import {
 import type { Node as PMNode } from "prosemirror-model";
 import { type DocJSON, toDocNode } from "./json.ts";
 import {
+  cleanChipMentionName,
   docSchema,
+  isAllowedArtifactId,
   isAllowedHref,
+  isAllowedIsoDate,
   isAllowedLanguage,
   isAllowedTitle,
 } from "./schema.ts";
@@ -42,6 +45,11 @@ export interface MarkdownImport {
 
 const FOOTNOTE_DEF = /^\[\^[^\]\s]+\]:/;
 const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+|$)/;
+
+/** Escape inline Markdown metacharacters so chip labels never parse as markup. */
+function escapeMarkdownText(text: string): string {
+  return text.replace(/[\\`*_[\]<>~&]/g, "\\$&");
+}
 
 function short(text: string): string {
   const one = text.replace(/\s+/g, " ").trim();
@@ -502,6 +510,57 @@ const serializer = new MarkdownSerializer(
           return;
         }
       }
+    },
+    smartChip(state, node) {
+      const attrs = node.attrs as Record<string, unknown>;
+      const kind = attrs.kind;
+      const label = typeof attrs.label === "string" ? attrs.label.trim() : "";
+      if (kind === "agent") {
+        const name = cleanChipMentionName(
+          label ||
+            (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
+        );
+        state.text(`@${escapeMarkdownText(name || "Agent")}`, false);
+        return;
+      }
+      if (kind === "person") {
+        const name = cleanChipMentionName(
+          label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
+        );
+        state.text(`@${escapeMarkdownText(name || "Person")}`, false);
+        return;
+      }
+      if (kind === "artifact") {
+        const rawTitle =
+          label ||
+          (typeof attrs.artifactId === "string"
+            ? attrs.artifactId
+            : "Artifact");
+        const safeTitle = escapeMarkdownText(rawTitle);
+        const artifactId =
+          typeof attrs.artifactId === "string" &&
+          isAllowedArtifactId(attrs.artifactId)
+            ? attrs.artifactId
+            : null;
+        if (artifactId) {
+          state.text(
+            `[${safeTitle}](/a/${encodeURIComponent(artifactId)})`,
+            false,
+          );
+        } else {
+          state.text(rawTitle, true);
+        }
+        return;
+      }
+      if (kind === "date") {
+        if (typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)) {
+          state.text(attrs.date, false);
+          return;
+        }
+        if (label) state.text(label, true);
+        return;
+      }
+      if (label) state.text(label, true);
     },
     text(state, node, parent, index) {
       const text = node.text ?? "";

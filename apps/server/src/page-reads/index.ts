@@ -104,12 +104,25 @@ export {
 export {
   type InboxDecisionActorHint,
   type InboxMentionRef,
+  clearInboxLaterKeys,
+  type InboxBulkTarget,
   type InboxSearchUpdateRow,
+  readInboxBulkTargetsByArtifact,
+  readInboxBulkTargetsByIds,
   readInboxDecisionActors,
   readInboxMentionRefs,
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
+export {
+  compareTitleCursor,
+  encodeListCursor,
+  type ListCursorRow,
+  listSortSpec,
+  listWhereConditions,
+  runListBatches,
+  type TitleCursorRow,
+} from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export {
   authorizePage,
@@ -129,9 +142,11 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  type InboxSnoozeAskNoticeTarget,
   isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  readInboxAskForSnoozeNotice,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
   setCommentReactionInStore,

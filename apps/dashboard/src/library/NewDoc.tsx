@@ -76,6 +76,7 @@ export function NewDocButton({
   onGate,
   size,
   variant,
+  compact = false,
 }: {
   docs: "on" | "needs_paid";
   spaceId?: string;
@@ -83,6 +84,8 @@ export function NewDocButton({
   onGate: () => void;
   size?: "sm";
   variant?: "outline";
+  /** #4163: compact primary button matching Library header v2 (`+ New doc` / mobile `+ New`). */
+  compact?: boolean;
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -129,6 +132,21 @@ export function NewDocButton({
       setBusy(false);
     }
   };
+  if (compact) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        aria-disabled={docs === "needs_paid" ? true : undefined}
+        className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
+        onClick={() => void create()}
+      >
+        <PlusIcon />
+        <span className="libv2-mob-hide">New doc</span>
+        <span className="libv2-mob-only">New</span>
+      </button>
+    );
+  }
   return (
     <Button
       size={size}

@@ -976,6 +976,30 @@ export const inboxMutes = sqliteTable(
   ],
 );
 
+// #4145 Slice 2: per-user saved inbox filter queries (gated behind inbox.search_v2).
+// Strictly user-owned (no page links): ordered by (position, created_at, id).
+export const inboxSavedFilters = sqliteTable(
+  "inbox_saved_filters",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    query: text("query").notNull(),
+    position: integer("position").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("inbox_saved_filters_user_pos_idx").on(
+      t.userId,
+      t.position,
+      t.createdAt,
+    ),
+  ],
+);
+
 // #2512 S5: one row per browser a member turned notifications on in. An
 // endpoint belongs to one member at a time (registering it again for another
 // member removes the first's row). The rows go with the member's sessions

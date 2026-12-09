@@ -7,6 +7,7 @@ import type { Fragment, Mark } from "@tiptap/pm/model";
 import { Plugin } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import type { MutableRefObject } from "react";
 import type * as Y from "yjs";
 import {
   CaretActivity,
@@ -15,6 +16,8 @@ import {
   renderCaret,
   renderSelection,
 } from "./cursors";
+import { createDocMentionKeyExtension } from "./DocMentionMenu";
+import { SmartChip } from "./smartChips";
 import {
   createSuggestingExtension,
   type SuggestingRuntimeState,
@@ -250,6 +253,7 @@ export function contentExtensions(opts?: {
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    SmartChip.configure({ renderStyled }),
     SuggestionInsert.configure({ renderStyled }),
     SuggestionDelete.configure({ renderStyled }),
     LinkGuard,
@@ -267,6 +271,10 @@ export function collabExtensions(opts: {
   root?: () => ParentNode | null;
   /** Live Suggesting mode state getter (#4142). */
   suggesting?: () => SuggestingRuntimeState;
+  /** High-priority keydown handler ref for the grouped `@`-mention popover (#4142 Slice 3). */
+  mentionKeyHandlerRef?: MutableRefObject<
+    ((event: KeyboardEvent) => boolean) | null
+  >;
 }): Extensions {
   const activity = new CaretActivity(opts.root ?? (() => document));
   return [
@@ -279,6 +287,9 @@ export function collabExtensions(opts: {
       selectionRender: (u) => renderSelection(u, opts.outsider),
     }),
     caretFlags(opts.provider, activity),
+    ...(opts.mentionKeyHandlerRef
+      ? [createDocMentionKeyExtension(opts.mentionKeyHandlerRef)]
+      : []),
     ...(opts.suggesting ? [createSuggestingExtension(opts.suggesting)] : []),
   ];
 }

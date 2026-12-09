@@ -1,4 +1,6 @@
+import type { ArtifactAgent } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import { QueryClientContext } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
   CloudOffIcon,
@@ -6,11 +8,20 @@ import {
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type * as Y from "yjs";
+import { useArtifactAgents } from "../../api/comments";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
+import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
   collabExtensions,
@@ -19,6 +30,7 @@ import {
 } from "./extensions";
 import { clearFresh, NEW_DOC_TOAST } from "./fresh";
 import { SelectionComment } from "./SelectionComment";
+import { SmartChipContext, type SmartChipContextValue } from "./smartChips";
 import {
   acceptSuggestion,
   type DocMode,
@@ -45,6 +57,35 @@ import {
   useDocRoom,
   type VersionEvent,
 } from "./useDocRoom";
+
+const EMPTY_AGENTS: readonly ArtifactAgent[] = [];
+const INITIAL_AGENTS_STATE = {
+  agents: EMPTY_AGENTS,
+  ready: false,
+} as const;
+
+/**
+ * Isolated React Query subscriber for live artifact agents. Rendered only when
+ * `suggestingEnabled` is true and a `QueryClientProvider` is mounted so flag-off
+ * paths and standalone unit tests never invoke React Query hooks.
+ */
+function ArtifactAgentsLoader({
+  artifactId,
+  enabled,
+  onChange,
+}: {
+  artifactId: string;
+  enabled: boolean;
+  onChange: (agents: readonly ArtifactAgent[], ready: boolean) => void;
+}) {
+  const agentsQ = useArtifactAgents(artifactId, enabled);
+  const agents = enabled ? (agentsQ.data ?? EMPTY_AGENTS) : EMPTY_AGENTS;
+  const ready = enabled && (agentsQ.isSuccess || agentsQ.isError);
+  useEffect(() => {
+    onChange(agents, ready);
+  }, [agents, ready, onChange]);
+  return null;
+}
 
 /** The title bar's doc state: non-normal states only (normal saving/saved is quiet). */
 export type DocLabel =
@@ -163,6 +204,8 @@ export interface DocEditorProps {
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
   makeProvider?: (artifactId: string, ydoc: Y.Doc) => RoomProvider;
+  /** Optional navigation handler for artifact smart chips (also used as a test seam). */
+  onOpenArtifact?: (href: string, artifactId: string) => void;
 }
 
 export function DocEditor(props: DocEditorProps) {
@@ -270,6 +313,7 @@ function Loaded({
   fullActions,
   fresh = false,
   onCommentSelection,
+  onOpenArtifact,
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
@@ -332,6 +376,30 @@ function Loaded({
     },
   };
   const getSuggestingState = useCallback(() => suggestingStateRef.current, []);
+  const mentionKeyHandlerRef = useRef<
+    ((event: KeyboardEvent) => boolean) | null
+  >(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [hasAgentChip, setHasAgentChip] = useState(false);
+  const [editorInteracted, setEditorInteracted] = useState(false);
+  const hasQueryClient = Boolean(useContext(QueryClientContext));
+  const [agentsState, setAgentsState] = useState<{
+    agents: readonly ArtifactAgent[];
+    ready: boolean;
+  }>(INITIAL_AGENTS_STATE);
+  const handleAgentsChange = useCallback(
+    (agents: readonly ArtifactAgent[], ready: boolean) => {
+      setAgentsState((prev) =>
+        prev.agents === agents && prev.ready === ready
+          ? prev
+          : { agents, ready },
+      );
+    },
+    [],
+  );
+  const liveAgents =
+    suggestingEnabled && hasQueryClient ? agentsState.agents : EMPTY_AGENTS;
+  const agentsReady = suggestingEnabled && hasQueryClient && agentsState.ready;
   const extensions = useMemo(
     () => [
       ...contentExtensions({ suggestingEnabled }),
@@ -341,7 +409,12 @@ function Loaded({
         user,
         outsider,
         root: () => page.current,
-        ...(suggestingEnabled ? { suggesting: getSuggestingState } : {}),
+        ...(suggestingEnabled
+          ? {
+              suggesting: getSuggestingState,
+              mentionKeyHandlerRef,
+            }
+          : {}),
       }),
     ],
     [room, user, outsider, suggestingEnabled, getSuggestingState],
@@ -392,6 +465,15 @@ function Loaded({
       return;
     }
     const emit = () => {
+      let foundAgentChip = false;
+      editor.state.doc.descendants((n) => {
+        if (n.type.name === "smartChip" && n.attrs.kind === "agent") {
+          foundAgentChip = true;
+          return false;
+        }
+        return !foundAgentChip;
+      });
+      setHasAgentChip(foundAgentChip);
       const items = extractSuggestions(editor.state.doc);
       const key = JSON.stringify(items);
       if (key === lastSugKey.current) return;
@@ -444,6 +526,36 @@ function Loaded({
     dom.addEventListener("keydown", gone, { once: true });
     return () => dom.removeEventListener("keydown", gone);
   }, [editor]);
+  // Prefetch live artifact agents on the user's first pointer/key interaction
+  // in an editable doc so typing `@` has agents ready immediately and
+  // highlights the top agent instead of falling back to Dates (#4142).
+  useEffect(() => {
+    const dom = editor?.view.dom;
+    if (
+      !dom ||
+      editorInteracted ||
+      !suggestingEnabled ||
+      !hasQueryClient ||
+      !editable ||
+      !canMention
+    ) {
+      return;
+    }
+    const prefetch = () => setEditorInteracted(true);
+    dom.addEventListener("pointerdown", prefetch, { once: true });
+    dom.addEventListener("keydown", prefetch, { once: true });
+    return () => {
+      dom.removeEventListener("pointerdown", prefetch);
+      dom.removeEventListener("keydown", prefetch);
+    };
+  }, [
+    editor,
+    editorInteracted,
+    suggestingEnabled,
+    hasQueryClient,
+    editable,
+    canMention,
+  ]);
   const placed = useRef(false);
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
@@ -459,6 +571,44 @@ function Loaded({
       clearFresh(artifactId);
     } else editor.commands.focus("start");
   }, [editor, editable, status, fresh, artifactId, title]);
+  const roomCanComment =
+    canComment &&
+    snap.ended === null &&
+    (snap.role === "edit" || snap.role === "suggest");
+  const roomCanMention = roomCanComment && canMention && !guest;
+  const smartChipCtx = useMemo<SmartChipContextValue>(
+    () => ({
+      artifactId,
+      version,
+      canComment: roomCanComment,
+      canMention: roomCanMention,
+      canPing: roomCanMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      agents: liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    }),
+    [
+      artifactId,
+      version,
+      roomCanComment,
+      roomCanMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    ],
+  );
   const [askOpen, setAskOpen] = useState(false);
   const showBottomBar =
     suggestingEnabled &&
@@ -474,6 +624,7 @@ function Loaded({
       data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
       data-bottom-bar={showBottomBar ? "" : undefined}
       data-ask-open={showBottomBar && askOpen ? "" : undefined}
+      data-agents-ready={agentsReady ? "" : undefined}
     >
       {!suggestingEnabled && directEditing && editor && (
         <Toolbar editor={editor} />
@@ -558,7 +709,30 @@ function Loaded({
             }}
             inputRef={titleInput}
           />
-          <EditorContent editor={editor} />
+          <SmartChipContext.Provider value={smartChipCtx}>
+            <EditorContent editor={editor} />
+          </SmartChipContext.Provider>
+          {suggestingEnabled && hasQueryClient && (
+            <ArtifactAgentsLoader
+              artifactId={artifactId}
+              enabled={
+                canMention && (editorInteracted || mentionOpen || hasAgentChip)
+              }
+              onChange={handleAgentsChange}
+            />
+          )}
+          {suggestingEnabled && hasQueryClient && editable && editor && (
+            <DocMentionMenu
+              editor={editor}
+              artifactId={artifactId}
+              enabled={suggestingEnabled && editable}
+              canMention={canMention}
+              agents={liveAgents}
+              getSuggestingState={getSuggestingState}
+              keyHandlerRef={mentionKeyHandlerRef}
+              onOpenChange={setMentionOpen}
+            />
+          )}
         </div>
       </div>
       {showBottomBar && editor && (

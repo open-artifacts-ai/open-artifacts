@@ -3,6 +3,7 @@ import {
   applyRejectSuggestion,
   extractSuggestions,
   isSuggestionMark,
+  SMART_CHIP_NODE,
   SUGGESTION_DELETE_MARK,
   SUGGESTION_INSERT_MARK,
   type SuggestionAuthorKind,
@@ -236,9 +237,29 @@ function applySuggestReplace(
     const slices: {
       from: number;
       to: number;
-      action: "delete" | "markDelete" | "skip";
+      action: "delete" | "markDelete" | "markChipDelete" | "skip";
+      chipAttrs?: Record<string, unknown>;
     }[] = [];
     doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name === SMART_CHIP_NODE) {
+        const sFrom = Math.max(from, pos);
+        const sTo = Math.min(to, pos + node.nodeSize);
+        if (sFrom >= sTo) return true;
+        const st = node.attrs.suggestionType;
+        if (st === "insert" && node.attrs.authorId === author.authorId) {
+          slices.push({ from: sFrom, to: sTo, action: "delete" });
+        } else if (st === "insert" || st === "delete") {
+          slices.push({ from: sFrom, to: sTo, action: "skip" });
+        } else {
+          slices.push({
+            from: sFrom,
+            to: sTo,
+            action: "markChipDelete",
+            chipAttrs: { ...node.attrs, suggestionType: "delete", ...attrs },
+          });
+        }
+        return true;
+      }
       if (!node.isText) return true;
       const sFrom = Math.max(from, pos);
       const sTo = Math.min(to, pos + node.nodeSize);
@@ -262,6 +283,8 @@ function applySuggestReplace(
       const s = slices[i];
       if (!s || s.action === "skip") continue;
       if (s.action === "delete") tr.delete(s.from, s.to);
+      else if (s.action === "markChipDelete" && s.chipAttrs)
+        tr.setNodeMarkup(s.from, undefined, s.chipAttrs);
       else tr.addMark(s.from, s.to, delMark);
     }
   }
@@ -319,6 +342,47 @@ function applySuggestDelete(
     const charTo = from;
     const $char = doc.resolve(charFrom);
     const node = $char.nodeAfter;
+    if (node?.type.name === SMART_CHIP_NODE) {
+      if (
+        node.attrs.suggestionType === "insert" &&
+        node.attrs.authorId === author.authorId
+      ) {
+        const tr = state.tr
+          .setMeta(SUGGESTION_TR_META, true)
+          .delete(charFrom, charTo);
+        tr.setSelection(TextSelection.create(tr.doc, charFrom));
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      }
+      if (node.attrs.suggestionType) {
+        view.dispatch(
+          state.tr
+            .setSelection(TextSelection.create(doc, charFrom))
+            .scrollIntoView(),
+        );
+        return true;
+      }
+      const reused = findReusableSuggestion(
+        view,
+        charFrom,
+        charTo,
+        author.authorId,
+      );
+      const tr = state.tr
+        .setMeta(SUGGESTION_TR_META, true)
+        .setNodeMarkup(charFrom, undefined, {
+          ...node.attrs,
+          suggestionType: "delete",
+          suggestionId: reused?.suggestionId ?? newId(),
+          authorId: author.authorId,
+          authorName: author.authorName,
+          authorKind: author.authorKind,
+          createdAt: reused?.createdAt ?? new Date().toISOString(),
+        });
+      tr.setSelection(TextSelection.create(tr.doc, charFrom));
+      view.dispatch(tr.scrollIntoView());
+      return true;
+    }
     if (!node?.isText) {
       view.dispatch(
         state.tr
@@ -373,6 +437,47 @@ function applySuggestDelete(
   const charFrom = from;
   const charTo = from + 1;
   const node = $pos.nodeAfter;
+  if (node?.type.name === SMART_CHIP_NODE) {
+    if (
+      node.attrs.suggestionType === "insert" &&
+      node.attrs.authorId === author.authorId
+    ) {
+      const tr = state.tr
+        .setMeta(SUGGESTION_TR_META, true)
+        .delete(charFrom, charTo);
+      tr.setSelection(TextSelection.create(tr.doc, charFrom));
+      view.dispatch(tr.scrollIntoView());
+      return true;
+    }
+    if (node.attrs.suggestionType) {
+      view.dispatch(
+        state.tr
+          .setSelection(TextSelection.create(doc, charTo))
+          .scrollIntoView(),
+      );
+      return true;
+    }
+    const reused = findReusableSuggestion(
+      view,
+      charFrom,
+      charTo,
+      author.authorId,
+    );
+    const tr = state.tr
+      .setMeta(SUGGESTION_TR_META, true)
+      .setNodeMarkup(charFrom, undefined, {
+        ...node.attrs,
+        suggestionType: "delete",
+        suggestionId: reused?.suggestionId ?? newId(),
+        authorId: author.authorId,
+        authorName: author.authorName,
+        authorKind: author.authorKind,
+        createdAt: reused?.createdAt ?? new Date().toISOString(),
+      });
+    tr.setSelection(TextSelection.create(tr.doc, charTo));
+    view.dispatch(tr.scrollIntoView());
+    return true;
+  }
   if (!node?.isText) {
     view.dispatch(
       state.tr.setSelection(TextSelection.create(doc, charTo)).scrollIntoView(),

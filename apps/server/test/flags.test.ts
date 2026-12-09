@@ -126,6 +126,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "docs.suggesting_and_ask_bar": false,
       "inbox.search_v2": false,
       "artifacts.inline_edit": false,
+      "library.header_v2": false,
     });
   });
 });
@@ -648,6 +649,7 @@ describe("GET /api/v1/me flags payload", () => {
       "docs.suggesting_and_ask_bar": false,
       "inbox.search_v2": false,
       "artifacts.inline_edit": false,
+      "library.header_v2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

@@ -795,6 +795,20 @@ export async function buildWorld(): Promise<World> {
         );
       return id;
     },
+    inboxFilterId: async (who) => {
+      const id = newId();
+      if (TRAITS[who].session) {
+        const at = new Date().toISOString();
+        await run(
+          "insert into inbox_saved_filters (id, user_id, name, query, position, created_at, updated_at) values (?, ?, 'Fixture', 'is:unread', 0, ?, ?)",
+          id,
+          u(who),
+          at,
+          at,
+        );
+      }
+      return id;
+    },
     email: async () => uniq("mx-invite"),
     successorId: async () => u("otherMember"),
     // #3313: the world's public html artifact, for a site put.

@@ -25,6 +25,12 @@ export const R = {
   inboxSearch: "/api/v1/inbox/search",
   /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
   inboxFacets: "/api/v1/inbox/facets",
+  /** GET -> InboxSavedFiltersResponse; POST InboxSavedFilterCreateBody -> 201 InboxSavedFilter (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilters: "/api/v1/me/inbox/filters",
+  /** PATCH InboxSavedFilterPatchBody -> 200 InboxSavedFilter; DELETE -> 204 (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilter: (id: string) => `/api/v1/me/inbox/filters/${seg(id)}`,
+  /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxBulk: "/api/v1/me/inbox/bulk",
   /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
   meDecisions: "/api/v1/me/decisions",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
