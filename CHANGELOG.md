@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.383.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.0...v0.383.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **recall:** tune RECALL_MIN_SCORE to 0.65 from staging measurements ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#4158](https://github.com/open-artifacts-ai/open-artifacts/issues/4158)) ([0451d83](https://github.com/open-artifacts-ai/open-artifacts/commit/0451d839bacfba2ec5a83956f352f1a794e594be))
+
 ## [0.383.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.1...v0.383.0) (2026-12-09)
 
 
