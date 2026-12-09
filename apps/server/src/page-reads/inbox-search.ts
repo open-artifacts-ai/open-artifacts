@@ -608,7 +608,7 @@ export async function readInboxBulkTargetsByArtifact(
             ...(opts.action === "snooze"
               ? [artifactAsks.askedAt]
               : [
-                  sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId}) then 1 else 0 end asc`,
+                  sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${nowMs}) then 1 else 0 end asc`,
                   desc(artifactAsks.askedAt),
                 ]),
           )
@@ -667,7 +667,7 @@ export async function readInboxBulkTargetsByArtifact(
         ...(opts.action === "snooze"
           ? [desc(inboxItems.createdAt), desc(inboxItems.id)]
           : [
-              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id}) then 1 else 0 end asc`,
+              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs}) then 1 else 0 end asc`,
               desc(inboxItems.createdAt),
               desc(inboxItems.id),
             ]),

@@ -1710,6 +1710,125 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     ).toBe(true);
   });
 
+  it("artifact mute_source (muteKind: agent) treats expired-snooze asks as active so 50 newer still-snoozed asks cannot displace a returned-from-snooze ask's agent", async () => {
+    const expUser = await mk("s2-mute-exp50");
+    const expPage = await mkPage(
+      expUser,
+      "50 Newer Snoozed Asks + Expired-Snooze Ask",
+    );
+    const now = Date.now();
+    const stillSnoozedUntilMs = now + 4 * 3_600_000;
+    const expiredSnoozeUntilMs = now - 60_000;
+
+    const stillSnoozedAgentId = `ag-stillsnz-${tag}`;
+    const returnedAgentId = `ag-returned-${tag}`;
+
+    const mkAskerJson = (identityId: string, name: string) =>
+      JSON.stringify({
+        kind: "user",
+        ref: alice.userId,
+        name: "Alice",
+        agent: {
+          name,
+          version: null,
+          identity: {
+            identityId,
+            namespace: "ns",
+            kind: "claude-code",
+            name,
+          },
+        },
+      });
+
+    // Seed 50 NEWER asks that are STILL snoozed (until > now)
+    const stillSnoozedAskerJson = mkAskerJson(
+      stillSnoozedAgentId,
+      "Still Snoozed Bot",
+    );
+    for (let i = 0; i < INBOX_BULK_MAX_ITEMS; i++) {
+      const cid = `muteexp_snz_${tag}_${String(i).padStart(2, "0")}`;
+      await E.DB.prepare(
+        `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+         values (?1, ?2, ?3, ?4, 1, 0, ?5, ?6, ?7)`,
+      )
+        .bind(
+          expPage,
+          `thr_${cid}`,
+          cid,
+          expUser.userId,
+          `Newer still-snoozed ask #${i}`,
+          stillSnoozedAskerJson,
+          new Date(now - (INBOX_BULK_MAX_ITEMS - i) * 1000).toISOString(),
+        )
+        .run();
+      await E.DB.prepare(
+        "insert into inbox_later (user_id, item_id, until, used, created_at) values (?1, ?2, ?3, 1, ?4)",
+      )
+        .bind(expUser.userId, `ask:${cid}`, stillSnoozedUntilMs, now - 5000)
+        .run();
+    }
+
+    // Seed 1 OLDER ask whose snooze has EXPIRED (until < now) — it has returned to active Needs-you
+    const returnedCid = `muteexp_ret_${tag}`;
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+       values (?1, ?2, ?3, ?4, 1, 0, ?5, ?6, ?7)`,
+    )
+      .bind(
+        expPage,
+        `thr_${returnedCid}`,
+        returnedCid,
+        expUser.userId,
+        "Older returned-from-snooze ask",
+        mkAskerJson(returnedAgentId, "Returned Bot"),
+        new Date(now - 500_000).toISOString(),
+      )
+      .run();
+    await E.DB.prepare(
+      "insert into inbox_later (user_id, item_id, until, used, created_at) values (?1, ?2, ?3, 1, ?4)",
+    )
+      .bind(
+        expUser.userId,
+        `ask:${returnedCid}`,
+        expiredSnoozeUntilMs,
+        now - 600_000,
+      )
+      .run();
+
+    // Artifact-wide mute_source (muteKind: "agent") MUST rank the expired-snooze ask ahead of the 50 newer still-snoozed asks and mute returnedAgentId
+    const muteRes = await api(
+      app,
+      R.inboxBulk,
+      expUser.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "mute_source",
+          muteKind: "agent",
+          artifactId: expPage,
+        },
+      },
+      E_ON,
+    );
+    expect(muteRes.status).toBe(200);
+    const muteBody = InboxBulkResponseSchema.parse(await muteRes.json());
+    expect(muteBody.ok).toBe(true);
+    expect(muteBody.action).toBe("mute_source");
+    expect(muteBody.updated).toBe(2);
+
+    const mutesAfter = await listMutes(E_ON, expUser.member);
+    expect(
+      mutesAfter.items.some(
+        (m) => m.kind === "agent" && m.id === returnedAgentId,
+      ),
+    ).toBe(true);
+    expect(
+      mutesAfter.items.some(
+        (m) => m.kind === "agent" && m.id === stillSnoozedAgentId,
+      ),
+    ).toBe(true);
+  });
+
   it("formats multi-day snooze dates accurately without labeling next_week or +5d timestamps as 'tomorrow'", () => {
     // Wednesday 2026-12-09 15:00 UTC (10:00 America/New_York)
     const wed = Date.UTC(2026, 11, 9, 15, 0);
