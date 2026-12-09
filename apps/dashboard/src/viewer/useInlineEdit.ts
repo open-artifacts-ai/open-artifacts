@@ -53,6 +53,7 @@ function isSingleLeafMarkdownLocator(
   return (
     locator.kind === "markdown_block" &&
     locator.line !== undefined &&
+    Boolean(locator.blockKind) &&
     locator.blockKind !== "table_cell"
   );
 }
@@ -102,11 +103,12 @@ function nextAnonKey(
  * - Drops no-op entries where `afterText === beforeText`.
  * - Coalesces when both patches share the same explicit `leafId`, OR when a
  *   whole-element HTML locator (`oa_id` / `element_path` without `occurrence`)
- *   or single-leaf Markdown block (`markdown_block` with `line` and
- *   `blockKind !== "table_cell"`) chains cleanly (`prev.afterText === next.beforeText`).
- *   NEVER collides or coalesces distinct `table_cell` patches when `leafId` is
- *   absent (including same-row cells that both carry `occurrence: 0` for
- *   different `beforeText`).
+ *   or explicit single-leaf Markdown block (`markdown_block` with `line`,
+ *   defined `blockKind`, and `blockKind !== "table_cell"`) chains cleanly
+ *   (`prev.afterText === next.beforeText`).
+ *   NEVER collides or coalesces distinct `table_cell` or omitted-`blockKind`
+ *   patches when `leafId` is absent (including same-row cells that both carry
+ *   `occurrence: 0` for different `beforeText`).
  */
 export function coalesceInlinePatches(
   target: Map<string, BridgeInlineEditPatch>,

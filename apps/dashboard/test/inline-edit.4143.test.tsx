@@ -719,6 +719,22 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
       { locator: cellLoc, beforeText: "Red", afterText: "Pink" },
       { locator: cellLoc, beforeText: "Blue", afterText: "Navy" },
     ]);
+
+    // Line-only Markdown patches with omitted blockKind and absent leafId (Codex v5):
+    // e.g. table row `| Alpha | Beta |` edits Alpha -> Beta + Beta -> Gamma MUST stay TWO distinct patches!
+    const lineOnlyLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+    };
+    const lineOnlyMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(lineOnlyMap, [
+      { locator: lineOnlyLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: lineOnlyLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
+    expect(Array.from(lineOnlyMap.values())).toEqual([
+      { locator: lineOnlyLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: lineOnlyLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
   });
 
   it("preserves pending edits and shows the conflict banner when a remote version arrives during debounce", async () => {
