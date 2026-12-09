@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.381.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.380.1...v0.381.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** add MCP move_artifact_folder with access preview and Ask-card confirmation ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#4133](https://github.com/open-artifacts-ai/open-artifacts/issues/4133)) ([48392b9](https://github.com/open-artifacts-ai/open-artifacts/commit/48392b9d09747452a4f457a67cac5b52e7eb9da1))
+
 ## [0.380.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.380.0...v0.380.1) (2026-12-09)
 
 
