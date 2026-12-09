@@ -588,12 +588,12 @@ export async function readInboxBulkTargetsByArtifact(
               isNotNull(artifactAsks.question),
               isNotNull(artifactAsks.asker),
               isNotNull(artifactAsks.askedAt),
+              opts.action === "snooze"
+                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
+                : undefined,
             ),
           )
-          .orderBy(
-            sql`exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`,
-            artifactAsks.askedAt,
-          )
+          .orderBy(artifactAsks.askedAt)
           .limit(limit)
       : Promise.resolve([]),
     opts.action === "snooze"
@@ -609,6 +609,7 @@ export async function readInboxBulkTargetsByArtifact(
               eq(heldRequests.receiverId, who.user.id),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
+              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id})`,
             ),
           )
           .orderBy(heldRequests.lastAt)
@@ -629,7 +630,11 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           ...(opts.action === "snooze"
-            ? [eq(inboxItems.level, "needs_you"), isNull(inboxItems.readAt)]
+            ? [
+                eq(inboxItems.level, "needs_you"),
+                isNull(inboxItems.readAt),
+                sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
+              ]
             : [inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])]),
         ),
       )

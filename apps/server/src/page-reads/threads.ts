@@ -1,6 +1,6 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
-import { and, eq } from "drizzle-orm";
-import { artifactAsks, artifacts } from "../db/schema.js";
+import { and, eq, isNull } from "drizzle-orm";
+import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type {
@@ -12,11 +12,12 @@ import type {
 } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
+import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
-import { recheck } from "./guard.js";
+import { callerShareOn, readableSql, recheck, sameUserSql } from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
-import { sealedArtifactIds } from "./sealed.js";
+import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
@@ -262,7 +263,8 @@ export type InboxSnoozeAskNoticeTarget = {
 export async function readInboxAskForSnoozeNotice(
   env: Env,
   who: Extract<RequestCaller, { kind: "user" }>,
-  commentId: string,
+  ask: { artifactId: string; threadId: string; commentId: string },
+  opts?: { excludeMemory?: boolean },
 ): Promise<InboxSnoozeAskNoticeTarget | null> {
   requestCallerOf(who);
   const rows = await pageDb(env)
@@ -273,24 +275,44 @@ export async function readInboxAskForSnoozeNotice(
     })
     .from(artifactAsks)
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
     .where(
       and(
-        eq(artifactAsks.commentId, commentId),
+        eq(artifactAsks.artifactId, ask.artifactId),
+        eq(artifactAsks.threadId, ask.threadId),
+        eq(artifactAsks.commentId, ask.commentId),
         eq(artifactAsks.addressee, who.user.id),
+        eq(artifactAsks.open, 1),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.comments, 1),
+        readableSql(who),
+        listFilterSql(who, "all"),
+        sameUserSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
     .limit(1);
   const row = rows[0];
   if (!row) return null;
-  const t = await runtimeStub(env, row.artifactId).commentsGet(row.threadId);
-  const c = t.comments.find((x) => x.id === commentId);
-  if (c?.author.kind !== "user" || !c.author.agent) return null;
-  return {
-    artifactId: row.artifactId,
-    threadId: row.threadId,
-    commentId,
-    version: Math.max(1, row.version),
-    author: c.author,
-    createdAt: c.createdAt,
-  };
+  try {
+    await recheck(env, row.artifactId, who);
+    const t = await storeCall(() =>
+      runtimeStub(env, row.artifactId).commentsGet(row.threadId),
+    );
+    await recheck(env, row.artifactId, who);
+    const c = t.comments.find((x) => x.id === ask.commentId);
+    if (c?.author.kind !== "user" || !c.author.agent) return null;
+    return {
+      artifactId: row.artifactId,
+      threadId: row.threadId,
+      commentId: ask.commentId,
+      version: Math.max(1, row.version),
+      author: c.author,
+      createdAt: c.createdAt,
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return null;
+    throw err;
+  }
 }

@@ -24,6 +24,7 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
 import { notifyAskLater } from "./comment-agents.js";
 import { askingAddress } from "./comments.js";
+import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
 import { laterUntil, laterWhen, recordLater } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
@@ -120,11 +121,12 @@ function laterKeyOf(target: InboxBulkTarget): string | null {
 async function notifySnoozedAsk(
   env: Env,
   who: MeCaller,
-  commentId: string,
+  ask: { artifactId: string; threadId: string; commentId: string },
   at: { until: number; when: string },
+  opts?: { excludeMemory?: boolean },
 ): Promise<void> {
   try {
-    const target = await readInboxAskForSnoozeNotice(env, who, commentId);
+    const target = await readInboxAskForSnoozeNotice(env, who, ask, opts);
     if (!target) return;
     await notifyAskLater(
       env,
@@ -216,6 +218,7 @@ export async function bulkTriageInbox(
       untilMs: snoozeUntilMs,
       zone: snoozeZone,
       nowMs,
+      excludeMemory: opts?.excludeMemory,
     });
   }
 
@@ -229,23 +232,32 @@ export async function bulkTriageInbox(
   if (body.action === "read" || body.action === "done") {
     const seen = new Set<string>();
     const targets: InboxBulkTarget[] = [];
-    const awayIds: string[] = [];
+    const requestedAwayIds: string[] = [];
     for (const id of requestedIds) {
       if (seen.has(id)) continue;
       seen.add(id);
       if (id.startsWith("away:")) {
-        awayIds.push(id);
+        requestedAwayIds.push(id);
         continue;
       }
       const t = resolvedMap.get(id);
       if (t) targets.push(t);
+    }
+    const validAwayIds: string[] = [];
+    if (requestedAwayIds.length > 0) {
+      const currentAway = await awayItem(env, who, nowMs, {
+        excludeMemory: opts?.excludeMemory,
+      });
+      if (currentAway && requestedAwayIds.includes(currentAway.id)) {
+        validAwayIds.push(currentAway.id);
+      }
     }
     const result = await applyReadOrDone(
       env,
       who,
       body.action,
       targets,
-      awayIds,
+      validAwayIds,
     );
     return {
       ok: true,
@@ -268,6 +280,7 @@ export async function bulkTriageInbox(
       untilMs: snoozeUntilMs,
       zone: snoozeZone,
       nowMs,
+      excludeMemory: opts?.excludeMemory,
     });
   }
 
@@ -323,7 +336,7 @@ async function applySnooze(
   who: MeCaller,
   targets: readonly InboxBulkTarget[],
   totalRequested: number,
-  at: { untilMs: number; zone: string; nowMs: number },
+  at: { untilMs: number; zone: string; nowMs: number; excludeMemory?: boolean },
 ): Promise<InboxBulkResponse> {
   let updated = 0;
   const when = laterWhen(at.untilMs, at.nowMs, at.zone);
@@ -356,10 +369,20 @@ async function applySnooze(
 
     updated += 1;
     if (t.kind === "ask") {
-      await notifySnoozedAsk(env, who, t.commentId, {
-        until: at.untilMs,
-        when,
-      });
+      await notifySnoozedAsk(
+        env,
+        who,
+        {
+          artifactId: t.artifactId,
+          threadId: t.threadId,
+          commentId: t.commentId,
+        },
+        {
+          until: at.untilMs,
+          when,
+        },
+        { excludeMemory: at.excludeMemory },
+      );
     }
   }
 
