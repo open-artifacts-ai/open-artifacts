@@ -18,6 +18,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -175,6 +176,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     await seedTarget(art, "c1", "k1");
 
     const hub = await hubOf(m.userId);
@@ -220,6 +222,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     await seedTarget(art, "c1", "k1");
 
     const hub = await hubOf(m.userId);
@@ -264,6 +267,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     await seedTarget(art, "c1", "k1");
 
     const hub = await hubOf(m.userId);
@@ -296,6 +300,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     const hub = await hubOf(m.userId);
     const laterNotice: BusNotice = {
       id: newId(),
@@ -334,6 +339,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     const sharedKey = `${art}:t1:comment`;
     await seedTarget(art, "c1", "k1");
     await seedTarget(art, "c2", "k2");
@@ -390,6 +396,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     await seedTarget(art, "c1", "k1");
 
     const hub = await hubOf(m.userId);
@@ -425,6 +432,7 @@ describe("half-open socket notice replay (#3514)", () => {
 
     const first = await connectAgent(mach.token, namespace, ref, agentName);
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     const sharedKey = `${art}:t1:comment`;
     await seedTarget(art, "c1", "k1");
     await seedTarget(art, "c2", "k2");
@@ -504,6 +512,7 @@ describe("half-open socket notice replay (#3514)", () => {
     });
 
     const art = uniq("art");
+    await seedNoticeArtifact(art, m.userId);
     const sharedKey = `${art}:t1:comment`;
     await seedTarget(art, "c1", "k1");
     await seedTarget(art, "c2", "k2");

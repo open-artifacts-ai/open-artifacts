@@ -5,6 +5,7 @@ import {
   ArtifactEventSchema,
   type ArtifactSummary,
   type AskSlot,
+  COMMENT_BODY_MAX,
   type CommentList,
   type CommentThread,
   type HeldList,
@@ -27,6 +28,7 @@ import { listHeld, recordHolds } from "../src/services/agent-requests.js";
 import { publish } from "../src/services/artifacts.js";
 import { installDelivery } from "../src/services/bus-delivery.js";
 import { askerAgents } from "../src/services/comment-agents.js";
+import { formatMovePreviewBody } from "../src/services/folder-move-confirm.js";
 import {
   follow,
   notifyChanged,
@@ -1358,8 +1360,9 @@ describe("Security hardening regressions (#4201)", () => {
     expect(withdrawnComment?.ask?.withdrawn).toBeDefined();
     expect(withdrawnComment?.ask?.withdrawn?.replacedBy).toBeUndefined();
 
-    // Comment picture on private/authenticated page serves Cache-Control: private, no-store,
-    // while anonymous public picture preserves private, max-age=300.
+    // Comment pictures ALWAYS serve Cache-Control: private, no-store (including
+    // anonymous public reads) so a browser cannot reuse cached bytes after a page
+    // goes private or comments turn off (#4201).
     const privPic = await uploadPicture(homeA, owner, "comment");
     expect(
       (
@@ -1387,9 +1390,7 @@ describe("Security hardening regressions (#4201)", () => {
     ).toBe(201);
     const anonPicRes = await api(app, R.commentPicture(pubId, pubPic), null);
     expect(anonPicRes.status).toBe(200);
-    expect(anonPicRes.headers.get("cache-control")).toBe(
-      "private, max-age=300",
-    );
+    expect(anonPicRes.headers.get("cache-control")).toBe("private, no-store");
   });
 
   it("7. turning comments OFF hides prior comment excerpts in inbox/search and stops queued comment pushes", async () => {
@@ -1586,5 +1587,267 @@ describe("Security hardening regressions (#4201)", () => {
       gained: { people: 0, pages: 0 },
       lost: { people: 1, pages: 1 },
     });
+  });
+
+  it("11. publish with comments off and PATCH comments:'off' both close runtime event sockets synchronously", async () => {
+    // (a) Publishing a new version with comments: "off" closes existing event sockets.
+    const idPub = await pub({ visibility: "private", comments: "everyone" });
+    await share(idPub, memberCommenter.email, "commenter");
+    const sockPub = await openEvents(idPub, memberCommenter);
+    expect((await sockPub.next()).type).toBe("hello");
+    const closedPub = new Promise<void>((resolve) =>
+      sockPub.ws.addEventListener("close", () => resolve(), { once: true }),
+    );
+    await publish(
+      E,
+      owner.member,
+      {
+        id: idPub,
+        format: "html",
+        content: "<p>v2 with comments off</p>",
+        comments: "off",
+      } as never,
+      null,
+      undefined,
+      "version",
+    );
+    await closedPub;
+
+    // (b) PATCH with comments: "off" (string form) closes existing event sockets.
+    const idPatch = await pub({ visibility: "private", comments: "everyone" });
+    await share(idPatch, memberCommenter.email, "commenter");
+    const sockPatch = await openEvents(idPatch, memberCommenter);
+    expect((await sockPatch.next()).type).toBe("hello");
+    const closedPatch = new Promise<void>((resolve) =>
+      sockPatch.ws.addEventListener("close", () => resolve(), { once: true }),
+    );
+    const patchRes = await api(app, R.artifact(idPatch), owner.cookie, {
+      method: "PATCH",
+      body: { comments: "off" },
+    });
+    expect(patchRes.status).toBe(200);
+    await closedPatch;
+  });
+
+  it("12. event socket reconnecting while comments are OFF is not subscribed to ~ev:cmt comment events", async () => {
+    const id = await pub({ visibility: "private", comments: "off" });
+    await share(id, memberCommenter.email, "commenter");
+
+    const sock = await openEvents(id, memberCommenter);
+    expect((await sock.next()).type).toBe("hello");
+
+    // Turn comments back on (does not close existing sockets), post a comment
+    // so broadcastComments() runs on ~ev:cmt sockets, then publish v2 so a
+    // version event is sent to all ~ev sockets. `sock` must see version directly
+    // and never any comments frame because it connected while comments were OFF.
+    expect(
+      (
+        await api(app, R.artifact(id), owner.cookie, {
+          method: "PATCH",
+          body: { comments: "everyone" },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await postComment(id, owner, "Comment after connect")).status).toBe(
+      201,
+    );
+    expect(
+      (
+        await api(app, R.versions(id), owner.cookie, {
+          method: "POST",
+          body: { title: "v2", format: "html", content: "<p>v2</p>" },
+        })
+      ).status,
+    ).toBe(201);
+    const next = await sock.next();
+    expect(next.type).toBe("version");
+    expect(sock.frames.some((f) => f.type === "comments")).toBe(false);
+    sock.ws.close();
+  });
+
+  it("13. inbox mute by identity ID refuses historical ask/inbox-item agent-name lookup after losing comments.read or comments off", async () => {
+    const id = await pub({ visibility: "private", comments: "everyone" });
+    const user = await mk("mute-leak", "member");
+    await share(id, user.email, "commenter");
+
+    const askIdentity = `idn-ask-${newId()}`;
+    const itemIdentity = `idn-item-${newId()}`;
+    const now = Date.now();
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+       values (?, ?, ?, ?, 1, 0, 'Proceed?', ?, ?)`,
+    )
+      .bind(
+        id,
+        `th-${newId()}`,
+        `cm-${newId()}`,
+        user.userId,
+        JSON.stringify({
+          kind: "user",
+          ref: owner.userId,
+          agent: {
+            name: "SecretAskAgent",
+            via: null,
+            identity: {
+              identityId: askIdentity,
+              name: "SecretAskAgent",
+              kind: "claude",
+            },
+          },
+        }),
+        new Date(now).toISOString(),
+      )
+      .run();
+    await E.DB.prepare(
+      `insert into inbox_items (id, user_id, kind, level, key, artifact_id, actor, excerpt, created_at)
+       values (?, ?, 'comment', 'update', ?, ?, ?, 'hi', ?)`,
+    )
+      .bind(
+        newId(),
+        user.userId,
+        `comment:${newId()}`,
+        id,
+        JSON.stringify({
+          kind: "user",
+          ref: owner.userId,
+          agent: {
+            name: "SecretInboxAgent",
+            via: null,
+            identity: {
+              identityId: itemIdentity,
+              name: "SecretInboxAgent",
+              kind: "claude",
+            },
+          },
+        }),
+        now,
+      )
+      .run();
+
+    // Downgrade to Viewer -> muting by identity ID must return 404 (no agent-name oracle).
+    expect((await share(id, user.email, "viewer")).status).toBe(200);
+    expect(
+      (
+        await api(app, R.meInboxMutes, user.cookie, {
+          method: "POST",
+          body: { kind: "agent", id: askIdentity },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await api(app, R.meInboxMutes, user.cookie, {
+          method: "POST",
+          body: { kind: "agent", id: itemIdentity },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Restore Commenter, then turn comments OFF -> must still return 404.
+    expect((await share(id, user.email, "commenter")).status).toBe(200);
+    expect(
+      (
+        await api(app, R.artifact(id), owner.cookie, {
+          method: "PATCH",
+          body: { comments: "off" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(app, R.meInboxMutes, user.cookie, {
+          method: "POST",
+          body: { kind: "agent", id: askIdentity },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await api(app, R.meInboxMutes, user.cookie, {
+          method: "POST",
+          body: { kind: "agent", id: itemIdentity },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Turn comments back ON -> Commenter can now mute and resolve the agent name.
+    expect(
+      (
+        await api(app, R.artifact(id), owner.cookie, {
+          method: "PATCH",
+          body: { comments: "everyone" },
+        })
+      ).status,
+    ).toBe(200);
+    const okRes = await api(app, R.meInboxMutes, user.cookie, {
+      method: "POST",
+      body: { kind: "agent", id: askIdentity },
+    });
+    expect(okRes.status).toBe(200);
+    expect(((await okRes.json()) as { name: string }).name).toBe(
+      "SecretAskAgent",
+    );
+  });
+
+  it("14. long move preview never drops commentReadChanges when truncating to COMMENT_BODY_MAX", () => {
+    const gained = Array.from({ length: 120 }, (_, i) => ({
+      email: `gained-person-${String(i).padStart(3, "0")}@example-long-domain.test`,
+      name: `Gained Person Number ${i} With Very Long Display Name`,
+      role: "editor" as const,
+      pages: 10,
+      folders: 2,
+    }));
+    const roleChanges = Array.from({ length: 80 }, (_, i) => ({
+      email: `shifted-person-${String(i).padStart(3, "0")}@example-long-domain.test`,
+      name: `Shifted Person Number ${i} With Very Long Display Name`,
+      from: "viewer" as const,
+      to: "editor" as const,
+      pages: 10,
+      folders: 2,
+    }));
+    const lost = Array.from({ length: 80 }, (_, i) => ({
+      email: `lost-person-${String(i).padStart(3, "0")}@example-long-domain.test`,
+      name: `Lost Person Number ${i} With Very Long Display Name`,
+      pages: 10,
+      folders: 2,
+    }));
+
+    const body = formatMovePreviewBody({
+      kind: "folder",
+      itemLabel: "Quarterly Architecture Reviews",
+      fromLabel: "Restricted Folder",
+      toLabel: "Shared Engineering Folder",
+      preview: {
+        preview: true,
+        confirmToken: "tok",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        gains: [
+          { role: "editor", people: gained.length, pages: 10, folders: 2 },
+        ],
+        losses: { people: lost.length, pages: 10, folders: 2 },
+        roleChanges: [
+          {
+            from: "viewer",
+            to: "editor",
+            people: roleChanges.length,
+            pages: 10,
+            folders: 2,
+          },
+        ],
+        trashedOpens: { people: 0, pages: 0, folders: 0 },
+        publicLinksLost: { lost: false, pages: 0 },
+        commentReadChanges: {
+          gained: { people: 3, pages: 4 },
+          lost: { people: 2, pages: 1 },
+        },
+      },
+      accessChanges: { gained, roleChanges, lost },
+    });
+
+    expect(body.length).toBeLessThanOrEqual(COMMENT_BODY_MAX);
+    expect(body).toContain(
+      "3 people will gain comment read access on 4 pages.",
+    );
+    expect(body).toContain("2 people will lose comment read access on 1 page.");
   });
 });

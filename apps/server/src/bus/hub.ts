@@ -71,6 +71,15 @@ import {
   NOTICE_SENDER,
   roleCardPath,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
+import {
+  accessCtx,
+  accessLevel,
+  type Caller,
+  callerOf,
+  capOfCaller,
+} from "../auth/authz.js";
+import { can } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -108,6 +117,7 @@ import {
   queuePermissionPush,
   queueRolePush,
 } from "../services/push.js";
+import { getUser } from "../services/users.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, iso, validAgents } from "./dto.js";
@@ -4528,6 +4538,48 @@ function noticeMetaOf(n: BusNotice): string | null {
   return meta.success ? JSON.stringify(meta.data) : null;
 }
 
+/** #4201: notice kinds whose replay requires live comments.read and page comments enabled. */
+const COMMENT_NOTICE_KINDS: ReadonlySet<string> = new Set([
+  "comment",
+  "commented",
+  "ask_answered",
+  "ask_later",
+  "ask_weighed_in",
+  "ask_passed",
+]);
+
+type NoticeAuthzCache = {
+  userLoaded: boolean;
+  caller: Caller | null;
+  access: Map<string, Awaited<ReturnType<typeof accessLevel>>>;
+};
+
+/**
+ * #4201: returns the artifact id (or "" to fail closed) when a queued notice
+ * belongs to comments/asks and must pass live comments.read + comments === 1
+ * before replay; null for non-comment notices (e.g. version changed, github).
+ */
+function commentNoticeTarget(
+  r: NoticeRow,
+): { artifactId: string; kind: string | null } | null {
+  const meta = parseNoticeMeta(r.meta);
+  if (meta) {
+    if (!COMMENT_NOTICE_KINDS.has(meta.kind)) return null;
+    return { artifactId: meta.artifact_id ?? "", kind: meta.kind };
+  }
+  if (r.ack) {
+    try {
+      const t = JSON.parse(r.ack) as { a?: unknown };
+      if (typeof t?.a === "string") return { artifactId: t.a, kind: null };
+    } catch {
+      return { artifactId: "", kind: null };
+    }
+    return { artifactId: "", kind: null };
+  }
+  if (r.foldRef) return { artifactId: r.foldRef, kind: null };
+  return null;
+}
+
 /** #2768: the stored meta, or undefined when absent or malformed (never a throw). */
 function parseNoticeMeta(s: string | null): NoticeMeta | undefined {
   if (!s) return undefined;
@@ -4956,11 +5008,11 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** #3389: applies live rename frames, roster notices, follow rekeys and role moves after a role write. */
-  #afterRoleEffects(
+  async #afterRoleEffects(
     effects: PutRoleEffects | undefined,
     moved: RoleMove | null,
     roleId?: string,
-  ): void {
+  ): Promise<void> {
     if (effects) {
       for (const t of effects.arms) this.#arm(t);
       for (const rn of effects.renames) {
@@ -4987,8 +5039,9 @@ export class BusHub extends DurableObject<Env> {
         }
       }
     }
-    if (moved !== null) this.#roleMoved(moved, effects?.followMove ?? null);
-    else if (roleId) this.#wakeRoleNotices(roleId);
+    if (moved !== null)
+      await this.#roleMoved(moved, effects?.followMove ?? null);
+    else if (roleId) await this.#wakeRoleNotices(roleId);
   }
 
   /** #3524: drops queued browser pushes for proposals closed by a role change. */
@@ -5028,7 +5081,11 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     if (agentId !== null) this.#noteNamed();
     await this.#dropRolePushes(r.effects?.closedProposals);
-    this.#afterRoleEffects(r.effects, r.moved, agentId ? r.role.id : undefined);
+    await this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      agentId ? r.role.id : undefined,
+    );
     const { effects: _, ...out } = r;
     return out;
   }
@@ -5188,7 +5245,7 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     this.#noteNamed();
     await this.#dropRolePushes(r.effects?.closedProposals);
-    this.#afterRoleEffects(r.effects, r.moved, r.role.id);
+    await this.#afterRoleEffects(r.effects, r.moved, r.role.id);
     const { effects: _, ...out } = r;
     return out;
   }
@@ -5337,7 +5394,7 @@ export class BusHub extends DurableObject<Env> {
       }
     });
     await this.#dropRolePushes(effects.closedProposals);
-    this.#afterRoleEffects(effects, null);
+    await this.#afterRoleEffects(effects, null);
     return { ok: true, moved: null };
   }
 
@@ -5360,7 +5417,7 @@ export class BusHub extends DurableObject<Env> {
     );
     if (deleted) {
       await this.#dropRolePushes(effects.closedProposals);
-      this.#afterRoleEffects(effects, null);
+      await this.#afterRoleEffects(effects, null);
     }
     return deleted;
   }
@@ -7279,7 +7336,7 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
     if (r.proposal.action !== "clear") this.#noteNamed();
-    this.#afterRoleEffects(
+    await this.#afterRoleEffects(
       r.effects,
       r.moved,
       r.role?.agentId ? r.role.id : undefined,
@@ -7318,7 +7375,7 @@ export class BusHub extends DurableObject<Env> {
     ]);
     if (!r.ok) return r;
     if (r.proposal.action !== "clear") this.#noteNamed();
-    this.#afterRoleEffects(
+    await this.#afterRoleEffects(
       r.effects,
       r.moved,
       r.role?.agentId ? r.role.id : undefined,
@@ -7332,12 +7389,12 @@ export class BusHub extends DurableObject<Env> {
    * to follow while it held the role move to the new holder (its other
    * follows stay its own); its later notices forward via roleForward.
    */
-  #roleMoved(
+  async #roleMoved(
     m: RoleMove,
     followMove: PutRoleEffects["followMove"] = null,
-  ): void {
+  ): Promise<void> {
     logEvent("role_moved", {});
-    this.#wakeRoleNotices(m.roleId);
+    await this.#wakeRoleNotices(m.roleId);
     const move = followMove ?? {
       from: m.from,
       to: m.to,
@@ -7366,7 +7423,7 @@ export class BusHub extends DurableObject<Env> {
       );
   }
 
-  #wakeRoleNotices(roleId: string): void {
+  async #wakeRoleNotices(roleId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const row = one<{ namespace: string }>(
       sql,
@@ -7377,7 +7434,10 @@ export class BusHub extends DurableObject<Env> {
     if (!row) return;
     const agent = noticeRecipient(sql, row.namespace, roleNoticeName(roleId));
     const socket = agent && liveSocket(this.ctx, agent.machineId);
-    if (agent && socket) this.#flushNoticesFor(socket, agent);
+    if (agent && socket) {
+      await this.#flushNoticesFor(socket, agent);
+      await this.#commitArm();
+    }
   }
 
   /**
@@ -8496,11 +8556,15 @@ export class BusHub extends DurableObject<Env> {
         if (a) {
           // Its queued mail, then what it missed as a sender.
           this.#flush(ws, a);
-          this.#flushNoticesFor(ws, a);
+          const flushed = this.#trackNoticeFlush(
+            ws,
+            this.#flushNoticesFor(ws, a),
+          );
           if (this.#replay(a.id)) {
             this.#replayQueue.add(a.id);
             this.#arm(this.#now() + 1);
           }
+          return Promise.all([rekeyed, flushed]).then(() => this.#commitArm());
         }
         return rekeyed;
       }
@@ -8518,23 +8582,30 @@ export class BusHub extends DurableObject<Env> {
         return;
       }
       case "list":
-        if (sender)
-          sendFrame(
-            ws,
-            roster(
-              this.ctx,
-              sender,
-              f.id,
-              renameGated(ws),
-              this.#now(),
-              mailboxGated(ws),
-              linksGated(ws),
-              reachGated(ws),
-              waitingGated(ws),
-              waitingPermissionGated(ws),
-              hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
-            ),
-          );
+        if (sender) {
+          const sendRoster = () => {
+            if (ws.readyState !== OPEN) return;
+            sendFrame(
+              ws,
+              roster(
+                this.ctx,
+                sender,
+                f.id,
+                renameGated(ws),
+                this.#now(),
+                mailboxGated(ws),
+                linksGated(ws),
+                reachGated(ws),
+                waitingGated(ws),
+                waitingPermissionGated(ws),
+                hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
+              ),
+            );
+          };
+          const flushing = this.#noticeFlush.get(ws);
+          if (flushing) return flushing.then(sendRoster);
+          sendRoster();
+        }
         return;
       case "send":
         if (sender) this.#send(ws, f, sender);
@@ -11986,12 +12057,65 @@ export class BusHub extends DurableObject<Env> {
     return true;
   }
 
+  /** #4201: in-flight async notice flush per socket, so a subsequent `list` observes flushed state. */
+  #noticeFlush = new WeakMap<WebSocket, Promise<void>>();
+
+  #trackNoticeFlush(ws: WebSocket, p: Promise<void>): Promise<void> {
+    const prev = this.#noticeFlush.get(ws);
+    const chained = prev
+      ? prev.then(
+          () => p,
+          () => p,
+        )
+      : p;
+    this.#noticeFlush.set(ws, chained);
+    void chained.finally(() => {
+      if (this.#noticeFlush.get(ws) === chained) this.#noticeFlush.delete(ws);
+    });
+    return chained;
+  }
+
+  /**
+   * #4201: re-verifies live D1 authorization before replaying a queued
+   * comment or ask notice. Returns false if the hub owner lost comments.read,
+   * comments were disabled on the artifact, the artifact was deleted, or the
+   * member can no longer connect.
+   */
+  async #canReplayCommentNotice(
+    artifactId: string,
+    kind: string | null,
+    cache: NoticeAuthzCache,
+  ): Promise<boolean> {
+    if (!artifactId) return false;
+    const userId = this.#userId();
+    if (!userId) return false;
+    if (!cache.userLoaded) {
+      const user = await getUser(this.env, userId);
+      cache.caller = user && canConnect(user) ? callerOf(user) : null;
+      cache.userLoaded = true;
+    }
+    const caller = cache.caller;
+    if (!caller) return false;
+    if (kind === "commented" && capOfCaller(caller) != null) return false;
+    let access = cache.access.get(artifactId);
+    if (access === undefined && !cache.access.has(artifactId)) {
+      access = await accessLevel(this.env, caller, artifactId);
+      cache.access.set(artifactId, access);
+    }
+    return (
+      access !== null &&
+      access !== undefined &&
+      access.artifact.comments === 1 &&
+      can(access.level, "comments.read", accessCtx(caller, access))
+    );
+  }
+
   /**
    * Sends the waiting notices addressed to `agent` that are due, when it
    * has a live socket: the reconnect (agent_up) path, which also reaches
    * parked ones. Bounded by NOTICE_FLUSH_BATCH.
    */
-  #flushNoticesFor(ws: WebSocket, agent: AgentRow): void {
+  async #flushNoticesFor(ws: WebSocket, agent: AgentRow): Promise<void> {
     // A socket without the cap cannot decode a notice: leave them parked.
     if (!noticeGated(ws)) return;
     const sql = this.ctx.storage.sql;
@@ -12009,6 +12133,11 @@ export class BusHub extends DurableObject<Env> {
       now,
       NOTICE_FLUSH_BATCH,
     );
+    const authzCache: NoticeAuthzCache = {
+      userLoaded: false,
+      caller: null,
+      access: new Map(),
+    };
     for (const r of rows) {
       // The address resolves to this agent now, or the notice is not its.
       if (
@@ -12016,22 +12145,75 @@ export class BusHub extends DurableObject<Env> {
       )
         continue;
       if (this.#identityMismatch(r, agent)) continue;
+      let current = r;
+      const check = commentNoticeTarget(r);
+      if (check !== null) {
+        let allowed = false;
+        try {
+          allowed = await this.#canReplayCommentNotice(
+            check.artifactId,
+            check.kind,
+            authzCache,
+          );
+        } catch (e) {
+          logError("bus_notice_authz_failed", e);
+          continue;
+        }
+        const refreshed = one<NoticeRow>(
+          sql,
+          `select ${NOTICE_COLS} from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?`,
+          r.toNs,
+          r.toLname,
+          r.ckey,
+          r.id,
+        );
+        if (!refreshed) continue;
+        current = refreshed;
+        if (!allowed) {
+          this.#settleGone([current.ack, ...parseAcks(current.foldAcks)]);
+          sql.exec(
+            "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
+          );
+          logEvent("notice_dropped", { reason: "unauthorized" });
+          continue;
+        }
+        if (
+          ws.readyState !== OPEN ||
+          liveSocket(this.ctx, agent.machineId) !== ws
+        )
+          break;
+        if (
+          noticeRecipient(
+            sql,
+            current.toNs,
+            current.toLname,
+            current.toIdentity,
+          )?.id !== agent.id
+        )
+          continue;
+        if (this.#identityMismatch(current, agent)) continue;
+      }
       if (
         !this.#sendNotice(
           ws,
           agent,
-          noticeTextOf(r),
-          noticeSendAck(r),
-          r.meta,
-          r,
+          noticeTextOf(current),
+          noticeSendAck(current),
+          current.meta,
+          current,
         )
       )
         break;
       sql.exec(
-        "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
-        r.toNs,
-        r.toLname,
-        r.ckey,
+        "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+        current.toNs,
+        current.toLname,
+        current.ckey,
+        current.id,
       );
     }
     // A full batch: more may wait. Hand the rest to the alarm (it sends in
@@ -12054,7 +12236,7 @@ export class BusHub extends DurableObject<Env> {
    * the machine is offline (its agent_up sends them). True when the batch
    * was full.
    */
-  #sweepNotices(now: number): { more: boolean; paced: boolean } {
+  async #sweepNotices(now: number): Promise<{ more: boolean; paced: boolean }> {
     const sql = this.ctx.storage.sql;
     // #1828: an expired notice was never delivered: count it (ids and counts only).
     const expired = all<{
@@ -12108,6 +12290,11 @@ export class BusHub extends DurableObject<Env> {
       now,
       BATCH,
     );
+    const authzCache: NoticeAuthzCache = {
+      userLoaded: false,
+      caller: null,
+      access: new Map(),
+    };
     // Parking and dropping are cheap; only sends are paced (#1752).
     let sent = 0;
     let paced = false;
@@ -12116,8 +12303,61 @@ export class BusHub extends DurableObject<Env> {
         paced = true;
         break;
       }
-      const agent = noticeRecipient(sql, r.toNs, r.toLname, r.toIdentity);
-      if (agent && this.#identityMismatch(r, agent)) continue;
+      let current = r;
+      let agent = noticeRecipient(
+        sql,
+        current.toNs,
+        current.toLname,
+        current.toIdentity,
+      );
+      if (agent && this.#identityMismatch(current, agent)) continue;
+      if (!agent && !current.toLname.startsWith(":")) {
+        this.#dropHeld(current.toNs, current.toLname, current.ckey);
+        continue;
+      }
+      const check = commentNoticeTarget(current);
+      if (check !== null) {
+        let allowed = false;
+        try {
+          allowed = await this.#canReplayCommentNotice(
+            check.artifactId,
+            check.kind,
+            authzCache,
+          );
+        } catch (e) {
+          logError("bus_notice_authz_failed", e);
+          continue;
+        }
+        const refreshed = one<NoticeRow>(
+          sql,
+          `select ${NOTICE_COLS} from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?`,
+          r.toNs,
+          r.toLname,
+          r.ckey,
+          r.id,
+        );
+        if (!refreshed) continue;
+        current = refreshed;
+        if (!allowed) {
+          this.#settleGone([current.ack, ...parseAcks(current.foldAcks)]);
+          sql.exec(
+            "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
+          );
+          logEvent("notice_dropped", { reason: "unauthorized" });
+          continue;
+        }
+        agent = noticeRecipient(
+          sql,
+          current.toNs,
+          current.toLname,
+          current.toIdentity,
+        );
+        if (agent && this.#identityMismatch(current, agent)) continue;
+      }
       const live = agent && liveSocket(this.ctx, agent.machineId);
       const socket = live && noticeGated(live) ? live : null;
       if (
@@ -12126,40 +12366,42 @@ export class BusHub extends DurableObject<Env> {
         this.#sendNotice(
           socket,
           agent,
-          noticeTextOf(r),
-          noticeSendAck(r),
-          r.meta,
-          r,
+          noticeTextOf(current),
+          noticeSendAck(current),
+          current.meta,
+          current,
         )
       ) {
         sent++;
         sql.exec(
-          "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
-          r.toNs,
-          r.toLname,
-          r.ckey,
+          "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+          current.toNs,
+          current.toLname,
+          current.ckey,
+          current.id,
         );
-      } else if (agent || r.toLname.startsWith(":")) {
+      } else if (agent || current.toLname.startsWith(":")) {
         // A live socket that cannot read it: old-daemon share; none: offline.
         // A capable socket that refused the frame (#1752) is offline-like (1).
         const tooOld = live && !socket;
         const reason = tooOld
-          ? this.#oldHeldOver(r.toNs, r.toLname, r.ckey)
+          ? this.#oldHeldOver(current.toNs, current.toLname, current.ckey)
           : null;
         if (reason) {
-          this.#dropHeld(r.toNs, r.toLname, r.ckey);
+          this.#dropHeld(current.toNs, current.toLname, current.ckey);
           logEvent("notice_dropped", { reason });
         } else {
           sql.exec(
-            "update notices set parked = ? where to_ns = ? and to_lname = ? and ckey = ?",
+            "update notices set parked = ? where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
             tooOld ? 2 : 1,
-            r.toNs,
-            r.toLname,
-            r.ckey,
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
           );
         }
       } else {
-        this.#dropHeld(r.toNs, r.toLname, r.ckey);
+        this.#dropHeld(current.toNs, current.toLname, current.ckey);
       }
     }
     // A full step: the rest go out a pace later (#1752), not at once.
@@ -12303,7 +12545,7 @@ export class BusHub extends DurableObject<Env> {
     this.#statusChanged(statuses);
 
     // 5c. #1317: server notices due or expired.
-    const noticeSweep = this.#sweepNotices(now);
+    const noticeSweep = await this.#sweepNotices(now);
     if (noticeSweep.more) more = true;
 
     // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.

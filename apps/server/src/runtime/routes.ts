@@ -581,7 +581,9 @@ export function mountRuntime(app: AppType): void {
       await anonLimit(c, `ev:ip:${key}`, "connections");
       actor = `ip:${key}`;
     }
-    const canReadComments = can(r.level, "comments.read", accessCtx(who, r));
+    const canReadComments =
+      r.artifact.comments === 1 &&
+      can(r.level, "comments.read", accessCtx(who, r));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     return runtimeStub(c.env, artifactId).fetch(

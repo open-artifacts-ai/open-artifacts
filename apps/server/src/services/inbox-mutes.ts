@@ -87,26 +87,41 @@ export async function listMutes(
   };
 }
 
-/** The agent's name from an item the member has had, or null when none names it. */
+/** The agent's name from an item on a page where the member still has live comments.read and comments enabled, or null. */
 async function agentNameOn(
   env: Env,
-  userId: string,
+  user: Member,
   identityId: string,
 ): Promise<string | null> {
   const path = "$.agent.identity.identityId";
-  const row = await stmt(
+  const { results } = await stmt(
     env.DB,
-    `select name from (
-       select json_extract(asker, '$.agent.name') as name from artifact_asks
+    `select artifact_id as artifactId, name from (
+       select artifact_id, json_extract(asker, '$.agent.name') as name from artifact_asks
         where addressee = ?1 and json_extract(asker, ?3) = ?2
-       union all
-       select json_extract(actor, '$.agent.name') as name from inbox_items
+       union
+       select artifact_id, json_extract(actor, '$.agent.name') as name from inbox_items
         where user_id = ?1 and json_extract(actor, ?3) = ?2
-     ) limit 1`,
+     )`,
   )
-    .bind(userId, identityId, path)
-    .first<{ name: string | null }>();
-  return row ? (row.name ?? "") : null;
+    .bind(user.id, identityId, path)
+    .all<{ artifactId: string; name: string | null }>();
+  if (results.length === 0) return null;
+  const caller = callerOf(user);
+  const checked = new Map<string, boolean>();
+  for (const row of results) {
+    let ok = checked.get(row.artifactId);
+    if (ok === undefined) {
+      const access = await accessLevel(env, caller, row.artifactId);
+      ok =
+        access !== null &&
+        access.artifact.comments === 1 &&
+        can(access.level, "comments.read", accessCtx(caller, access));
+      checked.set(row.artifactId, ok);
+    }
+    if (ok) return row.name ?? "";
+  }
+  return null;
 }
 
 /** What a mute body names, resolved: the stored target and its name. Throws 404 for anything the caller can't see or doesn't own. */
@@ -152,7 +167,7 @@ async function muteTarget(
       throw new ApiError("not_found", "Not found");
     return { kind: "page", id: body.id, name: null };
   }
-  const name = await agentNameOn(env, user.id, body.id);
+  const name = await agentNameOn(env, user, body.id);
   if (name === null) throw new ApiError("not_found", "Not found");
   return { kind: "agent", id: body.id, name };
 }

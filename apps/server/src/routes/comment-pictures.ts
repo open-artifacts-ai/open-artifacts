@@ -24,7 +24,8 @@ import type { AppType } from "./index.js";
 const SERVED = {
   "x-content-type-options": "nosniff",
   "content-disposition": "inline",
-  "cache-control": "private, max-age=300",
+  // #4201: never allow browser cache reuse after a page goes private or comments turn off.
+  "cache-control": "private, no-store",
   "content-security-policy": "default-src 'none'",
 } as const;
 
@@ -73,7 +74,7 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
   });
 
   app.get(picture, async (c) => {
-    const { id, who, artifact } = chat
+    const { id, who } = chat
       ? await openChat(c)
       : await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
@@ -93,14 +94,10 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
       await hit.body.cancel().catch(() => {});
       throw e;
     }
-    // #4201: prevent post-downgrade browser cache reuse on authenticated or non-public pictures.
-    const noStore =
-      chat || c.var.user != null || artifact.visibility !== "public";
     return new Response(hit.body, {
       status: 200,
       headers: {
         ...SERVED,
-        ...(noStore ? { "cache-control": "private, no-store" } : {}),
         "content-type": hit.type,
         "content-length": String(hit.bytes),
       },

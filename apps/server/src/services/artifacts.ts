@@ -423,6 +423,7 @@ export async function publish(
   let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
+  const newComments = commentsSettingOf(input.comments);
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -557,7 +558,8 @@ export async function publish(
         (input.capabilities !== undefined &&
           JSON.stringify({ ...capabilities, ...input.capabilities }) !==
             JSON.stringify(capabilities)) ||
-        (dataWriters !== undefined && dataWriters !== prior.dataWriters);
+        (dataWriters !== undefined && dataWriters !== prior.dataWriters) ||
+        (newComments.comments === false && a.comments === 1);
     } else {
       if (mode === "version") throw notFound();
       const r = await db
@@ -714,7 +716,6 @@ export async function publish(
     input.visibility ??
     (create ? (await getSettings(env)).defaultVisibility : undefined);
   if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
-  const newComments = commentsSettingOf(input.comments);
 
   // Hosted billing: a free instance at its storage cap (off until set)
   // publishes nothing new; restores and renames never land here.
@@ -3010,7 +3011,7 @@ export async function patch(
     await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
-    (p.comments === false && a.comments === 1)
+    (cs.comments === false && a.comments === 1)
   ) {
     await closeRuntimeSockets(env, [id], "access changed");
   } else if (

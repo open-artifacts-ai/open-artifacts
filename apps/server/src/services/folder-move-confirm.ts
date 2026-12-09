@@ -120,8 +120,29 @@ export function formatMovePreviewBody(args: {
   const noun = kind === "artifact" ? "page" : "folder";
   const header = `Move ${noun} "${clip(itemLabel, 140)}" from ${clip(fromLabel, 160)} to ${clip(toLabel, 160)}.`;
 
+  // #4201: reserve budget for commentReadChanges up front so long access-change
+  // previews never truncate or drop comment-read widening/loss notices.
+  const commentReadBlocks: string[] = [];
+  if (preview.commentReadChanges) {
+    const { gained, lost } = preview.commentReadChanges;
+    if (gained.people > 0) {
+      commentReadBlocks.push(
+        `${gained.people} ${gained.people === 1 ? "person" : "people"} will gain comment read access on ${plural(gained.pages, "page")}.`,
+      );
+    }
+    if (lost.people > 0) {
+      commentReadBlocks.push(
+        `${lost.people} ${lost.people === 1 ? "person" : "people"} will lose comment read access on ${plural(lost.pages, "page")}.`,
+      );
+    }
+  }
+  const commentReadReserve = commentReadBlocks.reduce(
+    (sum, note) => sum + 2 + note.length,
+    0,
+  );
+
   const blocks: string[] = [header];
-  let remaining = COMMENT_BODY_MAX - header.length;
+  let remaining = COMMENT_BODY_MAX - header.length - commentReadReserve;
 
   const extraSections =
     (accessChanges.roleChanges.length > 0 ? 1 : 0) +
@@ -135,7 +156,10 @@ export function formatMovePreviewBody(args: {
     const gainBudget =
       extraSections === 0
         ? remaining - 2
-        : Math.max(300, Math.floor((remaining - 2) * 0.65));
+        : Math.min(
+            remaining - 2,
+            Math.max(300, Math.floor((remaining - 2) * 0.65)),
+          );
     const gainLines = accessChanges.gained.map(
       (g: AccessChangePersonGain) =>
         `- ${clip(formatPerson(g), 140)} — ${g.role}${scopeSuffix(kind, g.pages, g.folders)}`,
@@ -154,7 +178,10 @@ export function formatMovePreviewBody(args: {
   if (accessChanges.roleChanges.length > 0 && remaining > 80) {
     const shiftBudget =
       accessChanges.lost.length > 0
-        ? Math.max(160, Math.floor((remaining - 2) * 0.55))
+        ? Math.min(
+            remaining - 2,
+            Math.max(160, Math.floor((remaining - 2) * 0.55)),
+          )
         : remaining - 2;
     const shiftLines = accessChanges.roleChanges.map(
       (s: AccessChangePersonRoleShift) =>
@@ -187,22 +214,8 @@ export function formatMovePreviewBody(args: {
     }
   }
 
-  if (preview.commentReadChanges && remaining > 60) {
-    const { gained, lost } = preview.commentReadChanges;
-    if (gained.people > 0) {
-      const note = `${gained.people} ${gained.people === 1 ? "person" : "people"} will gain comment read access on ${plural(gained.pages, "page")}.`;
-      if (note.length + 2 <= remaining) {
-        blocks.push(note);
-        remaining -= 2 + note.length;
-      }
-    }
-    if (lost.people > 0) {
-      const note = `${lost.people} ${lost.people === 1 ? "person" : "people"} will lose comment read access on ${plural(lost.pages, "page")}.`;
-      if (note.length + 2 <= remaining) {
-        blocks.push(note);
-        remaining -= 2 + note.length;
-      }
-    }
+  for (const note of commentReadBlocks) {
+    blocks.push(note);
   }
 
   if (
