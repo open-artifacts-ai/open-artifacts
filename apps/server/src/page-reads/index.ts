@@ -108,10 +108,12 @@ export {
   clearInboxLaterKeys,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
+  markArtifactInboxUpdatesRead,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   readInboxDecisionActors,
   readInboxMentionRefs,
+  readInboxUnreadUpdatesPage,
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "./inbox-search.js";

@@ -1,5 +1,15 @@
 import { type InboxBulkAction, SHOWN_INBOX_KINDS } from "@oa/shared";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   artifactAsks,
   artifacts,
@@ -10,6 +20,7 @@ import {
   spaces,
 } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -741,5 +752,134 @@ export async function clearInboxLaterKeys(
         sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(unique)}))`,
       ),
     );
+  return r.meta.changes ?? 0;
+}
+
+const UNREAD_UPDATES_PAGE = 30;
+
+const encodeUnreadCursor = (createdAt: number, id: string): string =>
+  btoa(`${createdAt}:${id}`)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+const decodeUnreadCursor = (s: string): { at: number; id: string } => {
+  try {
+    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+    const i = raw.indexOf(":");
+    const at = Number(raw.slice(0, i));
+    const id = raw.slice(i + 1);
+    if (i > 0 && Number.isInteger(at) && id) return { at, id };
+  } catch {
+    // falls through
+  }
+  throw new ApiError("bad_request", "Invalid cursor");
+};
+
+/**
+ * One page of unread ACL-scoped update rows for `who` (newest first, capped at
+ * 30 per page with opaque cursor), used by the bell popover (`?unread=1`).
+ */
+export async function readInboxUnreadUpdatesPage(
+  env: Env,
+  who: UserCaller,
+  cursor: string | undefined,
+  opts?: ReadOpts,
+): Promise<{ rows: InboxSearchUpdateRow[]; next: string | null }> {
+  requestCallerOf(who);
+  const at = cursor ? decodeUnreadCursor(cursor) : null;
+  const rows = (await pageDb(env)
+    .select({
+      id: inboxItems.id,
+      kind: inboxItems.kind,
+      artifactId: inboxItems.artifactId,
+      title: artifacts.title,
+      threadId: inboxItems.threadId,
+      commentId: inboxItems.commentId,
+      actor: inboxItems.actor,
+      excerpt: inboxItems.excerpt,
+      agentName: inboxItems.agentName,
+      createdAt: inboxItems.createdAt,
+      readAt: inboxItems.readAt,
+    })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        eq(inboxItems.userId, who.user.id),
+        eq(inboxItems.level, "update"),
+        isNull(inboxItems.readAt),
+        isNull(artifacts.deletedAt),
+        inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+        at
+          ? or(
+              lt(inboxItems.createdAt, at.at),
+              and(eq(inboxItems.createdAt, at.at), lt(inboxItems.id, at.id)),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+    .limit(UNREAD_UPDATES_PAGE + 1)) as InboxSearchUpdateRow[];
+  const more = rows.length > UNREAD_UPDATES_PAGE;
+  const page = rows.slice(0, UNREAD_UPDATES_PAGE);
+  const last = page[page.length - 1];
+  return {
+    rows: page,
+    next: more && last ? encodeUnreadCursor(last.createdAt, last.id) : null,
+  };
+}
+
+/**
+ * Marks caller-owned unread `level = 'update'` inbox items for an artifact
+ * (optionally narrowed to specific thread IDs) as read. Never touches another
+ * user's rows or `needs_you` items. Returns how many rows changed.
+ */
+export async function markArtifactInboxUpdatesRead(
+  env: Env,
+  who: UserCaller,
+  target: {
+    artifactId: string;
+    threadId?: string;
+    threadIds?: readonly string[];
+  },
+): Promise<number> {
+  requestCallerOf(who);
+  const now = Date.now();
+  const db = pageDb(env);
+  const baseCond = and(
+    eq(inboxItems.userId, who.user.id),
+    eq(inboxItems.artifactId, target.artifactId),
+    eq(inboxItems.level, "update"),
+    isNull(inboxItems.readAt),
+  );
+  const threads =
+    target.threadId !== undefined || target.threadIds !== undefined
+      ? [
+          ...new Set([
+            ...(target.threadId ? [target.threadId] : []),
+            ...(target.threadIds ?? []),
+          ]),
+        ]
+      : null;
+  if (threads !== null) {
+    let n = 0;
+    for (let i = 0; i < threads.length; i += 50) {
+      const part = threads.slice(i, i + 50);
+      if (part.length === 0) continue;
+      const r = await db
+        .update(inboxItems)
+        .set({ readAt: now })
+        .where(and(baseCond, inArray(inboxItems.threadId, part)));
+      n += r.meta.changes ?? 0;
+    }
+    return n;
+  }
+  const r = await db.update(inboxItems).set({ readAt: now }).where(baseCond);
   return r.meta.changes ?? 0;
 }

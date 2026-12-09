@@ -39,6 +39,7 @@ import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
+import { useMarkArtifactUpdatesRead } from "../foryou/api";
 import { useCpuSignals } from "../layout/cpu";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
@@ -1560,6 +1561,11 @@ function Viewer({
       ? search.thread
       : hashThread;
   const threadDone = useRef<string | null>(null);
+  const openedViaThreadLink = useRef(false);
+  const markedThreadsSig = useRef<string | null>(null);
+  const meState = useMe();
+  const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
+  const { mutate: markThreadsRead } = useMarkArtifactUpdatesRead();
   useEffect(() => {
     if (!wantThread || !shown || threadDone.current === wantThread) return;
     if (cmt.loading || cmt.error) return;
@@ -1571,7 +1577,10 @@ function Viewer({
     const viaPanel =
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
-    if (t) cmt.reveal(t.id);
+    if (t) {
+      openedViaThreadLink.current = true;
+      cmt.reveal(t.id);
+    }
     if (
       typeof window !== "undefined" &&
       window.location.hash.startsWith("#thread-")
@@ -1589,6 +1598,45 @@ function Viewer({
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
   }, [wantThread, shown, cmt, navigate, surface, panelOpen]);
+  // Viewing comments or a thread on the artifact page marks matching unread
+  // inbox updates read so the bell badge, popover, and full Inbox stay in sync.
+  useEffect(() => {
+    if (!authed || !shown || !meInbox || !listShown || cmt.loading || cmt.error)
+      return;
+    const visibleThreads =
+      cmt.view === "comments"
+        ? cmt.showResolved
+          ? cmt.threads
+          : cmt.threads.filter((t) => t.status !== "resolved")
+        : cmt.view === "decisions" && cmt.openDecision
+          ? cmt.threads.filter((t) => t.id === cmt.openDecision)
+          : [];
+    if (visibleThreads.length === 0) return;
+    if (meInbox.unreadUpdates === 0 && !openedViaThreadLink.current) return;
+    const sig = `${artifact.id}|${visibleThreads
+      .map((t) => `${t.id}:${t.comments.length}`)
+      .join(",")}`;
+    if (markedThreadsSig.current === sig) return;
+    markedThreadsSig.current = sig;
+    openedViaThreadLink.current = false;
+    markThreadsRead({
+      artifactId: artifact.id,
+      threadIds: visibleThreads.map((t) => t.id).slice(0, 200),
+    });
+  }, [
+    authed,
+    shown,
+    meInbox,
+    listShown,
+    cmt.loading,
+    cmt.error,
+    cmt.view,
+    cmt.showResolved,
+    cmt.threads,
+    cmt.openDecision,
+    artifact.id,
+    markThreadsRead,
+  ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
   if (content.notFound && !isDoc) return <NotFound />;

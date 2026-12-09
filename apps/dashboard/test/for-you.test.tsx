@@ -123,9 +123,13 @@ describe("For you", () => {
     expect(
       reply?.querySelector('[data-avatar="agent"][data-linked="true"]'),
     ).toHaveAttribute("data-animal", "fox");
-    const decided = panel.querySelector('[data-for-you-item="itm:decided1"]');
-    expect(decided?.querySelector('[data-avatar="agent"]')).toBeNull();
-    expect(decided).toHaveTextContent(/^SR/);
+    const mention = panel.querySelector('[data-for-you-item="itm:mention1"]');
+    expect(mention?.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(mention).toHaveTextContent(/^SR/);
+    // Already-read updates do not appear in the bell popover's unread Updates list.
+    expect(
+      panel.querySelector('[data-for-you-item="itm:decided1"]'),
+    ).toBeNull();
   });
 
   it("an opened ask shows the agent's tile before its name, only here", async () => {
@@ -237,7 +241,7 @@ describe("For you", () => {
     expect(ids).toEqual(["ask:short", "ask:long"]);
   });
 
-  it("an update's menu offers Mark as read, Stop following, Mute; Mark as read clears the dot and Mark all read", async () => {
+  it("an update's menu offers Mark as read, Stop following, Mute; Mark as read clears the row and Mark all read", async () => {
     forYou("mixed");
     mount("/");
     const panel = await openPanel();
@@ -259,11 +263,14 @@ describe("For you", () => {
       within(menu).getByRole("menuitem", { name: "Mark as read" }),
     );
     await waitFor(() =>
-      expect(row.querySelector("[data-unread-dot]")).toBeNull(),
+      expect(
+        panel.querySelector('[data-for-you-item="itm:reply1"]'),
+      ).toBeNull(),
     );
     expect(
       within(panel).queryByRole("button", { name: "Mark all read" }),
     ).toBeNull();
+    expect(within(panel).getByText("No updates yet.")).toBeInTheDocument();
   });
 
   it("a mute keeps the row and says so quietly", async () => {
@@ -436,14 +443,14 @@ describe("Show more", () => {
     text: `Reply ${id}`,
     href: "/a/De6gHjKmNp7qRsTu",
     createdAt: new Date().toISOString(),
-    readAt: new Date().toISOString(),
+    readAt: null,
   });
   const page = (updates: InboxItem[], cursor: string | null): Inbox => ({
     needsYou: [],
     later: [],
     updates,
     cursor,
-    counts: { needsYou: 0, unreadUpdates: 0 },
+    counts: { needsYou: 0, unreadUpdates: 2 },
   });
 
   it("loads the next page of Updates while there is a cursor", async () => {
@@ -465,11 +472,16 @@ describe("Show more", () => {
       within(ups)
         .getAllByRole("link")
         .map((a) => a.textContent),
-    ).toEqual(["Reply itm:u1"]);
+    ).toEqual(["Reply itm:u1, unread"]);
     fireEvent.click(within(ups).getByRole("button", { name: "Show more" }));
-    await within(ups).findByRole("link", { name: "Reply itm:u2" });
+    await within(ups).findByRole("link", { name: "Reply itm:u2, unread" });
     expect(
-      gets.some((c) => c.path === R.meInbox && c.search.get("cursor") === "p2"),
+      gets.some(
+        (c) =>
+          c.path === R.meInbox &&
+          c.search.get("unread") === "1" &&
+          c.search.get("cursor") === "p2",
+      ),
     ).toBe(true);
     // The last page has no cursor: no more to show.
     expect(within(ups).queryByRole("button", { name: "Show more" })).toBeNull();
@@ -525,7 +537,7 @@ async function openAsk(
   const ids = await seeded(question);
   let answered = false;
   const other: InboxItem = {
-    id: "itm:read1",
+    id: "itm:unread1",
     level: "update",
     kind: "reply",
     artifact: { id: LANDING, title: "Landing page" },
@@ -533,7 +545,7 @@ async function openAsk(
     text: "Sam replied",
     href: `/a/${LANDING}`,
     createdAt: new Date().toISOString(),
-    readAt: new Date().toISOString(),
+    readAt: null,
   };
   const item: InboxItem = {
     id: `ask:${ids.comment}`,
@@ -596,7 +608,9 @@ describe("an ask opened in the panel", () => {
     );
     // The row is gone: focus goes to the next row, never <body>.
     await waitFor(() =>
-      expect(document.activeElement).toHaveAccessibleName("Sam replied"),
+      expect(document.activeElement).toHaveAccessibleName(
+        "Sam replied, unread",
+      ),
     );
   });
 
@@ -1051,5 +1065,225 @@ describe("the handover card in For you (#3132)", () => {
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([{ decision: "reject" }]),
     );
+  });
+});
+
+describe("comment updates clear from bell popover after marking read or viewing", () => {
+  const mkGuestUpdate = (
+    id: string,
+    threadId: string,
+    excerpt: string,
+  ): InboxItem => ({
+    id,
+    level: "update",
+    kind: "comment",
+    artifact: { id: LANDING_ID, title: "Landing page" },
+    actor: { kind: "guest", name: "Guest", me: false },
+    text: `Guest commented: ${excerpt}`,
+    excerpt,
+    href: `/a/${LANDING_ID}?thread=${threadId}`,
+    createdAt: "2026-12-09T20:00:00.000Z",
+    readAt: null,
+  });
+
+  it("guest comment row clears immediately from bell popover UPDATES on Mark as read and Mark all read", async () => {
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:guest1", "th-g1", "Can we tweak the hero?"),
+      mkGuestUpdate("itm:guest2", "th-g2", "Looks great on mobile"),
+    ];
+    const posts = calls("POST");
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        const body = (await request.json()) as { ids?: string[] };
+        const ids = new Set(body.ids ?? []);
+        let read = 0;
+        items = items.map((x) => {
+          if (ids.has(x.id) && x.readAt === null) {
+            read += 1;
+            return { ...x, readAt: "2026-12-09T20:05:00.000Z" };
+          }
+          return x;
+        });
+        return HttpResponse.json({ read });
+      }),
+      http.post(`*${R.meInboxReadAll}`, () => {
+        let read = 0;
+        items = items.map((x) => {
+          if (x.readAt === null) {
+            read += 1;
+            return { ...x, readAt: "2026-12-09T20:05:00.000Z" };
+          }
+          return x;
+        });
+        return HttpResponse.json({ read });
+      }),
+    );
+
+    mount("/");
+    const b = await bell();
+    expect(b).toHaveAccessibleName("For you, new updates");
+    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+
+    const panel = await openPanel();
+    const row1 = panel.querySelector(
+      '[data-for-you-item="itm:guest1"]',
+    ) as HTMLElement;
+    expect(row1).toHaveTextContent("Guest commented: Can we tweak the hero?");
+    expect(
+      panel.querySelector('[data-for-you-item="itm:guest2"]'),
+    ).toHaveTextContent("Guest commented: Looks great on mobile");
+
+    // Mark the first guest comment as read via its row menu -> clears immediately.
+    fireEvent.pointerDown(
+      within(row1).getByRole("button", { name: "More actions" }),
+      { button: 0, pointerType: "mouse" },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() =>
+      expect(
+        panel.querySelector('[data-for-you-item="itm:guest1"]'),
+      ).toBeNull(),
+    );
+    expect(
+      panel.querySelector('[data-for-you-item="itm:guest2"]'),
+    ).not.toBeNull();
+    expect(posts.some((c) => c.path === R.meInboxRead)).toBe(true);
+    // Still one unread guest comment -> bell dot stays lit.
+    expect(b).toHaveAccessibleName("For you, new updates");
+
+    // Mark all read -> clears remaining guest comment, shows all-caught-up, clears bell dot.
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Mark all read" }),
+    );
+    expect(
+      await within(panel).findByText("You're all caught up."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+  });
+
+  it("viewing a guest comment thread on the artifact page marks it read and clears the bell badge and popover", async () => {
+    const guestThreadId = "th-guest-view";
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:guest-view", guestThreadId, "Please check pricing"),
+    ];
+    const posts = calls("POST");
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: guestThreadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-09T20:00:00.000Z",
+              comments: [
+                {
+                  id: "c-guest-view",
+                  body: "Please check pricing",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: "2026-12-09T20:00:00.000Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          artifactId?: string;
+          threadIds?: string[];
+        };
+        let read = 0;
+        if (
+          body.artifactId === LANDING_ID &&
+          body.threadIds?.includes(guestThreadId)
+        ) {
+          items = items.map((x) => {
+            if (x.readAt === null) {
+              read += 1;
+              return { ...x, readAt: "2026-12-09T20:10:00.000Z" };
+            }
+            return x;
+          });
+        }
+        return HttpResponse.json({ read });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}?thread=${guestThreadId}`);
+    // Opening the thread on the artifact page marks the guest comment update read.
+    await waitFor(() =>
+      expect(
+        posts.find(
+          (c) =>
+            c.path === R.meInboxRead &&
+            (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
+        )?.body,
+      ).toEqual({
+        artifactId: LANDING_ID,
+        threadIds: [guestThreadId],
+      }),
+    );
+
+    // Bell badge dot clears and opening the bell popover shows all caught up.
+    const b = await bell();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    fireEvent.click(b);
+    const panel = await screen.findByRole("dialog", { name: "For you" });
+    expect(
+      await within(panel).findByText("You're all caught up."),
+    ).toBeInTheDocument();
   });
 });
