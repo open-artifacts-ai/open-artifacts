@@ -350,6 +350,80 @@ describe("doc viewer title", () => {
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
   });
 
+  it("fresh doc Enter before room grants editing does not steal focus if the user focuses a focusable descendant inside .ProseMirror", async () => {
+    const docArtifact = serveDoc(OWNED, "Untitled");
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        const body = (await request.json()) as { title?: string };
+        return HttpResponse.json({
+          ...docArtifact,
+          title: body.title ?? docArtifact.title,
+        });
+      }),
+    );
+
+    markFresh(OWNED);
+    mount(viewerPath(OWNED));
+
+    const input = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+
+    // Render a real focusable link inside .ProseMirror before editing is granted.
+    act(() => {
+      const ydoc = (
+        roomFactory.current.made.last as NonNullable<
+          typeof roomFactory.current.made.last
+        >
+      ).doc;
+      const frag = ydoc.getXmlFragment("default");
+      const para = new Y.XmlElement("paragraph");
+      const linkText = new Y.XmlText();
+      linkText.insert(0, "Reference link", {
+        link: { href: "https://example.com" },
+      });
+      para.insert(0, [linkText]);
+      ydoc.transact(() => {
+        frag.insert(0, [para]);
+      });
+    });
+    const link = await waitFor(() => {
+      const el = document.querySelector<HTMLAnchorElement>(".ProseMirror a");
+      expect(el).not.toBeNull();
+      return el as HTMLAnchorElement;
+    });
+
+    // Queue body focus by pressing Enter BEFORE the Yjs room grants editing.
+    fireEvent.change(input, { target: { value: "Renamed Early" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // Focus the link descendant inside .ProseMirror, then blur back to document.body.
+    // Only the focus-capture cancellation listener (which must not exempt descendants
+    // of .ProseMirror) prevents .ProseMirror from stealing focus once editing is granted.
+    act(() => link.focus());
+    expect(link).toHaveFocus();
+    act(() => link.blur());
+    expect(document.activeElement).toBe(document.body);
+
+    // Once the room grants editing and syncs, .ProseMirror must never steal focus.
+    act(() => roomFactory.current.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveAttribute(
+        "contenteditable",
+        "true",
+      ),
+    );
+    expect(document.activeElement).toBe(document.body);
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+
+    act(() => roomFactory.current.made.last?.connect());
+    await waitFor(() => expect(isFresh(OWNED)).toBe(false));
+    expect(document.activeElement).toBe(document.body);
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+  });
+
   it("hides Rename in TitleBar for an artifact editor when the doc room reports View only", async () => {
     serveDoc(OWNED, "Full Room Spec");
     mount(viewerPath(OWNED));
