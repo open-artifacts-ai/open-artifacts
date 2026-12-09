@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.398.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.0...v0.398.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **inline-edit:** prevent live auto-update reload race on own saves ([#4202](https://github.com/open-artifacts-ai/open-artifacts/issues/4202)) ([#4205](https://github.com/open-artifacts-ai/open-artifacts/issues/4205)) ([69738f9](https://github.com/open-artifacts-ai/open-artifacts/commit/69738f96b6bef814007ada2c2a4368917c45aa66))
+
 ## [0.398.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.1...v0.398.0) (2026-12-09)
 
 
