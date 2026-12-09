@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.385.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.384.0...v0.385.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** surgical HTML/Markdown patch engine & session-coalesced versioning ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 1) ([#4155](https://github.com/open-artifacts-ai/open-artifacts/issues/4155)) ([1b56487](https://github.com/open-artifacts-ai/open-artifacts/commit/1b56487c5406977848b10cc93674d84aba561a99))
+
 ## [0.384.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.1...v0.384.0) (2026-12-09)
 
 
