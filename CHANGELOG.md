@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.380.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.2...v0.380.0) (2026-12-09)
+
+
+### Features
+
+* **slides:** add native decks and two-window presentation ([#3526](https://github.com/open-artifacts-ai/open-artifacts/issues/3526)) ([ea13ba0](https://github.com/open-artifacts-ai/open-artifacts/commit/ea13ba0ac77d07da44b0e22e6626d754e8b05106))
+
 ## [0.379.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.1...v0.379.2) (2026-12-09)
 
 
