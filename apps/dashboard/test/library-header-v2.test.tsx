@@ -1,0 +1,874 @@
+import {
+  type ArtifactSummary,
+  type BusAgent,
+  type BusRole,
+  DEFAULT_RUNTIME_FLAGS,
+  type Me,
+  R,
+} from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+import { qk } from "../src/api/queries";
+import {
+  buildUnifiedAgentCatalog,
+  filterAgentCatalog,
+  isMultiMemberWorkspace,
+} from "../src/library/agentCatalog";
+import {
+  arts,
+  findVisibleToast,
+  installHarness,
+  intersect,
+  lastClient,
+  mount,
+  mountHosted,
+  page,
+  seen,
+  server,
+} from "./harness";
+
+installHarness();
+
+const withHeaderV2 = (
+  extraFlags: Partial<typeof DEFAULT_RUNTIME_FLAGS> = {},
+  mePatch: Partial<Me> = {},
+  extraHandlers: Parameters<typeof server.use> = [],
+) => {
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        ...mePatch,
+        instance: {
+          ...fixtures.me.instance,
+          docs: "on",
+          ...mePatch.instance,
+        },
+        flags: {
+          ...DEFAULT_RUNTIME_FLAGS,
+          "library.header_v2": true,
+          ...extraFlags,
+        },
+      }),
+    ),
+    http.get(`*${R.meTeammates}`, () => HttpResponse.json({ members: [] })),
+    ...extraHandlers,
+  );
+};
+
+const sampleBusAgents: BusAgent[] = [
+  {
+    id: "ag-design",
+    namespace: "open-artifacts",
+    name: "agy-design-1",
+    role: "Design",
+    kind: "antigravity",
+    product: "Antigravity",
+    linked: true,
+    animal: { id: "rabbit", color: 2 },
+    machineId: "m-1",
+    machineLabel: "leo-mbp.local",
+    global: false,
+    state: "live",
+    running: true,
+    since: "2026-12-09T08:00:00Z",
+    updatedAt: "2026-12-09T09:00:00Z",
+  },
+  {
+    id: "ag-code",
+    namespace: "open-artifacts",
+    name: "codex-3",
+    role: "OA Code",
+    kind: "codex",
+    product: "Codex",
+    linked: true,
+    animal: { id: "owl", color: 4 },
+    machineId: "m-1",
+    machineLabel: "leo-mbp.local",
+    global: false,
+    state: "away",
+    running: false,
+    since: "2026-12-09T07:00:00Z",
+    updatedAt: "2026-12-09T07:30:00Z",
+  },
+];
+
+const sampleBusRoles: BusRole[] = [
+  {
+    id: "role-product",
+    namespace: "open-artifacts",
+    name: "Product",
+    agentId: null,
+    holderName: "claude-prod",
+    awayHolder: true,
+    awayKind: "claude-code",
+    awayMachine: "mac-studio.local",
+    holderLinked: true,
+    vacant: false,
+    lastHolderName: null,
+    freedAt: null,
+    setAt: "2026-12-09T06:00:00Z",
+  },
+];
+
+describe("agentCatalog pure helpers (#4163)", () => {
+  it("detects solo vs multi-member workspaces accurately (Q2)", () => {
+    const selfHostedMe: Me = { ...fixtures.me };
+    expect(isMultiMemberWorkspace(selfHostedMe, 0)).toBe(false);
+    expect(isMultiMemberWorkspace(selfHostedMe, 2)).toBe(true);
+
+    const hostedSolo: Me = {
+      ...fixtures.me,
+      instance: {
+        ...fixtures.me.instance,
+        hosted: true,
+        tier: null,
+        billing: {
+          tier: "solo",
+          status: "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          readOnly: false,
+        },
+      },
+    };
+    expect(isMultiMemberWorkspace(hostedSolo, 3)).toBe(false);
+
+    for (const tier of ["team", "business", "trial"] as const) {
+      const hostedPlan: Me = {
+        ...fixtures.me,
+        instance: {
+          ...fixtures.me.instance,
+          hosted: true,
+          tier,
+        },
+      };
+      // Zero teammates -> NOT multi-member even on Team/Business/Trial plans.
+      expect(isMultiMemberWorkspace(hostedPlan, 0)).toBe(false);
+      expect(isMultiMemberWorkspace(hostedPlan, undefined)).toBe(false);
+      // Actual teammate(s) -> multi-member.
+      expect(isMultiMemberWorkspace(hostedPlan, 1)).toBe(true);
+    }
+  });
+
+  it("drops stale bus live entries when busAgentsError or busRolesError is true", () => {
+    const catalog = buildUnifiedAgentCatalog({
+      busAgents: sampleBusAgents,
+      busRoles: [
+        ...sampleBusRoles,
+        {
+          id: "role-live",
+          namespace: "open-artifacts",
+          name: "LiveRole",
+          agentId: "ag-design",
+          holderName: "agy-design-1",
+          holderLinked: true,
+          vacant: false,
+          lastHolderName: null,
+          freedAt: null,
+          setAt: "2026-12-09T06:00:00Z",
+        },
+      ],
+      busAgentsError: true,
+      publishers: [{ name: "Design", version: "1.0", linked: true }],
+      artifactCounts: new Map([["Design", 2]]),
+    });
+    // Live bus rows are excluded; Design falls back to historical (never live).
+    expect(catalog.some((e) => e.state === "live")).toBe(false);
+    expect(catalog.find((e) => e.displayName === "Design")?.state).toBe(
+      "historical",
+    );
+    expect(catalog.find((e) => e.displayName === "LiveRole")).toBeUndefined();
+    expect(catalog.find((e) => e.displayName === "OA Code")).toBeUndefined();
+
+    const bothErrored = buildUnifiedAgentCatalog({
+      busAgents: sampleBusAgents,
+      busRoles: sampleBusRoles,
+      busAgentsError: true,
+      busRolesError: true,
+      publishers: [],
+    });
+    expect(bothErrored).toEqual([]);
+  });
+
+  it("unifies live bus agents, away bus roles, and historical publishers with search", () => {
+    const catalog = buildUnifiedAgentCatalog({
+      busAgents: sampleBusAgents,
+      busRoles: sampleBusRoles,
+      publishers: [
+        { name: "Design", version: "1.0", linked: true },
+        { name: "Claude Code", version: "2.0" },
+        { name: "A member's agent", version: null, masked: true },
+      ],
+      artifactCounts: new Map([
+        ["Design", 4],
+        ["Claude Code", 2],
+      ]),
+    });
+
+    // Masked publishers are excluded; Design is deduplicated and keeps live state + count 4.
+    expect(catalog.map((e) => e.displayName)).toEqual([
+      "Design",
+      "OA Code",
+      "Product",
+      "Claude Code",
+    ]);
+    const design = catalog.find((e) => e.displayName === "Design");
+    expect(design?.artifactCount).toBe(4);
+    expect(design?.sessionName).toBe("agy-design-1");
+    expect(design?.harnessLabel).toBe("Antigravity");
+
+    const oaCode = catalog.find((e) => e.displayName === "OA Code");
+    expect(oaCode?.sessionName).toBe("codex-3");
+    expect(oaCode?.harnessLabel).toBe("Codex");
+
+    const claude = catalog.find((e) => e.displayName === "Claude Code");
+    expect(claude?.product).toBe("Claude Code");
+    expect(claude?.state).toBe("historical");
+
+    // Search filters by role, session name, and harness.
+    expect(
+      filterAgentCatalog(catalog, "codex-3").map((e) => e.displayName),
+    ).toEqual(["OA Code"]);
+    expect(
+      filterAgentCatalog(catalog, "antigravity").map((e) => e.displayName),
+    ).toEqual(["Design"]);
+    expect(filterAgentCatalog(catalog, "nonexistent")).toEqual([]);
+  });
+});
+
+describe("Library header v2 flag OFF (fail closed)", () => {
+  it("preserves legacy Library header, stacked filters, and fires zero v2 queries", async () => {
+    mount("/");
+    // Wait for /me to resolve (legacy Who can see & tabs mount after /me loads).
+    expect(
+      await screen.findByRole("radiogroup", { name: "Who can see" }),
+    ).toBeVisible();
+    expect(screen.getByRole("group", { name: "Waiting on" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Upload files" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Upload folder" })).toBeVisible();
+    // Legacy shows all 4 tabs unconditionally.
+    expect(screen.getByRole("tab", { name: "Team" })).toBeVisible();
+    // Zero v2 toolbar or extra bus/teammates requests.
+    expect(document.querySelector("[data-library-toolbar-v2]")).toBeNull();
+    expect(seen.some((u) => u.pathname === R.meTeammates)).toBe(false);
+    expect(seen.some((u) => u.pathname === R.busAgents)).toBe(false);
+
+    // Legacy drag overlay keeps the exact original SVG icon path when flag is off.
+    act(() => {
+      const e = new Event("dragenter", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "dataTransfer", {
+        value: { types: ["Files"] },
+      });
+      window.dispatchEvent(e);
+    });
+    const overlayPath = document.querySelector(".up-drop .up-icon svg path");
+    expect(overlayPath?.getAttribute("d")).toBe(
+      "M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10v3.5h11V10",
+    );
+  });
+});
+
+describe("Library header v2 flag ON (#4163)", () => {
+  it("renders compact 1-row toolbar, hides legacy filter bars, and hides Team on solo workspaces", async () => {
+    withHeaderV2({ "folders.enabled": true });
+    mount("/");
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Library scope",
+    });
+    expect(document.querySelector("[data-library-toolbar-v2]")).not.toBeNull();
+
+    // Header actions: New folder, single ↑ Upload button, New doc.
+    expect(
+      await screen.findByRole("button", { name: "New folder" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Upload files or folder" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: /New doc/ })).toBeVisible();
+
+    // Legacy controls are removed from default view.
+    expect(
+      screen.queryByRole("radiogroup", { name: "Who can see" }),
+    ).toBeNull();
+    expect(screen.queryByRole("group", { name: "Waiting on" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upload files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upload folder" })).toBeNull();
+
+    // Solo workspace (0 teammates): 3 scope tabs, NO Team tab.
+    expect(within(tablist).getByRole("tab", { name: "All" })).toBeVisible();
+    expect(within(tablist).getByRole("tab", { name: "Mine" })).toBeVisible();
+    expect(
+      within(tablist).getByRole("tab", { name: "Shared with me" }),
+    ).toBeVisible();
+    expect(within(tablist).queryByRole("tab", { name: "Team" })).toBeNull();
+
+    // No active filter chips or count badge initially.
+    expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
+    expect(document.querySelector("[data-filter-count]")).toBeNull();
+
+    // Open Filter popover: Team visibility chip is hidden on solo workspace.
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    expect(within(pop).queryByRole("button", { name: "Team" })).toBeNull();
+    expect(within(pop).getByRole("button", { name: "Only me" })).toBeVisible();
+    expect(within(pop).getByRole("button", { name: "Shared" })).toBeVisible();
+    expect(within(pop).getByRole("button", { name: "Public" })).toBeVisible();
+  });
+
+  it("hides Team tab on hosted Team/Trial plans with 0 teammates and when visiting /team on solo", async () => {
+    mountHosted(
+      "/team",
+      { tier: "team" },
+      (m) => ({
+        ...m,
+        flags: { ...m.flags, "library.header_v2": true },
+      }),
+      [http.get(`*${R.meTeammates}`, () => HttpResponse.json({ members: [] }))],
+    );
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Library scope",
+    });
+    expect(within(tablist).getByRole("tab", { name: "All" })).toBeVisible();
+    expect(within(tablist).queryByRole("tab", { name: "Team" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    expect(within(pop).queryByRole("button", { name: "Team" })).toBeNull();
+  });
+
+  it("shows Team tab and Team visibility chip on multi-member workspaces", async () => {
+    mountHosted(
+      "/",
+      { tier: "team" },
+      (m) => ({
+        ...m,
+        flags: { ...m.flags, "library.header_v2": true },
+      }),
+      [
+        http.get(`*${R.meTeammates}`, () =>
+          HttpResponse.json({
+            members: [{ id: "u-2", name: "Bob Builder", initials: "BB" }],
+          }),
+        ),
+      ],
+    );
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Library scope",
+    });
+    expect(
+      await within(tablist).findByRole("tab", { name: "Team" }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    expect(within(pop).getByRole("button", { name: "Team" })).toBeVisible();
+  });
+
+  it("syncs Filter popover selections (Format, Visibility, Needs your answer) to URL & active chips", async () => {
+    withHeaderV2();
+    const router = mount("/");
+    const firstTitle = arts[0]?.title ?? "";
+    await screen.findByRole("link", { name: firstTitle });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    // Pick HTML format + Only me visibility + Needs your answer toggle.
+    fireEvent.click(within(pop).getByRole("button", { name: "HTML" }));
+    fireEvent.click(within(pop).getByRole("button", { name: "Only me" }));
+    fireEvent.click(within(pop).getByLabelText(/Needs your answer/));
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        format: "html",
+        audience: "only_me",
+        filter: "needs_answer",
+      });
+    });
+
+    // Badge shows 3 active filters; chip strip renders all 3 removable chips + Clear all.
+    expect(document.querySelector("[data-filter-count]")?.textContent).toBe(
+      "3",
+    );
+    const strip = screen.getByRole("region", { name: "Active filters" });
+    expect(strip).toHaveTextContent("Format: HTML");
+    expect(strip).toHaveTextContent("Visibility: Only me");
+    expect(strip).toHaveTextContent("Needs your answer");
+
+    // Remove individual chip -> URL updates immediately.
+    fireEvent.click(
+      within(strip).getByRole("button", { name: "Remove Format: HTML" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("format");
+      expect(document.querySelector("[data-filter-count]")?.textContent).toBe(
+        "2",
+      );
+    });
+
+    // Clear all removes remaining chips and badge.
+    fireEvent.click(within(strip).getByRole("button", { name: "Clear all" }));
+    await waitFor(() => {
+      expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
+      expect(document.querySelector("[data-filter-count]")).toBeNull();
+      expect(router.state.location.search).not.toHaveProperty("audience");
+      expect(router.state.location.search).not.toHaveProperty("filter");
+    });
+  });
+
+  it("renders unified Agent picker with harness logos, role/session names, and live search", async () => {
+    withHeaderV2({}, { canConnect: true, busOn: true }, [
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          agents: sampleBusAgents,
+          live: true,
+          droppedNotices: 0,
+        }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          roles: sampleBusRoles,
+          proposals: [],
+          live: true,
+        }),
+      ),
+    ]);
+
+    const router = mount("/");
+    const firstTitle = arts[0]?.title ?? "";
+    await screen.findByRole("link", { name: firstTitle });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    await waitFor(() => {
+      expect(within(pop).getByText("Design")).toBeVisible();
+      expect(within(pop).getByText("OA Code")).toBeVisible();
+      expect(within(pop).getByText(/codex-3/)).toBeVisible();
+      expect(within(pop).getByText("Product")).toBeVisible();
+      expect(
+        pop.querySelector("[data-agent-option='Claude Code']"),
+      ).toBeVisible();
+    });
+
+    // Harness logos render inside the unified catalog.
+    expect(
+      pop.querySelectorAll("[data-app-mark]").length,
+    ).toBeGreaterThanOrEqual(3);
+
+    // Live search filters by harness name.
+    const search = within(pop).getByRole("textbox", { name: "Search agents" });
+    fireEvent.change(search, { target: { value: "Codex" } });
+    expect(within(pop).getByText("OA Code")).toBeVisible();
+    expect(within(pop).queryByText("Design")).toBeNull();
+
+    // Selecting an agent syncs ?agent= to URL and renders active chip.
+    fireEvent.click(within(pop).getByRole("button", { name: /OA Code/ }));
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({ agent: "OA Code" });
+    });
+    expect(
+      screen.getByRole("region", { name: "Active filters" }),
+    ).toHaveTextContent("Agent: OA Code");
+
+    // Searching with zero matches shows clean empty message.
+    fireEvent.change(search, { target: { value: "zzznomatch" } });
+    expect(within(pop).getByText("No matching agents")).toBeVisible();
+  });
+
+  it("shows inline error + Retry on initial bus agent error instead of 'No matching agents'", async () => {
+    let failBus = true;
+    withHeaderV2({}, { canConnect: true, busOn: true }, [
+      http.get(`*${R.artifacts}`, () => page([], null)),
+      http.get(`*${R.busAgents}`, () => {
+        if (failBus) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          agents: sampleBusAgents,
+          live: true,
+          droppedNotices: 0,
+        });
+      }),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ roles: [], proposals: [], live: true }),
+      ),
+    ]);
+
+    mount("/");
+    await screen.findByRole("tablist", { name: "Library scope" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    const err = await within(pop).findByRole("alert");
+    expect(err).toHaveTextContent("Couldn't load live agents.");
+    expect(within(pop).queryByText("No matching agents")).toBeNull();
+
+    // Retry recovers and displays live bus agents.
+    failBus = false;
+    fireEvent.click(within(err).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(pop).queryByRole("alert")).toBeNull();
+      expect(within(pop).getByText("Design")).toBeVisible();
+    });
+  });
+
+  it("drops stale live agents and shows error + Retry when a bus refresh fails", async () => {
+    let failBus = false;
+    withHeaderV2({}, { canConnect: true, busOn: true }, [
+      http.get(`*${R.artifacts}`, () => page([], null)),
+      http.get(`*${R.busAgents}`, () => {
+        if (failBus) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          agents: sampleBusAgents,
+          live: true,
+          droppedNotices: 0,
+        });
+      }),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ roles: [], proposals: [], live: true }),
+      ),
+    ]);
+
+    mount("/");
+    await screen.findByRole("tablist", { name: "Library scope" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    // Initial load shows live Design agent.
+    await waitFor(() => {
+      expect(within(pop).getByText("Design")).toBeVisible();
+      expect(within(pop).getByText(/· live/)).toBeVisible();
+    });
+
+    // Simulate a failed bus refresh (background poll/refetch).
+    failBus = true;
+    await act(async () => {
+      await lastClient.refetchQueries({ queryKey: qk.busAgents });
+    });
+
+    const err = await within(pop).findByRole("alert");
+    expect(err).toHaveTextContent("Couldn't load live agents.");
+    // Stale live agent must NOT remain shown as live.
+    expect(within(pop).queryByText("Design")).toBeNull();
+    expect(within(pop).queryByText(/· live/)).toBeNull();
+
+    // Retry restores live agents.
+    failBus = false;
+    fireEvent.click(within(err).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(pop).queryByRole("alert")).toBeNull();
+      expect(within(pop).getByText("Design")).toBeVisible();
+    });
+  });
+
+  it("opens compact ↑ Upload dropzone popover and handles file & folder drag-and-drop", async () => {
+    withHeaderV2();
+    mount("/");
+
+    const uploadBtn = await screen.findByRole("button", {
+      name: "Upload files or folder",
+    });
+    fireEvent.click(uploadBtn);
+
+    const dropzone = await screen.findByRole("button", {
+      name: /Drop files or a folder here/,
+    });
+    expect(dropzone).toBeVisible();
+    expect(screen.getByRole("button", { name: "Choose files" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Choose folder" })).toBeVisible();
+
+    // Simulate dropping a folder via DataTransferItem.webkitGetAsEntry().
+    const nestedFile = new File(["<h1>Hi</h1>"], "index.html", {
+      type: "text/html",
+    });
+    const fakeFileEntry = {
+      isFile: true,
+      isDirectory: false,
+      name: "index.html",
+      fullPath: "/demo-site/index.html",
+      file: (cb: (f: File) => void) => cb(nestedFile),
+    };
+    let readDone = false;
+    const fakeDirEntry = {
+      isFile: false,
+      isDirectory: true,
+      name: "demo-site",
+      fullPath: "/demo-site",
+      createReader: () => ({
+        readEntries: (cb: (entries: unknown[]) => void) => {
+          if (readDone) return cb([]);
+          readDone = true;
+          cb([fakeFileEntry]);
+        },
+      }),
+    };
+
+    fireEvent.drop(dropzone, {
+      dataTransfer: {
+        types: ["Files"],
+        files: [],
+        items: [
+          {
+            kind: "file",
+            webkitGetAsEntry: () => fakeDirEntry,
+            getAsFile: () => null,
+          },
+        ],
+      },
+    });
+
+    // UploadDialog opens with the collected folder entry ready to upload.
+    expect(await screen.findByDisplayValue("demo-site")).toBeVisible();
+  });
+
+  it("shows inline error banner with no unhandled rejection when dropped folder read rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      unhandled.push(e.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    try {
+      withHeaderV2();
+      mount("/");
+
+      const uploadBtn = await screen.findByRole("button", {
+        name: "Upload files or folder",
+      });
+      fireEvent.click(uploadBtn);
+
+      const dropzone = await screen.findByRole("button", {
+        name: /Drop files or a folder here/,
+      });
+
+      const failingDirEntry = {
+        isFile: false,
+        isDirectory: true,
+        name: "blocked-folder",
+        fullPath: "/blocked-folder",
+        createReader: () => ({
+          readEntries: (
+            _cb: (entries: unknown[]) => void,
+            errCb: (err: unknown) => void,
+          ) => {
+            errCb(new DOMException("Permission denied", "NotReadableError"));
+          },
+        }),
+      };
+
+      fireEvent.drop(dropzone, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => failingDirEntry,
+              getAsFile: () => null,
+            },
+          ],
+        },
+      });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        "Could not read that folder. Try Choose folder instead.",
+      );
+      // Reading state cleared and popover remains open for retry / Choose folder.
+      expect(dropzone).not.toHaveAttribute("aria-busy");
+      expect(
+        screen.getByRole("button", { name: "Choose folder" }),
+      ).toBeVisible();
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
+
+  it("surfaces folder-read error toast visibly when upload popover is closed before rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      unhandled.push(e.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    try {
+      withHeaderV2();
+      mount("/");
+
+      const uploadBtn = await screen.findByRole("button", {
+        name: "Upload files or folder",
+      });
+      fireEvent.click(uploadBtn);
+
+      const dropzone = await screen.findByRole("button", {
+        name: /Drop files or a folder here/,
+      });
+
+      let rejectRead: ((err: unknown) => void) | undefined;
+      const deferredDirEntry = {
+        isFile: false,
+        isDirectory: true,
+        name: "slow-blocked-folder",
+        fullPath: "/slow-blocked-folder",
+        createReader: () => ({
+          readEntries: (
+            _cb: (entries: unknown[]) => void,
+            errCb: (err: unknown) => void,
+          ) => {
+            rejectRead = errCb;
+          },
+        }),
+      };
+
+      fireEvent.drop(dropzone, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => deferredDirEntry,
+              getAsFile: () => null,
+            },
+          ],
+        },
+      });
+
+      await waitFor(() => {
+        expect(dropzone).toHaveAttribute("aria-busy", "true");
+        expect(rejectRead).toBeDefined();
+      });
+
+      // Close the popover while the folder read is still pending.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close upload dialog" }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: /Reading dropped files/ }),
+        ).toBeNull();
+      });
+
+      // Now reject the pending folder read: error must surface visibly via toast.
+      act(() => {
+        rejectRead?.(new DOMException("Permission denied", "NotReadableError"));
+      });
+
+      const toastAlert = await findVisibleToast(
+        "Could not read that folder. Try Choose folder instead.",
+      );
+      expect(toastAlert).toBeVisible();
+      expect(toastAlert.closest("[role='alert']")).not.toBeNull();
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
+
+  it("renders Empty filter match with Clear filters and Error state with Try again", async () => {
+    let fail = true;
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, () => {
+        if (fail) return new HttpResponse(null, { status: 503 });
+        return page([], null);
+      }),
+    ]);
+
+    const router = mount("/?format=pdf");
+    // Error state preserves URL filter param and recovers on Try again.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load Library");
+    expect(router.state.location.search).toMatchObject({ format: "pdf" });
+
+    fail = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+
+    // Empty filter match renders Clear filters button.
+    expect(
+      await screen.findByText("No artifacts match these filters"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("format");
+    });
+  });
+
+  it("passes sort to GET /api/v1/artifacts and paginates server-ordered pages cleanly", async () => {
+    const base0 = arts[0];
+    const base1 = arts[1];
+    if (!base0 || !base1) throw new Error("Missing artifact fixtures");
+    const custom: ArtifactSummary[] = [
+      {
+        ...base0,
+        id: "Ab3dEfGhJk4mNpQ1",
+        title: "Zeta Spec",
+        createdAt: "2026-12-01T10:00:00Z",
+        updatedAt: "2026-12-09T10:00:00Z",
+      },
+      {
+        ...base1,
+        id: "Ab3dEfGhJk4mNpQ2",
+        title: "Beta Spec",
+        createdAt: "2026-12-05T10:00:00Z",
+        updatedAt: "2026-12-07T10:00:00Z",
+      },
+      {
+        ...base0,
+        id: "Ab3dEfGhJk4mNpQ3",
+        title: "Alpha Spec",
+        createdAt: "2026-12-08T10:00:00Z",
+        updatedAt: "2026-12-02T10:00:00Z",
+      },
+    ];
+    const seenSorts: Array<string | null> = [];
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, ({ request }) => {
+        const u = new URL(request.url);
+        const sort = u.searchParams.get("sort");
+        const cursor = u.searchParams.get("cursor");
+        seenSorts.push(sort);
+        const ordered = [...custom];
+        if (sort === "title") {
+          ordered.sort((a, b) => a.title.localeCompare(b.title));
+        } else if (sort === "created") {
+          ordered.sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+          );
+        }
+        if (!cursor) return page(ordered.slice(0, 2), "p2");
+        return page(ordered.slice(2), null);
+      }),
+    ]);
+
+    const router = mount("/?sort=title");
+    await screen.findByRole("link", { name: "Alpha Spec" });
+
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["Alpha Spec", "Beta Spec"]);
+    expect(screen.getByRole("button", { name: /Sort: Title/ })).toBeVisible();
+    expect(router.state.location.search).toMatchObject({ sort: "title" });
+
+    // Load page 2 via sentinel -> appends Zeta Spec without reordering page 1.
+    intersect();
+    await screen.findByRole("link", { name: "Zeta Spec" });
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["Alpha Spec", "Beta Spec", "Zeta Spec"]);
+    expect(seenSorts.filter(Boolean)).toEqual(["title", "title"]);
+  });
+});

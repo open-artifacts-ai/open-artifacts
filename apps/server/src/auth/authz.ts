@@ -176,6 +176,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
   "code",
 ]);
 
+export const isInteractiveAuthMethod = (method: string) =>
+  INTERACTIVE.has(method);
+
 /**
  * Whether the request is a signed-in person in a browser: an interactive
  * cookie session and no Authorization header, so never a PAT, an MCP grant
@@ -185,7 +188,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
 export function interactiveSession(c: Context<AppEnv>): boolean {
   const m = c.get("authMethod");
   return (
-    !!m && INTERACTIVE.has(m) && c.req.header("authorization") === undefined
+    !!m &&
+    isInteractiveAuthMethod(m) &&
+    c.req.header("authorization") === undefined
   );
 }
 

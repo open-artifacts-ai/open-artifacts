@@ -242,61 +242,63 @@ export function DesignCanvasToolbar({
           <DesignToolHint>Pan Canvas (H)</DesignToolHint>
         </Button>
       </fieldset>
-      {selectedArtboard && (
-        <div className="absolute right-0 bottom-full mb-2 flex gap-1">
-          {(duplicateArtboard || deleteArtboard) && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  ref={actionsTrigger}
-                  aria-label="Artboard actions"
-                  title="Artboard actions"
-                  disabled={
-                    (!duplicateArtboard || duplicateDisabled) &&
-                    (!deleteArtboard || deleteArtboard.disabled)
-                  }
-                >
-                  <MoreHorizontal />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="data-[state=open]:animate-none!"
-                onCloseAutoFocus={(event) => {
-                  if (deleteArtboard?.open) event.preventDefault();
-                }}
+      {selectedArtboard && (duplicateArtboard || deleteArtboard) && (
+        <div className="flex items-center gap-1">
+          <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="group/tool relative size-10"
+                ref={actionsTrigger}
+                aria-label="Artboard actions"
+                title="Artboard actions"
+                disabled={
+                  (!duplicateArtboard || duplicateDisabled) &&
+                  (!deleteArtboard || deleteArtboard.disabled)
+                }
               >
-                {duplicateArtboard && (
-                  <DropdownMenuItem
-                    disabled={duplicateDisabled}
-                    onSelect={() => {
-                      setHand(false);
-                      void duplicateArtboard();
-                    }}
-                  >
-                    <Copy /> Duplicate Artboard
-                    {duplicateDisabledReason && (
-                      <span className="text-xs text-muted-foreground">
-                        {duplicateDisabledReason}
-                      </span>
-                    )}
-                  </DropdownMenuItem>
-                )}
-                {deleteArtboard && (
-                  <DropdownMenuItem
-                    disabled={deleteArtboard.disabled}
-                    onSelect={() => {
-                      deleteArtboard.setOpen(true);
-                    }}
-                  >
-                    <Trash2 /> Delete Artboard
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+                <MoreHorizontal {...designIcon} />
+                <DesignToolHint>Artboard actions</DesignToolHint>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="top"
+              align="end"
+              className="data-[state=open]:animate-none!"
+              onCloseAutoFocus={(event) => {
+                if (deleteArtboard?.open) event.preventDefault();
+              }}
+            >
+              {duplicateArtboard && (
+                <DropdownMenuItem
+                  disabled={duplicateDisabled}
+                  onSelect={() => {
+                    setHand(false);
+                    void duplicateArtboard();
+                  }}
+                >
+                  <Copy /> Duplicate Artboard
+                  {duplicateDisabledReason && (
+                    <span className="text-xs text-muted-foreground">
+                      {duplicateDisabledReason}
+                    </span>
+                  )}
+                </DropdownMenuItem>
+              )}
+              {deleteArtboard && (
+                <DropdownMenuItem
+                  disabled={deleteArtboard.disabled}
+                  onSelect={() => {
+                    deleteArtboard.setOpen(true);
+                  }}
+                >
+                  <Trash2 /> Delete Artboard
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       )}
       {deleteArtboard && (

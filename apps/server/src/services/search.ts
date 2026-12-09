@@ -6,6 +6,7 @@ import {
   type Page,
   type SearchHit,
   type SearchQuery,
+  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
@@ -29,6 +30,7 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  folderRefsBatch,
   folderSubtreeSql,
   seedPageSearch,
   syncPageTitle,
@@ -49,6 +51,7 @@ import {
 } from "./artifacts.js";
 import { isPageChatEnabled } from "./chat.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
+import { isSlidesEnabled } from "./slides.js";
 
 /**
  * The FTS5 table (migration 0000; kept out of schema.ts so drizzle-kit leaves
@@ -355,7 +358,7 @@ export async function extractText(
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
  * Until then the FTS row matches on title/description only (seedSearchStmt
  * gives a new or undeleted artifact a row with an empty body; a new version
- * keeps the previous version's body).
+ * keeps the previous version's body except on Slides version changes).
  */
 
 /**
@@ -512,6 +515,7 @@ export function searchQuery(
     folderSpaceId?: string;
     excludeMemory?: boolean;
   } = {},
+  slidesEnabled = true,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -570,7 +574,11 @@ export function searchQuery(
         filters.folderId === undefined
           ? undefined
           : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
-        ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        ...artifactFilterConditions(
+          caller,
+          { ...filters, agentVia },
+          slidesEnabled,
+        ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
@@ -608,16 +616,19 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (opts?.format === "slides" && !slidesOn)
+    throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
+  const { isFoldersEnabled } = await import("./folders.js");
+  const foldersOn = await isFoldersEnabled(env, caller);
   if (opts?.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
     // not exist. The search route and MCP tool gate earlier; this is the last line.
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, caller)))
-      throw new ApiError("not_found", "Not found");
+    if (!foldersOn) throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
     const access = await openFolder(env, caller, opts.folderId, {
@@ -646,6 +657,7 @@ export async function search(
     spaceId,
     agentVia,
     opts,
+    slidesOn,
   );
   const page = rows.slice(0, pageSize);
   const next = offset + pageSize;
@@ -654,6 +666,11 @@ export async function search(
     caller,
     page.map((r) => r.lastPub),
   );
+  const folderIds = foldersOn
+    ? page.map((r) => r.a.folderId).filter((id): id is string => id !== null)
+    : [];
+  const folderRefsMap =
+    folderIds.length > 0 ? await folderRefsBatch(env, caller, folderIds) : null;
   const items: SearchHit[] = [];
   const itemOffsets: number[] = [];
   const copiedPairs: {
@@ -700,6 +717,14 @@ export async function search(
       pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
+    if (folderRefsMap && r.a.folderId && r.a.spaceId) {
+      const refs = folderRefsMap.get(`${r.a.spaceId}:${r.a.folderId}`);
+      if (refs) {
+        decorated.folder = refs.ref;
+        decorated.folderBreadcrumb = refs.trail;
+        if (r.sealed === 1) decorated.folderSealed = true;
+      }
+    }
     const hit: SearchHit = {
       ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),

@@ -1,4 +1,8 @@
-import type { ENV_FEATURE_FLAGS, RuntimeFlagKey } from "@oa/shared";
+import {
+  type ENV_FEATURE_FLAGS,
+  INLINE_EDIT_FLAG,
+  type RuntimeFlagKey,
+} from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
 // The route, content and tool policy tables. No runtime imports, so Node
@@ -135,6 +139,36 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
+  // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
+  "GET /api/v1/inbox/search": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "GET /api/v1/inbox/facets": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  // #4145 Slice 2: per-user saved inbox filters and bulk triage (gated behind inbox.search_v2; mutations require browser session).
+  "GET /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "PATCH /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "DELETE /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/bulk": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
   // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
   "GET /api/v1/me/decisions": { user: "the caller" },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
@@ -376,6 +410,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),
   [`GET ${ARTS}/versions/:v/files/*`]: art("version.file"),
+  [`GET ${ARTS}/versions/:v/presenter-notes`]: art("presenter.notes"),
   [`POST ${ARTS}/versions/:v/restore`]: art("restore", signedIn),
   [`PUT ${ARTS}/versions/:v/text`]: art("version.text", signedIn),
   [`GET ${ARTS}/thumbnail`]: art("thumbnail.read"),
@@ -427,10 +462,28 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     public:
       "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
+  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
+  // viewers/commenters/guests get 403 forbidden in authorizeInlineEdit.
+  [`POST ${ARTS}/inline-edit`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  [`POST ${ARTS}/inline-edit/source`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  [`GET ${ARTS}/inline-edit/ws`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
-  // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).
-  [`POST ${ARTS}/doc/ops`]: art("publish", signedIn),
+  // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
+  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
+  // publish for direct edits and publish or explicit Commenter for suggest.
+  [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
   // #1100: save a named doc version and restore one, through the room.
   [`POST ${ARTS}/doc/versions`]: art("publish", signedIn),
   [`POST ${ARTS}/doc/versions/:v/restore`]: art("publish", signedIn),
@@ -472,7 +525,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: "artifacts.esigning",
   }),
-  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("delete", {
+  [`POST ${ARTS}/signatures/:requestId/withdraw`]: art("publish", {
     ...signedIn,
     runtimeFlag: "artifacts.esigning",
   }),
@@ -849,6 +902,11 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   create_upload: { user: "authorizes the target artifact itself" },
   get_artifact: art("view"),
   download_pdf: art("view"),
+  request_signatures: art("publish", { runtimeFlag: "artifacts.esigning" }),
+  signing_status: art("view", { runtimeFlag: "artifacts.esigning" }),
+  withdraw_signature_request: art("publish", {
+    runtimeFlag: "artifacts.esigning",
+  }),
   list_artifacts: { user: "filtered by listFilterSql" },
   search_artifacts: { user: "filtered by listFilterSql" },
   // #1499: the services decide with the folder level (rule 9).
@@ -865,13 +923,21 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   restore_folder: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },
+  move_artifact_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   suggest_folder: {
     user: "smart non-sealed folder suggestions (the service)",
   },
   list_versions: art("versions"),
   restore_version: art("restore"),
-  // #1100: offered only while docs are available; the service checks the doc.
-  edit_doc: art("publish"),
+  // #1100, #4142: offered only while docs are available; floor is view so
+  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // while editDoc enforces publish for direct edits.
+  edit_doc: art("view"),
   share_artifact: art("share"),
   unshare_artifact: art("unshare"),
   set_visibility: art("visibility"),

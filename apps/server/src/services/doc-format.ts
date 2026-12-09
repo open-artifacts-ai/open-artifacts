@@ -27,10 +27,17 @@ export function apiFormat(
   format: string,
   doc: number,
   nativeDesign: number,
+  slides: number,
 ): Format {
   const logical = decodeArtifactFormat(format, nativeDesign, doc);
-  return doc === 1 ? "doc" : logical;
+  if (doc === 1) return "doc";
+  if (slides === 1 && nativeDesign === 0) return "slides";
+  return logical;
 }
+
+/** Slides keep the existing HTML storage contract; identity is versioned separately. */
+export const storedFormat = (format: Format): string =>
+  format === "slides" ? "html" : format;
 
 /** A doc's sharing fields that don't apply (patch and publish): 400 bad_request with the next step. */
 export function refuseDocSettings(

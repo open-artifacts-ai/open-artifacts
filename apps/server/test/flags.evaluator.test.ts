@@ -60,6 +60,7 @@ describe("evaluateSnapshot (#3947)", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
       "design.enabled": false,
+      "slides.enabled": false,
       "folders.enabled": false,
       "comments.page_chat": false,
       "comments.ask_cards_v2": false,
@@ -70,6 +71,11 @@ describe("evaluateSnapshot (#3947)", () => {
       "asks.phase2": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
+      "docs.suggesting_and_ask_bar": false,
+      "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
+      "library.header_v2": false,
+      "library.dnd_context_menu": false,
     });
   });
 

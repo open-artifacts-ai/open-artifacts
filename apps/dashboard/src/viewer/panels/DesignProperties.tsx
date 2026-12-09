@@ -218,9 +218,16 @@ export function DesignProperties({
     );
   if (!base || !snapshot)
     return (
-      <p role="alert">
+      <p
+        role="alert"
+        className="flex flex-wrap items-center gap-2 text-sm text-destructive"
+      >
         Couldn't load design properties.{" "}
-        <Button variant="outline" onClick={() => void query.refetch()}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void query.refetch()}
+        >
           Retry
         </Button>
       </p>

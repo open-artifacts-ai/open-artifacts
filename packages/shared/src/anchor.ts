@@ -27,7 +27,15 @@ const blockHintShape = {
 export const blockHintSchema = z.strictObject(blockHintShape);
 const blockHintResponseSchema = z.object(blockHintShape);
 
-const noteAnchorShape = { kind: z.literal("note") };
+/** Safe suggestion ID pairing a comment thread with an inline Doc suggestion (#4142). */
+export const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const suggestionIdSchema = z.string().regex(SUGGESTION_ID_RE);
+
+const noteAnchorShape = {
+  kind: z.literal("note"),
+  /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
+  suggestionId: suggestionIdSchema.optional(),
+};
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 
 const textAnchorBaseShape = {

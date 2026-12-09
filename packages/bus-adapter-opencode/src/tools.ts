@@ -1,4 +1,10 @@
-import { callTool, TOOLS, type ToolResult } from "@oa/bus-adapter-claude-code";
+import {
+  callTool,
+  detectT3CodeThread,
+  TOOLS,
+  type ToolResult,
+  t3codeHello,
+} from "@oa/bus-adapter-claude-code";
 import {
   ADAPTER_CAPS,
   CLIENT_VERSION,
@@ -92,24 +98,40 @@ export async function handleToolCall(input: {
   resolve: (sessionId: string) => Promise<OpenCodeSession | null>;
   /** Aborted when OpenCode cancels the call. */
   signal?: AbortSignal;
+  env?: Record<string, string | undefined>;
+  cwd?: string;
 }): Promise<ToolResult> {
   try {
-    const sessionId = input.meta?.[SESSION_META];
-    if (typeof sessionId !== "string" || !sessionId)
-      return text("oa-bus: this OpenCode version did not send a session id.");
-    const session = await input.resolve(sessionId);
-    if (!session)
-      return text(`oa-bus: OpenCode could not find session ${sessionId}.`);
-    if (!session.directory)
-      return text(
-        `oa-bus: OpenCode did not say which directory session ${session.root} is in.`,
-      );
-    const hello = helloFor(sessionId, session, [
-      ADAPTER_CAPS.mailbox,
-      ADAPTER_CAPS.pending,
-      ADAPTER_CAPS.follow,
-      ADAPTER_CAPS.reach,
-    ]);
+    const t3 = detectT3CodeThread(input.env ?? process.env);
+    let hello: Hello;
+    if (t3) {
+      const t3h = t3codeHello({
+        threadId: t3.threadId,
+        pid: process.pid,
+        cwd: input.cwd ?? process.cwd(),
+        provider: "opencode",
+      });
+      if (!t3h)
+        return text("oa-bus: invalid T3CODE_THREAD_ID for T3 Code identity.");
+      hello = t3h;
+    } else {
+      const sessionId = input.meta?.[SESSION_META];
+      if (typeof sessionId !== "string" || !sessionId)
+        return text("oa-bus: this OpenCode version did not send a session id.");
+      const session = await input.resolve(sessionId);
+      if (!session)
+        return text(`oa-bus: OpenCode could not find session ${sessionId}.`);
+      if (!session.directory)
+        return text(
+          `oa-bus: OpenCode did not say which directory session ${session.root} is in.`,
+        );
+      hello = helloFor(sessionId, session, [
+        ADAPTER_CAPS.mailbox,
+        ADAPTER_CAPS.pending,
+        ADAPTER_CAPS.follow,
+        ADAPTER_CAPS.reach,
+      ]);
+    }
     let client: DaemonClient;
     try {
       client = await input.connect(hello);

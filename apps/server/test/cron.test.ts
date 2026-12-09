@@ -102,6 +102,7 @@ describe("purgeDeleted", () => {
     expect(settled.map((s) => s.status)).toEqual([
       "fulfilled",
       "fulfilled",
+      "fulfilled", // sweepSupersededInlineEditKeys (#4143)
       "fulfilled", // sweepPictures (#2508)
       "fulfilled", // sweepPictures for chat uploads (#3625)
       "fulfilled", // sweepInboxLater (#2762)
@@ -111,6 +112,7 @@ describe("purgeDeleted", () => {
       "fulfilled", // C3: reindexStale
       "fulfilled", // sweepEmailCounters
       "fulfilled", // sweepLoginCodes (P2)
+      "fulfilled", // sweepRevokedSessions (#3874)
       "fulfilled", // checkLatestRelease (B3)
       "fulfilled", // expirePending (P3 T12 directory confirm)
       "fulfilled", // sweepAuditEvents (400-day audit retention)

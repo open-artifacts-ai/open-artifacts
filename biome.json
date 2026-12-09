@@ -17,6 +17,7 @@
       "!**/.wrangler",
       "!**/.astro",
       "!**/dist-assets",
+      "!apps/dashboard/e2e/real/fixtures/slides-demo/public-fixture.html",
       "!pnpm-lock.yaml",
       "!packages/bus-adapter-hermes/fixtures",
       "!packages/bus-cli/test/fixtures/claude-2.1.322",

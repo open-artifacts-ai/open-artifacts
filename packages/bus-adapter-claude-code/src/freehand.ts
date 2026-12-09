@@ -15,6 +15,7 @@ import {
   Hello,
   HelloRefused,
 } from "@oa/bus-ipc";
+import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
 import { callTool, TOOLS, type ToolResult } from "./tools.ts";
 
 const AgentRefSchema = Hello.shape.agent_ref;
@@ -33,6 +34,7 @@ export type FreeHandServerDeps = {
   env?: () => Record<string, string | undefined>;
   userHome?: () => string;
   pid?: () => number;
+  cwd?: () => string;
   connect: (hello: Hello) => Promise<DaemonClient>;
 };
 
@@ -183,15 +185,31 @@ export function freehandServer(deps: FreeHandServerDeps): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const env = (deps.env ?? (() => process.env))();
-    const userHome = (deps.userHome ?? homedir)();
-    const session = discoverFreeHandSession(env, userHome);
-    if (!session) {
-      return errorResult(
-        `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand or run \`${BUS_CMD} doctor\`.`,
-      );
+    const t3 = detectT3CodeThread(env);
+    let hello: Hello;
+    if (t3) {
+      const t3h = t3codeHello({
+        threadId: t3.threadId,
+        pid: (deps.pid ?? (() => process.pid))(),
+        cwd: (deps.cwd ?? (() => process.cwd()))(),
+        provider: "freehand",
+      });
+      if (!t3h) {
+        return errorResult(
+          "Invalid T3CODE_THREAD_ID for T3 Code bus identity.",
+        );
+      }
+      hello = t3h;
+    } else {
+      const userHome = (deps.userHome ?? homedir)();
+      const session = discoverFreeHandSession(env, userHome);
+      if (!session) {
+        return errorResult(
+          `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand or run \`${BUS_CMD} doctor\`.`,
+        );
+      }
+      hello = freehandHello(session, (deps.pid ?? (() => process.pid))());
     }
-
-    const hello = freehandHello(session, (deps.pid ?? (() => process.pid))());
     let client: DaemonClient;
     try {
       client = await deps.connect(hello);

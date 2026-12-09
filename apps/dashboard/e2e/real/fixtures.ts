@@ -125,14 +125,24 @@ export function devConfig(): Record<string, unknown> {
   cfg.vars = {
     ...cfg.vars,
     ENVIRONMENT: "dev",
-    // This local fixture exercises Design; production still defaults off.
-    FLAG_OVERRIDES: "design.enabled",
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
     // Page chat is off by default on an install; the chat specs need it (#3910).
     // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
     // for a direct-sign-in install with hosted features on.
+    FLAG_OVERRIDES: [
+      // The isolated real-test install exercises native Design and Slides in the full suite.
+      // Explicit config/environment overrides below can still turn them off.
+      "design.enabled=true",
+      "slides.enabled=true",
+      typeof cfg.vars?.FLAG_OVERRIDES === "string"
+        ? cfg.vars.FLAG_OVERRIDES
+        : "",
+      process.env.OA_E2E_FLAG_OVERRIDES ?? "",
+    ]
+      .filter(Boolean)
+      .join(","),
     FEATURES: [
       typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
       process.env.OA_E2E_FEATURES ?? "",

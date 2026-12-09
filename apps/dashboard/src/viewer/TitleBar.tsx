@@ -57,6 +57,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
+import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
   PublisherLine,
@@ -293,7 +294,17 @@ export function TitleBar({
   properties,
   meId = null,
   onRequestSignatures,
+  docMode,
+  inlineEdit,
 }: {
+  /** #4143: Pen icon toggle for direct in-place HTML & Markdown editing (flag + ACL gated). */
+  inlineEdit?: {
+    active: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+  };
+  /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
+  docMode?: ReactNode;
   /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
   onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
@@ -365,6 +376,9 @@ export function TitleBar({
       comments?.selecting,
       version,
       !!live,
+      !!properties,
+      !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -446,6 +460,9 @@ export function TitleBar({
       pill ? asks.count : "",
       comments?.open,
       !!live,
+      !!properties,
+      !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -465,10 +482,12 @@ export function TitleBar({
       : v1
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
+  const slidesOn = useFlag("slides.enabled");
   const entry = info?.entry;
-  const iconFormat =
+  const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.
@@ -661,7 +680,13 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && <FormatIcon format={iconFormat} />}
+        {iconFormat && (
+          <FormatIcon
+            format={iconFormat}
+            decorative={iconFormat === "slides"}
+          />
+        )}
+        {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
         {titleInDoc ? (
           // #2756: the doc shows (and edits) its title in the page; the bar
           // keeps the h1 for screen readers and the page's name.
@@ -810,11 +835,15 @@ export function TitleBar({
             }}
           />
         )}
+        {phone && docMode && (
+          <div className="ml-auto flex flex-none items-center">{docMode}</div>
+        )}
       </div>
       <div
         ref={right}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
       >
+        {!phone && docMode}
         {pill && (
           <ShButton
             variant="outline"
@@ -878,7 +907,15 @@ export function TitleBar({
               )
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
-              <span className={stage >= 1 ? "sr-only" : "max-[365px]:sr-only"}>
+              <span
+                className={
+                  stage >= 1
+                    ? "sr-only"
+                    : properties
+                      ? "max-[600px]:sr-only"
+                      : "max-[365px]:sr-only"
+                }
+              >
                 {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
@@ -941,6 +978,29 @@ export function TitleBar({
           </ShButton>
         )}
         {live}
+        {inlineEdit && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  data-inline-edit-pen=""
+                  aria-label="Edit artifact"
+                  aria-pressed={inlineEdit.active}
+                  disabled={gone || inlineEdit.disabled}
+                  className={`${BARP} oa-ie-pen size-8 px-0`}
+                  onClick={inlineEdit.onToggle}
+                >
+                  <PenIcon className="size-3.5" />
+                </ShButton>
+              </TooltipTrigger>
+              <TooltipContent>
+                {inlineEdit.active ? "Finish editing" : "Edit artifact"}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
         {/* On phones it moves into the ••• menu, which only logged-in
             viewers have. */}
         {gone ? (

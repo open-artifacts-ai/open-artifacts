@@ -24,6 +24,8 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { setRetryDeps } from "../src/db/retry.js";
+import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
@@ -105,9 +107,12 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       ),
       (char) => char.charCodeAt(0),
     );
+    const designEnv = { ...env, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+    const dapi: typeof api = (a, path, auth, init = {}, e = designEnv) =>
+      api(a, path, auth, init, e);
     const board = crypto.randomUUID();
     const layer = crypto.randomUUID();
-    const created = await api(app, DESIGN_CREATE_PATH, owner.cookie, {
+    const created = await dapi(app, DESIGN_CREATE_PATH, owner.cookie, {
       method: "POST",
       body: {
         title: "Copyable Design",
@@ -137,7 +142,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       (byte) => byte.toString(16).padStart(2, "0"),
     ).join("");
     const asset = `design/assets/${sha256}.png`;
-    const signed = await api(app, R.uploads, owner.cookie, {
+    const signed = await dapi(app, R.uploads, owner.cookie, {
       method: "POST",
       body: { artifactId: id, path: asset, size: png.byteLength, sha256 },
     });
@@ -152,11 +157,11 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
             body: png,
             headers: { "content-length": String(png.byteLength) },
           }),
-          env,
+          designEnv,
         )
       ).status,
     ).toBe(204);
-    const attached = await api(app, designPath(id), owner.cookie, {
+    const attached = await dapi(app, designPath(id), owner.cookie, {
       method: "POST",
       body: {
         requestId: crypto.randomUUID(),
@@ -174,7 +179,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     expect(attached.status, await attached.clone().text()).toBe(200);
     const snapshot = async (artifact: string, cookie: string) =>
       DesignSnapshotSchema.parse(
-        await (await api(app, designPath(artifact), cookie)).json(),
+        await (await dapi(app, designPath(artifact), cookie)).json(),
       );
     const pinned = await snapshot(id, owner.cookie);
     const rename = (
@@ -184,7 +189,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       baseVersion: number,
       value: string,
     ) =>
-      api(app, designPath(artifact), cookie, {
+      dapi(app, designPath(artifact), cookie, {
         method: "POST",
         body: {
           requestId: crypto.randomUUID(),
@@ -205,14 +210,14 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     ).toBe(200);
     expect(
       (
-        await api(app, R.shares(id), owner.cookie, {
+        await dapi(app, R.shares(id), owner.cookie, {
           method: "PUT",
           body: { email: viewer.email, role: "viewer" },
         })
       ).status,
     ).toBe(200);
     const request = (cookie: string) =>
-      api(app, R.copyArtifact(id), cookie, {
+      dapi(app, R.copyArtifact(id), cookie, {
         method: "POST",
         body: { version: 2 },
       });
@@ -225,7 +230,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       visibility: "private",
       currentVersion: 1,
     });
-    expect((await api(app, designPath(copy.id), owner.cookie)).status).toBe(
+    expect((await dapi(app, designPath(copy.id), owner.cookie)).status).toBe(
       404,
     );
     await runIndex(copy.id);
@@ -1262,5 +1267,92 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     const copy = (await res.json()) as ArtifactSummary;
     expect(copy.title).toBe("PAT Copy");
     expect(copy.owner.id).toBe(viewer.userId);
+  });
+
+  it("streams R2 objects directly without arrayBuffer() and re-opens the source on retry", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Stream Copy Page",
+      format: "html",
+      visibility: "team",
+      content: "<h1>streamed payload</h1>",
+    });
+
+    const getCounts = new Map<string, number>();
+    let putCalls = 0;
+    let sawStream = false;
+    const realFiles = env.FILES;
+    const filesProxy = new Proxy(realFiles, {
+      get(target, prop) {
+        if (prop === "get") {
+          return async (key: string, options?: R2GetOptions) => {
+            getCounts.set(key, (getCounts.get(key) ?? 0) + 1);
+            const obj = await target.get(key, options);
+            if (!obj) return null;
+            return new Proxy(obj, {
+              get(o, p) {
+                if (p === "arrayBuffer") {
+                  return () => {
+                    throw new Error(
+                      "obj.arrayBuffer() must not be called during streaming copy",
+                    );
+                  };
+                }
+                const v = Reflect.get(o, p, o);
+                return typeof v === "function" ? v.bind(o) : v;
+              },
+            });
+          };
+        }
+        if (prop === "put") {
+          return async (
+            key: string,
+            value: unknown,
+            options?: R2PutOptions,
+          ) => {
+            putCalls++;
+            if (value instanceof ReadableStream) sawStream = true;
+            if (putCalls === 1) {
+              if (value instanceof ReadableStream) {
+                await value.cancel().catch(() => undefined);
+              }
+              throw new Error("put: internal error (10001)");
+            }
+            return target.put(key, value as never, options);
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    setRetryDeps({ sleep: async () => {} });
+    try {
+      const res = await api(
+        app as never,
+        R.copyArtifact(orig.id),
+        viewer.cookie,
+        { method: "POST", body: { title: "Streamed Copy" } },
+        { ...env, FILES: filesProxy } as Env,
+      );
+      expect(res.status).toBe(201);
+      const copy = (await res.json()) as ArtifactSummary;
+      expect(sawStream).toBe(true);
+      expect(putCalls).toBe(2);
+      const sourceGets = [...getCounts.entries()].filter(([k]) =>
+        k.startsWith(`files/${orig.id}/`),
+      );
+      expect(sourceGets).toHaveLength(1);
+      expect(sourceGets[0]?.[1]).toBe(2);
+
+      const fileRes = await api(
+        app as never,
+        R.versionFile(copy.id, 1, "index.html"),
+        viewer.cookie,
+      );
+      expect(fileRes.status).toBe(200);
+      expect(await fileRes.text()).toBe("<h1>streamed payload</h1>");
+    } finally {
+      setRetryDeps(null);
+    }
   });
 });

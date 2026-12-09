@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { createServer, type RequestListener } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,11 +31,21 @@ export async function closeAll() {
     servers.splice(0).map((s) => new Promise<void>((r) => s.close(() => r()))),
   );
 }
-export async function wsServer(port = 0): Promise<{
+export async function wsServer(
+  port = 0,
+  http?: RequestListener,
+): Promise<{
   wss: WebSocketServer;
   url: string;
 }> {
-  const wss = new WebSocketServer({ host: "127.0.0.1", port });
+  const server = http ? createServer(http) : undefined;
+  const wss = new WebSocketServer(
+    server ? { server } : { host: "127.0.0.1", port },
+  );
+  if (server) {
+    server.listen(port, "127.0.0.1");
+    servers.push(server);
+  }
   servers.push(wss);
   if (!wss.address())
     await new Promise<void>((r) => wss.once("listening", () => r()));
@@ -84,9 +95,9 @@ export const hello = (over: Partial<Hello>): Hello => ({
 export async function daemonHarness(
   over: Partial<DaemonDeps> = {},
   /** #3593: the stub answers `link_bind` with `link_bound`, as the real hub does; false leaves it to the test. */
-  hub: { answerLinkBind?: boolean; port?: number } = {},
+  hub: { answerLinkBind?: boolean; port?: number; http?: RequestListener } = {},
 ) {
-  const { wss, url } = await wsServer(hub.port);
+  const { wss, url } = await wsServer(hub.port, hub.http);
   const frames: DaemonToHub[] = [];
   /** Called with each frame as it arrives, before `of` can see the next one. */
   const frameListeners = new Set<(f: DaemonToHub) => void>();

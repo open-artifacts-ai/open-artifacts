@@ -24,6 +24,15 @@ import { PHYSICAL_FORMATS } from "./artifact-format.js";
 const inList = (col: string, values: readonly string[]) =>
   sql.raw(`"${col}" in (${values.map((v) => `'${v}'`).join(", ")})`);
 
+export const revokedSessions = sqliteTable(
+  "revoked_sessions",
+  {
+    sid: text("sid").primaryKey(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [index("revoked_sessions_expiry").on(t.expiresAt)],
+);
+
 // EMAIL RULE: all email writes and lookups go through normalizeEmail() (@oa/auth-core),
 // because SQLite COLLATE NOCASE only folds ASCII.
 //
@@ -404,6 +413,8 @@ export const artifacts = sqliteTable(
      */
     doc: integer("doc").notNull().default(0),
     nativeDesign: integer("native_design").notNull().default(0),
+    /** Current Slides identity; its stored format remains HTML. */
+    slides: integer("slides").notNull().default(0),
     hasThumbnail: integer("has_thumbnail").notNull().default(0),
     /** The version thumbs/{id}.webp depicts; null = unknown (pre-0005) or none. */
     thumbnailVersion: integer("thumbnail_version"),
@@ -488,6 +499,10 @@ export const versions = sqliteTable(
     entry: text("entry").notNull(),
     // JSON: [{path,key,size,contentType}]
     manifest: text("manifest").notNull().default("[]"),
+    /** Per-version identity, independent of the artifact's current format. */
+    slides: integer("slides").notNull().default(0),
+    /** Editor-only Slides notes, never listed in the downloadable manifest. */
+    presenterNotes: text("presenter_notes"),
     language: text("language"),
     message: text("message"),
     agentName: text("agent_name"),
@@ -519,6 +534,8 @@ export const versions = sqliteTable(
     // #1100: JSON {kind: auto|named|before_agent|restore, by?: {...}} for a
     // doc version saved by the room. NULL: not a doc, or a doc's first version.
     docSave: text("doc_save"),
+    // #4143: inline edit session id for coalescing auto-save pauses into one version.
+    editSessionId: text("edit_session_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),
@@ -976,6 +993,30 @@ export const inboxMutes = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.userId, t.kind, t.targetId] }),
     check("inbox_mutes_kind", inList("kind", ["agent", "page"])),
+  ],
+);
+
+// #4145 Slice 2: per-user saved inbox filter queries (gated behind inbox.search_v2).
+// Strictly user-owned (no page links): ordered by (position, created_at, id).
+export const inboxSavedFilters = sqliteTable(
+  "inbox_saved_filters",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    query: text("query").notNull(),
+    position: integer("position").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("inbox_saved_filters_user_pos_idx").on(
+      t.userId,
+      t.position,
+      t.createdAt,
+    ),
   ],
 );
 
@@ -1673,6 +1714,7 @@ export const githubRepos = sqliteTable(
     suspendedAt: integer("suspended_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    verificationGeneration: text("verification_generation"),
   },
   (t) => [
     index("github_repos_installation_idx").on(t.installationId),
@@ -1938,6 +1980,43 @@ export const confirmEffectMembers = sqliteTable(
   ],
 );
 
+/** #1499: server-side binding between an MCP folder/page move Ask card and its signed confirmToken. */
+export const folderMoveConfirms = sqliteTable(
+  "folder_move_confirms",
+  {
+    id: text("id").primaryKey(),
+    commentId: text("comment_id").notNull().unique(),
+    askArtifactId: text("ask_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id),
+    action: text("action").notNull(),
+    itemId: text("item_id").notNull(),
+    destinationId: text("destination_id"),
+    confirmToken: text("confirm_token").notNull(),
+    previewBody: text("preview_body").notNull(),
+    previewQuestion: text("preview_question").notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("folder_move_confirms_expires").on(t.expiresAt),
+    index("folder_move_confirms_actor_artifact").on(t.askArtifactId, t.actorId),
+    check(
+      "folder_move_confirms_action_check",
+      inList("action", ["artifact.move_folder", "folder.move"]),
+    ),
+    check(
+      "folder_move_confirms_status_check",
+      inList("status", ["pending", "confirmed", "cancelled"]),
+    ),
+  ],
+);
+
 /** #3997 Slice 2: permanent 308 redirects from previous artifact slugs on rename. */
 export const artifactSlugRedirects = sqliteTable(
   "artifact_slug_redirects",
@@ -2063,4 +2142,24 @@ export const signatureEvents = sqliteTable(
       inList("actor_kind", ["user", "system"]),
     ),
   ],
+);
+
+/** Persisted public-only Ed25519 JWKs for legal e-signing across secret rotations. */
+export const signingPublicKeys = sqliteTable("signing_public_keys", {
+  kid: text("kid").primaryKey(),
+  x: text("x").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+/** #4143: superseded R2 keys from coalesced inline-edit saves awaiting deferred GC. */
+export const inlineEditSupersededKeys = sqliteTable(
+  "inline_edit_superseded_keys",
+  {
+    r2Key: text("r2_key").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    supersededAt: integer("superseded_at").notNull(),
+  },
+  (t) => [index("inline_edit_superseded_keys_at_idx").on(t.supersededAt)],
 );

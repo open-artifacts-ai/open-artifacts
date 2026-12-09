@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import {
   ArtifactSummarySchema,
   DESIGN_CREATE_PATH,
@@ -13,12 +13,20 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
 import { allocateVersion } from "../src/page-reads/version-writes.js";
 import { upsertSite } from "../src/services/sites.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
-import { connect, E, tool } from "./mcp-helpers.js";
+import { api as baseApi, login } from "./helpers.js";
+import { connect as baseConnect, E as baseE, tool } from "./mcp-helpers.js";
 
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const E = (over: Record<string, unknown> = {}) =>
+  baseE({ FLAG_OVERRIDES: "design.enabled=true", ...over });
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
+const connect: typeof baseConnect = (token, opts = {}) =>
+  baseConnect(token, { env, ...opts });
 const app = createApp();
 const page = PageSchema(ArtifactSummarySchema);
 
@@ -147,7 +155,7 @@ it("rejects old and wrong-kind writers without changing pinned bytes or accounti
       message: null,
     }),
   );
-  expect(wrong.map(({ meta }) => meta.changes)).toEqual([0, 0, 0]);
+  expect(wrong.map(({ meta }) => meta.changes)).toEqual([0, 0, 0, 0]);
   const actual = await env.DB.prepare(
     `select current_version as head,
        (select count(*) from versions where artifact_id = artifacts.id) as versions,

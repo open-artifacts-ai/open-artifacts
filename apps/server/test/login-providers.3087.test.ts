@@ -485,8 +485,8 @@ describe("Microsoft OIDC provider (#3087)", () => {
       stateCookie,
     );
     expect(cb.status).toBe(302);
-    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?error=needs_code`);
-    expect(loc(cb)).toContain("&link=1");
+    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    expect(loc(cb)).not.toContain("error=");
     const linkCookie = cookieOf(cb, /oa_glink=/);
     expect(linkCookie).toBeDefined();
 
@@ -569,9 +569,8 @@ describe("Microsoft OIDC provider (#3087)", () => {
       `${AUTH.callbackMicrosoft}?state=${u.searchParams.get("state")}&code=${code}`,
       stateCookie,
     );
-    expect(loc(cb)).toContain("error=needs_code");
-    expect(loc(cb)).not.toContain("link=1");
-    expect(cookieOf(cb, /oa_glink=/)).toBeUndefined();
+    expect(loc(cb)).toContain("?link=1");
+    expect(cookieOf(cb, /oa_glink=/)).toBe("oa_glink=");
 
     // Uninvited user (even on AUTH_DOMAINS with AUTH_DOMAIN_JOIN=member!): no email sent, no row created.
     const uninvited = uniq("ms-stranger", "a.com");
@@ -592,6 +591,7 @@ describe("Microsoft OIDC provider (#3087)", () => {
       `${AUTH.callbackMicrosoft}?state=${u2.searchParams.get("state")}&code=${c2}`,
       cookieOf(s2, /oa_oidc_/) ?? "",
     );
+    expect(loc(cb2)).toBe(loc(cb));
     const lc2 = cookieOf(cb2, /oa_glink=/);
     const req2 = await postJson(e, AUTH.codeRequest, { link: true }, lc2);
     expect(req2.status).toBe(202);
@@ -653,7 +653,8 @@ describe("GitHub OAuth2 provider (#3087)", () => {
   it("builds authorize URL, uses numeric id and primary verified /user/emails only, and links via email code", async () => {
     const { e, m } = providersEnv();
     const email = uniq("gh-inv", "a.com");
-    const uid = await seedUser(email, "member");
+    const uid = await seedUser(email, "guest");
+    await seedShare(email);
     const ghId = 987654321;
     fakeGithub({
       user: {
@@ -680,8 +681,8 @@ describe("GitHub OAuth2 provider (#3087)", () => {
       `${AUTH.callbackGithub}?state=${u.searchParams.get("state")}&code=gh-code-1`,
       cookieOf(start, /oa_oidc_/) ?? "",
     );
-    expect(loc(cb)).toContain("error=needs_code");
-    expect(loc(cb)).toContain("&link=1");
+    expect(loc(cb)).toContain("?link=1");
+    expect(loc(cb)).not.toContain("error=");
     const linkCookie = cookieOf(cb, /oa_glink=/);
     expect(linkCookie).toBeDefined();
 
@@ -726,6 +727,22 @@ describe("GitHub OAuth2 provider (#3087)", () => {
       cookieOf(cb2, new RegExp(`${SESSION}=`))?.split("=")[1],
     );
     expect(sess2).toMatchObject({ uid, p: "github" });
+    for (const response of [verify, cb2]) {
+      const sessionCookie = response.headers
+        .getSetCookie()
+        .find((line) => line.startsWith(`${SESSION}=`));
+      expect(sessionCookie).toContain("Max-Age=86400");
+      const session = await readSession(
+        e,
+        cookieOf(response, new RegExp(`${SESSION}=`))?.split("=")[1],
+      );
+      expect(session && session.exp - session.iat).toBe(86_400_000);
+    }
+    expect(
+      await env.DB.prepare("select name from users where id=?")
+        .bind(uid)
+        .first("name"),
+    ).toBe(email.split("@")[0]);
   });
 
   it("refuses unverified or non-primary GitHub emails and ignores profile email", async () => {
@@ -748,6 +765,51 @@ describe("GitHub OAuth2 provider (#3087)", () => {
     expect(cookieOf(cb, /oa_glink=/)).toBeUndefined();
   });
 
+  it.each(["active", "absent", "suspended", "expired", "conflict"])(
+    "gives the same callback and pending response for a verified address (%s)",
+    async (state) => {
+      const { e, m } = providersEnv();
+      const email = uniq("uniform", "a.com");
+      if (state !== "absent") {
+        const uid = await seedUser(email, "member", {
+          status: state === "suspended" ? "suspended" : "active",
+        });
+        if (state === "expired")
+          await env.DB.prepare("update users set invited_at=? where id=?")
+            .bind(Date.now() - 40 * 86400000, uid)
+            .run();
+        if (state === "conflict")
+          await env.DB.prepare(
+            "insert into identities(provider, subject, tenant, user_id, created_at) values ('github',?,'',?,?)",
+          )
+            .bind(crypto.randomUUID(), uid, Date.now())
+            .run();
+      }
+      fakeGithub({ emails: [{ email, primary: true, verified: true }] });
+      const start = await get(e, AUTH.loginGithub);
+      const stateToken = new URL(loc(start)).searchParams.get("state");
+      const response = await get(
+        e,
+        `${AUTH.callbackGithub}?state=${stateToken}&code=callback`,
+        cookieOf(start, /oa_oidc_/),
+      );
+      expect(response.status).toBe(302);
+      expect(loc(response)).toBe(`${SIGN_IN_PAGE}?link=1&next=%2F`);
+      const link = cookieOf(response, /oa_glink=/);
+      expect(link).toBeTruthy();
+      const req = await postJson(
+        e,
+        AUTH.codeRequest,
+        { link: true },
+        link,
+        "192.0.2.210",
+      );
+      expect(req.status).toBe(202);
+      expect(cookieOf(req, /oa_code=/)).toBeTruthy();
+      expect(m.sent).toHaveLength(state === "active" ? 1 : 0);
+    },
+  );
+
   it("refuses linking when email sending is disabled", async () => {
     const { e } = providersEnv({ EMAIL: undefined, EMAIL_FROM: undefined });
     const email = uniq("gh-nomail", "a.com");
@@ -763,9 +825,8 @@ describe("GitHub OAuth2 provider (#3087)", () => {
       `${AUTH.callbackGithub}?state=${u.searchParams.get("state")}&code=gh-code`,
       cookieOf(start, /oa_oidc_/) ?? "",
     );
-    expect(loc(cb)).toContain("error=needs_code");
-    expect(loc(cb)).not.toContain("link=1");
-    expect(cookieOf(cb, /oa_glink=/)).toBeUndefined();
+    expect(loc(cb)).toContain("?link=1");
+    expect(cookieOf(cb, /oa_glink=/)).toBe("oa_glink=");
   });
 });
 
@@ -841,8 +902,8 @@ describe("Apple OIDC form_post provider (#3087)", () => {
       stateCookie,
     );
     expect(cb.status).toBe(302);
-    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?error=needs_code`);
-    expect(loc(cb)).toContain("&link=1&relay=1");
+    expect(loc(cb)).toContain(`${SIGN_IN_PAGE}?link=1`);
+    expect(loc(cb)).not.toContain("error=");
     const linkCookie = cookieOf(cb, /oa_glink=/);
     expect(linkCookie).toBeDefined();
 
@@ -983,6 +1044,38 @@ describe("Apple OIDC form_post provider (#3087)", () => {
 });
 
 describe("security regressions (#3087 review)", () => {
+  it.each(["microsoft", "github", "apple"] as const)(
+    "%s sessions require the configured method and its issuing generation on each request",
+    async (provider) => {
+      const { e } = providersEnv();
+      const uid = await seedUser(uniq("session"), "member");
+      const actor = { kind: "system" as const, id: null };
+      await setProviderEnabled(e, provider, true, actor);
+      const cookie = `${SESSION}=${await signSession(e, uid, Date.now(), { provider, epoch: 0 })}`;
+      expect((await get(e, R.me, cookie)).status).toBe(200);
+      await env.DB.prepare(
+        "insert into identities(provider, subject, tenant, user_id, created_at, directory_bound) values ('google', ?, 'a.com', ?, ?, 1)",
+      )
+        .bind(crypto.randomUUID(), uid, Date.now())
+        .run();
+      expect(
+        (await get({ ...e, AUTH_DOMAINS: "other.example" }, R.me, cookie))
+          .status,
+      ).toBe(401);
+      const unconfigured = {
+        ...e,
+        MICROSOFT_CLIENT_SECRET: undefined,
+        GITHUB_CLIENT_SECRET: undefined,
+        APPLE_CLIENT_SECRET: undefined,
+      };
+      expect((await get(unconfigured, R.me, cookie)).status).toBe(401);
+      await setProviderEnabled(e, provider, false, actor);
+      expect((await get(e, R.me, cookie)).status).toBe(401);
+      await setProviderEnabled(e, provider, true, actor);
+      expect((await get(e, R.me, cookie)).status).toBe(401);
+    },
+  );
+
   it("returns 404 on disabled Microsoft, GitHub, and Apple callbacks", async () => {
     const { e } = providersEnv();
     const owner = await login(uniq("dis-own", "a.com"), "owner");
@@ -1365,5 +1458,62 @@ describe("security regressions (#3087 review)", () => {
     };
     expect(me.instance.signIn.mode).toBe("direct");
     expect(me.instance.signIn.providers).toContain("microsoft");
+  });
+
+  it("refuses a protected owner on link-only callback during customer_mismatch without touching last_seen_at or writing auth.signin", async () => {
+    const { e } = providersEnv();
+    const email = uniq("mismatch-owner", "a.com");
+    const uid = await seedUser(email, "owner", {
+      googleSub: `g-owner-${crypto.randomUUID()}`,
+      tenant: "a.com",
+    });
+    const ghId = 42424299;
+    await env.DB.prepare(
+      "update identities set directory_bound = 1 where user_id = ? and provider = 'google'",
+    )
+      .bind(uid)
+      .run();
+    await env.DB.prepare(
+      "insert into identities (provider, subject, tenant, user_id, created_at) values ('github', ?, '', ?, ?)",
+    )
+      .bind(String(ghId), uid, Date.now())
+      .run();
+    await env.DB.prepare(
+      "insert or replace into directory_state (key, value) values ('sync.state', 'customer_mismatch')",
+    ).run();
+    try {
+      fakeGithub({
+        user: { id: ghId, login: "owner-gh", name: "Owner GH", email },
+        emails: [{ email, primary: true, verified: true }],
+      });
+      const start = await get(e, `${AUTH.loginGithub}?next=/a/owner`);
+      expect(start.status).toBe(302);
+      const u = new URL(loc(start));
+      const cb = await get(
+        e,
+        `${AUTH.callbackGithub}?state=${u.searchParams.get("state")}&code=gh-mismatch`,
+        cookieOf(start, /oa_oidc_/) ?? "",
+      );
+      expect(cb.status).toBe(302);
+      expect(loc(cb)).toContain("error=no_access");
+      expect(cookieOf(cb, new RegExp(`${SESSION}=`))).toBeUndefined();
+
+      expect(
+        await env.DB.prepare("select last_seen_at from users where id = ?")
+          .bind(uid)
+          .first<{ last_seen_at: number | null }>(),
+      ).toEqual({ last_seen_at: null });
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from audit_events where action = 'auth.signin' and target_id = ?",
+        )
+          .bind(uid)
+          .first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+    } finally {
+      await env.DB.prepare(
+        "delete from directory_state where key = 'sync.state'",
+      ).run();
+    }
   });
 });

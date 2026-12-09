@@ -17,6 +17,8 @@ export const DEBOUNCE_MS = 1_000;
 export const CROSSFADE_MS = 150;
 /** Screen reader announcements: at most one per this long. */
 export const ANNOUNCE_GAP_MS = 10_000;
+/** Max duration a `beginInlineSave` guard holds live updates before auto-releasing (#4202). */
+export const INLINE_SAVE_SAFETY_TIMEOUT_MS = 20_000;
 
 /** A new current version: a publish, or a restore of `restoredFrom`. */
 export type LiveUpdate = { version: number; restoredFrom?: number };
@@ -170,6 +172,12 @@ export function useLiveVersions(o: {
    * newer saved version (its own autosave, #2750) is never held or swapped.
    */
   doc?: boolean;
+  /**
+   * True (or a ref whose `.current` is true) while an inline or source edit
+   * save/flush is in flight (#4202): incoming version events are held until
+   * `recordInlineVersion(v)` records the self-version or the save settles.
+   */
+  inlineSaveInFlight?: boolean | { readonly current: boolean };
   /** The shown frame's state, read when a decision is made. */
   frame: () => FrameState;
   /** A menu or dialog is open (not the side panel). */
@@ -217,8 +225,73 @@ export function useLiveVersions(o: {
   const now = useRef({ following, shown, latest, preload, held, gone, o });
   now.current = { following, shown, latest, preload, held, gone, o };
 
+  // Versions saved by our own active inline-edit session: never trigger a
+  // spurious "vN available" chip or iframe remount (#4143, #4202).
+  const ownInlineVersions = useRef(new Set<number>());
+  const maxOwnInlineVersion = useRef(0);
+  // Active synchronous inline/source saves registered via `beginInlineSave()`.
+  const inlineSaveCount = useRef(0);
+  const activeInlineSaves = useRef(new Set<() => void>());
+  // Highest version event received while an inline/source save was in flight:
+  // dropped if `recordInlineVersion(v)` covers it, otherwise replayed on settle.
+  const heldDuringSave = useRef<{
+    update: LiveUpdate;
+    refetch: boolean;
+    debounced: boolean;
+  } | null>(null);
+  const isInlineSaveInFlight = useCallback(() => {
+    const flag = now.current.o.inlineSaveInFlight;
+    const propActive =
+      typeof flag === "boolean" ? flag : Boolean(flag?.current);
+    return propActive || inlineSaveCount.current > 0;
+  }, []);
+  const holdDuringSave = useCallback(
+    (u: LiveUpdate, refetch: boolean, debounced: boolean) => {
+      const prev = heldDuringSave.current;
+      if (!prev || u.version > prev.update.version) {
+        heldDuringSave.current = {
+          update: u,
+          refetch: Boolean(prev?.refetch || refetch),
+          debounced,
+        };
+      } else if (u.version === prev.update.version) {
+        heldDuringSave.current = {
+          update:
+            u.restoredFrom !== undefined &&
+            prev.update.restoredFrom === undefined
+              ? u
+              : prev.update,
+          refetch: prev.refetch || refetch,
+          debounced: prev.debounced || debounced,
+        };
+      }
+    },
+    [],
+  );
+
+  const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
+
+  const isStaleVersion = useCallback(
+    (v: number) =>
+      ownInlineVersions.current.has(v) ||
+      v <= maxOwnInlineVersion.current ||
+      v <= (now.current.shown ?? 0),
+    [],
+  );
+
   const decide = useCallback(
     (u: LiveUpdate) => {
+      if (unmounted.current || isStaleVersion(u.version)) return;
+      if (isInlineSaveInFlight()) {
+        holdDuringSave(u, false, true);
+        return;
+      }
       const n = now.current;
       if (n.gone || !n.following || n.shown === undefined) return;
       if (u.version <= n.shown) return;
@@ -249,31 +322,83 @@ export function useLiveVersions(o: {
       setHeld(u);
       announce(updateCopy(u, true, n.o.chromeless));
     },
-    [announce],
+    [announce, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
   );
 
   // Coalescing: restart the debounce on each event; act once, on the highest.
   const pending = useRef<LiveUpdate | null>(null);
   const deferred = useRef<LiveUpdate | null>(null);
+  const deferredPromoteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const deferredPromoteUpdate = useRef<LiveUpdate | null>(null);
+  const cancelDeferredPromotion = useCallback((maxVersion?: number) => {
+    if (
+      maxVersion !== undefined &&
+      deferredPromoteUpdate.current &&
+      deferredPromoteUpdate.current.version > maxVersion
+    ) {
+      return;
+    }
+    clearTimeout(deferredPromoteTimer.current);
+    deferredPromoteTimer.current = undefined;
+    deferredPromoteUpdate.current = null;
+  }, []);
+  const scheduleDeferredPromotion = useCallback(
+    (d: LiveUpdate) => {
+      if (unmounted.current || isStaleVersion(d.version)) return;
+      const queued = deferredPromoteUpdate.current;
+      if (queued && queued.version > d.version) return;
+      if (
+        queued &&
+        queued.version === d.version &&
+        queued.restoredFrom !== undefined &&
+        d.restoredFrom === undefined
+      ) {
+        return;
+      }
+      clearTimeout(deferredPromoteTimer.current);
+      deferredPromoteUpdate.current = d;
+      deferredPromoteTimer.current = setTimeout(() => {
+        deferredPromoteTimer.current = undefined;
+        const next = deferredPromoteUpdate.current;
+        deferredPromoteUpdate.current = null;
+        if (!next || unmounted.current || isStaleVersion(next.version)) return;
+        decide(next);
+      }, 0);
+    },
+    [decide, isStaleVersion],
+  );
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fire = useCallback(() => {
     const u = pending.current;
     pending.current = null;
-    if (!u) return;
+    if (!u || isStaleVersion(u.version)) return;
+    if (isInlineSaveInFlight()) {
+      holdDuringSave(u, false, true);
+      return;
+    }
     setLatest((l) => Math.max(l, u.version));
     if (now.current.preload) {
-      deferred.current = u;
+      if (!deferred.current || u.version > deferred.current.version) {
+        deferred.current = u;
+      }
       return;
     }
     decide(u);
-  }, [decide]);
+  }, [decide, isStaleVersion, isInlineSaveInFlight, holdDuringSave]);
   // The highest version enqueued so far (the first shown one to start).
   const known = useRef(0);
-  const enqueue = useCallback(
-    (u: LiveUpdate, refetch = true) => {
-      if (u.version <= Math.max(known.current, now.current.shown ?? 0)) return;
-      known.current = u.version;
-      pending.current = u;
+  const schedulePending = useCallback(
+    (u: LiveUpdate, refetch: boolean) => {
+      known.current = Math.max(known.current, u.version);
+      if (!pending.current || u.version > pending.current.version) {
+        pending.current = u;
+      } else if (
+        u.version === pending.current.version &&
+        u.restoredFrom !== undefined &&
+        pending.current.restoredFrom === undefined
+      ) {
+        pending.current = u;
+      }
       // The title bar's picker and Versions follow the new current version.
       qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
         a && u.version > a.currentVersion
@@ -286,21 +411,181 @@ export function useLiveVersions(o: {
     },
     [qc, id, fire],
   );
+  const enqueue = useCallback(
+    (u: LiveUpdate, refetch = true) => {
+      if (
+        ownInlineVersions.current.has(u.version) ||
+        u.version <= maxOwnInlineVersion.current
+      ) {
+        known.current = Math.max(known.current, u.version);
+        setLatest((l) => Math.max(l, u.version));
+        return;
+      }
+      if (u.version <= Math.max(known.current, now.current.shown ?? 0)) return;
+      if (isInlineSaveInFlight()) {
+        holdDuringSave(u, refetch, false);
+        return;
+      }
+      schedulePending(u, refetch);
+    },
+    [schedulePending, isInlineSaveInFlight, holdDuringSave],
+  );
+  // Cancel pending save safety timers and release guards on unmount or artifact switch.
+  useEffect(() => {
+    void id;
+    return () => {
+      cancelDeferredPromotion();
+      for (const cancel of Array.from(activeInlineSaves.current)) {
+        cancel();
+      }
+      activeInlineSaves.current.clear();
+      inlineSaveCount.current = 0;
+      heldDuringSave.current = null;
+    };
+  }, [id, cancelDeferredPromotion]);
+  const flushHeldDuringSave = useCallback(() => {
+    if (unmounted.current || isInlineSaveInFlight()) return;
+    const h = heldDuringSave.current;
+    if (!h) return;
+    heldDuringSave.current = null;
+    const u = h.update;
+    if (ownInlineVersions.current.has(u.version)) {
+      known.current = Math.max(known.current, u.version);
+      setLatest((l) => Math.max(l, u.version));
+      return;
+    }
+    const settled = Math.max(
+      now.current.shown ?? 0,
+      maxOwnInlineVersion.current,
+    );
+    if (u.version <= settled) return;
+    if (h.debounced) {
+      known.current = Math.max(known.current, u.version);
+      qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
+        a && u.version > a.currentVersion
+          ? { ...a, currentVersion: u.version }
+          : a,
+      );
+      if (h.refetch) void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+      setLatest((l) => Math.max(l, u.version));
+      if (now.current.preload) {
+        if (!deferred.current || u.version > deferred.current.version) {
+          deferred.current = u;
+        }
+        return;
+      }
+      decide(u);
+      return;
+    }
+    schedulePending(u, h.refetch);
+  }, [decide, id, isInlineSaveInFlight, qc, schedulePending]);
+  const beginInlineSave = useCallback(
+    (onRelease?: () => void) => {
+      inlineSaveCount.current += 1;
+      let ended = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cancel = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        timer = undefined;
+        activeInlineSaves.current.delete(cancel);
+        inlineSaveCount.current = Math.max(0, inlineSaveCount.current - 1);
+      };
+      const end = () => {
+        if (ended) return;
+        cancel();
+        onRelease?.();
+        if (inlineSaveCount.current === 0) {
+          flushHeldDuringSave();
+        }
+      };
+      activeInlineSaves.current.add(cancel);
+      timer = setTimeout(end, INLINE_SAVE_SAFETY_TIMEOUT_MS);
+      return end;
+    },
+    [flushHeldDuringSave],
+  );
+  const inlineSaveProp =
+    typeof o.inlineSaveInFlight === "boolean" ? o.inlineSaveInFlight : false;
+  useEffect(() => {
+    if (!inlineSaveProp) flushHeldDuringSave();
+  }, [inlineSaveProp, flushHeldDuringSave]);
+  const recordInlineVersion = useCallback(
+    (version: number) => {
+      ownInlineVersions.current.add(version);
+      maxOwnInlineVersion.current = Math.max(
+        maxOwnInlineVersion.current,
+        version,
+      );
+      known.current = Math.max(known.current, version);
+      if (pending.current && pending.current.version <= version) {
+        pending.current = null;
+        clearTimeout(debounce.current);
+        debounce.current = undefined;
+      }
+      const hadCancelledPreload =
+        now.current.preload !== null && now.current.preload.version <= version;
+      const hadClearedHeld =
+        now.current.held !== null && now.current.held.version <= version;
+      const preloadStillActive =
+        now.current.preload !== null && now.current.preload.version > version;
+      cancelDeferredPromotion(version);
+      if (deferred.current) {
+        if (
+          deferred.current.version <= version ||
+          isStaleVersion(deferred.current.version)
+        ) {
+          deferred.current = null;
+        } else if (
+          (hadCancelledPreload || hadClearedHeld) &&
+          !preloadStillActive
+        ) {
+          const d = deferred.current;
+          deferred.current = null;
+          scheduleDeferredPromotion(d);
+        }
+      }
+      if (
+        heldDuringSave.current &&
+        heldDuringSave.current.update.version <= version
+      ) {
+        heldDuringSave.current = null;
+      }
+      setLatest((l) => Math.max(l, version));
+      setHeld((h) => (h && h.version <= version ? null : h));
+      setPreload((p) => (p && p.version <= version ? null : p));
+      setSwapped((s) => (s && s.version <= version ? null : s));
+      qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
+        a && version > a.currentVersion ? { ...a, currentVersion: version } : a,
+      );
+      void qc.invalidateQueries({ queryKey: qk.versions(id) });
+      if (!isInlineSaveInFlight()) {
+        flushHeldDuringSave();
+      }
+    },
+    [
+      qc,
+      id,
+      cancelDeferredPromotion,
+      isStaleVersion,
+      scheduleDeferredPromotion,
+      isInlineSaveInFlight,
+      flushHeldDuringSave,
+    ],
+  );
 
   const sock = useRef<ReturnType<typeof connectArtifactEvents> | null>(null);
-  const unmounted = useRef(false);
-  useEffect(() => {
-    unmounted.current = false;
-    return () => {
-      unmounted.current = true;
-    };
-  }, []);
   const goGone = useCallback(
     (g: Gone) => {
       if (now.current.gone) return;
       sock.current?.close();
       clearTimeout(debounce.current);
+      debounce.current = undefined;
+      cancelDeferredPromotion();
       pending.current = null;
+      deferred.current = null;
+      heldDuringSave.current = null;
       // Nothing for this artifact is fetched again: the copy on screen stays.
       qc.setQueryDefaults(qk.artifact(id), { enabled: false });
       void qc.cancelQueries({ queryKey: qk.artifact(id) });
@@ -314,7 +599,7 @@ export function useLiveVersions(o: {
           : say.unavailable,
       );
     },
-    [announce, qc, id],
+    [announce, cancelDeferredPromotion, qc, id],
   );
 
   // A gone frame, a data socket's 4403 or a focus refetch: ask the API.
@@ -436,6 +721,17 @@ export function useLiveVersions(o: {
           decide(n.held);
         return;
       }
+      if (isStaleVersion(version)) {
+        setPreload((cur) => (cur && cur.version <= version ? null : cur));
+        const d = deferred.current;
+        if (d) {
+          deferred.current = null;
+          if (d.version > version) {
+            scheduleDeferredPromotion(d);
+          }
+        }
+        return;
+      }
       setShown(version);
       setPreload(null);
       clearTimeout(fade.current);
@@ -452,20 +748,32 @@ export function useLiveVersions(o: {
       deferred.current = null;
       // A newer version landed while this one loaded: decide again, on the
       // new frame (untouched, but it must say hello first).
-      if (d && d.version > version) setTimeout(() => decide(d), 0);
+      if (d && d.version > version) scheduleDeferredPromotion(d);
     },
-    [announce, decide],
+    [announce, decide, isStaleVersion, scheduleDeferredPromotion],
   );
 
   /** The shown frame was touched: a swap still loading becomes the chip. */
   const touched = useCallback(() => {
     const p = now.current.preload;
-    if (p?.mode !== "swap") return;
+    if (!p) return;
+    if (isStaleVersion(p.version)) {
+      setPreload((cur) => (cur && cur.version <= p.version ? null : cur));
+      const d = deferred.current;
+      if (d) {
+        deferred.current = null;
+        if (d.version > p.version) {
+          scheduleDeferredPromotion(d);
+        }
+      }
+      return;
+    }
+    if (p.mode !== "swap") return;
     setPreload(null);
     const u = { version: p.version, restoredFrom: p.restoredFrom };
     setHeld(u);
     announce(updateCopy(u, true, now.current.o.chromeless));
-  }, [announce]);
+  }, [announce, isStaleVersion, scheduleDeferredPromotion]);
 
   /** View on the chip: preload the held version, then swap to it. */
   const view = useCallback(() => {
@@ -473,6 +781,42 @@ export function useLiveVersions(o: {
     if (!n.held || n.shown === undefined || n.preload) return;
     setPreload({ ...n.held, prev: n.shown, mode: "view" });
   }, []);
+
+  /** Jump straight to `targetVersion` (or latest known) after an inline-edit conflict reload (#4143). */
+  const jumpToLatest = useCallback(
+    (targetVersion?: number) => {
+      const n = now.current;
+      const next = Math.max(
+        targetVersion ?? 0,
+        n.latest,
+        n.o.data?.currentVersion ?? 0,
+      );
+      if (next > 0) {
+        known.current = Math.max(known.current, next);
+        if (pending.current && pending.current.version <= next) {
+          pending.current = null;
+          clearTimeout(debounce.current);
+          debounce.current = undefined;
+        }
+        if (deferred.current && deferred.current.version <= next) {
+          deferred.current = null;
+        }
+        cancelDeferredPromotion(next);
+        if (
+          heldDuringSave.current &&
+          heldDuringSave.current.update.version <= next
+        ) {
+          heldDuringSave.current = null;
+        }
+        setLatest((l) => Math.max(l, next));
+        setHeld(null);
+        setPreload(null);
+        setSwapped((s) => (s && s.version <= next ? null : s));
+        setShown(next);
+      }
+    },
+    [cancelDeferredPromotion],
+  );
 
   return {
     shown,
@@ -488,6 +832,9 @@ export function useLiveVersions(o: {
     touched,
     check,
     undelete,
+    beginInlineSave,
+    recordInlineVersion,
+    jumpToLatest,
     /** A note expired: clears it only if it is still the one shown. */
     clearSwapped: useCallback(
       (version: number) => setSwapped((s) => expireSwapped(s, version)),

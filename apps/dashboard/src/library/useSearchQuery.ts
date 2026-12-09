@@ -19,17 +19,23 @@ export type SearchAddress = Omit<
   "spaceId" | "cursor" | "limit"
 > & { space?: string; formats?: string };
 
-export const useSearchQuery = ({
-  space: _space,
-  formats,
-  ...filters
-}: SearchAddress) => {
+export const useSearchQuery = (
+  { space: _space, formats, ...filters }: SearchAddress,
+  opts: { enabled?: boolean } = {},
+) => {
   const space = useCurrentSpace().space;
-  const query = { ...filters, q: filters.q?.trim() ?? "", spaceId: space?.id };
+  // #4198: When `folderId` is set, the server resolves the folder's space (and
+  // checks access directly on the folder), so never attach a conflicting spaceId.
+  const query = {
+    ...filters,
+    q: filters.q?.trim() ?? "",
+    spaceId: filters.folderId ? undefined : space?.id,
+  };
   const types = selectedTypes(filters.format, formats);
   return useInfiniteQuery({
     queryKey: [...qk.search(query), types, "pages"],
-    enabled: types.length > 0 || hasSearchCriteria(query),
+    enabled:
+      (opts.enabled ?? true) && (types.length > 0 || hasSearchCriteria(query)),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       readTypePage(types, pageParam, (cursor, format) => {

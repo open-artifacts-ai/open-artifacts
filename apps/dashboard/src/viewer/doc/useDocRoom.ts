@@ -23,12 +23,17 @@ export type DocStatus = "connecting" | "saving" | "saved" | "offline";
 export const DOC_TOO_LARGE = "This doc is full (2 MB).";
 /** The server's code for a rejected write that would grow the doc past its limit. */
 export const DOC_TOO_LARGE_CODE = "doc_too_large";
+/** The server's code when a Commenter socket attempts a non-suggestion edit (#4142). */
+export const FORBIDDEN_EDIT_CODE = "forbidden_edit";
+const FORBIDDEN_EDIT_COPY = "Commenters can only make tracked suggestions.";
 const GENERIC_ERROR = "This doc can't save changes right now.";
 
 /** The error copy for a server error code, or null for none. */
 export function errorCopy(code: string | null): string | null {
   if (!code) return null;
-  return code === DOC_TOO_LARGE_CODE ? DOC_TOO_LARGE : GENERIC_ERROR;
+  if (code === DOC_TOO_LARGE_CODE) return DOC_TOO_LARGE;
+  if (code === FORBIDDEN_EDIT_CODE) return FORBIDDEN_EDIT_COPY;
+  return GENERIC_ERROR;
 }
 
 /**
@@ -144,10 +149,12 @@ export type RoomEnd =
 
 export interface DocSnapshot {
   status: DocStatus;
+  /** True once y-websocket has completed initial room sync with the server. */
+  synced: boolean;
   /** The server's last error code ({type:"error", code}), if any. */
   error: string | null;
   /** The role the server gave in its hello frame; null before it. Server only. */
-  role: "edit" | "read" | null;
+  role: "edit" | "suggest" | "read" | null;
   /** Why role is "read" when it is not the viewer's permission. */
   reason: "room_full" | "access" | null;
   /** Stored doc size and the cap, from hello. */
@@ -341,6 +348,7 @@ export function createDocRoom(
   const listeners = new Set<() => void>();
   let snapshot: DocSnapshot = {
     status: "connecting",
+    synced: !!provider.synced,
     error: opts.error ?? null,
     role: null,
     reason: null,
@@ -418,6 +426,7 @@ export function createDocRoom(
   const publish = () => {
     const next: DocSnapshot = {
       status: compute(),
+      synced,
       error,
       role,
       reason,
@@ -632,7 +641,12 @@ export function createDocRoom(
           resuming = false;
           clearReconnecting();
           // The first frame: the role comes from the server only.
-          role = frame.role === "edit" ? "edit" : "read";
+          role =
+            frame.role === "edit"
+              ? "edit"
+              : frame.role === "suggest"
+                ? "suggest"
+                : "read";
           // Admitted read after this tab could edit, with edits unsent: the
           // room will drop them, so never say Saved. Logged out on a team or
           // public doc (the route admits it read, #2490), or access changed.
@@ -651,7 +665,7 @@ export function createDocRoom(
               } else endRoom("save_failed");
             });
           }
-          if (role === "edit") hadEdit = true;
+          if (role === "edit" || role === "suggest") hadEdit = true;
           reason =
             frame.reason === "room_full" || frame.reason === "access"
               ? frame.reason
@@ -673,6 +687,8 @@ export function createDocRoom(
           } else if (!atCap && fullFromHello) {
             error = null;
             fullFromHello = false;
+          } else if (error === FORBIDDEN_EDIT_CODE) {
+            error = null;
           }
           publish();
         }
@@ -832,6 +848,7 @@ export function createDocRoom(
 
 const IDLE: DocSnapshot = {
   status: "connecting",
+  synced: false,
   error: null,
   role: null,
   reason: null,

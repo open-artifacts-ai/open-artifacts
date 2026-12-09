@@ -22,7 +22,8 @@ export type HarnessName =
   | "hermes"
   | "openclaw"
   | "antigravity"
-  | "freehand";
+  | "freehand"
+  | "t3code";
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -34,6 +35,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -47,6 +49,7 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -790,6 +793,24 @@ export function copy(
       namespace: string,
       source: "config" | "git" | "dir" | "cwd",
     ) => `Namespace ${namespace} (from ${sourceText(source)})`,
+    /** doctor (#3783): checkout drift against local origin/main. */
+    checkoutBehind: (behind: number, branch?: string) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const commits = `${behind} commit${behind === 1 ? "" : "s"}`;
+      return [
+        warn(`Checkout is ${commits} behind origin/main (${where})`),
+        next(
+          branch === "main"
+            ? "Run git merge --ff-only origin/main on a clean tree to catch up."
+            : "Update or rebase against origin/main when ready.",
+        ),
+      ];
+    },
+    checkoutUpToDate: (branch?: string, ahead = 0) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const extra = ahead > 0 ? `, ${ahead} ahead` : "";
+      return done(`Checkout is up to date with origin/main (${where}${extra})`);
+    },
     /** A refused or noted config file (#1527): the reason, then the exact fix. Paths arrive already shortened. */
     configFile: (f: {
       file: string;
@@ -1504,7 +1525,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), or OpenCode (4).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

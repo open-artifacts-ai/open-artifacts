@@ -422,6 +422,7 @@ async function emailShare(
     format: string;
     doc: number;
     nativeDesign: number;
+    slides: number;
   },
   email: string,
   role: ShareRole,
@@ -580,6 +581,7 @@ async function emailShare(
                 artifact.format,
                 artifact.doc,
                 artifact.nativeDesign,
+                artifact.slides,
               ),
               role,
               signIn: reach.methods,

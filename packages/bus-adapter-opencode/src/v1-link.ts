@@ -108,21 +108,32 @@ export function busHomeDir(
  * Reads `<busHome>/opencode-v1-mcp-origin.json` (fail closed: never follows a
  * symlink or accepts a non-origin value).
  */
-export function readV1Origin(home: string): string | undefined {
+export function readV1Origins(home: string): string[] {
   try {
     const file = join(home, OPENCODE_V1_ORIGIN_FILE);
-    if (!lstatSync(file).isFile()) return undefined;
-    const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof raw !== "object" || raw === null) return undefined;
-    const origin = (raw as { origin?: unknown }).origin;
-    if (typeof origin !== "string" || !origin) return undefined;
-    const parsed = new URL(origin);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
-      return undefined;
-    return parsed.origin === origin ? origin : undefined;
+    if (!lstatSync(file).isFile()) return [];
+    const { origin, origins = [] } = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(origins)) return [];
+    const values: unknown[] = [origin, ...origins];
+    return [
+      ...new Set(
+        values.filter((value): value is string => {
+          if (typeof value !== "string") return false;
+          const parsed = new URL(value);
+          return (
+            ["https:", "http:"].includes(parsed.protocol) &&
+            parsed.origin === value
+          );
+        }),
+      ),
+    ];
   } catch {
-    return undefined;
+    return [];
   }
+}
+
+export function readV1Origin(home: string): string | undefined {
+  return readV1Origins(home)[0];
 }
 
 /**

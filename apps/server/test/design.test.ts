@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import { initialDesign, renderDesign } from "@oa/render/design";
 import {
   ContentUrlSchema,
@@ -19,6 +19,7 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
 import {
   commitNativeVersion,
   nativeCreateState,
@@ -26,14 +27,19 @@ import {
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall } from "./assets-stub.js";
 import {
-  api,
+  api as baseApi,
   errOf,
   fetchAndWait,
   login,
   requestCallerFor,
 } from "./helpers.js";
-import { connect, textOf, tool } from "./mcp-helpers.js";
+import { connect as baseConnect, textOf, tool } from "./mcp-helpers.js";
 
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
+const connect: typeof baseConnect = (token, opts = {}) =>
+  baseConnect(token, { env, ...opts });
 const app = createApp();
 const reqId = () => crypto.randomUUID();
 const email = (tag: string) => `${tag}-${reqId()}@x.com`;

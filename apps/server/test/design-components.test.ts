@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import {
   DESIGN_CREATE_PATH,
   DesignCommitSchema,
@@ -14,9 +14,15 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { api, errOf, login } from "./helpers.js";
-import { connect, textOf, tool } from "./mcp-helpers.js";
+import type { Env } from "../src/env.js";
+import { api as baseApi, errOf, login } from "./helpers.js";
+import { connect as baseConnect, textOf, tool } from "./mcp-helpers.js";
 
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
+const connect: typeof baseConnect = (token, opts = {}) =>
+  baseConnect(token, { env, ...opts });
 const app = createApp();
 const uuid = () => crypto.randomUUID();
 

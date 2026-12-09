@@ -265,7 +265,7 @@ export function createApp(
     const text = TEXT_FILE.test(path);
     if (text && !bundle) return textNotFound();
     // PUBLIC_HOME: a signed-out visitor at exactly "/" goes to a public
-    // artifact. Signed in = a valid session cookie (HMAC only, no D1).
+    // artifact. Signed in = a valid session cookie (including the revocation check).
     if (
       c.env.PUBLIC_HOME &&
       new URL(c.req.url).pathname === "/" &&

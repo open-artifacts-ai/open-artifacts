@@ -1,4 +1,5 @@
 import {
+  type AgentRef,
   AgentViaSchema,
   type AudienceFilter,
   AudienceFilterSchema,
@@ -15,13 +16,23 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Folder as FolderIcon, FolderPlus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
-import { qk, useOAuthClients, useTokens } from "../api/queries";
+import {
+  qk,
+  useBusAgents,
+  useBusRoles,
+  useOAuthClients,
+  useTokens,
+} from "../api/queries";
+import { useMyTeammates } from "../api/teammates";
 import { useFlag } from "../api/useFlag";
 import { useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
+import { canUseBus } from "../bus/access";
+import { FolderChip } from "../folders/FolderChip";
+import { useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { TeamFoldersBanner } from "../folders/TeamFoldersBanner";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -33,29 +44,40 @@ import {
 import { copyText } from "../settings/ui";
 import { sharedSpaceName } from "../spaces/label";
 import { useUploadSpace } from "../spaces/SpacePicker";
+import { isHostedSolo } from "../spaces/solo";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 import { DropZone } from "../upload/DropZone";
 import { KINDS_LINE } from "../upload/openable";
 import { GUEST } from "../viewer/guest";
 import { AppLink } from "./AppLink";
+import {
+  buildUnifiedAgentCatalog,
+  isMultiMemberWorkspace,
+  type LibrarySort,
+} from "./agentCatalog";
+import { folderCanForSpace } from "./ContextMenu";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
 import { LibraryIcon } from "./icons";
+import {
+  LibraryEmptyMatchV2,
+  LibraryErrorV2,
+  LibraryToolbarV2,
+} from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NewDesign } from "./NewDesign";
-import {
-  AGENT_LINE,
-  DocsGate,
-  NewDocButton,
-  useCanCreate,
-  useGate,
-} from "./NewDoc";
+import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
+import {
+  type LibraryView,
+  resolveLibraryView,
+  writeStoredLibraryView,
+} from "./viewPreference";
 import { WhoCanSeeChips } from "./whoCanSee";
 
 const PATH: Record<Scope, string> = {
@@ -75,22 +97,6 @@ const ROLE_LINE = {
   editor: "You're an editor",
   manager: "You're a manager",
 } as const;
-const VIEW_KEY = "oa.library.view";
-type View = "grid" | "list";
-
-const storedView = (): View | undefined => {
-  try {
-    const v = localStorage.getItem(VIEW_KEY);
-    return v === "grid" || v === "list" ? v : undefined;
-  } catch {
-    return undefined;
-  }
-};
-const storeView = (v: View) => {
-  try {
-    localStorage.setItem(VIEW_KEY, v);
-  } catch {}
-};
 
 /** Mine for callers the server won't connect: no agent wording. */
 const EMPTY_NO_AGENTS: [string, React.ReactNode] = [
@@ -153,7 +159,8 @@ function useConnectionName(via: string | undefined): string | undefined {
 export function Library({ scope }: { scope: Scope }) {
   const me = useMe();
   const { space } = useCurrentSpace();
-  const { spaces, cap } = useHosted();
+  const hosted = useHosted();
+  const { spaces, cap } = hosted;
   const personal = space?.kind === "personal";
   const spaceName = space
     ? personal
@@ -177,15 +184,19 @@ export function Library({ scope }: { scope: Scope }) {
     agentVia?: string;
     space?: string;
     audience?: AudienceFilter;
-    view?: View;
+    view?: LibraryView;
+    sort?: LibrarySort;
     filter?: string;
   };
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
+  const headerV2 = useFlag("library.header_v2");
   // The root route passes unvalidated params through: a stale filter value is none.
   const filter = s.filter === "needs_answer" ? s.filter : undefined;
   const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
   const audience = audienceParsed.success ? audienceParsed.data : undefined;
+  const sort: LibrarySort =
+    s.sort === "created" || s.sort === "title" ? s.sort : "updated";
   // And only a well-formed via.
   const agentVia = AgentViaSchema.safeParse(s.agentVia).success
     ? s.agentVia
@@ -194,10 +205,14 @@ export function Library({ scope }: { scope: Scope }) {
   // The Agent select shows one choice, and the connection wins: an `agent` left
   // in the URL would narrow the list with nothing on screen saying so.
   const agent = agentVia ? undefined : s.agent;
-  const view: View = s.view ?? storedView() ?? "grid";
+  const view: LibraryView = resolveLibraryView(s.view);
   const go = (to: string, search: object) =>
     void navigate({ to, search } as never);
-  const set = (patch: object) => go(PATH[scope], { ...s, ...patch });
+  const set = (patch: Record<string, unknown>) =>
+    void navigate({
+      to: PATH[scope],
+      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
+    } as never);
 
   const q = useLibraryQuery({
     scope,
@@ -207,6 +222,7 @@ export function Library({ scope }: { scope: Scope }) {
     space: space?.id,
     audience,
     filter,
+    sort: headerV2 && sort !== "updated" ? sort : undefined,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
   // /me is stale. Refetch /me so it leaves the sidebar; the notice outlives the
@@ -243,13 +259,95 @@ export function Library({ scope }: { scope: Scope }) {
   // A masked agent (another member's token, shown as "<owner>'s agent") gets
   // no chip: no filter matches it.
   const seenAgents = useRef(new Set<string>());
-  for (const a of items)
-    if (a.lastAgent && !a.lastAgent.masked)
+  const seenPublishers = useRef(new Map<string, AgentRef>());
+  const seenCounts = useRef(new Map<string, number>());
+  const currentCounts = new Map<string, number>();
+  for (const a of items) {
+    if (a.lastAgent && !a.lastAgent.masked) {
       seenAgents.current.add(a.lastAgent.name);
+      const prev = seenPublishers.current.get(a.lastAgent.name);
+      if (
+        !prev ||
+        (!prev.product && a.lastAgent.product) ||
+        (!prev.animal && a.lastAgent.animal)
+      ) {
+        seenPublishers.current.set(a.lastAgent.name, a.lastAgent);
+      }
+      currentCounts.set(
+        a.lastAgent.name,
+        (currentCounts.get(a.lastAgent.name) ?? 0) + 1,
+      );
+    }
+  }
+  for (const [name, count] of currentCounts) {
+    seenCounts.current.set(name, count);
+  }
   const agents = [...seenAgents.current].sort();
-  const guest = me.status === "authed" && me.me.user.role === "guest";
-  const meId = me.status === "authed" ? me.me.user.id : undefined;
-  const org = me.status === "authed" ? me.me.instance.name : "";
+  const authedMe = me.status === "authed" ? me.me : null;
+  const guest = authedMe?.user.role === "guest";
+  const meId = authedMe?.user.id;
+  const org = authedMe?.instance.name ?? "";
+  // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
+  const workspaceTier =
+    authedMe?.instance.billing?.tier ?? authedMe?.instance.tier;
+  const needsTeammatesCheck =
+    headerV2 &&
+    authedMe !== null &&
+    !guest &&
+    !isHostedSolo(authedMe) &&
+    workspaceTier !== "solo" &&
+    workspaceTier !== "free";
+  const teammatesQ = useMyTeammates(needsTeammatesCheck);
+  const multiMember = isMultiMemberWorkspace(
+    authedMe,
+    teammatesQ.data?.members.length,
+  );
+  const busEnabled = headerV2 && !guest && canUseBus(authedMe);
+  const busAgentsQ = useBusAgents(busEnabled);
+  const busRolesQ = useBusRoles(busEnabled);
+  const busAgentsError =
+    busEnabled && (busAgentsQ.isError || busRolesQ.isError);
+  const retryBusAgents = () => {
+    if (busAgentsQ.isError) void busAgentsQ.refetch();
+    if (busRolesQ.isError) void busRolesQ.refetch();
+  };
+  const publisherCount = seenPublishers.current.size;
+  const totalCountSum = [...seenCounts.current.values()].reduce(
+    (acc, n) => acc + n,
+    0,
+  );
+  const agentCatalog = useMemo(() => {
+    void publisherCount;
+    void totalCountSum;
+    return headerV2
+      ? buildUnifiedAgentCatalog({
+          busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
+          busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
+          busAgentsError: busAgentsQ.isError,
+          busRolesError: busRolesQ.isError,
+          publishers: [...seenPublishers.current.values()],
+          artifactCounts: seenCounts.current,
+          selectedAgent: agent,
+        })
+      : [];
+  }, [
+    headerV2,
+    busAgentsQ.isError,
+    busAgentsQ.data?.agents,
+    busRolesQ.isError,
+    busRolesQ.data?.roles,
+    agent,
+    publisherCount,
+    totalCountSum,
+  ]);
+  const clearAllFilters = () =>
+    set({
+      format: undefined,
+      agent: undefined,
+      agentVia: undefined,
+      audience: undefined,
+      filter: undefined,
+    });
   // Guests and restricted (capped) members can't create anywhere, nor can
   // anyone on an unpaid Solo (publishing is paused for the owner too).
   const canCreate = useCanCreate();
@@ -261,6 +359,8 @@ export function Library({ scope }: { scope: Scope }) {
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
   const foldersEnabled = useFlag("folders.enabled");
+  const dndMenuEnabled = useFlag("library.dnd_context_menu");
+  const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
 
   const filtered = Boolean(format || agent || agentVia || filter || audience);
@@ -330,8 +430,8 @@ export function Library({ scope }: { scope: Scope }) {
   // Docs (#1100): absent from /me while the doc switch is off.
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
   const gate = useGate();
-  const showDocsNote =
-    docs !== undefined &&
+  const showDocsGate =
+    docs === "needs_paid" &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -339,14 +439,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   const results = (
     <>
-      {showDocsNote &&
-        (docs === "needs_paid" ? (
-          <DocsGate gateRef={gate.ref} />
-        ) : (
-          <p className="text-[length:var(--oa-text-sm)] text-muted-foreground">
-            {AGENT_LINE}
-          </p>
-        ))}
+      {showDocsGate && <DocsGate gateRef={gate.ref} />}
       {!filtered && !space && scope === "all" && !showRevoked && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
@@ -360,55 +453,53 @@ export function Library({ scope }: { scope: Scope }) {
           <FirstSetupAsk />
         </>
       )}
-      {me.status === "authed" && !guest && (
+      {!headerV2 && me.status === "authed" && !guest && (
         <WhoCanSeeChips
           value={audience}
           org={org}
           onChange={(next) => set({ audience: next })}
         />
       )}
-      <Filters
-        outsider={guest}
-        format={format}
-        agent={agent}
-        agents={agents}
-        waiting={filter}
-        hasAudience={Boolean(audience)}
-        onWaiting={(filter) => set({ filter })}
-        via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-        view={view}
-        onFormat={(format) => set({ format })}
-        onAgent={(agent) => set({ agent, agentVia: undefined })}
-        onClear={() =>
-          set({
-            format: undefined,
-            agent: undefined,
-            agentVia: undefined,
-            audience: undefined,
-            filter: undefined,
-          })
-        }
-        onView={(v) => {
-          storeView(v);
-          set({ view: v });
-        }}
-      />
-      {q.isError && !showRevoked && (
-        <div className={ALERT} role="alert">
-          <span className="flex-1">
-            <strong>Couldn't load the library.</strong> Your artifacts are safe;
-            this is usually brief.
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className="text-[length:var(--oa-text-sm)]"
-            onClick={() => void q.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+      {!headerV2 && (
+        <Filters
+          outsider={guest}
+          format={format}
+          agent={agent}
+          agents={agents}
+          waiting={filter}
+          hasAudience={Boolean(audience)}
+          onWaiting={(filter) => set({ filter })}
+          via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
+          view={view}
+          onFormat={(format) => set({ format })}
+          onAgent={(agent) => set({ agent, agentVia: undefined })}
+          onClear={clearAllFilters}
+          onView={(v) => {
+            writeStoredLibraryView(v);
+            set({ view: v });
+          }}
+        />
       )}
+      {q.isError &&
+        !showRevoked &&
+        (headerV2 ? (
+          <LibraryErrorV2 onRetry={() => void q.refetch()} />
+        ) : (
+          <div className={ALERT} role="alert">
+            <span className="flex-1">
+              <strong>Couldn't load the library.</strong> Your artifacts are
+              safe; this is usually brief.
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[length:var(--oa-text-sm)]"
+              onClick={() => void q.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        ))}
       {q.isPending && !q.isError && (
         <div
           className={view === "grid" ? GRID : LIST}
@@ -425,54 +516,127 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {q.isSuccess && items.length === 0 && topFolders.length === 0 && (
-        <Empty
-          icon={<LibraryIcon />}
-          title={
-            filter === "needs_answer"
-              ? "No asks need your answer."
-              : filtered
-                ? "No artifacts match these filters"
-                : emptyTitle
-          }
-          description={
-            filtered ? (
-              "Try removing a filter."
-            ) : canCreate ? (
-              // What upload opens, before a file is picked (Design, #780).
-              <>
-                {emptyText}
-                <span className="mt-[4px] block text-[length:var(--oa-text-xs)]">
-                  {KINDS_LINE}
-                </span>
-              </>
-            ) : (
-              emptyText
-            )
-          }
-          action={filtered ? undefined : emptyAction}
-        />
-      )}
+      {q.isSuccess &&
+        items.length === 0 &&
+        topFolders.length === 0 &&
+        (headerV2 && filtered ? (
+          <LibraryEmptyMatchV2
+            title={
+              filter === "needs_answer"
+                ? "No asks need your answer."
+                : "No artifacts match these filters"
+            }
+            onClear={clearAllFilters}
+          />
+        ) : (
+          <Empty
+            icon={<LibraryIcon />}
+            title={
+              filter === "needs_answer"
+                ? "No asks need your answer."
+                : filtered
+                  ? "No artifacts match these filters"
+                  : emptyTitle
+            }
+            description={
+              filtered ? (
+                "Try removing a filter."
+              ) : canCreate ? (
+                // What upload opens, before a file is picked (Design, #780).
+                <>
+                  {emptyText}
+                  <span className="mt-[4px] block text-[length:var(--oa-text-xs)]">
+                    {KINDS_LINE}
+                  </span>
+                </>
+              ) : (
+                emptyText
+              )
+            }
+            action={filtered ? undefined : emptyAction}
+          />
+        ))}
       {topFolders.length > 0 && (
         <div className="grid gap-[var(--oa-space-2)]" data-library-folders="">
           <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
             Folders
           </h2>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
-            {topFolders.map((f) => (
-              <AppLink
-                key={f.id}
-                href={`/f/${encodeURIComponent(f.id)}`}
-                className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
-              >
-                <FolderIcon
-                  className="size-4 flex-none text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span className="truncate">{f.name}</span>
-              </AppLink>
-            ))}
-          </div>
+          {dndMenuEnabled ? (
+            <ul
+              aria-label="Folders"
+              className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
+            >
+              {topFolders.map((f) => {
+                const effectiveSpaceId =
+                  f.spaceId ??
+                  space?.id ??
+                  hosted.personalSpaceId ??
+                  meId ??
+                  null;
+                const folderCan = folderCanForSpace(
+                  { kind: f.kind, spaceId: effectiveSpaceId ?? undefined },
+                  hosted,
+                  meId,
+                  guest,
+                );
+                const chipSpaceLabel =
+                  space && !personal
+                    ? sharedSpaceName(space.name)
+                    : "My Artifacts";
+                return (
+                  <FolderChip
+                    key={f.id}
+                    folder={f}
+                    spaceId={effectiveSpaceId}
+                    can={folderCan}
+                    readOnlyDrop={!folderCan.move && f.kind === "normal"}
+                    actions={{
+                      onNewSubfolder: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "new",
+                          parentId: f.id,
+                          spaceId: effectiveSpaceId ?? undefined,
+                        }),
+                      onRename: () =>
+                        dnd.openRailFolderDialog({ kind: "rename", folder: f }),
+                      onMove: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "move",
+                          folder: f,
+                          spaceLabel: chipSpaceLabel,
+                        }),
+                      onMerge: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "merge",
+                          folder: f,
+                          spaceLabel: chipSpaceLabel,
+                        }),
+                      onShare: () =>
+                        dnd.openRailFolderDialog({ kind: "share", folder: f }),
+                      onTrash: () =>
+                        dnd.openRailFolderDialog({ kind: "trash", folder: f }),
+                    }}
+                  />
+                );
+              })}
+            </ul>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
+              {topFolders.map((f) => (
+                <AppLink
+                  key={f.id}
+                  href={`/f/${encodeURIComponent(f.id)}`}
+                  className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
+                >
+                  <FolderIcon
+                    className="size-4 flex-none text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{f.name}</span>
+                </AppLink>
+              ))}
+            </div>
+          )}
           {topFoldersQ.hasNextPage && (
             <Button
               type="button"
@@ -499,6 +663,7 @@ export function Library({ scope }: { scope: Scope }) {
             agentVia,
             audience,
             filter,
+            headerV2 ? sort : undefined,
           ])}
           items={items}
           view={view}
@@ -535,77 +700,170 @@ export function Library({ scope }: { scope: Scope }) {
   return (
     <section className={PAGE}>
       {foldersEnabled && <TeamFoldersBanner />}
-      <div className={BAR}>
-        <div className="min-w-0">
-          {/* #2590: a guest's home is what was shared with them. */}
-          <h1 className={H1}>
-            {spaceName ?? (guest ? GUEST.home : "Library")}
-          </h1>
-          {myRole && !personal && (
-            <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
-              {ROLE_LINE[myRole]}
-            </p>
+      {headerV2 ? (
+        <div className="libv2-header-row" data-library-header-v2="">
+          <div className="min-w-0">
+            {/* #2590: a guest's home is what was shared with them. */}
+            <h1 className="libv2-h1">
+              {spaceName ?? (guest ? GUEST.home : "Library")}
+            </h1>
+            {myRole && !personal && (
+              <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
+                {ROLE_LINE[myRole]}
+              </p>
+            )}
+          </div>
+          <div className="libv2-actions">
+            {canCreate && !frozen && (!space || canPublishHere) && (
+              <NewDesign spaceId={uploadSpace} />
+            )}
+            {canCreateFolder && (
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-mob-icon"
+                aria-label="New folder"
+                onClick={() => setNewFolderOpen(true)}
+              >
+                <FolderPlus className="size-[14px]" aria-hidden="true" />
+                <span className="libv2-mob-hide">New folder</span>
+              </button>
+            )}
+            {guest ? (
+              // #2632: where a member would publish, a guest learns how to.
+              <GuestPublishNote />
+            ) : (
+              (!space || canPublishHere) && (
+                <DropZone
+                  button
+                  compact
+                  allowed={canCreate}
+                  spaceId={uploadSpace}
+                />
+              )
+            )}
+            {/* No Upload/New doc inside a space you can only view (Design D4). */}
+            {docs && canCreate && (!space || canPublishHere) && (
+              <NewDocButton
+                docs={docs}
+                spaceId={uploadSpace}
+                onGate={gate.show}
+                compact
+              />
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className={BAR}>
+          <div className="min-w-0">
+            {/* #2590: a guest's home is what was shared with them. */}
+            <h1 className={H1}>
+              {spaceName ?? (guest ? GUEST.home : "Library")}
+            </h1>
+            {myRole && !personal && (
+              <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
+                {ROLE_LINE[myRole]}
+              </p>
+            )}
+          </div>
+          <span className="flex-1" />
+          {canCreate && !frozen && (!space || canPublishHere) && (
+            <NewDesign spaceId={uploadSpace} />
+          )}
+          {canCreateFolder && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setNewFolderOpen(true)}
+            >
+              <FolderPlus className="size-4" aria-hidden="true" />
+              New folder
+            </Button>
+          )}
+          {/* No Upload inside a space you can only view (Design D4). */}
+          {docs && canCreate && (!space || canPublishHere) && (
+            <NewDocButton
+              docs={docs}
+              spaceId={uploadSpace}
+              onGate={gate.show}
+            />
+          )}
+          {guest ? (
+            // #2632: where a member would publish, a guest learns how to.
+            <GuestPublishNote />
+          ) : (
+            (!space || canPublishHere) && (
+              <DropZone button allowed={canCreate} spaceId={uploadSpace} />
+            )
           )}
         </div>
-        <span className="flex-1" />
-        {canCreate && !frozen && (!space || canPublishHere) && (
-          <NewDesign spaceId={uploadSpace} />
-        )}
-        {canCreateFolder && (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setNewFolderOpen(true)}
-          >
-            <FolderPlus className="size-4" aria-hidden="true" />
-            New folder
-          </Button>
-        )}
-        {/* No Upload inside a space you can only view (Design D4). */}
-        {docs && canCreate && (!space || canPublishHere) && (
-          <NewDocButton docs={docs} spaceId={uploadSpace} onGate={gate.show} />
-        )}
-        {guest ? (
-          // #2632: where a member would publish, a guest learns how to.
-          <GuestPublishNote />
-        ) : (
-          (!space || canPublishHere) && (
-            <DropZone button allowed={canCreate} spaceId={uploadSpace} />
-          )
-        )}
-      </div>
+      )}
       {/* One tree whether or not /me has loaded: the results never remount
           when the tabs appear (a remount detaches every card mid-use). */}
       <Tabs
         value={scope}
         onValueChange={(id) =>
-          go(PATH[id as Scope], space ? { space: space.id } : {})
+          go(PATH[id as Scope], {
+            ...(space ? { space: space.id } : {}),
+            ...(headerV2 && s.view ? { view: s.view } : {}),
+            ...(headerV2 && s.sort ? { sort: s.sort } : {}),
+          })
         }
         className="gap-[var(--oa-space-4)]"
       >
-        {/* The strip scrolls, so the hairline is an inset shadow, the
-            underline sits on the bottom edge and the focus ring is inset. */}
-        {/* A guest has one list and its heading says so: no tab strip. */}
-        {me.status === "authed" && !guest && (
-          <TabsList
-            variant="line"
-            className="h-[34px] w-full justify-start gap-[var(--oa-space-4)] overflow-x-auto rounded-none p-0 shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none]"
-          >
-            {TABS.filter(
-              (t) =>
-                (!guest || t.id === "shared") &&
-                // Inside a space: All, Mine and Shared with me.
-                !(space && t.id === "team"),
-            ).map((t) => (
-              <TabsTrigger
-                key={t.id}
-                value={t.id}
-                className="h-full flex-none px-0 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
-              >
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+        {headerV2 ? (
+          <LibraryToolbarV2
+            authedMember={me.status === "authed" && !guest}
+            inSpace={Boolean(space)}
+            multiMember={multiMember}
+            format={s.format}
+            audience={audience}
+            agent={agent}
+            via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
+            waiting={filter}
+            sort={sort}
+            view={view}
+            agentCatalog={agentCatalog}
+            busAgentsError={busAgentsError}
+            onRetryBusAgents={retryBusAgents}
+            onFormat={(format) => set({ format })}
+            onAudience={(next) => set({ audience: next })}
+            onAgent={(next) => set({ agent: next, agentVia: undefined })}
+            onWaiting={(next) => set({ filter: next })}
+            onClearAll={clearAllFilters}
+            onSort={(next) =>
+              set({ sort: next === "updated" ? undefined : next })
+            }
+            onView={(v) => {
+              writeStoredLibraryView(v);
+              set({ view: v });
+            }}
+          />
+        ) : (
+          /* The strip scrolls, so the hairline is an inset shadow, the
+              underline sits on the bottom edge and the focus ring is inset. */
+          /* A guest has one list and its heading says so: no tab strip. */
+          me.status === "authed" &&
+          !guest && (
+            <TabsList
+              variant="line"
+              className="h-[34px] w-full justify-start gap-[var(--oa-space-4)] overflow-x-auto rounded-none p-0 shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none]"
+            >
+              {TABS.filter(
+                (t) =>
+                  (!guest || t.id === "shared") &&
+                  // Inside a space: All, Mine and Shared with me.
+                  !(space && t.id === "team"),
+              ).map((t) => (
+                <TabsTrigger
+                  key={t.id}
+                  value={t.id}
+                  className="h-full flex-none px-0 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
+                >
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          )
         )}
         {/* Not a tab stop: Tab goes from the tabs straight to the filters. */}
         <TabsContent value={scope} tabIndex={-1} className={PAGE}>

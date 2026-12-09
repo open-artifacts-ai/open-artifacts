@@ -209,6 +209,10 @@ export type CodeVerifyFailureDetails = z.infer<
  * of a domain-code session); e the per-user session epoch.
  */
 export type SessionPayload = {
+  /** Stable across renewals. Older cookies derive this from the signed payload. */
+  sid: string;
+  /** Most recent issuance of a rolling session. Fixed-duration cookies omit it. */
+  renewedAt?: number;
   uid: string;
   exp: number;
   iat: number;

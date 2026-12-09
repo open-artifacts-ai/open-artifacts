@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { ESIGNING_FLAG, newId, R } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -13,7 +13,7 @@ import { contentApp } from "../src/content/app.js";
 import manifest from "../src/mcp/tool-manifest.json";
 import { docToolOff } from "../src/services/doc-switch.js";
 import { api, login } from "./helpers.js";
-import { connect, textOf, tool } from "./mcp-helpers.js";
+import { connect, E, textOf, tool } from "./mcp-helpers.js";
 
 // P3 T5: every route and tool has a policy, enforced before its handler.
 
@@ -132,7 +132,9 @@ describe("enforcement", () => {
     ([name, p]) => "artifact" in p && !docToolOff(name),
   );
   it.each(artifactTools)("a non-member's %s → not_found", async (name) => {
-    const c = await connect(strangerPat);
+    const c = await connect(strangerPat, {
+      env: E({ FLAG_OVERRIDES: `${ESIGNING_FLAG}=true` }),
+    });
     const args: Record<string, unknown> = { id };
     const requestId = "d61fb5cd-0291-4d37-ad8c-e2bd3565e95b";
     if (name === "design_apply")
@@ -142,6 +144,7 @@ describe("enforcement", () => {
         changes: [{ field: "token.spacing", revision: requestId, value: 20 }],
       });
     if (name === "design_undo") Object.assign(args, { requestId, version: 1 });
+    if (name === "withdraw_signature_request") args.requestId = newId();
     if (name === "restore_version") args.version = 1;
     if (name === "share_artifact")
       Object.assign(args, { email: "z@y.com", role: "viewer" });

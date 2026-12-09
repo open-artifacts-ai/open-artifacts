@@ -106,19 +106,35 @@ describe("ask slots in the frame", () => {
     expect(slotsMsgs()).toHaveLength(1);
   });
 
-  it("reports again when the page changes, and not when nothing moved", () => {
+  it("discovers new slots on resize and measures them immediately on scroll", () => {
     start();
     frames();
     expect(slotsMsgs()).toHaveLength(0);
     const el = slot("late");
     el.getBoundingClientRect = () =>
       ({ left: 5, top: 6, width: 7, height: 8 }) as DOMRect;
-    dispatchEvent(new Event("scroll"));
-    frames();
-    expect(slotsMsgs()).toHaveLength(1);
     dispatchEvent(new Event("resize"));
     frames();
     expect(slotsMsgs()).toHaveLength(1);
+    el.getBoundingClientRect = () =>
+      ({ left: 3, top: -4, width: 7, height: 8 }) as DOMRect;
+    el.dispatchEvent(new Event("scroll"));
+    expect(lastSlots()[0]?.rect).toEqual({ x: 3, y: -4, width: 7, height: 8 });
+    dispatchEvent(new Event("resize"));
+    frames();
+    expect(slotsMsgs()).toHaveLength(2);
+  });
+
+  it("drops detached slots during scroll before the next discovery frame", () => {
+    const el = slot("gone");
+    el.getBoundingClientRect = () =>
+      ({ left: 20, top: 40, width: 10, height: 5 }) as DOMRect;
+    start();
+    frames();
+    expect(lastSlots()[0]?.rect.y).toBe(40);
+    el.remove();
+    dispatchEvent(new Event("scroll"));
+    expect(lastSlots()).toEqual([]);
   });
 
   it("sets the slot height on ask.slotSize, important, and marks it", () => {
@@ -246,4 +262,84 @@ it("reserves placed cards first and keeps every live occurrence independent", ()
   ]);
   expect(placed.style.height).toBe("128px");
   expect(document.querySelectorAll("[data-oa-ask-sized]")).toHaveLength(1);
+});
+
+describe("forwarded slot wheels", () => {
+  it.each([
+    [0, 0.5, -1.25, 0.5, -1.25],
+    [1, -2, 3, -32, 48],
+    [2, -1, 1, -800, 480],
+    [2, 100, -100, 10_000, -10_000],
+  ])(
+    "normalizes mode %i and clamps the resulting pixels",
+    (deltaMode, deltaX, deltaY, left, top) => {
+      const scrollBy = vi
+        .spyOn(window, "scrollBy")
+        .mockImplementation(() => {});
+      vi.stubGlobal("innerHeight", 480);
+      vi.stubGlobal("innerWidth", 800);
+      slot("a");
+      start();
+      frames();
+      fromShell({ type: "ask.slotWheel", key: "a", deltaMode, deltaX, deltaY });
+      expect(scrollBy).toHaveBeenCalledWith({ left, top, behavior: "instant" });
+      scrollBy.mockRestore();
+    },
+  );
+
+  it("routes repeated live markers by instance and chains axes independently at boundaries", () => {
+    document.body.innerHTML =
+      '<div data-oa-ask="a"></div><section style="overflow-y:auto"><i data-oa-ask-ref="a"></i></section>';
+    const section = document.querySelector("section");
+    if (!section) throw new Error("Missing scroller");
+    const elementScroll = vi
+      .spyOn(section, "scrollBy")
+      .mockImplementation(() => {});
+    const windowScroll = vi
+      .spyOn(window, "scrollBy")
+      .mockImplementation(() => {});
+    Object.defineProperties(section, {
+      clientHeight: { value: 100 },
+      scrollHeight: { configurable: true, value: 200 },
+    });
+    proto = 14;
+    start();
+    frames();
+    const wheel = {
+      type: "ask.slotWheel",
+      key: "a",
+      instance: 1,
+      deltaMode: 0,
+      deltaX: 2,
+      deltaY: 3,
+    };
+    fromShell(wheel);
+    expect(elementScroll).toHaveBeenCalledWith({ top: 3, behavior: "instant" });
+    expect(windowScroll).toHaveBeenCalledWith({ left: 2, behavior: "instant" });
+    section.scrollTop = 99.4;
+    fromShell(wheel);
+    expect(windowScroll).toHaveBeenLastCalledWith({
+      left: 2,
+      top: 3,
+      behavior: "instant",
+    });
+    section.scrollTop = 0.6;
+    fromShell({ ...wheel, deltaY: -3 });
+    expect(windowScroll).toHaveBeenLastCalledWith({
+      left: 2,
+      top: -3,
+      behavior: "instant",
+    });
+    Object.defineProperty(section, "scrollHeight", { value: 101 });
+    section.scrollTop = 0;
+    fromShell(wheel);
+    expect(windowScroll).toHaveBeenLastCalledWith({
+      left: 2,
+      top: 3,
+      behavior: "instant",
+    });
+    fromShell({ ...wheel, instance: 2 });
+    expect(windowScroll).toHaveBeenCalledTimes(4);
+    windowScroll.mockRestore();
+  });
 });

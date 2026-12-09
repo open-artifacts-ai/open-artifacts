@@ -243,8 +243,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
   "services/mention-candidates.ts:mentionCandidates":
     "a read: filters restricted members from the all-members candidate scan",
-  // #4005: e-signing request/party workflow status columns, never user/artifact access.
-  "esigning/service.ts:createSignatureRequest":
+  // #4005, #4143: e-signing request/party workflow status columns, never user/artifact access.
+  "page-reads/inline-edit.ts:buildSignatureRequestCreateStmts":
     "updates superseded signature request status, not access",
   "esigning/service.ts:signSignatureRequest":
     "updates signature party/request status on sign, not access",
@@ -252,6 +252,11 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
+  // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
+  "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
+    "updates folder move confirmation card status, not access",
+  "page-reads/folder-move-confirm.ts:cancelFolderMoveConfirm":
+    "updates folder move confirmation card status on cancel, not access",
 };
 
 /** Exempt from the scan: the primitives themselves. */

@@ -13,7 +13,10 @@ import {
   LIMITS,
   newId,
   normalizePath,
+  type PresenterNotes,
   type PublishInput,
+  SLIDES_MANIFEST_PATH,
+  type SlidesManifest,
   SNIFF_BYTES,
   textHead,
   UNSUPPORTED_FORMAT_MESSAGE,
@@ -23,6 +26,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
+import {
+  checkSlidesManifestSize,
+  consumeSlidesManifest,
+  parseSlidesManifest,
+} from "./slides.js";
 
 /** One file of a version, as stored in versions.manifest (JSON). */
 export type ManifestEntry = {
@@ -275,6 +283,25 @@ function planInlineFiles(
   };
   const { content, files } = input as { content?: unknown; files?: unknown };
 
+  if (input.format === "slides") {
+    if (content !== undefined || input.entry === undefined)
+      throw bad(
+        "entry",
+        "slides_entry_required",
+        "Slides require files and an explicit .html entry. Include slides.json and all deck assets in files.",
+      );
+    if (
+      !files ||
+      typeof files !== "object" ||
+      !Object.hasOwn(files, SLIDES_MANIFEST_PATH)
+    )
+      throw bad(
+        SLIDES_MANIFEST_PATH,
+        "missing_slides_manifest",
+        "Include slides.json at the bundle root with the deck’s slide text and relative assets.",
+      );
+  }
+
   if (content !== undefined) {
     if (typeof content !== "string") throw bad("content", "invalid");
     if (files !== undefined)
@@ -328,6 +355,12 @@ function planInlineFiles(
   const byPath = new Map<string, string>(); // normalized → original key
   for (const key of keys) {
     if (RESERVED_KEYS.has(key)) throw bad(key, "reserved_name");
+    if (input.format === "slides" && /^[a-z][a-z\d+.-]*:/i.test(key))
+      throw bad(
+        key,
+        "absolute",
+        "Use a relative bundle path for each Slides file.",
+      );
     const p = norm(key);
     if (byPath.has(p)) throw bad(key, "duplicate");
     byPath.set(p, key);
@@ -539,32 +572,83 @@ type UploadRow = {
 };
 
 /**
- * An uploaded entry's first SNIFF_BYTES (one R2 range read, the entry only)
- * against the plan's format: 400 binary_entry (unsupported_format when the
- * format came from the bytes). Runs before anything is written or consumed.
+ * Validate stored publish inputs after materialize checked every upload's
+ * artifact, owner, path and completion. Entry sniffing reads only SNIFF_BYTES;
+ * a Slides manifest is read in full within its separate 64 KiB bound. Kept
+ * files originate in the current version's authorized edit plan, never raw
+ * client keys. Runs before anything is written or consumed.
  */
 async function checkUploadedEntry(
   env: Env,
   plan: Plan,
   rows: Map<string, UploadRow>,
-): Promise<void> {
+): Promise<SlidesManifest | undefined> {
   const f = plan.files.find((x) => x.path === plan.entry);
-  if (!f || !("uploadId" in f.source)) return;
-  const row = rows.get(f.source.uploadId) as UploadRow;
-  const obj = await env.FILES.get(row.r2_key, {
-    range: { offset: 0, length: SNIFF_BYTES },
-  });
-  if (!obj) throw bad(f.path, "upload_incomplete");
-  const head = new Uint8Array(await obj.arrayBuffer());
-  if (isHeic(f.path, head)) throw heic(f.path);
-  const r = checkEntry(
-    f.path,
-    plan.format,
-    head,
-    row.size > head.length,
-    row.content_type,
-  );
-  if (r) throw plan.byBytes ? noViewer(f.path) : refuse(f.path, r);
+  const row = f && "uploadId" in f.source ? rows.get(f.source.uploadId) : null;
+  const source =
+    plan.format === "slides"
+      ? plan.files.find((file) => file.path === SLIDES_MANIFEST_PATH)?.source
+      : undefined;
+  let manifest: SlidesManifest | undefined;
+  if (source && !("uploadId" in source) && !("keep" in source)) {
+    checkSlidesManifestSize(inlineSize(source));
+    manifest = parseSlidesManifest(
+      "text" in source ? source.text : source.bytes,
+    );
+  }
+  const stored =
+    source && "uploadId" in source
+      ? rows.get(source.uploadId)
+      : source && "keep" in source
+        ? source.keep
+        : null;
+  const inputs = [
+    ...(row && f
+      ? [
+          {
+            path: f.path,
+            key: row.r2_key,
+            size: row.size,
+            contentType: row.content_type,
+            entry: true,
+          },
+        ]
+      : []),
+    ...(stored
+      ? [
+          {
+            path: SLIDES_MANIFEST_PATH,
+            key: "r2_key" in stored ? stored.r2_key : stored.key,
+            size: stored.size,
+            contentType: "application/json",
+            entry: false,
+          },
+        ]
+      : []),
+  ];
+  for (const input of inputs) {
+    if (!input.entry) checkSlidesManifestSize(input.size);
+    const obj = await env.FILES.get(
+      input.key,
+      input.entry ? { range: { offset: 0, length: SNIFF_BYTES } } : undefined,
+    );
+    if (!obj) throw bad(input.path, "upload_incomplete");
+    if (!input.entry) {
+      manifest = await consumeSlidesManifest(obj);
+      continue;
+    }
+    const head = new Uint8Array(await obj.arrayBuffer());
+    if (isHeic(input.path, head)) throw heic(input.path);
+    const r = checkEntry(
+      input.path,
+      plan.format,
+      head,
+      input.size > head.length,
+      input.contentType,
+    );
+    if (r) throw plan.byBytes ? noViewer(input.path) : refuse(input.path, r);
+  }
+  return manifest;
 }
 
 /**
@@ -579,7 +663,7 @@ export async function materialize(
   userId: string,
   plan: Plan,
   /** Record each inline file's digest (hosted: the free storage cap). */
-  o: { digest?: boolean } = {},
+  o: { digest?: boolean; presenterNotes?: PresenterNotes } = {},
 ): Promise<{
   manifest: ManifestEntry[];
   written: string[];
@@ -624,7 +708,9 @@ export async function materialize(
   if (total > LIMITS.publishBytes) throw tooLarge("files", LIMITS.publishBytes);
   if (plan.format === "design")
     throw new Error("native capture is module-private");
-  await checkUploadedEntry(env, plan, rows);
+  const slidesManifest = await checkUploadedEntry(env, plan, rows);
+  if (plan.format === "slides")
+    checkSlidesBundle(plan, slidesManifest, o.presenterNotes);
 
   const written: string[] = [];
   const manifest: ManifestEntry[] = [];
@@ -640,7 +726,11 @@ export async function materialize(
         path: f.path,
         key: row.r2_key,
         size: row.size,
-        contentType: row.content_type,
+        contentType:
+          plan.format === "slides" &&
+          (f.path === plan.entry || f.path === SLIDES_MANIFEST_PATH)
+            ? contentTypeFor(f.path)
+            : row.content_type,
         ...(row.digest ? { digest: row.digest } : {}),
       });
       continue;
@@ -671,4 +761,36 @@ export async function materialize(
     throw (failed as PromiseRejectedResult).reason;
   }
   return { manifest, written, uploadIds: ids };
+}
+
+function checkSlidesBundle(
+  plan: Plan,
+  manifest: SlidesManifest | undefined,
+  presenterNotes?: PresenterNotes,
+): void {
+  const files = new Map(plan.files.map((file) => [file.path, file.source]));
+  if (!manifest)
+    throw bad(
+      SLIDES_MANIFEST_PATH,
+      "missing_slides_manifest",
+      "Include slides.json at the bundle root.",
+    );
+  for (const path of manifest.assets) {
+    if (!files.has(path))
+      throw bad(
+        path,
+        "missing_slides_asset",
+        `slides.json lists "${path}", but files does not include it. Upload that asset or fix slides.json.`,
+      );
+  }
+  if (presenterNotes) {
+    const ids = new Set(manifest.slides.map((slide) => slide.id));
+    for (const id of Object.keys(presenterNotes))
+      if (!ids.has(id))
+        throw bad(
+          "presenterNotes",
+          "unknown_slide",
+          `Speaker note "${id}" has no matching slide ID in slides.json.`,
+        );
+  }
 }

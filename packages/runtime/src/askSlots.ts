@@ -1,3 +1,4 @@
+import { type ArtifactToShell, ASK_SLOT_WHEEL_MAX } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
 
 /** #2426 B: the first shell protocol that reads `ask.slots` (shared PROTOCOL_ASK_SLOTS; not imported to keep this chunk small). */
@@ -28,6 +29,51 @@ function marker(el: HTMLElement) {
 
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : 0));
+
+type Slot = Extract<ArtifactToShell, { type: "ask.slots" }>["slots"][number];
+
+function scrollSlot(el: HTMLElement, dx: number, dy: number, mode: 0 | 1 | 2) {
+  const scale = mode === 1 ? 16 : 1;
+  const left = clamp(
+    dx * (mode === 2 ? window.innerWidth : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
+  const top = clamp(
+    dy * (mode === 2 ? window.innerHeight : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
+  // A diagonal gesture may need different scrollers for its two axes.
+  let x: HTMLElement | Window = window;
+  let y: HTMLElement | Window = window;
+  for (
+    let p = el.parentElement;
+    p && p !== document.scrollingElement;
+    p = p.parentElement
+  ) {
+    const css = getComputedStyle(p);
+    if (left && x === window && /^(auto|scroll|overlay)$/.test(css.overflowX)) {
+      const room = p.scrollWidth - p.clientWidth;
+      const start = css.direction === "rtl" ? -room : 0;
+      if (
+        room > 1 &&
+        (left < 0 ? p.scrollLeft > start + 1 : p.scrollLeft < start + room - 1)
+      )
+        x = p;
+    }
+    if (top && y === window && /^(auto|scroll|overlay)$/.test(css.overflowY)) {
+      const room = p.scrollHeight - p.clientHeight;
+      if (room > 1 && (top < 0 ? p.scrollTop > 1 : p.scrollTop < room - 1))
+        y = p;
+    }
+  }
+  if (x === y) x.scrollBy({ left, top, behavior: "instant" });
+  else {
+    if (left) x.scrollBy({ left, behavior: "instant" });
+    if (top) y.scrollBy({ top, behavior: "instant" });
+  }
+}
 
 /**
  * #2426 B: the page marks places for asks with `<div data-oa-ask="key">`. The
@@ -124,9 +170,8 @@ export function createAskSlots(
     watched = els;
   };
 
-  const report = (force: boolean) => {
-    raf = 0;
-    if (ended) return;
+  let tracked: { el: HTMLElement; slot: Omit<Slot, "rect"> }[] = [];
+  const refresh = () => {
     const slots = find();
     const live = slots.filter(([, el]) => marker(el).kind).map(([, el]) => el);
     if (live.length && !liveStyle.isConnected) document.head.append(liveStyle);
@@ -144,24 +189,36 @@ export function createAskSlots(
       if (h !== undefined) size(el, h);
     }
     watchSlots(slots.map(([, el]) => el));
-    if ((bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
-    const list = slots.map(([key, el]) => {
-      const r = el.getBoundingClientRect();
+    tracked = slots.map(([key, el]) => {
       const { kind } = marker(el);
       const filter = (value: string | undefined, max: number) =>
         value?.slice(0, max);
       return {
-        key,
-        ...(kind && { kind, instance: instances.get(el) }),
-        ...(kind === "list" && {
-          pins: el.dataset.oaPins
-            ?.split(",")
-            .filter((k) => KEY.test(k))
-            .slice(0, SLOTS_MAX),
-          person: filter(el.dataset.oaPerson, 64),
-          agent: filter(el.dataset.oaAgent, 128),
-          page: filter(el.dataset.oaPage, 64),
-        }),
+        el,
+        slot: {
+          key,
+          ...(kind && { kind, instance: instances.get(el) }),
+          ...(kind === "list" && {
+            pins: el.dataset.oaPins
+              ?.split(",")
+              .filter((k) => KEY.test(k))
+              .slice(0, SLOTS_MAX),
+            person: filter(el.dataset.oaPerson, 64),
+            agent: filter(el.dataset.oaAgent, 128),
+            page: filter(el.dataset.oaPage, 64),
+          }),
+        },
+      };
+    });
+  };
+
+  // Measure the cached slots so ordinary scroll events skip DOM discovery.
+  const report = (force: boolean) => {
+    if (ended || (bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
+    const list = tracked.map(({ el, slot }) => {
+      const r = el.getBoundingClientRect();
+      return {
+        ...slot,
         rect: {
           x: clamp(r.left, -100_000, 100_000),
           y: clamp(r.top, -100_000, 100_000),
@@ -181,8 +238,11 @@ export function createAskSlots(
     force ||= f;
     if (raf || ended) return;
     raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (ended) return;
       const f2 = force;
       force = false;
+      refresh();
       report(f2);
     });
   };
@@ -226,13 +286,23 @@ export function createAskSlots(
   };
   watchDocument();
   const onMove = () => schedule();
+  const onScroll = () => {
+    if (tracked.some(({ el }) => !el.isConnected)) refresh();
+    report(false);
+  };
   addEventListener("resize", onMove, { passive: true });
-  addEventListener("scroll", onMove, { passive: true, capture: true });
+  addEventListener("scroll", onScroll, { passive: true, capture: true });
 
   const off = bridge.on((m) => {
     if (m.type === "shell.protocol") {
       watchDocument();
       schedule(true);
+    } else if (m.type === "ask.slotWheel") {
+      const match = tracked.find(
+        ({ slot }) => slot.key === m.key && slot.instance === m.instance,
+      );
+      if (match?.el.isConnected)
+        scrollSlot(match.el, m.deltaX, m.deltaY, m.deltaMode);
     } else if (m.type === "ask.slotSize") {
       watchDocument();
       const h = clamp(m.h, 0, SLOT_H_MAX);
@@ -252,7 +322,7 @@ export function createAskSlots(
     ro?.disconnect();
     cancelAnimationFrame(raf);
     removeEventListener("resize", onMove);
-    removeEventListener("scroll", onMove, true);
+    removeEventListener("scroll", onScroll, true);
   };
   signal?.addEventListener("abort", stop);
   schedule();

@@ -972,10 +972,19 @@ describe("content host revocation in D1 (P3 T11)", () => {
 
   it("keeps warm Design redirects and source behind live visibility and token epochs", async () => {
     const u = await fresh("rev-design");
-    const created = await api(app, DESIGN_CREATE_PATH, u.cookie, {
-      method: "POST",
-      body: { title: "Private Design preview", requestId: crypto.randomUUID() },
-    });
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Private Design preview",
+          requestId: crypto.randomUUID(),
+        },
+      },
+      { ...env, FLAG_OVERRIDES: "design.enabled=true" },
+    );
     expect(created.status, await created.clone().text()).toBe(201);
     const { id } = DesignCommitSchema.parse(await created.json());
     const signed = await mint(id, u.cookie);

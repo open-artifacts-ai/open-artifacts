@@ -107,11 +107,13 @@ function Row({
   busy: boolean;
   onRestore: () => void;
 }) {
+  const slidesOn = useFlag("slides.enabled");
+  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <li className="flex items-center gap-[var(--oa-space-3)] px-[var(--oa-space-3)] py-[10px]">
       {/* Dimmed: a deleted artifact doesn't open, so nothing here is a link. */}
       <div className="relative grid h-8 w-11 flex-none place-items-center overflow-hidden rounded-sm bg-[var(--oa-sunken)] text-muted-foreground opacity-70 shadow-[inset_0_0_0_1px_var(--oa-divider)] max-[600px]:h-[26px] max-[600px]:w-[34px]">
-        <FormatIcon format={a.format} decorative />
+        <FormatIcon format={displayFormat} decorative />
         {a.thumbnailUrl && (
           <img
             src={a.thumbnailUrl}

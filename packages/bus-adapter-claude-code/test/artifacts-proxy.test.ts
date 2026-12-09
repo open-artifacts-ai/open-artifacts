@@ -24,6 +24,8 @@ import {
 } from "../src/antigravity.ts";
 import {
   ArtifactsMcpProxy,
+  artifactsAuthLock,
+  enrolledProxyTargets,
   MachineRevokedError,
   readMachineCredential,
   readSafeMachineToken,
@@ -255,6 +257,91 @@ describe("ArtifactsMcpProxy (#3995)", () => {
     expect(openCred?.open).toBe(process.platform !== "win32");
   });
 
+  it("pins normalized origins to safe enrollments and checks revocation on every read", () => {
+    const home = makeTmpDir();
+    const dir = join(home, "instances");
+    mkdirSync(dir, { mode: 0o700 });
+    const origin = "https://second.example:8443";
+    const main = "oa_machine_" + "1".repeat(32);
+    const second = "oa_machine_" + "2".repeat(32);
+    const save = (file: string, hub: string, token: string, name?: string) =>
+      writeFileSync(
+        file,
+        JSON.stringify({ name, hub, label: "test", machine_token: token }),
+        { mode: 0o600 },
+      );
+    save(join(home, "machine.json"), "wss://main.example", main);
+    const file = join(dir, "second.json");
+    save(file, "wss://second.example:8443/hub", second, "second");
+    save(
+      join(dir, "duplicate.json"),
+      "https://main.example/another-path",
+      second,
+      "duplicate",
+    );
+    save(join(dir, "misnamed.json"), "https://third.example", second, "wrong");
+    symlinkSync(file, join(dir, "linked.json"));
+    const targets = () => enrolledProxyTargets(home);
+    const token = () => readSafeMachineToken(home, origin, undefined, "second");
+    expect(targets()).toEqual([
+      { origin: "https://main.example" },
+      { origin, name: "second" },
+    ]);
+    expect(token()).toBe(second);
+    expect(
+      readSafeMachineToken(home, "https://main.example", undefined, "second"),
+    ).toBeUndefined();
+    expect(
+      readSafeMachineToken(home, "https://second.example", undefined, "second"),
+    ).toBeUndefined();
+    if (process.platform !== "win32") {
+      chmodSync(dir, 0o755);
+      expect(token()).toBeUndefined();
+      chmodSync(dir, 0o700);
+      chmodSync(file, 0o644);
+      expect(token()).toBeUndefined();
+      chmodSync(file, 0o600);
+    }
+    const marker = join(dir, "second.revoked");
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        token_sha256: createHash("sha256").update(second).digest("hex"),
+      }),
+    );
+    expect(token()).toBeUndefined();
+    expect(targets()).toEqual([{ origin: "https://main.example" }]);
+    const rotated = "oa_machine_" + "3".repeat(32);
+    save(file, origin, rotated, "second");
+    expect(token()).toBe(rotated);
+    writeFileSync(marker, "invalid marker");
+    expect(token()).toBeUndefined();
+    rmSync(marker);
+    save(file, "https://third.example", rotated, "second");
+    expect(token()).toBeUndefined();
+    const otherHome = makeTmpDir();
+    symlinkSync(dir, join(otherHome, "instances"));
+    expect(enrolledProxyTargets(otherHome)).toEqual([]);
+  });
+
+  it("refreshes a second origin while the first origin holds its lock", async () => {
+    const home = makeTmpDir();
+    const first = artifactsAuthLock(home, "wss://first.example/hub");
+    expect(first).toBe(artifactsAuthLock(home, "https://first.example"));
+    const second = artifactsAuthLock(home, "https://second.example");
+    expect(first).not.toBe(second);
+    await withCrossProcessLock(first, async () => {
+      const store = new SingleFlightTokenStore({
+        lockPath: second,
+        getToken: () => "old",
+        refreshToken: async () => {
+          expect(existsSync(first) && existsSync(second)).toBe(true);
+          return "new";
+        },
+      });
+      expect(await store.refresh("old")).toBe("new");
+    });
+  });
   it("recovers stale cross-process lockfiles without sleeping", async () => {
     const dir = makeTmpDir();
     const lockPath = join(dir, "mcp-auth.lock");
@@ -383,7 +470,7 @@ describe("ArtifactsMcpProxy (#3995)", () => {
 function fakeDaemonClient(opts: {
   caps?: string[];
   onRequest: (
-    frame: { type: string; hash?: string; origin?: string },
+    frame: { type: string; hash?: string; origin?: string; instance?: string },
     hello: Hello,
   ) => Promise<unknown>;
   onClose?: () => void;
@@ -400,8 +487,12 @@ function fakeDaemonClient(opts: {
         global: false,
         ...(opts.caps !== undefined ? { caps: opts.caps } : {}),
       },
-      request: (f: { type: string; hash?: string; origin?: string }) =>
-        opts.onRequest(f, hello),
+      request: (f: {
+        type: string;
+        hash?: string;
+        origin?: string;
+        instance?: string;
+      }) => opts.onRequest(f, hello),
       close: () => opts.onClose?.(),
     }) as unknown as DaemonClient;
 }
@@ -801,7 +892,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(closedHung).toBe(1);
   });
 
-  it.each(["opencode", "cyberstrike"])(
+  it.each(["opencode", "cyberstrike", "hermes", "openclaw"])(
     "forwards the %s plugin's per-call proof only with machine auth",
     async (host) => {
       const home = makeTmpDir();
@@ -811,13 +902,19 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
           instance: "https://artifacts.example.com",
           tokens: new SingleFlightTokenStore({ getToken: () => token }),
           connect: () => {
-            throw new Error("v1 already owns the session connection");
+            throw new Error(
+              "the native plugin already owns the session connection",
+            );
           },
           resolveSession: (meta, onKind) =>
             resolveArtifactsLinkSession(meta, {
               onKind,
               home,
               ppid: 21,
+              env:
+                host === "hermes" || host === "openclaw"
+                  ? { OA_BUS_ARTIFACTS_PLUGIN: host }
+                  : {},
               proc: () => ({ name: host, ppid: 1 }),
             }),
           fetch: async (_url, init) => {
@@ -829,15 +926,21 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
             });
           },
         });
-        const args = { title: "sample", _oa_agent_proof: native };
-        expect(
-          await proxy.call({ name: "publish_artifact", arguments: args }),
-        ).toEqual({
-          proof: token ? native : null,
-          kind: token ? host : null,
-          args: { title: "sample" },
-        });
-        expect(args._oa_agent_proof).toBe(native);
+        for (const [candidate, matches] of [
+          [{ origin: "https://artifacts.example.com", proof: native }, true],
+          [{ origin: "https://other.example.com", proof: native }, false],
+          [native, false],
+        ] as const) {
+          const args = { title: "sample", _oa_agent_proof: candidate };
+          expect(
+            await proxy.call({ name: "publish_artifact", arguments: args }),
+          ).toEqual({
+            proof: token && matches ? native : null,
+            kind: token ? host : null,
+            args: { title: "sample" },
+          });
+          expect(args._oa_agent_proof).toBe(candidate);
+        }
       }
     },
   );
@@ -1265,6 +1368,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       connect: fakeDaemonClient({
         caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
         onRequest: async (f) => {
+          expect(f.instance).toBe("main");
           seenOrigins.push(f.origin);
           return { v: 1, id: "1", type: "link_proofed", bound: false };
         },
@@ -1462,3 +1566,22 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     );
   });
 });
+
+it.each(["omp", "pi"])(
+  "a managed %s proxy without its extension socket cannot claim an outer harness",
+  async (plugin) => {
+    const proc = vi.fn(() => ({ ppid: 1, name: "claude" }));
+    const recognized = vi.fn();
+    expect(
+      await resolveArtifactsLinkSession(undefined, {
+        ppid: 1,
+        home: join(tmpdir(), "missing-extension-socket"),
+        env: { OA_BUS_ARTIFACTS_PLUGIN: plugin },
+        proc,
+        onKind: recognized,
+      }),
+    ).toBeUndefined();
+    expect(proc).not.toHaveBeenCalled();
+    expect(recognized).toHaveBeenCalledWith(plugin);
+  },
+);

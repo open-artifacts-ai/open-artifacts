@@ -41,6 +41,8 @@ import {
   McpListQueryNoDocSchema,
   McpListQuerySchema,
   McpSearchQuerySchema,
+  MoveArtifactFolderToolInputSchema,
+  MoveFolderToolInputSchema,
   PlaceAskInputSchema,
   PostChatInputSchema,
   PublishToolInputNeedPaidSchema,
@@ -49,14 +51,17 @@ import {
   ReactToCommentInputSchema,
   RemoveAskSlotInputSchema,
   RenameFolderToolInputSchema,
+  RequestSignaturesToolInputSchema,
   ResolveCommentInputSchema,
   RestoreVersionInputSchema,
   SetVisibilityInputSchema,
   ShareArtifactInputSchema,
+  SigningStatusToolInputSchema,
   StreamHealthInputSchema,
   SuggestFolderInputSchema,
   UnshareInputSchema,
   WithdrawAskInputSchema,
+  WithdrawSignatureRequestToolInputSchema,
 } from "@oa/shared";
 import { z } from "zod";
 
@@ -112,7 +117,7 @@ export const TOOL_DEFS = [
       content: "# Q3\n\nRevenue is up.",
       message: "First draft",
     },
-    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. Use design_create and design_apply for Design. The entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). Chat with the page's agent has its own \`chat\` setting (owner only): \`chat: true\` keeps it on with comments off (an app page without comments); turning comments off keeps chat as it was. To change only settings (title, description, visibility, capabilities, dataWriters, comments, chat), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
+    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. Use design_create and design_apply for Design. Use explicit format: \`slides\` with an exported .html entry, root slides.json and relative assets. Bundle files are downloadable by viewers; keep speaker notes out of them. Optional top-level \`presenterNotes\` maps slide IDs to editor-only versioned notes, outside the bundle and search. Otherwise the entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). Chat with the page's agent has its own \`chat\` setting (owner only): \`chat: true\` keeps it on with comments off (an app page without comments); turning comments off keeps chat as it was. To change only settings (title, description, visibility, capabilities, dataWriters, comments, chat), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
   },
   {
     name: "create_upload",
@@ -126,6 +131,33 @@ export const TOOL_DEFS = [
     example: { id: ID, path: "index.html" },
     description:
       'Open Artifacts: Read an artifact\'s metadata (with its space and what you may do, when spaces are on) and one version (latest by default). Returns a file\'s text inline when it is text and at most 1 MB; otherwise a short-lived downloadUrl. Download URLs expire after 10 minutes; call get_artifact again for a fresh one. Pass view: "text" to read an HTML page as plain text without CSS or markup. Pass find to return only matching text blocks with context (capped at 4 KB). Pass sinceVersion to get a unified text diff from an earlier version (capped at 8 KB). Use view: "text", find or sinceVersion unless you are editing the HTML.',
+  },
+  {
+    name: "request_signatures",
+    inputSchema: RequestSignaturesToolInputSchema,
+    example: {
+      id: ID,
+      version: 3,
+      parties: [
+        { name: "Lee Smith", email: "lee@example.org", role: "signer" },
+      ],
+    },
+    description:
+      "Open Artifacts: Request signatures for an immutable artifact version. Omit parties to read signer hints from its HTML data-oa-sign blocks. Creates an ask card showing the recipients. A person must confirm before signing invitations can be sent.",
+  },
+  {
+    name: "signing_status",
+    inputSchema: SigningStatusToolInputSchema,
+    example: { id: ID, version: 3 },
+    description:
+      "Open Artifacts: Read signature requests, parties, document hashes and completion certificate availability for one artifact version. Defaults to the current version.",
+  },
+  {
+    name: "withdraw_signature_request",
+    inputSchema: WithdrawSignatureRequestToolInputSchema,
+    example: { id: ID, requestId: "2FJazvks3AVHmJrG" },
+    description:
+      "Open Artifacts: Withdraw a pending signature request. Requires edit access. Repeating a withdrawal returns the withdrawn request.",
   },
   {
     name: "download_pdf",
@@ -184,6 +216,20 @@ export const TOOL_DEFS = [
       "Open Artifacts: Bring back a trashed folder with what its trashing took. Refused when its parent folder is in the trash or its name is taken. Owner of My Artifacts, or a manager of the shared space.",
   },
   {
+    name: "move_artifact_folder",
+    inputSchema: MoveArtifactFolderToolInputSchema,
+    example: { id: ID, folderId: "9Kd3mXc7KpR4tWbZ" },
+    description:
+      "Open Artifacts: Preview moving a page into a folder (or to the top level with folderId: null) within the same space, showing who newly gains or loses access, and post an ask confirmation card for the user. Pass askArtifactId (a comment-enabled page in the same space) when comments are off on the moved page. Recipient and path details on the card are visible only to the requesting user. Nothing moves until the user confirms on the card in an interactive browser session. Owner of My Artifacts, or a manager of the shared space.",
+  },
+  {
+    name: "move_folder",
+    inputSchema: MoveFolderToolInputSchema,
+    example: { id: ID, parentId: "9Kd3mXc7KpR4tWbZ" },
+    description:
+      "Open Artifacts: Preview moving a folder into another parent folder (or to the top level with parentId: null) within the same space, showing who newly gains or loses access. Pass askArtifactId (a comment-enabled page you can edit in the same space) to post an ask confirmation card so the user can confirm and execute the move in an interactive browser session. Recipient and path details on the card are visible only to the requesting user. Nothing moves until confirmed. Owner of My Artifacts, or a manager of the shared space.",
+  },
+  {
     name: "suggest_folder",
     inputSchema: SuggestFolderInputSchema,
     example: { title: "Q3 Engineering Roadmap" },
@@ -219,7 +265,7 @@ export const TOOL_DEFS = [
       ],
     },
     description:
-      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. If people had unsaved edits, a version is saved first. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes and what each operation changed. Needs edit access.",
+      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
   },
   {
     name: "share_artifact",
@@ -538,6 +584,22 @@ export const NO_SPACES_TEXT: Readonly<
     },
   ],
   restore_folder: [
+    {
+      from: " Owner of My Artifacts, or a manager of the shared space.",
+      to: "",
+    },
+  ],
+  move_artifact_folder: [
+    { from: " within the same space", to: "" },
+    { from: " in the same space", to: "" },
+    {
+      from: " Owner of My Artifacts, or a manager of the shared space.",
+      to: "",
+    },
+  ],
+  move_folder: [
+    { from: " within the same space", to: "" },
+    { from: " in the same space", to: "" },
     {
       from: " Owner of My Artifacts, or a manager of the shared space.",
       to: "",

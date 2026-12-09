@@ -5,6 +5,8 @@ import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
 import type { AppType } from "../routes/index.js";
+import { createAgentSignatureRequest } from "./confirm.js";
+import { checkInviteEligibility, dispatchInvites } from "./delivery.js";
 import { publicSigningJwks } from "./keys.js";
 import {
   CreateSignatureRequestSchema,
@@ -72,16 +74,26 @@ export function mountEsigning(app: AppType): void {
   });
 
   app.post(SIGNATURES, async (c) => {
-    requireUser(c);
+    const user = requireUser(c);
     const artifactId = idParam(c, "id");
     const body = await jsonBody(c, CreateSignatureRequestSchema);
-    const created = await createSignatureRequest(
-      c.env,
-      requestCaller(c),
-      artifactId,
-      body,
-    );
-    return c.json({ request: created }, 201);
+    if (!interactiveSession(c)) {
+      return c.json(
+        await createAgentSignatureRequest(
+          c.env,
+          user,
+          artifactId,
+          body,
+          null,
+          requestCaller(c),
+        ),
+        201,
+      );
+    }
+    await checkInviteEligibility(c.env, user);
+    const created = await createSignatureRequest(c.env, user, artifactId, body);
+    const invitations = await dispatchInvites(c.env, created, user);
+    return c.json({ request: created, invitations }, 201);
   });
 
   app.get(`${SIGNATURE_REQ}/certificate`, async (c) => {
@@ -93,7 +105,7 @@ export function mountEsigning(app: AppType): void {
   });
 
   app.post(`${SIGNATURE_REQ}/sign`, async (c) => {
-    const { authMethod } = requireHumanSession(c);
+    const { user, authMethod } = requireHumanSession(c);
     const artifactId = idParam(c, "id");
     const requestId = requestIdParam(c);
     const body = await jsonBody(c, SignRequestSchema);
@@ -102,7 +114,7 @@ export function mountEsigning(app: AppType): void {
     return c.json(
       await signSignatureRequest(
         c.env,
-        requestCaller(c),
+        user,
         authMethod,
         artifactId,
         requestId,

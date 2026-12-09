@@ -65,6 +65,7 @@ export {
   folderLevel,
   folderRead,
   folderRefs,
+  folderRefsBatch,
   folderSubtreeSql,
   inheritedShares,
   inTrashedFolder,
@@ -101,6 +102,28 @@ export {
   shareRank,
   shareWordOf,
 } from "./grants.js";
+export {
+  type InboxDecisionActorHint,
+  type InboxMentionRef,
+  clearInboxLaterKeys,
+  type InboxBulkTarget,
+  type InboxSearchUpdateRow,
+  readInboxBulkTargetsByArtifact,
+  readInboxBulkTargetsByIds,
+  readInboxDecisionActors,
+  readInboxMentionRefs,
+  readInboxUpdateRows,
+  readVisibleFoldersForPages,
+} from "./inbox-search.js";
+export {
+  compareTitleCursor,
+  encodeListCursor,
+  type ListCursorRow,
+  listSortSpec,
+  listWhereConditions,
+  runListBatches,
+  type TitleCursorRow,
+} from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export {
   authorizePage,
@@ -120,8 +143,13 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  type InboxSnoozeAskNoticeTarget,
+  isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  readInboxAskForSnoozeNotice,
+  releaseAskAnswerLock,
+  reserveAskAnswerLock,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,
@@ -168,6 +196,15 @@ export {
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+
+export { readPresenterNotes } from "./slides.js";
+
+export {
+  PIN_CHAT,
+  PIN_CHAT_SQL,
+  slidesFilterConditions,
+} from "./slide-writes.js";
+export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
   isWideningShareChange,
@@ -183,7 +220,29 @@ export {
   type UndoMergeServiceResult,
   undoMergeFolder,
 } from "./folder-merge.js";
-export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  type MoveOpts,
+  type MovePreviewSnapshot,
+  moveArtifactFolder,
+  moveFolder,
+} from "./folder-move.js";
+export {
+  type AccessChangePersonGain,
+  type AccessChangePersonLoss,
+  type AccessChangePersonRoleShift,
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
+  discardConfirmTokenEffect,
+  type FolderMoveAction,
+  type FolderMoveConfirmRow,
+  findFolderMoveConfirmByCard,
+  markFolderMoveConfirmStatus,
+  type ResolvedAccessChanges,
+  readActorMovePreviews,
+  recordFolderMoveConfirm,
+  resolveConfirmTokenPeople,
+  verifyMovePreviewFresh,
+} from "./folder-move-confirm.js";
 export {
   deleteFolderShare,
   listFolderInheritedShares,
@@ -220,6 +279,24 @@ export {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
+export {
+  applyInlineEdit,
+  applyInlineEditSource,
+  assertInlineEditEligible,
+  assertInlineEditSourceEligible,
+  authorizeInlineEdit,
+  buildSignatureRequestCreateStmts,
+  connectInlineEditRoom,
+  INLINE_EDIT_GC_GRACE_MS,
+  isInlineEditEnabled,
+  type OnInlineEditCommitted,
+  persistInlineEditFromRoom,
+  readVersionSnapshotForSigning,
+  type SignatureRequestCreateParams,
+  type SigningManifestFile,
+  type SigningVersionSnapshot,
+  sweepSupersededInlineEditKeys,
+} from "./inline-edit.js";
 export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,

@@ -106,10 +106,10 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // Folder, Design, PDF and signing surfaces default off in production.
-  // This matrix proves their original role policies with the flags on.
+  // #1499, #3488, #3526, #3996, #4005, #4142, #4143, #4145: runtime-flagged surfaces are off in production;
+  // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,design.enabled=true,artifacts.pdf_export=true,artifacts.esigning=true",
+    "folders.enabled=true,design.enabled=true,slides.enabled=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -267,6 +267,8 @@ export const mismatchHealth = () =>
 
 export type World = {
   ids: Record<ArtifactName, string>;
+  /** Presenter-only route targets; ordinary surfaces keep the HTML fixtures. */
+  slidesIds: Record<ArtifactName, string>;
   creds: Record<CallerName, Cred>;
   users: Partial<Record<CallerName, string>>;
   /** Shared space S, links-off space L, and another member's personal space. */
@@ -629,6 +631,47 @@ export async function buildWorld(): Promise<World> {
   for (const a of ARTIFACTS)
     editorsOnly[a] = await clone(a, { editorsOnly: true });
 
+  // Presenter notes are a Slides-only read. Isolate these copies so existing
+  // HTML quote, edit and content probes keep their original behavior. Each
+  // copy retains its original space, visibility, shares and trash state.
+  const slidesIds = {} as Record<ArtifactName, string>;
+  for (const a of ARTIFACTS) {
+    const id = await clone(a);
+    slidesIds[a] = id;
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!row) throw new Error("presenter fixture version");
+    const manifest = JSON.parse(row.manifest);
+    const content = JSON.stringify({
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: a, text: a, alt: [] }],
+    });
+    const key = `authz-slides/${id}/slides.json`;
+    await E.FILES.put(key, content, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    manifest.push({
+      path: "slides.json",
+      key,
+      size: new TextEncoder().encode(content).length,
+      contentType: "application/json",
+    });
+    await env.DB.batch([
+      env.DB.prepare("update artifacts set slides = 1 where id = ?").bind(id),
+      env.DB.prepare(
+        "update versions set slides = 1, presenter_notes = ?, manifest = ? where artifact_id = ? and version = 1",
+      ).bind(
+        JSON.stringify({ cover: "Private authz presenter note" }),
+        JSON.stringify(manifest),
+        id,
+      ),
+    ]);
+  }
+
   // The refusal-mode space mapping probe re-puts this one at its role.
   await run(
     "insert into group_mappings (space_id, group_id, group_email, role) values (?, ?, ?, 'viewer')",
@@ -775,6 +818,20 @@ export async function buildWorld(): Promise<World> {
         );
       return id;
     },
+    inboxFilterId: async (who) => {
+      const id = newId();
+      if (TRAITS[who].session) {
+        const at = new Date().toISOString();
+        await run(
+          "insert into inbox_saved_filters (id, user_id, name, query, position, created_at, updated_at) values (?, ?, 'Fixture', 'is:unread', 0, ?, ?)",
+          id,
+          u(who),
+          at,
+          at,
+        );
+      }
+      return id;
+    },
     email: async () => uniq("mx-invite"),
     successorId: async () => u("otherMember"),
     // #3313: the world's public html artifact, for a site put.
@@ -882,6 +939,7 @@ export async function buildWorld(): Promise<World> {
 
   return {
     ids,
+    slidesIds,
     editorsOnly,
     artReal: { successorId: u("otherMember"), moveSpaceId: L },
     orgReal,

@@ -44,13 +44,15 @@ type Pending = {
   hs?: ReturnType<typeof setTimeout>;
 };
 
-export type Listener = (m: ShellToArtifact) => void;
+export type Listener = (m: ShellToArtifact, origin?: string) => void;
 
 export interface Bridge {
   /** True in the raw view (no parent shell): every call rejects with no_shell. */
   readonly raw: boolean;
   /** This load's nonce from the frame URL (`#oa=`), sent on every message. */
   readonly nonce: string | undefined;
+  /** Trusted app origin injected by the content host for privileged commands (e.g. inlineEdit). */
+  readonly appOrigin: string | undefined;
   /** #2408: the shell's own protocol, or 0 until it says (an older shell never does). */
   shellProtocol(): number;
   call<M extends RuntimeMethod>(
@@ -82,7 +84,10 @@ const newCallId = (): string => {
  * location.hash at boot. Framed without one, the shell drops our messages, so
  * calls go unanswered and fail with no_shell after HANDSHAKE_MS.
  */
-export function createBridge(loadSchemas: () => Promise<Schemas>): Bridge {
+export function createBridge(
+  loadSchemas: () => Promise<Schemas>,
+  appOrigin?: string,
+): Bridge {
   const win = window;
   const raw = win.parent === win;
   // Read now, before any artifact script runs or the hash changes.
@@ -112,15 +117,23 @@ export function createBridge(loadSchemas: () => Promise<Schemas>): Bridge {
     return p;
   };
 
-  const handle = (s: Schemas | null, data: unknown) => {
+  const handle = (s: Schemas | null, data: unknown, origin: string) => {
     const m = s?.parseShellMessage(data);
     if (!s || !m) return;
+    // Privileged inline-edit commands must strictly come from the trusted app origin,
+    // never an allowed third-party embedder parent (#4143).
+    if (
+      (m.type === "inlineEdit.mode" || m.type === "inlineEdit.flush") &&
+      (!appOrigin || origin !== appOrigin)
+    ) {
+      return;
+    }
     shell = true;
     if (m.type === "shell.protocol") shellProto = m.protocol;
     if (m.type !== "result") {
       for (const l of [...listeners]) {
         try {
-          l(m);
+          l(m, origin);
         } catch (err) {
           console.error(err);
         }
@@ -145,7 +158,8 @@ export function createBridge(loadSchemas: () => Promise<Schemas>): Bridge {
   const onMessage = (e: MessageEvent) => {
     if (raw || e.source !== win.parent) return;
     const data: unknown = e.data;
-    inbox = inbox.then(() => schemas).then((s) => handle(s, data));
+    const origin = e.origin;
+    inbox = inbox.then(() => schemas).then((s) => handle(s, data, origin));
   };
   win.addEventListener("message", onMessage);
 
@@ -158,6 +172,7 @@ export function createBridge(loadSchemas: () => Promise<Schemas>): Bridge {
   return {
     raw,
     nonce,
+    appOrigin,
     shellProtocol: () => shellProto,
     call(method, params) {
       if (raw) return Promise.reject(noShell());

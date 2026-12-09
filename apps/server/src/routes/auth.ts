@@ -23,6 +23,7 @@ import {
   pickStateCookie,
   safeNext,
 } from "../auth/oidc.js";
+import { isGuestRole } from "../auth/policy.js";
 import {
   type LinkOnlyProvider,
   providerGeneration,
@@ -36,7 +37,9 @@ import type { OidcProvider } from "../auth/providers/types.js";
 import { isFreshAuthTime } from "../auth/reauth.js";
 import {
   clearSessionCookie,
+  GUEST_MAX_AGE_S,
   readSession,
+  revokeSession,
   sessionCookie,
   sessionCookieName,
   signSession,
@@ -57,7 +60,7 @@ import {
   upsertWithRole,
 } from "../services/users.js";
 import { utf8Decoder } from "../util/text.js";
-import { linkSetCookie } from "./codes.js";
+import { clearLink, linkSetCookie } from "./codes.js";
 import type { AppType } from "./index.js";
 
 const redirect = (location: string, cookies: string[]) => {
@@ -372,15 +375,18 @@ export function mountAuth(app: AppType): void {
           return redirect(id.next, clear);
         }
       }
+      const maxAgeS = isGuestRole(row.user.role) ? GUEST_MAX_AGE_S : undefined;
       const sess = sessionCookie(
         await signSession(c.env, r.user.id, now, {
           provider: "google",
+          maxAgeS,
           tenant: id.tenant ?? undefined,
           hd: id.hd ?? id.tenant ?? undefined,
           epoch: row.sessionEpoch,
           ...(authAt !== undefined ? { authAt } : {}),
         }),
         c.env,
+        maxAgeS,
       );
       logAuth({
         provider: "google",
@@ -458,7 +464,8 @@ export function mountAuth(app: AppType): void {
   );
 
   // CSRF-guarded by csrf() in createApp.
-  app.post(AUTH.logout, (c) => {
+  app.post(AUTH.logout, async (c) => {
+    await revokeSession(c.env, getCookie(c, sessionCookieName(c.env)));
     const h = new Headers({ "cache-control": "no-store" });
     h.append("set-cookie", clearSessionCookie(c.env));
     return new Response(null, { status: 204, headers: h });
@@ -556,35 +563,17 @@ function mountLinkOnlyProvider(
         logAuth({ provider: id, outcome: "refused", stage: r.reason });
         if (r.reason === "needs_code") {
           const link = await linkSetCookie(c, verified);
-          if (link)
-            return redirect(
-              `${SIGN_IN_PAGE}?error=needs_code&next=${encodeURIComponent(
-                verified.next,
-              )}&link=1${verified.privateEmail ? "&relay=1" : ""}`,
-              [...clear, link],
-            );
+          return redirect(
+            `${SIGN_IN_PAGE}?link=1&next=${encodeURIComponent(verified.next)}${verified.privateEmail ? "&relay=1" : ""}`,
+            [...clear, link ?? clearLink(c)],
+          );
         }
         return toSignIn(r.reason, verified.next, clear, id);
       }
-      await seedWelcomeAfter(c, r.user);
-      try {
-        await checkDirectorySignIn(c.env, r.user);
-      } catch (e) {
-        if (e instanceof SignInRefused) {
-          logAuth({ provider: id, outcome: "refused", stage: "directory" });
-          return toSignIn(
-            e.why === "suspended" || e.why === "gone" ? "removed" : "failed",
-            verified.next,
-            clear,
-            id,
-          );
-        }
-        logAuth({ evt: "directory_sync_failed" });
-      }
-      const row =
-        (await getUserWithEpoch(c.env, r.user.id)) ??
-        (await getMismatchOwner(c.env, r.user.id));
-      if (!row) {
+      // admit() has already checked the bound Workspace identity, customer_mismatch,
+      // and session_epoch before touch().
+      const row = await getUserWithEpoch(c.env, r.user.id);
+      if (!row || row.sessionEpoch !== r.sessionEpoch) {
         logAuth({ provider: id, outcome: "error", stage: "no_user" });
         return toSignIn("failed", verified.next, clear, id);
       }
@@ -597,14 +586,18 @@ function mountLinkOnlyProvider(
         isFreshAuthTime(verified.authTime, now)
           ? Math.min(verified.authTime, now)
           : undefined;
+      await seedWelcomeAfter(c, row.user);
+      const maxAgeS = isGuestRole(row.user.role) ? GUEST_MAX_AGE_S : undefined;
       const sess = sessionCookie(
         await signSession(c.env, r.user.id, now, {
           provider: id,
+          maxAgeS,
           linkGeneration: gen,
           epoch: row.sessionEpoch,
           ...(authAt !== undefined ? { authAt } : {}),
         }),
         c.env,
+        maxAgeS,
       );
       logAuth({ provider: id, outcome: "ok", uid: r.user.id });
       return redirect(verified.next, [...clear, sess]);

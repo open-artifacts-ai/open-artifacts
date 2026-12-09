@@ -220,6 +220,11 @@ export async function verifyQuote(
     .first<VersionFormatStorage & { manifest: string; entry: string }>();
   if (!row) throw notIn();
   const format = decodeVersionFormat(row);
+  if (format === "slides")
+    throw new ApiError(
+      "invalid_anchor",
+      "Slides support whole-deck notes only.",
+    );
   if (q.elementId && format !== "design") throw notIn();
   if (format !== "html" && format !== "design") return null;
   const unchecked = capContext(q);

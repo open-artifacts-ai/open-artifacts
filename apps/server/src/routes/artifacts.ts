@@ -8,7 +8,11 @@ import {
   DesignUndoSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
+  INLINE_EDIT_LIMITS,
+  INLINE_EDIT_SOURCE_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
+  InlineEditInputSchema,
+  InlineEditSourceInputSchema,
   isId,
   LIMITS,
   ListQuerySchema,
@@ -38,9 +42,17 @@ import {
   publicPrefix,
   signContent,
 } from "../content/signing.js";
-import { jsonBody, readCapped } from "../http/body.js";
-import { ApiError, contentOrigin } from "../http/errors.js";
+import { cappedJson, jsonBody, readCapped } from "../http/body.js";
+import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import {
+  applyInlineEdit,
+  applyInlineEditSource,
+  assertInlineEditEligible,
+  authorizeInlineEdit,
+  connectInlineEditRoom,
+  readPresenterNotes,
+} from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
@@ -66,6 +78,7 @@ import {
 } from "../services/design.js";
 import { requireDesignEnabled } from "../services/design-enabled.js";
 import {
+  authorizeDocEdit,
   editDoc,
   restoreDocVersion,
   saveDocVersion,
@@ -78,7 +91,7 @@ import {
   mintPdfExport,
   renderPdfExport,
 } from "../services/pdf-export.js";
-import { putExtractedText } from "../services/search.js";
+import { putExtractedText, search } from "../services/search.js";
 import {
   moveArtifact,
   requireSpaces,
@@ -95,6 +108,10 @@ import type { AppType } from "./index.js";
 // parsed, so an oversize burst costs no JSON.parse. (Text of control
 // characters, escaped 6×, can be refused under the limit; uploads take it.)
 const MAX_BODY = 2 * LIMITS.inlineBytes + 64 * 1024;
+const MAX_INLINE_EDIT_BODY =
+  2 * INLINE_EDIT_LIMITS.maxRequestTextBytes + 64 * 1024;
+const MAX_INLINE_EDIT_SOURCE_BODY =
+  2 * INLINE_EDIT_SOURCE_LIMITS.maxTotalBytes + 64 * 1024;
 const ARTIFACT = "/api/v1/artifacts/:id";
 const VERSIONS = `${ARTIFACT}/versions`;
 const VERSION_FILE = `${VERSIONS}/:v/files/*`;
@@ -262,11 +279,38 @@ export function mountArtifacts(app: AppType): void {
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
     const excludeMemory = !interactiveSession(c);
-    // #1499: a folder's direct children, folders then pages. Off (the
-    // runtime flag) it is the same 404 as a folder the caller cannot open.
+    // #1499, #4198: a folder's direct children (without `q`), or subtree search
+    // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...). Off
+    // (the runtime flag) it is the same 404 as a folder the caller cannot open.
     if (q.data.folderId !== undefined) {
       if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
         throw notFound();
+      const queryText = q.data.q?.trim() ?? "";
+      if (queryText.length > 0) {
+        return c.json(
+          await search(
+            c.env,
+            callerOf(user),
+            queryText,
+            q.data.cursor,
+            q.data.limit,
+            q.data.spaceId,
+            q.data.agentVia,
+            {
+              folderId: q.data.folderId,
+              format: q.data.format,
+              owner: q.data.owner,
+              owners: q.data.owners,
+              updatedSince: q.data.updatedSince,
+              updatedBefore: q.data.updatedBefore,
+              madeByAgent: q.data.madeByAgent,
+              agent: q.data.agent,
+              sort: q.data.sort === "updated" ? "updated" : undefined,
+              excludeMemory,
+            },
+          ),
+        );
+      }
       return c.json(
         await listFolderChildren(
           c.env,
@@ -571,6 +615,17 @@ export function mountArtifacts(app: AppType): void {
     );
   });
 
+  app.get(`${VERSIONS}/:v/presenter-notes`, async (c) => {
+    const notes = await readPresenterNotes(
+      c.env,
+      requestCaller(c),
+      idParam(c),
+      versionParam(c),
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(notes);
+  });
+
   app.get(VERSION_FILE, async (c) => {
     const id = idParam(c);
     const v = versionParam(c);
@@ -611,12 +666,126 @@ export function mountArtifacts(app: AppType): void {
     );
   });
 
-  // #1100: agent edits to a doc, through its room (the REST twin of edit_doc).
+  // #4143: surgical inline text editing behind Quonfig `artifacts.inline_edit`.
+  // Interactive human owner/editor only (404 when flag off or non-viewable;
+  // 403 human_session_required for PAT / OAuth agent tokens; 403 forbidden for
+  // viewers/commenters/guests).
+  app.post(`${ARTIFACT}/inline-edit`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      InlineEditInputSchema,
+      MAX_INLINE_EDIT_BODY,
+    );
+    const result = await applyInlineEdit(c.env, proof, user, body, execCtx(c));
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4143 Slice 4: raw source editing (HTML/bundles, Markdown, code) behind
+  // Quonfig `artifacts.inline_edit` (interactive human Owner/Editor only).
+  app.post(`${ARTIFACT}/inline-edit/source`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      InlineEditSourceInputSchema,
+      MAX_INLINE_EDIT_SOURCE_BODY,
+    );
+    const result = await applyInlineEditSource(
+      c.env,
+      proof,
+      user,
+      body,
+      execCtx(c),
+    );
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4143 Slice 3: real-time multi-editor sync & live presence WebSocket room
+  // behind Quonfig `artifacts.inline_edit` (interactive Owner/Editor only).
+  app.get(`${ARTIFACT}/inline-edit/ws`, async (c) => {
+    const origin = c.req.header("origin");
+    if (origin !== undefined && origin !== appOrigin(c.env)) {
+      throw new ApiError("csrf", "Cross-site request");
+    }
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    assertInlineEditEligible(proof);
+    if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+      return c.text("Expected WebSocket upgrade", 426);
+    }
+    const authzAt = c.get("authzAt");
+    if (authzAt === undefined) {
+      throw new Error("authzAt not stamped (enforcePolicy)");
+    }
+    return connectInlineEditRoom(c.env, proof, user, authzAt);
+  });
+
+  // #1100, #4142: agent edits and tracked suggestions to a doc, through its room (the REST twin of edit_doc).
+  // Authorize BEFORE Zod body validation (peeking only at `suggest === true`)
+  // so non-editors sending malformed direct-edit bodies get 404/403 instead of 400.
   app.post(`${ARTIFACT}/doc/ops`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
-    const body = await jsonBody(c, EditDocBodySchema);
-    return c.json(await editDoc(c.env, user, agentOf(c), id, body));
+    const exec = execCtx(c);
+    let raw: unknown;
+    let jsonOk = true;
+    try {
+      raw = await c.req.json();
+    } catch {
+      jsonOk = false;
+    }
+    const suggestMode =
+      jsonOk &&
+      raw !== null &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as { suggest?: unknown }).suggest === true;
+    const access = await authorizeDocEdit(
+      c.env,
+      callerOf(user),
+      user,
+      id,
+      suggestMode,
+      exec,
+    );
+    if (!jsonOk) throw new ApiError("bad_request", "Invalid JSON body");
+    const parsed = EditDocBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    }
+    return c.json(
+      await editDoc(c.env, user, agentOf(c), id, parsed.data, exec, access),
+    );
   });
 
   // #1100, #2496: "Save version" on a doc, through its room.

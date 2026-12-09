@@ -17,7 +17,11 @@ import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
-import { hasArtifactVersion, loadPdfExportRow } from "../page-reads/index.js";
+import {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+} from "../page-reads/index.js";
 import { decodeBase64 } from "../util/base64.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { readVersionFile } from "./artifacts.js";
@@ -364,6 +368,91 @@ export async function renderPdfExport(
   const flags = await runtimeFlags(env, flagUserOf(viewerCaller), ctx);
   if (!flags[PDF_EXPORT_FLAG]) throw notFound();
 
+  return await renderVersionPdf(env, viewerCaller, row, params, now, o);
+}
+
+/** Internal renderer for a completed signing request. The public download capability
+ * and its separate pdf_export rollout remain enforced by renderPdfExport. */
+export async function renderSigningVersionPdf(
+  env: Env,
+  caller: Caller,
+  id: string,
+  version: number,
+): Promise<Uint8Array> {
+  await authorize(env, caller, id, "view");
+  const row = await loadPdfExportRow(env, id, version);
+  if (!row || row.deleted_at != null) throw notFound();
+  const result = await renderVersionPdf(
+    env,
+    caller,
+    row,
+    {
+      id,
+      version,
+      format: "Letter",
+      landscape: false,
+    },
+    Date.now(),
+    { maxBytes: COMPLETION_ATTACHMENT_BYTES },
+  );
+  return result.bytes;
+}
+
+export class PdfAttachmentTooLarge extends Error {}
+
+// Leave room for base64 expansion, MIME framing, and the message body.
+export const COMPLETION_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+async function withBrowserBudget(
+  env: Env,
+  now: number,
+  render: () => Promise<Uint8Array>,
+) {
+  const day = utcDay(now);
+  const stop = await env.DB.prepare(
+    "select 1 x from counters where key = ? and day = ?",
+  )
+    .bind(STOP_KEY, day)
+    .first();
+  if (stop) {
+    throw new ApiError(
+      "rate_limited",
+      "PDF rendering budget exhausted for today; please try again tomorrow.",
+    );
+  }
+
+  try {
+    return await render();
+  } catch (e) {
+    if (isBudgetError(e)) {
+      await env.DB.prepare(
+        `insert into counters (key, n, day) values (?1, 1, ?2)
+         on conflict (key) do update set n = 1, day = excluded.day`,
+      )
+        .bind(STOP_KEY, day)
+        .run();
+      throw new ApiError(
+        "rate_limited",
+        "PDF rendering is temporarily rate limited; please try again later.",
+      );
+    }
+    throw e;
+  }
+}
+
+async function renderVersionPdf(
+  env: Env,
+  viewerCaller: Caller,
+  row: PdfExportRow,
+  params: {
+    id: string;
+    version: number;
+    format: PdfPageFormat;
+    landscape: boolean;
+  },
+  now: number,
+  o: { totalMs?: number; navigationMs?: number; maxBytes?: number },
+): Promise<{ bytes: Uint8Array; filename: string }> {
   const filename = pdfFilename(row.title);
   const artifactFormat = row.vformat ?? row.format;
 
@@ -377,6 +466,10 @@ export async function renderPdfExport(
       params.version,
       row.entry,
     );
+    if (o.maxBytes !== undefined && body.size > o.maxBytes) {
+      await body.body.cancel();
+      throw new PdfAttachmentTooLarge();
+    }
     return {
       bytes: new Uint8Array(await body.arrayBuffer()),
       filename,
@@ -389,19 +482,6 @@ export async function renderPdfExport(
       "not_configured",
       "PDF export requires headless browser rendering (BROWSER binding) to be configured on this instance.",
     );
-
-  const day = utcDay(now);
-  const stop = await env.DB.prepare(
-    "select 1 x from counters where key = ? and day = ?",
-  )
-    .bind(STOP_KEY, day)
-    .first();
-  if (stop) {
-    throw new ApiError(
-      "rate_limited",
-      "PDF rendering budget exhausted for today; please try again tomorrow.",
-    );
-  }
 
   const { prefix } = await signContent(
     env,
@@ -421,29 +501,21 @@ export async function renderPdfExport(
 
   let bytes: Uint8Array;
   try {
-    bytes = await printToPdf(
-      binding,
-      targetUrl,
-      o.totalMs ?? PDF_RENDER.totalMs,
-      o.navigationMs ?? PDF_RENDER.navigationMs,
-      READY[artifactFormat] ?? null,
-      captureValue,
-      params.format,
-      params.landscape,
+    bytes = await withBrowserBudget(env, now, () =>
+      printToPdf(
+        binding,
+        targetUrl,
+        o.totalMs ?? PDF_RENDER.totalMs,
+        o.navigationMs ?? PDF_RENDER.navigationMs,
+        READY[artifactFormat] ?? null,
+        captureValue,
+        params.format,
+        params.landscape,
+        o.maxBytes,
+      ),
     );
   } catch (e) {
-    if (isBudgetError(e)) {
-      await env.DB.prepare(
-        `insert into counters (key, n, day) values (?1, 1, ?2)
-         on conflict (key) do update set n = 1, day = excluded.day`,
-      )
-        .bind(STOP_KEY, day)
-        .run();
-      throw new ApiError(
-        "rate_limited",
-        "PDF rendering is temporarily rate limited; please try again later.",
-      );
-    }
+    if (e instanceof ApiError || e instanceof PdfAttachmentTooLarge) throw e;
     logError("pdf_export_failed", e, {
       artifactId: params.id,
       version: params.version,
@@ -475,14 +547,23 @@ async function printToPdf(
   totalMs: number,
   navigationMs: number,
   ready: string | null,
-  captureValue: string,
+  captureValue: string | null,
   paperFormat: PdfPageFormat,
   landscape: boolean,
+  maxBytes?: number,
 ): Promise<Uint8Array> {
-  const capture = {
-    scope: url.slice(0, url.lastIndexOf("/") + 1),
-    value: captureValue,
-  };
+  const capture =
+    captureValue === null
+      ? null
+      : {
+          scope: url.slice(0, url.lastIndexOf("/") + 1),
+          value: captureValue,
+        };
+  // The certificate is standalone generated HTML. It has no network scope or credentials.
+  const allowed = (requestUrl: string) =>
+    capture
+      ? isAllowedPdfFetchUrl(requestUrl, capture.scope)
+      : requestUrl === url;
   let cdp: Cdp | null = null;
   let done = false;
   const timers: ReturnType<typeof setTimeout>[] = [];
@@ -543,7 +624,7 @@ async function printToPdf(
     c.on("Fetch.requestPaused", (p, sid) => {
       const targetSid = sid ?? s;
       const reqUrl = (p.request as { url?: string } | undefined)?.url ?? "";
-      if (!isAllowedPdfFetchUrl(reqUrl, capture.scope)) {
+      if (!allowed(reqUrl)) {
         if (
           targetSid === s &&
           p.frameId === target &&
@@ -561,7 +642,7 @@ async function printToPdf(
         return;
       }
       const params =
-        targetSid === s && reqUrl.startsWith(capture.scope)
+        capture && targetSid === s && reqUrl.startsWith(capture.scope)
           ? captureContinue(p, target, capture)
           : { requestId: p.requestId };
       void c.send("Fetch.continueRequest", params, targetSid).catch(() => {});
@@ -630,13 +711,14 @@ async function printToPdf(
     const { frameTree } = await c.send<{
       frameTree: { frame: { url: string } };
     }>("Page.getFrameTree", {}, s);
-    if (!isAllowedPdfFetchUrl(frameTree.frame.url, capture.scope))
-      throw offHost();
+    if (!allowed(frameTree.frame.url)) throw offHost();
 
     const paper = PDF_PAPER_INCHES[paperFormat];
-    const { data } = await c.send<{ data: string }>(
+    const result = await c.send<{ data: string; stream?: string }>(
       "Page.printToPDF",
       {
+        transferMode:
+          maxBytes === undefined ? "ReturnAsBase64" : "ReturnAsStream",
         landscape,
         printBackground: true,
         preferCSSPageSize: true,
@@ -645,7 +727,36 @@ async function printToPdf(
       },
       s,
     );
-    const pdf = decodeBase64(data);
+    if (maxBytes !== undefined) {
+      if (!result.stream) throw new Error("Missing PDF stream");
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      // The isolated CDP session closes the stream on success, error or timeout.
+      for (;;) {
+        const part = await c.send<{
+          data: string;
+          base64Encoded?: boolean;
+          eof: boolean;
+        }>("IO.read", { handle: result.stream, size: 64 * 1024 }, s);
+        const bytes = part.base64Encoded
+          ? decodeBase64(part.data)
+          : new TextEncoder().encode(part.data);
+        if (!bytes) throw new Error("Invalid PDF stream");
+        size += bytes.byteLength;
+        if (size > maxBytes) throw new PdfAttachmentTooLarge();
+        chunks.push(bytes);
+        if (part.eof) break;
+      }
+      if (!size) throw new Error("PDF output is empty");
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return bytes;
+    }
+    const pdf = decodeBase64(result.data);
     if (!pdf || pdf.byteLength === 0) throw new Error("PDF output is empty");
     return pdf;
   };
@@ -657,4 +768,32 @@ async function printToPdf(
     for (const t of timers) clearTimeout(t);
     await (cdp as Cdp | null)?.close();
   }
+}
+
+/** Use the same isolated CDP renderer and paper settings for the sealed certificate. */
+export async function printCertificateHtml(
+  env: Env,
+  html: string,
+): Promise<Uint8Array> {
+  const binding = env.BROWSER;
+  if (!binding)
+    throw new ApiError(
+      "not_configured",
+      "Certificate PDF rendering requires a browser binding.",
+    );
+  // At most nine URL characters per UTF-16 code unit after percent encoding.
+  if (html.length > 128 * 1024) throw new PdfAttachmentTooLarge();
+  return withBrowserBudget(env, Date.now(), () =>
+    printToPdf(
+      binding,
+      `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+      PDF_RENDER.totalMs,
+      PDF_RENDER.navigationMs,
+      'document.readyState === "complete"',
+      null,
+      "Letter",
+      false,
+      COMPLETION_ATTACHMENT_BYTES,
+    ),
+  );
 }

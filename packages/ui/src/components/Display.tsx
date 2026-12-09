@@ -135,6 +135,12 @@ const glyph = (d: ReactNode, size: number, label?: string) => (
 const page = "M4 1.5h5.5L13 5v9.5H4zM9.5 1.5V5H13";
 const formatPaths: Record<Exclude<Format, "design">, ReactNode> = {
   html: <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />,
+  slides: (
+    <>
+      <rect x="1.5" y="2" width="13" height="8" rx="1.5" />
+      <path d="M8 10v3.5M5 14l3-2 3 2M4.5 5h7M4.5 7h4" />
+    </>
+  ),
   markdown: (
     <>
       <rect x="1.5" y="3" width="13" height="10" rx="1.5" />
@@ -160,6 +166,7 @@ const formatPaths: Record<Exclude<Format, "design">, ReactNode> = {
 
 const formatLabels: Record<Format, string> = {
   html: "HTML",
+  slides: "Slides",
   markdown: "Markdown",
   code: "Code",
   pdf: "PDF",

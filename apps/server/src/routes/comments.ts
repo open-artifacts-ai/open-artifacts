@@ -5,6 +5,7 @@ import {
   ASK_SLOT_HOMES_MAX,
   type AskSlot,
   COMMENT_KEY_RE,
+  COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
   isId,
   LIVE_ASK_SEEN_MAX,
@@ -39,6 +40,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
+import { signingInviteDecision } from "../esigning/confirm.js";
 import { runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
@@ -80,6 +82,7 @@ import {
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
+import { folderMoveDecision } from "../services/folder-move-confirm.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -837,6 +840,7 @@ export function mountComments(app: AppType): void {
         rate: guestRate(c),
       };
     }
+    let changed = false;
     const out = await setStatus(
       c.env,
       proof,
@@ -844,7 +848,11 @@ export function mountComments(app: AppType): void {
       who,
       { ...viewer, owner: level === "owner" },
       raw.data.status,
+      (v) => {
+        changed = v;
+      },
     );
+    c.header(COMMENT_STATUS_CHANGED_HEADER, changed ? "1" : "0");
     return c.json(out);
   });
 
@@ -930,6 +938,58 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
+    const sendInvites = await signingInviteDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+    );
+    const commitFolderMove = await folderMoveDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
+    const caps = {
+      canDecide: meetsLevel(level, "editor"),
+      guest: capsReads(capOfCaller(cw)),
+    };
+    if (commitFolderMove) {
+      // Check editedAt and commit the folder/page move inside answerAsk BEFORE
+      // persisting or announcing the answer in the DO, so an edited card or a
+      // stale/concurrent change never leaves a recorded "Confirm move" answer.
+      let move: Awaited<ReturnType<typeof commitFolderMove.run>> | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitFolderMove.mode === "confirm",
+          ...(commitFolderMove.requireUnanswered
+            ? { requireUnanswered: true }
+            : {}),
+          run: async () => {
+            move = await commitFolderMove.run();
+          },
+        },
+      );
+      return c.json({ ...out, move });
+    }
     const out = await answerAsk(
       c.env,
       id,
@@ -942,12 +1002,25 @@ export function mountComments(app: AppType): void {
       // #2263: only a browser session can carry a passkey assertion.
       { interactive: interactiveSession(c), assertion: raw.data.assertion },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
-      {
-        canDecide: meetsLevel(level, "editor"),
-        guest: capsReads(capOfCaller(cw)),
-      },
+      caps,
       raw.data.reason,
     );
+    if (sendInvites) {
+      // The recipient list is the original server-authored body. An edited
+      // list can never authorize delivery to the original recipients.
+      const answer = out.ask?.answer;
+      if (
+        out.editedAt ||
+        !answer?.typed ||
+        !answer.yes ||
+        answer.optionId !== pick
+      )
+        throw new ApiError(
+          "conflict",
+          "The original signing confirmation card requires your direct approval.",
+        );
+      return c.json({ ...out, invitations: await sendInvites() });
+    }
     return c.json(out);
   });
 

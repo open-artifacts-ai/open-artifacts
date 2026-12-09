@@ -13,6 +13,7 @@ it("accepts exactly the known kinds", () => {
     "codex",
     "antigravity",
     "freehand",
+    "t3code",
   ]);
   for (const k of AGENT_KINDS) expect(AgentKindSchema.parse(k)).toBe(k);
   expect(AgentKindSchema.safeParse("cursor").success).toBe(false);

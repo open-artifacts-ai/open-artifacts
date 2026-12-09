@@ -14,9 +14,34 @@ import {
   Folder as FolderIcon,
   FolderOpen,
 } from "lucide-react";
-import { type MouseEvent, useMemo, useState } from "react";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useFolder, useFolderChildren, useTopFolders } from "../api/folders";
 import { useFlag } from "../api/useFlag";
+import { useHosted } from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import {
+  anchorFromElement,
+  buildFolderMenuGroups,
+  copyAppLink,
+  folderCanForSpace,
+  folderSheetIcon,
+  isEditableOrModalFocus,
+  isPhoneViewport,
+  openInNewTab,
+  shouldAllowNativeContextMenu,
+  useLibraryContextMenu,
+} from "../library/ContextMenu";
+import { sharedSpaceName } from "../spaces/label";
+import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
 
 const FOLDER_ROUTE_RE = /^\/f\/([^/]+)\/?$/;
 
@@ -61,10 +86,39 @@ function FolderBranch({
 }) {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
+  const dnd = useFolderDnd();
+  const ctx = useLibraryContextMenu();
+  const hosted = useHosted();
+  const me = useMe();
+  const meId = me.status === "authed" ? me.me.user.id : undefined;
+  const guest = me.status === "authed" && me.me.user.role === "guest";
   const inActivePath = ancestorIds.has(folder.id);
   const [toggled, setToggled] = useState<boolean | null>(null);
   const expanded = toggled ?? inActivePath;
   const active = activeFolderId === folder.id;
+
+  const [dropState, setDropState] = useState<{
+    kind: "valid" | "invalid";
+    reason?: string;
+  } | null>(null);
+  const [springArmed, setSpringArmed] = useState(false);
+  const springTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSpring = useCallback(() => {
+    if (springTimerRef.current !== null) {
+      clearTimeout(springTimerRef.current);
+      springTimerRef.current = null;
+    }
+    setSpringArmed(false);
+  }, []);
+
+  useEffect(() => clearSpring, [clearSpring]);
+  useEffect(() => {
+    if (!dnd.dragging) {
+      clearSpring();
+      setDropState(null);
+    }
+  }, [dnd.dragging, clearSpring]);
 
   const kidsQ = useFolderChildren(folder.id, { enabled: expanded });
   const subfolders = kidsQ.data?.pages.flatMap((p) => p.folders) ?? [];
@@ -84,8 +138,187 @@ function FolderBranch({
     setToggled(!expanded);
   };
 
+  const can = folderCanForSpace(folder, hosted, meId, guest);
+  const spaceLabel = (() => {
+    if (
+      !folder.spaceId ||
+      folder.spaceId === hosted.personalSpaceId ||
+      folder.spaceId === meId
+    ) {
+      return "My Artifacts";
+    }
+    const sp = hosted.spaces.find((s) => s.id === folder.spaceId);
+    return sp ? sharedSpaceName(sp.name) : "Space";
+  })();
+
+  const dropInfo: DropTargetInfo = {
+    folderId: folder.id,
+    name: folder.name,
+    spaceId: folder.spaceId ?? null,
+    sealed: folder.kind === "sealed",
+    readOnly: !can.move && folder.kind === "normal",
+    isRail: true,
+  };
+
+  const targetId = `rail-folder:${folder.id}`;
+  const isCtxOpen = ctx.enabled && ctx.openTargetId === targetId;
+  const activeDrop = dnd.enabled && dnd.dragging ? dropState : null;
+
+  const openFolderMenu = (
+    anchor: { x: number; y: number },
+    openerEl: HTMLElement | null,
+    mode?: "menu" | "sheet",
+  ) => {
+    const built = buildFolderMenuGroups({
+      folder,
+      can,
+      onOpen: () => {
+        setOpenMobile(false);
+        void navigate({ to: href as string });
+      },
+      onOpenNewTab: () => openInNewTab(href),
+      onNewSubfolder: () =>
+        dnd.openRailFolderDialog({
+          kind: "new",
+          parentId: folder.id,
+          spaceId: folder.spaceId,
+        }),
+      onRename: () => dnd.openRailFolderDialog({ kind: "rename", folder }),
+      onMove: () =>
+        dnd.openRailFolderDialog({ kind: "move", folder, spaceLabel }),
+      onMerge: () =>
+        dnd.openRailFolderDialog({ kind: "merge", folder, spaceLabel }),
+      onShare: () => dnd.openRailFolderDialog({ kind: "share", folder }),
+      onCopyLink: () => copyAppLink(href),
+      onTrash: () => dnd.openRailFolderDialog({ kind: "trash", folder }),
+    });
+    ctx.openMenu({
+      targetId,
+      title: folder.name,
+      metaLabel: built.readOnly ? "Read-only" : "Folder",
+      subtitle: folder.kind === "sealed" ? "Sealed folder" : "Folder",
+      headerIcon: folderSheetIcon(),
+      groups: built.groups,
+      anchor,
+      mode,
+      returnFocusTo: openerEl,
+    });
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!dnd.enabled || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const res = dnd.validateDrop(dropInfo);
+    const curDragging = dnd.dragging;
+    const sameSpace =
+      folder.spaceId !== undefined &&
+      (!curDragging ||
+        curDragging.items.every(
+          (it) => it.spaceId === null || it.spaceId === folder.spaceId,
+        ));
+    if (res.valid) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropState?.kind !== "valid") setDropState({ kind: "valid" });
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      if (dropState?.kind !== "invalid" || dropState.reason !== res.reason) {
+        setDropState({ kind: "invalid", reason: res.reason });
+      }
+    }
+    // Spring-expand collapsed folders after 600ms hover (even if "Already here" so user can drop into a nested subfolder!).
+    if (
+      !expanded &&
+      folder.kind !== "sealed" &&
+      sameSpace &&
+      (res.valid || res.reason === "Already here") &&
+      springTimerRef.current === null
+    ) {
+      setSpringArmed(true);
+      springTimerRef.current = setTimeout(() => {
+        springTimerRef.current = null;
+        setSpringArmed(false);
+        setToggled(true);
+      }, 600);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropState(null);
+    clearSpring();
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!dnd.enabled || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropState(null);
+    clearSpring();
+    void dnd.dropOnTarget(dropInfo);
+  };
+
+  const handleContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    if (!ctx.enabled || shouldAllowNativeContextMenu(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openFolderMenu(
+      { x: e.clientX, y: e.clientY },
+      e.currentTarget,
+      isPhoneViewport() ? "sheet" : "menu",
+    );
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!ctx.enabled || isEditableOrModalFocus(e.target)) return;
+    if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
+      e.preventDefault();
+      e.stopPropagation();
+      openFolderMenu(anchorFromElement(e.currentTarget), e.currentTarget);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "F2" && can.rename) {
+      e.preventDefault();
+      dnd.openRailFolderDialog({ kind: "rename", folder });
+    } else if ((e.key === "m" || e.key === "M") && can.move) {
+      e.preventDefault();
+      dnd.openRailFolderDialog({ kind: "move", folder, spaceLabel });
+    } else if ((e.key === "s" || e.key === "S") && can.share) {
+      e.preventDefault();
+      dnd.openRailFolderDialog({ kind: "share", folder });
+    } else if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      copyAppLink(href);
+    }
+  };
+
+  const rowClass =
+    dnd.enabled || ctx.enabled
+      ? `flex w-full min-w-0 items-center gap-0.5 oa-dnd-tree-row${
+          activeDrop?.kind === "valid"
+            ? " oa-dnd-tree-over"
+            : activeDrop?.kind === "invalid"
+              ? " oa-dnd-tree-invalid"
+              : isCtxOpen
+                ? " oa-ctx-tree-target"
+                : ""
+        }`
+      : "flex w-full min-w-0 items-center gap-0.5";
+
   const content = (
-    <div className="flex w-full min-w-0 items-center gap-0.5">
+    // biome-ignore lint/a11y/noStaticElementInteractions: drop zone and context-menu delegation wrapper around interactive folder link and chevron button
+    <div
+      className={rowClass}
+      data-drop-target={dnd.enabled ? folder.id : undefined}
+      data-drop-state={activeDrop?.kind}
+      data-ctx-open={isCtxOpen ? "true" : undefined}
+      onDragOver={dnd.enabled ? handleDragOver : undefined}
+      onDragLeave={dnd.enabled ? handleDragLeave : undefined}
+      onDrop={dnd.enabled ? handleDrop : undefined}
+      onContextMenu={ctx.enabled ? handleContextMenu : undefined}
+      onKeyDown={ctx.enabled ? handleKeyDown : undefined}
+    >
       <button
         type="button"
         aria-label={
@@ -105,6 +338,7 @@ function FolderBranch({
         <SidebarMenuButton asChild isActive={active} className="min-w-0 flex-1">
           <a
             href={href}
+            draggable={false}
             aria-current={active ? "page" : undefined}
             onClick={go}
           >
@@ -124,6 +358,7 @@ function FolderBranch({
         >
           <a
             href={href}
+            draggable={false}
             aria-current={active ? "page" : undefined}
             onClick={go}
           >
@@ -135,6 +370,19 @@ function FolderBranch({
             <span className="truncate">{folder.name}</span>
           </a>
         </SidebarMenuSubButton>
+      )}
+      {springArmed && !expanded && (
+        <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
+          Spring 600ms
+        </span>
+      )}
+      {!springArmed && activeDrop?.kind === "invalid" && activeDrop.reason && (
+        <span
+          className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1"
+          data-drop-tag="invalid"
+        >
+          {activeDrop.reason}
+        </span>
       )}
     </div>
   );

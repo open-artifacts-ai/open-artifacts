@@ -907,7 +907,7 @@ describe("state cookie hardening (size cap, cookie tossing)", () => {
       c.startsWith(`${sessionCookieName(prod)}=`),
     );
     expect(sess).toMatch(
-      /^__Host-[^=]+=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=604800$/,
+      /^__Host-[^=]+=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=2592000$/,
     );
     expect(sess).not.toMatch(/domain=/i);
     expect(cookieVal(r, SESSION)).toBeUndefined();

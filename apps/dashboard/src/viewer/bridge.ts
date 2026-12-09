@@ -3,21 +3,27 @@ import {
   AnonViewerSchema,
   type ArtifactSummary,
   type ArtifactToShell,
+  ASK_SLOT_WHEEL_MAX,
   ASK_SLOTS_MAX,
+  type BridgeInlineEditPatch,
   type Capabilities,
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
+  type InlineEditLocator,
+  type InlineEditRemoteFocusEntry,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
   OnboardingSchema,
   PageSchema,
   PROTOCOL_ASK_MARK,
+  PROTOCOL_ASK_SLOT_WHEEL,
   PROTOCOL_ASK_SLOTS,
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_INLINE_EDIT,
   PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
@@ -51,6 +57,13 @@ import {
 } from "./anonId";
 import { frameLoad, loadArtifactFrame } from "./frame";
 import { clampRetryHint } from "./liveEvents";
+import {
+  parseSlideState,
+  postSlideFrameCommand,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 
 /** #2632: what the shell knows of a member, for their Welcome's greeting. */
 export type WelcomeGreet = { firstName: string | null; org: string };
@@ -78,6 +91,27 @@ export interface BridgeOptions {
   version: number;
   /** This version's format; the artifact's own is only the current version's. */
   formatOf?: () => string | undefined;
+  /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
+  slidesEnabled?: () => boolean;
+  /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
+  inlineEditEnabled?: () => boolean;
+  /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
+  onInlineEditPatch?: (patches: BridgeInlineEditPatch[]) => void;
+  /** Inline edit activation/teardown confirmation from the frame (#4143). */
+  onInlineEditState?: (active: boolean, editableCount: number) => void;
+  /** Inline edit flush acknowledgement from the frame (#4143). */
+  onInlineEditFlushed?: (requestId: string, hasError?: boolean) => void;
+  /** Frame-side inline edit validation error (e.g. text > 32,768 chars) (#4143). */
+  onInlineEditError?: (code: string, message: string, leafId?: string) => void;
+  /** Clears a per-leaf frame-side validation error when the leaf reverts cleanly (#4143). */
+  onInlineEditErrorCleared?: (leafId: string) => void;
+  /** Immediate zero-debounce dirty signal from the frame on first edit keystroke (#4143). */
+  onInlineEditDirty?: (dirty: boolean) => void;
+  /** Live leaf focus/blur event from the frame for collaborator presence (#4143 Slice 3). */
+  onInlineEditFocus?: (
+    leafId: string | null,
+    locator?: InlineEditLocator | null,
+  ) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -110,6 +144,9 @@ export interface BridgeOptions {
   onOpen?: (url: string) => void;
   /** The viewer first touched the artifact since this load (runtime `interacted`). */
   onInteracted?: () => void;
+  onSlideState?: (state: SlideState) => void;
+  /** Escape from the active slide iframe; the shell decides whether it is presenting. */
+  onSlideEscape?: () => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -246,6 +283,7 @@ export function createBridge(opts: BridgeOptions) {
   const subs = new Map<string, Sub>();
   const streamSubs = new Map<string, Sub>();
   let disposed = false;
+  let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
   let thumbPending = false;
@@ -741,9 +779,49 @@ export function createBridge(opts: BridgeOptions) {
     }
   };
 
+  const format = () =>
+    opts.formatOf?.() ??
+    (opts.version === artifact.currentVersion ? artifact.format : undefined);
+  const isSlides = () =>
+    (opts.slidesEnabled?.() ?? false) && format() === "slides";
+  const isInlineEditable = () =>
+    (opts.inlineEditEnabled?.() ?? false) &&
+    (format() === "html" || format() === "markdown") &&
+    frameProtocol >= PROTOCOL_INLINE_EDIT;
+  const disableSlidesFrame = () => {
+    if (disposed || !slidesActive) return;
+    slidesActive = false;
+    postSlideFrameCommand(iframe, "disable");
+  };
+
   const handle = (e: MessageEvent) => {
     if (disposed) return;
     if (e.source !== iframe.contentWindow || e.origin !== "null") return;
+    if (
+      e.data?.oa === 1 &&
+      e.data.type === "slides.escape" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 4
+    ) {
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideEscape?.();
+      } else {
+        disableSlidesFrame();
+      }
+      return;
+    }
+    const slideState = parseSlideState(e.data, current.nonce);
+    if (slideState) {
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideState?.(slideState);
+      } else {
+        disableSlidesFrame();
+      }
+      return;
+    }
     const m = parseArtifactMessage(e.data);
     if (!m || m.nonce !== current.nonce) return;
     switch (m.type) {
@@ -772,14 +850,7 @@ export function createBridge(opts: BridgeOptions) {
         void handleCall(m);
         break;
       case "pdf.text":
-        if (
-          (opts.formatOf?.() ??
-            (opts.version === artifact.currentVersion
-              ? artifact.format
-              : undefined)) === "pdf" &&
-          m.version === opts.version
-        )
-          onPdfText(m.text);
+        if (format() === "pdf" && m.version === opts.version) onPdfText(m.text);
         break;
       case "thumb.ready": {
         if (!thumbPending) break;
@@ -808,13 +879,13 @@ export function createBridge(opts: BridgeOptions) {
         opts.onEngaged?.(m.engaged);
         break;
       case "comment.select":
-        opts.onCommentSelect?.(m.anchor);
+        if (!isSlides()) opts.onCommentSelect?.(m.anchor);
         break;
       case "comment.positions":
-        opts.onCommentPositions?.(m.positions, m.ghost);
+        if (!isSlides()) opts.onCommentPositions?.(m.positions, m.ghost);
         break;
       case "comment.open":
-        opts.onCommentOpen?.(m.id);
+        if (!isSlides()) opts.onCommentOpen?.(m.id);
         break;
       case "ask.slots":
         // #2426 B: only from a frame that said it knows slots (an older one has none to report).
@@ -842,11 +913,43 @@ export function createBridge(opts: BridgeOptions) {
         if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
         break;
+      case "inlineEdit.patch":
+        if (isInlineEditable()) opts.onInlineEditPatch?.(m.patches);
+        break;
+      case "inlineEdit.state":
+        if (isInlineEditable())
+          opts.onInlineEditState?.(m.active, m.editableCount);
+        break;
+      case "inlineEdit.flushed":
+        if (isInlineEditable())
+          opts.onInlineEditFlushed?.(m.requestId, m.hasError);
+        break;
+      case "inlineEdit.error":
+        if (isInlineEditable()) {
+          if (m.leafId !== undefined) {
+            opts.onInlineEditError?.(m.code, m.message, m.leafId);
+          } else {
+            opts.onInlineEditError?.(m.code, m.message);
+          }
+        }
+        break;
+      case "inlineEdit.errorCleared":
+        if (isInlineEditable()) opts.onInlineEditErrorCleared?.(m.leafId);
+        break;
+      case "inlineEdit.dirty":
+        if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
+        break;
+      case "inlineEdit.focus":
+        if (isInlineEditable()) {
+          opts.onInlineEditFocus?.(m.leafId, m.locator ?? null);
+        }
+        break;
     }
   };
 
   const dispose = () => {
     disposed = true;
+    slidesActive = false;
     abort.abort();
     window.removeEventListener("message", onMessage);
     iframe.removeEventListener("load", onLoad);
@@ -877,6 +980,13 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    slide(command: SlideCommand, target?: SlideTarget) {
+      if (disposed || !isSlides()) return;
+      if (postSlideFrameCommand(iframe, command, target)) slidesActive = true;
+    },
+    disableSlides() {
+      disableSlidesFrame();
+    },
     print() {
       reply({ oa: 1, type: "print" });
     },
@@ -899,7 +1009,7 @@ export function createBridge(opts: BridgeOptions) {
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
-      reply({ oa: 1, type: "comments.mode", mode });
+      reply({ oa: 1, type: "comments.mode", mode: isSlides() ? "off" : mode });
     },
     setComments(
       threads: Extract<ShellToArtifact, { type: "comments.set" }>["threads"],
@@ -916,6 +1026,7 @@ export function createBridge(opts: BridgeOptions) {
       /** The quote being written about, kept highlighted (#1834). */
       draft?: Extract<ShellToArtifact, { type: "comments.set" }>["draft"],
     ) {
+      if (isSlides()) return;
       reply({
         oa: 1,
         type: "comments.set",
@@ -982,12 +1093,93 @@ export function createBridge(opts: BridgeOptions) {
       if (frameProtocol >= PROTOCOL_ASK_SLOTS)
         reply({ oa: 1, type: "ask.slotSize", key, h });
     },
+    scrollAskSlot(
+      marker: ReportedAskSlot,
+      deltaX: number,
+      deltaY: number,
+      deltaMode: number,
+    ) {
+      if (
+        disposed ||
+        !iframe.contentWindow ||
+        frameProtocol < PROTOCOL_ASK_SLOT_WHEEL ||
+        !Number.isFinite(deltaX) ||
+        !Number.isFinite(deltaY) ||
+        (deltaMode !== 0 && deltaMode !== 1 && deltaMode !== 2)
+      )
+        return false;
+      const bound = (n: number) =>
+        Math.max(-ASK_SLOT_WHEEL_MAX, Math.min(ASK_SLOT_WHEEL_MAX, n));
+      reply({
+        oa: 1,
+        type: "ask.slotWheel",
+        key: marker.key,
+        instance: marker.instance,
+        deltaX: bound(deltaX),
+        deltaY: bound(deltaY),
+        deltaMode,
+      });
+      return true;
+    },
     focusComment(threadId: string) {
-      reply({ oa: 1, type: "comments.focus", id: threadId });
+      if (!isSlides()) reply({ oa: 1, type: "comments.focus", id: threadId });
     },
     /** After a live swap: scroll to the previous version's position. */
     scrollTo(pos: ScrollPos) {
       reply({ oa: 1, type: "scroll.to", top: pos.top, max: pos.max });
+    },
+    /** #4143: activate or tear down direct in-place leaf-text editing in the sandboxed frame. */
+    setInlineEditMode(active: boolean) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (active && !isInlineEditable()) return;
+      reply({ oa: 1, type: "inlineEdit.mode", active });
+    },
+    /** #4143: ask the sandboxed frame to flush any currently dirty edited leaf immediately. */
+    flushInlineEdit(requestId: string): boolean {
+      if (
+        disposed ||
+        frameProtocol < PROTOCOL_INLINE_EDIT ||
+        !iframe.contentWindow
+      ) {
+        return false;
+      }
+      try {
+        iframe.contentWindow.postMessage(
+          { oa: 1, type: "inlineEdit.flush", requestId },
+          "*",
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    /** #4143 Slice 3: apply a remote collaborator's live text edit inside the sandboxed frame. */
+    applyInlineEditRemotePatch(patch: {
+      leafId: string;
+      locator: InlineEditLocator;
+      afterText: string;
+      editorKey?: string;
+    }) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remotePatch",
+        leafId: patch.leafId,
+        locator: patch.locator,
+        afterText: patch.afterText,
+        ...(patch.editorKey ? { editorKey: patch.editorKey } : {}),
+      });
+    },
+    /** #4143 Slice 3: render remote collaborator focus outlines & name pills inside the frame. */
+    setInlineEditRemoteFocus(editors: InlineEditRemoteFocusEntry[]) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (!isInlineEditable()) return;
+      reply({
+        oa: 1,
+        type: "inlineEdit.remoteFocus",
+        editors,
+      });
     },
   };
 }

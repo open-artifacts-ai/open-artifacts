@@ -267,6 +267,7 @@ export function useCommentsController({
   readOnly = false,
   pinFormat: requestedFormat = null,
   contentHash = null,
+  notesOnly = false,
   getBridge,
   openSurface,
   besideOk = false,
@@ -275,10 +276,13 @@ export function useCommentsController({
   outsider = false,
   locateElement,
   shown = true,
+  suspendSelection = false,
   activeState,
   viewState,
   chatTextState,
 }: {
+  /** #4143: suspend text-selection comment triggers while inline editing is active. */
+  suspendSelection?: boolean;
   /**
    * #3821: the shell keeps the chosen tab, active thread and chat box's unsent
    * words, so a new version's layer (a fresh controller) does not reset them.
@@ -304,6 +308,7 @@ export function useCommentsController({
   authed: boolean;
   /** The caller is capped (Me.auth.readOnly): no comment writes. */
   readOnly?: boolean;
+  notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: () => void;
@@ -327,13 +332,13 @@ export function useCommentsController({
   const older = pinned && version !== artifact.currentVersion;
   const threads = useMemo(
     () =>
-      older
-        ? (all ?? []).filter(
-            // A whole-page note isn't tied to a version: it shows on every one.
-            (t) => t.version === version || t.anchor.kind === "note",
-          )
-        : (all ?? []),
-    [all, older, version],
+      !notesOnly && !older
+        ? (all ?? [])
+        : (all ?? []).filter(
+            (t) =>
+              t.anchor.kind === "note" || (!notesOnly && t.version === version),
+          ),
+    [all, notesOnly, older, version],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());
@@ -429,7 +434,9 @@ export function useCommentsController({
     const b = getBridge();
     if (!b) return;
     // `?.`: older test doubles of the bridge have no comment methods.
-    b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
+    b.setCommentsMode?.(
+      enabled ? (mayComment && !suspendSelection ? mode : "view") : "off",
+    );
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
     let pin: Parameters<Bridge["setComments"]>[1];
     if (
@@ -465,6 +472,7 @@ export function useCommentsController({
   }, [
     enabled,
     mayComment,
+    suspendSelection,
     mode,
     threads,
     active,

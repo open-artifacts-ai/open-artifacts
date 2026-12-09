@@ -119,11 +119,17 @@ export async function enforce(
   /** The request is a write (not GET/HEAD): hosted billing's plan 403 applies. */
   write = true,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  disabledMessage?: string,
+  flagChecked = false,
 ): Promise<void> {
   if (!p) throw notFound();
-  if (p.runtimeFlag) {
+  if (p.runtimeFlag && !flagChecked) {
     const flags = await runtimeFlags(env, flagUserOf(who), ctx);
-    if (!flags[p.runtimeFlag]) throw notFound();
+    if (flags[p.runtimeFlag] !== true) {
+      throw disabledMessage
+        ? new ApiError("not_found", disabledMessage)
+        : notFound();
+    }
   }
   if ("public" in p || "signed" in p) return;
   if ("artifact" in p) {
@@ -253,6 +259,15 @@ export const enforcePolicy = (
     // Registered first, so it reads the session itself when a rule needs a
     // caller (session() later is then a no-op).
     if (!("public" in p || "signed" in p)) await resolveSession(c);
+    const who: Caller =
+      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
+    // Fail closed with 404 when a route's runtime flag is off before checking
+    // read-only token scope, so disabled routes are never exposed as 403 (#4143).
+    const flagChecked = Boolean(p.runtimeFlag);
+    if (p.runtimeFlag) {
+      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c));
+      if (flags[p.runtimeFlag] !== true) throw notFound();
+    }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
     // Enforced unconditionally (even when auth.readonly_tokens is off) so an
     // existing read-only token never escalates to full access.
@@ -270,8 +285,6 @@ export const enforcePolicy = (
     // no-op once the user load above seeded it). The SPA and its assets
     // never read it.
     if (t.path !== "/*") await planNow(c.env);
-    const who: Caller =
-      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
     await withAccessCache(async () => {
       await enforce(
         p,
@@ -280,6 +293,8 @@ export const enforcePolicy = (
         () => paramAt(c, t.index, "id"),
         t.method !== "GET" && t.method !== "HEAD",
         execCtx(c),
+        undefined,
+        flagChecked,
       );
       // #1218: no token route writes a memory item. A person in the dashboard
       // (interactive session) keeps every session write: new versions,
@@ -340,7 +355,15 @@ export async function enforceMcpTool(
 ): Promise<void> {
   if (!p) throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
   const id = (args as { id?: unknown } | undefined)?.id;
-  await enforce(p, c, env, () => (typeof id === "string" ? id : ""));
+  await enforce(
+    p,
+    c,
+    env,
+    () => (typeof id === "string" ? id : ""),
+    true,
+    undefined,
+    p.runtimeFlag && `Feature ${p.runtimeFlag} is disabled on this instance.`,
+  );
   // #1218: no general tool writes a memory item. After enforce, so an
   // inaccessible id has already got the uniform 404.
   if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {

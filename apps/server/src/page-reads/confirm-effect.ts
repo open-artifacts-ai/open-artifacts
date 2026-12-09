@@ -113,6 +113,10 @@ export type ConfirmOp =
       itemId: string;
       sourceId: string;
       destinationId: string;
+      itemName: string;
+      sourcePath: string;
+      destPath: string;
+      rootSpaceName: string;
     }
   | {
       action: "folder.merge";
@@ -127,6 +131,11 @@ export type ConfirmOp =
       itemId: string;
       sourceId: string;
       destinationId: string;
+      itemVersion: number;
+      itemTitle: string;
+      sourcePath: string;
+      destPath: string;
+      rootSpaceName: string;
     };
 
 export type SizeBoundTarget = {
@@ -149,7 +158,7 @@ export function isWideningShareChange(
   return true;
 }
 
-const ROLE_RANK: Record<ShareRole, number> = {
+export const ROLE_RANK: Record<ShareRole, number> = {
   viewer: 1,
   commenter: 2,
   editor: 3,
@@ -167,6 +176,33 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.granteeId,
       op.role,
       op.priorRow,
+    ]);
+  }
+  if (op.action === "folder.move") {
+    return JSON.stringify([
+      op.action,
+      op.actorId,
+      op.itemId,
+      op.sourceId,
+      op.destinationId,
+      op.itemName,
+      op.sourcePath,
+      op.destPath,
+      op.rootSpaceName,
+    ]);
+  }
+  if (op.action === "artifact.move_folder") {
+    return JSON.stringify([
+      op.action,
+      op.actorId,
+      op.itemId,
+      op.sourceId,
+      op.destinationId,
+      op.itemVersion,
+      op.itemTitle,
+      op.sourcePath,
+      op.destPath,
+      op.rootSpaceName,
     ]);
   }
   return JSON.stringify([
@@ -276,6 +312,108 @@ export async function verifyConfirmToken(
   const expectedHash = await hashConfirmOp(expectedOp);
   if (parsed.h !== expectedHash) throw previewStale();
   return { tokenId: parsed.tid, opHash: expectedHash };
+}
+
+/**
+ * Verifies the HMAC signature on `token` and extracts its `tokenId` and `exp`
+ * without requiring the full `ConfirmOp` (internal to `page-reads/`).
+ */
+export async function parseConfirmTokenId(
+  env: Env,
+  token: string,
+): Promise<{ tokenId: string; exp: number } | null> {
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot === token.length - 1 || token.indexOf(".", dot + 1) >= 0)
+    return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const key = await deriveKey(env, "oa:confirm-token");
+  if (!(await hmacVerify(key, body, sig))) return null;
+  const rawBytes = b64urlDecode(body);
+  if (!rawBytes) return null;
+  try {
+    const parsed = JSON.parse(dec.decode(rawBytes)) as TokenPayload;
+    if (
+      !parsed ||
+      typeof parsed.tid !== "string" ||
+      typeof parsed.exp !== "number"
+    )
+      return null;
+    return { tokenId: parsed.tid, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes stored preview rows for `tokenId` (e.g. cancelled or aborted Ask card). */
+export async function deleteConfirmEffect(
+  env: Env,
+  tokenId: string,
+): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("delete from confirm_effects where token_id = ?").bind(
+      tokenId,
+    ),
+    env.DB.prepare(
+      "delete from confirm_effect_members where token_id = ?",
+    ).bind(tokenId),
+  ]);
+}
+
+/**
+ * Read-only check mirroring `verifyEffectStmts`: returns true iff the `__meta`
+ * sentinel is present & unexpired and every effect part matches the stored
+ * `confirm_effects` rows both ways (`EXCEPT` each way).
+ */
+export async function isStoredEffectFresh(
+  env: Env,
+  tokenId: string,
+  opHash: string,
+  parts: EffectParts,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const cutoff = now - CONFIRM_TOKEN_TTL_MS;
+  const metaStmt = env.DB.prepare(
+    `select 1 as ok from confirm_effects
+     where token_id = ? and principal = ? and resource_kind = 'account'
+       and resource_id = ? and before = ? and created_at >= ?
+     limit 1`,
+  ).bind(tokenId, META_PRINCIPAL, META_RESOURCE, opHash, cutoff);
+
+  const diffStmts = parts.map((p) =>
+    env.DB.prepare(
+      `select 1 as diff where exists (
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+         except
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+       ) or exists (
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+         except
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+       )`,
+    ).bind(
+      ...p.frag.params,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      ...p.frag.params,
+    ),
+  );
+
+  const results = await env.DB.batch<{ ok?: number; diff?: number }>([
+    metaStmt,
+    ...diffStmts,
+  ]);
+  if (!results[0]?.results?.length) return false;
+  for (let i = 1; i < results.length; i++) {
+    if (results[i]?.results?.length) return false;
+  }
+  return true;
 }
 
 /**
@@ -475,6 +613,7 @@ const ALL_POLICY_ACTIONS_MAP: Record<PolicyAction, true> = {
   transfer: true,
   "data.seed": true,
   anonId: true,
+  "presenter.notes": true,
 };
 
 /**
@@ -567,6 +706,9 @@ function pageActionBitExpr(
     case "data.reset":
     case "move":
       rule = `(${effCap} is null and ${effLvl} in ('manager','owner'))`;
+      break;
+    case "presenter.notes":
+      rule = `((${effCap} is null or ${effCap} = 'plan') and ${effLvl} <> 'viewer')`;
       break;
     case "anonId":
       return "'0'";
@@ -929,9 +1071,31 @@ export function folderMoveEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
+  // Snapshot every folder and page inside the moved subtree under `account`
+  // (`principal = '__state'`) so any concurrent subfolder/page edit, rename,
+  // trash, restore, or addition between preview and commit invalidates the
+  // token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${folderId} as folder_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
+    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
+    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+
   return [
     { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
     { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -1112,9 +1276,31 @@ export function folderMergeEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
+  // Snapshot every folder and page inside the merged source subtree under
+  // `account` (`principal = '__state'`) so any concurrent subfolder/page edit,
+  // rename, trash, restore, or addition between preview and commit invalidates
+  // the token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${sourceId} as source_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
+    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
+    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+
   return [
     { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
     { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -1247,7 +1433,7 @@ export type EffectRow = {
   after: string;
 };
 
-type Vec = {
+export type EffectVec = {
   d?: number;
   sr?: number;
   r?: number;
@@ -1260,6 +1446,8 @@ type Vec = {
   l?: number;
 };
 
+type Vec = EffectVec;
+
 const actBit = (v: Vec, idx: number): number =>
   v.acts && v.acts[idx] === "1" ? 1 : 0;
 
@@ -1268,7 +1456,7 @@ const actBit = (v: Vec, idx: number): number =>
  * the principal's effective capabilities on that resource (accounting for
  * space roles, guest/restricted caps, and commenterPath).
  */
-function effectiveRoleOf(
+export function effectiveRoleOf(
   v: Vec,
   kind: "artifact" | "folder",
 ): ShareRole | null {
@@ -1315,6 +1503,7 @@ export function summarizeEffect(
   let guestReactivated = false;
 
   for (const row of rows) {
+    if (row.principal.startsWith("__")) continue;
     if (row.resource_kind === "delivery") continue;
     const b = JSON.parse(row.before) as Vec;
     const a = JSON.parse(row.after) as Vec;

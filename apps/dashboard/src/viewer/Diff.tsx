@@ -24,6 +24,7 @@ import { diffLines } from "diff";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { useArtifact, useVersionInfo } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -383,7 +384,9 @@ function Compare({
     ...new Set([...a.files.map((f) => f.path), ...b.files.map((f) => f.path)]),
   ];
   const find = (v: VersionInfo, p: string) => v.files.find((f) => f.path === p);
-  const design = a.format === "design" && b.format === "design";
+  const designEnabled = useFlag("design.enabled");
+  const design =
+    designEnabled && a.format === "design" && b.format === "design";
   const before = useDesignSnapshot(id, from, design);
   const after = useDesignSnapshot(id, to, design);
   const boardNames = new Map<string, string>();
@@ -472,12 +475,14 @@ function Compare({
       </TabsContent>
       <TabsContent value="preview" className="pt-3">
         {design && (
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 text-sm">
-              <label htmlFor="oa-design-preview-board">Board</label>
+          <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+            <div className="flex min-w-0 max-w-full items-center gap-2 text-sm">
+              <label htmlFor="oa-design-preview-board" className="shrink-0">
+                Board
+              </label>
               <select
                 id="oa-design-preview-board"
-                className="h-10 rounded-md border border-input bg-background px-2"
+                className="h-10 min-w-0 max-w-full flex-1 truncate rounded-md border border-input bg-background px-2"
                 value={board ?? ""}
                 disabled={!board}
                 onChange={(event) => setBoard(event.target.value)}
@@ -653,6 +658,7 @@ export function Diff({
   from: number;
   to: number;
 }) {
+  const designEnabled = useFlag("design.enabled");
   const art = useArtifact(id);
   const a = useVersionInfo(id, from);
   const b = useVersionInfo(id, to);
@@ -689,15 +695,17 @@ export function Diff({
         <h1 className="text-[length:var(--oa-text-xl)] leading-tight font-semibold">
           Compare v{from} → v{to}
         </h1>
-        {a.data.format === "design" && b.data.format === "design" && (
-          <DesignVersionPicker
-            key={`${from}:${to}`}
-            id={id}
-            from={from}
-            to={to}
-            max={art.data.currentVersion}
-          />
-        )}
+        {designEnabled &&
+          a.data.format === "design" &&
+          b.data.format === "design" && (
+            <DesignVersionPicker
+              key={`${from}:${to}`}
+              id={id}
+              from={from}
+              to={to}
+              max={art.data.currentVersion}
+            />
+          )}
         <Compare id={id} from={from} to={to} a={a.data} b={b.data} />
       </div>
     </div>

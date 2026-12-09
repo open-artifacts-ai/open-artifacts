@@ -1,10 +1,18 @@
-import { viewerPath } from "@oa/shared";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  type Me,
+  SLIDES_MANIFEST_PATH,
+  viewerPath,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
+import { loadArtifactFrame } from "../src/viewer/frame";
+import type { SlideState } from "../src/viewer/slides";
 import { installClock, settle } from "./clock";
-import { calls, installHarness, mount, server } from "./harness";
+import { calls, installHarness, lastClient, mount, server } from "./harness";
 
 const dispose = vi.fn();
 const createBridge = vi.fn(() => ({
@@ -239,7 +247,330 @@ describe("viewer shell", () => {
     const opts = createBridge.mock.calls[0] as unknown as [
       { onAccessLost: () => void },
     ];
-    act(() => opts[0].onAccessLost());
+    act(() => {
+      opts[0].onAccessLost();
+    });
     await waitFor(() => expect(gets).toBeGreaterThan(before));
+  });
+
+  it("exits presentation, stops intercepting keys, closes presenter channel, and disables slide frame when slides.enabled flips off mid-session", async () => {
+    const deck = {
+      ...fixtures.artifacts.find((a) => a.id === OWNED),
+      format: "slides",
+    };
+    const versions = (fixtures.versions[OWNED] ?? []).map((v) => ({
+      ...v,
+      format: "slides",
+    }));
+    const slide = vi.fn();
+    const disableSlides = vi.fn();
+    let capturedOnSlideState: ((state: SlideState) => void) | undefined;
+    createBridge.mockImplementationOnce(((opts: {
+      iframe: HTMLIFrameElement;
+      url: string;
+      onSlideState?: (state: SlideState) => void;
+    }) => {
+      loadArtifactFrame(opts.iframe, opts.url);
+      capturedOnSlideState = opts.onSlideState;
+      return {
+        dispose,
+        requestThumbnail: vi.fn(),
+        setTheme: vi.fn(),
+        setArtifact: vi.fn(),
+        slide,
+        disableSlides,
+      };
+    }) as never);
+
+    const channels: { name: string; closed: boolean }[] = [];
+    const RealBC = globalThis.BroadcastChannel;
+    class TrackingChannel extends RealBC {
+      constructor(name: string) {
+        super(name);
+        if (name.startsWith("oa-slides:"))
+          channels.push({ name, closed: false });
+      }
+      override close() {
+        const entry = channels.find((c) => c.name === this.name);
+        if (entry) entry.closed = true;
+        super.close();
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", TrackingChannel);
+    const popup = { focus: vi.fn(), opener: window as Window | null };
+    const openSpy = vi
+      .spyOn(window, "open")
+      .mockReturnValue(popup as unknown as Window);
+
+    let fsEl: Element | null = null;
+    const exitFullscreen = vi.fn(async () => {
+      fsEl = null;
+    });
+    const origFsDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "fullscreenElement",
+    );
+    const origExitDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "exitFullscreen",
+    );
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => fsEl,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      value: exitFullscreen,
+    });
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "slides.enabled": true },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () => HttpResponse.json(deck)),
+      http.get(`*/api/v1/artifacts/${OWNED}/versions`, () =>
+        HttpResponse.json(versions),
+      ),
+      http.get(
+        `*/api/v1/artifacts/${OWNED}/versions/:v/files/${SLIDES_MANIFEST_PATH}`,
+        () =>
+          HttpResponse.json({
+            schemaVersion: 1,
+            assets: [],
+            slides: [
+              { id: "s1", title: "One", text: "First", alt: [] },
+              { id: "s2", title: "Two", text: "Second", alt: [] },
+            ],
+          }),
+      ),
+    );
+
+    try {
+      mount(viewerPath(OWNED));
+      const f = await frame();
+      await waitFor(() => expect(createBridge).toHaveBeenCalledTimes(1));
+      fireEvent.load(f);
+      await waitFor(() =>
+        expect(slide).toHaveBeenCalledWith("state", undefined),
+      );
+      act(() =>
+        capturedOnSlideState?.({ index: 0, count: 2, step: 0, steps: 0 }),
+      );
+
+      const viewer = document.querySelector<HTMLElement>(".oa-viewer");
+      expect(viewer).not.toBeNull();
+      if (!viewer) return;
+      viewer.requestFullscreen = vi.fn(async () => {
+        fsEl = viewer;
+      });
+
+      const presentBtn = await screen.findByRole("button", { name: "Present" });
+      fireEvent.click(presentBtn);
+      await waitFor(() =>
+        expect(viewer).toHaveAttribute("data-presenting", ""),
+      );
+      expect(fsEl).toBe(viewer);
+
+      fireEvent.click(screen.getByRole("button", { name: "Presenter view" }));
+      await waitFor(() => expect(channels).toHaveLength(1));
+      expect(channels[0]?.closed).toBe(false);
+
+      // While presenting with slides.enabled=true, slide keys are intercepted.
+      slide.mockClear();
+      const activeKey = new KeyboardEvent("keydown", {
+        key: "ArrowRight",
+        cancelable: true,
+      });
+      document.dispatchEvent(activeKey);
+      expect(activeKey.defaultPrevented).toBe(true);
+      expect(slide).toHaveBeenCalledWith("next", undefined);
+
+      // Flip slides.enabled from true -> false mid-session.
+      slide.mockClear();
+      act(() => {
+        lastClient.setQueryData<Me>(qk.me, (prev) =>
+          prev
+            ? {
+                ...prev,
+                flags: { ...prev.flags, "slides.enabled": false },
+              }
+            : prev,
+        );
+      });
+
+      await waitFor(() =>
+        expect(viewer).not.toHaveAttribute("data-presenting"),
+      );
+      expect(
+        screen.queryByRole("button", { name: "Exit presentation" }),
+      ).toBeNull();
+      expect(exitFullscreen).toHaveBeenCalledOnce();
+      expect(channels[0]?.closed).toBe(true);
+      expect(disableSlides).toHaveBeenCalledOnce();
+
+      // Slide keys are no longer intercepted or prevented.
+      for (const key of [
+        "ArrowRight",
+        "ArrowLeft",
+        " ",
+        "PageDown",
+        "Escape",
+      ]) {
+        const ev = new KeyboardEvent("keydown", { key, cancelable: true });
+        document.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(slide).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      if (origFsDesc)
+        Object.defineProperty(document, "fullscreenElement", origFsDesc);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+      if (origExitDesc)
+        Object.defineProperty(document, "exitFullscreen", origExitDesc);
+      else Reflect.deleteProperty(document, "exitFullscreen");
+    }
+  });
+
+  it("exits fullscreen if a pending requestFullscreen resolves after slides.enabled flips off", async () => {
+    const deck = {
+      ...fixtures.artifacts.find((a) => a.id === OWNED),
+      format: "slides",
+    };
+    const versions = (fixtures.versions[OWNED] ?? []).map((v) => ({
+      ...v,
+      format: "slides",
+    }));
+    const slide = vi.fn();
+    let capturedOnSlideState: ((state: SlideState) => void) | undefined;
+    createBridge.mockImplementationOnce(((opts: {
+      iframe: HTMLIFrameElement;
+      url: string;
+      onSlideState?: (state: SlideState) => void;
+    }) => {
+      loadArtifactFrame(opts.iframe, opts.url);
+      capturedOnSlideState = opts.onSlideState;
+      return {
+        dispose,
+        requestThumbnail: vi.fn(),
+        setTheme: vi.fn(),
+        setArtifact: vi.fn(),
+        slide,
+        disableSlides: vi.fn(),
+      };
+    }) as never);
+
+    let fsEl: Element | null = null;
+    const exitFullscreen = vi.fn(async () => {
+      fsEl = null;
+    });
+    const origFsDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "fullscreenElement",
+    );
+    const origExitDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "exitFullscreen",
+    );
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => fsEl,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      value: exitFullscreen,
+    });
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "slides.enabled": true },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () => HttpResponse.json(deck)),
+      http.get(`*/api/v1/artifacts/${OWNED}/versions`, () =>
+        HttpResponse.json(versions),
+      ),
+      http.get(
+        `*/api/v1/artifacts/${OWNED}/versions/:v/files/${SLIDES_MANIFEST_PATH}`,
+        () =>
+          HttpResponse.json({
+            schemaVersion: 1,
+            assets: [],
+            slides: [
+              { id: "s1", title: "One", text: "First", alt: [] },
+              { id: "s2", title: "Two", text: "Second", alt: [] },
+            ],
+          }),
+      ),
+    );
+
+    try {
+      mount(viewerPath(OWNED));
+      const f = await frame();
+      await waitFor(() => expect(createBridge).toHaveBeenCalledTimes(1));
+      fireEvent.load(f);
+      act(() =>
+        capturedOnSlideState?.({ index: 0, count: 2, step: 0, steps: 0 }),
+      );
+
+      const viewer = document.querySelector<HTMLElement>(".oa-viewer");
+      expect(viewer).not.toBeNull();
+      if (!viewer) return;
+
+      let resolveFs: (() => void) | undefined;
+      viewer.requestFullscreen = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFs = () => {
+              fsEl = viewer;
+              resolve();
+            };
+          }),
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+      await waitFor(() =>
+        expect(viewer).toHaveAttribute("data-presenting", ""),
+      );
+      expect(fsEl).toBeNull();
+      expect(resolveFs).toBeDefined();
+
+      // Flip slides.enabled off while requestFullscreen() is still pending.
+      act(() => {
+        lastClient.setQueryData<Me>(qk.me, (prev) =>
+          prev
+            ? {
+                ...prev,
+                flags: { ...prev.flags, "slides.enabled": false },
+              }
+            : prev,
+        );
+      });
+      await waitFor(() =>
+        expect(viewer).not.toHaveAttribute("data-presenting"),
+      );
+      expect(exitFullscreen).not.toHaveBeenCalled();
+
+      // Now the deferred requestFullscreen() resolves late.
+      await act(async () => {
+        resolveFs?.();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(exitFullscreen).toHaveBeenCalledOnce());
+      expect(fsEl).toBeNull();
+    } finally {
+      if (origFsDesc)
+        Object.defineProperty(document, "fullscreenElement", origFsDesc);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+      if (origExitDesc)
+        Object.defineProperty(document, "exitFullscreen", origExitDesc);
+      else Reflect.deleteProperty(document, "exitFullscreen");
+    }
   });
 });

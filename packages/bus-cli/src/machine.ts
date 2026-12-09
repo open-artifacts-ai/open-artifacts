@@ -49,10 +49,18 @@ export function readMachine(home: string): Machine {
   return { state: "bad" };
 }
 
+/** Canonical HTTP origin for an HTTP(S) or WebSocket bus address. */
+export function requireHubOrigin(hub: string): string {
+  const url = new URL(hub);
+  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol))
+    throw new Error("Expected an HTTP(S) or WS(S) hub address");
+  return url.origin.replace(/^ws(s?):/, "http$1:");
+}
+
 /** A hub address as its origin (a ws or wss one as http or https); the address itself when it is not a URL. */
 export const originOf = (hub: string): string => {
   try {
-    return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+    return requireHubOrigin(hub);
   } catch {
     return hub;
   }

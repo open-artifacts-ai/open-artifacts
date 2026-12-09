@@ -50,6 +50,8 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   },
   design_apply: { targets: ["id"] },
   design_undo: { targets: ["id"] },
+  request_signatures: { targets: ["id"] },
+  withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
   restore_version: { targets: ["id"] },
   edit_doc: { targets: ["id"] },
@@ -87,6 +89,8 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   rename_folder: { targets: ["id"] },
   trash_folder: { targets: ["id"] },
   restore_folder: { targets: ["id"] },
+  move_artifact_folder: { targets: ["id", "folderId", "askArtifactId"] },
+  move_folder: { targets: ["id", "parentId", "askArtifactId"] },
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
   },
@@ -149,6 +153,8 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },
   "POST /api/v1/artifacts/:id/versions": { targets: ID },
+  "POST /api/v1/artifacts/:id/inline-edit": { targets: ID },
+  "POST /api/v1/artifacts/:id/inline-edit/source": { targets: ID },
   "POST /api/v1/artifacts/:id/versions/:v/restore": { targets: ID },
   "PUT /api/v1/artifacts/:id/versions/:v/text": { targets: ID },
   "PUT /api/v1/artifacts/:id/thumbnail": { targets: ID },

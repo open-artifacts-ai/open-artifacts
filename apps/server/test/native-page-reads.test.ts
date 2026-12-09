@@ -1,8 +1,9 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import { DESIGN_CREATE_PATH, DesignCommitSchema } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
+import type { Env } from "../src/env.js";
 import {
   authorizePage,
   commitNativeVersion,
@@ -10,8 +11,11 @@ import {
   nativeSnapshot,
 } from "../src/page-reads/index.js";
 import { getUser } from "../src/services/users.js";
-import { api, login, requestCallerFor } from "./helpers.js";
+import { api as baseApi, login, requestCallerFor } from "./helpers.js";
 
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
 const app = createApp();
 
 it("native APIs keep the minted page/action and refuse copied proofs or absent commit authority", async () => {

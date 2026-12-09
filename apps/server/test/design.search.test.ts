@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import {
   DESIGN_CREATE_PATH,
   DesignCommitSchema,
@@ -10,9 +10,16 @@ import {
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
-import { api, login } from "./helpers.js";
-import { connect, tool } from "./mcp-helpers.js";
+import { api as baseApi, login } from "./helpers.js";
+import { connect as baseConnect, tool } from "./mcp-helpers.js";
+
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
+const connect: typeof baseConnect = (token, opts = {}) =>
+  baseConnect(token, { env, ...opts });
 
 it("indexes active native Design labels across create, edit, removal and restore", async () => {
   const owner = await login(`design-search-${crypto.randomUUID()}@x.com`);

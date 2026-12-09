@@ -484,6 +484,25 @@ describe("install, doctor and uninstall --purge with the plugin (agy S2)", () =>
     expect(await doctorOutput()).toContain("Antigravity wired");
     expect(ctx.service.ensure).not.toHaveBeenCalled();
   });
+  it("doctor recognizes the HTTPS proxy for a WebSocket machine hub", async () => {
+    const ctx = make();
+    await install({ label: LABEL, hub: HUB, noService: true }, ctx);
+    const machine = join(ctx.home, "machine.json");
+    writeFileSync(
+      machine,
+      JSON.stringify({
+        ...JSON.parse(read(machine)),
+        hub: `${HUB.replace("https:", "wss:")}/api/bus/ws`,
+      }),
+    );
+    const start = ctx.all().length;
+    await doctor(ctx);
+    const output = ctx.all().slice(start).join("\n");
+    expect(output).toContain(
+      "Antigravity: open-artifacts uses the local machine MCP proxy.",
+    );
+    expect(output).not.toContain("the machine MCP proxy entry is missing");
+  });
   it.each([false, true])(
     "doctor shows Antigravity habits without a shell flag (opt-out %s)",
     async (optedOut) => {

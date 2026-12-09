@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { events, installHarness, mount, server } from "./harness";
 
@@ -22,6 +23,19 @@ type Opts = {
 };
 const opts: Opts[] = [];
 const setAskSlotSize = vi.fn();
+const scrollAskSlot = vi.fn(() => true);
+const overlayCommit = vi.fn();
+vi.mock(import("../src/viewer/comments/AskSlots"), async (load) => {
+  const actual = await load();
+  return {
+    ...actual,
+    AskSlots: (props) => (
+      <Profiler id="ask-overlay" onRender={overlayCommit}>
+        <actual.AskSlots {...props} />
+      </Profiler>
+    ),
+  };
+});
 vi.mock("../src/viewer/bridge", async () => {
   const { loadArtifactFrame } = await import("../src/viewer/frame");
   return {
@@ -38,6 +52,7 @@ vi.mock("../src/viewer/bridge", async () => {
         setComments: vi.fn(),
         focusComment: vi.fn(),
         setAskSlotSize,
+        scrollAskSlot,
       };
     },
   };
@@ -98,6 +113,7 @@ const sizes = () => setAskSlotSize.mock.calls.map((c) => [c[0], c[1]]);
 beforeEach(() => {
   opts.length = 0;
   setAskSlotSize.mockClear();
+  scrollAskSlot.mockReset().mockReturnValue(true);
   // jsdom lays nothing out.
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -229,6 +245,175 @@ describe("ask cards in page slots (#2426 B)", () => {
         ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 5000 } }]),
     );
     expect(card("launch-day")?.style.visibility).toBe("hidden");
+  });
+
+  it("applies scroll geometry synchronously without a React commit", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    expect(el.style.transform).toBe("translate3d(20px, 100px, 0)");
+    overlayCommit.mockClear();
+    act(() => {
+      opts
+        .at(-1)
+        ?.onAskSlots?.([
+          { key: "launch-day", rect: { ...R1, x: 30, y: -11, width: 321 } },
+        ]);
+      expect(el.style.transform).toBe("translate3d(30px, -11px, 0)");
+      expect(el.style.width).toBe("321px");
+      expect(el.style.pointerEvents).toBe("auto");
+    });
+    expect(overlayCommit).not.toHaveBeenCalled();
+    act(() => {
+      opts
+        .at(-1)
+        ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 700 } }]);
+      expect(el.style.visibility).toBe("hidden");
+      expect(el.style.pointerEvents).toBe("none");
+    });
+    expect(overlayCommit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the latest transform when refreshed card content re-renders", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    act(() =>
+      opts
+        .at(-1)
+        ?.onAskSlots?.([{ key: "launch-day", rect: { ...R1, y: 37 } }]),
+    );
+    serve([slot("launch-day", { ask: ask({ question: "Ship it Monday?" }) })]);
+    await waitFor(() => expect(events.connections(OWNED)).toBeGreaterThan(0));
+    act(() => events.emitComments(OWNED, 0));
+    await screen.findByText("Ship it Monday?");
+    expect(card("launch-day")).toBe(el);
+    expect(el?.style.transform).toBe("translate3d(20px, 37px, 0)");
+  });
+
+  it("chains wheel input at either card boundary and keeps native scrolling between them", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    const question = await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    const wheel = (y: number) =>
+      fireEvent.wheel(question, {
+        bubbles: true,
+        cancelable: true,
+        deltaY: y,
+        deltaMode: 1,
+      });
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(
+        fireEvent.wheel(question, { cancelable: true, deltaY: 3, ...modifier }),
+      ).toBe(true);
+    }
+    expect(scrollAskSlot).not.toHaveBeenCalled();
+    // With no overflow the native event is canceled exactly when the frame accepts it.
+    expect(wheel(3)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "launch-day" }),
+      0,
+      3,
+      1,
+    );
+    scrollAskSlot.mockReturnValueOnce(false);
+    expect(wheel(3)).toBe(true);
+    Object.defineProperty(el, "scrollHeight", {
+      configurable: true,
+      value: el.clientHeight + 1,
+    });
+    expect(wheel(3)).toBe(false);
+    Object.defineProperty(el, "scrollHeight", { value: el.clientHeight + 200 });
+    el.scrollTop = 90;
+    scrollAskSlot.mockClear();
+    expect(wheel(3)).toBe(true);
+    expect(wheel(-3)).toBe(true);
+    el.scrollTop = 199.4;
+    expect(wheel(-3)).toBe(true);
+    expect(scrollAskSlot).not.toHaveBeenCalled();
+    expect(wheel(3)).toBe(false);
+    el.scrollTop = 0.6;
+    expect(wheel(-3)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenCalledTimes(2);
+
+    // Canceling the forwarded axis must still scroll the other axis locally.
+    const scrollBy = vi.fn();
+    Object.defineProperty(el, "scrollBy", { value: scrollBy });
+    for (const [mode, unit] of [
+      [1, 16],
+      [2, window.innerHeight],
+    ] as const) {
+      expect(
+        fireEvent.wheel(question, {
+          cancelable: true,
+          deltaX: -4,
+          deltaY: 2,
+          deltaMode: mode,
+        }),
+      ).toBe(false);
+      expect(scrollAskSlot).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: "launch-day" }),
+        -4,
+        0,
+        mode,
+      );
+      expect(scrollBy).toHaveBeenLastCalledWith({
+        left: 0,
+        top: 2 * unit,
+        behavior: "instant",
+      });
+    }
+    Object.defineProperty(el, "scrollWidth", { value: el.clientWidth + 100 });
+    expect(
+      fireEvent.wheel(question, {
+        cancelable: true,
+        deltaMode: 2,
+        deltaX: 1,
+        deltaY: -1,
+      }),
+    ).toBe(false);
+    expect(scrollBy).toHaveBeenLastCalledWith({
+      left: window.innerWidth,
+      top: 0,
+      behavior: "instant",
+    });
+  });
+
+  it("preserves native wheel scrolling inside a card until its descendant reaches the boundary", async () => {
+    serve([slot("launch-day")]);
+    mount(viewerPath(OWNED));
+    await report(["launch-day"]);
+    const question = await screen.findByText("Ship it Friday?");
+    const el = card("launch-day");
+    if (!el) throw new Error("Missing placed ask card");
+    const scrollBy = vi.fn();
+    Object.defineProperties(el, {
+      scrollBy: { value: scrollBy },
+      scrollWidth: { value: el.clientWidth + 100 },
+    });
+    const inner = document.createElement("div");
+    inner.style.overflowY = "auto";
+    Object.defineProperty(inner, "scrollHeight", {
+      value: inner.clientHeight + 30,
+    });
+    question.append(inner);
+    const child = inner.appendChild(document.createElement("span"));
+    expect(
+      fireEvent.wheel(child, { cancelable: true, deltaX: 1, deltaY: 1 }),
+    ).toBe(true);
+    expect(scrollAskSlot).not.toHaveBeenCalled();
+    expect(scrollBy).not.toHaveBeenCalled();
+    inner.scrollTop = 29.4;
+    expect(fireEvent.wheel(child, { cancelable: true, deltaY: 1 })).toBe(false);
+    expect(scrollAskSlot).toHaveBeenCalledTimes(1);
   });
 
   it("an ask from another page: header, context link, note, and no answering here", async () => {
@@ -721,6 +906,90 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(
       screen.getByRole("button", { name: "An ask you can't open" }),
     ).toBeDisabled();
+  });
+
+  it("routes wheel events on live lists, reference chips and expanded references to their own marker", async () => {
+    enablePhase2();
+    const item = slot("gate");
+    server.use(
+      http.get(`*${R.askSlots(OWNED)}`, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("view") === "list"
+            ? { items: [item], nextOffset: null }
+            : [item],
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report([]);
+    const chipMarker = {
+      key: "gate",
+      kind: "reference" as const,
+      instance: 1,
+      rect: R1,
+    };
+    const listMarker = {
+      key: "gate",
+      kind: "list" as const,
+      instance: 2,
+      rect: R1,
+    };
+    act(() => opts.at(-1)?.onAskSlots?.([chipMarker, listMarker]));
+    const chip = await screen.findByRole("button", {
+      name: "◷ Ask · waiting on Me",
+    });
+    const list = screen.getByRole("region", { name: "Live asks" });
+    const wheel = (el: HTMLElement) =>
+      fireEvent.wheel(el, {
+        cancelable: true,
+        deltaY: 28,
+        deltaX: 3,
+        bubbles: true,
+      });
+    expect(wheel(await within(list).findByText("Ship it Friday?"))).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 2 }),
+      3,
+      28,
+      0,
+    );
+    // A truncated chip has clipped text but no native horizontal scrolling.
+    Object.defineProperty(chip, "scrollWidth", {
+      value: chip.clientWidth + 40,
+    });
+    expect(wheel(chip)).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 1 }),
+      3,
+      28,
+      0,
+    );
+    fireEvent.click(chip);
+    const dialog = screen.getByRole("dialog", { name: "Ask details" });
+    expect(dialog.style.left).toBe("20px");
+    expect(dialog.style.top).toBe("124px");
+    expect(dialog.style.transform).toBe("");
+    expect(wheel(within(dialog).getByText("Ship it Friday?"))).toBe(false);
+    expect(scrollAskSlot).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instance: 1 }),
+      3,
+      28,
+      0,
+    );
+    expect(scrollAskSlot).toHaveBeenCalledTimes(3);
+
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
+    act(() =>
+      opts
+        .at(-1)
+        ?.onAskSlots?.([
+          { ...chipMarker, rect: { ...R1, y: 125 } },
+          listMarker,
+        ]),
+    );
+    expect(dialog.style.left).toBe("0px");
+    expect(dialog.style.top).toBe("auto");
+    expect(dialog.style.bottom).toBe(`${window.innerHeight}px`);
   });
 
   it("distinguishes a pending reference and a failed request from an inaccessible ask", async () => {
@@ -1217,5 +1486,305 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(
       card("err-clear")?.querySelector("[data-ask-slot-error]"),
     ).toBeNull();
+  });
+
+  it("renders Decided immediately on click before POST resolves, reconciles on success, and rolls back on 409 (#4190)", async () => {
+    enablePhase2();
+    let resolvePost!: (res: Response) => void;
+    let blockRefetch = false;
+    let resolveRefetch!: () => void;
+    const refetchGate = new Promise<void>((r) => {
+      resolveRefetch = r;
+    });
+    const baseSlot = () =>
+      slot("opt-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask(),
+      });
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, async () => {
+        if (blockRefetch) await refetchGate;
+        return HttpResponse.json([baseSlot()]);
+      }),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-opt-slot", "c-opt-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["opt-slot"]);
+    const el = await waitFor(() => {
+      const c = card("opt-slot");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    // Click option -> immediately shows Decided before POST resolves.
+    fireEvent.click(within(el).getByRole("button", { name: /Yes, Friday/ }));
+    await waitFor(() =>
+      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+    );
+    expect(
+      card("opt-slot")?.querySelector("section[data-sending]"),
+    ).not.toBeNull();
+
+    // Server refuses with 409 -> rolls back to open options and displays inline error.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    await waitFor(() =>
+      expect(
+        card("opt-slot")?.querySelector("[data-ask-slot-error]"),
+      ).toHaveTextContent(
+        "The agent already closed this ask, so it can't be changed.",
+      ),
+    );
+    expect(
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    ).toBeEnabled();
+
+    // Retry succeeds -> reconciles directly from POST response even while GET refetch is blocked.
+    fireEvent.click(
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    );
+    await waitFor(() =>
+      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+    );
+    blockRefetch = true;
+    await act(async () => {
+      resolvePost(
+        HttpResponse.json({
+          id: "c-opt-slot",
+          body: "Ship it Friday?",
+          author: { kind: "agent", name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: ask({
+            answer: {
+              optionId: "yes",
+              by: { kind: "user", id: "me", name: "Me", me: true },
+              at: "2026-11-05T11:00:00Z",
+              typed: true,
+              yes: true,
+            },
+          }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        card("opt-slot")?.querySelector("section[data-sending]"),
+      ).toBeNull(),
+    );
+    expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday");
+    resolveRefetch();
+  });
+
+  it("renders weigh-in and sign-off picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
+    enablePhase2();
+    let resolveWeigh!: (res: Response) => void;
+    let resolveSignoff!: (res: Response) => void;
+    const me = { kind: "user" as const, id: "me", name: "Me", me: true };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    serve([
+      slot("weigh-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask({ role: "weigh", decider: sam, to: [me, sam], picks: [] }),
+      }),
+      slot("signoff-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask({
+          shape: "signoff",
+          signoffState: "waiting",
+          canSignOff: true,
+          to: [me, sam],
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          picks: [],
+        }),
+      }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(HOME, "t-weigh-slot", "c-weigh-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveWeigh = r;
+          }),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-signoff-slot", "c-signoff-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveSignoff = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["weigh-slot", "signoff-slot"]);
+    await waitFor(() => {
+      expect(card("weigh-slot")).not.toBeNull();
+      expect(card("signoff-slot")).not.toBeNull();
+    });
+
+    // Weigh-in click immediately shows "✓ Your view: Yes, Friday" before POST resolves.
+    fireEvent.click(
+      within(card("weigh-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
+      ).toHaveTextContent("✓ Your view: Yes, Friday"),
+    );
+
+    // Sign-off click immediately shows "✓ Ready" before POST resolves.
+    fireEvent.click(
+      within(card("signoff-slot") as HTMLElement).getByRole("button", {
+        name: "Ready",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        within(card("signoff-slot") as HTMLElement).getByRole("button", {
+          name: "✓ Ready",
+        }),
+      ).toBeDisabled(),
+    );
+
+    // Errors roll both back cleanly.
+    await act(async () => {
+      resolveWeigh(new HttpResponse(null, { status: 500 }));
+      resolveSignoff(new HttpResponse(null, { status: 500 }));
+    });
+    await waitFor(() =>
+      expect(
+        card("weigh-slot")?.querySelector("[data-ask-slot-error]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        card("signoff-slot")?.querySelector("[data-ask-slot-error]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      within(card("signoff-slot") as HTMLElement).getByRole("button", {
+        name: "Ready",
+      }),
+    ).toBeEnabled();
+  });
+
+  it("scopes disabled:opacity-100 strictly to sending state on inline weigh-in slots", async () => {
+    enablePhase2();
+    let resolveWeigh!: (res: Response) => void;
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Ada",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    let settledPick:
+      | {
+          by: typeof me;
+          optionId: string;
+          at: string;
+          typed: boolean;
+        }
+      | undefined;
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([
+          slot("weigh-style", {
+            home: { artifactId: HOME, title: "Opening runbook" },
+            ask: ask({
+              role: "weigh",
+              decider: sam,
+              to: [me, sam],
+              picks: settledPick ? [settledPick] : [],
+            }),
+          }),
+        ]),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-weigh-style", "c-weigh-style")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveWeigh = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["weigh-style"]);
+    await waitFor(() => {
+      expect(card("weigh-style")).not.toBeNull();
+    });
+
+    const yesBtn = () =>
+      within(card("weigh-style") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      });
+    fireEvent.click(yesBtn());
+
+    // While sending: picked option keeps full opacity (`disabled:opacity-100`).
+    await waitFor(() => {
+      expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+      expect(yesBtn()).toBeDisabled();
+    });
+    expect(yesBtn().className).toContain("disabled:opacity-100");
+
+    // Once settled: `disabled:opacity-100` is removed so settled inline weigh-ins keep existing styling.
+    settledPick = {
+      by: me,
+      optionId: "yes",
+      at: "2026-11-05T11:00:00Z",
+      typed: true,
+    };
+    await act(async () => {
+      resolveWeigh(
+        HttpResponse.json({
+          id: "c-weigh-style",
+          body: "Ship it Friday?",
+          author: { kind: "agent", name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: ask({
+            role: "weigh",
+            decider: sam,
+            to: [me, sam],
+            picks: [settledPick],
+          }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        card("weigh-style")?.querySelector("section[data-sending]"),
+      ).toBeNull(),
+    );
+    expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+    expect(yesBtn()).toBeDisabled();
+    expect(yesBtn().className).not.toContain("disabled:opacity-100");
+    expect(yesBtn().className).toContain("disabled:opacity-60");
   });
 });

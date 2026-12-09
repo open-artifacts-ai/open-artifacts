@@ -40,6 +40,10 @@ import {
 } from "../../services/design.js";
 import { toFolder } from "../../services/folder-access.js";
 import {
+  requestArtifactFolderMove,
+  requestFolderMove,
+} from "../../services/folder-move-confirm.js";
+import {
   folderDetail,
   listFolderChildren,
   openFolderRead,
@@ -428,25 +432,46 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
-      if (!file) throw notFound();
+      const isLiveDoc =
+        artifact.format === "doc" &&
+        v === artifact.currentVersion &&
+        (path === DOC_ENTRY || path === "doc.json");
+      const virtualLiveDocJson =
+        !file &&
+        isLiveDoc &&
+        path === "doc.json" &&
+        input.includeContent &&
+        docsAvailable(env);
+      if (!file && !virtualLiveDocJson) throw notFound();
       const out: GetArtifactResult = { artifact, version };
       if (
-        input.includeContent &&
-        isTextType(file.contentType) &&
-        file.size <= INLINE_TEXT_BYTES
+        virtualLiveDocJson ||
+        (file &&
+          input.includeContent &&
+          isTextType(file.contentType) &&
+          file.size <= INLINE_TEXT_BYTES)
       ) {
-        const { body } = await readVersionFile(env, caller, input.id, v, path);
-        let raw = await body.text();
-        // A doc's room holds edits newer than its last saved version.
-        if (artifact.format === "doc" && v === artifact.currentVersion) {
+        let raw = file
+          ? await (
+              await readVersionFile(env, caller, input.id, v, path)
+            ).body.text()
+          : "";
+        // A doc's room holds edits newer than its last saved version (and can
+        // materialize live doc.json even when the saved version only has doc.md).
+        if (isLiveDoc) {
           const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
+          if (rooms && docsAvailable(env)) {
+            const live = await rooms
               .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
+              [path === "doc.json" ? "json" : "markdown"]()
+              .catch(() => (file ? raw : null));
+            if (live === null) throw notFound();
+            raw = live;
+          } else if (!file) {
+            throw notFound();
+          }
         }
-        const html = isHtmlType(file.contentType);
+        const html = file ? isHtmlType(file.contentType) : false;
         // #3165: optional text view, block find, or unified diff from sinceVersion.
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
@@ -692,6 +717,78 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   );
 
   server.registerTool(
+    "move_artifact_folder",
+    toolConfig("move_artifact_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await requestArtifactFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+          t.exec,
+        );
+        if (r.alreadyInFolder) {
+          return ok(
+            `Artifact ${input.id} is already in ${input.folderId ? `folder ${input.folderId}` : "the top level"}.`,
+            r,
+          );
+        }
+        const gained = r.accessChanges.gained.length;
+        const accessNote =
+          gained === 0
+            ? "No new people will gain access."
+            : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+                .slice(0, 5)
+                .map((g) => `${g.email} as ${g.role}`)
+                .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+        return ok(
+          `Preview ready to move "${r.item.label}" to ${r.item.to}. ${accessNote} Confirm on the ask card at ${r.card?.url ?? viewUrl(env, input.id)} to execute the move.`,
+          r,
+        );
+      }),
+  );
+
+  server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await requestFolderMove(
+        env,
+        user,
+        input,
+        t.agentNow(),
+        caller,
+        t.exec,
+      );
+      if (r.alreadyInFolder) {
+        return ok(
+          `Folder "${r.folder.name}" (${r.folder.id}) is already in ${input.parentId ? `folder ${input.parentId}` : "the top level"}.`,
+          r,
+        );
+      }
+      const gained = r.accessChanges.gained.length;
+      const accessNote =
+        gained === 0
+          ? "No new people will gain access."
+          : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+              .slice(0, 5)
+              .map((g) => `${g.email} as ${g.role}`)
+              .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+      const actionNote = r.card
+        ? `Confirm on the ask card at ${r.card.url} to execute the move.`
+        : "Pass askArtifactId (a comment-enabled artifact) to post an ask confirmation card, or confirm the move in the web app.";
+      return ok(
+        `Preview ready to move folder "${r.item.label}" to ${r.item.to}. ${accessNote} ${actionNote}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
     "suggest_folder",
     toolConfig("suggest_folder", sp),
     (input) =>
@@ -763,14 +860,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }),
   );
 
-  // #1100: offered only where docs are (as publish_artifact's doc format is).
+  // #1100, #4142: offered only where docs are (as publish_artifact's doc format is).
   if (docsAvailable(env))
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;
-        const r = await editDoc(env, user, t.agentNow(), id, body);
+        const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
         return ok(
-          `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
+          r.suggested
+            ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
+            : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
           r as unknown as Record<string, unknown>,
         );
       }),

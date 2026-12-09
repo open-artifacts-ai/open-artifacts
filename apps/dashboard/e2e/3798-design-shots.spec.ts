@@ -38,6 +38,9 @@ for (const width of [1280, 390]) {
         );
         const rows = card.locator("[data-signoff-row]");
         await expect(rows).toHaveCount(3);
+        // Rendered mock has a 1px solid top divider above the first signer as well as subsequent rows.
+        await expect(rows.nth(0)).toHaveCSS("border-top-width", "1px");
+        await expect(rows.nth(0)).toHaveCSS("border-top-style", "solid");
         await expect(rows.nth(0)).toContainText("Maya Chen");
         await expect(rows.nth(0)).toContainText("✓ Ready");
         await expect(rows.nth(1)).toContainText("✓ Ready");

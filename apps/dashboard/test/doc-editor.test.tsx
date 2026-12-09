@@ -7,7 +7,6 @@ import {
 import { TooltipProvider } from "@oa/ui/shadcn";
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -15,7 +14,7 @@ import {
 } from "@testing-library/react";
 import { Editor, getSchema } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Toaster, toast } from "../src/layout/toast";
 import { CaretActivity, FLAG_MS, renderCaret } from "../src/viewer/doc/cursors";
@@ -53,29 +52,16 @@ Range.prototype.getBoundingClientRect ??= (() =>
   new DOMRect(0, 0, 0, 0)) as never;
 
 // A clock, not the wall: the editor's carets, notices and debounces run on it.
+installClock();
+
 const editors: Editor[] = [];
-const ownedDocs: Y.Doc[] = [];
-const ownedActivities: CaretActivity[] = [];
-const ownedDoc = () => {
-  const doc = new Y.Doc();
-  ownedDocs.push(doc);
-  return doc;
-};
-installClock(async () => {
-  // Unmount while this clock still owns room awareness and Tiptap callbacks.
-  cleanup();
+afterEach(() => {
   for (const e of editors.splice(0)) e.destroy();
-  for (const activity of ownedActivities.splice(0)) activity.destroy();
-  // Y.Doc destruction also destroys its remote Awareness and interval.
-  for (const doc of ownedDocs.splice(0)) doc.destroy();
-  // y-prosemirror's queued metadata uses 0 ms; Tiptap destruction uses 1 ms.
-  // Settle that fixed teardown turn, not recurring work or an arbitrary wait.
-  await settle(1);
 });
 
 /** An editor on a Y.Doc, as the viewer builds it (minus cursors). */
 function collab(content = "<p>hello world</p>") {
-  const ydoc = ownedDoc();
+  const ydoc = new Y.Doc();
   const editor = new Editor({
     extensions: [
       ...contentExtensions(),
@@ -889,17 +875,6 @@ describe("DocEditor", () => {
   });
 
   it("Enter and Down in the title move to the body", async () => {
-    // Tiptap focuses on the next animation frame; keep it on the same fake
-    // clock as waitFor instead of racing a real frame against fake time.
-    vi.useFakeTimers({
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "Date",
-        "requestAnimationFrame",
-        "cancelAnimationFrame",
-      ],
-    });
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit makeProvider={p.make} />);
     // The room says hello (edit) on open: only then is it editable.
@@ -909,7 +884,6 @@ describe("DocEditor", () => {
     for (const key of ["Enter", "ArrowDown"]) {
       act(() => title.focus());
       fireEvent.keyDown(title, { key });
-      act(() => vi.advanceTimersToNextFrame());
       await waitFor(() =>
         expect(document.querySelector(".ProseMirror")).toHaveFocus(),
       );
@@ -1140,7 +1114,7 @@ describe("DocEditor", () => {
       });
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       expect(await screen.findByRole("toolbar")).toBeVisible();
-      await waitFor(() => expect(seen.at(-1)).toBe("saved"));
+      await waitFor(() => expect(seen.at(-1)).toBeNull());
     });
 
     it("signed in again with nothing unsent, still refused: Reconnecting…, read-only, no notice yet", async () => {
@@ -1197,7 +1171,7 @@ describe("DocEditor", () => {
           />,
         );
         const f = p.made.last as NonNullable<typeof p.made.last>;
-        f.server = ownedDoc();
+        f.server = new Y.Doc();
         act(() => f.connect());
         await screen.findByRole("toolbar");
         expect(leave()).toBe(false);
@@ -1267,7 +1241,7 @@ describe("DocEditor", () => {
       expect(e.defaultPrevented).toBe(false);
     });
 
-    it("a deleted doc shows no status where Saved sits", async () => {
+    it("a deleted doc shows no status", async () => {
       const p = fakeProviders();
       const seen: (string | null)[] = [];
       render(
@@ -1281,7 +1255,7 @@ describe("DocEditor", () => {
       const f = p.made.last as NonNullable<typeof p.made.last>;
       act(() => f.connect());
       await screen.findByRole("toolbar");
-      expect(seen.at(-1)).toBe("saved");
+      expect(seen.at(-1)).toBeNull();
       act(() => f.close(4404));
       await screen.findByRole("alert");
       expect(seen.at(-1)).toBeNull();
@@ -1296,7 +1270,7 @@ describe("DocEditor", () => {
       expect(screen.queryByText(/editing opens/)).toBeNull();
     });
 
-    it("a reader, by access or in a full room, is labelled View only where Saved sits", async () => {
+    it("a reader, by access or in a full room, is labelled View only", async () => {
       const p = fakeProviders();
       const seen: (string | null)[] = [];
       render(
@@ -1310,7 +1284,7 @@ describe("DocEditor", () => {
       const f = p.made.last as NonNullable<typeof p.made.last>;
       act(() => f.connect());
       await screen.findByRole("toolbar");
-      expect(seen.at(-1)).toBe("saved");
+      expect(seen.at(-1)).toBeNull();
       act(() => f.frame(hello("read", { reason: "access" })));
       expect(seen.at(-1)).toBe("view");
       expect(STATUS_TEXT.view).toBe("View only");
@@ -1456,7 +1430,7 @@ describe("DocEditor", () => {
     });
   });
 
-  it("reports Saving, Saved and Offline for the title bar", async () => {
+  it("stays quiet during normal saves and after saving, while still reporting Offline (#4139)", async () => {
     const p = fakeProviders();
     const seen: (string | null)[] = [];
     render(
@@ -1467,79 +1441,73 @@ describe("DocEditor", () => {
         onStatus={(s) => seen.push(s)}
       />,
     );
-    // The room says hello (edit) on open: only then is it editable.
+    // Initial connection before socket opens reports connecting.
+    expect(seen.at(-1)).toBe("connecting");
+    // Connected (syncing) and synced stay quiet: no "saving" or "saved".
     act(() => p.made.last?.connect(false));
     await screen.findByRole("toolbar");
+    expect(seen.at(-1)).toBeNull();
     act(() => p.made.last?.connect());
-    expect(seen.at(-1)).toBe("saved");
+    expect(seen.at(-1)).toBeNull();
+    // Typing while connected stays quiet (no Saving… / Saved flicker).
+    act(() => {
+      p.made.last?.doc.getText("t").insert(0, "hello");
+    });
+    expect(seen.at(-1)).toBeNull();
+    expect(seen).not.toContain("saving");
+    expect(seen).not.toContain("saved");
+    // Disconnecting immediately reports Offline; reconnecting clears it quietly.
     act(() => p.made.last?.disconnect());
     expect(seen.at(-1)).toBe("offline");
     act(() => p.made.last?.connect(false));
-    expect(seen.at(-1)).toBe("saving");
+    expect(seen.at(-1)).toBeNull();
+    act(() => p.made.last?.connect());
+    expect(seen.at(-1)).toBeNull();
+    expect(seen).not.toContain("saving");
+    expect(seen).not.toContain("saved");
   });
 
-  describe("the save state settles while typing (#2752)", () => {
-    const SETTLE = 1000;
-    async function open() {
-      const p = fakeProviders();
-      const seen: (string | null)[] = [];
-      render(
-        <DocEditor
-          {...base}
-          canEdit
-          makeProvider={p.make}
-          onStatus={(s) => seen.push(s)}
-        />,
-      );
-      act(() => p.made.last?.connect(false));
-      await screen.findByRole("toolbar");
-      act(() => p.made.last?.connect());
-      expect(seen.at(-1)).toBe("saved");
-      const type = (ch: string) =>
-        act(() => {
-          p.made.last?.doc.getText("t").insert(0, ch);
-        });
-      return { p, seen, type };
-    }
-
-    it("shows Saved only after typing pauses, not between keystrokes", async () => {
-      const { seen, type } = await open();
-      vi.useFakeTimers();
-      const from = seen.length;
-      type("a");
-      expect(seen.at(-1)).toBe("saving");
-      // The room acks within a moment; a key every 300ms keeps it saving.
-      for (let i = 0; i < 5; i++) {
-        act(() => vi.advanceTimersByTime(300));
-        type("b");
-        expect(seen.at(-1)).toBe("saving");
-      }
-      expect(seen.slice(from)).not.toContain("saved");
-      // Typing stops: acked, then Saved after the pause.
-      // In steps: each state change re-arms the hold after React renders.
-      const wait = (ms: number) => {
-        for (let t = 0; t < ms; t += 50) act(() => vi.advanceTimersByTime(50));
-      };
-      wait(SETTLE - 200);
-      expect(seen.at(-1)).toBe("saving");
-      wait(500);
-      expect(seen.at(-1)).toBe("saved");
+  it("save_failed renders the warning alert with Try again and no Saving/Saved status", async () => {
+    const p = fakeProviders();
+    const seen: (string | null)[] = [];
+    let signedIn = false;
+    render(
+      <DocEditor
+        {...base}
+        canEdit
+        makeProvider={p.make}
+        checkAuth={async () => signedIn}
+        onStatus={(s) => seen.push(s)}
+      />,
+    );
+    const f = p.made.last as NonNullable<typeof p.made.last>;
+    act(() => f.connect());
+    await screen.findByRole("toolbar");
+    act(() => f.close(4401));
+    f.refuse = true;
+    act(() => {
+      f.doc.getText("t").insert(0, "unsent");
     });
-
-    it("a problem shows at once, even mid-hold", async () => {
-      const { p, seen, type } = await open();
-      vi.useFakeTimers();
-      type("a");
-      act(() => vi.advanceTimersByTime(300));
-      expect(seen.at(-1)).toBe("saving");
-      act(() => p.made.last?.disconnect());
-      expect(seen.at(-1)).toBe("offline");
-      // Back online and acked: the hold does not outlive the problem.
-      act(() => p.made.last?.connect());
-      for (let t = 0; t < SETTLE + 500; t += 50)
-        act(() => vi.advanceTimersByTime(50));
-      expect(seen.at(-1)).toBe("saved");
+    await waitFor(() => expect(f.connects).toBe(2), { timeout: 2000 });
+    act(() => f.close(1006));
+    await screen.findByRole("alert");
+    // Signed in again, still refused with unsent edits -> save_failed.
+    signedIn = true;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
     });
+    await waitFor(() => expect(f.connects).toBe(3));
+    act(() => f.close(1006));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Couldn't save your latest changes. Copy them before leaving this page.",
+    );
+    expect(alert.closest(".oa-doc-error")).toHaveAttribute(
+      "data-tone",
+      "warning",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(seen.at(-1)).toBeNull();
   });
 
   it("opens exactly one room, and keeps it across a re-render (#2711: was an e2e socket count)", async () => {
@@ -1620,29 +1588,32 @@ describe("cursor name flags", () => {
 
   it("opens a flag on a move and closes it after 2 s", () => {
     vi.useFakeTimers();
-    const root = document.createElement("div");
-    const a = renderCaret({ name: "Maya" }, false);
-    const b = renderCaret({ name: "Sam" }, false);
-    root.append(a, b);
-    const activity = new CaretActivity(() => root);
-    ownedActivities.push(activity);
-    activity.touch("Maya");
-    expect(a.hasAttribute("data-active")).toBe(true);
-    expect(b.hasAttribute("data-active")).toBe(false);
-    vi.advanceTimersByTime(FLAG_MS - 1);
-    expect(a.hasAttribute("data-active")).toBe(true);
-    // A move resets the 2 s.
-    activity.touch("Maya");
-    vi.advanceTimersByTime(FLAG_MS - 1);
-    expect(a.hasAttribute("data-active")).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(a.hasAttribute("data-active")).toBe(false);
-    // A caret built while a flag is open starts open.
-    activity.touch("Sam");
-    expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
-      "",
-    );
-    expect(FLAG_MS).toBe(2000);
+    try {
+      const root = document.createElement("div");
+      const a = renderCaret({ name: "Maya" }, false);
+      const b = renderCaret({ name: "Sam" }, false);
+      root.append(a, b);
+      const activity = new CaretActivity(() => root);
+      activity.touch("Maya");
+      expect(a.hasAttribute("data-active")).toBe(true);
+      expect(b.hasAttribute("data-active")).toBe(false);
+      vi.advanceTimersByTime(FLAG_MS - 1);
+      expect(a.hasAttribute("data-active")).toBe(true);
+      // A move resets the 2 s.
+      activity.touch("Maya");
+      vi.advanceTimersByTime(FLAG_MS - 1);
+      expect(a.hasAttribute("data-active")).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(a.hasAttribute("data-active")).toBe(false);
+      // A caret built while a flag is open starts open.
+      activity.touch("Sam");
+      expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
+        "",
+      );
+      expect(FLAG_MS).toBe(2000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a remote cursor that moves opens its flag in the editor; one that does not, does not", async () => {
@@ -1671,7 +1642,7 @@ describe("cursor name flags", () => {
     const para = ydoc.getXmlFragment("default").get(0) as Y.XmlElement;
     const text = new Y.XmlText("hello world");
     act(() => para.insert(0, [text]));
-    const remote = ownedDoc();
+    const remote = new Y.Doc();
     const { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } =
       await import("y-protocols/awareness");
     const ra = new Awareness(remote);
@@ -1748,25 +1719,33 @@ describe("TitleField saving", () => {
 
   it("saves after a pause in typing, once", () => {
     vi.useFakeTimers();
-    const { onSave, input } = field();
-    type(input, "Launch");
-    type(input, "Launch plan");
-    vi.advanceTimersByTime(TITLE_SAVE_MS - 1);
-    expect(onSave).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(onSave).toHaveBeenCalledExactlyOnceWith("Launch plan");
-    vi.advanceTimersByTime(5000);
-    expect(onSave).toHaveBeenCalledTimes(1);
+    try {
+      const { onSave, input } = field();
+      type(input, "Launch");
+      type(input, "Launch plan");
+      vi.advanceTimersByTime(TITLE_SAVE_MS - 1);
+      expect(onSave).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onSave).toHaveBeenCalledExactlyOnceWith("Launch plan");
+      vi.advanceTimersByTime(5000);
+      expect(onSave).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("saves at once on blur, trimmed, and not again after the pause", () => {
     vi.useFakeTimers();
-    const { onSave, input } = field();
-    type(input, "  Roadmap  ");
-    fireEvent.blur(input);
-    expect(onSave).toHaveBeenCalledExactlyOnceWith("Roadmap");
-    vi.advanceTimersByTime(5000);
-    expect(onSave).toHaveBeenCalledTimes(1);
+    try {
+      const { onSave, input } = field();
+      type(input, "  Roadmap  ");
+      fireEvent.blur(input);
+      expect(onSave).toHaveBeenCalledExactlyOnceWith("Roadmap");
+      vi.advanceTimersByTime(5000);
+      expect(onSave).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an empty title saves as Untitled", () => {
@@ -1807,20 +1786,22 @@ describe("TitleField saving", () => {
 
   it("a pending edit is saved when the field goes away", () => {
     vi.useFakeTimers();
-    const { onSave, input, view } = field();
-    type(input, "Gone soon");
-    view.unmount();
-    expect(onSave).toHaveBeenCalledExactlyOnceWith("Gone soon");
+    try {
+      const { onSave, input, view } = field();
+      type(input, "Gone soon");
+      view.unmount();
+      expect(onSave).toHaveBeenCalledExactlyOnceWith("Gone soon");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe("DocState (the title bar's doc state)", () => {
-  it("carries an icon for each state but View only; its text is the name and the title", () => {
+  it("carries an icon for each non-normal state but View only; its text is the name and the title", () => {
     const cases = [
-      ["saving", "Saving…", true],
       ["reconnecting", "Reconnecting…", true],
       ["connecting", "Connecting…", true],
-      ["saved", "Saved", false],
       ["offline", "Offline", false],
     ] as const;
     for (const [label, text, spin] of cases) {
@@ -1839,10 +1820,46 @@ describe("DocState (the title bar's doc state)", () => {
     unmount();
   });
 
-  it("a version note takes the text, name and title", () => {
-    render(<DocState label="saved" note="Saved as v5" />);
+  it("renders nothing when label and note are both absent", () => {
+    const { container } = render(<DocState label={null} note={null} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("a version note renders without requiring a status label", () => {
+    render(<DocState label={null} note="Saved as v5" />);
     const s = screen.getByRole("status");
     expect(s).toHaveTextContent("Saved as v5");
     expect(s).toHaveAttribute("title", "Saved as v5");
+    expect(s.querySelector("svg")).toBeNull();
+  });
+
+  it("shows Offline (and other non-normal states) immediately even while a version note is active", () => {
+    const { rerender } = render(<DocState label={null} note="Saved as v5" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Saved as v5");
+
+    // Disconnecting right after saving a version must immediately show Offline + icon.
+    rerender(<DocState label="offline" note="Saved as v5" />);
+    const offline = screen.getByRole("status");
+    expect(offline).toHaveTextContent("Offline");
+    expect(offline).toHaveAttribute("title", "Offline");
+    expect(offline).toHaveAttribute("data-state", "offline");
+    expect(offline).toHaveAttribute("data-icon", "");
+    expect(offline.querySelector("svg.oa-docstate-icon")).not.toBeNull();
+
+    // Other active non-normal states also take precedence over a transient version note.
+    for (const [label, text, hasIcon] of [
+      ["reconnecting", "Reconnecting…", true],
+      ["connecting", "Connecting…", true],
+      ["view", "View only", false],
+    ] as const) {
+      rerender(<DocState label={label} note="Saved as v5" />);
+      const s = screen.getByRole("status");
+      expect(s, label).toHaveTextContent(text);
+      expect(s, label).toHaveAttribute("title", text);
+      expect(s, label).toHaveAttribute("data-state", label);
+      expect(Boolean(s.querySelector("svg.oa-docstate-icon")), label).toBe(
+        hasIcon,
+      );
+    }
   });
 });

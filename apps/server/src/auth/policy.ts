@@ -42,6 +42,8 @@ export type PolicyAction =
   | "storage"
   | "thumbnail.write"
   | "version.text"
+  /** Editor-only read of versioned private speaker notes. */
+  | "presenter.notes"
   | "publish"
   | "restore"
   | "upload"
@@ -302,7 +304,8 @@ export const sealedRefuses = (
 
 /** Whether the instance's plan lock refuses `action` (reads never). */
 export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
-  if (!ctx.plan || READ.has(action)) return false;
+  if (!ctx.plan || READ.has(action) || action === "presenter.notes")
+    return false;
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
   if (ctx.plan === "viewOnly" && VIEW_ONLY_REFUSED.has(action)) return true;
@@ -335,6 +338,24 @@ export const promotedRole = (role: Role): Role =>
 export const commenterPathOf = (
   ctx: Pick<CanCtx, "shareRole" | "commenterPath">,
 ): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
+
+/**
+ * #4142: Whether a signed-in non-guest caller holds an explicit Commenter grant
+ * (direct or folder `role: "commenter"`, never inherited public/team/space
+ * viewer comment access) that may submit tracked doc suggestions when comments
+ * are enabled on the doc and the suggesting flag is ON.
+ * `canCommentWrite` must be the result of `can(level, "comments.write", ctx)`.
+ */
+export function canSuggestAsCommenter(
+  user: Pick<Member, "role">,
+  ctx: Pick<CanCtx, "plan" | "shareRole" | "commenterPath">,
+  canCommentWrite: boolean,
+): boolean {
+  if (isGuestRole(user.role)) return false;
+  if (!canCommentWrite) return false;
+  if (ctx.plan === "viewOnly") return false;
+  return commenterPathOf(ctx);
+}
 
 /** A share role that adds comments for a guest (a "commenter" share). */
 export const isCommenterRole = (role: string): boolean => role === "commenter";
@@ -518,6 +539,14 @@ export function can(
       return ctx.shareRole !== "viewer" || ctx.inheritedCommentAccess === true;
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
+    case "presenter.notes":
+      // A billing plan cap blocks writes, not private editor reads.
+      return (
+        ctx.cap !== "guest" &&
+        ctx.cap !== "restricted" &&
+        !ctx.anonymous &&
+        level !== "viewer"
+      );
     case "storage":
     case "copy":
       return !capped && !ctx.anonymous;

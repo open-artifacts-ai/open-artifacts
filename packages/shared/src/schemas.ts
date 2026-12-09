@@ -25,6 +25,7 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
+import { PresenterNotesSchema } from "./slides.js";
 import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
@@ -204,6 +205,8 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
     entry: z.string().optional(),
     language: z.string().optional(),
     message: z.string().max(500).optional(),
+    /** Editor-only, versioned speaker notes; never included in bundle files. */
+    presenterNotes: PresenterNotesSchema.optional(),
     visibility: VisibilitySchema.optional(),
     capabilities: CapabilitiesPatchSchema.optional(),
     /** #681: who may change live data. Wins over allowAnonymousWrites. */
@@ -281,6 +284,16 @@ const refinePublish =
     // The MCP tool takes neither with an id: a settings-only update (#681 D),
     // checked by the server (publishSettings).
     const hasEdits = v.edits !== undefined;
+    if (v.presenterNotes !== undefined) {
+      if (v.format !== "slides")
+        issue("presenterNotes require explicit format: slides", [
+          "presenterNotes",
+        ]);
+      if (!hasFiles)
+        issue("presenterNotes require a complete Slides files bundle", [
+          "presenterNotes",
+        ]);
+    }
     const settingsOnly =
       tool && v.id !== undefined && !hasContent && !hasFiles && !hasEdits;
     // #1100: a new doc may start empty (no content).
@@ -386,7 +399,7 @@ export const DOCS_UNAVAILABLE_MESSAGE =
   "Docs aren't available yet. Publish markdown instead, or leave format out.";
 export const PublishToolInputNoDocSchema = publishShape(
   z.enum(
-    STORED_FORMATS.filter((format) => format !== "design"),
+    [...STORED_FORMATS.filter((format) => format !== "design"), "slides"],
     {
       error: (iss) =>
         iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
@@ -399,7 +412,7 @@ export const PublishToolInputNoDocSchema = publishShape(
  */
 export const PublishToolInputNeedPaidSchema = publishShape(
   z.enum(
-    STORED_FORMATS.filter((format) => format !== "design"),
+    [...STORED_FORMATS.filter((format) => format !== "design"), "slides"],
     {
       error: (iss) =>
         iss.input === "doc" ? DOCS_NEED_PAID_MESSAGE : undefined,
@@ -623,6 +636,10 @@ export const OwnerCandidateQuerySchema = z.strictObject({
   q: z.string().trim().max(40).optional(),
   owners: OwnerIdsSchema.optional(),
 });
+/** Allowlisted Library sort order for GET /api/v1/artifacts (#4163). */
+export const ListSortSchema = z.enum(["updated", "created", "title"]);
+export type ListSort = z.infer<typeof ListSortSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -663,6 +680,8 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
+      /** #4163: server-side paginated ordering (default "updated"). */
+      sort: ListSortSchema.optional(),
       /**
        * Artifacts with any version from this connection (AgentViaSchema). Only
        * the caller's own grant or token matches; any other is an empty page.
@@ -675,7 +694,10 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     });
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
-const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+const noDocFormat = z.enum([
+  ...STORED_FORMATS,
+  "slides",
+]) as unknown as typeof FormatSchema;
 
 export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
@@ -2232,6 +2254,24 @@ export const GetFolderInputSchema = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+export const MoveArtifactFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination folder in the same space, or null for the top of the space. */
+  folderId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card (defaults to `id`). */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveArtifactFolderToolInput = z.infer<
+  typeof MoveArtifactFolderToolInputSchema
+>;
+export const MoveFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination parent folder in the same space, or null for the top of the space. */
+  parentId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card. */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveFolderToolInput = z.infer<typeof MoveFolderToolInputSchema>;
 
 export const ListChatInputSchema = IdInputSchema.extend({
   messageId: IdSchema.optional(),
@@ -2276,6 +2316,12 @@ export type RestoreVersionInput = z.infer<typeof RestoreVersionInputSchema>;
 export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
+  /**
+   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
+   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
+   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   */
+  suggest: z.boolean().optional(),
 });
 export type EditDocBody = z.infer<typeof EditDocBodySchema>;
 
@@ -2284,6 +2330,7 @@ export type EditDocInput = z.infer<typeof EditDocInputSchema>;
 
 /** edit_doc's result: the version the edit sits on, the doc's stored bytes, and what each operation changed. */
 export interface EditDocResult {
+  ok?: true;
   id: string;
   /** The artifact's current version. Edits show in the next saved version. */
   version: number;
@@ -2292,6 +2339,12 @@ export interface EditDocResult {
   /** A version saved first, because people had unsaved edits. */
   savedVersion?: number;
   changes: unknown[];
+  /** True when applied as tracked suggestions (`suggest: true`, #4142). */
+  suggested?: boolean;
+  /** Suggestion IDs created when `suggest: true` (#4142). */
+  suggestionIds?: string[];
+  /** Paired Comments sidebar thread IDs created when `suggest: true` (#4142). */
+  threadIds?: string[];
 }
 
 export const ShareArtifactInputSchema = ShareInputSchema.extend({
@@ -2386,6 +2439,44 @@ export const PdfExportInputSchema = z.object({
   landscape: z.boolean().optional(),
 });
 export type PdfExportInput = z.infer<typeof PdfExportInputSchema>;
+
+export const SignaturePartyInputSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  email: z.string().trim().email().max(320),
+  role: z.string().trim().min(1).max(80).default("signer"),
+  org: z.string().trim().max(200).nullable().optional(),
+});
+
+export const CreateSignatureRequestSchema = z.object({
+  version: z.number().int().min(1).optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  message: z.string().trim().max(4000).nullable().optional(),
+  consentTextVersion: z.string().trim().min(1).max(80).optional(),
+  supersedesRequestId: z.string().trim().min(1).max(64).optional(),
+  parties: z.array(SignaturePartyInputSchema).min(1).max(25),
+});
+
+export type CreateSignatureRequestInput = z.infer<
+  typeof CreateSignatureRequestSchema
+>;
+
+export const RequestSignaturesToolInputSchema =
+  CreateSignatureRequestSchema.pick({
+    version: true,
+    title: true,
+    message: true,
+    parties: true,
+  })
+    .partial({ parties: true })
+    .extend({ id: IdSchema });
+
+export const SigningStatusToolInputSchema = IdInputSchema.extend({
+  version: z.number().int().min(1).optional(),
+});
+
+export const WithdrawSignatureRequestToolInputSchema = IdInputSchema.extend({
+  requestId: IdSchema,
+});
 
 /** MCP tool input for download_pdf (#3996). */
 export const DownloadPdfToolInputSchema = z.object({

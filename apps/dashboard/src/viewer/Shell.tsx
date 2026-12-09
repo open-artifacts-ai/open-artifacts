@@ -1,10 +1,14 @@
+import type { SuggestionItem } from "@oa/doc-schema";
 import {
   type ArtifactSummary,
   type Capabilities,
+  DOCS_SUGGESTING_FLAG,
+  INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
   onPrintShortcut,
   projectDesignComponents,
+  R,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -13,8 +17,10 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
   type Dispatch,
+  lazy,
   type ReactNode,
   type SetStateAction,
+  Suspense,
   type SyntheticEvent,
   useCallback,
   useEffect,
@@ -50,6 +56,7 @@ import {
 } from "./bridge";
 import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
+import { createAskSlotStore } from "./comments/askSlotStore";
 import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
@@ -58,6 +65,7 @@ import {
   PinBeside,
 } from "./comments/CommentsBody";
 import { quoteToNote } from "./comments/noteQuote";
+import { threadSuggestionId } from "./comments/SuggestionCards";
 import {
   CommentsColumn,
   CommentsDialog,
@@ -81,9 +89,22 @@ import {
 import { useDesignViewport } from "./DesignWorkspaceControls";
 import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
-import { isDocArtifact, mockDocReadOnly } from "./doc/docMock";
-import { isFresh } from "./doc/fresh";
+import { DocModeSwitcher } from "./doc/DocModeSwitcher";
 import {
+  type DocSuggestionActions,
+  type DocSuggestionsContextValue,
+  DocSuggestionsProvider,
+  type ResolvedSuggestionItem,
+} from "./doc/DocSuggestionsContext";
+import {
+  isDocArtifact,
+  mockDocNoComment,
+  mockDocReadOnly,
+} from "./doc/docMock";
+import { isFresh } from "./doc/fresh";
+import { type DocMode, suggestionKey } from "./doc/suggestions";
+import {
+  type DocSnapshot,
   showsNote as docShowsNote,
   versionNote as docVersionNote,
   type VersionEvent,
@@ -91,8 +112,9 @@ import {
 import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
-import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
+import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
+import { InlineEditBanner } from "./InlineEditBanner";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
 import {
   createLimiter,
@@ -106,17 +128,30 @@ import type { DesignEditorState, Snapshot } from "./panels/designPropertyDraft";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
+import { SlidesControls } from "./SlidesControls";
 import { SlowNotice } from "./SlowNotice";
+import {
+  connectSlidesPresenterChannel,
+  type SlideBlank,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
 import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
+import { useEditSource } from "./useEditSource";
+import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
-import { fullPath } from "./paths";
+import { fullPath, presenterPath } from "./paths";
+
+/** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
+const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -234,12 +269,28 @@ function Viewer({
   restoreScroll,
   onAccessLost,
   onUndelete,
+  onInlineSaveStart,
+  onInlineEditBusy,
+  onInlineSavedVersion,
+  onInlineReloadLatest,
   shown = true,
   designState,
   designCameras,
   designCommitState,
   designSelection,
 }: {
+  /** #4202: notify shell synchronously when an inline/source save starts (returns settle disposer). */
+  onInlineSaveStart?: () => () => void;
+  /** #4202: report active/flushing/saving edit state so chromeOpen() suppresses swaps while flushing/saving. */
+  onInlineEditBusy?: (state: {
+    active: boolean;
+    flushing: boolean;
+    saving: boolean;
+  }) => void;
+  /** #4143: record our own saved inline-edit version without triggering a swap or chip. */
+  onInlineSavedVersion?: (v: number) => void;
+  /** #4143: reload the viewer to the latest version after a conflict. */
+  onInlineReloadLatest?: (v?: number) => void;
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
@@ -318,14 +369,20 @@ function Viewer({
   const bridge = useRef<Bridge | null>(null);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
   const liveAsks = useFlag("asks.phase2");
-  const [askSlots, setAskSlots] = useState<ReportedAskSlot[]>([]);
+  const [askSlots] = useState(createAskSlotStore);
+  const scrollAskSlot = useCallback(
+    (marker: ReportedAskSlot, x: number, y: number, mode: number) =>
+      bridge.current?.scrollAskSlot(marker, x, y, mode) ?? false,
+    [],
+  );
   const setAskSlotSize = useCallback(
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
   const versionInfo = useVersionInfo(artifact.id, version).data;
+  const vformat = versionInfo?.format;
   const fmt =
-    versionInfo?.format ??
+    vformat ??
     (version === artifact.currentVersion ? artifact.format : undefined);
   const designEnabled = useFlag("design.enabled");
   const design = fmt === "design" && designEnabled;
@@ -388,6 +445,242 @@ function Viewer({
     );
     if (page) setSelection({ page: page.id, element, focus: true });
   };
+  const slidesOn = useFlag("slides.enabled");
+  const slides = fmt === "slides" && slidesOn;
+  const can = useCan(artifact);
+  const [readingSlides, setReadingSlides] = useState(false);
+  const [presentingSlides, setPresentingSlides] = useState(false);
+  const [presenterToken, setPresenterToken] = useState<string | null>(null);
+  const [presenterConnected, setPresenterConnected] = useState(false);
+  const presenterTokenRef = useRef<string | null>(null);
+  const [presenterError, setPresenterError] = useState<string | null>(null);
+  const [slideBlank, setSlideBlank] = useState<SlideBlank>(null);
+  const presenterChannel = useRef<ReturnType<
+    typeof connectSlidesPresenterChannel
+  > | null>(null);
+  const viewerElement = useRef<HTMLDivElement>(null);
+  const [slideReport, setSlideReport] = useState<{
+    frame: HTMLIFrameElement;
+    state: SlideState;
+  }>();
+  const latestPresenterState = useRef<{
+    state?: SlideState;
+    blank: SlideBlank;
+  }>({ blank: null });
+  latestPresenterState.current = {
+    state: slideReport?.state,
+    blank: slideBlank,
+  };
+  const sendSlideCommand = useCallback(
+    (command: SlideCommand, target?: SlideTarget) => {
+      bridge.current?.slide(command, target);
+    },
+    [],
+  );
+  const slidesRef = useRef(slides);
+  slidesRef.current = slides;
+  const presentingSlidesRef = useRef(false);
+  const stopPresentation = useCallback(() => {
+    presentingSlidesRef.current = false;
+    setPresentingSlides(false);
+    presenterTokenRef.current = null;
+    setPresenterToken(null);
+    setPresenterConnected(false);
+    setPresenterError(null);
+    setSlideBlank(null);
+    if (document.fullscreenElement === viewerElement.current)
+      void document.exitFullscreen?.()?.catch(() => {});
+  }, []);
+  useEffect(() => {
+    return () => {
+      presentingSlidesRef.current = false;
+    };
+  }, []);
+  const slideEscape = useRef<() => void>(() => {});
+  slideEscape.current = () => {
+    if (slides && presentingSlides) stopPresentation();
+  };
+  const togglePresentation = useCallback(() => {
+    if (presentingSlides) {
+      stopPresentation();
+      return;
+    }
+    if (!slides) return;
+    presentingSlidesRef.current = true;
+    setReadingSlides(false);
+    setPresentingSlides(true);
+    const viewerEl = viewerElement.current;
+    viewerEl?.focus();
+    // The fixed-viewport layout remains usable when fullscreen is unavailable.
+    void viewerEl
+      ?.requestFullscreen?.()
+      ?.then(() => {
+        if (
+          (!slidesRef.current || !presentingSlidesRef.current) &&
+          document.fullscreenElement === viewerEl
+        ) {
+          void document.exitFullscreen?.()?.catch(() => {});
+        }
+      })
+      ?.catch(() => {});
+  }, [slides, presentingSlides, stopPresentation]);
+  useEffect(() => {
+    if (!slides && presentingSlides) stopPresentation();
+  }, [slides, presentingSlides, stopPresentation]);
+  const wasSlides = useRef(slides);
+  useEffect(() => {
+    if (!slides && wasSlides.current) {
+      setReadingSlides(false);
+      setSlideReport(undefined);
+      bridge.current?.disableSlides?.();
+    }
+    wasSlides.current = slides;
+  }, [slides]);
+  useEffect(() => {
+    if (!slides || !presentingSlides) return;
+    const onFullscreenChange = () => {
+      if (
+        document.fullscreenElement !== viewerElement.current &&
+        !presenterTokenRef.current
+      )
+        stopPresentation();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        stopPresentation();
+        return;
+      }
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) ||
+          (event.key === " " && /^(BUTTON|A)$/.test(event.target.tagName)))
+      )
+        return;
+      const command: SlideCommand | null =
+        event.key === "ArrowRight" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageDown" ||
+        event.key === " "
+          ? "next"
+          : event.key === "ArrowLeft" ||
+              event.key === "ArrowUp" ||
+              event.key === "PageUp"
+            ? "previous"
+            : event.key === "Home"
+              ? "first"
+              : event.key === "End"
+                ? "last"
+                : null;
+      if (!command) return;
+      event.preventDefault();
+      sendSlideCommand(command);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
+
+  useEffect(() => {
+    if (!slides || !presentingSlides || !presenterToken) return;
+    let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    const channel = connectSlidesPresenterChannel(
+      artifact.id,
+      version,
+      presenterToken,
+      "audience",
+      (message) => {
+        if (message.type === "ready") {
+          setPresenterConnected(true);
+          clearTimeout(presenterSilence);
+          presenterSilence = setTimeout(() => {
+            setPresenterConnected(false);
+            setSlideBlank(null);
+          }, 3_000);
+          const { state, blank } = latestPresenterState.current;
+          if (state) channel.send({ type: "state", state, blank });
+        } else if (message.type === "command") {
+          sendSlideCommand(message.command, message.target);
+        } else if (message.type === "blank") {
+          setSlideBlank(message.color);
+        }
+      },
+    );
+    presenterChannel.current = channel;
+    return () => {
+      clearTimeout(presenterSilence);
+      setPresenterConnected(false);
+      channel.close();
+      presenterChannel.current = null;
+    };
+  }, [
+    slides,
+    presentingSlides,
+    presenterToken,
+    artifact.id,
+    version,
+    sendSlideCommand,
+  ]);
+
+  useEffect(() => {
+    if (slideReport?.state)
+      presenterChannel.current?.send({
+        type: "state",
+        state: slideReport.state,
+        blank: slideBlank,
+      });
+  }, [slideReport, slideBlank]);
+
+  const openPresenter = useCallback(() => {
+    if (
+      !slides ||
+      !presentingSlides ||
+      !can.edit ||
+      typeof BroadcastChannel === "undefined"
+    )
+      return;
+    const token = presenterToken ?? newNonce();
+    presenterTokenRef.current = token;
+    setPresenterToken(token);
+    const popup = window.open(
+      new URL(
+        `${presenterPath(artifact.id, version)}#session=${token}`,
+        location.origin,
+      ).href,
+      "_blank",
+    );
+    if (!popup) {
+      presenterTokenRef.current = null;
+      setPresenterToken(null);
+      setPresenterError("Allow pop-ups to open Presenter view.");
+      return;
+    }
+    try {
+      popup.opener = null;
+    } catch {
+      // A browser may sever the opener before the window becomes scriptable.
+    }
+    popup.focus();
+    setPresenterError(null);
+  }, [
+    slides,
+    presentingSlides,
+    can.edit,
+    presenterToken,
+    artifact.id,
+    version,
+  ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -396,14 +689,126 @@ function Viewer({
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
+  const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
+  const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const isDocEarly =
+    isDocArtifact(artifact) &&
+    !(explicitVersion && version !== artifact.currentVersion);
+  const inlineReloadRef = useRef<(targetVersion?: number) => void>(() => {});
+  const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
+  const [sourceMode, setSourceMode] = useState(false);
+  const effectiveLatest = Math.max(artifact.currentVersion, newest);
+  const effectiveVersion = Math.max(version, inlineSessionVer ?? version);
+  const viewingLatestForInlineEdit =
+    (!explicitVersion || effectiveVersion >= artifact.currentVersion) &&
+    effectiveVersion >= effectiveLatest;
+  const canDirectInlineFormat = fmt === "html" || fmt === "markdown";
+  const canSourceFormat =
+    fmt === "html" || fmt === "markdown" || fmt === "code";
+  const baseCanInlineEdit =
+    inlineEditOn &&
+    shown &&
+    !chromeless &&
+    gone === null &&
+    authed &&
+    can.edit &&
+    !readOnly &&
+    !isDocEarly &&
+    !slides &&
+    !artifact.folderSealed &&
+    canSourceFormat;
+  const inlineEdit = useInlineEdit({
+    artifactId: artifact.id,
+    version,
+    currentVersion: effectiveLatest,
+    eligible: baseCanInlineEdit && canDirectInlineFormat,
+    viewingLatest: viewingLatestForInlineEdit,
+    getBridge,
+    onSaveStart: onInlineSaveStart,
+    onSaved: (res) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+    },
+    onReloadLatest: (targetVersion) => {
+      inlineReloadRef.current(targetVersion);
+    },
+  });
+  const sourceEdit = useEditSource({
+    artifactId: artifact.id,
+    version: effectiveVersion,
+    currentVersion: effectiveLatest,
+    contentHash: versionInfo?.contentHash ?? null,
+    format: canSourceFormat ? fmt : undefined,
+    entry: versionInfo?.entry,
+    files: versionInfo?.files,
+    active: sourceMode && baseCanInlineEdit,
+    onSaveStart: onInlineSaveStart,
+    onSaved: (res) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+    },
+    onReloadLatest: (targetVersion) => {
+      setSourceMode(false);
+      inlineReloadRef.current(targetVersion);
+    },
+  });
+  useEffect(() => {
+    if (!baseCanInlineEdit && sourceMode) {
+      setSourceMode(false);
+    }
+  }, [baseCanInlineEdit, sourceMode]);
+  const anyEditActive = inlineEdit.active || sourceMode;
+  const anyEditFlushing = sourceMode
+    ? sourceEdit.flushing
+    : inlineEdit.flushing;
+  const anyEditFlushingAll = inlineEdit.flushing || sourceEdit.flushing;
+  const anyEditSaving =
+    inlineEdit.flushing || inlineEdit.saving || sourceEdit.flushing;
+  if (shown) {
+    onInlineEditBusy?.({
+      active: anyEditActive,
+      flushing: anyEditFlushingAll,
+      saving: anyEditSaving,
+    });
+  }
+  useEffect(() => {
+    return () => {
+      if (shown) {
+        onInlineEditBusy?.({ active: false, flushing: false, saving: false });
+      }
+    };
+  }, [shown, onInlineEditBusy]);
+  const exitSourceSavesRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    void artifact.id;
+    const saves = exitSourceSavesRef.current;
+    return () => {
+      for (const end of Array.from(saves)) {
+        end();
+      }
+      saves.clear();
+    };
+  }, [artifact.id]);
+  const activeEditError = sourceMode ? sourceEdit.error : inlineEdit.error;
+  const canInlineEdit =
+    baseCanInlineEdit && (viewingLatestForInlineEdit || anyEditActive);
+  const inlineEditRef = useRef(inlineEdit);
+  inlineEditRef.current = inlineEdit;
+  const canInlineEditRef = useRef(canInlineEdit && canDirectInlineFormat);
+  canInlineEditRef.current = canInlineEdit && canDirectInlineFormat;
   const cmt = useCommentsController({
     artifact,
     version,
     pinned: explicitVersion,
+    notesOnly: slides,
     authed,
     readOnly,
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
@@ -417,6 +822,7 @@ function Viewer({
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
     shown,
+    suspendSelection: anyEditActive,
     activeState,
     viewState,
     chatTextState,
@@ -453,7 +859,7 @@ function Viewer({
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = viewerElement;
   useCommentsWidthVar(rootRef);
   const tab: PanelTab = !authed
     ? "comments"
@@ -496,9 +902,10 @@ function Viewer({
     wasShown.current = listShown;
   }, [listShown, dropDraft]);
   // Latest values for the effect: the parent's key remounts this on id/version change.
-  const vformat = versionInfo?.format;
   const formatRef = useRef(vformat);
   formatRef.current = vformat;
+  const slidesOnRef = useRef(slidesOn);
+  slidesOnRef.current = slidesOn;
   const latest = useRef({ artifact, viewer, theme });
   latest.current = { artifact, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
@@ -587,6 +994,7 @@ function Viewer({
   // Never white (#693): the frame stays hidden over the theme background until
   // its artifact has loaded (or said hello); a reload hides the new frame again.
   const [paintedKey, setPaintedKey] = useState(-1);
+  const [loadedKey, setLoadedKey] = useState(-1);
   const painted = paintedKey === frame.key;
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
@@ -616,7 +1024,6 @@ function Viewer({
   // that frame is another navigation and brings a dismissed notice back.
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
-  const can = useCan(artifact);
   const compactDesign = useDesignViewport();
   const designMode = explicitVersion
     ? "pinned"
@@ -640,7 +1047,6 @@ function Viewer({
     native && !exactBase ? undefined : canvasSource?.version,
     () => onAccessLost?.(),
   );
-
   // #1100: a collaborative doc is edited in place of the frame. An older
   // version of it (opened from Versions) shows what was saved, read-only, in
   // the frame like any version.
@@ -663,6 +1069,243 @@ function Viewer({
     if (shown && gone === null) return onPrintShortcut(print);
   }, [shown, gone, print]);
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
+  const [docRoomRole, setDocRoomRole] = useState<DocSnapshot["role"]>(null);
+  const [pickedDocMode, setPickedDocMode] = useState<DocMode | null>(null);
+  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
+  const [resolvedSuggestions, setResolvedSuggestions] = useState<
+    ResolvedSuggestionItem[]
+  >([]);
+  const [activeSuggestionKey, setActiveSuggestionKey] = useState<string | null>(
+    null,
+  );
+  const suggestionActionsRef = useRef<DocSuggestionActions | null>(null);
+  const docSuggestionsRef = useRef(docSuggestions);
+  docSuggestionsRef.current = docSuggestions;
+  // Clear session-resolved Undo cards when switching artifacts or disabling flag.
+  const suggestionScope = `${artifact.id}:${suggestingOn ? "1" : "0"}`;
+  const prevSuggestionScope = useRef(suggestionScope);
+  useEffect(() => {
+    if (prevSuggestionScope.current === suggestionScope) return;
+    prevSuggestionScope.current = suggestionScope;
+    setResolvedSuggestions([]);
+    setActiveSuggestionKey(null);
+  }, [suggestionScope]);
+  const handleSuggestionsChange = useCallback((next: SuggestionItem[]) => {
+    setDocSuggestions(next);
+    if (next.length > 0) {
+      const liveKeys = new Set(
+        next.map((s) => suggestionKey(s.suggestionId, s.authorId)),
+      );
+      setResolvedSuggestions((prev) => {
+        const filtered = prev.filter(
+          (r) =>
+            !liveKeys.has(
+              suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId),
+            ),
+        );
+        return filtered.length === prev.length ? prev : filtered;
+      });
+    }
+  }, []);
+  const docCanEdit = can.edit && !readOnly && !mockDocReadOnly();
+  const docCanComment =
+    cmt.enabled &&
+    cmt.canComment &&
+    authed &&
+    role !== "guest" &&
+    !mockDocNoComment();
+  const docCanAcceptReject =
+    docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest";
+  const effectiveDocMode: DocMode = !suggestingOn
+    ? "editing"
+    : docRoomRole === "read" || (!docCanEdit && !docCanComment)
+      ? "viewing"
+      : !docCanEdit || docRoomRole === "suggest"
+        ? pickedDocMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (pickedDocMode ?? "editing");
+  const selectSuggestion = useCallback((id: string, authorId?: string) => {
+    const match = docSuggestionsRef.current.find(
+      (s) =>
+        s.suggestionId === id &&
+        (authorId === undefined || s.authorId === authorId),
+    );
+    const resolvedAuthorId = authorId ?? match?.authorId ?? "";
+    setActiveSuggestionKey(suggestionKey(id, resolvedAuthorId));
+    suggestionActionsRef.current?.focus(id, authorId ?? match?.authorId);
+  }, []);
+  const acceptDocSuggestion = useCallback(
+    (id: string, authorId?: string): boolean => {
+      const item = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      const ok = Boolean(
+        suggestionActionsRef.current?.accept(id, authorId ?? item?.authorId),
+      );
+      if (ok && item && docCanAcceptReject) {
+        const key = suggestionKey(item.suggestionId, item.authorId);
+        setResolvedSuggestions((prev) => [
+          ...prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key,
+          ),
+          {
+            suggestion: item,
+            outcome: "accepted",
+            resolvedThreadIds: [],
+          },
+        ]);
+      }
+      return ok;
+    },
+    [docCanAcceptReject],
+  );
+  const rejectDocSuggestion = useCallback(
+    (id: string, authorId?: string): boolean => {
+      const item = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      const ok = Boolean(
+        suggestionActionsRef.current?.reject(id, authorId ?? item?.authorId),
+      );
+      if (ok && item && docCanAcceptReject) {
+        const key = suggestionKey(item.suggestionId, item.authorId);
+        setResolvedSuggestions((prev) => [
+          ...prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key,
+          ),
+          {
+            suggestion: item,
+            outcome: "rejected",
+            resolvedThreadIds: [],
+          },
+        ]);
+      }
+      return ok;
+    },
+    [docCanAcceptReject],
+  );
+  const recordResolvedThread = useCallback(
+    (id: string, authorId: string, threadId: string) => {
+      const key = suggestionKey(id, authorId);
+      setResolvedSuggestions((prev) =>
+        prev.map((r) => {
+          if (
+            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
+            key
+          ) {
+            return r;
+          }
+          if (r.resolvedThreadIds.includes(threadId)) return r;
+          return {
+            ...r,
+            resolvedThreadIds: [...r.resolvedThreadIds, threadId],
+          };
+        }),
+      );
+    },
+    [],
+  );
+  const undoDocSuggestion = useCallback(
+    (id: string, authorId?: string): boolean => {
+      const ok = Boolean(suggestionActionsRef.current?.undo(id, authorId));
+      if (ok) {
+        const key = suggestionKey(id, authorId ?? "");
+        setResolvedSuggestions((prev) =>
+          prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key &&
+              (authorId !== undefined || r.suggestion.suggestionId !== id),
+          ),
+        );
+      }
+      return ok;
+    },
+    [],
+  );
+  const onInlineSuggestionClick = useCallback(
+    (id: string, authorId?: string) => {
+      const match = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      setActiveSuggestionKey(
+        suggestionKey(id, authorId ?? match?.authorId ?? ""),
+      );
+      openSurface.current();
+    },
+    [],
+  );
+  const docSuggestionsCtx = useMemo<DocSuggestionsContextValue | null>(
+    () =>
+      isDoc && suggestingOn
+        ? {
+            suggestions: docSuggestions,
+            resolvedSuggestions,
+            canEdit: docCanAcceptReject,
+            canComment: docCanComment && docRoomRole !== "read",
+            viewerId: meId ?? null,
+            activeSuggestionKey,
+            selectSuggestion,
+            accept: acceptDocSuggestion,
+            reject: rejectDocSuggestion,
+            recordResolvedThread,
+            undo: undoDocSuggestion,
+          }
+        : null,
+    [
+      isDoc,
+      suggestingOn,
+      docSuggestions,
+      resolvedSuggestions,
+      docCanAcceptReject,
+      docCanComment,
+      docRoomRole,
+      meId,
+      activeSuggestionKey,
+      selectSuggestion,
+      acceptDocSuggestion,
+      rejectDocSuggestion,
+      recordResolvedThread,
+      undoDocSuggestion,
+    ],
+  );
+  const uniqueActiveSuggestionIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of docSuggestions) {
+      counts.set(s.suggestionId, (counts.get(s.suggestionId) ?? 0) + 1);
+    }
+    const unique = new Set<string>();
+    for (const [sid, count] of counts) {
+      if (count === 1) unique.add(sid);
+    }
+    return unique;
+  }, [docSuggestions]);
+  const pairedOpenSuggestions = useMemo(() => {
+    if (!isDoc || !suggestingOn || uniqueActiveSuggestionIds.size === 0)
+      return 0;
+    return cmt.threads.filter((t) => {
+      if (t.status !== "open") return false;
+      const sid = threadSuggestionId(t);
+      return sid !== null && uniqueActiveSuggestionIds.has(sid);
+    }).length;
+  }, [isDoc, suggestingOn, cmt.threads, uniqueActiveSuggestionIds]);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).
@@ -708,6 +1351,7 @@ function Viewer({
     // runs just before the bridge reports the same load): nothing to flag.
     if (reloading.current) return;
     renavigated.current = true;
+    setSlideReport(undefined);
     // The viewer followed a link inside the artifact.
     touch();
     // No bridge, so no hello: the slow notice would be wrong.
@@ -749,6 +1393,7 @@ function Viewer({
         setRenav(live);
         return;
       }
+      setLoadedKey(frameKey);
       contentLoaded();
       cbs.current.onReady?.();
       reloading.current = false;
@@ -798,6 +1443,18 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
+  inlineReloadRef.current = (targetVersion?: number) => {
+    setInlineSessionVer(null);
+    if (
+      targetVersion !== undefined &&
+      targetVersion > version &&
+      onInlineReloadLatest
+    ) {
+      onInlineReloadLatest(targetVersion);
+      return;
+    }
+    reloadWith(true);
+  };
 
   // Every intentional load (first load, a refreshed URL before the first load,
   // Reload) gets a fresh bridge, which loads the frame with a fresh nonce.
@@ -882,9 +1539,25 @@ function Viewer({
       onCapability: noteUse,
       version,
       formatOf: () => formatRef.current,
+      slidesEnabled: () => slidesOnRef.current,
+      inlineEditEnabled: () => canInlineEditRef.current,
+      onInlineEditPatch: (patches) =>
+        inlineEditRef.current.onFramePatches(patches),
+      onInlineEditState: (a, count) =>
+        inlineEditRef.current.onFrameState(a, count),
+      onInlineEditFlushed: (reqId, hasError) =>
+        inlineEditRef.current.onFrameFlushed(reqId, hasError),
+      onInlineEditError: (code, msg, leafId) =>
+        inlineEditRef.current.onFrameError(code, msg, leafId),
+      onInlineEditErrorCleared: (leafId) =>
+        inlineEditRef.current.onFrameErrorCleared(leafId),
+      onInlineEditDirty: (dirty) => inlineEditRef.current.onFrameDirty(dirty),
+      onInlineEditFocus: (leafId, locator) =>
+        inlineEditRef.current.onFrameFocus(leafId, locator),
       onHello: () => {
         onHello();
         cmtRef.current.resync();
+        inlineEditRef.current.resyncFrame();
         fxRef.current.onHello();
         // A live swap keeps the reader's place.
         const pos = restore.current?.();
@@ -903,7 +1576,7 @@ function Viewer({
       onCommentEscape: () => cmtRef.current.onEscape(),
       onCommentSelection: (has) => cmtRef.current.onSelection(has),
       onCommentAway: () => cmtRef.current.onAway(),
-      onAskSlots: setAskSlots,
+      onAskSlots: askSlots.report,
       onPdfText: (t) => fxRef.current.onPdfText(t),
       onThumb: (b) => fxRef.current.onThumb(b),
       // The shell re-checks access: still readable, or the gone state.
@@ -912,13 +1585,15 @@ function Viewer({
       onNavigate: onArtifactNavigate,
       onOpen: onArtifactOpen,
       onInteracted: touch,
+      onSlideState: (state) => setSlideReport({ frame: el, state }),
+      onSlideEscape: () => slideEscape.current(),
     });
     bridge.current = b;
     return () => {
       b.dispose();
       bridge.current = null;
       // A new frame reports its own slots.
-      setAskSlots([]);
+      askSlots.report([]);
     };
   }, [
     el,
@@ -930,6 +1605,7 @@ function Viewer({
     gone,
     noteUse,
     liveAsks,
+    askSlots,
   ]);
 
   // Focus moved into the frame (a window blur with the frame active): touched.
@@ -1039,24 +1715,31 @@ function Viewer({
       }}
     />
   );
-  const textFormat = fmt !== "pdf" && fmt !== "image";
-  const listButton = commentsOn
+  const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
+  const totalCommentsOpen =
+    isDoc && suggestingOn
+      ? Math.max(0, cmt.listedOpen - pairedOpenSuggestions) +
+        docSuggestions.length
+      : cmt.listedOpen;
+  const effectiveCommentsOn =
+    commentsOn || (isDoc && suggestingOn && docSuggestions.length > 0);
+  const listButton = effectiveCommentsOn
     ? surface === "column"
       ? {
-          open: cmt.listedOpen,
+          open: totalCommentsOpen,
           expanded: columnShown && !panelOpen,
           onClick: () =>
             panelOpen ? setPanel(true, "comments") : setColOpen(!columnShown),
         }
       : surface === "panel"
         ? {
-            open: cmt.listedOpen,
+            open: totalCommentsOpen,
             expanded: panelOpen && tab === "comments",
             onClick: () =>
               setPanel(!(panelOpen && tab === "comments"), "comments"),
           }
         : {
-            open: cmt.listedOpen,
+            open: totalCommentsOpen,
             expanded: dialogOpen,
             onClick: () => setDialogOpen((o) => !o),
           }
@@ -1088,371 +1771,617 @@ function Viewer({
           },
         }
       : undefined;
+  const askAgentFromInlineEdit = commentsOn
+    ? () => {
+        cmt.setView("comments");
+        openSurface.current();
+        requestAnimationFrame(() => {
+          const field = document.querySelector<HTMLTextAreaElement>(
+            "[data-oa-composer] textarea",
+          );
+          field?.focus();
+        });
+      }
+    : undefined;
+  const exitSourceMode = async (enterInlineAfter = false) => {
+    const rawEnd = onInlineSaveStart?.();
+    let ended = false;
+    const endSave = () => {
+      if (ended) return;
+      ended = true;
+      exitSourceSavesRef.current.delete(endSave);
+      rawEnd?.();
+    };
+    if (rawEnd) {
+      exitSourceSavesRef.current.add(endSave);
+    }
+    try {
+      const { ok, saved, version: savedVer } = await sourceEdit.flush();
+      if (!ok) return;
+      setSourceMode(false);
+      if (saved) {
+        const nextVer = Math.max(effectiveVersion, savedVer ?? version);
+        void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+        void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+        if (nextVer > version && onInlineReloadLatest) {
+          inlineReloadRef.current(nextVer);
+        } else {
+          reloadWith(true);
+        }
+      }
+      if (enterInlineAfter && canDirectInlineFormat) {
+        inlineEdit.enter();
+      }
+    } finally {
+      endSave();
+    }
+  };
+  const openSourceMode = async () => {
+    if (inlineEdit.active) {
+      const exited = await inlineEdit.exitForSource();
+      if (!exited) return;
+    }
+    setSourceMode(true);
+  };
+  const togglePenEdit = () => {
+    if (sourceMode) {
+      void exitSourceMode(false);
+      return;
+    }
+    if (inlineEdit.active) {
+      void inlineEdit.done();
+      return;
+    }
+    if (canDirectInlineFormat) {
+      inlineEdit.enter();
+    } else if (canSourceFormat) {
+      setSourceMode(true);
+    }
+  };
   return (
     <CommentsProvider value={cmt}>
-      <div ref={rootRef} className="oa-viewer">
-        <p className="oa-print-hint">
-          {chromeless || !authed
-            ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
-            : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
-        </p>
-        {!chromeless && (
-          <>
-            {role === "guest" && authed ? (
-              <GuestBar
-                sender={artifact.sharedBy?.name ?? null}
-                hosted={hosted}
-              />
-            ) : (
-              <Crumbs title={artifact.title} />
-            )}
-            <TitleBar
-              onPrint={print}
-              meId={meId ?? null}
-              org={org}
-              outsider={authed && role === "guest"}
-              artifact={artifact}
-              version={version}
-              explicitVersion={explicitVersion}
-              authed={authed}
-              onShare={() => setPanel(true, "share")}
-              versionsOpen={panelOpen && tab === "versions"}
-              onVersions={() =>
-                setPanel(!(panelOpen && tab === "versions"), "versions")
-              }
-              properties={native ? undefined : propertiesToggle}
-              live={
-                <>
-                  {slot}
-                  {isDoc && docStatus && (
-                    <DocState label={docStatus} note={versionNote} />
-                  )}
-                </>
-              }
-              newer={newer}
-              gone={gone !== null}
-              comments={commentsButton}
-              asks={asksButton}
-              titleInDoc={isDoc && !!shown}
-              onRequestSignatures={
-                esigningOn && authed && can.edit && !readOnly
-                  ? () => setRequestSignOpen(true)
-                  : undefined
-              }
-            />
-            <SignupNudge
-              authed={authed}
-              anonymous={anonymous}
-              guest={role === "guest"}
-              hosted={hosted}
-            />
-            {offer.show && (
-              <GuestOffer hosted={hosted} onDismiss={offer.dismiss} />
-            )}
-            {explicitVersion &&
-              gone === null &&
-              version < Math.max(artifact.currentVersion, newest) && (
-                <OlderBanner
-                  artifact={artifact}
-                  version={version}
-                  current={Math.max(artifact.currentVersion, newest)}
+      <DocSuggestionsProvider value={docSuggestionsCtx}>
+        <div
+          ref={viewerElement}
+          className="oa-viewer"
+          tabIndex={-1}
+          data-presenting={slides && presentingSlides ? "" : undefined}
+          data-presenter-connected={
+            slides && presentingSlides && presenterConnected ? "" : undefined
+          }
+        >
+          <p className="oa-print-hint">
+            {chromeless || !authed
+              ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
+              : "To print the entire artifact, open More actions (•••) and choose Print / Save as PDF."}
+          </p>
+          {!chromeless && (
+            <>
+              {role === "guest" && authed ? (
+                <GuestBar
+                  sender={artifact.sharedBy?.name ?? null}
+                  hosted={hosted}
                 />
+              ) : (
+                <Crumbs title={artifact.title} />
               )}
-            {gone && (
-              <GoneBanner
-                gone={gone}
-                canRestore={artifact.can?.delete ?? artifact.access === "owner"}
-                onRestore={onUndelete ?? (async () => {})}
+              <TitleBar
+                onPrint={print}
+                meId={meId ?? null}
+                org={org}
+                outsider={authed && role === "guest"}
+                artifact={artifact}
+                version={effectiveVersion}
+                explicitVersion={explicitVersion}
                 authed={authed}
-                next={viewerPath(artifact.id)}
-              />
-            )}
-            <EsigningChrome
-              artifact={artifact}
-              version={version}
-              entryPath={versionInfo?.entry}
-              viewer={viewer}
-              canEdit={authed && can.edit && !readOnly}
-              canDelete={authed && can.delete && !readOnly}
-              enabled={esigningOn && shown && gone === null}
-              requestOpen={requestSignOpen}
-              onRequestOpenChange={setRequestSignOpen}
-            />
-          </>
-        )}
-        {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
-        {chromeless && (
-          <FullScreenEscape
-            artifact={artifact}
-            live={
-              <>
-                {commentsButton && (
-                  <FsTip label="Comments">
-                    <button
-                      type="button"
-                      className="oa-fscomments"
-                      aria-label={
-                        commentsButton.open > 0
-                          ? `Comments, ${commentsButton.open} open`
-                          : "Comments"
-                      }
-                      aria-expanded={commentsButton.expanded}
-                      onClick={commentsButton.onClick}
-                    >
-                      <MessageSquare className="oa-fsicon" aria-hidden="true" />
-                      {commentsButton.open > 0 && (
-                        <span className="oa-fscount">
-                          {commentsButton.open}
-                        </span>
-                      )}
-                    </button>
-                  </FsTip>
-                )}
-                {isEmbed() && artifact.comments === true && (
-                  <a
-                    className="oa-opencomment"
-                    href={viewerPath(artifact.id)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open to comment
-                  </a>
-                )}
-                {slot}
-              </>
-            }
-            gone={gone !== null}
-          />
-        )}
-        <div className="oa-vbody">
-          {isDoc && shown && (
-            <div className="oa-vmain">
-              <DocEditor
-                artifactId={artifact.id}
-                title={artifact.title}
-                canEdit={can.edit && !readOnly && !mockDocReadOnly()}
-                viewer={viewer}
-                outsider={!authed || role === "guest"}
-                onStatus={setDocStatus}
-                onVersion={onDocVersion}
-                onCurrentVersion={onDocCurrentVersion}
-                onCommentSelection={
-                  cmt.canComment && commentsOn
-                    ? (quote) => {
-                        // #1100: the selection, quoted, in the whole-page
-                        // composer; the list opens wherever it lives.
-                        quoteToNote(artifact.id, quote);
-                        openSurface.current();
+                inlineEdit={
+                  canInlineEdit
+                    ? {
+                        active: anyEditActive,
+                        onToggle: togglePenEdit,
+                        disabled: anyEditFlushing,
                       }
                     : undefined
                 }
-                fullActions={
+                onShare={() => setPanel(true, "share")}
+                versionsOpen={panelOpen && tab === "versions"}
+                onVersions={() =>
+                  setPanel(!(panelOpen && tab === "versions"), "versions")
+                }
+                properties={native ? undefined : propertiesToggle}
+                live={
                   <>
-                    {/* Mounted only when the doc is full and the viewer is signed
-                        in: its hooks (hosted spaces, /me) never run for a
-                        non-doc or anonymous viewer. */}
-                    {authed && <FullDocNewDoc spaceOf={artifact.space?.id} />}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setPanel(true, "versions")}
-                    >
-                      Version history
-                    </Button>
+                    {slot}
+                    {isDoc && (docStatus || versionNote) && (
+                      <DocState label={docStatus} note={versionNote} />
+                    )}
                   </>
                 }
-                fresh={isFresh(artifact.id)}
-                onRename={(title) =>
-                  renameDoc.mutate(
-                    { title },
-                    {
-                      onError: (e) =>
-                        toast({
-                          title:
-                            e instanceof ApiClientError
-                              ? e.message
-                              : "Couldn't rename",
-                          tone: "danger",
-                        }),
-                    },
-                  )
+                newer={newer && effectiveVersion < newest}
+                gone={gone !== null}
+                docMode={
+                  isDoc && suggestingOn && shown ? (
+                    <DocModeSwitcher
+                      mode={effectiveDocMode}
+                      canEdit={
+                        docCanEdit &&
+                        docRoomRole !== "read" &&
+                        docRoomRole !== "suggest"
+                      }
+                      canComment={docCanComment && docRoomRole !== "read"}
+                      onChange={setPickedDocMode}
+                      disabled={gone !== null}
+                    />
+                  ) : undefined
                 }
-              />
-            </div>
-          )}
-          {!isDoc && native && canvasSource ? (
-            <div className="oa-vmain relative">
-              <DesignCanvas
-                artifactId={artifact.id}
-                commit={designCommit}
-                propertyState={designState[0]}
-                setPropertyState={designState[1]}
-                source={canvasSource}
-                native={native}
-                imageBase={imageBase}
-                selection={liveDesignSelection(selection, native)}
-                onSelect={setSelection}
-                cameras={designCameras}
-                shown={shown}
-                compact={compactDesign}
-                commentsOpen={listShown}
-                commentsDialogOpen={surface === "dialog" && dialogOpen}
-                openComments={
-                  commentsOn ? () => openSurface.current() : undefined
-                }
-                properties={
-                  !chromeless && authed
-                    ? (creatingLayer, shapeSize) => (
-                        <DesignProperties
-                          shapeSize={shapeSize}
-                          creatingLayer={creatingLayer}
-                          id={artifact.id}
-                          version={version}
-                          editable={designMode === "current"}
-                          fixedVersion={explicitVersion}
-                          state={designState[0]}
-                          setState={designState[1]}
-                          replaceImage={selection.replaceImage}
-                          selectedArtboard={selection.artboard}
-                          commit={designCommit}
-                          selection={liveDesignSelection(selection, native)}
-                        />
-                      )
+                comments={commentsButton}
+                asks={asksButton}
+                titleInDoc={isDoc && !!shown}
+                onRequestSignatures={
+                  esigningOn && authed && can.edit && !readOnly
+                    ? () => setRequestSignOpen(true)
                     : undefined
                 }
-                comments={cmt}
-                version={canvasSource.version}
               />
-            </div>
-          ) : !isDoc && design && snapshot.isPending ? (
-            <div className="oa-vmain" aria-busy="true" />
-          ) : !isDoc && !url && (content.current || content.error) ? (
-            <ErrorPanel onRetry={() => void content.refresh()} />
-          ) : null}
-          {!isDoc &&
-            !native &&
-            !(design && snapshot.isPending) &&
-            !url &&
-            !content.current &&
-            !content.error && (
-              <div className="oa-vmain" aria-busy="true">
-                {loader}
-              </div>
-            )}
-          {!isDoc && url && !native && !(design && snapshot.isPending) && (
-            <div className="oa-vmain" aria-busy={ready ? undefined : true}>
-              {loader}
-              {renav && (
-                <RenavNotice
-                  onReload={reload}
-                  onDismiss={() => setRenav(false)}
-                />
-              )}
-              {slow && (
-                <SlowNotice
-                  cpu={(cpu.hits ?? 0) > 0 || cpu.recent}
-                  reloads={reloads}
-                  admin={cpu.admin}
-                  paid={cpu.paid}
-                  onReload={reload}
-                  onDismiss={() => {
-                    dismissed.current = true;
-                    clearTimeout(slowTimer.current);
-                    setSlow(false);
+              {canInlineEdit && (
+                <InlineEditBanner
+                  active={anyEditActive}
+                  mode={sourceMode ? "source" : "inline"}
+                  canSwitchMode={canDirectInlineFormat}
+                  flushing={anyEditFlushing}
+                  error={activeEditError}
+                  editors={inlineEdit.editors}
+                  selfEditorKey={inlineEdit.selfEditorKey}
+                  onAskAgent={askAgentFromInlineEdit}
+                  onToggleSource={
+                    canDirectInlineFormat
+                      ? () => {
+                          if (sourceMode) void exitSourceMode(true);
+                          else void openSourceMode();
+                        }
+                      : undefined
+                  }
+                  onDone={() => {
+                    if (sourceMode) void exitSourceMode(false);
+                    else void inlineEdit.done();
+                  }}
+                  onRetry={() => {
+                    if (sourceMode) void sourceEdit.retry();
+                    else void inlineEdit.retry();
+                  }}
+                  onKeepMine={() => {
+                    if (sourceMode) void sourceEdit.keepMine();
+                    else void inlineEdit.keepMine();
+                  }}
+                  onReloadLatest={() => {
+                    if (sourceMode) sourceEdit.reloadLatest();
+                    else inlineEdit.reloadLatest();
                   }}
                 />
               )}
-              {/* No src prop: the bridge sets it (loadArtifactFrame). */}
-              <iframe
-                key={frame.key}
-                ref={setEl}
-                className="oa-vframe"
-                data-painted={painted ? "" : undefined}
-                onLoad={onFrameLoad}
-                title={artifact.title}
-                sandbox={SANDBOX}
-                referrerPolicy="no-referrer"
-                allow="clipboard-write"
+              <SignupNudge
+                authed={authed}
+                anonymous={anonymous}
+                guest={role === "guest"}
+                hosted={hosted}
               />
-              {commentsOn && <PinBeside frame={el} />}
-              <AskSlots
-                frame={el}
-                artifactId={artifact.id}
-                reported={askSlots}
-                setSize={setAskSlotSize}
-                enabled={authed}
+              {offer.show && (
+                <GuestOffer hosted={hosted} onDismiss={offer.dismiss} />
+              )}
+              {explicitVersion &&
+                gone === null &&
+                version < Math.max(artifact.currentVersion, newest) && (
+                  <OlderBanner
+                    artifact={artifact}
+                    version={version}
+                    current={Math.max(artifact.currentVersion, newest)}
+                  />
+                )}
+              {gone && (
+                <GoneBanner
+                  gone={gone}
+                  canRestore={
+                    artifact.can?.delete ?? artifact.access === "owner"
+                  }
+                  onRestore={onUndelete ?? (async () => {})}
+                  authed={authed}
+                  next={viewerPath(artifact.id)}
+                />
+              )}
+              <EsigningChrome
+                artifact={artifact}
+                version={version}
+                entryPath={versionInfo?.entry}
+                viewer={viewer}
+                canEdit={authed && can.edit && !readOnly}
+                canDelete={authed && can.delete && !readOnly}
+                enabled={esigningOn && shown && gone === null}
+                requestOpen={requestSignOpen}
+                onRequestOpenChange={setRequestSignOpen}
               />
-            </div>
+            </>
           )}
-          {((commentsOn && surface === "column" && columnShown && !panelOpen) ||
-            (panelOpen && (authed || commentsTab) && !chromeless)) && (
-            <CommentsResizer />
-          )}
-          {commentsOn && surface === "column" && columnShown && !panelOpen && (
-            <CommentsColumn textFormat={textFormat} />
-          )}
-          {panelOpen && (authed || commentsTab) && !chromeless && (
-            <SidePanel
+          {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
+          {chromeless && (
+            <FullScreenEscape
               artifact={artifact}
-              version={version}
-              authed={authed}
-              comments={
-                commentsTab ? (
-                  <CompactComments value={surface === "panel"}>
-                    <CommentsBody textFormat={textFormat} />
-                  </CompactComments>
-                ) : undefined
+              live={
+                <>
+                  {commentsButton && (
+                    <FsTip label="Comments">
+                      <button
+                        type="button"
+                        className="oa-fscomments"
+                        aria-label={
+                          commentsButton.open > 0
+                            ? `Comments, ${commentsButton.open} open`
+                            : "Comments"
+                        }
+                        aria-expanded={commentsButton.expanded}
+                        onClick={commentsButton.onClick}
+                      >
+                        <MessageSquare
+                          className="oa-fsicon"
+                          aria-hidden="true"
+                        />
+                        {commentsButton.open > 0 && (
+                          <span className="oa-fscount">
+                            {commentsButton.open}
+                          </span>
+                        )}
+                      </button>
+                    </FsTip>
+                  )}
+                  {isEmbed() && artifact.comments === true && (
+                    <a
+                      className="oa-opencomment"
+                      href={viewerPath(artifact.id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open to comment
+                    </a>
+                  )}
+                  {slot}
+                </>
               }
-              properties={
-                design && !native && authed ? (
-                  <DesignProperties
+              gone={gone !== null}
+            />
+          )}
+          <div className="oa-vbody">
+            {isDoc && shown && (
+              <div className="oa-vmain">
+                <DocEditor
+                  artifactId={artifact.id}
+                  title={artifact.title}
+                  version={version}
+                  canEdit={docCanEdit}
+                  canComment={docCanComment}
+                  canMention={cmt.canMention && docCanComment}
+                  guest={cmt.guest}
+                  viewerId={meId ?? null}
+                  viewer={viewer}
+                  outsider={!authed || role === "guest"}
+                  suggestingEnabled={suggestingOn}
+                  docMode={effectiveDocMode}
+                  onAskPosted={
+                    commentsOn
+                      ? (threadId) => {
+                          openSurface.current();
+                          cmt.reveal(threadId);
+                        }
+                      : undefined
+                  }
+                  onDocRole={setDocRoomRole}
+                  onSuggestionsChange={handleSuggestionsChange}
+                  onSuggestionClick={onInlineSuggestionClick}
+                  suggestionActionsRef={suggestionActionsRef}
+                  onStatus={setDocStatus}
+                  onVersion={onDocVersion}
+                  onCurrentVersion={onDocCurrentVersion}
+                  onCommentSelection={
+                    cmt.canComment && commentsOn
+                      ? (quote) => {
+                          // #1100: the selection, quoted, in the whole-page
+                          // composer; the list opens wherever it lives.
+                          quoteToNote(artifact.id, quote);
+                          openSurface.current();
+                        }
+                      : undefined
+                  }
+                  fullActions={
+                    <>
+                      {/* Mounted only when the doc is full and the viewer is signed
+                        in: its hooks (hosted spaces, /me) never run for a
+                        non-doc or anonymous viewer. */}
+                      {authed && <FullDocNewDoc spaceOf={artifact.space?.id} />}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPanel(true, "versions")}
+                      >
+                        Version history
+                      </Button>
+                    </>
+                  }
+                  fresh={isFresh(artifact.id)}
+                  onRename={(title) =>
+                    renameDoc.mutate(
+                      { title },
+                      {
+                        onError: (e) =>
+                          toast({
+                            title:
+                              e instanceof ApiClientError
+                                ? e.message
+                                : "Couldn't rename",
+                            tone: "danger",
+                          }),
+                      },
+                    )
+                  }
+                />
+              </div>
+            )}
+            {!isDoc && native && canvasSource ? (
+              <div className="oa-vmain relative">
+                <DesignCanvas
+                  artifactId={artifact.id}
+                  commit={designCommit}
+                  propertyState={designState[0]}
+                  setPropertyState={designState[1]}
+                  source={canvasSource}
+                  native={native}
+                  imageBase={imageBase}
+                  selection={liveDesignSelection(selection, native)}
+                  onSelect={setSelection}
+                  cameras={designCameras}
+                  shown={shown}
+                  compact={compactDesign}
+                  commentsOpen={listShown}
+                  commentsDialogOpen={surface === "dialog" && dialogOpen}
+                  openComments={
+                    commentsOn ? () => openSurface.current() : undefined
+                  }
+                  properties={
+                    !chromeless && authed
+                      ? (creatingLayer, shapeSize) => (
+                          <DesignProperties
+                            shapeSize={shapeSize}
+                            creatingLayer={creatingLayer}
+                            id={artifact.id}
+                            version={version}
+                            editable={designMode === "current"}
+                            fixedVersion={explicitVersion}
+                            state={designState[0]}
+                            setState={designState[1]}
+                            replaceImage={selection.replaceImage}
+                            selectedArtboard={selection.artboard}
+                            commit={designCommit}
+                            selection={liveDesignSelection(selection, native)}
+                          />
+                        )
+                      : undefined
+                  }
+                  comments={cmt}
+                  version={canvasSource.version}
+                />
+              </div>
+            ) : !isDoc && design && snapshot.isPending ? (
+              <div className="oa-vmain" aria-busy="true" />
+            ) : !isDoc && !url && (content.current || content.error) ? (
+              <ErrorPanel onRetry={() => void content.refresh()} />
+            ) : null}
+            {!isDoc &&
+              !native &&
+              !(design && snapshot.isPending) &&
+              !url &&
+              !content.current &&
+              !content.error && (
+                <div className="oa-vmain" aria-busy="true">
+                  {loader}
+                </div>
+              )}
+            {!isDoc && url && !native && !(design && snapshot.isPending) && (
+              <div className="oa-vmain" aria-busy={ready ? undefined : true}>
+                {loader}
+                {renav && (
+                  <RenavNotice
+                    onReload={reload}
+                    onDismiss={() => setRenav(false)}
+                  />
+                )}
+                {slow && (
+                  <SlowNotice
+                    cpu={(cpu.hits ?? 0) > 0 || cpu.recent}
+                    reloads={reloads}
+                    admin={cpu.admin}
+                    paid={cpu.paid}
+                    onReload={reload}
+                    onDismiss={() => {
+                      dismissed.current = true;
+                      clearTimeout(slowTimer.current);
+                      setSlow(false);
+                    }}
+                  />
+                )}
+                {/* No src prop: the bridge sets it (loadArtifactFrame). */}
+                <iframe
+                  key={frame.key}
+                  ref={setEl}
+                  className="oa-vframe"
+                  data-painted={painted ? "" : undefined}
+                  hidden={(slides && readingSlides) || sourceMode}
+                  onLoad={onFrameLoad}
+                  title={artifact.title}
+                  sandbox={SANDBOX}
+                  referrerPolicy="no-referrer"
+                  allow="clipboard-write"
+                />
+                {sourceMode && baseCanInlineEdit && canSourceFormat && (
+                  <Suspense
+                    fallback={
+                      <div
+                        className="oa-src-loading"
+                        aria-busy="true"
+                        data-source-loading=""
+                      >
+                        Loading editor…
+                      </div>
+                    }
+                  >
+                    <LazyEditSourcePane
+                      artifactId={artifact.id}
+                      version={effectiveVersion}
+                      format={fmt}
+                      theme={theme}
+                      contentUrl={url}
+                      sandboxAttr={SANDBOX}
+                      getFileUrl={(p) =>
+                        R.versionFile(artifact.id, effectiveVersion, p)
+                      }
+                      files={sourceEdit.files}
+                      activePath={sourceEdit.activePath}
+                      loadedByPath={sourceEdit.loadedByPath}
+                      dirtyPaths={sourceEdit.dirtyPaths}
+                      hasLocalEdits={sourceEdit.hasLocalEdits}
+                      entryText={sourceEdit.entryText}
+                      editedCssFiles={sourceEdit.editedCssFiles}
+                      onSelectPath={sourceEdit.selectPath}
+                      onFileChange={sourceEdit.onFileChange}
+                      onSaveShortcut={() => void sourceEdit.flush()}
+                      onReloadFile={sourceEdit.reloadFile}
+                      onBackToInline={
+                        canDirectInlineFormat
+                          ? () => void exitSourceMode(true)
+                          : undefined
+                      }
+                      flushing={sourceEdit.flushing}
+                    />
+                  </Suspense>
+                )}
+                {commentsOn && <PinBeside frame={el} />}
+                <AskSlots
+                  frame={el}
+                  artifactId={artifact.id}
+                  store={askSlots}
+                  onWheel={scrollAskSlot}
+                  setSize={setAskSlotSize}
+                  enabled={authed}
+                />
+                {slides && !gone && (
+                  <SlidesControls
+                    key={`slides-${frame.key}`}
                     id={artifact.id}
                     version={version}
-                    editable={designMode === "current"}
-                    fixedVersion={explicitVersion}
-                    state={designState[0]}
-                    setState={designState[1]}
-                    commit={designCommit}
-                    selection={selection}
+                    loaded={loadedKey === frame.key && !renav}
+                    state={
+                      !renav && slideReport?.frame === el
+                        ? slideReport?.state
+                        : undefined
+                    }
+                    reading={readingSlides}
+                    setReading={setReadingSlides}
+                    send={sendSlideCommand}
+                    onInteract={touch}
+                    presenting={presentingSlides}
+                    onPresent={togglePresentation}
+                    canPresenter={
+                      can.edit && typeof BroadcastChannel !== "undefined"
+                    }
+                    onOpenPresenter={openPresenter}
+                    presenterError={presenterError}
                   />
-                ) : undefined
-              }
-              // #2486: between phones and wide windows the open count is on the tab, not in a band.
-              commentsCount={
-                surface === "panel" && commentsTab ? cmt.listedOpen : undefined
-              }
-              tab={tab}
-              usedCaps={usedCaps}
-              onTab={(t) => setPanel(true, t)}
-              onClose={() => setPanel(false)}
-              returnFocus={
-                native && tab === "properties"
-                  ? () =>
-                      rootRef.current?.querySelector<HTMLElement>(
-                        "[data-design-primary]",
-                      ) ??
-                      rootRef.current?.querySelector<HTMLElement>(
-                        "[data-artboard-select][aria-pressed=true]",
-                      )
-                  : undefined
-              }
+                )}
+                {slides && presentingSlides && slideBlank && (
+                  <div
+                    className="oa-slide-blank"
+                    data-color={slideBlank}
+                    role="img"
+                    aria-label={`${slideBlank} presentation screen`}
+                  />
+                )}
+              </div>
+            )}
+            {((effectiveCommentsOn &&
+              surface === "column" &&
+              columnShown &&
+              !panelOpen) ||
+              (panelOpen && (authed || commentsTab) && !chromeless)) && (
+              <CommentsResizer />
+            )}
+            {effectiveCommentsOn &&
+              surface === "column" &&
+              columnShown &&
+              !panelOpen && <CommentsColumn textFormat={textFormat} />}
+            {panelOpen && (authed || commentsTab) && !chromeless && (
+              <SidePanel
+                artifact={artifact}
+                version={version}
+                authed={authed}
+                comments={
+                  commentsTab ||
+                  (isDoc && suggestingOn && docSuggestions.length > 0) ? (
+                    <CompactComments value={surface === "panel"}>
+                      <CommentsBody textFormat={textFormat} />
+                    </CompactComments>
+                  ) : undefined
+                }
+                properties={
+                  design && !native && authed ? (
+                    <DesignProperties
+                      id={artifact.id}
+                      version={version}
+                      editable={designMode === "current"}
+                      fixedVersion={explicitVersion}
+                      state={designState[0]}
+                      setState={designState[1]}
+                      commit={designCommit}
+                      selection={selection}
+                    />
+                  ) : undefined
+                }
+                // #2486: between phones and wide windows the open count is on the tab, not in a band.
+                commentsCount={
+                  surface === "panel" &&
+                  (commentsTab ||
+                    (isDoc && suggestingOn && docSuggestions.length > 0))
+                    ? totalCommentsOpen
+                    : undefined
+                }
+                tab={tab}
+                usedCaps={usedCaps}
+                onTab={(t) => setPanel(true, t)}
+                onClose={() => setPanel(false)}
+                returnFocus={
+                  native && tab === "properties"
+                    ? () =>
+                        rootRef.current?.querySelector<HTMLElement>(
+                          "[data-design-primary]",
+                        ) ??
+                        rootRef.current?.querySelector<HTMLElement>(
+                          "[data-artboard-select][aria-pressed=true]",
+                        )
+                    : undefined
+                }
+              />
+            )}
+          </div>
+          {commentsOn && !listShown && <PinBar />}
+          {commentsOn &&
+            !chromeless &&
+            !panelOpen &&
+            !(surface === "dialog" && dialogOpen) && <SelectionBar />}
+          {effectiveCommentsOn && surface === "dialog" && dialogOpen && (
+            <CommentsDialog
+              textFormat={textFormat}
+              pinCard={pinCard}
+              pinReplies={pinReplies}
+              onClose={() => setDialogOpen(false)}
             />
           )}
         </div>
-        {commentsOn && !listShown && <PinBar />}
-        {commentsOn &&
-          !chromeless &&
-          !panelOpen &&
-          !(surface === "dialog" && dialogOpen) && <SelectionBar />}
-        {commentsOn && surface === "dialog" && dialogOpen && (
-          <CommentsDialog
-            textFormat={textFormat}
-            pinCard={pinCard}
-            pinReplies={pinReplies}
-            onClose={() => setDialogOpen(false)}
-          />
-        )}
-      </div>
+      </DocSuggestionsProvider>
     </CommentsProvider>
   );
 }
@@ -1464,10 +2393,10 @@ export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
   return <ArtifactShell key={props.id} {...props} />;
 }
 
-/** A menu or dialog is open, or a comment is being written or edited (the side panel doesn't count: it sits beside the frame). */
+/** A menu or dialog is open, or a comment/inline edit is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing]',
+    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
   ) !== null;
 
 function ArtifactShell({
@@ -1512,6 +2441,19 @@ function ArtifactShell({
   const lastScroll = useRef<ScrollPos | null>(null);
   const shownRef = useRef<number | undefined>(undefined);
   const nativeLayer = useRef<number | undefined>(undefined);
+  const [inlineSaveInFlight, setInlineSaveInFlight] = useState(false);
+  const inlineSaveCountRef = useRef(0);
+  const inlineBusyRef = useRef({
+    active: false,
+    flushing: false,
+    saving: false,
+  });
+  const setInlineEditBusy = useCallback(
+    (next: { active: boolean; flushing: boolean; saving: boolean }) => {
+      inlineBusyRef.current = next;
+    },
+    [],
+  );
   const live = useLiveVersions({
     id,
     data,
@@ -1519,14 +2461,45 @@ function ArtifactShell({
     chromeless,
     embed,
     doc: data ? isDocArtifact(data) : false,
+    inlineSaveInFlight,
     frame: () =>
       frames.current.get(shownRef.current ?? -1) ?? {
         hello: false,
         touched: true,
         engaged: false,
       },
-    chromeOpen,
+    chromeOpen: () =>
+      chromeOpen() ||
+      inlineBusyRef.current.active ||
+      inlineBusyRef.current.flushing ||
+      inlineBusyRef.current.saving ||
+      inlineSaveCountRef.current > 0,
   });
+  const shellUnmountedRef = useRef(false);
+  useEffect(() => {
+    shellUnmountedRef.current = false;
+    return () => {
+      shellUnmountedRef.current = true;
+    };
+  }, []);
+  const beginInlineSave = useCallback(() => {
+    inlineSaveCountRef.current += 1;
+    if (!shellUnmountedRef.current) setInlineSaveInFlight(true);
+    let ended = false;
+    const releaseLocal = () => {
+      if (ended) return;
+      ended = true;
+      inlineSaveCountRef.current = Math.max(0, inlineSaveCountRef.current - 1);
+      if (inlineSaveCountRef.current === 0 && !shellUnmountedRef.current) {
+        setInlineSaveInFlight(false);
+      }
+    };
+    const endLive = live.beginInlineSave(releaseLocal);
+    return () => {
+      releaseLocal();
+      endLive();
+    };
+  }, [live.beginInlineSave]);
 
   const status = q.error instanceof ApiClientError ? q.error.status : null;
   // A 404 or 403 after the artifact was on screen is the gone state, not a
@@ -1666,6 +2639,10 @@ function ArtifactShell({
               }
               onAccessLost={live.check}
               onUndelete={live.undelete}
+              onInlineSaveStart={beginInlineSave}
+              onInlineEditBusy={shown ? setInlineEditBusy : undefined}
+              onInlineSavedVersion={live.recordInlineVersion}
+              onInlineReloadLatest={live.jumpToLatest}
             />
           </div>
         );

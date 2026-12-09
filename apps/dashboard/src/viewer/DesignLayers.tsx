@@ -66,7 +66,7 @@ export function DesignLayers({
           const handle = reorderHandle?.(layer.id);
           return (
             <li key={layer.id}>
-              <div className="flex items-center">
+              <div className="flex min-w-0 items-center">
                 <Button
                   type="button"
                   size="sm"
@@ -75,7 +75,7 @@ export function DesignLayers({
                   }
                   data-design-layer-row={layer.id}
                   aria-pressed={selectedIds.includes(layer.id)}
-                  className="w-full min-w-0 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+                  className="min-w-0 flex-1 justify-between aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
                   onClick={(event) => select(layer.id, event.shiftKey)}
                 >
                   <span className="truncate">

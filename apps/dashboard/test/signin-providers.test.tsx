@@ -168,7 +168,7 @@ describe("Provider error banners and Apple private relay (#3087)", () => {
   it("Apple Hide My Email private relay: shows relay notice, accepts real email, and sends { link: true, email }", async () => {
     const posts = calls("POST");
     mountHosted(
-      "/sign-in?error=needs_code&link=1&relay=1&next=%2Fa%2FX1",
+      "/sign-in?link=1&next=%2Fa%2FX1&relay=1",
       {
         providers: ["google", "apple", "email"],
       },

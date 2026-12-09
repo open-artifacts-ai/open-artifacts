@@ -50,7 +50,7 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
-import type { RuntimeFlags } from "../flags.js";
+import { INBOX_SEARCH_V2_FLAG, type RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import type { SignInMethod } from "../hosted/auth.js";
@@ -60,6 +60,14 @@ import {
   spaceNameReserved,
 } from "../hosted/spaces.js";
 import { newId, newPat } from "../ids.js";
+import {
+  INBOX_SAVED_FILTER_POSITION_MAX,
+  INBOX_SAVED_FILTERS_MAX,
+  InboxBulkBodySchema,
+  type InboxSavedFilter,
+  InboxSavedFilterCreateBodySchema,
+  InboxSavedFilterPatchBodySchema,
+} from "../inbox-triage.js";
 import {
   INLINE_TOO_LARGE_MESSAGE,
   LIMITS,
@@ -95,6 +103,7 @@ import {
   OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  type SearchHit,
   SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
@@ -110,6 +119,12 @@ import {
   type UserRef,
   type VersionInfo,
 } from "../schemas.js";
+import {
+  type PresenterNotes,
+  SLIDES_LIMITS,
+  SLIDES_MANIFEST_PATH,
+  SlidesManifestSchema,
+} from "../slides.js";
 import {
   bytesHead,
   checkEntry,
@@ -283,6 +298,7 @@ const typeOf = (path: string) =>
   TYPES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "text/plain";
 const DEFAULT_ENTRY = {
   html: "index.html",
+  slides: "index.html",
   markdown: "document.md",
   code: "file.txt",
   pdf: "document.pdf",
@@ -303,6 +319,66 @@ const DEFAULT_ENTRY = {
 function formatRefusal(
   input: z.infer<typeof PublishInputSchema>,
 ): Response | null {
+  if (
+    input.format === "slides" &&
+    (input.files || input.content !== undefined)
+  ) {
+    if (!input.files || input.entry === undefined)
+      return err(
+        "bad_request",
+        "Slides require files and an explicit .html entry.",
+        {
+          path: "entry",
+          reason: "slides_entry_required",
+        },
+      );
+    const manifest = input.files[SLIDES_MANIFEST_PATH];
+    if (manifest === undefined)
+      return err("bad_request", "Include slides.json at the bundle root.", {
+        path: SLIDES_MANIFEST_PATH,
+        reason: "missing_slides_manifest",
+      });
+    // The mock retains only inline bytes, so staged manifests pass through.
+    if (typeof manifest === "string") {
+      if (
+        new TextEncoder().encode(manifest).length > SLIDES_LIMITS.manifestBytes
+      )
+        return err("too_large", "slides.json exceeds 64 KiB.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "too_large",
+        });
+      let value: unknown;
+      try {
+        value = JSON.parse(manifest);
+      } catch {
+        /* schema handles missing data */
+      }
+      const parsed = SlidesManifestSchema.safeParse(value);
+      if (!parsed.success)
+        return err("bad_request", "Fix slides.json and publish again.", {
+          path: SLIDES_MANIFEST_PATH,
+          reason: "invalid_slides_manifest",
+        });
+      const slideIds = new Set(parsed.data.slides.map((slide) => slide.id));
+      for (const id of Object.keys(input.presenterNotes ?? {}))
+        if (!slideIds.has(id))
+          return err(
+            "bad_request",
+            `Speaker note "${id}" has no matching slide ID in slides.json.`,
+            { path: "presenterNotes", reason: "unknown_slide" },
+          );
+      for (const path of parsed.data.assets)
+        if (!Object.hasOwn(input.files, path))
+          return err(
+            "bad_request",
+            `slides.json lists a missing asset "${path}".`,
+            {
+              path,
+              reason: "missing_slides_asset",
+            },
+          );
+    }
+  }
   let entry: string;
   let src: string | { base64: string } | { uploadId: string } | undefined;
   if (input.content !== undefined) {
@@ -498,6 +574,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (esigningFlagOn) {
     (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
   }
+  const inboxSearchV2On = () =>
+    Boolean(
+      (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
+    );
+  let inboxSavedFilters: InboxSavedFilter[] = [];
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -542,6 +623,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         for (const v of versions[a.id] ?? []) v.format = opts.commentPins;
       }
   const files = new Map(Object.entries(f.files));
+  const presenterNotes = new Map<string, PresenterNotes>();
   const shares = f.shares;
   // ?mock=welcome is a fresh instance: nobody invited yet, and no agent token
   // until the connect tick is on (#2478).
@@ -839,6 +921,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       restoredFrom?: number;
       /** #1100: how a doc version was saved. */
       docSave?: VersionInfo["docSave"];
+      notes?: PresenterNotes;
     },
   ): Response => {
     const list = versions[a.id] ?? [];
@@ -859,6 +942,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       contentHash: fakeHash(version, v.entry),
       ...(v.docSave ? { docSave: v.docSave } : {}),
     });
+    if (v.format === "slides")
+      presenterNotes.set(`${a.id}/${version}`, v.notes ?? {});
     a.format = v.format;
     for (const [p, b] of v.bodies) files.set(`${a.id}/${version}/${p}`, b);
     a.currentVersion = version;
@@ -918,6 +1003,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       entry,
       language: input.language ?? null,
       format: a.format,
+      notes: input.presenterNotes,
       bodies,
       list: [...bodies].map(([path, b]) => ({
         path,
@@ -941,7 +1027,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     f.agentVias[a.id]?.includes(via) === true &&
     (via.startsWith("t:") || clients.some((c) => `g:${c.grantId}` === via));
   const matches = (a: ArtifactSummary, q: URLSearchParams) => {
-    const needle = (q.get("q") ?? "").toLowerCase();
+    const needle = (q.get("q") ?? "").trim().toLowerCase();
     const scope = q.get("scope") ?? "all";
     const owner = q.get("owner");
     const via = q.get("agentVia");
@@ -1010,6 +1096,25 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     return i < 0
       ? null
       : `${text.slice(0, i)}${SNIPPET_MARK.open}${text.slice(i, i + needle.length)}${SNIPPET_MARK.close}${text.slice(i + needle.length)}`;
+  };
+  const toSearchHit = (
+    a: ArtifactSummary,
+    req: Request,
+    needle: string,
+  ): SearchHit => {
+    const base = withShareCount(a, req);
+    const refs = opts.flags?.["folders.enabled"]
+      ? folders.folderRefsFor(a.id)
+      : null;
+    return {
+      ...base,
+      ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
+      snippet: !needle
+        ? ""
+        : (mark(a.description ?? "", needle) ??
+          mark(a.title, needle) ??
+          a.title),
+    };
   };
   const byId = <T>(list: T[], key: (x: T) => string, id: unknown): number =>
     list.findIndex((x) => key(x) === id);
@@ -1200,6 +1305,87 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
+    http.get(`*${R.inboxFilters}`, () => {
+      if (!inboxSearchV2On()) return notFound();
+      const sorted = [...inboxSavedFilters].sort((a, b) =>
+        a.position !== b.position
+          ? a.position - b.position
+          : a.createdAt !== b.createdAt
+            ? a.createdAt < b.createdAt
+              ? -1
+              : 1
+            : a.id.localeCompare(b.id),
+      );
+      return HttpResponse.json({ filters: sorted });
+    }),
+    http.post(`*${R.inboxFilters}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxSavedFilterCreateBodySchema);
+      if (r.error) return r.error;
+      if (inboxSavedFilters.length >= INBOX_SAVED_FILTERS_MAX) {
+        return err(
+          "conflict",
+          `Maximum of ${INBOX_SAVED_FILTERS_MAX} saved filters reached`,
+          { reason: "filter_limit", limit: INBOX_SAVED_FILTERS_MAX },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const maxPos = inboxSavedFilters.reduce(
+        (m, f) => Math.max(m, f.position),
+        -1,
+      );
+      const created: InboxSavedFilter = {
+        id: newId(),
+        name: r.data.name,
+        query: r.data.query,
+        position:
+          r.data.position ??
+          Math.min(maxPos + 1, INBOX_SAVED_FILTER_POSITION_MAX),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      inboxSavedFilters.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+    http.patch("*/api/v1/me/inbox/filters/:id", async ({ params, request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const idx = inboxSavedFilters.findIndex((f) => f.id === id);
+      if (idx === -1) return notFound();
+      const r = await body(request, InboxSavedFilterPatchBodySchema);
+      if (r.error) return r.error;
+      const cur = inboxSavedFilters[idx] as InboxSavedFilter;
+      const updated: InboxSavedFilter = {
+        ...cur,
+        ...(r.data.name !== undefined ? { name: r.data.name } : {}),
+        ...(r.data.query !== undefined ? { query: r.data.query } : {}),
+        ...(r.data.position !== undefined ? { position: r.data.position } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      inboxSavedFilters[idx] = updated;
+      return HttpResponse.json(updated);
+    }),
+    http.delete("*/api/v1/me/inbox/filters/:id", ({ params }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const prevLen = inboxSavedFilters.length;
+      inboxSavedFilters = inboxSavedFilters.filter((f) => f.id !== id);
+      if (inboxSavedFilters.length === prevLen) return notFound();
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post(`*${R.inboxBulk}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxBulkBodySchema);
+      if (r.error) return r.error;
+      const count = r.data.itemIds?.length ?? 1;
+      return HttpResponse.json({
+        ok: true,
+        action: r.data.action,
+        updated: count,
+        skipped: 0,
+      });
+    }),
     // #3087 slice 7: the caller's own sign-in methods.
     http.get(`*${R.meSignInMethods}`, () =>
       HttpResponse.json({ methods: signInMethods }),
@@ -1552,31 +1738,62 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
-      // #1499: one folder's direct children, folders then pages.
-      if (p.data.folderId !== undefined)
+      // #1499, #4198: with non-empty `q`, search the folder's whole live subtree;
+      // without `q`, list the folder's direct children (folders then pages).
+      if (p.data.folderId !== undefined) {
+        const needle = p.data.q?.trim() ?? "";
+        if (needle) {
+          const inFolder = folders.subtreePages(
+            p.data.folderId,
+            q.get("spaceId") ?? undefined,
+          );
+          if (inFolder instanceof Response) return inFolder;
+          const criteria = withScope(q, "all");
+          const rows = artifacts
+            .filter(
+              (a) =>
+                !h?.hidden(a.id) && inFolder.has(a.id) && matches(a, criteria),
+            )
+            .map((a) => toSearchHit(a, request, needle));
+          return paginate(rows, q);
+        }
         return folders.list(
           p.data.folderId,
           request,
           q.get("spaceId") ?? undefined,
         );
+      }
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
-      return paginate(
-        artifacts
-          .filter((a) => !h?.hidden(a.id))
-          .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
-          .filter((a) => !inSpace || matches(a, withScope(q, "all")))
-          .filter(
-            (a) =>
-              p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
-          )
-          .map((a) => {
-            const asksForYou = commentMock.asksForYou(a.id);
-            const item = withShareCount(a, request);
-            return asksForYou > 0 ? { ...item, asksForYou } : item;
-          }),
-        q,
-      );
+      const rows = artifacts
+        .filter((a) => !h?.hidden(a.id))
+        .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
+        .filter((a) => !inSpace || matches(a, withScope(q, "all")))
+        .filter(
+          (a) =>
+            p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
+        )
+        .map((a) => {
+          const asksForYou = commentMock.asksForYou(a.id);
+          const item = withShareCount(a, request);
+          return asksForYou > 0 ? { ...item, asksForYou } : item;
+        });
+      if (p.data.sort === "created") {
+        rows.sort(
+          (a, b) =>
+            Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+            (b.id < a.id ? -1 : b.id > a.id ? 1 : 0),
+        );
+      } else if (p.data.sort === "title") {
+        const low = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+        rows.sort((a, b) => {
+          const al = low(a.title);
+          const bl = low(b.title);
+          if (al !== bl) return al < bl ? -1 : 1;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+      }
+      return paginate(rows, q);
     }),
     http.post("*/api/v1/artifacts", async ({ request }) => {
       const r = await body(request, PublishInputSchema);
@@ -2168,6 +2385,22 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : notFound();
       }),
     ),
+    http.get(
+      `${A}/versions/:v/presenter-notes`,
+      withArt((a, { params, request }) => {
+        if (isAnon(request)) return notFound();
+        const version = Number(params.v);
+        if (
+          !(versions[a.id] ?? []).some(
+            (entry) => entry.version === version && entry.format === "slides",
+          )
+        )
+          return notFound();
+        return HttpResponse.json({
+          notes: presenterNotes.get(`${a.id}/${version}`) ?? {},
+        });
+      }, "write"),
+    ),
     http.post(
       `${A}/versions/:v/restore`,
       withArt((a, { params }) => {
@@ -2186,6 +2419,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           list: structuredClone(src.files),
           bodies,
           restoredFrom: src.version,
+          notes: presenterNotes.get(`${a.id}/${src.version}`),
         });
       }, "write"),
     ),
@@ -2442,14 +2676,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             (!inScope || inScope(a.space)) &&
             matches(a, criteria),
         )
-        .map((a) => ({
-          ...withShareCount(a, request),
-          snippet: !needle
-            ? ""
-            : (mark(a.description ?? "", needle) ??
-              mark(a.title, needle) ??
-              a.title),
-        }));
+        .map((a) => toSearchHit(a, request, needle));
       if (!needle || filters.sort === "updated")
         hits.sort(
           (a, b) =>

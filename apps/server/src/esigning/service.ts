@@ -1,18 +1,32 @@
 import { normalizeEmail } from "@oa/auth-core";
-import { type AuthMethod, type Member, newId } from "@oa/shared";
+import {
+  type AuthMethod,
+  type CreateSignatureRequestInput,
+  type Member,
+  newId,
+} from "@oa/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { authorize, type Caller, callerOf } from "../auth/authz.js";
+import {
+  authorize,
+  type Caller,
+  callerOf,
+  isInteractiveAuthMethod,
+} from "../auth/authz.js";
 import { getDb } from "../db/client.js";
 import {
   signatureEvents,
   signatureParties,
   signatureRequests,
 } from "../db/schema.js";
+import { emailEnabled } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { authorizePage, type RequestCaller } from "../page-reads/index.js";
-import { listVersions, readVersionFile } from "../services/artifacts.js";
+import {
+  buildSignatureRequestCreateStmts,
+  readVersionSnapshotForSigning,
+} from "../page-reads/index.js";
+import { dispatchCompletion } from "./delivery.js";
 import {
   canonicalJson,
   loadSigningKeyset,
@@ -24,25 +38,10 @@ export const CERTIFICATE_SCHEMA_VERSION = "oa-esign-cert-v1";
 
 const enc = new TextEncoder();
 
-const PartyInputSchema = z.object({
-  name: z.string().trim().min(1).max(200),
-  email: z.string().trim().email().max(320),
-  role: z.string().trim().min(1).max(80).default("signer"),
-  org: z.string().trim().max(200).nullable().optional(),
-});
-
-export const CreateSignatureRequestSchema = z.object({
-  version: z.number().int().min(1).optional(),
-  title: z.string().trim().min(1).max(300).optional(),
-  message: z.string().trim().max(4000).nullable().optional(),
-  consentTextVersion: z.string().trim().min(1).max(80).optional(),
-  supersedesRequestId: z.string().trim().min(1).max(64).optional(),
-  parties: z.array(PartyInputSchema).min(1).max(25),
-});
-
-export type CreateSignatureRequestInput = z.infer<
-  typeof CreateSignatureRequestSchema
->;
+export {
+  type CreateSignatureRequestInput,
+  CreateSignatureRequestSchema,
+} from "@oa/shared";
 
 export const SignRequestSchema = z.object({
   consentAccepted: z.literal(true),
@@ -137,57 +136,29 @@ export interface ManifestFileEntry {
  */
 async function computeVersionContentHash(
   env: Env,
-  caller: RequestCaller,
+  caller: Caller,
   artifactId: string,
   requestedVersion?: number,
 ): Promise<{
   version: number;
+  manifestJson: string;
   contentHash: string;
   files: ManifestFileEntry[];
 }> {
-  const versions = await listVersions(
+  const snapshot = await readVersionSnapshotForSigning(
     env,
     caller,
     artifactId,
-    requestedVersion !== undefined ? requestedVersion + 1 : undefined,
+    requestedVersion,
   );
-  const target =
-    requestedVersion !== undefined
-      ? versions.find((v) => v.version === requestedVersion)
-      : versions[0];
-  if (!target) {
-    throw new ApiError("not_found", "Artifact version not found");
-  }
-
-  const sortedFiles = [...target.files].sort((a, b) =>
-    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-  );
-  if (sortedFiles.length === 0) {
-    throw new ApiError("bad_request", "Artifact version has no files to sign");
-  }
-
-  const manifestFiles: ManifestFileEntry[] = [];
-  for (const file of sortedFiles) {
-    const { body } = await readVersionFile(
-      env,
-      caller,
-      artifactId,
-      target.version,
-      file.path,
-    );
-    const bytes = new Uint8Array(await body.arrayBuffer());
-    manifestFiles.push({
-      path: file.path,
-      sha256: await sha256Hex(bytes),
-      bytes: bytes.byteLength,
-    });
-  }
+  const manifestFiles: ManifestFileEntry[] = snapshot.files;
 
   if (manifestFiles.length === 1) {
     const only = manifestFiles[0];
     if (!only) throw new ApiError("not_found", "Artifact version file missing");
     return {
-      version: target.version,
+      version: snapshot.version,
+      manifestJson: snapshot.manifestJson,
       contentHash: only.sha256,
       files: manifestFiles,
     };
@@ -198,7 +169,8 @@ async function computeVersionContentHash(
     files: manifestFiles,
   });
   return {
-    version: target.version,
+    version: snapshot.version,
+    manifestJson: snapshot.manifestJson,
     contentHash: await sha256Hex(enc.encode(manifestJson)),
     files: manifestFiles,
   };
@@ -311,13 +283,17 @@ async function loadRequestWithParties(
 
 export async function createSignatureRequest(
   env: Env,
-  who: RequestCaller,
+  user: Member,
   artifactId: string,
   input: CreateSignatureRequestInput,
+  confirmation?: (binding: {
+    requestId: string;
+    version: number;
+    contentHash: string;
+  }) => Promise<{ threadId: string; commentId: string }>,
 ): Promise<SignatureRequestDto> {
-  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
-  const { artifact } = await authorizePage(env, who, artifactId, "publish");
-  const user = who.user;
+  const who = callerOf(user);
+  const { artifact } = await authorize(env, who, artifactId, "publish");
 
   // Deduplicate and normalize party emails.
   const seenEmails = new Set<string>();
@@ -342,12 +318,8 @@ export async function createSignatureRequest(
     };
   });
 
-  const { version, contentHash, files } = await computeVersionContentHash(
-    env,
-    who,
-    artifactId,
-    input.version,
-  );
+  const { version, manifestJson, contentHash, files } =
+    await computeVersionContentHash(env, who, artifactId, input.version);
 
   const db = getDb(env);
   const now = Date.now();
@@ -394,81 +366,24 @@ export async function createSignatureRequest(
   const consentTextVersion =
     input.consentTextVersion ?? DEFAULT_CONSENT_TEXT_VERSION;
 
-  const stmts: D1PreparedStatement[] = [];
-
-  if (supersedesId) {
-    stmts.push(
-      env.DB.prepare(
-        `UPDATE signature_requests
-         SET status = 'superseded', updated_at = ?1
-         WHERE id = ?2
-           AND artifact_id = ?3
-           AND status IN ('pending', 'declined', 'withdrawn')`,
-      ).bind(now, supersedesId, artifactId),
-      env.DB.prepare(
-        `INSERT INTO signature_requests (
-          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
-          title, message, consent_text_version, certificate_json, certificate_sig,
-          certificate_kid, created_at, completed_at, updated_at
-        )
-        SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, NULL, ?10
-        WHERE EXISTS (
-          SELECT 1 FROM signature_requests
-          WHERE id = ?6 AND artifact_id = ?2 AND status = 'superseded'
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM signature_requests WHERE supersedes_id = ?6
-        )`,
-      ).bind(
-        requestId,
-        artifactId,
-        user.id,
-        version,
-        contentHash,
-        supersedesId,
-        title,
-        message,
-        consentTextVersion,
-        now,
-      ),
-      env.DB.prepare(
-        `INSERT INTO signature_events (
-          id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-        )
-        SELECT ?1, ?2, NULL, 'request.superseded', ?3, 'user', ?4, ?5
-        WHERE EXISTS (
-          SELECT 1 FROM signature_requests WHERE id = ?6
-        )`,
-      ).bind(
-        newId(),
-        supersedesId,
-        user.id,
-        JSON.stringify({ supersededBy: requestId, newVersion: version }),
-        now,
-        requestId,
-      ),
-    );
-  } else {
-    stmts.push(
-      env.DB.prepare(
-        `INSERT INTO signature_requests (
-          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
-          title, message, consent_text_version, certificate_json, certificate_sig,
-          certificate_kid, created_at, completed_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?7, ?8, NULL, NULL, NULL, ?9, NULL, ?9)`,
-      ).bind(
-        requestId,
-        artifactId,
-        user.id,
-        version,
-        contentHash,
-        title,
-        message,
-        consentTextVersion,
-        now,
-      ),
-    );
-  }
+  const {
+    stmts: createStmts,
+    insertIndex,
+    supersedeUpdateIndex,
+  } = buildSignatureRequestCreateStmts(env.DB, {
+    requestId,
+    artifactId,
+    ownerId: user.id,
+    version,
+    contentHash,
+    manifestJson,
+    supersedesId,
+    title,
+    message,
+    consentTextVersion,
+    now,
+  });
+  const stmts: D1PreparedStatement[] = [...createStmts];
 
   for (const p of normalizedParties) {
     stmts.push(
@@ -508,6 +423,24 @@ export async function createSignatureRequest(
     ),
   );
 
+  if (confirmation) {
+    const card = await confirmation({ requestId, version, contentHash });
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO signature_events (id, request_id, event_type, actor_id, actor_kind, metadata_json, created_at)
+       SELECT ?, ?, 'request.confirmation_requested', ?, 'system', ?, ?
+       WHERE EXISTS (SELECT 1 FROM signature_requests WHERE id = ?)`,
+      ).bind(
+        card.commentId,
+        requestId,
+        user.id,
+        JSON.stringify({ threadId: card.threadId }),
+        now,
+        requestId,
+      ),
+    );
+  }
+
   let batchResults: D1Result[];
   try {
     batchResults = await env.DB.batch(stmts);
@@ -525,32 +458,60 @@ export async function createSignatureRequest(
     throw err;
   }
 
-  if (supersedesId) {
-    const updateRes = batchResults[0];
-    const insertRes = batchResults[1];
+  const insertRes = batchResults[insertIndex];
+  if (supersedeUpdateIndex !== null) {
+    const updateRes = batchResults[supersedeUpdateIndex];
     if (!updateRes?.meta.changes || !insertRes?.meta.changes) {
       throw new ApiError(
         "conflict",
-        "Prior signature request can no longer be superseded",
+        "Prior signature request can no longer be superseded or the artifact version changed",
       );
     }
+  } else if (!insertRes?.meta.changes) {
+    throw new ApiError(
+      "conflict",
+      "Artifact version content changed while creating the signature request. Retry.",
+    );
   }
 
   const loaded = await loadRequestWithParties(env, artifactId, requestId);
   return toRequestDto(loaded.request, loaded.parties);
 }
 
+export async function readSignatureRequest(
+  env: Env,
+  caller: Caller,
+  artifactId: string,
+  requestId: string,
+) {
+  await authorize(env, caller, artifactId, "view");
+  const { request, parties } = await loadRequestWithParties(
+    env,
+    artifactId,
+    requestId,
+  );
+  return toRequestDto(request, parties);
+}
+
 export async function listSignatureRequests(
   env: Env,
   caller: Caller,
   artifactId: string,
+  version?: number,
 ): Promise<{ requests: SignatureRequestDto[] }> {
   await authorize(env, caller, artifactId, "view");
   const db = getDb(env);
   const requests = await db
     .select()
     .from(signatureRequests)
-    .where(eq(signatureRequests.artifactId, artifactId))
+    .where(
+      and(
+        eq(signatureRequests.artifactId, artifactId),
+        version === undefined
+          ? undefined
+          : eq(signatureRequests.version, version),
+      ),
+    )
     .orderBy(desc(signatureRequests.createdAt), desc(signatureRequests.id));
 
   if (requests.length === 0) return { requests: [] };
@@ -608,24 +569,59 @@ export async function getSignatureCertificate(
   };
 }
 
+async function requireConfirmedInvitation(env: Env, requestId: string) {
+  const awaitingConfirmation = await env.DB.prepare(
+    `SELECT 1 FROM signature_events WHERE request_id = ?1
+     AND event_type = 'request.confirmation_requested'
+     AND NOT EXISTS (SELECT 1 FROM signature_events WHERE request_id = ?1 AND event_type = 'request.confirmed')`,
+  )
+    .bind(requestId)
+    .first();
+  if (awaitingConfirmation)
+    throw new ApiError("conflict", "The invitation has not been confirmed.");
+}
+
 export async function signSignatureRequest(
   env: Env,
-  who: RequestCaller,
+  user: Member,
   authMethod: AuthMethod,
   artifactId: string,
   requestId: string,
   input: SignRequestInput,
   clientMeta: { ip?: string | null; userAgent?: string | null },
 ): Promise<{ request: SignatureRequestDto; completed: boolean }> {
-  if (who.kind !== "user") throw new ApiError("unauthorized", "Login required");
-  await authorizePage(env, who, artifactId, "view");
-  const user = who.user;
+  if (!isInteractiveAuthMethod(authMethod)) {
+    throw new ApiError(
+      "human_session_required",
+      "Signing requires an interactive human browser session.",
+    );
+  }
+  const who = callerOf(user);
+  await authorize(env, who, artifactId, "view");
 
   const { request, parties } = await loadRequestWithParties(
     env,
     artifactId,
     requestId,
   );
+  // The document stays sealed when a transport or render fails. A signed
+  // party can retry delivery through the same interactive POST. Per-party
+  // claims skip recipients who already received their copy.
+  if (
+    request.status === "completed" &&
+    emailEnabled(env) &&
+    parties.some(
+      (p) => p.status === "signed" && p.email === normalizeEmail(user.email),
+    ) &&
+    (await env.DB.prepare(
+      "SELECT 1 FROM signature_events WHERE request_id = ? AND event_type = 'request.completed' AND json_extract(metadata_json, '$.deliverCopies') = 1",
+    )
+      .bind(requestId)
+      .first())
+  ) {
+    const dto = toRequestDto(request, parties);
+    return deliverSealedRequest(env, user, dto);
+  }
   if (request.status !== "pending") {
     throw new ApiError(
       "conflict",
@@ -641,6 +637,8 @@ export async function signSignatureRequest(
       "Your email address is not an invited signer on this signature request",
     );
   }
+
+  await requireConfirmedInvitation(env, requestId);
 
   // Validate & load signing keyset BEFORE mutating DB so a missing/bad SIGNING_KEYS_JSON
   // can never leave a request wedged with all parties signed and no certificate.
@@ -833,7 +831,11 @@ export async function signSignatureRequest(
       ).bind(
         newId(),
         requestId,
-        JSON.stringify({ kid: sealed.kid, alg: "EdDSA" }),
+        JSON.stringify({
+          kid: sealed.kid,
+          alg: "EdDSA",
+          deliverCopies: emailEnabled(env),
+        }),
         completedAt,
         sealed.signature,
       ),
@@ -851,10 +853,31 @@ export async function signSignatureRequest(
   }
 
   const final = await loadRequestWithParties(env, artifactId, requestId);
-  return {
-    request: toRequestDto(final.request, final.parties),
-    completed: completed || final.request.status === "completed",
-  };
+  const dto = toRequestDto(final.request, final.parties);
+  if (completed && emailEnabled(env))
+    return deliverSealedRequest(env, user, dto);
+  return { request: dto, completed: final.request.status === "completed" };
+}
+
+async function deliverSealedRequest(
+  env: Env,
+  user: Member,
+  request: SignatureRequestDto,
+) {
+  const certificate = await getSignatureCertificate(
+    env,
+    callerOf(user),
+    request.artifactId,
+    request.id,
+  );
+  const delivery = await dispatchCompletion(env, user, request, certificate);
+  if (delivery.failed || delivery.limited) {
+    throw new ApiError(
+      "storage_unavailable",
+      "The signature request is complete. Email delivery failed. Retry to deliver the remaining copies.",
+    );
+  }
+  return { request, completed: true };
 }
 
 export async function declineSignatureRequest(
@@ -865,6 +888,11 @@ export async function declineSignatureRequest(
   requestId: string,
   input: DeclineRequestInput,
 ): Promise<{ request: SignatureRequestDto }> {
+  if (!isInteractiveAuthMethod(authMethod))
+    throw new ApiError(
+      "human_session_required",
+      "Declining requires an interactive human browser session.",
+    );
   const who = callerOf(user);
   await authorize(env, who, artifactId, "view");
 
@@ -888,6 +916,7 @@ export async function declineSignatureRequest(
       "Your email address is not an invited signer on this signature request",
     );
   }
+  await requireConfirmedInvitation(env, requestId);
   if (party.status !== "pending") {
     throw new ApiError(
       "conflict",
@@ -972,10 +1001,15 @@ export async function withdrawSignatureRequest(
   requestId: string,
 ): Promise<{ request: SignatureRequestDto }> {
   const who = callerOf(user);
-  // Owner-only authority on the artifact.
-  await authorize(env, who, artifactId, "delete");
+  await authorize(env, who, artifactId, "publish");
 
-  const { request } = await loadRequestWithParties(env, artifactId, requestId);
+  const { request, parties } = await loadRequestWithParties(
+    env,
+    artifactId,
+    requestId,
+  );
+  if (request.status === "withdrawn")
+    return { request: toRequestDto(request, parties) };
   if (request.status !== "pending") {
     throw new ApiError(
       "conflict",
@@ -984,7 +1018,7 @@ export async function withdrawSignatureRequest(
   }
 
   const now = Date.now();
-  const [reqRes] = await env.DB.batch([
+  await env.DB.batch([
     env.DB.prepare(
       `UPDATE signature_requests
        SET status = 'withdrawn', updated_at = ?1
@@ -1006,10 +1040,10 @@ export async function withdrawSignatureRequest(
     ).bind(newId(), requestId, user.id, now),
   ]);
 
-  if (!reqRes?.meta.changes) {
+  const final = await loadRequestWithParties(env, artifactId, requestId);
+  if (final.request.status !== "withdrawn") {
     throw new ApiError("conflict", "Signature request is no longer pending");
   }
 
-  const final = await loadRequestWithParties(env, artifactId, requestId);
   return { request: toRequestDto(final.request, final.parties) };
 }

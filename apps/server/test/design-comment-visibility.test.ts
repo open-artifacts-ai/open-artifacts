@@ -1,12 +1,24 @@
-import { env } from "cloudflare:workers";
+import { env as baseEnv } from "cloudflare:workers";
 import { type CommentThread, DesignCommitSchema, R } from "@oa/shared";
 import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
 import { checkAnchor } from "../src/services/comments.js";
-import { api, login } from "./helpers.js";
-import { callWorker, close, connect, MCP_URL, tool } from "./mcp-helpers.js";
+import { api as baseApi, login } from "./helpers.js";
+import {
+  connect as baseConnect,
+  callWorker,
+  close,
+  MCP_URL,
+  tool,
+} from "./mcp-helpers.js";
 
+const env = { ...baseEnv, FLAG_OVERRIDES: "design.enabled=true" } as Env;
+const api: typeof baseApi = (a, path, auth, init = {}, e = env) =>
+  baseApi(a, path, auth, init, e);
+const connect: typeof baseConnect = (token, opts = {}) =>
+  baseConnect(token, { env, ...opts });
 const app = createApp();
 
 it("Design inspect shares list_comments masking and ask-answer agent visibility", async () => {

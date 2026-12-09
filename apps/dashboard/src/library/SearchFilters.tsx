@@ -8,7 +8,6 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@oa/ui/shadcn";
-import { ArrowDownUp, Check, ChevronDown, Plus, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
@@ -19,6 +18,7 @@ import {
   selectedTypes,
   typeLabels,
 } from "./filterTypes";
+import { FilterIcon } from "./icons";
 import {
   OwnerFace,
   OwnerPicker,
@@ -48,7 +48,7 @@ function FilterMenu({
           <button type="button" className="sf-trigger">
             {faces}
             {label ? `${title}: ${label}` : title}
-            {!label && <ChevronDown size={12} />}
+            {!label && <FilterIcon name="caret" />}
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="sf-menu">
@@ -62,7 +62,7 @@ function FilterMenu({
           aria-label={`Remove ${title} filter`}
           onClick={remove}
         >
-          <X size={12} />
+          <FilterIcon name="remove" />
         </button>
       )}
     </div>
@@ -90,9 +90,6 @@ export function SearchFilters({
 }) {
   const { spaces, personalSpaceId, features, cap } = useHosted();
   const designEnabled = useFlag("design.enabled");
-  const visibleTypes = filterTypes.filter(
-    (t) => t !== "design" || designEnabled,
-  );
   const me = useMe();
   const my = me.status === "authed" ? me.me.user : undefined;
   const selected =
@@ -114,8 +111,12 @@ export function SearchFilters({
   const ownerLabel =
     owners.map((p) => p.label).join(", ") ||
     (value.owner === "me" ? "Me" : value.owner);
+  const slidesOn = useFlag("slides.enabled");
+  const visibleTypes = filterTypes.filter(
+    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
+  );
   const types = selectedTypes(value.format, value.formats).filter(
-    (t) => t !== "design" || designEnabled,
+    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
   );
   function toggleType(type: FilterType) {
     const next = visibleTypes.filter((t) =>
@@ -226,7 +227,7 @@ export function SearchFilters({
         onClick={click}
       />
       {on ? (
-        <Check size={16} />
+        <FilterIcon name="check" />
       ) : (
         <span className={radio ? "sf-cb round" : "sf-cb"} />
       )}
@@ -318,7 +319,7 @@ export function SearchFilters({
               aria-pressed={s.on}
               onClick={s.toggle}
             >
-              {s.on && <Check size={14} />} {s.label}
+              {s.on && <FilterIcon name="check" />} {s.label}
             </button>
           ))}
         </div>
@@ -329,17 +330,7 @@ export function SearchFilters({
               className="sf-pill sf-mobile"
               data-active={!!n}
             >
-              <svg
-                aria-hidden="true"
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path d="M4 6h16M7 12h10M10 18h4" />
-              </svg>
+              <FilterIcon name="filter" />
               Filters{n ? ` · ${n}` : ""}
             </button>
           </SheetTrigger>
@@ -380,13 +371,13 @@ export function SearchFilters({
                   >
                     <OwnerFace me={p.id === my?.id} name={p.name} />
                     {p.label}
-                    <X size={12} />
+                    <FilterIcon name="remove" />
                   </button>
                 ))}
                 <Popover>
                   <PopoverTrigger asChild>
-                    <button className="sf-token" type="button">
-                      <Plus size={14} /> Add a person
+                    <button className="sf-token sf-add" type="button">
+                      <FilterIcon name="plus" /> Add a person
                     </button>
                   </PopoverTrigger>
                   <PopoverContent className="sf-menu">
@@ -458,18 +449,17 @@ export function SearchFilters({
         </Sheet>
         <Popover>
           <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="sf-sort"
-              aria-label={`Sort: ${sort === "best" ? "Best match" : "Recently updated"}`}
-            >
-              <ArrowDownUp size={14} />
-              <span className="sf-sort-prefix">Sort: </span>
-              {sort === "best" ? "Best match" : "Recently updated"}
-              <ChevronDown size={12} />
+            <button type="button" className="sf-sort">
+              <FilterIcon name="sort" />
+              Sort: {sort === "best" ? "Best match" : "Recently updated"}
+              <FilterIcon name="caret" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="sf-menu sf-sortmenu">
+          <PopoverContent
+            align="end"
+            collisionPadding={8}
+            className="sf-menu sf-sortmenu"
+          >
             {option(
               "Best match",
               sort === "best",

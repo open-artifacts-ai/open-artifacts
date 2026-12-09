@@ -65,8 +65,6 @@
     "ENVIRONMENT": "dev",
     // Server tests exercise chat; the install default is off (#3910).
     "FEATURES": "page_chat",
-    // Positive Design regressions opt in; rollout-off cases explicitly clear it.
-    "FLAG_OVERRIDES": "design.enabled",
     "OWNER_EMAIL": "owner@example.com",
     "ACCESS_TEAM_DOMAIN": "test.cloudflareaccess.com",
     "ACCESS_CLIENT_ID": "test-client-id",

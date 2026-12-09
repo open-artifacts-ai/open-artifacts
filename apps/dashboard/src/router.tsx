@@ -2,6 +2,8 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  InboxSearchGroupSchema,
+  InboxSearchScopeSchema,
   OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
@@ -18,7 +20,7 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
-import { useFlag } from "./api/useFlag";
+import { useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -27,12 +29,14 @@ import { Machines } from "./bus/Machines";
 import { DecisionsPage } from "./decisions/DecisionsPage";
 import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
+import { type InboxUrlSearch, normalizePageParam } from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
 import type { Scope } from "./library/useLibraryQuery";
+import { parseLibraryView } from "./library/viewPreference";
 import { NoAccess } from "./pages/NoAccess";
 import { NotFound } from "./pages/NotFound";
 import { RenderError } from "./pages/RenderError";
@@ -55,6 +59,7 @@ import { Spaces } from "./settings/spaces/Spaces";
 import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
+import { PresenterConsole } from "./viewer/PresenterConsole";
 import { Shell } from "./viewer/Shell";
 
 // Placeholders; later tasks replace each with the real page.
@@ -89,7 +94,11 @@ const library = (path: string, scope: Scope) =>
     path,
     validateSearch: (s: Record<string, unknown>) => {
       const format = FormatSchema.safeParse(s.format);
-      const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
       const via = AgentViaSchema.safeParse(s.agentVia);
       const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
@@ -99,6 +108,7 @@ const library = (path: string, scope: Scope) =>
         ...(str(s.space) && { space: str(s.space) }),
         ...(audience.success && { audience: audience.data }),
         ...(s.filter === "needs_answer" && { filter: s.filter }),
+        ...(sort && { sort }),
         ...(view && { view }),
       };
     },
@@ -116,6 +126,26 @@ function ViewerRoute() {
 function FullRoute() {
   const { id } = useParams({ strict: false }) as { id: string };
   return <Shell id={id} chromeless />;
+}
+
+function PresenterRoute() {
+  const on = useFlagState("slides.enabled");
+  const { id, v } = useParams({ strict: false }) as { id: string; v: string };
+  // A fragment keeps the random session token out of server logs and Referer.
+  const session = new URLSearchParams(location.hash.replace(/^#/, "")).get(
+    "session",
+  );
+  const version = Number(v);
+  if (
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    !session ||
+    !/^[A-Za-z0-9_-]{22,128}$/.test(session)
+  )
+    return <NotFound />;
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return <PresenterConsole id={id} version={version} session={session} />;
 }
 
 /** `/sign-in`: the SPA owns the chooser and the code forms. */
@@ -159,23 +189,45 @@ function DiffRoute() {
 
 /** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
 function FolderRoute() {
-  const on = useFlag("folders.enabled");
+  const on = useFlagState("folders.enabled");
   const { folderId } = useParams({ strict: false }) as { folderId: string };
+  if (on === null) return null;
   if (!on) return <NotFound />;
   return <FolderView key={folderId} folderId={folderId} />;
 }
+
+const folder = createRoute({
+  getParentRoute: () => root,
+  path: "/f/$folderId",
+  validateSearch: (s: Record<string, unknown>) => {
+    const view = parseLibraryView(s.view);
+    return {
+      ...(view && { view }),
+    };
+  },
+  component: FolderRoute,
+});
 
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
   getParentRoute: () => root,
   path: "/inbox",
-  validateSearch: (s: Record<string, unknown>) => ({
-    ...(typeof s.tab === "string" &&
-      INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
-  }),
+  validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
+    const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const group = InboxSearchGroupSchema.safeParse(s.group);
+    const page = normalizePageParam(s.page);
+    return {
+      ...(typeof s.tab === "string" &&
+        INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
+      ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
+      ...(scope.success && { scope: scope.data }),
+      ...(group.success && { group: group.data }),
+      ...(page !== undefined && { page }),
+    };
+  },
   component: function InboxRoute() {
-    const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
-    return <InboxPage tab={tab} />;
+    const search = useSearch({ strict: false }) as InboxUrlSearch;
+    return <InboxPage tab={search.tab} urlSearch={search} />;
   },
 });
 
@@ -184,7 +236,8 @@ const decisions = createRoute({
   getParentRoute: () => root,
   path: "/decisions",
   component: function DecisionsRoute() {
-    const on = useFlag("asks.phase2");
+    const on = useFlagState("asks.phase2");
+    if (on === null) return null;
     if (!on) return <NotFound />;
     return <DecisionsPage />;
   },
@@ -207,6 +260,7 @@ const search = createRoute({
     updatedBefore: str(s.updatedBefore),
     sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
     ...(str(s.space) && { space: str(s.space) }),
+    ...(str(s.folderId) && { folderId: str(s.folderId) }),
   }),
   component: SearchPage,
 });
@@ -264,12 +318,12 @@ const agentsSubTab = (
     }),
     component: function AgentsSubTabRoute() {
       const ok = useCanUseBus();
-      const on = useFlag("agents.consolidated_view");
+      const on = useFlagState("agents.consolidated_view");
       const q = useSearch({ strict: false }) as {
         ns?: string;
         proposal?: string;
       };
-      if (ok === null) return null;
+      if (ok === null || on === null) return null;
       if (!ok) return <NotFound />;
       if (!on)
         return (
@@ -305,8 +359,9 @@ const agents = createRoute({
     ...(str(s.in) && { in: str(s.in) }),
   }),
   component: function AgentsRoute() {
-    const on = useFlag("agents.consolidated_view");
+    const on = useFlagState("agents.consolidated_view");
     const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
     return (
       <BusRoute>
         {on ? (
@@ -327,8 +382,9 @@ const sessions = createRoute({
     ...(str(s.in) && { in: str(s.in) }),
   }),
   component: function AgentsSessionsRoute() {
-    const on = useFlag("agents.consolidated_view");
+    const on = useFlagState("agents.consolidated_view");
     const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
     return (
       <BusRoute>
         {on ? (
@@ -349,7 +405,8 @@ const sessions = createRoute({
  */
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
-  const on = useFlag("agents.consolidated_view");
+  const on = useFlagState("agents.consolidated_view");
+  if (on === null) return null;
   return (
     <BusRoute>
       {on ? (
@@ -535,8 +592,9 @@ const routeTree = root.addChildren([
   route("/a/$id", ViewerRoute),
   route("/a/$id/v/$v", ViewerRoute),
   route("/a/$id/full", FullRoute),
+  route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
-  route("/f/$folderId", FolderRoute),
+  folder,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),

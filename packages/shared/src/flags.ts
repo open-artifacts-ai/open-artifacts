@@ -9,6 +9,8 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
+ * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.page_chat`: page chat is on for the install (off everywhere by
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
@@ -22,13 +24,33 @@ import { z } from "zod";
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
+ * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
+ * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
+ * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
+ * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
+ * artifacts with session-coalesced versioning (#4143).
+ * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
+ * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
+export const ESIGNING_FLAG = "artifacts.esigning" as const;
 export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
+/** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
+export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
+/** Runtime flag key for Inbox search & facets v2 (#4145). */
+export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+/** Runtime flag key for surgical inline editing (#4143). */
+export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
+/** Runtime flag key for Library header & filters simplification v2 (#4163). */
+export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
+/** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
+export const LIBRARY_DND_CONTEXT_MENU_FLAG =
+  "library.dnd_context_menu" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
+  "slides.enabled",
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
@@ -38,7 +60,12 @@ export const RUNTIME_FLAGS = [
   "artifacts.streams",
   "asks.phase2",
   FLAG_SLUG_URLS,
-  "artifacts.esigning",
+  ESIGNING_FLAG,
+  DOCS_SUGGESTING_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  INLINE_EDIT_FLAG,
+  LIBRARY_HEADER_V2_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -52,6 +79,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
+  "slides.enabled": false,
   "folders.enabled": false,
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
@@ -61,12 +89,22 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "artifacts.streams": false,
   "asks.phase2": false,
   "artifacts.slug_urls": false,
-  "artifacts.esigning": false,
+  [ESIGNING_FLAG]: false,
+  [DOCS_SUGGESTING_FLAG]: false,
+  [INBOX_SEARCH_V2_FLAG]: false,
+  [INLINE_EDIT_FLAG]: false,
+  [LIBRARY_HEADER_V2_FLAG]: false,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
 };
 
-/** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
+/**
+ * Me.flags: every runtime flag, present in full (no secret or rule leaks).
+ * Newly added flags default to `false` so a newer dashboard talking to the
+ * previous server during deploy skew never rejects `/me`.
+ */
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
+  "slides.enabled": z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
@@ -76,7 +114,12 @@ export const RuntimeFlagsSchema = z.object({
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
-  "artifacts.esigning": z.boolean(),
+  [ESIGNING_FLAG]: z.boolean(),
+  [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
+  [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [INLINE_EDIT_FLAG]: z.boolean().default(false),
+  [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */

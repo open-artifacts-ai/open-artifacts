@@ -62,7 +62,7 @@
         { "tag": "v4", "new_sqlite_classes": ["BusHub"] },
         // #1100: the class ships unbound one release before the doc route binds DOC_ROOM.
         { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
-        // #3998: live telemetry streams DO (gated behind Quonfig artifacts.streams).
+        // #1315: v0.372.3 shipped StreamHub unbound before STREAM_HUB was restored.
         { "tag": "v6", "new_sqlite_classes": ["StreamHub"] }
       ],
       // Browser Run (server-side thumbnails). Workers edit suffices to deploy.
@@ -71,6 +71,16 @@
       // Email Sending (team invites) from the onboarded mail.open-artifacts.com;
       // EMAIL_FROM below must stay on that domain.
       "send_email": [{ "name": "EMAIL" }],
+      // Recall by meaning (#3885): Workers AI embeddings and the staging
+      // recall index (256 dimensions, cosine, six filter fields). The index
+      // must exist before a deploy binds it.
+      "ai": { "binding": "AI" },
+      "vectorize": [
+        {
+          "binding": "RECALL_INDEX",
+          "index_name": "open-artifacts-staging-recall-eg2-256"
+        }
+      ],
       "assets": {
         "binding": "ASSETS",
         "directory": "./dist-assets",
@@ -104,7 +114,9 @@
           "simple": { "limit": 600, "period": 60 }
         }
       ],
-      "triggers": { "crons": ["17 3 * * *"] },
+      // O1 / #3885: self-host 2-min recovery cron drains user_words_embed_queue
+      // and runs the daily jobs once in the 03:17-03:30 UTC slot.
+      "triggers": { "crons": ["*/2 * * * *"] },
       // Workers Logs: keep every app line (email_sent / email_failed), but no
       // invocation logs: they record each request URL, and a role proposal's
       // confirm link carries its secret in the path (#1372). As the template.

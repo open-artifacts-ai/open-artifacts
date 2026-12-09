@@ -285,6 +285,9 @@ for (const w of [1280, 390]) {
           .getByRole("button", { name: /three columns/ })
           .first()
           .click();
+        if (viewer === "decider") {
+          await expect(card.locator("[data-decided-tag]")).toHaveCount(1);
+        }
         test.info().annotations.push({
           type: "after-pick",
           description: ((await card.innerText()) ?? "").replace(/\n+/g, " / "),

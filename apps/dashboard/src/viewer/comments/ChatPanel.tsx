@@ -81,6 +81,7 @@ export function ChatPanel({ comments }: { comments: CommentsApi }) {
         viewerId={comments.viewerId}
         ownerId={comments.chatOwnerId}
         ownerName={comments.chatOwnerName}
+        answering={conversation.answering}
         sendSeq={sendSeq}
       />
       {/* #3823: after the messages, as the mock draws it. */}

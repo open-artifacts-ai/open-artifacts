@@ -29,13 +29,14 @@ import {
   type VersionFormatStorage,
 } from "../db/artifact-format.js";
 import { getDb } from "../db/client.js";
-import { putIdempotent } from "../db/retry.js";
+import { putIdempotent, retryRead } from "../db/retry.js";
 import { shares } from "../db/schema.js";
 import { shareRoleSql, storedShare } from "../db/share-role.js";
 import { stmt } from "../db/stmt.js";
+import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { logError } from "../log.js";
+import { logError, logInfo } from "../log.js";
 import type { ImportThread } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "../services/agent-usage.js";
@@ -52,6 +53,7 @@ import { docsAvailable } from "../services/docs-available.js";
 import type { ManifestEntry } from "../services/manifest.js";
 import { outsideAddress, outsideSharingOn } from "../services/outside.js";
 import { MAX_SHARES } from "../services/shares.js";
+import { isSlidesEnabled } from "../services/slides.js";
 import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
 import { thumbnailType } from "../services/thumbs.js";
@@ -188,6 +190,8 @@ export async function copyPage(
     .first<SrcVersionRow>();
   if (!srcVersion) throw notFound();
   const format = asDoc ? "markdown" : decodeVersionFormat(srcVersion);
+  if (format === "slides" && !(await isSlidesEnabled(env, who, ctx)))
+    throw new ApiError("bad_request", "Slides are disabled on this install.");
   const storage = encodeFormat(format);
 
   // Resolve target space (default: caller's personal space).
@@ -302,19 +306,39 @@ export async function copyPage(
       totalBytes = srcManifest.reduce((s, f) => s + f.size, 0);
       await requireFreeStorage(env, Math.max(1, totalBytes));
       for (const f of srcManifest) {
-        // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
-        const obj = await env.FILES.get(f.key);
-        if (!obj) throw notFound();
-        const data = new Uint8Array(await obj.arrayBuffer());
         const key = `files/${newArtifactId}/${newId()}`;
         written.push(key);
-        await putIdempotent(env.FILES, key, data, {
-          httpMetadata: { contentType: f.contentType },
+        let tries = 0;
+        let lastSize = f.size;
+        const { size } = await retryRead("r2", async () => {
+          tries++;
+          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+          const obj = await env.FILES.get(f.key);
+          if (!obj) throw notFound();
+          lastSize = obj.size;
+          try {
+            await env.FILES.put(key, obj.body, {
+              httpMetadata: { contentType: f.contentType },
+            });
+            return { size: obj.size };
+          } catch (e) {
+            await obj.body?.cancel?.().catch(() => undefined);
+            if (
+              tries > 1 &&
+              /\(10058\)$/.test(e instanceof Error ? e.message : "")
+            ) {
+              const head = await env.FILES.head(key).catch(() => null);
+              if (head && head.size === lastSize) return { size: head.size };
+            }
+            if (isStorageFailure(e))
+              logInfo("r2_retry", { op: "put", bucket: "FILES" });
+            throw e;
+          }
         });
         newManifest.push({
           path: f.path,
           key,
-          size: data.byteLength,
+          size,
           contentType: f.contentType,
           ...(f.digest ? { digest: f.digest } : {}),
         });
@@ -391,9 +415,9 @@ export async function copyPage(
     const stmts: D1PreparedStatement[] = [
       env.DB.prepare(
         `insert into artifacts (id, owner_id, space_id, title, description, copied_from_id, format, visibility,
-           current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design,
+           current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design, slides,
            has_thumbnail, thumbnail_version, created_at, updated_at, folder_id)
-         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+         select ?, ?, ?, ?, null, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
            role.sql ? ` and ${role.sql} >= 2` : ""
          }${folderIn ? " and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and f.kind = 'normal')" : ""}`,
       ).bind(
@@ -413,6 +437,7 @@ export async function copyPage(
         orig.commentAccess,
         orig.doc,
         storage.nativeDesign,
+        format === "slides" ? 1 : 0,
         copiedThumb ? 1 : 0,
         copiedThumb ? 1 : null,
         now,

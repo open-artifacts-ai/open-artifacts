@@ -11,6 +11,7 @@ describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
       "design.enabled",
+      "slides.enabled",
       "folders.enabled",
       "comments.page_chat",
       "comments.ask_cards_v2",
@@ -21,6 +22,11 @@ describe("runtime flag registry (#3947)", () => {
       "asks.phase2",
       "artifacts.slug_urls",
       "artifacts.esigning",
+      "docs.suggesting_and_ask_bar",
+      "inbox.search_v2",
+      "artifacts.inline_edit",
+      "library.header_v2",
+      "library.dnd_context_menu",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -65,6 +71,46 @@ describe("runtime flag registry (#3947)", () => {
         "folders.enabled": "true",
       }).success,
     ).toBe(false);
+    expect(
+      RuntimeFlagsSchema.safeParse({
+        ...DEFAULT_RUNTIME_FLAGS,
+        "slides.enabled": "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("RuntimeFlagsSchema defaults slides.enabled, inbox.search_v2, and artifacts.inline_edit to false when omitted (deploy skew)", () => {
+    const {
+      "slides.enabled": _omittedSlides,
+      "inbox.search_v2": _omittedInbox,
+      "artifacts.inline_edit": _omittedInlineEdit,
+      ...olderServerFlags
+    } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+
+  it("RuntimeFlagsSchema defaults docs.suggesting_and_ask_bar to false when omitted (deploy skew)", () => {
+    const { "docs.suggesting_and_ask_bar": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults library.header_v2 to false when omitted (deploy skew)", () => {
+    const { "library.header_v2": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults library.dnd_context_menu to false when omitted (deploy skew)", () => {
+    const { "library.dnd_context_menu": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
   });
 });
 

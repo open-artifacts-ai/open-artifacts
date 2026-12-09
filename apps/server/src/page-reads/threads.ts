@@ -1,5 +1,8 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
+import { and, eq, isNull } from "drizzle-orm";
+import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import type {
   LatestActivity,
   StoredActor,
@@ -9,9 +12,12 @@ import type {
 } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
-import { recheck } from "./guard.js";
+import { listFilterSql } from "./authz-sql.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { pageDb } from "./db.js";
+import { callerShareOn, readableSql, recheck, sameUserSql } from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
-import { sealedArtifactIds } from "./sealed.js";
+import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
@@ -73,11 +79,11 @@ export async function setThreadStatus<T>(
     actor: StoredActor;
     rate?: string;
   },
-  present: (thread: StoredThread) => Promise<T>,
+  present: (thread: StoredThread, changed: boolean) => Promise<T>,
 ): Promise<T> {
   const page = pageOf(proof, "comments.write");
-  const t = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
-  return release(env, page, proof, t, present);
+  const out = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
+  return release(env, page, proof, out.thread, (t) => present(t, out.changed));
 }
 
 /** #3999: toggle a comment reaction (comments.write) and release the updated comment after rechecks. */
@@ -122,6 +128,88 @@ export async function setCommentReactionInStore<T>(
 }
 
 /**
+ * Atomically validates and locks an ask comment in the artifact's DO (consuming
+ * its minute rate-limit slot and checking open/unedited state), runs
+ * `beforeCommit`, and releases the lock if `beforeCommit` throws. Returns the
+ * acquired `lockId` so the subsequent `commentsAnswer` commits under it.
+ */
+export async function reserveAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    optionId: string;
+    ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
+    rate: string;
+    canDecide: boolean;
+    requireUnedited: boolean;
+    requireUnanswered?: boolean;
+  },
+  beforeCommit: () => Promise<void>,
+): Promise<string> {
+  const { lockId, expiresAt } = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsAnswerReserve(a),
+  );
+  let committed = false;
+  try {
+    if (Date.now() >= expiresAt) {
+      throw new ApiError(
+        "conflict",
+        "This confirmation lock expired before commit.",
+      );
+    }
+    await beforeCommit();
+    committed = true;
+    return lockId;
+  } finally {
+    if (!committed) {
+      await runtimeStub(env, artifactId)
+        .commentsAnswerRelease({ commentId: a.commentId, lockId })
+        .catch(() => {});
+    }
+  }
+}
+
+/** Releases a previously acquired ask confirmation lock (best-effort, matching `lockId` only). */
+export async function releaseAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  commentId: string,
+  lockId: string,
+): Promise<void> {
+  await runtimeStub(env, artifactId)
+    .commentsAnswerRelease({ commentId, lockId })
+    .catch(() => {});
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` and has
+ * not yet recorded an answer (used to let a retry finish recording the matching
+ * answer when a D1 folder-move confirm/cancel already committed).
+ */
+export async function isAskUnanswered(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    const c = t.comments.find((x) => x.id === commentId);
+    return Boolean(c?.ask && !c.ask.answer);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
+  }
+}
+
+/**
  * Loads ask option labels for audit events, skipping sealed pages (Memory, #1218)
  * so a sealed page's thread is never fetched and no option label is ever emitted.
  */
@@ -156,4 +244,75 @@ export async function loadAuditAskThreads(
       }
     }),
   );
+}
+
+export type InboxSnoozeAskNoticeTarget = {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  version: number;
+  author: StoredActor;
+  createdAt: string;
+};
+
+/**
+ * Loads the agent-authored comment details for a snoozed ask owned by `who`
+ * so the asking agent can be notified when the person will look at it.
+ * Returns null if the ask is not found, not agent-authored, or unreadable.
+ */
+export async function readInboxAskForSnoozeNotice(
+  env: Env,
+  who: Extract<RequestCaller, { kind: "user" }>,
+  ask: { artifactId: string; threadId: string; commentId: string },
+  opts?: { excludeMemory?: boolean },
+): Promise<InboxSnoozeAskNoticeTarget | null> {
+  requestCallerOf(who);
+  const rows = await pageDb(env)
+    .select({
+      artifactId: artifactAsks.artifactId,
+      threadId: artifactAsks.threadId,
+      version: artifacts.currentVersion,
+    })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(artifactAsks.artifactId, ask.artifactId),
+        eq(artifactAsks.threadId, ask.threadId),
+        eq(artifactAsks.commentId, ask.commentId),
+        eq(artifactAsks.addressee, who.user.id),
+        eq(artifactAsks.open, 1),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.comments, 1),
+        readableSql(who),
+        listFilterSql(who, "all"),
+        sameUserSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  try {
+    await recheck(env, row.artifactId, who);
+    const t = await storeCall(() =>
+      runtimeStub(env, row.artifactId).commentsGet(row.threadId),
+    );
+    await recheck(env, row.artifactId, who);
+    const c = t.comments.find((x) => x.id === ask.commentId);
+    if (c?.author.kind !== "user" || !c.author.agent) return null;
+    return {
+      artifactId: row.artifactId,
+      threadId: row.threadId,
+      commentId: ask.commentId,
+      version: Math.max(1, row.version),
+      author: c.author,
+      createdAt: c.createdAt,
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return null;
+    throw err;
+  }
 }

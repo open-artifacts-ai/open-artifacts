@@ -14,6 +14,7 @@ import { BAR } from "./ui";
 
 const LABEL: Record<Format, string> = {
   html: "HTML",
+  slides: "Slides",
   markdown: "Markdown",
   code: "Code",
   pdf: "PDF",
@@ -98,12 +99,17 @@ function Choice<T extends string>({
 
 export function Filters(p: FilterProps) {
   const designEnabled = useFlag("design.enabled");
-  const formats = FORMATS.filter((f) => f.value !== "design" || designEnabled);
+  const slidesOn = useFlag("slides.enabled");
+  const formats = FORMATS.filter(
+    (f) =>
+      (f.value !== "design" || designEnabled) &&
+      (f.value !== "slides" || slidesOn),
+  );
   const agents =
     p.agent && !p.agents.includes(p.agent) ? [...p.agents, p.agent] : p.agents;
   return (
     <div className={BAR}>
-      {/* Six formats don't fit a phone as toggles: a select there, like Agent. */}
+      {/* Format toggles don't fit a phone as toggles: a select there, like Agent. */}
       <Choice
         label="Format"
         options={formats}

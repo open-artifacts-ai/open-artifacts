@@ -645,12 +645,13 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
     const ssOut = [
       "u_str LISTEN 0 1 /home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock 101 * 0 <-> ino:555001 dev:0/66307 peers:",
       "u_str LISTEN 0 1 /tmp/a * 0/99 * 0 <-> ino:1 dev:0/1.sock 102 * 0 <-> ino:777002 dev:259/3 peers: 888",
+      "u_str LISTEN 0 1 /tmp/signed.sock -1 * 0 <-> ino:25 dev:0/1",
       "u_dgr UNCONN 0 0 /tmp/dgram.sock 103 * 0 <-> ino:999 dev:0/66307",
       "u_str LISTEN 0 1 /tmp/unowned.sock 999 * 0 <-> ino:111 dev:0/66307 peers:",
     ].join("\n");
     const parsedSs = parseSsUnixListeningVfs(
       ssOut,
-      new Set(["101", "102", "103"]),
+      new Set(["101", "102", "103", "4294967295"]),
     );
     expect(parsedSs.get("101")).toEqual({
       path: "/home/Jane Doe/.freehand/mcp/oa_bus-74f845bfcab5.sock",
@@ -662,6 +663,7 @@ describe("FreeHand persistent MCP socket signature & parsers", () => {
       inode: 777002n,
       dev: { hi: 259n, lo: 3n },
     });
+    expect(parsedSs.get("4294967295")?.inode).toBe(25n);
     expect(parsedSs.has("103")).toBe(false);
     expect(parsedSs.has("999")).toBe(false);
   });

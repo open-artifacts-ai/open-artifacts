@@ -32,7 +32,14 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { RadioIcon } from "lucide-react";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { qk } from "../api/queries";
@@ -43,8 +50,10 @@ import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
+import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
@@ -221,68 +230,72 @@ function Layout() {
     );
   const me = state.status === "authed" ? state.me : null;
   return (
-    <SidebarProvider>
-      <ContentScrollReset path={path} />
-      <a
-        href="#oa-main"
-        className="sr-only z-[60] rounded-sm bg-[var(--oa-surface)] px-[var(--oa-space-2)] py-[var(--oa-space-1)] text-[var(--oa-text)] shadow-[var(--oa-shadow-2)] focus:not-sr-only focus:fixed focus:top-[var(--oa-space-2)] focus:left-[var(--oa-space-2)]"
-      >
-        Skip to content
-      </a>
-      <Sidebar me={me} path={path} />
-      {/* The inset panel (Design's sidebar B), SidebarInset's box as a div so
+    <LibraryContextMenuProvider>
+      <FolderDndProvider>
+        <SidebarProvider>
+          <ContentScrollReset path={path} />
+          <a
+            href="#oa-main"
+            className="sr-only z-[60] rounded-sm bg-[var(--oa-surface)] px-[var(--oa-space-2)] py-[var(--oa-space-1)] text-[var(--oa-text)] shadow-[var(--oa-shadow-2)] focus:not-sr-only focus:fixed focus:top-[var(--oa-space-2)] focus:left-[var(--oa-space-2)]"
+          >
+            Skip to content
+          </a>
+          <Sidebar me={me} path={path} />
+          {/* The inset panel (Design's sidebar B), SidebarInset's box as a div so
           the header stays the banner, outside <main>. From 768px it floats
           8px in from the chrome (0 on the sidebar side unless collapsed),
           viewport-tall, and its content (not the panel) scrolls under the
           header. Below 768px it is full-bleed and the page scrolls. */}
-      <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
-        <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
-          <MenuTrigger me={me} />
-          <TopBar me={me} />
-        </header>
-        {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
+          <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
+            <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
+              <MenuTrigger me={me} />
+              <TopBar me={me} />
+            </header>
+            {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
             from 768px, where it scrolls: an absolute .sr-only inside sits in
             this scroller instead of stretching the document past it (#2191). */}
-        <main
-          id="oa-main"
-          tabIndex={-1}
-          className="min-w-0 flex-1 outline-none md:relative md:min-h-0 md:overflow-auto md:rounded-b-[calc(var(--oa-radius-lg)-1px)] md:[scrollbar-gutter:stable]"
-        >
-          <QuotaBanner />
-          <div className="oa-page">
-            {/* In the page's content column: the settings measure there.
+            <main
+              id="oa-main"
+              tabIndex={-1}
+              className="min-w-0 flex-1 outline-none md:relative md:min-h-0 md:overflow-auto md:rounded-b-[calc(var(--oa-radius-lg)-1px)] md:[scrollbar-gutter:stable]"
+            >
+              <QuotaBanner />
+              <div className="oa-page">
+                {/* In the page's content column: the settings measure there.
                 The Directory page's own status header replaces the sync banner. */}
-            {!/^\/settings\/directory\/?$/i.test(path) && (
-              <SyncBanner
-                me={me}
-                className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-              />
-            )}
-            <PlanBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <GuestSharesBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <CpuBanner
-              role={me?.user.role}
-              plan={me?.instance.plan}
-              usageOff={hasFeature(me, "usage_off")}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            {/* Last: notices that block work come first; one update banner only. */}
-            <UpdateBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <Outlet />
+                {!/^\/settings\/directory\/?$/i.test(path) && (
+                  <SyncBanner
+                    me={me}
+                    className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+                  />
+                )}
+                <PlanBanner
+                  me={me}
+                  className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+                />
+                <GuestSharesBanner
+                  me={me}
+                  className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+                />
+                <CpuBanner
+                  role={me?.user.role}
+                  plan={me?.instance.plan}
+                  usageOff={hasFeature(me, "usage_off")}
+                  className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+                />
+                {/* Last: notices that block work come first; one update banner only. */}
+                <UpdateBanner
+                  me={me}
+                  className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+                />
+                <Outlet />
+              </div>
+            </main>
           </div>
-        </main>
-      </div>
-      {me && <DisplayNamePrompt key={me.user.id} me={me} />}
-    </SidebarProvider>
+          {me && <DisplayNamePrompt key={me.user.id} me={me} />}
+        </SidebarProvider>
+      </FolderDndProvider>
+    </LibraryContextMenuProvider>
   );
 }
 
@@ -395,6 +408,7 @@ function Link({
   label,
   count,
   attention,
+  rootDropSpaceId,
 }: {
   to: string;
   active: boolean;
@@ -403,10 +417,71 @@ function Link({
   count?: number;
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
+  /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
+  rootDropSpaceId?: string;
 }) {
   const go = useGo();
+  const dnd = useFolderDnd();
+  const [dropState, setDropState] = useState<{
+    kind: "valid" | "invalid";
+    reason?: string;
+  } | null>(null);
+  const canDropRoot = dnd.enabled && Boolean(rootDropSpaceId);
+  const dropInfo = canDropRoot
+    ? {
+        folderId: null,
+        name: "My Artifacts",
+        spaceId: rootDropSpaceId ?? null,
+        isRail: true,
+      }
+    : null;
+  const activeDrop = canDropRoot && dnd.dragging ? dropState : null;
+  const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const res = dnd.validateDrop(dropInfo);
+    if (res.valid) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropState?.kind !== "valid") setDropState({ kind: "valid" });
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      if (dropState?.kind !== "invalid" || dropState.reason !== res.reason) {
+        setDropState({ kind: "invalid", reason: res.reason });
+      }
+    }
+  };
+  const handleDragLeave = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropState) return;
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropState(null);
+  };
+  const handleDrop = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropState(null);
+    void dnd.dropOnTarget(dropInfo);
+  };
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem
+      data-drop-target={canDropRoot ? "root" : undefined}
+      data-drop-state={activeDrop?.kind}
+      onDragOver={canDropRoot ? handleDragOver : undefined}
+      onDragLeave={canDropRoot ? handleDragLeave : undefined}
+      onDrop={canDropRoot ? handleDrop : undefined}
+      className={
+        canDropRoot
+          ? `oa-dnd-tree-row${
+              activeDrop?.kind === "valid"
+                ? " oa-dnd-tree-over"
+                : activeDrop?.kind === "invalid"
+                  ? " oa-dnd-tree-invalid"
+                  : ""
+            }`
+          : undefined
+      }
+    >
       <SidebarMenuButton asChild isActive={active}>
         <a
           href={to}
@@ -416,7 +491,12 @@ function Link({
         >
           {icon}
           <span>{label}</span>
-          {count !== undefined && count > 0 && (
+          {activeDrop?.kind === "invalid" && activeDrop.reason && (
+            <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto">
+              {activeDrop.reason}
+            </span>
+          )}
+          {!activeDrop && count !== undefined && count > 0 && (
             <span
               data-inbox-count=""
               className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
@@ -491,6 +571,11 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                       }
                       icon={I.lib}
                       label="Library"
+                      rootDropSpaceId={
+                        foldersEnabled && me && !hasFeature(me, "spaces")
+                          ? (me.personalSpaceId ?? me.user.id)
+                          : undefined
+                      }
                     />
                     {me && (
                       <Link

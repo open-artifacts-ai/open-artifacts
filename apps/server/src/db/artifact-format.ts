@@ -15,6 +15,7 @@ export function encodeFormat(format: Format): {
   nativeDesign: 0 | 1;
 } {
   if (format === "design") return { format: "html", nativeDesign: 1 };
+  if (format === "slides") return { format: "html", nativeDesign: 0 };
   return { format: format === "doc" ? "markdown" : format, nativeDesign: 0 };
 }
 
@@ -36,12 +37,14 @@ export type VersionFormatStorage = {
   artifact_doc: number;
   version_format: PhysicalFormat | null;
   version_design: number;
+  version_slides?: number;
 };
 
 /** Columns for a version v joined to its artifact a. */
 export const VERSION_FORMAT_STORAGE = `
   a.format as artifact_format, a.native_design as artifact_design,
-  a.doc as artifact_doc, v.format as version_format, v.native_design as version_design`;
+  a.doc as artifact_doc, v.format as version_format, v.native_design as version_design,
+  v.slides as version_slides`;
 
 /** Keep the null sentinel on legacy ordinary versions for content cache hits. */
 export function decodeVersionKind(
@@ -60,12 +63,13 @@ export function decodeVersionKind(
   throw new Error("Invalid version format storage");
 }
 
-export function decodeVersionFormat(row: VersionFormatStorage): StoredFormat {
+export function decodeVersionFormat(row: VersionFormatStorage): Format {
   const artifact = decodeArtifactFormat(
     row.artifact_format,
     row.artifact_design,
     row.artifact_doc,
   );
+  if (row.version_slides === 1 && row.version_design === 0) return "slides";
   return (
     decodeVersionKind(artifact, row.version_format, row.version_design) ??
     artifact
