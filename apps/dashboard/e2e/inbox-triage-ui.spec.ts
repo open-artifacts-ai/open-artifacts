@@ -445,30 +445,40 @@ for (const vp of [
         }),
       ).toBeVisible();
 
-      if (vp.width >= 1000) {
-        const savedRail = page.locator("[data-inbox-saved-rail]");
-        await expect(savedRail).toBeVisible();
-        await expect(
-          savedRail.getByRole("button", {
-            name: "Open Artifacts asks",
-            exact: true,
-          }),
-        ).toBeVisible();
-        await expect(
-          savedRail.getByRole("button", {
-            name: "Design reviews",
-            exact: true,
-          }),
-        ).toBeVisible();
-      } else {
-        await expect(
-          page.locator('[data-inbox-mob-saved="flt_oa"]'),
-        ).toBeVisible();
-      }
-      await checkNoOverflow(page, vp.width);
-      await saveShot(page, `01-saved-filters-rail-${vp.label}-${theme}`);
+      // Flat v3 layout: zero nested rail; saved filters live in the Saved filters popover.
+      await expect(page.locator("[data-inbox-saved-rail]")).toHaveCount(0);
+      await expect(page.locator("[data-inbox-save-query]")).toHaveCount(0);
 
-      // Open Save filter popover with prefilled query and create a new filter.
+      const savedTrigger = page.locator("[data-inbox-saved-trigger]");
+      await savedTrigger.click();
+      const savedPopover = page.locator("[data-inbox-saved-popover]");
+      await expect(savedPopover).toBeVisible();
+      await expect(
+        savedPopover.getByRole("button", {
+          name: "Open Artifacts asks",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        savedPopover.getByRole("button", {
+          name: "Design reviews",
+          exact: true,
+        }),
+      ).toBeVisible();
+
+      // Star pin toggle pins a saved filter as a dashed chip in the presets strip.
+      await savedPopover.locator('[data-inbox-saved-pin="flt_oa"]').click();
+      await expect(
+        page.locator('[data-inbox-pinned-saved="flt_oa"]'),
+      ).toBeVisible();
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `01-saved-filters-popover-${vp.label}-${theme}`);
+
+      // Close Saved filters popover before typing a query.
+      await savedTrigger.click();
+      await expect(savedPopover).toBeHidden();
+
+      // Contextual Save filter button appears once a query is active and opens inline form prefilled.
       const searchInput = page.getByRole("combobox", {
         name: "Search inbox query",
       });
@@ -488,17 +498,32 @@ for (const vp of [
 
       await page.locator("[data-inbox-save-submit]").click();
       await expect(savePop).toBeHidden();
-      if (vp.width >= 1000) {
-        await expect(
-          page
-            .locator("[data-inbox-saved-rail]")
-            .getByRole("button", { name: "Prod gates only", exact: true }),
-        ).toBeVisible();
-      } else {
-        await expect(
-          page.getByRole("button", { name: "Prod gates only", exact: true }),
-        ).toBeVisible();
-      }
+      await expect(
+        savedPopover.getByRole("button", {
+          name: "Prod gates only",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        page.locator('[data-inbox-pinned-saved="flt_3"]'),
+      ).toBeVisible();
+
+      // Delete "Design reviews" inside Saved filters popover via x button + confirm.
+      await savedPopover
+        .locator('[data-inbox-saved-delete="flt_design"]')
+        .click();
+      await savedPopover
+        .locator('[data-inbox-saved-confirm="flt_design"]')
+        .getByRole("button", { name: "Delete" })
+        .click();
+      await expect(
+        savedPopover.getByRole("button", {
+          name: "Design reviews",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      await savedTrigger.click();
+      await expect(savedPopover).toBeHidden();
 
       // Clear filter back to default stream so all items are visible.
       await page.locator("[data-inbox-search-clear]").click();
@@ -623,12 +648,20 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
     itemIds: ["ask:c_live_2"],
   });
 
-  // Typing x, e, h inside the search input must never trigger triage shortcuts.
+  // Typing ?, x, e, h inside the search input must never trigger triage or shortcuts popover.
   const searchInput = page.getByRole("combobox", {
     name: "Search inbox query",
   });
   await searchInput.click();
-  await searchInput.type("xeh");
+  await searchInput.type("?xeh");
   await expect(page.locator("[data-inbox-bulk-bar]")).toHaveCount(0);
+  await expect(page.locator("[data-inbox-shortcuts-popover]")).toHaveCount(0);
   expect(bulkCalls).toHaveLength(2);
+
+  // Outside inputs, ? toggles Keyboard Shortcuts popover and Escape closes it.
+  await searchInput.blur();
+  await page.keyboard.press("?");
+  await expect(page.locator("[data-inbox-shortcuts-popover]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-inbox-shortcuts-popover]")).toBeHidden();
 });

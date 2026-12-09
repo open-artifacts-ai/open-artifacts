@@ -417,10 +417,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(searchCalls[0]?.searchParams.get("page")).toBe("1");
 
     // Click a built-in preset -> updates URL & highlights active preset.
-    const rail = screen.getByRole("complementary", {
-      name: "Inbox views and saved filters",
-    });
-    const blockingBtn = within(rail).getByRole("button", {
+    const presetStrip = screen.getByRole("group", { name: "Quick presets" });
+    const blockingBtn = within(presetStrip).getByRole("button", {
       name: /Blocking now/,
     });
     fireEvent.click(blockingBtn);
@@ -438,8 +436,9 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       expect(router.state.location.searchStr).toContain("q=agent%3Alive"),
     );
 
-    // Switching view resets query and sets scope.
-    fireEvent.click(within(rail).getByRole("button", { name: /Updates/ }));
+    // Switching view tab resets query and sets scope.
+    const tablist = screen.getByRole("tablist", { name: "Inbox views" });
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Updates/ }));
     await waitFor(() =>
       expect(router.state.location.searchStr).toBe("?scope=updates"),
     );
@@ -821,10 +820,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       name: "Approve production deploy for v0.42.1?",
     });
 
-    const rail = screen.getByRole("complementary", {
-      name: "Inbox views and saved filters",
-    });
-    const blockingBtn = within(rail).getByRole("button", {
+    const presetStrip = screen.getByRole("group", { name: "Quick presets" });
+    const blockingBtn = within(presetStrip).getByRole("button", {
       name: /Blocking now/,
     });
     blockingBtn.focus();
@@ -932,29 +929,29 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(document.body.textContent).not.toContain("Showing 26-5");
   });
 
-  it("renders live count badges on desktop preset rail buttons and hides them gracefully on error", async () => {
+  it("renders live count badges on quick preset pills and hides them gracefully on error", async () => {
     setupMock({ searchV2: true });
     mount("/inbox");
-    const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and saved filters",
+    const presetStrip = await screen.findByRole("group", {
+      name: "Quick presets",
     });
 
     await waitFor(() =>
       expect(
-        rail.querySelector('[data-inbox-preset-count="blocking-now"]'),
+        presetStrip.querySelector('[data-inbox-preset-count="blocking-now"]'),
       ).toHaveTextContent("2"),
     );
     expect(
-      rail.querySelector('[data-inbox-preset-count="approvals"]'),
+      presetStrip.querySelector('[data-inbox-preset-count="approvals"]'),
     ).toHaveTextContent("1");
     expect(
-      rail.querySelector('[data-inbox-preset-count="mentions"]'),
+      presetStrip.querySelector('[data-inbox-preset-count="mentions"]'),
     ).toHaveTextContent("1");
     expect(
-      rail.querySelector('[data-inbox-preset-count="snoozed"]'),
+      presetStrip.querySelector('[data-inbox-preset-count="snoozed"]'),
     ).toHaveTextContent("1");
     expect(
-      rail.querySelector('[data-inbox-preset-count="live-agents"]'),
+      presetStrip.querySelector('[data-inbox-preset-count="live-agents"]'),
     ).toHaveTextContent("2");
   });
 
@@ -985,8 +982,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
 
     mount("/inbox");
-    const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and saved filters",
+    const presetStrip = await screen.findByRole("group", {
+      name: "Quick presets",
     });
     await waitFor(() =>
       expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
@@ -995,7 +992,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
     await waitFor(() =>
       expect(
-        rail.querySelector('[data-inbox-preset-count="live-agents"]'),
+        presetStrip.querySelector('[data-inbox-preset-count="live-agents"]'),
       ).toHaveTextContent("2"),
     );
   });
@@ -1152,5 +1149,83 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(
       screen.getByRole("button", { name: "Previous page" }),
     ).toBeDisabled();
+  });
+
+  it("uses flat single-column v3 layout: no nested rail, no duplicate Decisions tab, contextual Save filter, and ? shortcuts popover", async () => {
+    setupMock({ searchV2: true });
+    mount("/inbox");
+
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+
+    // No nested second sidebar / rail or always-on shortcut legend bar.
+    expect(
+      screen.queryByRole("complementary", {
+        name: "Inbox views and saved filters",
+      }),
+    ).toBeNull();
+    expect(document.querySelector(".oa-ib-rail")).toBeNull();
+    expect(document.querySelector(".oa-ib-frame")).toBeNull();
+    expect(document.querySelector(".oa-ib-shortcuts-hint")).toBeNull();
+
+    // Native TabStrip has only Needs you & Updates (no duplicate Decisions tab inside Inbox).
+    const tablist = screen.getByRole("tablist", { name: "Inbox views" });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.getAttribute("data-inbox-view"))).toEqual([
+      "needs_you",
+      "updates",
+    ]);
+    expect(
+      within(tablist).queryByRole("tab", { name: /Decisions/i }),
+    ).toBeNull();
+
+    // Contextual Save filter button is hidden on empty query, visible when query is active.
+    expect(document.querySelector("[data-inbox-save-query]")).toBeNull();
+    fireEvent.change(input, { target: { value: "agent:live" } });
+    expect(
+      screen.getByRole("button", { name: "Save filter" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(document.querySelector("[data-inbox-save-query]")).toBeNull();
+
+    // Quiet ? button and ? key toggle Keyboard Shortcuts popover (and ? is ignored inside inputs).
+    const helpBtn = screen.getByRole("button", { name: "Keyboard shortcuts" });
+    expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
+
+    // Typing ? inside search input must NOT open shortcuts popover.
+    input.focus();
+    fireEvent.keyDown(input, { key: "?" });
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
+    input.blur();
+
+    // Pressing ? outside inputs opens the shortcuts popover, Escape closes it.
+    fireEvent.keyDown(window, { key: "?" });
+    const pop = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(pop).toBeInTheDocument();
+    expect(helpBtn).toHaveAttribute("aria-expanded", "true");
+    expect(within(pop).getByText("Focus filter")).toBeInTheDocument();
+    expect(within(pop).getByText("Mark Done")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
+    expect(helpBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking ? button toggles it open and closed.
+    fireEvent.click(helpBtn);
+    expect(
+      screen.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeInTheDocument();
+    fireEvent.click(helpBtn);
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
   });
 });

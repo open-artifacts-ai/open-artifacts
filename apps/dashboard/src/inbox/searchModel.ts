@@ -27,15 +27,15 @@ export type InboxSearchState = {
 };
 
 export type InboxViewDef = {
-  id: Exclude<InboxSearchScope, "all">;
+  id: Extract<InboxSearchScope, "needs_you" | "updates">;
   label: string;
-  legacyTab: InboxTab;
+  legacyTab: Extract<InboxTab, "needs-you" | "updates">;
 };
 
+/** Flat Inbox v2/v3 tabs: Needs you & Updates only (Decisions stays once in AppLayout sidebar). */
 export const INBOX_VIEWS: readonly InboxViewDef[] = [
   { id: "needs_you", label: "Needs you", legacyTab: "needs-you" },
   { id: "updates", label: "Updates", legacyTab: "updates" },
-  { id: "decisions", label: "Decisions", legacyTab: "decisions" },
 ] as const;
 
 export type InboxPresetDef = {
@@ -43,10 +43,18 @@ export type InboxPresetDef = {
   label: string;
   query: string;
   scope: InboxSearchScope;
+  liveDot?: boolean;
 };
 
-/** Built-in presets matching the Studio Design of Record (#4145 Q3 & Q4). */
+/** Built-in presets matching the Flat Studio Design of Record (3YVr4jypudJodEit v3). */
 export const INBOX_PRESETS: readonly InboxPresetDef[] = [
+  {
+    id: "live-agents",
+    label: "Live agents",
+    query: "agent:live",
+    scope: "needs_you",
+    liveDot: true,
+  },
   {
     id: "blocking-now",
     label: "Blocking now",
@@ -69,12 +77,6 @@ export const INBOX_PRESETS: readonly InboxPresetDef[] = [
     id: "snoozed",
     label: "Snoozed",
     query: "is:snoozed",
-    scope: "needs_you",
-  },
-  {
-    id: "live-agents",
-    label: "Live agents",
-    query: "agent:live",
     scope: "needs_you",
   },
 ] as const;
@@ -543,4 +545,40 @@ export function findActiveSavedFilter(
 
 export function harnessDisplayName(slug: string): string {
   return HARNESS_DISPLAY[slug.toLowerCase()] ?? slug;
+}
+
+const PINNED_FILTERS_KEY_PREFIX = "oa.inbox.pinnedSavedFilters.v1:";
+
+function pinnedStorageKey(userId?: string | null): string {
+  return `${PINNED_FILTERS_KEY_PREFIX}${userId || "anon"}`;
+}
+
+export function readPinnedSavedFilterIds(userId?: string | null): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(pinnedStorageKey(userId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is string => typeof x === "string" && x.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writePinnedSavedFilterIds(
+  ids: readonly string[],
+  userId?: string | null,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      pinnedStorageKey(userId),
+      JSON.stringify([...new Set(ids)]),
+    );
+  } catch {
+    // Ignore restricted/quota storage failures cleanly.
+  }
 }

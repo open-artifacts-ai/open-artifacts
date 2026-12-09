@@ -463,14 +463,23 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     expect(bulkRequests).toHaveLength(0);
   });
 
-  it("lists saved filters, applies query to URL on click, and creates/renames/deletes with CSRF header", async () => {
+  it("lists saved filters in Saved filters popover, pins/unpins to presets bar, applies query, and creates/renames/deletes with CSRF header", async () => {
+    window.localStorage.clear();
     const { filterRequests } = setupMock();
     const router = mount("/inbox?q=type%3Aask%20agent%3Alive");
 
-    const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and saved filters",
+    const savedTrigger = await screen.findByRole("button", {
+      name: /Saved filters/,
     });
-    const savedSection = within(rail);
+    expect(
+      screen.queryByRole("complementary", {
+        name: "Inbox views and saved filters",
+      }),
+    ).toBeNull();
+    fireEvent.click(savedTrigger);
+
+    const savedDialog = screen.getByRole("dialog", { name: "Saved filters" });
+    const savedSection = within(savedDialog);
     expect(
       await savedSection.findByRole("button", { name: "Open Artifacts asks" }),
     ).toBeInTheDocument();
@@ -478,24 +487,47 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       savedSection.getByRole("button", { name: "Design reviews" }),
     ).toBeInTheDocument();
 
-    // Open Save filter popover from search bar: prefilled with current query.
+    // Pin "Open Artifacts asks" to quick presets strip via star toggle, then unpin.
+    const pinBtn = savedSection.getByRole("button", {
+      name: "Pin Open Artifacts asks to preset bar",
+    });
+    fireEvent.click(pinBtn);
+    expect(
+      document.querySelector('[data-inbox-pinned-saved="flt_oa"]'),
+    ).toHaveTextContent("Open Artifacts asks");
+    fireEvent.click(
+      savedSection.getByRole("button", {
+        name: "Unpin Open Artifacts asks from preset bar",
+      }),
+    );
+    expect(
+      document.querySelector('[data-inbox-pinned-saved="flt_oa"]'),
+    ).toBeNull();
+
+    // Close popover, then open inline Save form via contextual Save filter button on filter bar.
+    fireEvent.click(savedTrigger);
     fireEvent.click(screen.getByRole("button", { name: "Save filter" }));
-    const nameInput = screen.getByLabelText("Saved filter name");
-    const queryInput = screen.getByLabelText("Saved filter query");
+    const saveDialog = screen.getByRole("dialog", { name: "Saved filters" });
+    const nameInput = within(saveDialog).getByLabelText("Saved filter name");
+    const queryInput = within(saveDialog).getByLabelText("Saved filter query");
     expect(queryInput).toHaveValue("type:ask agent:live");
 
     // Client-side validation: empty name shows error and blocks POST.
-    fireEvent.click(screen.getByRole("button", { name: "Save to rail" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    fireEvent.click(
+      within(saveDialog).getByRole("button", { name: "Save filter" }),
+    );
+    expect(within(saveDialog).getByRole("alert")).toHaveTextContent(
       "Filter name is required",
     );
     expect(filterRequests.filter((r) => r.method === "POST")).toHaveLength(0);
 
-    // Submit valid filter.
+    // Submit valid filter (pinned by default -> shows dashed chip on presets strip).
     fireEvent.change(nameInput, { target: { value: "Live prod gates" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save to rail" }));
+    fireEvent.click(
+      within(saveDialog).getByRole("button", { name: "Save filter" }),
+    );
 
-    const newBtn = await savedSection.findByRole("button", {
+    const newBtn = await within(saveDialog).findByRole("button", {
       name: "Live prod gates",
     });
     expect(newBtn).toBeInTheDocument();
@@ -505,28 +537,39 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       name: "Live prod gates",
       query: "type:ask agent:live",
     });
+    expect(
+      document.querySelector('[data-inbox-pinned-saved="flt_3"]'),
+    ).toHaveTextContent("Live prod gates");
 
-    // Click saved filter "Design reviews" -> updates URL ?q=... and highlights active.
-    const designBtn = savedSection.getByRole("button", {
+    // Click saved filter "Design reviews" -> updates URL ?q=... and closes popover.
+    const designBtn = within(saveDialog).getByRole("button", {
       name: "Design reviews",
     });
     fireEvent.click(designBtn);
     await waitFor(() => {
       expect(router.state.location.searchStr).toContain("from%3ADesign");
     });
-    expect(designBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Rename saved filter.
+    // Reopen popover -> "Design reviews" is active; rename it.
+    fireEvent.click(savedTrigger);
+    const savedDialog2 = screen.getByRole("dialog", { name: "Saved filters" });
+    expect(
+      within(savedDialog2).getByRole("button", { name: "Design reviews" }),
+    ).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(
-      savedSection.getByRole("button", { name: "Rename Design reviews" }),
+      within(savedDialog2).getByRole("button", {
+        name: "Rename Design reviews",
+      }),
     );
-    const editName = screen.getByLabelText("Saved filter name");
+    const editName = within(savedDialog2).getByLabelText("Saved filter name");
     expect(editName).toHaveValue("Design reviews");
     fireEvent.change(editName, { target: { value: "Design syncs" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(
+      within(savedDialog2).getByRole("button", { name: "Save changes" }),
+    );
 
     expect(
-      await savedSection.findByRole("button", { name: "Design syncs" }),
+      await within(savedDialog2).findByRole("button", { name: "Design syncs" }),
     ).toBeInTheDocument();
     const patchCall = filterRequests.find((r) => r.method === "PATCH");
     expect(patchCall?.csrf).toBe("1");
@@ -537,7 +580,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
 
     // Delete with 2-step confirmation (cancel does not delete; confirm deletes).
     fireEvent.click(
-      savedSection.getByRole("button", { name: "Delete Design syncs" }),
+      within(savedDialog2).getByRole("button", { name: "Delete Design syncs" }),
     );
     const confirmBox = document.querySelector(
       '[data-inbox-saved-confirm="flt_design"]',
@@ -547,7 +590,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     expect(filterRequests.filter((r) => r.method === "DELETE")).toHaveLength(0);
 
     fireEvent.click(
-      savedSection.getByRole("button", { name: "Delete Design syncs" }),
+      within(savedDialog2).getByRole("button", { name: "Delete Design syncs" }),
     );
     const confirmBox2 = document.querySelector(
       '[data-inbox-saved-confirm="flt_design"]',
@@ -558,14 +601,14 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
 
     await waitFor(() => {
       expect(
-        savedSection.queryByRole("button", { name: "Design syncs" }),
+        within(savedDialog2).queryByRole("button", { name: "Design syncs" }),
       ).not.toBeInTheDocument();
     });
     const deleteCall = filterRequests.find((r) => r.method === "DELETE");
     expect(deleteCall?.csrf).toBe("1");
   });
 
-  it("shows clear 409 limit error on create and supports error + Retry + empty states for saved filters", async () => {
+  it("shows clear 409 limit error on create and supports error + Retry + empty states inside Saved filters popover", async () => {
     const mock = setupMock({
       initialFilters: [],
       failFiltersGet: true,
@@ -578,10 +621,12 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox?q=is%3Aapproval");
 
-    const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and saved filters",
+    const savedTrigger = await screen.findByRole("button", {
+      name: /Saved filters/,
     });
-    const savedSection = within(rail);
+    fireEvent.click(savedTrigger);
+    const savedDialog = screen.getByRole("dialog", { name: "Saved filters" });
+    const savedSection = within(savedDialog);
 
     // Error state shown on initial load failure.
     const errAlert = await savedSection.findByRole("alert");
@@ -594,16 +639,18 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       await savedSection.findByText("No saved filters yet."),
     ).toBeInTheDocument();
 
-    // Creating when capped at 50 shows clear 409 error and keeps popover open.
-    fireEvent.click(savedSection.getByRole("button", { name: "+ Save" }));
-    fireEvent.change(screen.getByLabelText("Saved filter name"), {
+    // Creating when capped at 50 via inline "+ Save current filter" shows clear 409 error and keeps form open.
+    fireEvent.click(
+      savedSection.getByRole("button", { name: "+ Save current filter" }),
+    );
+    fireEvent.change(savedSection.getByLabelText("Saved filter name"), {
       target: { value: "Filter #51" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save to rail" }));
+    fireEvent.click(savedSection.getByRole("button", { name: "Save filter" }));
 
-    const limitErr = await screen.findByRole("alert");
+    const limitErr = await savedSection.findByRole("alert");
     expect(limitErr).toHaveTextContent("maximum of 50 saved filters");
-    expect(screen.getByLabelText("Saved filter name")).toHaveValue(
+    expect(savedSection.getByLabelText("Saved filter name")).toHaveValue(
       "Filter #51",
     );
   });
@@ -684,11 +731,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     );
 
     // Changing filter clears selection.
-    const rail = screen.getByRole("complementary", {
-      name: "Inbox views and saved filters",
-    });
+    const presetStrip = screen.getByRole("group", { name: "Quick presets" });
     fireEvent.click(
-      within(rail).getByRole("button", { name: /Blocking now/i }),
+      within(presetStrip).getByRole("button", { name: /Blocking now/i }),
     );
     await waitFor(() => {
       expect(document.querySelector("[data-inbox-bulk-bar]")).toBeNull();
@@ -1060,64 +1105,78 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    const mobSecondBtn = await waitFor(() => {
-      const el = document.querySelector(
-        '[data-inbox-mob-saved="flt_second"]',
-      ) as HTMLButtonElement | null;
-      expect(el).not.toBeNull();
-      return el as HTMLButtonElement;
+    const savedTrigger = await screen.findByRole("button", {
+      name: /Saved filters/,
     });
-    const mobFirstBtn = document.querySelector(
-      '[data-inbox-mob-saved="flt_first"]',
-    ) as HTMLButtonElement;
+    fireEvent.click(savedTrigger);
+    const savedDialog = screen.getByRole("dialog", { name: "Saved filters" });
+    const secondBtn = await within(savedDialog).findByRole("button", {
+      name: "Second asks",
+    });
 
-    // Click the second saved filter in the mobile strip.
-    fireEvent.click(mobSecondBtn);
+    // Click the second saved filter in the Saved filters popover.
+    fireEvent.click(secondBtn);
 
+    // Reopen popover -> flt_second is highlighted active, flt_first is not.
+    fireEvent.click(savedTrigger);
+    const savedDialog2 = screen.getByRole("dialog", { name: "Saved filters" });
     await waitFor(() => {
-      expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
+      expect(
+        within(savedDialog2).getByRole("button", { name: "Second asks" }),
+      ).toHaveAttribute("aria-pressed", "true");
     });
-    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(savedDialog2).getByRole("button", { name: "First asks" }),
+    ).toHaveAttribute("aria-pressed", "false");
 
-    const mobBar = document.querySelector(
-      '[data-inbox-mob-saved-bar="flt_second"]',
-    ) as HTMLElement;
-    expect(mobBar).not.toBeNull();
-    expect(mobBar).toHaveTextContent("Second asks");
-
-    // Rename via mobile management bar must PATCH flt_second, not flt_first.
-    fireEvent.click(within(mobBar).getByRole("button", { name: "Rename" }));
-    const nameInput = screen.getByLabelText("Saved filter name");
+    // Rename flt_second -> must PATCH flt_second, not flt_first.
+    fireEvent.click(
+      within(savedDialog2).getByRole("button", { name: "Rename Second asks" }),
+    );
+    const nameInput = within(savedDialog2).getByLabelText("Saved filter name");
     expect(nameInput).toHaveValue("Second asks");
     fireEvent.change(nameInput, { target: { value: "Second asks renamed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(
+      within(savedDialog2).getByRole("button", { name: "Save changes" }),
+    );
 
-    await waitFor(() => {
-      expect(mobSecondBtn).toHaveTextContent("Second asks renamed");
-    });
+    expect(
+      await within(savedDialog2).findByRole("button", {
+        name: "Second asks renamed",
+      }),
+    ).toBeInTheDocument();
     const patchCall = filterRequests.find((r) => r.method === "PATCH");
     expect(patchCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
-    expect(mobFirstBtn).toHaveTextContent("First asks");
+    expect(
+      within(savedDialog2).getByRole("button", { name: "First asks" }),
+    ).toBeInTheDocument();
 
-    // Delete via mobile management bar must DELETE flt_second, leaving flt_first intact.
-    fireEvent.click(within(mobBar).getByRole("button", { name: "Delete" }));
+    // Delete flt_second -> must DELETE flt_second, leaving flt_first intact.
     fireEvent.click(
-      within(mobBar).getByRole("button", { name: "Confirm delete" }),
+      within(savedDialog2).getByRole("button", {
+        name: "Delete Second asks renamed",
+      }),
     );
+    const confirmBox = document.querySelector(
+      '[data-inbox-saved-confirm="flt_second"]',
+    ) as HTMLElement;
+    fireEvent.click(within(confirmBox).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
       expect(
-        document.querySelector('[data-inbox-mob-saved="flt_second"]'),
-      ).toBeNull();
+        within(savedDialog2).queryByRole("button", {
+          name: "Second asks renamed",
+        }),
+      ).not.toBeInTheDocument();
     });
     const deleteCall = filterRequests.find((r) => r.method === "DELETE");
     expect(deleteCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
     expect(
-      document.querySelector('[data-inbox-mob-saved="flt_first"]'),
-    ).not.toBeNull();
+      within(savedDialog2).getByRole("button", { name: "First asks" }),
+    ).toBeInTheDocument();
   });
 
-  it("renders mobile saved-filters loading and error + Retry states and refetches on Retry", async () => {
+  it("renders saved-filters loading and error + Retry states in Saved filters popover and refetches on Retry", async () => {
     let releaseInitialGet = () => {};
     let gateUsed = false;
     const initialGetGate = new Promise<void>((resolve) => {
@@ -1136,35 +1195,40 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    // While initial saved-filters fetch is pending, mobile strip shows loading indicator.
+    const savedTrigger = await screen.findByRole("button", {
+      name: /Saved filters/,
+    });
+    fireEvent.click(savedTrigger);
+
+    // While initial saved-filters fetch is pending, popover shows loading indicator.
     await waitFor(() => {
       expect(
-        document.querySelector("[data-inbox-mob-saved-loading]"),
+        document.querySelector("[data-inbox-saved-loading]"),
       ).toHaveTextContent("Loading filters…");
     });
 
-    // Release initial GET so it fails with 500 -> mobile error + Retry banner appears.
+    // Release initial GET so it fails with 500 -> error + Retry appears.
     releaseInitialGet();
-    const mobErr = await waitFor(() => {
+    const errEl = await waitFor(() => {
       const el = document.querySelector(
-        "[data-inbox-mob-saved-error]",
+        "[data-inbox-saved-error]",
       ) as HTMLElement | null;
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    expect(mobErr).toHaveAttribute("role", "alert");
-    expect(mobErr).toHaveTextContent("Couldn't load saved filters.");
+    expect(errEl).toHaveAttribute("role", "alert");
+    expect(errEl).toHaveTextContent("Couldn't load saved filters.");
 
-    // Click mobile Retry after recovery -> refetches and renders saved filter pills.
+    // Click Retry after recovery -> refetches and renders saved filter rows.
     mock.setFailFiltersGet(false);
-    fireEvent.click(within(mobErr).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(errEl).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
       expect(
-        document.querySelector('[data-inbox-mob-saved="flt_oa"]'),
+        document.querySelector('[data-inbox-saved-filter="flt_oa"]'),
       ).not.toBeNull();
     });
-    expect(document.querySelector("[data-inbox-mob-saved-error]")).toBeNull();
+    expect(document.querySelector("[data-inbox-saved-error]")).toBeNull();
   });
 
   it("surfaces inline notice when bulk triage skips items ({ updated: 0, skipped: 2 } and partial skip)", async () => {
@@ -1266,7 +1330,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     expect(row2After).toHaveAttribute("data-focused", "true");
   });
 
-  it("preserves activeFilterId when submitting an unchanged search query so mobile Rename/Delete still targets the selected filter", async () => {
+  it("preserves activeFilterId when submitting an unchanged search query so Rename/Delete still targets the selected filter", async () => {
     const equivalentFilters: InboxSavedFilter[] = [
       {
         id: "flt_first",
@@ -1290,67 +1354,76 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    const mobSecondBtn = await waitFor(() => {
-      const el = document.querySelector(
-        '[data-inbox-mob-saved="flt_second"]',
-      ) as HTMLButtonElement | null;
-      expect(el).not.toBeNull();
-      return el as HTMLButtonElement;
+    const savedTrigger = await screen.findByRole("button", {
+      name: /Saved filters/,
     });
-    const mobFirstBtn = document.querySelector(
-      '[data-inbox-mob-saved="flt_first"]',
-    ) as HTMLButtonElement;
-
-    // Select the second equivalent-query saved filter.
-    fireEvent.click(mobSecondBtn);
-    await waitFor(() => {
-      expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
-    });
-    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
-
-    // Focus the search input, dismiss autocomplete, and press Enter without changing the query.
+    fireEvent.click(savedTrigger);
+    const savedDialog = screen.getByRole("dialog", { name: "Saved filters" });
+    fireEvent.click(
+      await within(savedDialog).findByRole("button", { name: "Second asks" }),
+    );
     const searchInput = screen.getByRole("combobox", {
       name: "Search inbox query",
     });
+    await waitFor(() => {
+      expect(searchInput).toHaveValue("type:ask ");
+    });
+
+    // Focus the search input, dismiss autocomplete, and press Enter without changing the query.
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: "Escape" });
     fireEvent.keyDown(searchInput, { key: "Enter" });
 
-    // Second filter must remain active and mobile Rename/Delete must still target flt_second.
-    expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
-    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
+    // Reopen Saved filters popover -> Second filter must remain active and Rename/Delete targets flt_second.
+    fireEvent.click(savedTrigger);
+    const savedDialog2 = screen.getByRole("dialog", { name: "Saved filters" });
+    await waitFor(() => {
+      expect(
+        within(savedDialog2).getByRole("button", { name: "Second asks" }),
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(
+      within(savedDialog2).getByRole("button", { name: "First asks" }),
+    ).toHaveAttribute("aria-pressed", "false");
 
-    const mobBar = document.querySelector(
-      '[data-inbox-mob-saved-bar="flt_second"]',
-    ) as HTMLElement;
-    expect(mobBar).not.toBeNull();
-    expect(mobBar).toHaveTextContent("Second asks");
-
-    fireEvent.click(within(mobBar).getByRole("button", { name: "Rename" }));
-    const nameInput = screen.getByLabelText("Saved filter name");
+    fireEvent.click(
+      within(savedDialog2).getByRole("button", { name: "Rename Second asks" }),
+    );
+    const nameInput = within(savedDialog2).getByLabelText("Saved filter name");
     expect(nameInput).toHaveValue("Second asks");
     fireEvent.change(nameInput, { target: { value: "Second asks kept" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(
+      within(savedDialog2).getByRole("button", { name: "Save changes" }),
+    );
 
-    await waitFor(() => {
-      expect(mobSecondBtn).toHaveTextContent("Second asks kept");
-    });
+    expect(
+      await within(savedDialog2).findByRole("button", {
+        name: "Second asks kept",
+      }),
+    ).toBeInTheDocument();
     const patchCall = filterRequests.find((r) => r.method === "PATCH");
     expect(patchCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
 
-    fireEvent.click(within(mobBar).getByRole("button", { name: "Delete" }));
     fireEvent.click(
-      within(mobBar).getByRole("button", { name: "Confirm delete" }),
+      within(savedDialog2).getByRole("button", {
+        name: "Delete Second asks kept",
+      }),
     );
+    const confirmBox = document.querySelector(
+      '[data-inbox-saved-confirm="flt_second"]',
+    ) as HTMLElement;
+    fireEvent.click(within(confirmBox).getByRole("button", { name: "Delete" }));
     await waitFor(() => {
       expect(
-        document.querySelector('[data-inbox-mob-saved="flt_second"]'),
-      ).toBeNull();
+        within(savedDialog2).queryByRole("button", {
+          name: "Second asks kept",
+        }),
+      ).not.toBeInTheDocument();
     });
     const deleteCall = filterRequests.find((r) => r.method === "DELETE");
     expect(deleteCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
     expect(
-      document.querySelector('[data-inbox-mob-saved="flt_first"]'),
-    ).not.toBeNull();
+      within(savedDialog2).getByRole("button", { name: "First asks" }),
+    ).toBeInTheDocument();
   });
 });

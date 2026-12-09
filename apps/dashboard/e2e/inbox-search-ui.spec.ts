@@ -555,6 +555,20 @@ for (const vp of [
           name: /Approve production deploy for v0\.42\.1/,
         }),
       ).toBeVisible();
+      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, no duplicate Decisions tab, contextual Save filter hidden when query empty.
+      await expect(page.locator(".oa-ib-rail")).toHaveCount(0);
+      await expect(page.locator(".oa-ib-frame")).toHaveCount(0);
+      await expect(page.locator(".oa-ib-shortcuts-hint")).toHaveCount(0);
+      await expect(page.locator("[data-inbox-save-query]")).toHaveCount(0);
+      const inboxTabs = page
+        .getByRole("tablist", { name: "Inbox views" })
+        .getByRole("tab");
+      await expect(inboxTabs).toHaveCount(2);
+      await expect(
+        page
+          .getByRole("tablist", { name: "Inbox views" })
+          .getByRole("tab", { name: /Decisions/i }),
+      ).toHaveCount(0);
       // Live-vs-away fold is collapsed by default.
       const awayToggle = page.locator("[data-inbox-away-toggle]");
       await expect(awayToggle).toHaveAttribute("aria-expanded", "false");
@@ -586,6 +600,16 @@ for (const vp of [
         await checkAxe(page);
       }
       await saveShot(page, `02-default-live-away-${vp.label}-${theme}`);
+
+      // Quiet ? button toggles Keyboard Shortcuts popover cleanly.
+      const helpBtn = page.locator("[data-inbox-shortcuts-trigger]");
+      await helpBtn.click();
+      const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
+      await expect(shortcutsPop).toBeVisible();
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
+      await page.keyboard.press("Escape");
+      await expect(shortcutsPop).toBeHidden();
 
       // Open autocomplete popover.
       await searchInput.click();
@@ -624,14 +648,12 @@ for (const vp of [
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `05-group-by-page-${vp.label}-${theme}`);
 
-      // Apply built-in preset ("Blocking now").
-      const presetBtn =
-        vp.width <= 900
-          ? page.locator('[data-inbox-mob-preset="blocking-now"]')
-          : page.locator('[data-inbox-preset="blocking-now"]');
+      // Apply built-in preset ("Blocking now") -> contextual Save filter button appears.
+      const presetBtn = page.locator('[data-inbox-preset="blocking-now"]');
       await presetBtn.click();
       await expect(presetBtn).toHaveAttribute("aria-pressed", "true");
       await expect(page).toHaveURL(/type%3Aask/);
+      await expect(page.locator("[data-inbox-save-query]")).toBeVisible();
       await saveShot(page, `06-preset-blocking-${vp.label}-${theme}`);
     });
   }
