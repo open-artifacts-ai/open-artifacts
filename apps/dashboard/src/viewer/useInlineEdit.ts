@@ -530,6 +530,8 @@ export interface UseInlineEditOptions {
   getBridge: () => Bridge | null;
   /** Invoked silently on 200 save (never shows a toast). */
   onSaved?: (result: InlineEditResult) => void;
+  /** Invoked synchronously before a save/flush starts; returns an idempotent disposer invoked on settle (#4202). */
+  onSaveStart?: () => () => void;
   /** Invoked when the user chooses "Reload latest" from a version conflict banner. */
   onReloadLatest?: (targetVersion?: number) => void;
   /** Override debounce interval in unit tests. */
@@ -543,6 +545,8 @@ export interface UseInlineEditOptions {
 export interface InlineEditController {
   active: boolean;
   flushing: boolean;
+  /** True while an inline auto-save request or Done flush is in flight (#4202). */
+  saving: boolean;
   error: InlineEditError | null;
   /** Highest version saved by this active/completed edit session, if any. */
   sessionVersion: number | null;
@@ -591,6 +595,7 @@ export function useInlineEdit({
   viewingLatest = true,
   getBridge,
   onSaved,
+  onSaveStart,
   onReloadLatest,
   debounceMs = INLINE_EDIT_DEBOUNCE_MS,
   flushAckTimeoutMs = FLUSH_ACK_TIMEOUT_MS,
@@ -598,6 +603,7 @@ export function useInlineEdit({
 }: UseInlineEditOptions): InlineEditController {
   const [active, setActive] = useState(false);
   const [flushing, setFlushing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<InlineEditError | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number | null>(null);
   const [editableCount, setEditableCount] = useState(0);
@@ -628,8 +634,12 @@ export function useInlineEdit({
   const pendingLeafSeqRef = useRef<Map<string, number>>(new Map());
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+  const onSaveStartRef = useRef(onSaveStart);
+  onSaveStartRef.current = onSaveStart;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const activeSaveCountRef = useRef(0);
+  const activeSaveDisposersRef = useRef(new Set<() => void>());
   const getBridgeRef = useRef(getBridge);
   getBridgeRef.current = getBridge;
 
@@ -681,6 +691,25 @@ export function useInlineEdit({
   const createWebSocketRef = useRef(createWebSocket);
   createWebSocketRef.current = createWebSocket;
   const unmountedRef = useRef(false);
+
+  const startInlineSave = useCallback(() => {
+    activeSaveCountRef.current += 1;
+    if (!unmountedRef.current) setSaving(true);
+    const endExternal = onSaveStartRef.current?.();
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      activeSaveDisposersRef.current.delete(end);
+      activeSaveCountRef.current = Math.max(0, activeSaveCountRef.current - 1);
+      if (activeSaveCountRef.current === 0 && !unmountedRef.current) {
+        setSaving(false);
+      }
+      endExternal?.();
+    };
+    activeSaveDisposersRef.current.add(end);
+    return end;
+  }, []);
 
   const sendWsMessage = useCallback((msg: InlineEditClientMessage): boolean => {
     const ws = wsRef.current;
@@ -799,6 +828,9 @@ export function useInlineEdit({
         resolve(false, false);
       }
       flushWaitersRef.current.clear();
+      for (const endSave of Array.from(activeSaveDisposersRef.current)) {
+        endSave();
+      }
     };
   }, [teardownWs]);
 
@@ -1020,6 +1052,7 @@ export function useInlineEdit({
       let retryAfterDroppedRevert = false;
 
       const run = (async (): Promise<boolean> => {
+        const endSave = startInlineSave();
         try {
           const result = await api.send(
             "POST",
@@ -1264,6 +1297,7 @@ export function useInlineEdit({
           return false;
         } finally {
           inFlightRef.current = null;
+          endSave();
         }
       })();
 
@@ -1279,7 +1313,7 @@ export function useInlineEdit({
       }
       return ok;
     },
-    [artifactId, setErrorSync],
+    [artifactId, setErrorSync, startInlineSave],
   );
 
   const scheduleSave = useCallback(() => {
@@ -1580,12 +1614,27 @@ export function useInlineEdit({
             errorRef.current?.kind === "conflict" &&
             errorRef.current.currentVersion !== undefined &&
             errorRef.current.currentVersion > msg.version;
+          const supersededConflict =
+            errorRef.current?.kind === "conflict" && !stillNewerConflict;
           if (
             !stillNewerConflict &&
-            frameLeafErrorsRef.current.size === 0 &&
-            pendingRef.current.size === 0
+            (supersededConflict ||
+              (frameLeafErrorsRef.current.size === 0 &&
+                pendingRef.current.size === 0))
           ) {
-            setErrorSync(null);
+            if (frameLeafErrorsRef.current.size > 0) {
+              const remaining = frameLeafErrorsRef.current
+                .values()
+                .next().value;
+              if (remaining) {
+                setErrorSync(
+                  { kind: "error", message: remaining.message },
+                  "frame",
+                );
+              }
+            } else {
+              setErrorSync(null);
+            }
           }
           onSavedRef.current?.({
             id: artifactId,
@@ -2042,6 +2091,7 @@ export function useInlineEdit({
 
   const done = useCallback(async (): Promise<boolean> => {
     if (!activeRef.current) return true;
+    const endSave = startInlineSave();
     setFlushing(true);
     try {
       const flushRes = await requestFrameFlush();
@@ -2104,6 +2154,7 @@ export function useInlineEdit({
       return false;
     } finally {
       if (!unmountedRef.current) setFlushing(false);
+      endSave();
     }
   }, [
     requestFrameFlush,
@@ -2112,6 +2163,7 @@ export function useInlineEdit({
     teardownWs,
     getBridge,
     setErrorSync,
+    startInlineSave,
   ]);
 
   const exitForSource = useCallback(async (): Promise<boolean> => {
@@ -2229,6 +2281,7 @@ export function useInlineEdit({
   return {
     active,
     flushing,
+    saving,
     error,
     sessionVersion,
     editableCount,

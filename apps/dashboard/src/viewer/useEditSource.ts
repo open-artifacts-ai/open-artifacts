@@ -56,6 +56,8 @@ export interface UseEditSourceOptions {
   active: boolean;
   /** Called when a source save commits a new or coalesced version. */
   onSaved?: (res: InlineEditSourceResult) => void;
+  /** Invoked synchronously before a source save starts; returns an idempotent disposer invoked on settle (#4202). */
+  onSaveStart?: () => () => void;
   /** Called when the user clicks "Reload latest" after a 409 conflict. */
   onReloadLatest?: (targetVersion?: number) => void;
 }
@@ -166,6 +168,7 @@ export function useEditSource({
   files: rawFiles,
   active,
   onSaved,
+  onSaveStart,
   onReloadLatest,
 }: UseEditSourceOptions): UseEditSourceReturn {
   const files = useMemo(
@@ -201,8 +204,24 @@ export function useEditSource({
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+  const onSaveStartRef = useRef(onSaveStart);
+  onSaveStartRef.current = onSaveStart;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const activeSaveDisposersRef = useRef(new Set<() => void>());
+
+  const startSourceSave = useCallback(() => {
+    const endExternal = onSaveStartRef.current?.();
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      activeSaveDisposersRef.current.delete(end);
+      endExternal?.();
+    };
+    activeSaveDisposersRef.current.add(end);
+    return end;
+  }, []);
 
   const updateLoaded = useCallback(
     (mutate: (next: Map<string, LoadedSourceFile>) => void) => {
@@ -282,6 +301,9 @@ export function useEditSource({
     return () => {
       clearTimeout(debounceTimerRef.current);
       cancelAllLoads();
+      for (const endSave of Array.from(activeSaveDisposersRef.current)) {
+        endSave();
+      }
     };
   }, [cancelAllLoads]);
 
@@ -432,6 +454,7 @@ export function useEditSource({
       inFlightFilesRef.current.set(f.path, f.content);
     }
 
+    const endSave = startSourceSave();
     try {
       const payload: {
         editSessionId: string;
@@ -555,8 +578,9 @@ export function useEditSource({
       if (sessionGenRef.current === gen) {
         inFlightFilesRef.current.clear();
       }
+      endSave();
     }
-  }, [artifactId, updateLoaded]);
+  }, [artifactId, startSourceSave, updateLoaded]);
 
   const flushRef = useRef<() => Promise<EditSourceFlushResult>>(async () => ({
     ok: true,

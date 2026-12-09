@@ -255,10 +255,20 @@ function Viewer({
   restoreScroll,
   onAccessLost,
   onUndelete,
+  onInlineSaveStart,
+  onInlineEditBusy,
   onInlineSavedVersion,
   onInlineReloadLatest,
   shown = true,
 }: {
+  /** #4202: notify shell synchronously when an inline/source save starts (returns settle disposer). */
+  onInlineSaveStart?: () => () => void;
+  /** #4202: report active/flushing/saving edit state so chromeOpen() suppresses swaps while flushing/saving. */
+  onInlineEditBusy?: (state: {
+    active: boolean;
+    flushing: boolean;
+    saving: boolean;
+  }) => void;
   /** #4143: record our own saved inline-edit version without triggering a swap or chip. */
   onInlineSavedVersion?: (v: number) => void;
   /** #4143: reload the viewer to the latest version after a conflict. */
@@ -647,6 +657,7 @@ function Viewer({
     eligible: baseCanInlineEdit && canDirectInlineFormat,
     viewingLatest: viewingLatestForInlineEdit,
     getBridge,
+    onSaveStart: onInlineSaveStart,
     onSaved: (res) => {
       setInlineSessionVer((prev) =>
         prev === null ? res.version : Math.max(prev, res.version),
@@ -666,6 +677,7 @@ function Viewer({
     entry: versionInfo?.entry,
     files: versionInfo?.files,
     active: sourceMode && baseCanInlineEdit,
+    onSaveStart: onInlineSaveStart,
     onSaved: (res) => {
       setInlineSessionVer((prev) =>
         prev === null ? res.version : Math.max(prev, res.version),
@@ -686,6 +698,23 @@ function Viewer({
   const anyEditFlushing = sourceMode
     ? sourceEdit.flushing
     : inlineEdit.flushing;
+  const anyEditFlushingAll = inlineEdit.flushing || sourceEdit.flushing;
+  const anyEditSaving =
+    inlineEdit.flushing || inlineEdit.saving || sourceEdit.flushing;
+  if (shown) {
+    onInlineEditBusy?.({
+      active: anyEditActive,
+      flushing: anyEditFlushingAll,
+      saving: anyEditSaving,
+    });
+  }
+  useEffect(() => {
+    return () => {
+      if (shown) {
+        onInlineEditBusy?.({ active: false, flushing: false, saving: false });
+      }
+    };
+  }, [shown, onInlineEditBusy]);
   const activeEditError = sourceMode ? sourceEdit.error : inlineEdit.error;
   const canInlineEdit =
     baseCanInlineEdit && (viewingLatestForInlineEdit || anyEditActive);
@@ -1634,21 +1663,26 @@ function Viewer({
       }
     : undefined;
   const exitSourceMode = async (enterInlineAfter = false) => {
-    const { ok, saved, version: savedVer } = await sourceEdit.flush();
-    if (!ok) return;
-    setSourceMode(false);
-    if (saved) {
-      const nextVer = Math.max(effectiveVersion, savedVer ?? version);
-      void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
-      void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
-      if (nextVer > version && onInlineReloadLatest) {
-        inlineReloadRef.current(nextVer);
-      } else {
-        reloadWith(true);
+    const endSave = onInlineSaveStart?.();
+    try {
+      const { ok, saved, version: savedVer } = await sourceEdit.flush();
+      if (!ok) return;
+      setSourceMode(false);
+      if (saved) {
+        const nextVer = Math.max(effectiveVersion, savedVer ?? version);
+        void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+        void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+        if (nextVer > version && onInlineReloadLatest) {
+          inlineReloadRef.current(nextVer);
+        } else {
+          reloadWith(true);
+        }
       }
-    }
-    if (enterInlineAfter && canDirectInlineFormat) {
-      inlineEdit.enter();
+      if (enterInlineAfter && canDirectInlineFormat) {
+        inlineEdit.enter();
+      }
+    } finally {
+      endSave?.();
     }
   };
   const openSourceMode = async () => {
@@ -2194,6 +2228,19 @@ function ArtifactShell({
   /** The shown frame's last scroll position, carried into a live swap. */
   const lastScroll = useRef<ScrollPos | null>(null);
   const shownRef = useRef<number | undefined>(undefined);
+  const [inlineSaveInFlight, setInlineSaveInFlight] = useState(false);
+  const inlineSaveCountRef = useRef(0);
+  const inlineBusyRef = useRef({
+    active: false,
+    flushing: false,
+    saving: false,
+  });
+  const setInlineEditBusy = useCallback(
+    (next: { active: boolean; flushing: boolean; saving: boolean }) => {
+      inlineBusyRef.current = next;
+    },
+    [],
+  );
   const live = useLiveVersions({
     id,
     data,
@@ -2201,14 +2248,35 @@ function ArtifactShell({
     chromeless,
     embed,
     doc: data ? isDocArtifact(data) : false,
+    inlineSaveInFlight,
     frame: () =>
       frames.current.get(shownRef.current ?? -1) ?? {
         hello: false,
         touched: true,
         engaged: false,
       },
-    chromeOpen,
+    chromeOpen: () =>
+      chromeOpen() ||
+      inlineBusyRef.current.active ||
+      inlineBusyRef.current.flushing ||
+      inlineBusyRef.current.saving ||
+      inlineSaveCountRef.current > 0,
   });
+  const beginInlineSave = useCallback(() => {
+    inlineSaveCountRef.current += 1;
+    setInlineSaveInFlight(true);
+    const endLive = live.beginInlineSave();
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      inlineSaveCountRef.current = Math.max(0, inlineSaveCountRef.current - 1);
+      if (inlineSaveCountRef.current === 0) {
+        setInlineSaveInFlight(false);
+      }
+      endLive();
+    };
+  }, [live.beginInlineSave]);
 
   const status = q.error instanceof ApiClientError ? q.error.status : null;
   // A 404 or 403 after the artifact was on screen is the gone state, not a
@@ -2339,6 +2407,8 @@ function ArtifactShell({
               }
               onAccessLost={live.check}
               onUndelete={live.undelete}
+              onInlineSaveStart={beginInlineSave}
+              onInlineEditBusy={shown ? setInlineEditBusy : undefined}
               onInlineSavedVersion={live.recordInlineVersion}
               onInlineReloadLatest={live.jumpToLatest}
             />
