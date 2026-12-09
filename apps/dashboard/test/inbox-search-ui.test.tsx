@@ -11,6 +11,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { applyOnlyLiveQuery } from "../src/inbox/searchModel";
 import { installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -950,5 +951,76 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(
       rail.querySelector('[data-inbox-preset-count="live-agents"]'),
     ).toHaveTextContent("2");
+  });
+
+  it("applyOnlyLiveQuery strips only agent state tokens while preserving harness qualifiers", () => {
+    expect(applyOnlyLiveQuery("agent:codex -agent:away")).toBe(
+      "agent:codex agent:live",
+    );
+    expect(
+      applyOnlyLiveQuery("-agent:claude-code agent:STALE -agent:LIVE type:ask"),
+    ).toBe("-agent:claude-code type:ask agent:live");
+  });
+
+  it("uses exact agent:live total for the Live agents preset badge rather than the live-or-recent bucket count", async () => {
+    setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const q = url.searchParams.get("q") ?? "";
+        if (q === "agent:live") {
+          return HttpResponse.json(
+            makeSearchResponse(url, [LIVE_ASK_1, LIVE_ASK_2], { total: 2 }),
+          );
+        }
+        // Unfiltered needs_you includes a non-agent recent mention (agentState: null, liveBucket: "live"),
+        // so splitLiveAway.liveCount is 3 while agent:live total is 2.
+        const items = [LIVE_ASK_1, LIVE_ASK_2, MENTION_ITEM, AWAY_ASK_1];
+        return HttpResponse.json(makeSearchResponse(url, items));
+      },
+    });
+
+    mount("/inbox");
+    const rail = await screen.findByRole("complementary", {
+      name: "Inbox views and presets",
+    });
+    await waitFor(() =>
+      expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
+        "3 live, 1 away",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        rail.querySelector('[data-inbox-preset-count="live-agents"]'),
+      ).toHaveTextContent("2"),
+    );
+  });
+
+  it("clamps ?page=2 back to page 1 when total is 0 and keeps Previous disabled", async () => {
+    setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        return HttpResponse.json(
+          makeSearchResponse(url, [], {
+            total: 0,
+            page,
+            pageSize: 25,
+            hasMore: false,
+          }),
+        );
+      },
+    });
+
+    const router = mount("/inbox?q=nonexistent&page=2");
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("page=2"),
+    );
+    await screen.findByText(/No inbox items match/);
+    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
+      "0 of 0",
+    );
+    expect(
+      screen.getByRole("button", { name: "Previous page" }),
+    ).toBeDisabled();
   });
 });

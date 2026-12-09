@@ -785,8 +785,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     data !== undefined &&
     data.page === state.page &&
     state.page > 1 &&
-    total > 0 &&
-    (state.page - 1) * pageSize >= total;
+    (total === 0 || (state.page - 1) * pageSize >= total);
 
   useEffect(() => {
     if (!isOutOfRangePage) return;
@@ -794,6 +793,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   }, [isOutOfRangePage, maxValidPage, commitState]);
 
   const displayPage = data?.page ?? state.page;
+  const effectivePage = isOutOfRangePage ? maxValidPage : displayPage;
   const rawStartIdx =
     total === 0 || items.length === 0 ? 0 : (displayPage - 1) * pageSize + 1;
   const rawEndIdx =
@@ -802,8 +802,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       : Math.min(total, (displayPage - 1) * pageSize + items.length);
   const startIdx = rawStartIdx > rawEndIdx ? rawEndIdx : rawStartIdx;
   const endIdx = rawEndIdx;
-  const canPrev = state.page > 1;
-  const canNext = data?.hasMore === true;
+  const canPrev = total > 0 && effectivePage > 1;
+  const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
 
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
   const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
@@ -833,15 +833,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       !searchQuery.isPlaceholderData
     ) {
       return data.total;
-    }
-    if (
-      presetId === "live-agents" &&
-      state.scope === "needs_you" &&
-      !state.q.trim() &&
-      data?.splitLiveAway?.enabled &&
-      !searchQuery.isPlaceholderData
-    ) {
-      return data.splitLiveAway.liveCount;
     }
     return presetCounts[presetId];
   };

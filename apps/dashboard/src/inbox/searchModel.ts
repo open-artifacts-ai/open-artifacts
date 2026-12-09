@@ -156,14 +156,23 @@ export function removeQueryToken(raw: string, index: number): string {
   return formatInboxQuery({ tokens: next });
 }
 
+const AGENT_STATE_VALUES = new Set(["live", "away", "stale"]);
+
 /**
- * Remove any positive or negated `agent:` tokens and append `agent:live`.
+ * Remove any positive or negated agent state tokens (`live`, `away`, `stale`)
+ * while preserving harness qualifiers (e.g. `agent:codex`, `-agent:claude-code`),
+ * then append positive `agent:live`.
  * Prevents `-agent:away` from being rewritten into `-agent:live`.
  */
 export function applyOnlyLiveQuery(raw: string): string {
   const parsed = parseInboxQuery(raw);
   const kept = parsed.tokens.filter(
-    (tok) => !(tok.kind === "qualifier" && tok.qualifier === "agent"),
+    (tok) =>
+      !(
+        tok.kind === "qualifier" &&
+        tok.qualifier === "agent" &&
+        AGENT_STATE_VALUES.has(tok.value.toLowerCase())
+      ),
   );
   const base = formatInboxQuery({ tokens: kept });
   return base ? `${base} agent:live` : "agent:live";
