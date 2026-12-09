@@ -19,7 +19,7 @@ import { sharedSpaceName } from "../spaces/label";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
-import { GRID, LIST } from "./ui";
+import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
 
@@ -62,6 +62,7 @@ export function LibraryItems({
   showSpace,
   currentFolderId,
   folderSealed = false,
+  mobileSingleColumn = false,
 }: {
   items: ArtifactSummary[];
   meId?: string;
@@ -69,6 +70,7 @@ export function LibraryItems({
   showSpace: boolean;
   currentFolderId?: string | null;
   folderSealed?: boolean;
+  mobileSingleColumn?: boolean;
 }) {
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
@@ -147,8 +149,11 @@ export function LibraryItems({
         ))}
       <div
         className={
-          (view === "grid" ? GRID : LIST) +
-          (selected ? " max-[600px]:pb-20" : "")
+          (view === "grid"
+            ? mobileSingleColumn
+              ? GRID_MOBILE_SINGLE
+              : GRID
+            : LIST) + (selected ? " max-[600px]:pb-20" : "")
         }
       >
         {view === "list" && (

@@ -37,7 +37,7 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { LibraryItems } from "../library/LibraryItems";
-import { Empty, GRID, H1, LIST, PAGE } from "../library/ui";
+import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { ViewToggle } from "../library/ViewToggle";
 import {
   type LibraryView,
@@ -237,7 +237,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       <section className={PAGE} aria-busy="true" aria-label="Loading folder">
         <Skeleton className="h-5 w-48" />
         <Skeleton className="h-9 w-64" />
-        <div className={view === "grid" ? GRID : LIST}>
+        <div className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}>
           {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
             <Skeleton
               // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
@@ -494,7 +494,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {childrenQ.isPending && (
         <div
-          className={view === "grid" ? GRID : LIST}
+          className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}
           role="status"
           aria-busy="true"
           aria-label="Loading folder contents"
@@ -661,6 +661,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             showSpace={false}
             currentFolderId={folder.id}
             folderSealed={folder.kind === "sealed"}
+            mobileSingleColumn
           />
         </div>
       )}

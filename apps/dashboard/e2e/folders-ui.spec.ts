@@ -317,14 +317,21 @@ for (const scheme of ["light", "dark"] as const) {
       await page.evaluate(() => localStorage.getItem("oa.library.view")),
     ).toBe("grid");
 
-    // Mobile 390px: Grid default and List switched, compact icon toggle beside + New, 0px overflow.
+    // Mobile 390px: Grid default (full-width single column) and List switched, compact icon toggle beside + New, 0px overflow.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
     await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator(".lib-card").first()).toBeVisible();
+    const firstCard = page.locator(".lib-card").first();
+    await expect(firstCard).toBeVisible();
+    const cardBox = await firstCard.boundingBox();
+    expect(cardBox).not.toBeNull();
+    expect(
+      cardBox?.width ?? 0,
+      "FolderView ArtifactCard spans full-width on 390px phone",
+    ).toBeGreaterThan(300);
     await noOverflow(page);
     await snap(page, `folder-grid-mobile-390-${scheme}`);
 
