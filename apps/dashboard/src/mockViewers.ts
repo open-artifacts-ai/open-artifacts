@@ -3,9 +3,15 @@
 // the asker's user who is not the decider, and decided asks (an option, and own words)
 // for the decider, an invited weigher and a reader. Read-only fixtures: no answer route.
 import type { Comment, CommentAuthor, CommentThread } from "@oa/shared";
-import { getResponse, type HttpHandler, HttpResponse, http } from "msw";
+import {
+  getResponse,
+  type HttpHandler,
+  HttpResponse,
+  http,
+  type RequestHandler,
+} from "msw";
 
-export function viewersHandlers(next: HttpHandler[]): HttpHandler[] {
+export function viewersHandlers(next: RequestHandler[]): HttpHandler[] {
   const A = "*/api/v1/artifacts/:id/comments";
   const user = (id: string, name: string, me = false): CommentAuthor => ({
     kind: "user",

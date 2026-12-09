@@ -1355,8 +1355,6 @@ export function AskBlock({
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
   const [showUnpicked, setShowUnpicked] = useState(false);
-  // #3795 (behind comments.ask_cards_v2): staged option before clicking Weigh in / Decide.
-  const [selectedOpt, setSelectedOpt] = useState<string | null>(null);
   // the own-words box under "Something else".
   const [ownOpen, setOwnOpen] = useState(false);
   const [addendum, setAddendum] = useState<{ at: string; text: string } | null>(
@@ -1389,7 +1387,6 @@ export function AskBlock({
     if (picked === undefined) return;
     setErr(null);
     setChanging(false);
-    setSelectedOpt(null);
     setShowUnpicked(false);
   }, [picked]);
   if (!ask) return null;
@@ -1727,7 +1724,6 @@ export function AskBlock({
         onSuccess: () => {
           setOwnOpen(false);
           setChanging(false);
-          setSelectedOpt(null);
           setShowUnpicked(false);
         },
       },
@@ -1749,24 +1745,12 @@ export function AskBlock({
       onError: failed,
       onSuccess: () => {
         setChanging(false);
-        setSelectedOpt(null);
         setShowUnpicked(false);
       },
     });
   };
   const sendingPick = isSendingAnswer(ask.answer) || answer.isPending;
   const locked = !!pickedOpt && !changing;
-  // #3795 (behind comments.ask_cards_v2): staged option selection before clicking Weigh in / Decide.
-  const stagedId = askCardsV2 && !locked ? selectedOpt : null;
-  const stagedIdx = stagedId
-    ? options.findIndex((o) => o.id === stagedId && o.id !== ownId)
-    : -1;
-  const stagedOpt = stagedIdx >= 0 ? options[stagedIdx] : undefined;
-  const confirmTarget = stagedOpt
-    ? letters && stagedIdx < ask.options.length
-      ? letter(stagedIdx)
-      : stagedOpt.label
-    : null;
   // Amber while it waits for this reader, as asksForMe counts it: a weigh-in
   // waits no longer once the decider has answered (#2503 review).
   const waiting = canAnswer && (needsMe(ask) || sendingPick);
@@ -1836,6 +1820,13 @@ export function AskBlock({
           : ""}
       </span>
     ) : null;
+  const hasV2OpenFoot =
+    showV2OpenFoot &&
+    ((risky && !weighing) ||
+      (changing && !!(myPick || ask.answer)) ||
+      passInFoot ||
+      !!takeBackControl ||
+      !!v2TallyNote);
   const allWeighersPicked =
     weighers.length > 0 &&
     weighers.every((w) => views.some((v) => v.by.id === w.id));
@@ -2237,23 +2228,15 @@ export function AskBlock({
                     : undefined;
                 const whyId = why ? `${qid}-why` : undefined;
                 const sel = picked === o.id;
-                const isStaged = askCardsV2 && !isOwn && stagedId === o.id;
                 const isSelected = askCardsV2
                   ? isOwn
                     ? ownOpen
-                    : isStaged || (locked && sel)
+                    : locked && sel
                   : sel;
                 // The decision keeps full strength in green; only unpicked options fade.
                 const isDecision =
                   optionIdOf(ask.answer) === o.id &&
                   !isSendingAnswer(ask.answer);
-                // #3803 (behind comments.ask_cards_v2): green outline on the recommended option while open & unselected.
-                const showRecOutline =
-                  askCardsV2 &&
-                  rec &&
-                  !decidedCard &&
-                  !isDecision &&
-                  !isSelected;
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
                 const isOwnDecisionPick = (
@@ -2270,22 +2253,16 @@ export function AskBlock({
                   (p) => optionIdOf(p) === o.id && !isOwnDecisionPick(p),
                 );
                 const handleOptionClick = () => {
-                  // "Something else" opens its box; confirm button records it.
+                  // "Something else" opens its box; its submit button records it.
                   if (isOwn) {
                     if (!ownOpen) {
-                      setSelectedOpt(null);
                       if (ownText === "" && sel && answerWords)
                         setOwnText(answerWords);
                     }
                     setOwnOpen((v) => !v);
                     return;
                   }
-                  if (askCardsV2) {
-                    setErr(null);
-                    setOwnOpen(false);
-                    setSelectedOpt(o.id);
-                    return;
-                  }
+                  if (askCardsV2) setOwnOpen(false);
                   submitOption(o.id);
                 };
                 const optionDisabled = askCardsV2
@@ -2305,9 +2282,7 @@ export function AskBlock({
                     ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)]"
                     : isSelected
                       ? "border-[var(--oa-accent)] bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)]"
-                      : showRecOutline
-                        ? "border-[var(--oa-success-fg)] bg-transparent hover:bg-[var(--oa-chrome)]/40"
-                        : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40";
+                      : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40";
                   const barContent = (
                     <>
                       <span className="flex w-full items-baseline justify-between gap-2">
@@ -2410,9 +2385,6 @@ export function AskBlock({
                       {barPicture ? (
                         <div
                           data-option-box=""
-                          data-recommended-outline={
-                            showRecOutline ? "" : undefined
-                          }
                           className={`relative flex items-start gap-2.5 rounded-[9px] border px-2 py-1.5 transition-colors ${barTone}`}
                         >
                           <OptionPicture
@@ -2442,9 +2414,6 @@ export function AskBlock({
                           type="button"
                           data-option={o.id}
                           data-option-barrow=""
-                          data-recommended-outline={
-                            showRecOutline ? "" : undefined
-                          }
                           aria-describedby={whyId}
                           aria-pressed={isSelected}
                           disabled={optionDisabled}
@@ -2459,12 +2428,12 @@ export function AskBlock({
                 }
 
                 // #3803 + #3795 (behind comments.ask_cards_v2): "Something else…" is a
-                // muted dashed row when closed, and an active `.opt.sel` box with the
-                // textarea inside when open; "Decide: my own answer" sits in `.foot`.
+                // clean plain row when closed, and an active `.opt.sel` box with the
+                // textarea and "Decide: my own answer" submit button inside when open.
                 if (askCardsV2 && isOwn) {
                   return (
                     <li key={o.id}>
-                      {ownOpen && canAnswer ? (
+                      {ownOpen && canAnswer && !locked ? (
                         <div
                           data-own-words-box=""
                           data-option-box={optBox ? "" : undefined}
@@ -2508,14 +2477,25 @@ export function AskBlock({
                             }}
                             className="mt-1.5 block w-full resize-y rounded-lg border border-[var(--oa-border)] bg-[var(--oa-surface)] px-[9px] py-[7px] text-[14px] text-foreground"
                           />
-                          {ownText.length >= OWN_WORDS_COUNT_FROM && (
-                            <span
-                              data-own-words-count=""
-                              className={`mt-1 block ${TXT} ${MUTED}`}
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-ask-confirm=""
+                              disabled={!ownText.trim() || answer.isPending}
+                              onClick={sendOwn}
+                              className={v2DecideBtnCls}
                             >
-                              {ownText.length} / {OWN_WORDS_MAX}
-                            </span>
-                          )}
+                              Decide: my own answer
+                            </button>
+                            {ownText.length >= OWN_WORDS_COUNT_FROM && (
+                              <span
+                                data-own-words-count=""
+                                className={`${TXT} ${MUTED}`}
+                              >
+                                {ownText.length} / {OWN_WORDS_MAX}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ) : (
                         <button
@@ -2523,12 +2503,11 @@ export function AskBlock({
                           data-option={o.id}
                           data-option-box={optBox ? "" : undefined}
                           data-own-words=""
-                          data-own-dashed=""
                           aria-pressed={false}
                           aria-expanded={false}
                           disabled={optionDisabled}
                           onClick={handleOptionClick}
-                          className="block w-full cursor-pointer rounded-[9px] border border-dashed border-[var(--oa-border)] bg-transparent px-[11px] py-[9px] text-left text-[14px] font-normal text-muted-foreground transition-colors hover:border-[var(--oa-text-2)] hover:text-foreground disabled:cursor-default disabled:opacity-60"
+                          className="block w-full cursor-pointer rounded-[9px] border border-[var(--oa-border)] bg-[var(--oa-surface)] px-[11px] py-[9px] text-left text-[14px] font-normal text-muted-foreground transition-colors hover:border-[var(--oa-text-2)] hover:text-foreground disabled:cursor-default disabled:opacity-60"
                         >
                           {o.label}…
                         </button>
@@ -2541,17 +2520,12 @@ export function AskBlock({
                   <li key={o.id}>
                     <div
                       data-option-box={optBox ? "" : undefined}
-                      data-recommended-outline={
-                        optBox && showRecOutline ? "" : undefined
-                      }
                       className={
                         optBox
                           ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
                               isDecision || isSelected
                                 ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
-                                : showRecOutline
-                                  ? "border-[var(--oa-success-fg)]"
-                                  : "border-[var(--oa-border)]"
+                                : "border-[var(--oa-border)]"
                             }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
                           : undefined
                       }
@@ -2585,9 +2559,7 @@ export function AskBlock({
                                     ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)] hover:bg-[var(--oa-success-soft)] dark:bg-[var(--oa-success-soft)] dark:hover:bg-[var(--oa-success-soft)] disabled:opacity-100"
                                     : isSelected
                                       ? `border-[var(--oa-accent)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                                      : showRecOutline
-                                        ? "border-[var(--oa-success-fg)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
-                                        : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
+                                      : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
                                 }`
                               : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
                                   !sel && !isDecision
@@ -2605,9 +2577,6 @@ export function AskBlock({
                         aria-expanded={isOwn ? ownOpen : undefined}
                         data-option={o.id}
                         data-own-words={isOwn ? "" : undefined}
-                        data-recommended-outline={
-                          !optBox && showRecOutline ? "" : undefined
-                        }
                         onClick={handleOptionClick}
                       >
                         {!isOwn && !optBox && (
@@ -2769,46 +2738,13 @@ export function AskBlock({
               )}
             </p>
           )}
-          {showV2OpenFoot && (
+          {hasV2OpenFoot && (
             <div
               data-ask-foot=""
               className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--oa-text-2)]"
             >
-              {weighing ? (
-                <button
-                  type="button"
-                  data-ask-confirm=""
-                  disabled={!stagedOpt || answer.isPending}
-                  onClick={() => stagedOpt && submitOption(stagedOpt.id)}
-                  className={stagedOpt ? v2DecideBtnCls : v2QuietBtnCls}
-                >
-                  {stagedOpt ? `Weigh in: ${confirmTarget}` : "Weigh in"}
-                </button>
-              ) : ownOpen ? (
-                <button
-                  type="button"
-                  data-ask-confirm=""
-                  disabled={!ownText.trim() || answer.isPending}
-                  onClick={sendOwn}
-                  className={v2DecideBtnCls}
-                >
-                  Decide: my own answer
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    data-ask-confirm=""
-                    disabled={!stagedOpt || answer.isPending}
-                    onClick={() => stagedOpt && submitOption(stagedOpt.id)}
-                    className={stagedOpt ? v2DecideBtnCls : v2QuietBtnCls}
-                  >
-                    {stagedOpt ? `Decide: ${confirmTarget}` : "Decide"}
-                  </button>
-                  {risky && !stagedOpt && (
-                    <span>Only you can approve this for your agent.</span>
-                  )}
-                </>
+              {risky && !weighing && (
+                <span>Only you can approve this for your agent.</span>
               )}
               {changing && (myPick || ask.answer) && (
                 <button
@@ -2816,7 +2752,6 @@ export function AskBlock({
                   disabled={answer.isPending}
                   onClick={() => {
                     setChanging(false);
-                    setSelectedOpt(null);
                     setOwnOpen(false);
                   }}
                   className={v2QuietBtnCls}
@@ -2838,7 +2773,7 @@ export function AskBlock({
             </div>
           )}
           {askCardsV2 &&
-            !showV2OpenFoot &&
+            !hasV2OpenFoot &&
             !showV2WeighedFoot &&
             (takeBackControl || v2TallyNote) && (
               <div

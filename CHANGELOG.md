@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.379.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.0...v0.379.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dashboard:** align Ask cards v2 with one-click commit and clean option borders ([#4132](https://github.com/open-artifacts-ai/open-artifacts/issues/4132)) ([82cdbbf](https://github.com/open-artifacts-ai/open-artifacts/commit/82cdbbfbf1be0829a3c69740d34fda684f6fa1aa))
+
+## [0.379.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.378.0...v0.379.0) (2026-12-09)
+
+
+### Features
+
+* **esigning:** derive Ed25519 key from instance secret with persistent public JWKS ([#4131](https://github.com/open-artifacts-ai/open-artifacts/issues/4131)) ([2052996](https://github.com/open-artifacts-ai/open-artifacts/commit/2052996b2656f3c8a6565da83415d23cae41c75a))
+
+## [0.378.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.377.1...v0.378.0) (2026-12-09)
+
+
+### Features
+
+* **staging:** bind the recall index and Workers AI on staging ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#3886](https://github.com/open-artifacts-ai/open-artifacts/issues/3886)) ([a573689](https://github.com/open-artifacts-ai/open-artifacts/commit/a57368908b61310f8c554ebc7c4ddb4bf6a08d23))
+
+## [0.377.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.377.0...v0.377.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **e2e:** intercept mock iframe host in selection-clears spec to eliminate DNS flake ([#4127](https://github.com/open-artifacts-ai/open-artifacts/issues/4127)) ([5fe4390](https://github.com/open-artifacts-ai/open-artifacts/commit/5fe43906ec1db9143c07f93a0e7d1912749f6ced))
+
 ## [0.377.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.376.0...v0.377.0) (2026-12-09)
 
 

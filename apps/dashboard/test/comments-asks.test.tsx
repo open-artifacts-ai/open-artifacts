@@ -1177,7 +1177,7 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("#3795: behind comments.ask_cards_v2, decider own-words submit reads 'Decide: my own answer' and submits trimmed text", async () => {
+  it("#3795: behind comments.ask_cards_v2, decider own-words submit sits inside the opened box, reads 'Decide: my own answer', and submits trimmed text", async () => {
     let sent: unknown = null;
     enableAskCardsV2();
     serveThreads(() => [
@@ -1194,16 +1194,22 @@ describe("#2381 deciders on the card", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    fireEvent.click(
-      await within(c).findByRole("button", { name: /Something else/ }),
-    );
-    const submit = await within(c).findByRole("button", {
+    const ownTrigger = await within(c).findByRole("button", {
+      name: /Something else/,
+    });
+    // No standalone Decide / Weigh in confirm button before opening own words.
+    expect(within(c).queryByRole("button", { name: /^Decide/ })).toBeNull();
+    expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
+    fireEvent.click(ownTrigger);
+    const ownBox = c.querySelector("[data-own-words-box]") as HTMLElement;
+    expect(ownBox).not.toBeNull();
+    const submit = within(ownBox).getByRole("button", {
       name: "Decide: my own answer",
     });
     expect(submit).toBeDisabled();
     expect(within(c).queryByRole("button", { name: "Send" })).toBeNull();
     expect(submit.className).toContain("bg-[var(--oa-accent)]");
-    const box = await within(c).findByPlaceholderText(
+    const box = within(ownBox).getByPlaceholderText(
       "Say what you'd like instead",
     );
     fireEvent.change(box, { target: { value: "   " } });
@@ -1216,7 +1222,65 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
-  it("#3795: behind comments.ask_cards_v2, a person weighing in marks an option then confirms with 'Weigh in: A' and never sees the decision action", async () => {
+  it("keeps 'Something else' open on failed preset submit with ask_cards_v2 off, and closes it on 1-click preset submit with ask_cards_v2 on", async () => {
+    // Flag off: failing preset submit leaves the open own-words editor and its draft visible.
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    let c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    const draftOff = within(c).getByPlaceholderText(
+      "Say what you'd like instead",
+    );
+    fireEvent.change(draftOff, { target: { value: "Keep this draft" } });
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    expect(await within(c).findByRole("alert")).toBeInTheDocument();
+    expect(c.querySelector("[data-own-words-box]")).not.toBeNull();
+    expect(
+      within(c).getByPlaceholderText("Say what you'd like instead"),
+    ).toHaveValue("Keep this draft");
+    cleanup();
+
+    // Flag on: 1-click preset submit closes the own-words editor immediately.
+    let sent: unknown = null;
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    expect(c.querySelector("[data-own-words-box]")).not.toBeNull();
+    fireEvent.change(
+      within(c).getByPlaceholderText("Say what you'd like instead"),
+      { target: { value: "Draft discarded by 1-click preset" } },
+    );
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    expect(c.querySelector("[data-own-words-box]")).toBeNull();
+    await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
+  });
+
+  it("#3795: behind comments.ask_cards_v2, a person weighing in commits in one click with no standalone Weigh in button and never sees the decision action", async () => {
     enableAskCardsV2();
     let picks = [pick(priya, "b")];
     let sent: unknown = null;
@@ -1253,23 +1317,13 @@ describe("#2381 deciders on the card", () => {
         within(c).queryByRole("button", { name: "Decide: my own answer" }),
       ).toBeNull();
       expect(within(c).queryByRole("button", { name: /^Decide/ })).toBeNull();
+      expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
       expect(within(c).queryByText(/Something else/)).toBeNull();
       expect(c.querySelector("[data-own-words-box]")).toBeNull();
     };
     noDecisionAction();
-    // Before selecting an option, "Weigh in" is shown disabled under the options.
-    const weighBtn0 = within(c).getByRole("button", { name: "Weigh in" });
-    expect(weighBtn0).toBeDisabled();
-    // Selecting option A marks it without sending.
+    // Clicking option A commits immediately in one click.
     fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
-    expect(sent).toBeNull();
-    expect(
-      within(c).getByRole("button", { name: /List only/ }),
-    ).toHaveAttribute("aria-pressed", "true");
-    const weighConfirm = within(c).getByRole("button", { name: "Weigh in: A" });
-    expect(weighConfirm).toBeEnabled();
-    // Confirming commits the weigh-in.
-    fireEvent.click(weighConfirm);
     await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
     await waitFor(() =>
       expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
@@ -1280,7 +1334,7 @@ describe("#2381 deciders on the card", () => {
     noDecisionAction();
   });
 
-  it("#3795: reconfirming the same weigh-in after Change exits edit mode cleanly", async () => {
+  it("#3795: reconfirming the same weigh-in after Change commits in one click and exits edit mode cleanly", async () => {
     enableAskCardsV2();
     let picks = [pick(priya, "a")];
     let posts = 0;
@@ -1309,20 +1363,19 @@ describe("#2381 deciders on the card", () => {
     mount(viewerPath(OWNED));
     const c = await col();
     const optB = await within(c).findByRole("button", { name: /Side by side/ });
-    // First weigh-in on B.
+    // First weigh-in on B commits in one click.
     fireEvent.click(optB);
-    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: B" }));
     await waitFor(() => expect(posts).toBe(1));
     await waitFor(() =>
       expect(c.querySelector("[data-ask-answer]")?.textContent).toBe(
         "Your view is in. Maya decides.Change",
       ),
     );
-    // Click Change -> select B again -> click Weigh in: B.
+    // Click Change -> click B again -> commits in one click with no standalone Weigh in button.
     fireEvent.click(within(c).getByRole("button", { name: "Change" }));
     expect(within(c).getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
     fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
-    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: B" }));
     await waitFor(() => expect(posts).toBe(2));
     // Edit mode exits even though the picked option ID did not change.
     await waitFor(() =>
@@ -1335,7 +1388,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
   });
 
-  it("#3795 + #3803: behind comments.ask_cards_v2, decider marks an option then clicks 'Decide: B', recommended gets green outline, and Something else is a muted dashed row", async () => {
+  it("#3795 + #3803: behind comments.ask_cards_v2, decider commits in one click (no standalone Decide button), unselected recommended uses neutral border (no green outline), and Something else is a clean solid row (no dashed border)", async () => {
     enableAskCardsV2();
     let sent: unknown = null;
     serveThreads(() => [
@@ -1360,26 +1413,253 @@ describe("#2381 deciders on the card", () => {
     );
     mount(viewerPath(OWNED));
     const c = await col();
-    const decide0 = await within(c).findByRole("button", { name: "Decide" });
-    expect(decide0).toBeDisabled();
-    // Recommended option (B: Side by side) has a green outline while unselected.
-    const recBtn = within(c).getByRole("button", { name: /Side by side/ });
-    expect(recBtn).toHaveAttribute("data-recommended-outline");
-    expect(recBtn.className).toContain("border-[var(--oa-success-fg)]");
-    // "Something else…" is a muted dashed row with regular font weight, not bold.
+    const recBtn = await within(c).findByRole("button", {
+      name: /Side by side/,
+    });
+    // No standalone Decide / Weigh in confirm button under the options.
+    expect(within(c).queryByRole("button", { name: /^Decide/ })).toBeNull();
+    expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
+    // Unselected recommended option (B: Side by side) keeps the Recommended pill and reason,
+    // but uses the neutral default option border (no green outline until actually decided).
+    expect(recBtn).not.toHaveAttribute("data-recommended-outline");
+    expect(recBtn.className).toContain("border-[var(--oa-border)]");
+    expect(recBtn.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(recBtn.className).not.toContain("bg-[var(--oa-success-soft)]");
+    expect(within(recBtn).getByText("Recommended")).toBeInTheDocument();
+    expect(recBtn).toHaveTextContent("Why: Both stay in view.");
+    // "Something else…" is a clean solid plain row with no dashed border.
     const ownBtn = within(c).getByRole("button", { name: "Something else…" });
-    expect(ownBtn).toHaveAttribute("data-own-dashed");
-    expect(ownBtn.className).toContain("border-dashed");
+    expect(ownBtn).not.toHaveAttribute("data-own-dashed");
+    expect(ownBtn.className).not.toContain("border-dashed");
+    expect(ownBtn.className).toContain("border-[var(--oa-border)]");
     expect(ownBtn.className).toContain("font-normal");
     expect(ownBtn.querySelector("b")).toBeNull();
-    // Clicking option B marks it without sending; confirm button becomes "Decide: B".
+    // Clicking option B commits immediately in one click.
     fireEvent.click(recBtn);
-    expect(sent).toBeNull();
-    expect(recBtn).toHaveAttribute("aria-pressed", "true");
-    const decideB = within(c).getByRole("button", { name: "Decide: B" });
-    expect(decideB).toBeEnabled();
-    fireEvent.click(decideB);
     await waitFor(() => expect(sent).toEqual({ optionId: "b" }));
+  });
+
+  it("#3795: decider changing an existing decision commits in one click with no standalone Decide button", async () => {
+    enableAskCardsV2();
+    let answerOpt = "b";
+    let posts = 0;
+    const makeThread = () =>
+      askThread(
+        {},
+        {
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          closed: false,
+          answer: {
+            optionId: answerOpt,
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      );
+    serveThreads(() => [makeThread()]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          const body = (await request.json()) as { optionId: string };
+          posts += 1;
+          answerOpt = body.optionId;
+          return HttpResponse.json(makeThread().comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const changeBtn = await within(c).findByRole("button", { name: "Change" });
+    fireEvent.click(changeBtn);
+    expect(within(c).getByRole("button", { name: "Cancel" })).toBeVisible();
+    expect(within(c).queryByRole("button", { name: /^Decide/ })).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    await waitFor(() => expect(posts).toBe(1));
+    await waitFor(() =>
+      expect(
+        c.querySelector('[data-option="a"] [data-decided-tag]')?.textContent,
+      ).toBe("✓ You decided"),
+    );
+    expect(within(c).queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
+  it("green highlight appears only when an option is decided, never on an unselected recommended option (v2 cards, v2 bars, pictured options)", async () => {
+    enableAskCardsV2();
+    const alex = person("alex", "Alex");
+    const picOpts = [
+      {
+        id: "a",
+        label: "Stacked",
+        picture: { pictureId: "HeroPicA11111111" },
+      },
+      {
+        id: "b",
+        label: "Side by side",
+        picture: { pictureId: "HeroPicB11111111" },
+      },
+    ];
+    serveThreads(() => [
+      // 1. Open standard ask with recommended option B
+      askThread(
+        { id: "t-open" },
+        {
+          question: "Open standard ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+      // 2. Decided standard ask where option B was chosen
+      askThread(
+        { id: "t-decided" },
+        {
+          question: "Decided standard ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+      // 3. Open 4+ person bar ask with recommended option B
+      askThread(
+        { id: "t-bars" },
+        {
+          question: "Open bars ask?",
+          to: [me, sam, maya, priya, alex],
+          decider: me,
+          role: "decide",
+          picks: [pick(sam, "a")],
+        },
+      ),
+      // 4. Open pictured ask with recommended option B
+      askThread(
+        { id: "t-pic" },
+        {
+          question: "Open pictured ask?",
+          options: picOpts,
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const cardOf = (q: string) => {
+      const el = Array.from(c.querySelectorAll("[data-comment]")).find((n) =>
+        n.textContent?.includes(q),
+      ) as HTMLElement | undefined;
+      if (!el) throw new Error(`missing card ${q}`);
+      return el;
+    };
+
+    await waitFor(() => cardOf("Open standard ask?"));
+
+    // Standard open: unselected recommended option has neutral border, no green highlight, keeps pill & why
+    const openRec = cardOf("Open standard ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(openRec.className).toContain("border-[var(--oa-border)]");
+    expect(openRec.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(openRec.className).not.toContain("bg-[var(--oa-success-soft)]");
+    expect(openRec).toHaveTextContent("Recommended");
+    expect(openRec).toHaveTextContent("Why: Both stay in view.");
+
+    // Standard decided: winning option HAS green border and green soft background; unpicked does NOT
+    const decidedWin = cardOf("Decided standard ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    const decidedLose = cardOf("Decided standard ask?").querySelector(
+      '[data-option="a"]',
+    ) as HTMLElement;
+    expect(decidedWin.className).toContain("border-[var(--oa-success-fg)]");
+    expect(decidedWin.className).toContain("bg-[var(--oa-success-soft)]");
+    expect(decidedLose.className).toContain("border-[var(--oa-border)]");
+    expect(decidedLose.className).not.toContain(
+      "border-[var(--oa-success-fg)]",
+    );
+
+    // 4+ person bar row: unselected recommended option has border-transparent, no green border
+    const barsRec = cardOf("Open bars ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(barsRec.className).toContain("border-transparent");
+    expect(barsRec.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(barsRec).toHaveTextContent("Recommended");
+
+    // Pictured option box: unselected recommended option has neutral border, no green border
+    const picRecBox = cardOf("Open pictured ask?")
+      .querySelector('[data-option="b"]')
+      ?.closest("[data-option-box]") as HTMLElement;
+    expect(picRecBox.className).toContain("border-[var(--oa-border)]");
+    expect(picRecBox.className).not.toContain("border-[var(--oa-success-fg)]");
+  });
+
+  it("default prod (comments.ask_cards_v2: false): unselected recommended option has no green highlight, while decided option does", async () => {
+    serveThreads(() => [
+      askThread(
+        { id: "t-legacy-open" },
+        {
+          question: "Legacy open ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+      askThread(
+        { id: "t-legacy-decided" },
+        {
+          question: "Legacy decided ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          closed: false,
+          answer: {
+            optionId: "b",
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const cardOf = (q: string) => {
+      const el = Array.from(c.querySelectorAll("[data-comment]")).find((n) =>
+        n.textContent?.includes(q),
+      ) as HTMLElement | undefined;
+      if (!el) throw new Error(`missing card ${q}`);
+      return el;
+    };
+
+    await waitFor(() => cardOf("Legacy open ask?"));
+    const openRec = cardOf("Legacy open ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(openRec.className).not.toContain("oa-success-fg");
+    expect(openRec.className).not.toContain("oa-success-soft");
+    expect(openRec).toHaveTextContent("Recommended");
+    expect(openRec).toHaveTextContent("Why: Both stay in view.");
+
+    const decidedWin = cardOf("Legacy decided ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(decidedWin.className).toContain("ring-[var(--oa-success-fg)]");
+    expect(decidedWin.className).toContain("bg-[var(--oa-success-soft)]");
   });
 
   it("#3795: behind comments.ask_cards_v2, a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
@@ -2080,7 +2360,7 @@ describe("#2381 deciders on the card", () => {
         expect(names("b")).toBe("Picked by Dana (guest)");
       });
 
-  it("#3800: selecting an empty bar row and confirming as a weigher behind comments.ask_cards_v2 adds picker face and accessible name", async () => {
+  it("#3800: clicking an empty bar row as a weigher behind comments.ask_cards_v2 commits immediately and adds picker face and accessible name", async () => {
     enableAskCardsV2();
     const lee = person("lee", "Lee");
     const dana = person("dana", "Dana");
@@ -2136,12 +2416,9 @@ describe("#2381 deciders on the card", () => {
     expect(
       emptyOption?.closest("li")?.querySelector("[data-option-faces]"),
     ).toBeNull();
+    // Clicking the empty bar row commits immediately in one click (no standalone Weigh in button).
+    expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
     fireEvent.click(emptyOption as HTMLButtonElement);
-    // Selecting marks the bar row without committing until "Weigh in: C" is clicked.
-    expect(
-      emptyOption?.closest("li")?.querySelector("[data-option-faces]"),
-    ).toBeNull();
-    fireEvent.click(within(c).getByRole("button", { name: "Weigh in: C" }));
     await waitFor(() =>
       expect(
         c
@@ -2163,6 +2440,7 @@ describe("#2381 deciders on the card", () => {
     const zed = person("zed", "Zed");
     const lee = person("lee", "Lee");
     const dana = person("dana", "Dana");
+    let sent: unknown = null;
     serveThreads(() => [
       askThread(
         {},
@@ -2194,6 +2472,15 @@ describe("#2381 deciders on the card", () => {
         },
       ),
     ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
     mount(viewerPath(OWNED));
     const c = await col();
     await waitFor(() =>
@@ -2214,11 +2501,10 @@ describe("#2381 deciders on the card", () => {
     expect(liB?.querySelector("[data-picture]")).not.toBeNull();
     expect(liB?.querySelector("[data-picture-enlarge]")?.textContent).toBe("⤢");
     expect(liC?.querySelector("[data-picture]")).toBeNull();
-    // Clicking the bar row button still stages the option without opening the lightbox.
+    // Clicking the bar row button commits immediately without opening the lightbox.
     fireEvent.click(c.querySelector('[data-option="a"]') as HTMLButtonElement);
-    expect(
-      within(c).getByRole("button", { name: "Weigh in: A" }),
-    ).toBeEnabled();
+    await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     // Clicking the enlarge control opens the picture lightbox.
     fireEvent.click(
       within(liA as HTMLElement).getByRole("button", {

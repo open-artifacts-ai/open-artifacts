@@ -111,10 +111,10 @@ for (const w of [1280, 720, 390]) {
             link.evaluate((e) => e.getBoundingClientRect().top),
           ]);
           expect(linkTop).toBeGreaterThan(optBottom);
-          // Two-step confirm (#3795): quiet "Weigh in" button sits beside "I'll decide this" in the footer.
+          // One-click commit: no standalone "Weigh in" confirm button beside "I'll decide this".
           await expect(
-            card.getByRole("button", { name: "Weigh in", exact: true }),
-          ).toBeDisabled();
+            card.getByRole("button", { name: /^Weigh in/ }),
+          ).toHaveCount(0);
         } else {
           await expect(link).toHaveCount(0);
         }
