@@ -160,18 +160,49 @@ describe("AgentSetupCard", () => {
     });
     try {
       mount("/settings/connections");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Copy setup prompt" }),
-      );
-      const copiedBtn = await screen.findByRole("button", { name: /^Copied$/ });
-      fireEvent.click(copiedBtn);
-      await screen.findByText(/couldn't copy/i);
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull(),
-      );
-      expect(
-        screen.getByRole("button", { name: "Copy setup prompt" }),
-      ).toBeInTheDocument();
+      const copyBtn = await screen.findByRole("button", {
+        name: "Copy setup prompt",
+      });
+
+      // Freeze setTimeout/clearTimeout after initial mount so the 2000ms reset
+      // timer cannot fire and mask a missing clear on immediate failure.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+      try {
+        await act(async () => {
+          fireEvent.click(copyBtn);
+          await Promise.resolve();
+        });
+        const copiedBtn = screen.getByRole("button", { name: /^Copied$/ });
+        const copiedTimerIdx = setTimeoutSpy.mock.calls.findIndex(
+          ([, delay]) => delay === 2000,
+        );
+        expect(copiedTimerIdx).toBeGreaterThanOrEqual(0);
+        const copiedTimer = setTimeoutSpy.mock.results[copiedTimerIdx]?.value;
+
+        clearTimeoutSpy.mockClear();
+        await act(async () => {
+          fireEvent.click(copiedBtn);
+          await Promise.resolve();
+          // Flush Sonner's 0ms toast delivery without advancing toward the
+          // 2000ms Copied reset timer.
+          vi.advanceTimersByTime(0);
+        });
+
+        // Assert synchronously with 0ms elapsed on the fake clock: Copied must
+        // clear immediately on failure and cancel the pending 2000ms timer.
+        expect(screen.getByText(/couldn't copy/i)).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Copy setup prompt" }),
+        ).toBeInTheDocument();
+        expect(clearTimeoutSpy).toHaveBeenCalledWith(copiedTimer);
+      } finally {
+        setTimeoutSpy.mockRestore();
+        clearTimeoutSpy.mockRestore();
+        vi.useRealTimers();
+      }
     } finally {
       Object.defineProperty(document, "execCommand", {
         value: prevExec,
