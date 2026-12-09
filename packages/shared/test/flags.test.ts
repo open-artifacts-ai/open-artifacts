@@ -21,6 +21,7 @@ describe("runtime flag registry (#3947)", () => {
       "asks.phase2",
       "artifacts.slug_urls",
       "artifacts.esigning",
+      "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -68,6 +69,14 @@ describe("runtime flag registry (#3947)", () => {
       "inbox.search_v2": _omittedInbox,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+
+  it("RuntimeFlagsSchema defaults docs.suggesting_and_ask_bar to false when omitted (deploy skew)", () => {
+    const { "docs.suggesting_and_ask_bar": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,
     );

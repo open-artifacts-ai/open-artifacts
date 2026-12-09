@@ -4889,13 +4889,15 @@ export async function setStatus(
   who: CommentWho,
   viewer: CommentViewer,
   status: CommentStatus,
+  onChanged?: (changed: boolean) => void,
 ): Promise<Thread> {
   const artifactId = pageOf(proof, "comments.write");
   return setThreadStatus(
     env,
     proof,
     { threadId, status, actor: actorOf(who), rate: rateKeyOf(who) },
-    async (t) => {
+    async (t, changed) => {
+      onChanged?.(changed);
       await indexStatus(env, artifactId, threadId, status);
       invalidateAskSlotsCache(artifactId);
       return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;

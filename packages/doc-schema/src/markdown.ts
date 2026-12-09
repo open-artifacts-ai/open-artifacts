@@ -563,6 +563,16 @@ const serializer = new MarkdownSerializer(
       expelEnclosingWhitespace: true,
     },
     code: marks.code,
+    suggestionInsert: {
+      open: "",
+      close: "",
+      mixable: true,
+    },
+    suggestionDelete: {
+      open: "",
+      close: "",
+      mixable: true,
+    },
   },
   {
     // tightLists is read at runtime but missing from the option types.

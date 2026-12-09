@@ -200,6 +200,14 @@ for (const scheme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.reload();
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+    await expect(
+      page.getByRole("navigation", { name: "Team folders" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("navigation", { name: "My Artifacts" })
+        .getByRole("link", { name: "Q4 Launch" }),
+    ).toBeVisible();
     await expect(page.getByText("Spaces are now team folders")).toHaveCount(0);
 
     // Tree auto-expands along active path on direct folder load.

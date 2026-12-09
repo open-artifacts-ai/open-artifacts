@@ -292,7 +292,10 @@ export function TitleBar({
   outsider = false,
   meId = null,
   onRequestSignatures,
+  docMode,
 }: {
+  /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
+  docMode?: ReactNode;
   /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
   onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
@@ -363,6 +366,7 @@ export function TitleBar({
       comments?.selecting,
       version,
       !!live,
+      !!docMode,
       authed,
     ].join("|"),
   );
@@ -444,6 +448,7 @@ export function TitleBar({
       pill ? asks.count : "",
       comments?.open,
       !!live,
+      !!docMode,
       authed,
     ].join("|"),
   );
@@ -812,11 +817,15 @@ export function TitleBar({
             }}
           />
         )}
+        {phone && docMode && (
+          <div className="ml-auto flex flex-none items-center">{docMode}</div>
+        )}
       </div>
       <div
         ref={right}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
       >
+        {!phone && docMode}
         {pill && (
           <ShButton
             variant="outline"
