@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.397.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.396.0...v0.397.0) (2026-12-09)
+
+
+### Features
+
+* **dashboard:** instant optimistic updates for Ask card choices ([#4190](https://github.com/open-artifacts-ai/open-artifacts/issues/4190)) ([#4192](https://github.com/open-artifacts-ai/open-artifacts/issues/4192)) ([daab769](https://github.com/open-artifacts-ai/open-artifacts/commit/daab7690f8f8479a77d87b4a93d00ed7cf4171cd))
+
+## [0.396.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.2...v0.396.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** folder-scoped search bar with removable in:&lt;Folder&gt; chip ([#4198](https://github.com/open-artifacts-ai/open-artifacts/issues/4198)) ([#4199](https://github.com/open-artifacts-ai/open-artifacts/issues/4199)) ([26619c1](https://github.com/open-artifacts-ai/open-artifacts/commit/26619c1dc35999beccfd5526300b94666e49fb4d))
+
 ## [0.395.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.1...v0.395.2) (2026-12-09)
 
 

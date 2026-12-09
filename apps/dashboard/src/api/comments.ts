@@ -6,6 +6,7 @@ import {
   COMMENT_REACTION_ACTORS_CAP,
   COMMENT_STATUS_CHANGED_HEADER,
   type Comment,
+  type CommentAsk,
   type CommentList,
   CommentListSchema,
   type CommentReaction,
@@ -13,6 +14,7 @@ import {
   CommentSchema,
   type CommentThread,
   CommentThreadSchema,
+  type DecisionsList,
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
@@ -40,7 +42,25 @@ import {
   withMintLock,
 } from "../viewer/anonId";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
-import { invalidateAskSlots } from "./askSlots";
+import {
+  type AnswerAskVars,
+  type AskOverlayBaselines,
+  applyAskAnswer,
+  applyAskPatch,
+  captureAskPatch,
+  deletePendingAskOverlay,
+  makeAskKey,
+  overlayPendingAsksOnComments,
+  patchDecisionFromAsk,
+  setPendingAskOverlay,
+  slotFallbackBaselineId,
+} from "./askOptimistic";
+import {
+  ASK_SLOTS_KEY,
+  forEachAskSlotInCaches,
+  invalidateAskSlots,
+  mapAskSlotCaches,
+} from "./askSlots";
 import { ApiClientError, api, type RequestExtra } from "./client";
 import {
   billingContext,
@@ -192,15 +212,18 @@ export const commentsUnavailable = (e: unknown): boolean =>
 
 /** Every thread, open and resolved: the shell filters and counts. Posts still in flight are laid over the list. */
 export const useThreads = (id: string, enabled: boolean, guest = false) => {
+  const qc = useQueryClient();
   const q = useQuery({
     enabled,
     queryKey: commentsKey(id),
     // A server without comments, or comments off: no retry, the shell hides them.
     retry: (n, e) => !commentsUnavailable(e) && n < 2,
-    queryFn: ({ signal }) =>
-      withAnon(guest, false, (x) =>
+    queryFn: async ({ signal }) => {
+      const data = await withAnon(guest, false, (x) =>
         api.get(`${R.comments(id)}?status=all`, CommentListSchema, signal, x),
-      ),
+      );
+      return overlayPendingAsksOnComments(qc, id, data);
+    },
   });
   const pending = usePending(id);
   const data = useMemo(
@@ -226,10 +249,8 @@ type Patch<V> = {
 /**
  * Optimistic edits to the cached list (TanStack onMutate): `apply` shows the
  * result at once, an error puts the snapshot back, and the settle refetch makes
- * the server's record the truth. Used only for actions whose outcome is
- * predictable. Never for answering an ask (it must show the server's record:
- * who answered, a 409 for a closed ask), a confirm step (#2263), or
- * an edit the server may refuse for rights the client cannot see.
+ * the server's record the truth. Used for predictable list edits; ask answers
+ * use their own multi-cache optimistic mutation (`useAnswerAsk`) below.
  */
 const useRefetching = <V, T>(
   id: string,
@@ -629,89 +650,456 @@ export const useArtifactAgents = (
     queryFn: ({ signal }) => api.get(R.artifactAgents(id), AgentList, signal),
   });
 
+export type { AnswerAskVars };
+
+type PendingClick = {
+  seq: number;
+  vars: AnswerAskVars;
+  actor: Comment["author"];
+  now: string;
+};
+
+type AskFlightState = {
+  nextSeq: number;
+  pending: Map<number, PendingClick>;
+  confirmedSeq: number;
+  confirmedAsk?: CommentAsk;
+  baselines: AskOverlayBaselines;
+};
+
 /**
- * Tap an option on an ask: the pick shows at once and settles to the server's
- * record on the refetch. The card only marks the picked option as sending
- * until then (never "You picked"). A refusal, a 409 included, rolls it back to
- * unanswered, and the settle refetch then shows whoever answered first.
+ * Cancel in-flight refetches that could overwrite an optimistic or newly confirmed
+ * ask patch, without aborting an uncached initial load (#3504).
+ */
+function cancelCachedAskQueries(qc: QueryClient, id: string): void {
+  void qc.cancelQueries({
+    queryKey: commentsKey(id),
+    predicate: (q) => q.state.data !== undefined,
+  });
+  void qc.cancelQueries({
+    queryKey: ASK_SLOTS_KEY,
+    predicate: (q) => q.state.data !== undefined,
+  });
+  void qc.cancelQueries({
+    queryKey: decisionsKey,
+    predicate: (q) => q.state.data !== undefined,
+  });
+}
+
+const askFlightsByClient = new WeakMap<
+  QueryClient,
+  Map<string, AskFlightState>
+>();
+
+function askFlightMap(qc: QueryClient): Map<string, AskFlightState> {
+  let m = askFlightsByClient.get(qc);
+  if (!m) {
+    m = new Map();
+    askFlightsByClient.set(qc, m);
+  }
+  return m;
+}
+
+const maxPendingSeq = (flight: AskFlightState): number => {
+  let max = 0;
+  for (const seq of flight.pending.keys()) {
+    if (seq > max) max = seq;
+  }
+  return max;
+};
+
+const isMeUser = (a: Comment["author"] | undefined): a is Comment["author"] =>
+  !!a && a.kind === "user" && a.me === true;
+
+/**
+ * Optimistic actor for a human click on an ask: always constructed from the
+ * signed-in person (`kind: "user"`, `me: true` from `qk.me`), never an agent
+ * entry from `ask.to`.
+ */
+function signedInAskActor(
+  qc: QueryClient,
+  ask?: CommentAsk,
+): Comment["author"] {
+  const me = qc.getQueryData<Me>(qk.me);
+  if (me) {
+    return {
+      kind: "user",
+      id: me.user.id,
+      name: me.user.name ?? me.user.email,
+      me: true,
+    };
+  }
+  return (
+    (isMeUser(ask?.decider) ? ask.decider : undefined) ??
+    ask?.to.find(isMeUser) ??
+    ask?.picks?.find((p) => isMeUser(p.by))?.by ?? {
+      kind: "user",
+      name: "You",
+      me: true,
+    }
+  );
+}
+
+function applyStateToCaches(
+  qc: QueryClient,
+  id: string,
+  askKey: string,
+  v: AnswerAskVars,
+  flight: AskFlightState,
+  activePending?: PendingClick,
+): void {
+  const matchSlot = (s: {
+    home: { artifactId: string };
+    threadId: string;
+    commentId: string;
+  }) =>
+    s.home.artifactId === id &&
+    s.threadId === v.thread &&
+    s.commentId === v.comment;
+
+  let askForDecisions: CommentAsk | undefined;
+
+  // 1. Comments cache: patch ONLY `c.ask`, never overwriting unrelated Comment fields (body, editedAt, reactions).
+  qc.setQueryData<CommentList>(commentsKey(id), (list) => {
+    if (!list) return list;
+    let changed = false;
+    const next = mapThread(list, v.thread, (t) => ({
+      ...t,
+      comments: t.comments.map((c) => {
+        if (c.id !== v.comment || !c.ask) return c;
+        const baseAsk = flight.confirmedAsk
+          ? flight.confirmedAsk
+          : flight.baselines.commentBaseline
+            ? applyAskPatch(c.ask, flight.baselines.commentBaseline)
+            : c.ask;
+        const targetAsk = activePending
+          ? applyAskAnswer(
+              baseAsk,
+              activePending.vars,
+              activePending.actor,
+              activePending.now,
+            )
+          : baseAsk;
+        askForDecisions = targetAsk;
+        if (targetAsk === c.ask) return c;
+        changed = true;
+        return { ...c, ask: targetAsk };
+      }),
+    }));
+    return changed ? next : list;
+  });
+
+  // 2. Ask-slots caches (standard + live infinite): patch ONLY `slot.ask` using each cache entry's own baseline.
+  mapAskSlotCaches(qc, matchSlot, (slot, entryId) => {
+    const slotBase =
+      flight.baselines.slotBaselines.get(entryId) ??
+      flight.baselines.slotBaselines.get(slotFallbackBaselineId(slot));
+    const baseAsk = flight.confirmedAsk
+      ? flight.confirmedAsk
+      : slotBase
+        ? applyAskPatch(slot.ask, slotBase)
+        : slot.ask;
+    const targetAsk = activePending
+      ? applyAskAnswer(
+          baseAsk,
+          activePending.vars,
+          activePending.actor,
+          activePending.now,
+        )
+      : baseAsk;
+    askForDecisions ??= targetAsk;
+    return targetAsk === slot.ask ? slot : { ...slot, ask: targetAsk };
+  });
+
+  askForDecisions ??= flight.confirmedAsk;
+
+  // 3. Decisions cache: patch/remove or restore the pre-flight entry.
+  qc.setQueryData<DecisionsList>(decisionsKey, (data) => {
+    if (!data) return data;
+    const idx = data.items.findIndex(
+      (item) =>
+        item.artifact.id === id &&
+        item.threadId === v.thread &&
+        item.commentId === v.comment,
+    );
+    if (!activePending && !flight.confirmedAsk) {
+      const base = flight.baselines.decisionBaseline;
+      if (!base) return data;
+      if (idx >= 0) {
+        if (data.items[idx] === base.entry) return data;
+        return {
+          ...data,
+          items: data.items.map((item, i) => (i === idx ? base.entry : item)),
+        };
+      }
+      const items = [...data.items];
+      items.splice(Math.min(base.index, items.length), 0, base.entry);
+      return { ...data, items };
+    }
+    if (!askForDecisions) return data;
+    const sourceEntry =
+      flight.baselines.decisionBaseline?.entry ??
+      (idx >= 0 ? data.items[idx] : undefined);
+    if (!sourceEntry) return data;
+    const patched = patchDecisionFromAsk(sourceEntry, askForDecisions);
+    if (patched === null) {
+      if (idx < 0) return data;
+      return { ...data, items: data.items.filter((_, i) => i !== idx) };
+    }
+    if (idx >= 0) {
+      if (data.items[idx] === patched) return data;
+      return {
+        ...data,
+        items: data.items.map((item, i) => (i === idx ? patched : item)),
+      };
+    }
+    const items = [...data.items];
+    const insertAt = Math.min(
+      flight.baselines.decisionBaseline?.index ?? 0,
+      items.length,
+    );
+    items.splice(insertAt, 0, patched);
+    return { ...data, items };
+  });
+
+  // 4. Sync QueryClient-scoped pending overlay so background GETs never erase pending
+  //    or newly confirmed picks while earlier clicks are still settling.
+  if (activePending) {
+    setPendingAskOverlay(qc, askKey, {
+      artifactId: id,
+      threadId: v.thread,
+      commentId: v.comment,
+      pending: {
+        vars: activePending.vars,
+        actor: activePending.actor,
+        now: activePending.now,
+      },
+      confirmedAsk: flight.confirmedAsk,
+      optimisticAsk: askForDecisions,
+      baselines: flight.baselines,
+    });
+  } else if (flight.pending.size > 0 && flight.confirmedAsk) {
+    setPendingAskOverlay(qc, askKey, {
+      artifactId: id,
+      threadId: v.thread,
+      commentId: v.comment,
+      confirmedAsk: flight.confirmedAsk,
+      optimisticAsk: askForDecisions ?? flight.confirmedAsk,
+      baselines: flight.baselines,
+    });
+  } else {
+    deletePendingAskOverlay(qc, askKey);
+  }
+}
+
+/**
+ * Tap an option on an ask (#4190): immediately render the chosen/decided/picked
+ * state across comments, inline ask slots, and cached decisions; reconcile
+ * directly from the POST's returned Comment in `onSuccess` (with background
+ * invalidation); and roll back cleanly to the exact prior state on refusal/409.
  * The optimistic answer is never a person's yes (`yes: false`), whatever the server later says.
  */
-export const useAnswerAsk = (id: string) =>
-  useRefetching(
-    id,
-    false,
-    false,
-    (
-      v: {
-        thread: string;
-        comment: string;
-        optionId?: string;
-        ownWords?: { text: string };
-        addToAnswer?: string;
-        reason?: string;
-      },
-      x,
-    ) =>
-      api.send(
-        "POST",
-        R.commentAnswer(id, v.thread, v.comment),
-        v.ownWords
-          ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
-          : { optionId: v.optionId, reason: v.reason },
-        CommentSchema,
-        undefined,
-        x,
+export const useAnswerAsk = (
+  id: string,
+  options?: {
+    onError?: (error: ApiClientError, vars: AnswerAskVars) => void;
+  },
+) => {
+  const qc = useQueryClient();
+  const onErrorRef = useRef(options?.onError);
+  onErrorRef.current = options?.onError;
+
+  return useMutation<
+    Comment,
+    ApiClientError,
+    AnswerAskVars,
+    { askKey: string; seq: number }
+  >({
+    mutationFn: (v) =>
+      withAnon(false, false, (x) =>
+        api.send(
+          "POST",
+          R.commentAnswer(id, v.thread, v.comment),
+          v.ownWords
+            ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+            : { optionId: v.optionId, reason: v.reason },
+          CommentSchema,
+          undefined,
+          x,
+        ),
       ),
-    {
-      apply: (list, v, me) =>
-        mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) =>
-            c.id !== v.comment ||
-            !c.ask ||
-            c.ask.closed ||
-            c.ask.shape === "signoff" ||
-            v.addToAnswer ||
-            // #2381: a weigh-in is not the decision; it shows when the server confirms.
-            c.ask.role === "weigh"
-              ? c
-              : {
-                  ...c,
-                  ask: {
-                    ...c.ask,
-                    answer: {
-                      optionId: v.optionId,
-                      by: me,
-                      at: new Date().toISOString(),
-                      typed: true,
-                      ...(v.ownWords ? { ownWords: v.ownWords } : {}),
-                      yes: false,
-                      // Not answered until the server confirms: the card keeps its
-                      // "needs you" border and the header keeps counting it.
-                      sending: true,
-                    } as NonNullable<typeof c.ask.answer>,
-                  },
-                },
-          ),
-        })),
-      undo: (list, v, prev) => {
-        if (v.addToAnswer) return list;
-        const priorAsk = prev.threads
-          .find((t) => t.id === v.thread)
-          ?.comments.find((c) => c.id === v.comment)?.ask;
-        if (priorAsk?.shape) return list;
-        const was = priorAsk?.answer;
-        return mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) =>
-            c.id === v.comment && c.ask
-              ? { ...c, ask: { ...c.ask, answer: was } }
-              : c,
-          ),
-        }));
-      },
+    onMutate: (v) => {
+      const askKey = makeAskKey(id, v.thread, v.comment);
+      const flights = askFlightMap(qc);
+      let flight = flights.get(askKey);
+      const isFirst = !flight;
+      if (!flight) {
+        flight = {
+          nextSeq: 0,
+          pending: new Map(),
+          confirmedSeq: 0,
+          baselines: { slotBaselines: new Map() },
+        };
+        flights.set(askKey, flight);
+      }
+      const seq = ++flight.nextSeq;
+
+      cancelCachedAskQueries(qc, id);
+
+      const matchSlot = (s: {
+        home: { artifactId: string };
+        threadId: string;
+        commentId: string;
+      }) =>
+        s.home.artifactId === id &&
+        s.threadId === v.thread &&
+        s.commentId === v.comment;
+
+      const curComments = qc.getQueryData<CommentList>(commentsKey(id));
+      const curComment = curComments?.threads
+        .find((t) => t.id === v.thread)
+        ?.comments.find((c) => c.id === v.comment);
+      let firstSlotAsk: CommentAsk | undefined;
+      forEachAskSlotInCaches(qc, matchSlot, (slot, entryId) => {
+        firstSlotAsk ??= slot.ask;
+        if (isFirst && !flight.baselines.slotBaselines.has(entryId)) {
+          flight.baselines.slotBaselines.set(
+            entryId,
+            captureAskPatch(slot.ask),
+          );
+        }
+      });
+
+      if (isFirst) {
+        if (curComment?.ask) {
+          flight.baselines.commentBaseline = captureAskPatch(curComment.ask);
+        }
+        const curDecisions = qc.getQueryData<DecisionsList>(decisionsKey);
+        if (curDecisions) {
+          const curIdx = curDecisions.items.findIndex(
+            (item) =>
+              item.artifact.id === id &&
+              item.threadId === v.thread &&
+              item.commentId === v.comment,
+          );
+          if (curIdx >= 0) {
+            const entry = curDecisions.items[curIdx];
+            if (entry)
+              flight.baselines.decisionBaseline = { entry, index: curIdx };
+          }
+        }
+      }
+
+      const actor = signedInAskActor(qc, curComment?.ask ?? firstSlotAsk);
+      const click: PendingClick = {
+        seq,
+        vars: v,
+        actor,
+        now: new Date().toISOString(),
+      };
+      flight.pending.set(seq, click);
+
+      applyStateToCaches(qc, id, askKey, v, flight, click);
+
+      return { askKey, seq };
     },
-  );
+    onSuccess: (serverComment, v, ctx) => {
+      if (!ctx) return;
+      const flight = askFlightMap(qc).get(ctx.askKey);
+      if (!flight) {
+        if (serverComment.ask) {
+          const fallbackFlight: AskFlightState = {
+            nextSeq: ctx.seq,
+            pending: new Map(),
+            confirmedSeq: ctx.seq,
+            confirmedAsk: serverComment.ask,
+            baselines: { slotBaselines: new Map() },
+          };
+          cancelCachedAskQueries(qc, id);
+          applyStateToCaches(qc, id, ctx.askKey, v, fallbackFlight, undefined);
+        }
+        return;
+      }
+
+      flight.pending.delete(ctx.seq);
+      if (ctx.seq > flight.confirmedSeq && serverComment.ask) {
+        flight.confirmedSeq = ctx.seq;
+        flight.confirmedAsk = serverComment.ask;
+      }
+
+      const topPendingSeq = maxPendingSeq(flight);
+      if (topPendingSeq > flight.confirmedSeq) {
+        // A newer click is still in flight: keep its optimistic UI on screen
+        // while updating its base & overlay with the newly confirmed state.
+        const topClick = flight.pending.get(topPendingSeq);
+        if (topClick) {
+          applyStateToCaches(
+            qc,
+            id,
+            ctx.askKey,
+            topClick.vars,
+            flight,
+            topClick,
+          );
+        }
+        return;
+      }
+
+      // No newer pending click exists: cancel in-flight cached refetches so pre-onSuccess
+      // GETs cannot clobber confirmed state, then reconcile directly into all caches.
+      // When earlier clicks are still pending, applyStateToCaches retains `confirmedAsk`
+      // in the overlay until `flight.pending.size === 0`.
+      cancelCachedAskQueries(qc, id);
+      applyStateToCaches(qc, id, ctx.askKey, v, flight, undefined);
+    },
+    onError: (e, v, ctx) => {
+      if (!ctx) {
+        onErrorRef.current?.(e, v);
+        return;
+      }
+      const flight = askFlightMap(qc).get(ctx.askKey);
+      if (!flight) {
+        onErrorRef.current?.(e, v);
+        return;
+      }
+
+      flight.pending.delete(ctx.seq);
+      const topPendingSeq = maxPendingSeq(flight);
+      const wasActive =
+        ctx.seq > flight.confirmedSeq && ctx.seq > topPendingSeq;
+      if (!wasActive) return;
+
+      const fallbackPending =
+        topPendingSeq > flight.confirmedSeq
+          ? flight.pending.get(topPendingSeq)
+          : undefined;
+      applyStateToCaches(
+        qc,
+        id,
+        ctx.askKey,
+        fallbackPending?.vars ?? v,
+        flight,
+        fallbackPending,
+      );
+      onErrorRef.current?.(e, v);
+    },
+    onSettled: (_data, _error, _v, ctx) => {
+      const flights = askFlightMap(qc);
+      const flight = ctx ? flights.get(ctx.askKey) : undefined;
+      if (flight && ctx) {
+        flight.pending.delete(ctx.seq);
+        if (flight.pending.size > 0) return;
+        flights.delete(ctx.askKey);
+        deletePendingAskOverlay(qc, ctx.askKey);
+      }
+      void invalidateAskSlots(qc);
+      void qc.invalidateQueries({ queryKey: inboxKey });
+      void qc.invalidateQueries({ queryKey: decisionsKey });
+      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+      void qc.invalidateQueries({ queryKey: commentsKey(id) });
+    },
+  });
+};
 
 /** #2381: the asker's own user takes the decision back ("I'll decide this"). */
 export const useTakeBackAsk = (id: string) =>

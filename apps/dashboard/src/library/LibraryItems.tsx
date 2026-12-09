@@ -187,13 +187,14 @@ export function LibraryItems({
   const archive = useArchive(true);
   const navigate = useNavigate();
   const controlled = selecting !== undefined;
-  const [internalSelected, setInternalSelected] = useState<Set<string> | null>(
-    null,
-  );
+  const [internalSelected, setInternalSelected] = useState<Map<
+    string,
+    ArtifactSummary
+  > | null>(null);
   const [prevSelecting, setPrevSelecting] = useState(selecting);
   if (controlled && selecting !== prevSelecting) {
     setPrevSelecting(selecting);
-    setInternalSelected(selecting ? new Set() : null);
+    setInternalSelected(selecting ? new Map() : null);
   }
   const anchor = useRef<string | null>(null);
   useEffect(() => {
@@ -203,10 +204,10 @@ export function LibraryItems({
   }, [controlled, selecting]);
   const selected = controlled
     ? selecting
-      ? (internalSelected ?? new Set<string>())
+      ? (internalSelected ?? new Map<string, ArtifactSummary>())
       : null
     : internalSelected;
-  const setSelection = (next: Set<string> | null) => {
+  const setSelection = (next: Map<string, ArtifactSummary> | null) => {
     setInternalSelected(next);
     if (controlled && next === null) {
       onSelectingChange?.(false);
@@ -218,7 +219,12 @@ export function LibraryItems({
   const [renaming, setRenaming] = useState<ArtifactSummary | null>(null);
   const [copying, setCopying] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
-  const picked = manageable.filter((a) => selected?.has(a.id));
+  const manageableById = new Map(manageable.map((a) => [a.id, a]));
+  const picked = controlled
+    ? selected
+      ? [...selected.values()].map((a) => manageableById.get(a.id) ?? a)
+      : []
+    : manageable.filter((a) => selected?.has(a.id));
   const authed = me.status === "authed";
   const draggedIds = useMemo(
     () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
@@ -272,7 +278,7 @@ export function LibraryItems({
             archive.mutate(picked, {
               onSuccess: (failed) =>
                 setSelection(
-                  failed.length ? new Set(failed.map((x) => x.id)) : null,
+                  failed.length ? new Map(failed.map((x) => [x.id, x])) : null,
                 ),
             }),
           onDeleteAll: () => setTargets(picked),
@@ -329,9 +335,8 @@ export function LibraryItems({
       returnFocusTo: openerEl,
     });
   };
-
   function toggle(id: string, range: boolean) {
-    const next = new Set(selected);
+    const next = new Map(selected);
     const start = manageable.findIndex((a) => a.id === anchor.current);
     const end = manageable.findIndex((a) => a.id === id);
     const rows =
@@ -340,7 +345,7 @@ export function LibraryItems({
         : manageable.slice(end, end + 1);
     const checked = !next.has(id);
     for (const row of rows) {
-      if (checked) next.add(row.id);
+      if (checked) next.set(row.id, row);
       else next.delete(row.id);
     }
     anchor.current = id;
@@ -510,7 +515,7 @@ export function LibraryItems({
                   sourceFolderId: currentFolderId ?? null,
                   onMoved: (movedIds) => {
                     if (!selected) return;
-                    const next = new Set(selected);
+                    const next = new Map(selected);
                     for (const id of movedIds) next.delete(id);
                     setSelection(next.size ? next : null);
                   },
@@ -603,7 +608,7 @@ export function LibraryItems({
 
   return (
     <>
-      {manageable.length > 0 &&
+      {(controlled ? Boolean(selected) : manageable.length > 0) &&
         (selected ? (
           controlled ? (
             <fieldset
@@ -624,7 +629,9 @@ export function LibraryItems({
                   archive.mutate(picked, {
                     onSuccess: (failed) =>
                       setSelection(
-                        failed.length ? new Set(failed.map((a) => a.id)) : null,
+                        failed.length
+                          ? new Map(failed.map((a) => [a.id, a]))
+                          : null,
                       ),
                   })
                 }
@@ -661,7 +668,9 @@ export function LibraryItems({
                   archive.mutate(picked, {
                     onSuccess: (failed) =>
                       setSelection(
-                        failed.length ? new Set(failed.map((a) => a.id)) : null,
+                        failed.length
+                          ? new Map(failed.map((a) => [a.id, a]))
+                          : null,
                       ),
                   })
                 }
@@ -692,27 +701,28 @@ export function LibraryItems({
             size="sm"
             onClick={() => {
               anchor.current = null;
-              setSelection(new Set());
+              setSelection(new Map());
             }}
           >
             Select
           </Button>
         ) : null)}
-      {heading ? (
-        <div className="flex flex-col gap-[var(--oa-space-2)]">
-          {heading}
-          {itemsList}
-        </div>
-      ) : (
-        itemsList
-      )}
+      {items.length > 0 &&
+        (heading ? (
+          <div className="flex flex-col gap-[var(--oa-space-2)]">
+            {heading}
+            {itemsList}
+          </div>
+        ) : (
+          itemsList
+        ))}
       {targets.length > 0 && (
         <LibraryDeleteDialog
           artifacts={targets}
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
             if (!selected) return;
-            const next = new Set(selected);
+            const next = new Map(selected);
             for (const id of ids) next.delete(id);
             setSelection(next.size ? next : null);
           }}
@@ -755,7 +765,7 @@ export function LibraryItems({
               setSelection(null);
               return;
             }
-            const next = new Set(selected);
+            const next = new Map(selected);
             for (const id of movedIds) next.delete(id);
             setSelection(next.size ? next : null);
           }}

@@ -309,6 +309,29 @@ for (const scheme of ["light", "dark"] as const) {
       Math.abs((layoutBox?.y ?? 0) - (newBox?.y ?? 0)),
       "Grid/List toggle aligns on same header row as New",
     ).toBeLessThanOrEqual(4);
+    // #4198: Folder-scoped search bar renders directly under folder header at 36px desktop
+    // with removable `in: Q4 Launch` chip and zero horizontal overflow.
+    const searchBar = page.locator("[data-folder-search-bar]");
+    await expect(searchBar).toBeVisible();
+    const searchBarBox = await searchBar.boundingBox();
+    expect(searchBarBox).not.toBeNull();
+    expect(
+      searchBarBox?.height ?? 0,
+      "desktop folder search bar height",
+    ).toBeGreaterThanOrEqual(36);
+    expect(
+      searchBarBox?.height ?? 0,
+      "desktop folder search bar single-row height",
+    ).toBeLessThanOrEqual(42);
+    const scopeChip = searchBar.locator("[data-folder-scope-chip]");
+    await expect(scopeChip).toBeVisible();
+    await expect(scopeChip).toContainText("in: Q4 Launch");
+    await expect(
+      scopeChip.getByRole("button", {
+        name: "Remove folder scope to search all of Library",
+      }),
+    ).toBeVisible();
+
     await noOverflow(page);
     await snap(page, `folder-grid-desktop-1280-${scheme}`);
 
@@ -542,6 +565,22 @@ for (const scheme of ["light", "dark"] as const) {
       Math.abs((mobLayoutBox?.y ?? 0) - (mobNewBox?.y ?? 0)),
       "390px Grid/List toggle aligns on same row as New",
     ).toBeLessThanOrEqual(4);
+    // #4198 on 390px phone: compact 32px search bar + `in: Q4 Launch` chip with zero overflow.
+    const mobSearchBar = page.locator("[data-folder-search-bar]");
+    await expect(mobSearchBar).toBeVisible();
+    const mobSearchBarBox = await mobSearchBar.boundingBox();
+    expect(mobSearchBarBox).not.toBeNull();
+    expect(
+      mobSearchBarBox?.height ?? 0,
+      "390px folder search bar height",
+    ).toBeGreaterThanOrEqual(32);
+    expect(
+      mobSearchBarBox?.height ?? 0,
+      "390px folder search bar single-row height",
+    ).toBeLessThanOrEqual(38);
+    await expect(
+      mobSearchBar.locator("[data-folder-scope-chip]"),
+    ).toContainText("in: Q4 Launch");
     await noOverflow(page);
     await snap(page, `folder-grid-mobile-390-${scheme}`);
 
@@ -573,6 +612,188 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator(".lib-row").first()).toBeVisible();
     await noOverflow(page);
     await snap(page, `folder-list-mobile-390-${scheme}`);
+
+    expect(errs).toEqual([]);
+  });
+
+  test(`folder-scoped search (#4198): chip removal/restore, descendant search, unscoped search & 390px overflow (${scheme})`, async ({
+    page,
+  }) => {
+    const errs = trackErrors(page);
+    await page.emulateMedia({ colorScheme: scheme });
+
+    // Desktop 1280px
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+
+    const searchBar = page.locator("[data-folder-search-bar]");
+    const scopeChip = searchBar.locator("[data-folder-scope-chip]");
+    const searchInput = searchBar.locator("[data-folder-search-input]");
+
+    // Scoped search matches page in nested descendant subfolder (Design Specs -> Meeting notes).
+    await searchInput.fill("Meeting");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Pages in Q4 Launch" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Meeting notes" }),
+    ).toBeVisible();
+    await noOverflow(page);
+
+    // Scoped search for an outside-folder page ("Parser script") yields empty match in folder.
+    await searchInput.fill("Parser");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByText("No matching pages in Q4 Launch"),
+    ).toBeVisible();
+
+    // Remove scope chip via × -> searches all of Library and finds "Parser script".
+    await scopeChip
+      .getByRole("button", {
+        name: "Remove folder scope to search all of Library",
+      })
+      .click();
+    await expect(scopeChip).toHaveCount(0);
+    await expect(
+      searchBar.getByRole("button", { name: "Scope to folder" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        level: 2,
+        name: "Pages across all of Library",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Parser script" }),
+    ).toBeVisible();
+    await noOverflow(page);
+    await snap(page, `folder-search-unscoped-desktop-1280-${scheme}`);
+
+    // Restore folder scope via Scope to folder -> chip returns and re-scopes.
+    await searchBar.getByRole("button", { name: "Scope to folder" }).click();
+    await expect(scopeChip).toBeVisible();
+    await expect(
+      page.getByText("No matching pages in Q4 Launch"),
+    ).toBeVisible();
+
+    // Clear query and remove chip with Backspace on empty input -> switches immediately
+    // to all of Library (hiding subfolders), and Scope to folder returns to Q4 Launch.
+    await searchBar.getByRole("button", { name: "Clear search" }).click();
+    await expect(searchInput).toHaveValue("");
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
+    await searchInput.press("Backspace");
+    await expect(scopeChip).toHaveCount(0);
+    await expect(
+      searchBar.getByRole("button", { name: "Scope to folder" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        level: 2,
+        name: "Pages across all of Library",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Parser script" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Design Specs" })).toHaveCount(
+      0,
+    );
+    await searchBar.getByRole("button", { name: "Scope to folder" }).click();
+    await expect(scopeChip).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Parser script" })).toHaveCount(
+      0,
+    );
+
+    // Selection persists across search clear & Done stays visible on empty search results.
+    const headerActions = page.locator("[data-folder-actions]");
+    await headerActions.getByRole("button", { name: "Select" }).click();
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toBeVisible();
+    await searchInput.fill("Meeting");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByRole("link", { name: "Meeting notes" }),
+    ).toBeVisible();
+    await page.getByRole("checkbox", { name: "Select Meeting notes" }).click();
+    const selBar = page.getByRole("group", { name: "Selection actions" });
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await searchBar.getByRole("button", { name: "Clear search" }).click();
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await searchInput.fill("zzzznohit");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByText("No matching pages in Q4 Launch"),
+    ).toBeVisible();
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toBeVisible();
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await headerActions.getByRole("button", { name: "Done" }).click();
+    await expect(selBar).toHaveCount(0);
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toHaveCount(0);
+    await searchBar.getByRole("button", { name: "Clear search" }).click();
+    await expect(
+      headerActions.getByRole("button", { name: "Select" }),
+    ).toBeVisible();
+
+    // Mobile 390px: removing/restoring chip & live search keep 0px horizontal overflow
+    // and input stays 16px (no iOS zoom).
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(searchBar).toBeVisible();
+    const mobInputFontSize = await searchInput.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).fontSize),
+    );
+    expect(mobInputFontSize).toBeGreaterThanOrEqual(16);
+    await searchInput.fill("Parser");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByText("No matching pages in Q4 Launch"),
+    ).toBeVisible();
+    await scopeChip
+      .getByRole("button", {
+        name: "Remove folder scope to search all of Library",
+      })
+      .click();
+    await expect(
+      page.getByRole("link", { name: "Parser script" }),
+    ).toBeVisible();
+    await noOverflow(page);
+    await snap(page, `folder-search-unscoped-mobile-390-${scheme}`);
+
+    // Long folder name truncates gracefully inside chip at 390px with 0px overflow.
+    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: /^New$/i }).click();
+    const sheet = page.getByRole("dialog", { name: "New" });
+    await sheet.getByRole("button", { name: /New folder/i }).click();
+    const longName =
+      "Extremely Long Nested Architecture & Release Planning Specifications Folder";
+    const dlg = page.getByRole("dialog", { name: "New folder" });
+    await dlg.getByLabel("Folder name").fill(longName);
+    await dlg.getByRole("button", { name: "Create" }).click();
+    await page.getByRole("link", { name: longName }).first().click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: longName }),
+    ).toBeVisible();
+    await expect(page.locator("[data-folder-scope-chip]")).toBeVisible();
+    await noOverflow(page);
 
     expect(errs).toEqual([]);
   });
