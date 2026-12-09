@@ -285,7 +285,8 @@ describe("Suggesting mode extension (Tiptap / Yjs)", () => {
   });
 
   it("refuses Undo safely when later edits insert text inside an accepted span without marking new prose", () => {
-    const { editor, stateRef, ydoc } = createSuggestEditor("<p>Hello world</p>");
+    const { editor, stateRef, ydoc } =
+      createSuggestEditor("<p>Hello world</p>");
     // Insert " brave" after "Hello" (pos 6).
     typeText(editor, 6, 6, " brave");
     const sug = extractSuggestions(editor.state.doc)[0];
@@ -622,9 +623,7 @@ describe("SuggestionCard ACL and rendering", () => {
   });
 
   it("keeps pre-existing resolved threads resolved on Undo and only reopens threads resolved by Accept", async () => {
-    const sendSpy = vi
-      .spyOn(apiClient, "send")
-      .mockResolvedValue({} as never);
+    const sendSpy = vi.spyOn(apiClient, "send").mockResolvedValue({} as never);
     try {
       const preResolved: CommentThread = {
         id: "t-pre-resolved",
@@ -648,9 +647,13 @@ describe("SuggestionCard ACL and rendering", () => {
       };
 
       // Step 1: Accept only resolves openThread and records ["t-open"].
-      const ctxAccept = renderCard({ canEdit: true, viewerId: "owner-1" }, true, {
-        pairedThreads: [preResolved, openThread],
-      });
+      const ctxAccept = renderCard(
+        { canEdit: true, viewerId: "owner-1" },
+        true,
+        {
+          pairedThreads: [preResolved, openThread],
+        },
+      );
       fireEvent.click(screen.getByRole("button", { name: "Accept" }));
       expect(ctxAccept.accept).toHaveBeenCalledWith("s-1", "commenter-1", [
         "t-open",
@@ -681,9 +684,7 @@ describe("SuggestionCard ACL and rendering", () => {
   });
 
   it("reopens zero threads and shows an inline hint when document Undo returns false", async () => {
-    const sendSpy = vi
-      .spyOn(apiClient, "send")
-      .mockResolvedValue({} as never);
+    const sendSpy = vi.spyOn(apiClient, "send").mockResolvedValue({} as never);
     try {
       const resolvedThread: CommentThread = {
         id: "t-resolved-by-accept",
