@@ -1396,3 +1396,17 @@
     justify-content: space-between;
   }
 }
+
+/* Keep inbox text fields >= 16px on touch / phone viewports so iOS Safari does
+   not auto-zoom on focus (beats unlayered .oa-ib-search-input / .oa-ib-save-input). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-ib-search-input,
+  .oa-ib-save-input,
+  .oa-ib-save-input.mono {
+    font-size: max(16px, 1rem);
+  }
+  .oa-ib-save-input {
+    height: auto;
+    min-height: 36px;
+  }
+}

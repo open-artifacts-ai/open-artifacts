@@ -378,3 +378,12 @@ label.sf-opt {
   opacity: 0.5;
   cursor: default;
 }
+
+/* Keep filter text/date fields >= 16px on touch / phone viewports so iOS Safari
+   does not auto-zoom on focus. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .sf-inp,
+  .sf-dates input {
+    font-size: max(16px, 1rem);
+  }
+}

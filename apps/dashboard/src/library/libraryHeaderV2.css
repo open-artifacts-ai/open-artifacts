@@ -891,3 +891,14 @@
     font-size: 11px;
   }
 }
+
+/* Keep agent search field >= 16px on touch / phone viewports so iOS Safari does
+   not auto-zoom on focus. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .libv2-agent-search {
+    height: auto;
+    min-height: 36px;
+    padding: 6px 9px;
+    font-size: max(16px, 1rem);
+  }
+}
