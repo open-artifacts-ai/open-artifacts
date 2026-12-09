@@ -816,7 +816,17 @@ describe("DocEditor", () => {
     expect(page?.querySelector(".oa-doc-title")).toBeNull();
     expect(page?.querySelector("input")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
-    expect(page?.textContent).not.toContain("Quarterly Roadmap");
+    expect(page?.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Quarterly Roadmap",
+    );
+    // Print-only heading carries the title for Print / Save as PDF while hidden on screen.
+    const printTitle = page?.querySelector(".oa-doc-print-title");
+    expect(printTitle).not.toBeNull();
+    expect(printTitle).toHaveAttribute("aria-hidden", "true");
+    expect(printTitle).toHaveTextContent("Quarterly Roadmap");
+    expect(
+      screen.queryByRole("heading", { name: "Quarterly Roadmap" }),
+    ).toBeNull();
     // The ProseMirror editor keeps the artifact title as its accessible name.
     expect(
       screen.getByRole("textbox", { name: "Quarterly Roadmap" }),
@@ -837,7 +847,16 @@ describe("DocEditor", () => {
     expect(roPage).not.toBeNull();
     expect(roPage?.querySelector(".oa-doc-title")).toBeNull();
     expect(roPage?.querySelector("input")).toBeNull();
-    expect(roPage?.textContent).not.toContain("Quarterly Roadmap");
+    expect(roPage?.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Quarterly Roadmap",
+    );
+    expect(roPage?.querySelector(".oa-doc-print-title")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(roPage?.querySelector(".oa-doc-print-title")).toHaveTextContent(
+      "Quarterly Roadmap",
+    );
   });
 
   it("renders user-authored headings (including H1) inside the doc body untouched", async () => {
@@ -897,6 +916,32 @@ describe("DocEditor", () => {
     expect(title).toHaveFocus();
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
     act(() => focusBodyRef.current?.());
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveFocus(),
+    );
+  });
+
+  it("queues focusBodyRef when Enter is pressed on a fresh title before the room grants editing and focuses once editable", async () => {
+    const p = fakeProviders();
+    markFresh("A1");
+    const focusBodyRef = { current: null as (() => void) | null };
+    render(
+      <DocEditor
+        {...base}
+        canEdit
+        fresh
+        focusBodyRef={focusBodyRef}
+        makeProvider={p.make}
+      />,
+    );
+    await waitFor(() => expect(focusBodyRef.current).not.toBeNull());
+    // Press Enter on the fresh title BEFORE the room sends hello(edit).
+    act(() => focusBodyRef.current?.());
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+
+    // As soon as the room grants editing (even before full sync), focus lands in the body.
+    act(() => p.made.last?.connect(false));
+    await screen.findByRole("toolbar");
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
     );

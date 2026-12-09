@@ -2,12 +2,15 @@
 // rename for editors and visible h1 for viewers) and does NOT render a
 // duplicate artifact title inside the doc canvas, while user-authored headings
 // inside the Yjs doc body continue to render untouched.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { qk } from "../src/api/queries";
 import { toast } from "../src/layout/toast";
 import {
   clearFresh,
@@ -17,7 +20,7 @@ import {
 } from "../src/viewer/doc/fresh";
 import { installClock } from "./clock";
 import { fakeProviders } from "./doc-fake-provider";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 const roomFactory = {
   current: fakeProviders(),
@@ -103,12 +106,21 @@ describe("doc viewer title", () => {
     expect(h1).not.toHaveAttribute("data-in-doc");
     expect(h1).toHaveTextContent("Launch Plan");
 
-    // Doc canvas renders NO duplicate artifact title field or header.
+    // Doc canvas renders NO visible/interactive artifact title field; only a
+    // print-only aria-hidden heading for Print / Save as PDF.
     const page = document.querySelector(".oa-doc-page") as HTMLElement;
     expect(page).not.toBeNull();
     expect(page.querySelector(".oa-doc-title")).toBeNull();
     expect(page.querySelector("input")).toBeNull();
-    expect(page.textContent).not.toContain("Launch Plan");
+    expect(page.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Launch Plan",
+    );
+    const printTitle = page.querySelector(".oa-doc-print-title");
+    expect(printTitle).not.toBeNull();
+    expect(printTitle).toHaveAttribute("aria-hidden", "true");
+    expect(printTitle).toHaveTextContent("Launch Plan");
+    // Only one accessible h1 exists on screen (the TitleBar heading).
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
 
     // User-authored H1 inside the Yjs doc body still renders normally.
     act(() => {
@@ -164,7 +176,30 @@ describe("doc viewer title", () => {
     const page = document.querySelector(".oa-doc-page") as HTMLElement;
     expect(page.querySelector(".oa-doc-title")).toBeNull();
     expect(page.querySelector("input")).toBeNull();
-    expect(page.textContent).not.toContain("Read Only Spec");
+    expect(page.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Read Only Spec",
+    );
+    expect(page.querySelector(".oa-doc-print-title")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(page.querySelector(".oa-doc-print-title")).toHaveTextContent(
+      "Read Only Spec",
+    );
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("hides .oa-doc-print-title on screen and displays it only in @media print", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../src/viewer/viewer.css"),
+      "utf8",
+    );
+    const printIdx = css.lastIndexOf("@media print");
+    expect(printIdx).toBeGreaterThan(-1);
+    const screenCss = css.slice(0, printIdx);
+    const printCss = css.slice(printIdx);
+    expect(screenCss).toMatch(/\.oa-doc-print-title\s*\{[^}]*display:\s*none/);
+    expect(printCss).toMatch(/\.oa-doc-print-title\s*\{[^}]*display:\s*block/);
   });
 
   it("fresh doc opens with TitleBar title focused & selected; Enter saves, dismisses toast, and focuses doc body", async () => {
@@ -218,5 +253,150 @@ describe("doc viewer title", () => {
         screen.queryByText("Type a title, then press Enter to start writing."),
       ).toBeNull(),
     );
+  });
+
+  it("fresh doc Enter before room grants editing queues focus and focuses body once editable", async () => {
+    const docArtifact = serveDoc(OWNED, "Untitled");
+    let patchedBody: unknown;
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        patchedBody = await request.json();
+        return HttpResponse.json({ ...docArtifact, title: "Fast Title" });
+      }),
+    );
+
+    markFresh(OWNED);
+    mount(viewerPath(OWNED));
+    act(() => {
+      toast({
+        title: "Type a title, then press Enter to start writing.",
+        tone: "neutral",
+        id: NEW_DOC_TOAST,
+      });
+    });
+
+    const input = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+
+    // User types a title and presses Enter BEFORE the Yjs room sends hello(edit).
+    fireEvent.change(input, { target: { value: "Fast Title" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(patchedBody).toEqual({ title: "Fast Title" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Type a title, then press Enter to start writing."),
+      ).toBeNull(),
+    );
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+
+    // Once the room grants editing, queued body focus is applied immediately.
+    act(() => roomFactory.current.made.last?.connect(false));
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveFocus(),
+    );
+  });
+
+  it("hides Rename in TitleBar for an artifact editor when the doc room reports View only", async () => {
+    serveDoc(OWNED, "Full Room Spec");
+    mount(viewerPath(OWNED));
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+
+    // Server room reports read-only (e.g. room full or downgraded access).
+    const provider = roomFactory.current.made.last as NonNullable<
+      typeof roomFactory.current.made.last
+    >;
+    provider.autoHello = { role: "read", reason: "room_full" };
+    act(() => provider.connect());
+
+    await waitFor(() =>
+      expect(screen.getByText("View only")).toBeInTheDocument(),
+    );
+    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    expect(titleBar.querySelector("h1")).toHaveTextContent("Full Room Spec");
+    expect(screen.queryByTitle("Rename")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+
+    // If editing is later granted on reconnect, Rename returns.
+    provider.autoHello = { role: "edit" };
+    act(() => provider.connect());
+    await waitFor(() =>
+      expect(screen.getByTitle("Rename")).toBeInTheDocument(),
+    );
+  });
+
+  it("does not overwrite a collaborator's rename when blurring or tabbing away without editing", async () => {
+    const docArtifact = serveDoc(OWNED, "Original Title");
+    const patches: unknown[] = [];
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        const body = (await request.json()) as { title?: string };
+        patches.push(body);
+        return HttpResponse.json({
+          ...docArtifact,
+          title: body.title ?? docArtifact.title,
+        });
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+    act(() => roomFactory.current.made.last?.connect());
+
+    // Open inline rename without typing.
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    expect(input.value).toBe("Original Title");
+
+    // Another collaborator renames the artifact while the input is open.
+    act(() => {
+      lastClient.setQueryData(qk.artifact(OWNED), {
+        ...docArtifact,
+        title: "Collaborator Title",
+      });
+    });
+
+    // Blur / Tab away without editing: must NOT send stale "Original Title".
+    fireEvent.blur(input);
+    await waitFor(() =>
+      expect(screen.getByTitle("Rename")).toHaveTextContent(
+        "Collaborator Title",
+      ),
+    );
+    expect(patches).toEqual([]);
+
+    // Open again, edit then revert back to opened-with title, collaborator renames again, blur: still no PATCH.
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input2 = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    fireEvent.change(input2, { target: { value: "Collaborator Title " } });
+    fireEvent.change(input2, { target: { value: "Collaborator Title" } });
+    act(() => {
+      lastClient.setQueryData(qk.artifact(OWNED), {
+        ...docArtifact,
+        title: "Collaborator Title v2",
+      });
+    });
+    fireEvent.blur(input2);
+    await waitFor(() =>
+      expect(screen.getByTitle("Rename")).toHaveTextContent(
+        "Collaborator Title v2",
+      ),
+    );
+    expect(patches).toEqual([]);
+
+    // An actual rename to a new title still saves normally.
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input3 = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    fireEvent.change(input3, { target: { value: "My New Title" } });
+    fireEvent.blur(input3);
+    await waitFor(() => expect(patches).toEqual([{ title: "My New Title" }]));
   });
 });

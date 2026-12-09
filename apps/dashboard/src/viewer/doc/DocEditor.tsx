@@ -220,7 +220,7 @@ export function DocEditor(props: DocEditorProps) {
     () => (room && onVersion ? room.onVersion(onVersion) : undefined),
     [room, onVersion],
   );
-  const { onCurrentVersion, onDocRole } = props;
+  const { onCurrentVersion, onDocRole, focusBodyRef, artifactId } = props;
   const { version, role, ended } = snap;
   useEffect(() => {
     if (version !== null) onCurrentVersion?.(version);
@@ -228,6 +228,28 @@ export function DocEditor(props: DocEditorProps) {
   useEffect(() => {
     onDocRole?.(role);
   }, [onDocRole, role]);
+  useEffect(() => () => onDocRole?.(null), [onDocRole]);
+  const pendingFocusBodyRef = useRef(false);
+  const focusNowRef = useRef<(() => boolean) | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset pending focus when switching artifacts.
+  useEffect(() => {
+    pendingFocusBodyRef.current = false;
+  }, [artifactId]);
+  // Expose body focus to the shell (e.g. Enter in TitleBar after creating a new doc).
+  // If called before the room grants editing, queue the request until editable.
+  useEffect(() => {
+    if (!focusBodyRef) return;
+    focusBodyRef.current = () => {
+      if (focusNowRef.current?.()) {
+        pendingFocusBodyRef.current = false;
+      } else {
+        pendingFocusBodyRef.current = true;
+      }
+    };
+    return () => {
+      focusBodyRef.current = null;
+    };
+  }, [focusBodyRef]);
   const suggestingEnabled = props.suggestingEnabled === true;
   const canSuggest = suggestingEnabled && props.canComment === true;
   const canWrite =
@@ -286,12 +308,22 @@ export function DocEditor(props: DocEditorProps) {
     };
   }, [room, ended]);
   if (!room) return <div className="oa-doc" aria-busy="true" />;
-  return <Loaded {...props} room={room} snap={snap} />;
+  return (
+    <Loaded
+      {...props}
+      room={room}
+      snap={snap}
+      pendingFocusBodyRef={pendingFocusBodyRef}
+      focusNowRef={focusNowRef}
+    />
+  );
 }
 
 function Loaded({
   room,
   snap,
+  pendingFocusBodyRef,
+  focusNowRef,
   artifactId,
   title,
   canEdit,
@@ -308,7 +340,6 @@ function Loaded({
   onSuggestionsChange,
   onSuggestionClick,
   suggestionActionsRef,
-  focusBodyRef,
   fullActions,
   fresh = false,
   onCommentSelection,
@@ -316,6 +347,8 @@ function Loaded({
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
+  pendingFocusBodyRef: React.MutableRefObject<boolean>;
+  focusNowRef: React.MutableRefObject<(() => boolean) | null>;
 }) {
   const { error, status } = snap;
   const name = viewer?.name?.trim() || "Guest";
@@ -514,14 +547,39 @@ function Loaded({
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);
   }, [editor, suggestingEnabled, onSuggestionClick]);
-  // Expose body focus to the shell (e.g. Enter in TitleBar after creating a new doc).
+  // Connect the imperative body focus handle when the editor can accept focus.
   useEffect(() => {
-    if (!focusBodyRef) return;
-    focusBodyRef.current = editor ? () => editor.commands.focus("start") : null;
+    focusNowRef.current =
+      editor && editable
+        ? () => {
+            editor.commands.focus("start");
+            return true;
+          }
+        : null;
     return () => {
-      focusBodyRef.current = null;
+      focusNowRef.current = null;
     };
-  }, [editor, focusBodyRef]);
+  }, [editor, editable, focusNowRef]);
+  // Drop any queued body focus request if the room resolves to read-only or ends.
+  useEffect(() => {
+    if (snap.role === "read" || snap.ended !== null) {
+      pendingFocusBodyRef.current = false;
+    }
+  }, [snap.role, snap.ended, pendingFocusBodyRef]);
+  // Apply a queued body focus request (e.g. Enter on a fresh title before the
+  // room granted editing) as soon as the editor becomes editable.
+  useEffect(() => {
+    if (!pendingFocusBodyRef.current || !editor || !editable) return;
+    pendingFocusBodyRef.current = false;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement
+    ) {
+      return;
+    }
+    editor.commands.focus("start");
+  }, [editor, editable, pendingFocusBodyRef]);
   // The New doc toast is only a nudge: the first key in the body ends it.
   useEffect(() => {
     const dom = editor?.view.dom;
@@ -685,6 +743,11 @@ function Loaded({
       )}
       <div className="oa-doc-scroll">
         <div ref={page} className="oa-doc-page">
+          {title.trim() && (
+            <div className="oa-doc-print-title" aria-hidden="true">
+              {title}
+            </div>
+          )}
           {onCommentSelection && (
             <SelectionComment
               page={page}

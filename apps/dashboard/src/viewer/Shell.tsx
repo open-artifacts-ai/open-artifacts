@@ -1191,7 +1191,19 @@ function Viewer({
       return sid !== null && uniqueActiveSuggestionIds.has(sid);
     }).length;
   }, [isDoc, suggestingOn, cmt.threads, uniqueActiveSuggestionIds]);
-  const [freshDoc] = useState(() => isDoc && shown && isFresh(artifact.id));
+  const docTitleReadOnly =
+    isDoc &&
+    shown &&
+    (!docCanEdit ||
+      docRoomRole === "read" ||
+      docRoomRole === "suggest" ||
+      docStatus === "view");
+  const [freshDoc, setFreshDoc] = useState(
+    () => isDoc && shown && isFresh(artifact.id),
+  );
+  useEffect(() => {
+    if (freshDoc && docTitleReadOnly) setFreshDoc(false);
+  }, [freshDoc, docTitleReadOnly]);
   const docFocusRef = useRef<(() => void) | null>(null);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).
@@ -1801,6 +1813,7 @@ function Viewer({
                 }
                 comments={commentsButton}
                 asks={asksButton}
+                titleReadOnly={docTitleReadOnly}
                 freshTitle={freshDoc}
                 onFreshTitleEnter={
                   isDoc && shown

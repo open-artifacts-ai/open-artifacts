@@ -196,6 +196,8 @@ function EditableTitle({
   const [editing, setEditing] = useState(fresh);
   const [draft, setDraft] = useState(fresh ? artifact.title : "");
   const done = useRef(false);
+  const dirty = useRef(false);
+  const openedTitle = useRef(fresh ? artifact.title : "");
   const fromFresh = useRef(fresh);
   const button = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -218,14 +220,23 @@ function EditableTitle({
   const finish = (save: boolean, keyboard = false) => {
     if (done.current) return;
     done.current = true;
+    const wasDirty = dirty.current;
+    dirty.current = false;
     const wasFresh = fromFresh.current;
     fromFresh.current = false;
     if (wasFresh) clearFresh(artifact.id);
     const moveToBody = wasFresh && keyboard && save && Boolean(onFreshEnter);
     refocus.current = keyboard && !moveToBody;
     setEditing(false);
+    const opened = openedTitle.current.trim().slice(0, TITLE_MAX);
     const title = draft.trim().slice(0, TITLE_MAX);
-    if (save && title && title !== artifact.title) {
+    if (
+      save &&
+      wasDirty &&
+      title &&
+      title !== opened &&
+      title !== artifact.title
+    ) {
       patch.mutate(
         { title },
         {
@@ -251,6 +262,8 @@ function EditableTitle({
           title="Rename"
           onClick={() => {
             done.current = false;
+            dirty.current = false;
+            openedTitle.current = artifact.title;
             setDraft(artifact.title);
             setEditing(true);
           }}
@@ -268,7 +281,10 @@ function EditableTitle({
         value={draft}
         maxLength={TITLE_MAX}
         autoFocus
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          dirty.current = true;
+          setDraft(e.target.value);
+        }}
         onBlur={() => finish(true)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
@@ -316,6 +332,7 @@ export function TitleBar({
   live,
   newer = false,
   gone = false,
+  titleReadOnly = false,
   freshTitle = false,
   onFreshTitleEnter,
   comments,
@@ -373,6 +390,8 @@ export function TitleBar({
   newer?: boolean;
   /** Deleted or no access: Full screen, Versions and Share are disabled. */
   gone?: boolean;
+  /** Suppress inline title renaming (e.g. when a doc room reports View only). */
+  titleReadOnly?: boolean;
   /** Fresh doc created via New doc: open inline title rename focused & selected. */
   freshTitle?: boolean;
   /** Called on Enter after renaming a fresh doc, to move focus to the doc body. */
@@ -440,7 +459,7 @@ export function TitleBar({
   const can = useCan(artifact);
   const canShare = authed && !outsider && (can.share || can.setVisibility);
   const canDelete = authed && can.delete;
-  const canEdit = authed && can.edit;
+  const canEdit = authed && can.edit && !titleReadOnly;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;

@@ -88,7 +88,9 @@ for (const width of [1280, 390]) {
     await page.goto(`/a/${LANDING}?mock=doc`);
     await expect(page.locator(".ProseMirror")).toBeVisible();
     await expect(page.locator(".oa-doc-page .oa-doc-title")).toHaveCount(0);
-    await expect(page.locator(".oa-doc-page input")).toHaveCount(0);
+    await expect(page.locator(".oa-doc-page > input")).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveCount(0);
+    await expect(page.locator(".oa-doc-print-title")).toBeHidden();
     const h1 = page
       .locator(".oa-vt")
       .getByRole("heading", { level: 1, name: "Landing page" });
@@ -115,6 +117,8 @@ test("the collaborative document prints in full without editor controls", async 
   await expect(page.locator("body")).toHaveAttribute("data-printed", "");
   await page.emulateMedia({ media: "print" });
   await expect(editor).toBeVisible();
+  await expect(page.locator(".oa-doc-print-title")).toBeVisible();
+  await expect(page.locator(".oa-doc-print-title")).toHaveText("Landing page");
   await expect(page.getByRole("toolbar")).toBeHidden();
   await expect(page.getByRole("button", { name: "More actions" })).toBeHidden();
   await expect(page.locator(".oa-doc-scroll")).toHaveCSS(
@@ -123,6 +127,7 @@ test("the collaborative document prints in full without editor controls", async 
   );
   await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
   await expect(editor).toBeHidden();
+  await expect(page.locator(".oa-doc-print-title")).toBeHidden();
   await expect(page.getByText(/choose Print \/ Save as PDF/i)).toBeVisible();
 });
 

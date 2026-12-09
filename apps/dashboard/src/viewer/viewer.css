@@ -1384,13 +1384,24 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
 }
 
-.oa-print-hint {
+.oa-print-hint,
+.oa-doc-print-title {
   display: none;
 }
 
 @media print {
   .oa-print-hint {
     display: block;
+  }
+  .oa-doc-print-title {
+    display: block;
+    margin: 0 0 14px;
+    font-size: 32px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    color: var(--oa-text);
+    text-wrap: balance;
   }
   .oa-viewer,
   .oa-viewer *,
