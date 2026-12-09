@@ -1667,13 +1667,24 @@ function Viewer({
                 <DocEditor
                   artifactId={artifact.id}
                   title={artifact.title}
+                  version={version}
                   canEdit={docCanEdit}
                   canComment={docCanComment}
+                  canMention={cmt.canMention && docCanComment}
+                  guest={cmt.guest}
                   viewerId={meId ?? null}
                   viewer={viewer}
                   outsider={!authed || role === "guest"}
                   suggestingEnabled={suggestingOn}
                   docMode={effectiveDocMode}
+                  onAskPosted={
+                    commentsOn
+                      ? (threadId) => {
+                          openSurface.current();
+                          cmt.reveal(threadId);
+                        }
+                      : undefined
+                  }
                   onDocRole={setDocRoomRole}
                   onSuggestionsChange={handleSuggestionsChange}
                   onSuggestionClick={onInlineSuggestionClick}

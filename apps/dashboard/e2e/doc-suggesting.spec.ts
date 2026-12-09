@@ -85,10 +85,17 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor).toBeVisible();
       await expect(editor).toContainText("Thursday");
 
-      // Editor starts in Editing mode with top toolbar visible.
+      // Editor starts in Editing mode with floating bottom bar replacing top toolbar.
       const modePill = page.getByRole("button", { name: /Document mode:/ });
       await expect(modePill).toHaveAttribute("data-doc-mode", "editing");
-      await expect(page.getByRole("toolbar")).toBeVisible();
+      await expect(
+        page.getByRole("toolbar", { name: "Formatting" }),
+      ).toHaveCount(0);
+      const bottomBar = page.getByRole("toolbar", {
+        name: "Floating bottom bar",
+      });
+      await expect(bottomBar).toBeVisible();
+      await expect(bottomBar.locator("[data-tool='bold']")).toBeVisible();
 
       // Switch to Suggesting mode via mode switcher menu.
       await modePill.click();
@@ -99,7 +106,8 @@ for (const scheme of ["light", "dark"] as const) {
       ).toBeHidden();
       await expect(modePill).toHaveAttribute("data-doc-mode", "suggesting");
       await expect(modePill).toHaveClass(/is-suggesting/);
-      await expect(page.getByRole("toolbar")).toHaveCount(0);
+      await expect(bottomBar).toHaveAttribute("data-bar-mode", "suggesting");
+      await expect(bottomBar.locator("[data-tool='bold']")).toHaveCount(0);
 
       // Replace "Thursday" with "Friday" in Suggesting mode -> grouped Replace suggestion.
       await editor.click();
@@ -230,10 +238,18 @@ test.describe("Commenter & Read-only Viewer roles", () => {
     await expect(editor).toBeVisible();
     await expect(editor).toContainText("Thursday");
 
-    // Defaults to Suggesting with no direct-edit toolbar.
+    // Defaults to Suggesting with floating bottom bar (no direct-edit formatting controls).
     const modePill = page.getByRole("button", { name: /Document mode:/ });
     await expect(modePill).toHaveAttribute("data-doc-mode", "suggesting");
-    await expect(page.getByRole("toolbar")).toHaveCount(0);
+    await expect(page.getByRole("toolbar", { name: "Formatting" })).toHaveCount(
+      0,
+    );
+    const bottomBar = page.getByRole("toolbar", {
+      name: "Floating bottom bar",
+    });
+    await expect(bottomBar).toBeVisible();
+    await expect(bottomBar).toHaveAttribute("data-bar-mode", "suggesting");
+    await expect(bottomBar.locator("[data-tool='bold']")).toHaveCount(0);
 
     // Editing option is disabled ("Editors only").
     await modePill.click();
