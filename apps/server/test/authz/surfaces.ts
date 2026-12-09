@@ -2064,6 +2064,8 @@ export type OrgReal = {
   busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
+  /** #4145 Slice 2: a saved inbox filter owned by the caller in the local matrix. */
+  inboxFilterId: string;
   /** An address nobody holds (an invite). */
   email: string;
   /** An active member who may take a departed member's artifacts. */
@@ -2260,6 +2262,40 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/me/inbox/read-all": {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
+  // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
+  "POST /api/v1/me/inbox/filters": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
+  },
+  "PATCH /api/v1/me/inbox/filters/:id": {
+    real: {
+      needs: ["inboxFilterId"],
+      req: (r) => ({
+        path: `/api/v1/me/inbox/filters/${r.inboxFilterId}`,
+        body: { name: "Updated" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/me/inbox/filters/:id": {
+    real: {
+      needs: ["inboxFilterId"],
+      req: (r) => ({
+        path: `/api/v1/me/inbox/filters/${r.inboxFilterId}`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/me/inbox/bulk": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
   },
   // #3087 slice 7 / #3774: the caller's own sign-in methods; removing one requires a fresh sign-in, so the matrix's session stops at reauth_required past the auth guard (writes nothing).
   "DELETE /api/v1/me/sign-in-methods/:provider": {
@@ -3347,6 +3383,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me/inbox", U, [200]],
   ["GET /api/v1/inbox/search", U, [200]],
   ["GET /api/v1/inbox/facets", U, [200]],
+  ["GET /api/v1/me/inbox/filters", U, [200]],
+  ["POST /api/v1/me/inbox/filters", U],
+  ["PATCH /api/v1/me/inbox/filters/:id", U],
+  ["DELETE /api/v1/me/inbox/filters/:id", U],
+  ["POST /api/v1/me/inbox/bulk", U],
   ["GET /api/v1/me/decisions", U, [200, 404]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],

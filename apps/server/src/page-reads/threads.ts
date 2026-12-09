@@ -1,4 +1,6 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
+import { and, eq } from "drizzle-orm";
+import { artifactAsks, artifacts } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type {
@@ -10,6 +12,8 @@ import type {
 } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { pageDb } from "./db.js";
 import { recheck } from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
 import { sealedArtifactIds } from "./sealed.js";
@@ -239,4 +243,54 @@ export async function loadAuditAskThreads(
       }
     }),
   );
+}
+
+export type InboxSnoozeAskNoticeTarget = {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  version: number;
+  author: StoredActor;
+  createdAt: string;
+};
+
+/**
+ * Loads the agent-authored comment details for a snoozed ask owned by `who`
+ * so the asking agent can be notified when the person will look at it.
+ * Returns null if the ask is not found, not agent-authored, or unreadable.
+ */
+export async function readInboxAskForSnoozeNotice(
+  env: Env,
+  who: Extract<RequestCaller, { kind: "user" }>,
+  commentId: string,
+): Promise<InboxSnoozeAskNoticeTarget | null> {
+  requestCallerOf(who);
+  const rows = await pageDb(env)
+    .select({
+      artifactId: artifactAsks.artifactId,
+      threadId: artifactAsks.threadId,
+      version: artifacts.currentVersion,
+    })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .where(
+      and(
+        eq(artifactAsks.commentId, commentId),
+        eq(artifactAsks.addressee, who.user.id),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  const t = await runtimeStub(env, row.artifactId).commentsGet(row.threadId);
+  const c = t.comments.find((x) => x.id === commentId);
+  if (c?.author.kind !== "user" || !c.author.agent) return null;
+  return {
+    artifactId: row.artifactId,
+    threadId: row.threadId,
+    commentId,
+    version: Math.max(1, row.version),
+    author: c.author,
+    createdAt: c.createdAt,
+  };
 }

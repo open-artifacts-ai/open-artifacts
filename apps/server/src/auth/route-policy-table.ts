@@ -148,6 +148,27 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     user: "the caller",
     runtimeFlag: "inbox.search_v2",
   },
+  // #4145 Slice 2: per-user saved inbox filters and bulk triage (gated behind inbox.search_v2; mutations require browser session).
+  "GET /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/filters": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "PATCH /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "DELETE /api/v1/me/inbox/filters/:id": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
+  "POST /api/v1/me/inbox/bulk": {
+    user: "the caller",
+    runtimeFlag: "inbox.search_v2",
+  },
   // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
   "GET /api/v1/me/decisions": { user: "the caller" },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
