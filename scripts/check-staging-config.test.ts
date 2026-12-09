@@ -167,8 +167,8 @@ describe("wrangler.staging.jsonc env.staging", () => {
     // Spec: 30 writes per minute per anonymous IP.
     expect(rl.simple).toEqual({ limit: 30, period: 60 });
   });
-  it("has the daily cron", () => {
-    expect(env.triggers.crons).toContain("17 3 * * *");
+  it("has the 2-minute recovery cron (O1 / #3885, runs daily slot too)", () => {
+    expect(env.triggers.crons).toContain("*/2 * * * *");
   });
   it("has the expected vars and no secrets", () => {
     const { ACCESS_CLIENT_ID, ...vars } = env.vars;

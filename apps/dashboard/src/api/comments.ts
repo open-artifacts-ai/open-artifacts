@@ -4,6 +4,7 @@ import {
   ArtifactAgentSchema,
   COMMENT_BODY_MAX,
   COMMENT_REACTION_ACTORS_CAP,
+  COMMENT_STATUS_CHANGED_HEADER,
   type Comment,
   type CommentList,
   CommentListSchema,
@@ -740,15 +741,29 @@ export const useSetThreadStatus = (id: string, guest = false) =>
     id,
     guest,
     false,
-    (v: { thread: string; status: "open" | "resolved" }, x) =>
-      api.send(
+    async (
+      v: { thread: string; status: "open" | "resolved" },
+      x,
+    ): Promise<{ thread: CommentThread; changed: boolean }> => {
+      let changedHeader: string | null = null;
+      const prevOnResponse = x?.onResponse;
+      const thread = await api.send(
         "PATCH",
         R.commentThread(id, v.thread),
         { status: v.status },
         CommentThreadSchema,
         undefined,
-        x,
-      ),
+        {
+          ...x,
+          onResponse: (res) => {
+            prevOnResponse?.(res);
+            changedHeader = res.headers.get(COMMENT_STATUS_CHANGED_HEADER);
+          },
+        },
+      );
+      const changed = changedHeader === "1";
+      return { thread, changed };
+    },
     {
       apply: (list, v) => withOpen(list, setStatus(list, v.thread, v.status)),
       // Only this thread's status goes back.

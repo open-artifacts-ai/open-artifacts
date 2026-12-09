@@ -194,6 +194,12 @@ const Theme = ThemeSchema;
  * same id). The token never enters the artifact frame.
  */
 export const ANON_ID_HEADER = "X-OA-Anon-Id";
+/**
+ * Response header on PATCH R.commentThread: "1" when the request actually
+ * transitioned the thread's status (open <-> resolved), "0" when it was
+ * already in the requested status (e.g. concurrent resolution).
+ */
+export const COMMENT_STATUS_CHANGED_HEADER = "X-OA-Status-Changed";
 /** Length of the per-artifact public anonId (updatedBy "anon:<short>"). */
 export const ANON_ID_SHORT_LEN = 8;
 /** A per-artifact public anonId (viewer.anonId(), updatedBy "anon:<anonId>"). */
