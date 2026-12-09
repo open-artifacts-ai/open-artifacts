@@ -15,7 +15,7 @@
 # Environment overrides:
 #   SYNC_REMOTE         Remote name (default: origin)
 #   SYNC_BRANCH         Branch name (default: main)
-#   SYNC_FETCH_TIMEOUT  Fetch timeout in seconds (http.lowSpeedTime & timeout/gtimeout; default: 15)
+#   SYNC_FETCH_TIMEOUT  Fetch timeout in seconds (http.lowSpeedTime & timeout/gtimeout/watchdog; default: 15)
 
 set -uo pipefail
 
@@ -45,7 +45,13 @@ remote="${SYNC_REMOTE:-origin}"
 branch_target="${SYNC_BRANCH:-main}"
 fetch_timeout="${SYNC_FETCH_TIMEOUT:-15}"
 case "$fetch_timeout" in
-  ''|*[!0-9]*|0) fetch_timeout=15 ;;
+  ''|*[!0-9]*) fetch_timeout=15 ;;
+  *)
+    fetch_timeout=$((10#$fetch_timeout))
+    if [ "$fetch_timeout" -le 0 ]; then
+      fetch_timeout=15
+    fi
+    ;;
 esac
 
 # Replace any CR/LF with spaces so every status/refusal output is strictly one line.
@@ -144,23 +150,82 @@ if ! git -C "$repo" remote get-url -- "$remote" >/dev/null 2>&1; then
   skip "remote '$display_remote' is not configured"
 fi
 
+# Run a command bounded by $1 seconds, discarding stdout and printing stderr to stdout.
+# Uses timeout/gtimeout when available, otherwise a bash watchdog that maps timeout to exit 124.
+run_bounded() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    { timeout "$seconds" "$@" >/dev/null; } 2>&1
+    return $?
+  elif command -v gtimeout >/dev/null 2>&1; then
+    { gtimeout "$seconds" "$@" >/dev/null; } 2>&1
+    return $?
+  fi
+
+  local tmp_base tmp_dir err_file timeout_flag cmd_pid watchdog_pid rc=0
+  tmp_base="${TMPDIR:-/tmp}"
+  tmp_base="${tmp_base%/}"
+  tmp_dir=$(mktemp -d "${tmp_base}/sync-main-checkout.XXXXXX" 2>/dev/null || true)
+  if [ -z "$tmp_dir" ]; then
+    { "$@" >/dev/null; } 2>&1
+    return $?
+  fi
+  err_file="$tmp_dir/err"
+  timeout_flag="$tmp_dir/timed_out"
+
+  "$@" >/dev/null 2>"$err_file" &
+  cmd_pid=$!
+
+  (
+    sleep_pid=""
+    trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT
+    sleep "$seconds" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || exit 0
+    if kill -0 "$cmd_pid" 2>/dev/null; then
+      : > "$timeout_flag"
+      kill -TERM "$cmd_pid" 2>/dev/null || true
+      sleep_pid=""
+      sleep 1 &
+      sleep_pid=$!
+      wait "$sleep_pid" 2>/dev/null || true
+      kill -KILL "$cmd_pid" 2>/dev/null || true
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+  watchdog_pid=$!
+
+  wait "$cmd_pid" 2>/dev/null || rc=$?
+  kill -TERM "$watchdog_pid" 2>/dev/null || true
+  wait "$watchdog_pid" 2>/dev/null || true
+
+  if [ -f "$timeout_flag" ]; then
+    rc=124
+  elif [ -f "$err_file" ]; then
+    cat "$err_file"
+  fi
+  rm -rf "$tmp_dir"
+  return "$rc"
+}
+
 # Fetch remote target branch without interactive prompts and bounded against offline hangs.
+remote_ref="refs/remotes/$remote/$branch_target"
+fetch_refspec="+refs/heads/$branch_target:$remote_ref"
 fetch_cmd=(
   git -C "$repo"
   -c http.lowSpeedLimit=1
   -c "http.lowSpeedTime=$fetch_timeout"
-  fetch --quiet -- "$remote" "$branch_target"
+  fetch --quiet -- "$remote" "$fetch_refspec"
 )
-if command -v timeout >/dev/null 2>&1; then
-  fetch_cmd=(timeout "$fetch_timeout" "${fetch_cmd[@]}")
-elif command -v gtimeout >/dev/null 2>&1; then
-  fetch_cmd=(gtimeout "$fetch_timeout" "${fetch_cmd[@]}")
-fi
 
-ssh_cmd="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}"
+configured_ssh_cmd=$(git -C "$repo" config --get core.sshCommand 2>/dev/null || true)
 fetch_err=""
 fetch_rc=0
-fetch_err=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd" "${fetch_cmd[@]}" 2>&1 >/dev/null) || fetch_rc=$?
+if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$configured_ssh_cmd" ]; then
+  fetch_err=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" run_bounded "$fetch_timeout" "${fetch_cmd[@]}") || fetch_rc=$?
+else
+  fetch_err=$(GIT_TERMINAL_PROMPT=0 run_bounded "$fetch_timeout" "${fetch_cmd[@]}") || fetch_rc=$?
+fi
 if [ "$fetch_rc" -ne 0 ]; then
   if [ "$fetch_rc" -eq 124 ]; then
     skip "could not fetch $display_remote/$display_branch (timed out after ${fetch_timeout}s)"
@@ -170,7 +235,6 @@ if [ "$fetch_rc" -ne 0 ]; then
   skip "could not fetch $display_remote/$display_branch ($reason)"
 fi
 
-remote_ref="refs/remotes/$remote/$branch_target"
 if ! git -C "$repo" rev-parse --verify --quiet "$remote_ref" >/dev/null 2>&1; then
   skip "remote ref $display_remote/$display_branch not found"
 fi

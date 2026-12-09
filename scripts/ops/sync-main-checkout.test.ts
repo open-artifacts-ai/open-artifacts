@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -394,6 +395,7 @@ exec "${realGit}" "$@"
       const { shimDir, logFile } = makeShim("switch-branch", checkout);
       const env = { ...process.env };
       delete env.GIT_SSH_COMMAND;
+      delete env.GIT_SSH;
       const r = spawnSync("bash", [script, checkout], {
         encoding: "utf8",
         env: { ...env, PATH: `${shimDir}:${process.env.PATH ?? ""}` },
@@ -413,8 +415,12 @@ exec "${realGit}" "$@"
       const log = readFileSync(logFile, "utf8");
       expect(log).toContain("http.lowSpeedLimit=1");
       expect(log).toContain("http.lowSpeedTime=15");
-      expect(log).toContain("fetch --quiet -- origin main");
+      expect(log).toContain(
+        "fetch --quiet -- origin +refs/heads/main:refs/remotes/origin/main",
+      );
       expect(log).toContain("ConnectTimeout=10");
+      expect(log).toContain("ServerAliveInterval=5");
+      expect(log).toContain("ServerAliveCountMax=3");
     }
 
     // Case 2: git sequencer started during git fetch
@@ -435,5 +441,235 @@ exec "${realGit}" "$@"
       expect(r.lines[0]).toContain("sequencer");
       expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
     }
+  });
+
+  it("normalizes zero SYNC_FETCH_TIMEOUT values like 00 to 15 and strips leading zeros on positive values", () => {
+    const realGit = execFileSync("which", ["git"], {
+      encoding: "utf8",
+    }).trim();
+    const { checkout, pushCommit } = setupRepos();
+    pushCommit("upstream.txt", "new\n", "upstream");
+
+    const shimDir = makeTemp("oa-sync-timeout-shim-");
+    const logFile = join(shimDir, "fetch-log.txt");
+    const shimScript = join(shimDir, "git");
+    writeFileSync(
+      shimScript,
+      `#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  if [ "$arg" = "fetch" ]; then
+    printf '%s\\n' "$*" > "${logFile}"
+    break
+  fi
+done
+exec "${realGit}" "$@"
+`,
+    );
+    chmodSync(shimScript, 0o755);
+
+    for (const zeroVal of ["0", "00", "000"]) {
+      const r = runSync(checkout, {
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        SYNC_FETCH_TIMEOUT: zeroVal,
+      });
+      expect(r.code).toBe(0);
+      expect(r.err).toBe("");
+      expect(readFileSync(logFile, "utf8")).toContain("http.lowSpeedTime=15");
+    }
+
+    const rLeading = runSync(checkout, {
+      PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+      SYNC_FETCH_TIMEOUT: "08",
+    });
+    expect(rLeading.code).toBe(0);
+    expect(rLeading.err).toBe("");
+    expect(readFileSync(logFile, "utf8")).toContain("http.lowSpeedTime=8");
+  });
+
+  it("preserves core.sshCommand, GIT_SSH, and GIT_SSH_COMMAND without overwriting with fallback", () => {
+    const realGit = execFileSync("which", ["git"], {
+      encoding: "utf8",
+    }).trim();
+
+    const makeSshInspectShim = () => {
+      const shimDir = makeTemp("oa-sync-ssh-shim-");
+      const logFile = join(shimDir, "ssh-env.txt");
+      const shimScript = join(shimDir, "git");
+      writeFileSync(
+        shimScript,
+        `#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  if [ "$arg" = "fetch" ]; then
+    printf 'GIT_SSH_COMMAND_SET=%s\\nGIT_SSH_COMMAND=%s\\nGIT_SSH=%s\\n' "\${GIT_SSH_COMMAND+yes}" "\${GIT_SSH_COMMAND:-}" "\${GIT_SSH:-}" > "${logFile}"
+    break
+  fi
+done
+exec "${realGit}" "$@"
+`,
+      );
+      chmodSync(shimScript, 0o755);
+      return { shimDir, logFile };
+    };
+
+    const cleanBaseEnv = () => {
+      const env = { ...process.env };
+      delete env.GIT_SSH_COMMAND;
+      delete env.GIT_SSH;
+      return env;
+    };
+
+    // Case 1: core.sshCommand configured in git config -> GIT_SSH_COMMAND must stay unset
+    {
+      const { checkout, pushCommit } = setupRepos();
+      pushCommit("upstream.txt", "v2\n", "upstream");
+      git(checkout, "config", "core.sshCommand", "ssh -i /custom/id_ed25519");
+      const { shimDir, logFile } = makeSshInspectShim();
+      const r = spawnSync("bash", [script, checkout], {
+        encoding: "utf8",
+        env: {
+          ...cleanBaseEnv(),
+          PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        },
+      });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe("");
+      const log = readFileSync(logFile, "utf8");
+      expect(log).toContain("GIT_SSH_COMMAND_SET=\n");
+      expect(log).not.toContain("BatchMode=yes");
+    }
+
+    // Case 2: GIT_SSH set in env -> GIT_SSH_COMMAND must stay unset and GIT_SSH preserved
+    {
+      const { checkout, pushCommit } = setupRepos();
+      pushCommit("upstream.txt", "v2\n", "upstream");
+      const { shimDir, logFile } = makeSshInspectShim();
+      const r = spawnSync("bash", [script, checkout], {
+        encoding: "utf8",
+        env: {
+          ...cleanBaseEnv(),
+          GIT_SSH: "/usr/local/bin/custom-ssh",
+          PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        },
+      });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe("");
+      const log = readFileSync(logFile, "utf8");
+      expect(log).toContain("GIT_SSH_COMMAND_SET=\n");
+      expect(log).toContain("GIT_SSH=/usr/local/bin/custom-ssh\n");
+      expect(log).not.toContain("BatchMode=yes");
+    }
+
+    // Case 3: GIT_SSH_COMMAND set in env -> preserved verbatim
+    {
+      const { checkout, pushCommit } = setupRepos();
+      pushCommit("upstream.txt", "v2\n", "upstream");
+      const { shimDir, logFile } = makeSshInspectShim();
+      const r = spawnSync("bash", [script, checkout], {
+        encoding: "utf8",
+        env: {
+          ...cleanBaseEnv(),
+          GIT_SSH_COMMAND: "ssh -F /custom/ssh_config",
+          PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        },
+      });
+      expect(r.status).toBe(0);
+      expect(r.stderr).toBe("");
+      const log = readFileSync(logFile, "utf8");
+      expect(log).toContain("GIT_SSH_COMMAND_SET=yes\n");
+      expect(log).toContain("GIT_SSH_COMMAND=ssh -F /custom/ssh_config\n");
+      expect(log).not.toContain("BatchMode=yes");
+    }
+  });
+
+  it("fast-forwards cleanly and still refuses divergence when remote.origin.fetch has a custom refspec", () => {
+    const { checkout, pushCommit } = setupRepos();
+    git(
+      checkout,
+      "config",
+      "remote.origin.fetch",
+      "+refs/heads/release/*:refs/remotes/origin/release/*",
+    );
+    const targetHead = pushCommit("custom-refspec.txt", "ok\n", "upstream");
+
+    const r = runSync(checkout);
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("");
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain("fast-forwarded");
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(targetHead);
+    expect(git(checkout, "rev-parse", "refs/remotes/origin/main")).toBe(
+      targetHead,
+    );
+
+    // Local divergence is still refused under custom remote.origin.fetch
+    pushCommit("upstream2.txt", "up2\n", "upstream 2");
+    writeFileSync(join(checkout, "local.txt"), "local\n");
+    git(checkout, "add", "local.txt");
+    git(checkout, "commit", "-m", "local diverge");
+    const localHead = git(checkout, "rev-parse", "HEAD");
+
+    const rDiv = runSync(checkout);
+    expect(rDiv.code).toBe(0);
+    expect(rDiv.err).toBe("");
+    expect(rDiv.lines).toHaveLength(1);
+    expect(rDiv.lines[0]).toContain("diverged");
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(localHead);
+  });
+
+  it("bounds stalled fetches with the bash watchdog when neither timeout nor gtimeout is available", () => {
+    const realGit = execFileSync("which", ["git"], {
+      encoding: "utf8",
+    }).trim();
+    const { checkout } = setupRepos();
+    const beforeHead = git(checkout, "rev-parse", "HEAD");
+
+    const binDir = makeTemp("oa-sync-no-timeout-bin-");
+    for (const tool of [
+      "bash",
+      "env",
+      "tr",
+      "sed",
+      "wc",
+      "mktemp",
+      "sleep",
+      "cat",
+      "rm",
+    ]) {
+      const toolPath = execFileSync("which", [tool], {
+        encoding: "utf8",
+      }).trim();
+      symlinkSync(toolPath, join(binDir, tool));
+    }
+    const fifo = join(binDir, "hang.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const shimGit = join(binDir, "git");
+    writeFileSync(
+      shimGit,
+      `#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  if [ "$arg" = "fetch" ]; then
+    exec 3<>"${fifo}"
+    read -r <&3
+    exit 0
+  fi
+done
+exec "${realGit}" "$@"
+`,
+    );
+    chmodSync(shimGit, 0o755);
+
+    const r = runSync(checkout, {
+      PATH: binDir,
+      SYNC_FETCH_TIMEOUT: "1",
+    });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("");
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain("skipped");
+    expect(r.lines[0]).toContain("timed out after 1s");
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
   });
 });
