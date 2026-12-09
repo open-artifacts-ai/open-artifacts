@@ -387,6 +387,30 @@ describe("viewer comments UI gating (#4201)", () => {
         comments: false,
       }),
     ).toBe(false);
+    // Payloads omitting `can` (older servers / pre-spaces): owner/manager/editor
+    // keep access matching policy.ts, while Viewers still fail closed.
+    const { can: _omitCan, ...withoutCan } = pureViewerOlder;
+    expect(canReadComments({ ...withoutCan, access: "viewer" })).toBe(false);
+    expect(
+      canReadComments({
+        ...withoutCan,
+        access: "viewer",
+        visibility: "team",
+      }),
+    ).toBe(false);
+    expect(canReadComments({ ...withoutCan, access: "owner" })).toBe(true);
+    expect(canReadComments({ ...withoutCan, access: "manager" })).toBe(true);
+    expect(canReadComments({ ...withoutCan, access: "editor" })).toBe(true);
+    // Explicit server can.readComments: false always wins over fallback fields.
+    expect(
+      canReadComments({
+        ...pureViewerOlder,
+        access: "owner",
+        visibility: "public",
+        comments: true,
+        can: { ...pureViewerOlder.can, readComments: false, edit: true },
+      }),
+    ).toBe(false);
 
     let commentsCalls = 0;
     server.use(

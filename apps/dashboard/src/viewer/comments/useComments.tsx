@@ -237,7 +237,8 @@ export const guestsMayComment = (a: ArtifactSummary) =>
 
 /**
  * #4201: the server's can.readComments wins when present; on older servers
- * without can.readComments, fail closed for pure Viewers instead of defaulting
+ * without can.readComments (or without `can`), owners/managers/editors and
+ * commenters keep access while pure Viewers fail closed instead of defaulting
  * to true.
  */
 export const canReadComments = (a: ArtifactSummary) =>
@@ -245,6 +246,9 @@ export const canReadComments = (a: ArtifactSummary) =>
   Boolean(
     a.can?.comment ||
       a.can?.edit ||
+      a.access === "owner" ||
+      a.access === "manager" ||
+      a.access === "editor" ||
       (a.visibility === "public" && a.comments !== false),
   );
 
