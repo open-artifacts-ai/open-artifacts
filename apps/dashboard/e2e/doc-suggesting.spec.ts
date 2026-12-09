@@ -94,12 +94,16 @@ for (const scheme of ["light", "dark"] as const) {
       await modePill.click();
       await expect(page.locator("[data-mode-pick='editing']")).toBeVisible();
       await page.locator("[data-mode-pick='suggesting']").click();
+      await expect(
+        page.locator("[data-slot='dropdown-menu-content']"),
+      ).toBeHidden();
       await expect(modePill).toHaveAttribute("data-doc-mode", "suggesting");
       await expect(modePill).toHaveClass(/is-suggesting/);
       await expect(page.getByRole("toolbar")).toHaveCount(0);
 
       // Replace "Thursday" with "Friday" in Suggesting mode -> grouped Replace suggestion.
       await editor.click();
+      await expect(editor).toBeFocused();
       await selectWordInEditor(page, "Thursday");
       await page.keyboard.type("Friday");
 
@@ -131,6 +135,9 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.locator("[data-mode-pick='editing']")).toBeVisible();
       await snap(page, `live-desktop-${scheme}-menu`);
       await page.keyboard.press("Escape");
+      await expect(
+        page.locator("[data-slot='dropdown-menu-content']"),
+      ).toBeHidden();
 
       // Accept commits "Friday" and removes "Thursday" in one atomic transaction,
       // retaining a resolved session card with an Accepted pill + Undo button.
@@ -235,9 +242,13 @@ test.describe("Commenter & Read-only Viewer roles", () => {
     await expect(editOpt).toContainText("Editors only");
     await snap(page, "live-desktop-light-commenter-menu");
     await page.keyboard.press("Escape");
+    await expect(
+      page.locator("[data-slot='dropdown-menu-content']"),
+    ).toBeHidden();
 
     // Commenter makes a tracked Replace suggestion.
     await editor.click();
+    await expect(editor).toBeFocused();
     await selectWordInEditor(page, "Thursday");
     await page.keyboard.type("Monday");
     await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Monday");
@@ -297,6 +308,9 @@ for (const scheme of ["light", "dark"] as const) {
       const modePill = page.getByRole("button", { name: /Document mode:/ });
       await modePill.click();
       await page.locator("[data-mode-pick='suggesting']").click();
+      await expect(
+        page.locator("[data-slot='dropdown-menu-content']"),
+      ).toBeHidden();
       await expect(modePill).toHaveAttribute("data-doc-mode", "suggesting");
       // Mode pill must remain completely inside the 390px viewport (never clipped left/right).
       const pillBox = await modePill.boundingBox();
@@ -314,6 +328,7 @@ for (const scheme of ["light", "dark"] as const) {
       expect(overflowDoc).toBeLessThanOrEqual(0);
 
       await editor.click();
+      await expect(editor).toBeFocused();
       await selectWordInEditor(page, "Thursday");
       await page.keyboard.type("Friday");
       await snap(page, `live-mobile-${scheme}-doc`);
