@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [6086a5e72e04] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [a7ba116de781] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [87a78578946f] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
@@ -277,7 +277,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [83280ac29d0e] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [7ead882338b9] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [1adaacf87d87] for (const t of entry.targets) { let v: unknown; if (...": 1,
       "memoryTargets [30f200b8c094] if (!entry) throw new Error(`memory guard: unclassifi...": 1,

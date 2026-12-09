@@ -16,6 +16,7 @@ export * from "./hosted/index.js";
 export * from "./hosts.js";
 export * from "./ids.js";
 export * from "./inbox.js";
+export * from "./inline-edit.js";
 export * from "./limits.js";
 export * from "./memory.js";
 export * from "./meta.js";

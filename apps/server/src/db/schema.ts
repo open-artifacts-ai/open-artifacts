@@ -532,6 +532,8 @@ export const versions = sqliteTable(
     // #1100: JSON {kind: auto|named|before_agent|restore, by?: {...}} for a
     // doc version saved by the room. NULL: not a doc, or a doc's first version.
     docSave: text("doc_save"),
+    // #4143: inline edit session id for coalescing auto-save pauses into one version.
+    editSessionId: text("edit_session_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),

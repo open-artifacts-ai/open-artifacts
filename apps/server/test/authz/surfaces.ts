@@ -699,6 +699,19 @@ export const SURFACES: readonly Surface[] = [
       ),
     ),
   },
+  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  rest(
+    "rest inline-edit",
+    "publish",
+    [`POST ${ARTS}/inline-edit`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/inline-edit`,
+      () => ({ body: {} }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   // #1100: edit_doc over REST. The world's artifacts aren't docs, so an
   // allowed caller reaches 400 not_a_doc after the publish check (nothing written).
   rest(

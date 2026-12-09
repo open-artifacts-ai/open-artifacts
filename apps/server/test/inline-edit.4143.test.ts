@@ -1,0 +1,1000 @@
+import { env } from "cloudflare:workers";
+import {
+  INLINE_EDIT_FLAG,
+  InlineEditResultSchema,
+  newId,
+  R,
+  type VersionInfo,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import type { Env } from "../src/env.js";
+import {
+  createSealedFolder,
+  createSealedPage,
+} from "../src/page-reads/index.js";
+import { publish, softDelete } from "../src/services/artifacts.js";
+import { putShare } from "../src/services/shares.js";
+import { getUser } from "../src/services/users.js";
+import { api, fetchAndWait, login } from "./helpers.js";
+
+const app = createApp();
+
+const OFF_ENV: Env = {
+  ...(env as object),
+  FLAG_OVERRIDES: undefined,
+} as Env;
+
+const ON_ENV: Env = {
+  ...(env as object),
+  ENVIRONMENT: "dev",
+  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true`,
+} as Env;
+
+const ON_WITH_ESIGN_ENV: Env = {
+  ...(env as object),
+  ENVIRONMENT: "dev",
+  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,artifacts.esigning=true`,
+} as Env;
+
+const ON_WITH_SLIDES_ENV: Env = {
+  ...(env as object),
+  ENVIRONMENT: "dev",
+  FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true,slides.enabled=true`,
+} as Env;
+
+function sendReq(
+  targetEnv: Env,
+  path: string,
+  auth: string | null,
+  opts: { method?: string; body?: unknown; rawBody?: string } = {},
+) {
+  const headers = new Headers();
+  if (auth) {
+    if (auth.startsWith("oa_pat_") || auth.startsWith("Bearer ")) {
+      headers.set(
+        "authorization",
+        auth.startsWith("Bearer ") ? auth : `Bearer ${auth}`,
+      );
+    } else {
+      headers.set("cookie", auth);
+      if (opts.method && opts.method !== "GET" && opts.method !== "HEAD") {
+        headers.set("x-oa-request", "1");
+      }
+    }
+  }
+  let body: string | undefined;
+  if (opts.rawBody !== undefined) {
+    headers.set("content-type", "application/json");
+    body = opts.rawBody;
+  } else if (opts.body !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(opts.body);
+  }
+  return fetchAndWait(
+    app,
+    new Request(`http://app.localhost${path}`, {
+      method: opts.method ?? "GET",
+      headers,
+      body,
+    }),
+    targetEnv,
+  );
+}
+
+const SAMPLE_HTML = `<!DOCTYPE html>
+<html>
+<head>
+  <!-- Keep head comment -->
+  <style>.hero { font-weight: 700; }</style>
+</head>
+<body>
+  <h1 data-oa-id="h1">Initial Title</h1>
+  <p data-oa-id="p1">Initial body copy.</p>
+  <script>window.__untouched = 42;</script>
+</body>
+</html>
+`;
+
+const SAMPLE_MD = `---
+title: Inline MD
+version: 1
+---
+
+# Markdown Heading
+
+Initial paragraph text.
+
+\`\`\`js
+const keep = "Initial paragraph text.";
+\`\`\`
+`;
+
+describe("inline edit (#4143 slice 1)", () => {
+  const tag = newId()
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toLowerCase()
+    .slice(0, 8);
+
+  let owner: { cookie: string; userId: string; email: string };
+  let editor: { cookie: string; userId: string; email: string };
+  let viewer: { cookie: string; userId: string; email: string };
+  let commenter: { cookie: string; userId: string; email: string };
+  let guest: { cookie: string; userId: string; email: string };
+  let stranger: { cookie: string; userId: string; email: string };
+  let ownerReadOnlyPat: string;
+  let ownerFullPat: string;
+
+  beforeAll(async () => {
+    owner = {
+      ...(await login(`ie-owner-${tag}@x.com`, "owner")),
+      email: `ie-owner-${tag}@x.com`,
+    };
+    editor = {
+      ...(await login(`ie-editor-${tag}@x.com`, "member")),
+      email: `ie-editor-${tag}@x.com`,
+    };
+    viewer = {
+      ...(await login(`ie-viewer-${tag}@x.com`, "member")),
+      email: `ie-viewer-${tag}@x.com`,
+    };
+    commenter = {
+      ...(await login(`ie-commenter-${tag}@x.com`, "member")),
+      email: `ie-commenter-${tag}@x.com`,
+    };
+    guest = {
+      ...(await login(`ie-guest-${tag}@x.com`, "guest")),
+      email: `ie-guest-${tag}@x.com`,
+    };
+    stranger = {
+      ...(await login(`ie-stranger-${tag}@x.com`, "member")),
+      email: `ie-stranger-${tag}@x.com`,
+    };
+    ownerReadOnlyPat = (
+      await createPat(env, owner.userId, `ie-ro-${tag}`, "read")
+    ).token;
+    ownerFullPat = (await createPat(env, owner.userId, `ie-rw-${tag}`, "full"))
+      .token;
+  });
+
+  async function createHtmlArtifact(content = SAMPLE_HTML): Promise<string> {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+    const pub = await publish(
+      env,
+      member as never,
+      {
+        title: `Inline HTML ${tag}`,
+        format: "html",
+        content,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    return pub.id;
+  }
+
+  async function shareAllRoles(id: string): Promise<void> {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+    await putShare(env, member as never, id, {
+      email: editor.email,
+      role: "editor",
+    });
+    await putShare(env, member as never, id, {
+      email: viewer.email,
+      role: "viewer",
+    });
+    await putShare(env, member as never, id, {
+      email: commenter.email,
+      role: "commenter",
+    });
+    await putShare(env, member as never, id, {
+      email: guest.email,
+      role: "editor",
+    });
+  }
+
+  it("fails closed with 404 when artifacts.inline_edit is off", async () => {
+    const id = await createHtmlArtifact();
+    const res = await sendReq(OFF_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-flag-off-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Should 404",
+          },
+        ],
+      },
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it("enforces owner/editor-only ACL (rejects viewer, commenter, guest, anon, stranger, read-only PAT)", async () => {
+    const id = await createHtmlArtifact();
+    await shareAllRoles(id);
+
+    const payload = {
+      editSessionId: "sess-acl-check-1",
+      expectedVersion: 1,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "Initial Title",
+          afterText: "Edited",
+        },
+      ],
+    };
+
+    // Anonymous -> 401
+    const anonRes = await sendReq(ON_ENV, R.inlineEdit(id), null, {
+      method: "POST",
+      body: payload,
+    });
+    expect(anonRes.status).toBe(401);
+
+    // Read-only PAT -> 403 insufficient_scope
+    const roRes = await sendReq(ON_ENV, R.inlineEdit(id), ownerReadOnlyPat, {
+      method: "POST",
+      body: payload,
+    });
+    expect(roRes.status).toBe(403);
+    expect(
+      ((await roRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("insufficient_scope");
+
+    // Viewer -> 403 forbidden
+    const viewerRes = await sendReq(ON_ENV, R.inlineEdit(id), viewer.cookie, {
+      method: "POST",
+      body: payload,
+    });
+    expect(viewerRes.status).toBe(403);
+    expect(
+      ((await viewerRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("forbidden");
+
+    // Commenter -> 403 forbidden
+    const commenterRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(id),
+      commenter.cookie,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+    expect(commenterRes.status).toBe(403);
+
+    // Guest (even with editor share, capped under guests_read_only) -> rejected (404 by readOnlyCap middleware, or 403 when uncapped).
+    const guestRes = await sendReq(ON_ENV, R.inlineEdit(id), guest.cookie, {
+      method: "POST",
+      body: payload,
+    });
+    expect([403, 404]).toContain(guestRes.status);
+
+    // Stranger (no access) -> 404 (no existence oracle)
+    const strangerRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(id),
+      stranger.cookie,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+    expect(strangerRes.status).toBe(404);
+
+    // Shared editor -> 201 allowed
+    const editorRes = await sendReq(ON_ENV, R.inlineEdit(id), editor.cookie, {
+      method: "POST",
+      body: payload,
+    });
+    expect(editorRes.status).toBe(201);
+    const parsed = InlineEditResultSchema.parse(await editorRes.json());
+    expect(parsed.version).toBe(2);
+    expect(parsed.coalesced).toBe(false);
+  });
+
+  it("coalesces pauses within the same editSessionId by the same editor, preserves untouched HTML bytes verbatim, and allocates new versions across sessions or actors", async () => {
+    const id = await createHtmlArtifact();
+    await shareAllRoles(id);
+
+    // Pause 1: owner edits heading -> allocates v2 (coalesced: false).
+    const r1 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-coalesce-01",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Pause 1 Title",
+          },
+        ],
+      },
+    });
+    expect(r1.status).toBe(201);
+    const d1 = InlineEditResultSchema.parse(await r1.json());
+    expect(d1.version).toBe(2);
+    expect(d1.previousVersion).toBe(1);
+    expect(d1.coalesced).toBe(false);
+
+    // Pause 2: SAME editSessionId & SAME owner -> coalesces into v2 (200, coalesced: true)!
+    const r2 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-coalesce-01",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "p1" },
+            beforeText: "Initial body copy.",
+            afterText: "Updated body with <img onerror=alert(1)> & safety.",
+          },
+        ],
+      },
+    });
+    expect(r2.status).toBe(200);
+    const d2 = InlineEditResultSchema.parse(await r2.json());
+    expect(d2.version).toBe(2);
+    expect(d2.coalesced).toBe(true);
+    expect(d2.contentHash).not.toBe(d1.contentHash);
+
+    // Check version list: still ONLY 2 versions (v2 coalesced, human-attributed, updated contentHash).
+    const versionsRes = await sendReq(ON_ENV, R.versions(id), owner.cookie);
+    expect(versionsRes.status).toBe(200);
+    const versions = (await versionsRes.json()) as VersionInfo[];
+    expect(versions.map((v) => v.version)).toEqual([2, 1]);
+    expect(versions[0]?.agent).toBeNull();
+    expect(versions[0]?.contentHash).toBe(d2.contentHash);
+
+    // Verify raw v2 HTML bytes preserve <style>, <script>, comment, data-oa-id verbatim & escaped XSS!
+    const fileRes = await sendReq(
+      ON_ENV,
+      R.versionFile(id, 2, "index.html"),
+      owner.cookie,
+    );
+    expect(fileRes.status).toBe(200);
+    const htmlV2 = await fileRes.text();
+    expect(htmlV2).toBe(
+      SAMPLE_HTML.replace("Initial Title", "Pause 1 Title").replace(
+        "Initial body copy.",
+        "Updated body with &lt;img onerror=alert(1)&gt; &amp; safety.",
+      ),
+    );
+
+    // Pause 3: DIFFERENT editor (even sending the same editSessionId!) -> must NOT coalesce; allocates v3.
+    const r3 = await sendReq(ON_ENV, R.inlineEdit(id), editor.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-coalesce-01",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Pause 1 Title",
+            afterText: "Editor Title",
+          },
+        ],
+      },
+    });
+    expect(r3.status).toBe(201);
+    const d3 = InlineEditResultSchema.parse(await r3.json());
+    expect(d3.version).toBe(3);
+    expect(d3.coalesced).toBe(false);
+
+    // Pause 4: New session by owner -> allocates v4.
+    const r4 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-coalesce-02",
+        expectedVersion: 3,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Editor Title",
+            afterText: "Session 2 Title",
+          },
+        ],
+      },
+    });
+    expect(r4.status).toBe(201);
+    const d4 = InlineEditResultSchema.parse(await r4.json());
+    expect(d4.version).toBe(4);
+    expect(d4.coalesced).toBe(false);
+  });
+
+  it("returns 409 version_conflict when another actor/agent publishes concurrently, and does not coalesce after external publish", async () => {
+    const id = await createHtmlArtifact();
+
+    // Owner starts session on v1 -> allocates v2.
+    const r1 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-concurrent-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Human Edit",
+          },
+        ],
+      },
+    });
+    expect(r1.status).toBe(201);
+
+    // Agent publishes v3 via PAT.
+    const agentPub = await sendReq(ON_ENV, R.versions(id), ownerFullPat, {
+      method: "POST",
+      body: {
+        format: "html",
+        content: SAMPLE_HTML.replace("Initial Title", "Agent v3 Title"),
+      },
+    });
+    expect(agentPub.status).toBe(201);
+
+    // Stale inline edit with expectedVersion: 2 -> 409 version_conflict with currentVersion: 3!
+    const staleRes = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-concurrent-1",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "p1" },
+            beforeText: "Initial body copy.",
+            afterText: "Stale write",
+          },
+        ],
+      },
+    });
+    expect(staleRes.status).toBe(409);
+    const staleJson = (await staleRes.json()) as {
+      error: { code: string; details: { currentVersion: number } };
+    };
+    expect(staleJson.error.code).toBe("version_conflict");
+    expect(staleJson.error.details.currentVersion).toBe(3);
+
+    // After reloading v3, even with the same editSessionId, v3 was published by an agent -> allocates v4 (never coalesces into v3).
+    const freshRes = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-concurrent-1",
+        expectedVersion: 3,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Agent v3 Title",
+            afterText: "Human v4 Title",
+          },
+        ],
+      },
+    });
+    expect(freshRes.status).toBe(201);
+    const fresh = InlineEditResultSchema.parse(await freshRes.json());
+    expect(fresh.version).toBe(4);
+    expect(fresh.coalesced).toBe(false);
+  });
+
+  it("NEVER mutates or coalesces into a version with a signature request (#4005 immutability)", async () => {
+    const id = await createHtmlArtifact();
+
+    // Pause 1: allocates v2 under sess-signed-1.
+    const r1 = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.inlineEdit(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-signed-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "Contract v2",
+            },
+          ],
+        },
+      },
+    );
+    expect(r1.status).toBe(201);
+    const d1 = InlineEditResultSchema.parse(await r1.json());
+    expect(d1.version).toBe(2);
+
+    const v2BeforeRes = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.versionFile(id, 2, "index.html"),
+      owner.cookie,
+    );
+    const v2BytesBefore = await v2BeforeRes.text();
+
+    // Attach an e-signing request to v2.
+    const signReqRes = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      `/api/v1/artifacts/${id}/signatures`,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          version: 2,
+          title: "Sign Contract v2",
+          parties: [
+            {
+              name: "Signer One",
+              email: `signer-${tag}@example.com`,
+              role: "Counterparty",
+            },
+          ],
+        },
+      },
+    );
+    expect(signReqRes.status).toBe(201);
+    const signReq = (
+      (await signReqRes.json()) as {
+        request: { version: number; contentHash: string };
+      }
+    ).request;
+    expect(signReq.version).toBe(2);
+    expect(signReq.contentHash).toBe(d1.contentHash);
+
+    // Pause 2 in the SAME editSessionId against v2 -> MUST allocate v3 instead of mutating signed v2!
+    const r2 = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.inlineEdit(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-signed-1",
+          expectedVersion: 2,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "p1" },
+              beforeText: "Initial body copy.",
+              afterText: "Post-signature revision in v3",
+            },
+          ],
+        },
+      },
+    );
+    expect(r2.status).toBe(201);
+    const d2 = InlineEditResultSchema.parse(await r2.json());
+    expect(d2.version).toBe(3);
+    expect(d2.coalesced).toBe(false);
+
+    // Verify v2 bytes and contentHash are 100% unchanged and still match the signature request!
+    const v2AfterRes = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.versionFile(id, 2, "index.html"),
+      owner.cookie,
+    );
+    expect(await v2AfterRes.text()).toBe(v2BytesBefore);
+
+    const versionsRes = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.versions(id),
+      owner.cookie,
+    );
+    const versions = (await versionsRes.json()) as VersionInfo[];
+    const v2Info = versions.find((v) => v.version === 2);
+    expect(v2Info?.contentHash).toBe(signReq.contentHash);
+  });
+
+  it("supports surgical Markdown inline editing, preserves frontmatter/code fences, and rejects forbidden regions", async () => {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+    const pub = await publish(
+      env,
+      member as never,
+      {
+        title: `Inline MD ${tag}`,
+        format: "markdown",
+        content: SAMPLE_MD,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    // Reject attempt to edit YAML frontmatter.
+    const fmRes = await sendReq(ON_ENV, R.inlineEdit(pub.id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-md-0001",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "markdown_block", line: 2 },
+            beforeText: "Inline MD",
+            afterText: "Tampered",
+          },
+        ],
+      },
+    });
+    expect(fmRes.status).toBe(400);
+    expect(
+      ((await fmRes.json()) as { error: { details: { reason: string } } }).error
+        .details.reason,
+    ).toBe("forbidden_region");
+
+    // Valid edit to editable paragraph (leaving identical string in fenced code block untouched).
+    const okRes = await sendReq(ON_ENV, R.inlineEdit(pub.id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-md-0001",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "markdown_block", blockKind: "paragraph" },
+            beforeText: "Initial paragraph text.",
+            afterText: "Surgically updated paragraph.",
+          },
+        ],
+      },
+    });
+    expect(okRes.status).toBe(201);
+    const okData = InlineEditResultSchema.parse(await okRes.json());
+    expect(okData.version).toBe(2);
+
+    const mdFile = await sendReq(
+      ON_ENV,
+      R.versionFile(pub.id, 2, "README.md"),
+      owner.cookie,
+    );
+    const mdText = await mdFile.text();
+    expect(mdText).toContain("---\ntitle: Inline MD\nversion: 1\n---");
+    expect(mdText).toContain("Surgically updated paragraph.");
+    expect(mdText).toContain('const keep = "Initial paragraph text.";');
+  });
+
+  it("rejects unsupported formats (code, image, pdf, slides), trashed pages, and sealed memory pages", async () => {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+
+    const codeArt = await publish(
+      env,
+      member as never,
+      {
+        title: `Code ${tag}`,
+        format: "code",
+        language: "ts",
+        content: "export const x = 1;\n",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const codeRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(codeArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-unsupported-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "markdown_block" },
+              beforeText: "x = 1",
+              afterText: "x = 2",
+            },
+          ],
+        },
+      },
+    );
+    expect(codeRes.status).toBe(400);
+    expect(
+      ((await codeRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("unsupported_format");
+
+    const imgArt = await publish(
+      env,
+      member as never,
+      {
+        title: `SVG ${tag}`,
+        format: "image",
+        content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const imgRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(imgArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-unsupported-2",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "x" },
+              beforeText: "",
+              afterText: "y",
+            },
+          ],
+        },
+      },
+    );
+    expect(imgRes.status).toBe(400);
+    expect(
+      ((await imgRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("unsupported_format");
+
+    const slidesArt = await publish(
+      ON_WITH_SLIDES_ENV,
+      member as never,
+      {
+        title: `Slides ${tag}`,
+        format: "slides",
+        entry: "deck.html",
+        files: {
+          "deck.html":
+            "<!doctype html><html><body><h1 data-oa-id='s1'>Slide</h1></body></html>",
+          "slides.json": JSON.stringify({
+            schemaVersion: 1,
+            slides: [{ id: "s1", title: "Slide 1", text: "Slide", alt: [] }],
+            assets: [],
+          }),
+        },
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const slidesRes = await sendReq(
+      ON_WITH_SLIDES_ENV,
+      R.inlineEdit(slidesArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-unsupported-3",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "s1" },
+              beforeText: "Slide",
+              afterText: "Edited",
+            },
+          ],
+        },
+      },
+    );
+    expect(slidesRes.status).toBe(400);
+    expect(
+      ((await slidesRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("unsupported_format");
+
+    // Trashed artifact -> 404.
+    const trashedId = await createHtmlArtifact();
+    await softDelete(env, member as never, trashedId);
+    const trashedRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(trashedId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-trashed-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "Nope",
+            },
+          ],
+        },
+      },
+    );
+    expect(trashedRes.status).toBe(404);
+
+    // Sealed / memory page -> 403 forbidden.
+    const sealedFolder = await createSealedFolder(
+      env,
+      owner.userId,
+      null,
+      `Mem-${tag}`,
+    );
+    const sealedPage = await createSealedPage(
+      env,
+      member as never,
+      sealedFolder.id,
+      {
+        title: `Memory ${tag}`,
+        format: "markdown",
+        entry: "memory.md",
+        content: "# Remember\n\nSecret note.\n",
+      } as never,
+    );
+    const sealedRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(sealedPage.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-sealed-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "markdown_block" },
+              beforeText: "Secret note.",
+              afterText: "Edited note.",
+            },
+          ],
+        },
+      },
+    );
+    expect(sealedRes.status).toBe(403);
+    expect(
+      ((await sealedRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("forbidden");
+
+    // PDF artifact -> 400 unsupported_format.
+    const pdfArt = await publish(
+      env,
+      member as never,
+      {
+        title: `PDF ${tag}`,
+        format: "pdf",
+        entry: "doc.pdf",
+        files: {
+          "doc.pdf": {
+            base64: btoa("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"),
+          },
+        },
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const pdfRes = await sendReq(
+      ON_ENV,
+      R.inlineEdit(pdfArt.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-pdf-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "x" },
+              beforeText: "",
+              afterText: "y",
+            },
+          ],
+        },
+      },
+    );
+    expect(pdfRes.status).toBe(400);
+    expect(
+      ((await pdfRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("unsupported_format");
+
+    // Doc artifact (marked doc = 1) -> 400 unsupported_format.
+    const docArtId = await createHtmlArtifact();
+    await env.DB.prepare("update artifacts set doc = 1 where id = ?1")
+      .bind(docArtId)
+      .run();
+    const docRes = await sendReq(ON_ENV, R.inlineEdit(docArtId), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-doc-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Nope",
+          },
+        ],
+      },
+    });
+    expect(docRes.status).toBe(400);
+    expect(
+      ((await docRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("unsupported_format");
+  });
+
+  it("is quiet by default: human inline edit sends zero unsolicited bus notifications to followers", async () => {
+    const id = await createHtmlArtifact();
+    // Seed a follower row for this artifact to verify inline edit does NOT deliver a changed notice.
+    await env.DB.prepare(
+      `insert into follows (user_id, artifact_id, namespace, agent_name, created_at)
+       values (?1, ?2, ?3, ?4, ?5)`,
+    )
+      .bind(owner.userId, id, "default", `agent-watcher-${tag}`, Date.now())
+      .run();
+
+    const res = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-quiet-0001",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Quiet Edit",
+          },
+        ],
+      },
+    });
+    expect(res.status).toBe(201);
+
+    const followRow = await env.DB.prepare(
+      "select last_notice_at from follows where artifact_id = ?1 and user_id = ?2",
+    )
+      .bind(id, owner.userId)
+      .first<{ last_notice_at: number | null }>();
+    expect(followRow?.last_notice_at).toBeNull();
+  });
+
+  it("rejects oversized request bodies with 413 too_large and beforeText conflicts with 409", async () => {
+    const id = await createHtmlArtifact();
+
+    const mismatch = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-conflict-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Wrong Text",
+            afterText: "Won't Apply",
+          },
+        ],
+      },
+    });
+    expect(mismatch.status).toBe(409);
+    const mismatchJson = (await mismatch.json()) as {
+      error: { code: string; details: { reason: string } };
+    };
+    expect(mismatchJson.error.code).toBe("conflict");
+    expect(mismatchJson.error.details.reason).toBe("before_text_mismatch");
+
+    const hugeRaw = JSON.stringify({
+      editSessionId: "sess-huge-00001",
+      expectedVersion: 1,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "p1" },
+          beforeText: "Initial body copy.",
+          afterText: "x".repeat(350 * 1024),
+        },
+      ],
+    });
+    const tooBig = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      rawBody: hugeRaw,
+    });
+    expect(tooBig.status).toBe(413);
+    expect(
+      ((await tooBig.json()) as { error: { code: string } }).error.code,
+    ).toBe("too_large");
+
+    // Verify helper smoke: api() works too.
+    const check = await api(app, R.artifact(id), owner.cookie, {}, ON_ENV);
+    expect(check.status).toBe(200);
+    expect(
+      ((await check.json()) as { currentVersion: number }).currentVersion,
+    ).toBe(1);
+  });
+});

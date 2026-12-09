@@ -21,6 +21,7 @@ describe("runtime flag registry (#3947)", () => {
       "asks.phase2",
       "artifacts.slug_urls",
       "artifacts.esigning",
+      "artifacts.inline_edit",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -61,9 +62,12 @@ describe("runtime flag registry (#3947)", () => {
     ).toBe(false);
   });
 
-  it("RuntimeFlagsSchema defaults slides.enabled to false when omitted (deploy skew)", () => {
-    const { "slides.enabled": _omitted, ...olderServerFlags } =
-      DEFAULT_RUNTIME_FLAGS;
+  it("RuntimeFlagsSchema defaults slides.enabled and artifacts.inline_edit to false when omitted (deploy skew)", () => {
+    const {
+      "slides.enabled": _omittedSlides,
+      "artifacts.inline_edit": _omittedInlineEdit,
+      ...olderServerFlags
+    } = DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,
     );

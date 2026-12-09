@@ -242,6 +242,11 @@ export {
   withMemoryShapeGuard,
 } from "./memory-guard-check.js";
 export {
+  applyInlineEdit,
+  authorizeInlineEdit,
+  isInlineEditEnabled,
+} from "./inline-edit.js";
+export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   deleteTransferredSlugRedirectsStmt,
