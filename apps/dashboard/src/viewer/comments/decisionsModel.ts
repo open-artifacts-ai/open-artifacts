@@ -1,5 +1,5 @@
 import type { Comment, CommentThread } from "@oa/shared";
-import { isSendingAnswer, needsMe } from "./askState";
+import { needsMe } from "./askState";
 import { optionIdOf } from "./ownWords";
 
 /** A row in the page’s Decisions tab. */
@@ -68,7 +68,7 @@ export function decisionsOf(threads: readonly CommentThread[]): Decision[] {
         }
         continue;
       }
-      if (!answer || isSendingAnswer(answer)) {
+      if (!answer) {
         if (
           thread.status === "open" &&
           !ask.closed &&

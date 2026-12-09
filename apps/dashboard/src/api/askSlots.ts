@@ -23,6 +23,81 @@ export { type AskSlot, AskSlotSchema };
 export const ASK_SLOTS_KEY = ["ask-slots"] as const;
 export const askSlotsKey = (id: string) => [...ASK_SLOTS_KEY, id] as const;
 
+type LiveAskPage = {
+  items: AskSlot[];
+  olderCount: number;
+  next: unknown;
+};
+
+type LiveAskInfiniteData = {
+  pages: LiveAskPage[];
+  pageParams: unknown[];
+};
+
+const isLiveAskInfiniteData = (d: unknown): d is LiveAskInfiniteData =>
+  typeof d === "object" &&
+  d !== null &&
+  "pages" in d &&
+  Array.isArray((d as { pages?: unknown }).pages);
+
+/** Find the first cached AskSlot (standard or live list/reference) matching `match`. */
+export function findAskSlotInCaches(
+  qc: QueryClient,
+  match: (slot: AskSlot) => boolean,
+): AskSlot | undefined {
+  for (const [, data] of qc.getQueriesData<unknown>({
+    queryKey: ASK_SLOTS_KEY,
+  })) {
+    if (Array.isArray(data)) {
+      const hit = (data as AskSlot[]).find(match);
+      if (hit) return hit;
+    } else if (isLiveAskInfiniteData(data)) {
+      for (const page of data.pages) {
+        const hit = page.items.find(match);
+        if (hit) return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Surgically patch every cached AskSlot (standard and live ask surfaces) matching `match`. */
+export function mapAskSlotCaches(
+  qc: QueryClient,
+  match: (slot: AskSlot) => boolean,
+  update: (slot: AskSlot) => AskSlot,
+): void {
+  for (const [queryKey, data] of qc.getQueriesData<unknown>({
+    queryKey: ASK_SLOTS_KEY,
+  })) {
+    if (Array.isArray(data)) {
+      let changed = false;
+      const next = (data as AskSlot[]).map((slot) => {
+        if (!match(slot)) return slot;
+        const updated = update(slot);
+        if (updated !== slot) changed = true;
+        return updated;
+      });
+      if (changed) qc.setQueryData(queryKey, next);
+    } else if (isLiveAskInfiniteData(data)) {
+      let changed = false;
+      const pages = data.pages.map((page) => {
+        let pageChanged = false;
+        const items = page.items.map((slot) => {
+          if (!match(slot)) return slot;
+          const updated = update(slot);
+          if (updated !== slot) pageChanged = true;
+          return updated;
+        });
+        if (!pageChanged) return page;
+        changed = true;
+        return { ...page, items };
+      });
+      if (changed) qc.setQueryData(queryKey, { ...data, pages });
+    }
+  }
+}
+
 /**
  * #3504: per-QueryClient refresh generation incremented when a comment/ask
  * mutation settles or a live `comments` event arrives. Normal reads omit

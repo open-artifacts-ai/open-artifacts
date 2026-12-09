@@ -1,4 +1,4 @@
-import { isSendingAnswer, myPickOf, needsMe } from "./askState";
+import { isSendingAnswer, isSendingAsk, myPickOf, needsMe } from "./askState";
 
 export { isSendingAnswer, needsMe } from "./askState";
 
@@ -867,9 +867,7 @@ export function AskHeader({ c }: { c: CommentT }) {
       <div className="flex min-w-0 flex-col self-center">
         <p className={`m-0 min-w-0 ${TXT} ${MUTED}`} data-ask-from="">
           <b className="text-foreground">{c.author.name}</b>{" "}
-          {askCardsV2 && ask.answer && !isSendingAnswer(ask.answer)
-            ? "asked"
-            : "asks"}
+          {askCardsV2 && ask.answer ? "asked" : "asks"}
           {who}
           <span title={exactDate(c.createdAt)}>
             {" "}
@@ -1369,6 +1367,8 @@ export function AskBlock({
   const picked =
     ask?.role === "weigh" ? optionIdOf(myPick) : optionIdOf(ask?.answer);
   const opts = useRef<HTMLUListElement>(null);
+  const mutSeqRef = useRef(0);
+  const rollbackPickedRef = useRef<string | undefined>(undefined);
   const [refocus, setRefocus] = useState<string | null>(null);
   // Once the failed pick is rolled back and its option is enabled again.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` changes when the rollback lands
@@ -1384,9 +1384,20 @@ export function AskBlock({
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` is the trigger.
   useEffect(() => {
-    // The rollback after a failed pick (or a 409's refetch) sets it back to
-    // unanswered: that failure stays. A new answer ends the old one.
-    if (picked === undefined) return;
+    // The rollback after a failed pick (or a 409's refetch) returns to unanswered
+    // or to the previously confirmed pick: keep that failure visible. A new answer ends it.
+    if (picked === undefined) {
+      rollbackPickedRef.current = undefined;
+      return;
+    }
+    if (
+      rollbackPickedRef.current !== undefined &&
+      picked === rollbackPickedRef.current
+    ) {
+      rollbackPickedRef.current = undefined;
+      return;
+    }
+    rollbackPickedRef.current = undefined;
     setErr(null);
     setChanging(false);
     setShowUnpicked(false);
@@ -1504,14 +1515,19 @@ export function AskBlock({
             <div className="flex gap-2">
               <Button
                 size="sm"
-                disabled={
-                  answer.isPending || myPickOf(ask)?.optionId === "ready"
-                }
+                disabled={myPickOf(ask)?.optionId === "ready"}
                 onClick={() => {
+                  setErr(null);
                   setOwnOpen(false);
+                  const seq = ++mutSeqRef.current;
                   answer.mutate(
                     { thread: thread.id, comment: c.id, optionId: "ready" },
-                    { onError: setErr },
+                    {
+                      onError: (e) => {
+                        if (seq !== mutSeqRef.current) return;
+                        setErr(e);
+                      },
+                    },
                   );
                 }}
               >
@@ -1520,7 +1536,6 @@ export function AskBlock({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={answer.isPending}
                 onClick={() => {
                   setOwnText(myPickOf(ask)?.reason ?? "");
                   setOwnOpen(true);
@@ -1534,15 +1549,29 @@ export function AskBlock({
                 className="flex flex-col gap-1"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!ownText.trim()) return;
+                  const reason = ownText.trim();
+                  if (!reason) return;
+                  setErr(null);
+                  setOwnOpen(false);
+                  const seq = ++mutSeqRef.current;
                   answer.mutate(
                     {
                       thread: thread.id,
                       comment: c.id,
                       optionId: "not_yet",
-                      reason: ownText.trim(),
+                      reason,
                     },
-                    { onError: setErr, onSuccess: () => setOwnOpen(false) },
+                    {
+                      onError: (e) => {
+                        if (seq !== mutSeqRef.current) return;
+                        setOwnOpen(true);
+                        setErr(e);
+                      },
+                      onSuccess: () => {
+                        if (seq !== mutSeqRef.current) return;
+                        setOwnOpen(false);
+                      },
+                    },
                   );
                 }}
               >
@@ -1557,11 +1586,7 @@ export function AskBlock({
                   />
                 </label>
                 <div className="flex gap-2">
-                  <Button
-                    size="xs"
-                    type="submit"
-                    disabled={!ownText.trim() || answer.isPending}
-                  >
+                  <Button size="xs" type="submit" disabled={!ownText.trim()}>
                     Send reason
                   </Button>
                   <Button
@@ -1617,10 +1642,7 @@ export function AskBlock({
       (!ask.decider || !!ask.decider.me));
   // Never on a risky ask, and not once an option is the decision (Change
   // reopens the options, and the row with them).
-  const offerOwn =
-    isDecider &&
-    !isRiskyAsk(ask) &&
-    (!ask.answer || isSendingAnswer(ask.answer) || changing);
+  const offerOwn = isDecider && !isRiskyAsk(ask) && (!ask.answer || changing);
   const options =
     offerOwn ||
     textOf(ask.answer) !== undefined ||
@@ -1712,18 +1734,31 @@ export function AskBlock({
     !!ask.answer &&
     optionIdOf(ask.answer) === ownId &&
     !!answerWords &&
-    !isSendingAnswer(ask.answer) &&
-    !answer.isPending &&
     !changing;
   const sendOwn = () => {
     const words = ownText.trim();
     if (!words) return;
+    const wasChanging = changing;
+    const priorPicked = picked;
+    rollbackPickedRef.current = undefined;
     setErr(null);
+    setOwnOpen(false);
+    setChanging(false);
+    setShowUnpicked(false);
+    const seq = ++mutSeqRef.current;
     answer.mutate(
       { thread: thread.id, comment: c.id, ownWords: { text: words } },
       {
-        onError: (e) => setErr(e),
+        onError: (e) => {
+          if (seq !== mutSeqRef.current) return;
+          if (priorPicked !== undefined)
+            rollbackPickedRef.current = priorPicked;
+          if (wasChanging) setChanging(true);
+          setOwnOpen(true);
+          setErr(e);
+        },
         onSuccess: () => {
+          if (seq !== mutSeqRef.current) return;
           setOwnOpen(false);
           setChanging(false);
           setShowUnpicked(false);
@@ -1732,13 +1767,21 @@ export function AskBlock({
     );
   };
   const submitOption = (optionId: string) => {
+    const priorPicked = picked;
+    rollbackPickedRef.current = undefined;
     setErr(null);
+    setRefocus(null);
+    setChanging(false);
+    setShowUnpicked(false);
+    const seq = ++mutSeqRef.current;
     const v = {
       thread: thread.id,
       comment: c.id,
       optionId,
     };
     const failed = (e: unknown) => {
+      if (seq !== mutSeqRef.current) return;
+      if (priorPicked !== undefined) rollbackPickedRef.current = priorPicked;
       setErr(e);
       // Back to unanswered: focus returns to the option.
       setRefocus(optionId);
@@ -1746,21 +1789,21 @@ export function AskBlock({
     answer.mutate(v, {
       onError: failed,
       onSuccess: () => {
+        if (seq !== mutSeqRef.current) return;
         setChanging(false);
         setShowUnpicked(false);
       },
     });
   };
-  const sendingPick = isSendingAnswer(ask.answer) || answer.isPending;
+  const sendingPick = isSendingAsk(ask) || answer.isPending;
   const locked = !!pickedOpt && !changing;
   // Amber while it waits for this reader, as asksForMe counts it: a weigh-in
   // waits no longer once the decider has answered (#2503 review).
-  const waiting = canAnswer && (needsMe(ask) || sendingPick);
+  const waiting = canAnswer && needsMe(ask);
   const picturedDecision =
     decisionOpt &&
     !ownDecided &&
     !changing &&
-    !sendingPick &&
     !risky &&
     !ask.confirm &&
     ask.options.some((o) => o.picture);
@@ -1772,8 +1815,6 @@ export function AskBlock({
     askCardsV2 &&
     !!decisionOpt &&
     !!ask.answer &&
-    !isSendingAnswer(ask.answer) &&
-    !answer.isPending &&
     !changing &&
     !picturedDecision;
   // The decided footer carries Change and Add to your answer inline for the decider (#3797).
@@ -1782,12 +1823,7 @@ export function AskBlock({
   const showV2OpenFoot =
     askCardsV2 && canAnswer && !locked && !decidedCard && !picturedDecision;
   const showV2WeighedFoot =
-    askCardsV2 &&
-    weighing &&
-    !!myPick &&
-    !changing &&
-    !ask.answer &&
-    !answer.isPending;
+    askCardsV2 && weighing && !!myPick && !changing && !ask.answer;
   const passInFoot =
     showV2OpenFoot && !weighing && !!ask.canPass && !risky && !ownDecided;
   const v2DecideBtnCls =
@@ -1904,16 +1940,30 @@ export function AskBlock({
         className="flex flex-col gap-1"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!addendum.text.trim() || answer.isPending) return;
+          const trimmed = addendum.text.trim();
+          if (!trimmed || answer.isPending) return;
+          const saved = addendum;
+          const seq = ++mutSeqRef.current;
           setErr(null);
+          setAddendum(null);
           answer.mutate(
             {
               thread: thread.id,
               comment: c.id,
-              addToAnswer: addendum.at,
-              ownWords: { text: addendum.text.trim() },
+              addToAnswer: saved.at,
+              ownWords: { text: trimmed },
             },
-            { onError: setErr, onSuccess: () => setAddendum(null) },
+            {
+              onError: (errVal) => {
+                if (seq !== mutSeqRef.current) return;
+                setAddendum(saved);
+                setErr(errVal);
+              },
+              onSuccess: () => {
+                if (seq !== mutSeqRef.current) return;
+                setAddendum(null);
+              },
+            },
           );
         }}
       >
@@ -1956,7 +2006,7 @@ export function AskBlock({
             ? "h-auto w-fit p-0 text-[length:var(--oa-text-xs)] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
             : "h-auto w-fit p-0"
         }
-        disabled={sendingPick}
+        disabled={isSendingAnswer(ask.answer)}
         onClick={() => setAddendum({ at: ask.answer?.at ?? "", text: "" })}
       >
         Add to your answer
@@ -2193,8 +2243,8 @@ export function AskBlock({
             <ul
               ref={opts}
               aria-labelledby={qid}
-              aria-busy={answer.isPending || undefined}
-              data-sending={answer.isPending ? "" : undefined}
+              aria-busy={sendingPick || undefined}
+              data-sending={sendingPick ? "" : undefined}
               className={`m-0 flex list-none flex-col p-0 ${optBox ? "gap-[7px]" : askCardsV2 ? "gap-1.5" : "gap-1"}`}
             >
               {options.map((o, i) => {
@@ -2214,10 +2264,7 @@ export function AskBlock({
                   );
                   return typed.length === 0 ? null : (
                     <li key={o.id}>
-                      <OptionWeighIns
-                        views={typed}
-                        decided={!!ask.answer && !isSendingAnswer(ask.answer)}
-                      />
+                      <OptionWeighIns views={typed} decided={!!ask.answer} />
                     </li>
                   );
                 }
@@ -2236,9 +2283,7 @@ export function AskBlock({
                     : locked && sel
                   : sel;
                 // The decision keeps full strength in green; only unpicked options fade.
-                const isDecision =
-                  optionIdOf(ask.answer) === o.id &&
-                  !isSendingAnswer(ask.answer);
+                const isDecision = optionIdOf(ask.answer) === o.id;
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
                 const isOwnDecisionPick = (
@@ -2268,9 +2313,8 @@ export function AskBlock({
                   submitOption(o.id);
                 };
                 const optionDisabled = askCardsV2
-                  ? !canAnswer || answer.isPending || locked
+                  ? !canAnswer || locked
                   : !canAnswer ||
-                    answer.isPending ||
                     // Own words can be sent again once Change reopens the options.
                     (isOwn ? locked : sel || (locked && !sel));
 
@@ -2310,8 +2354,7 @@ export function AskBlock({
                           ) : (
                             !risky &&
                             ask.answer &&
-                            optionIdOf(ask.answer) === o.id &&
-                            !isSendingAnswer(ask.answer) && (
+                            optionIdOf(ask.answer) === o.id && (
                               <DecidedTag by={actor(ask.answer.by, "You")} />
                             )
                           )}
@@ -2549,18 +2592,16 @@ export function AskBlock({
                         className={
                           optBox
                             ? `static h-auto min-h-0 min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left whitespace-normal before:absolute before:inset-0 before:rounded-[9px] before:content-[''] hover:bg-transparent dark:hover:bg-transparent ${
-                                isDecision || (isSelected && !answer.isPending)
+                                isDecision || isSelected
                                   ? "disabled:opacity-100"
-                                  : isSelected
-                                    ? "disabled:opacity-60"
-                                    : ""
+                                  : ""
                               }`
                             : askCardsV2
                               ? `h-auto min-h-10 w-full items-start justify-start gap-2 rounded-[9px] px-[11px] py-[9px] text-left text-[14px] whitespace-normal ${
                                   isDecision
                                     ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)] hover:bg-[var(--oa-success-soft)] dark:bg-[var(--oa-success-soft)] dark:hover:bg-[var(--oa-success-soft)] disabled:opacity-100"
                                     : isSelected
-                                      ? `border-[var(--oa-accent)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                      ? "border-[var(--oa-accent)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] disabled:opacity-100"
                                       : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
                                 }`
                               : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
@@ -2569,7 +2610,7 @@ export function AskBlock({
                                     : isDecision
                                       ? "bg-[var(--oa-success-soft)] ring-2 ring-[var(--oa-success-fg)] disabled:opacity-100"
                                       : sel
-                                        ? `bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
+                                        ? "bg-[var(--oa-accent-soft)] ring-2 ring-[var(--oa-accent)] disabled:opacity-100"
                                         : ""
                                 }`
                         }
@@ -2612,8 +2653,7 @@ export function AskBlock({
                             ) : (
                               !risky &&
                               ask.answer &&
-                              optionIdOf(ask.answer) === o.id &&
-                              !isSendingAnswer(ask.answer) && (
+                              optionIdOf(ask.answer) === o.id && (
                                 <DecidedTag by={actor(ask.answer.by, "You")} />
                               )
                             )}
@@ -2648,9 +2688,7 @@ export function AskBlock({
                           {!bars && (
                             <OptionWeighIns
                               views={optViews}
-                              decided={
-                                !!ask.answer && !isSendingAnswer(ask.answer)
-                              }
+                              decided={!!ask.answer}
                             />
                           )}
                         </span>
@@ -2751,7 +2789,6 @@ export function AskBlock({
               {changing && (myPick || ask.answer) && (
                 <button
                   type="button"
-                  disabled={answer.isPending}
                   onClick={() => {
                     setChanging(false);
                     setOwnOpen(false);
@@ -2833,7 +2870,6 @@ export function AskBlock({
           {weighing &&
             myPick &&
             (!askCardsV2 || (!ask.answer && !changing)) &&
-            !answer.isPending &&
             (askCardsV2 ? (
               <div
                 className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--oa-text-2)]"
@@ -2876,62 +2912,58 @@ export function AskBlock({
                 )}
               </p>
             ))}
-          {!weighing &&
-            ask.answer &&
-            pickedOpt &&
-            !isSendingAnswer(ask.answer) &&
-            !answer.isPending && (
-              <>
-                {picturedDecision && canAnswer && locked ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-ask-answer=""
-                    className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
-                    onClick={() => setChanging(true)}
-                  >
-                    Change my answer
-                  </Button>
-                ) : !inFoot &&
-                  !(askCardsV2 && ownDecided && !ask.answer.by.me) ? (
-                  <p className={`${TXT} font-medium`} data-ask-answer="">
-                    {answerWords && optionIdOf(ask.answer) === ownId
-                      ? ask.answer.by.me
-                        ? "You answered in your own words"
-                        : `${actor(ask.answer.by, "You")} answered in their own words`
-                      : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
-                    · {versionDate(ask.answer.at)}
-                    {ask.closed ? " · closed" : ""}
-                    {canAnswer && locked && (
-                      <>
-                        {" · "}
-                        <Button
-                          size="xs"
-                          variant="link"
-                          className={
-                            askCardsV2
-                              ? "h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
-                              : "h-auto p-0"
-                          }
-                          onClick={() => setChanging(true)}
-                        >
-                          Change
-                        </Button>
-                      </>
-                    )}
-                  </p>
-                ) : null}
-                {ask.answer.verified === "passkey" && (
-                  <span
-                    data-ask-verified=""
-                    className={`inline-flex w-fit items-center gap-1 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
-                  >
-                    <ShieldCheck aria-hidden="true" className="size-3" />
-                    Verified with passkey
-                  </span>
-                )}
-              </>
-            )}
+          {!weighing && ask.answer && pickedOpt && (
+            <>
+              {picturedDecision && canAnswer && locked ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-ask-answer=""
+                  className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
+                  onClick={() => setChanging(true)}
+                >
+                  Change my answer
+                </Button>
+              ) : !inFoot &&
+                !(askCardsV2 && ownDecided && !ask.answer.by.me) ? (
+                <p className={`${TXT} font-medium`} data-ask-answer="">
+                  {answerWords && optionIdOf(ask.answer) === ownId
+                    ? ask.answer.by.me
+                      ? "You answered in your own words"
+                      : `${actor(ask.answer.by, "You")} answered in their own words`
+                    : `${actor(ask.answer.by, "You")} ${ask.decider && !risky ? "decided" : "picked"} ${letters && pickedIdx < ask.options.length ? letter(pickedIdx) : pickedOpt.label}`}{" "}
+                  · {versionDate(ask.answer.at)}
+                  {ask.closed ? " · closed" : ""}
+                  {canAnswer && locked && (
+                    <>
+                      {" · "}
+                      <Button
+                        size="xs"
+                        variant="link"
+                        className={
+                          askCardsV2
+                            ? "h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+                            : "h-auto p-0"
+                        }
+                        onClick={() => setChanging(true)}
+                      >
+                        Change
+                      </Button>
+                    </>
+                  )}
+                </p>
+              ) : null}
+              {ask.answer.verified === "passkey" && (
+                <span
+                  data-ask-verified=""
+                  className={`inline-flex w-fit items-center gap-1 rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`}
+                >
+                  <ShieldCheck aria-hidden="true" className="size-3" />
+                  Verified with passkey
+                </span>
+              )}
+            </>
+          )}
           {!inFoot && addBlock}
           {asked.length > 0 && (
             <p

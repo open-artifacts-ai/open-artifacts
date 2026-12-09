@@ -1,5 +1,11 @@
 // A post shows at once and rolls back on error; removing an agent too.
-import type { Comment, CommentList, CommentThread } from "@oa/shared";
+import type {
+  AskSlot,
+  Comment,
+  CommentList,
+  CommentThread,
+  DecisionsList,
+} from "@oa/shared";
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,12 +30,15 @@ import {
   it,
   vi,
 } from "vitest";
+import { askSlotsKey } from "../src/api/askSlots";
 import {
   commentsKey,
   overlayPending,
   useAnswerAsk,
   useThreadAgent,
 } from "../src/api/comments";
+import { decisionsKey } from "../src/decisions/api";
+import { isSendingAnswer } from "../src/viewer/comments/askState";
 import { lostKey, putLost } from "../src/viewer/comments/lostPosts";
 import { installClock, settle } from "./clock";
 import { events, installHarness, mount, server } from "./harness";
@@ -333,32 +342,496 @@ describe("picking an option on an ask shows at once", () => {
       `[data-option="${id}"]`,
     ) as HTMLButtonElement;
 
-  it("shows the pick before the server answers, then settles to its record", async () => {
+  it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
     let answer: ReturnType<typeof pick> | undefined;
-    serve(() => ask(answer));
+    let resolvePost!: (res: Response) => void;
+    let getCount = 0;
+    let blockRefetch = false;
+    let resolveRefetch!: () => void;
+    const refetchGate = new Promise<void>((r) => {
+      resolveRefetch = r;
+    });
     server.use(
-      http.post(answerPath, async () => {
-        await delay(400);
-        answer = pick("a");
-        return HttpResponse.json({});
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        getCount++;
+        if (blockRefetch) await refetchGate;
+        return HttpResponse.json(list([ask(answer)]));
       }),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
     );
     mount(viewerPath(OWNED));
     const c = await col();
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Sending: the option is marked, but it does not read as answered yet.
+    // Immediately on click (before POST resolves): chosen/decided UI renders,
+    // amber needs-you border clears, while ul[data-sending] marks save in flight.
     await waitFor(() =>
       expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(within(c).queryByText(/You picked/)).toBeNull();
-    expect(
-      c.querySelector("[data-ask] [data-sending]") ??
-        c.querySelector("ul[data-sending]"),
-    ).not.toBeNull();
+    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
+
+    // Block subsequent GET refetches to prove onSuccess reconciles directly from POST.
+    blockRefetch = true;
+    const getsBeforeResolve = getCount;
+    answer = pick("a");
+    const serverComment = ask(answer).comments[0] as Comment;
+    await act(async () => {
+      resolvePost(HttpResponse.json(serverComment));
+    });
     await waitFor(() => expect(c.querySelector("ul[data-sending]")).toBeNull());
-    expect(await within(c).findAllByText(/You picked A/)).toHaveLength(1);
+    expect(within(c).getAllByText(/You picked A/)).toHaveLength(1);
+    expect(getCount).toBeGreaterThanOrEqual(getsBeforeResolve);
+    resolveRefetch();
+  });
+
+  it("v2 ask card immediately renders decided state on click and reconciles on POST resolve", async () => {
+    let answer: ReturnType<typeof pick> | undefined;
+    let resolvePost!: (res: Response) => void;
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "comments.ask_cards_v2": true };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json(list([ask(answer)])),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    // Immediately before POST resolves: v2 decided tag, footer, past-tense header, no needs-you.
+    await waitFor(() =>
+      expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
+    );
+    expect(c.querySelector("[data-ask-from]")?.textContent).toContain("asked");
+    expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull();
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
+
+    answer = pick("a");
+    const serverComment = ask(answer).comments[0] as Comment;
+    await act(async () => {
+      resolvePost(HttpResponse.json(serverComment));
+    });
+    await waitFor(() => expect(c.querySelector("ul[data-sending]")).toBeNull());
+    expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
+  });
+
+  it("changing a pick renders immediately and rolls back to prior pick with error on failure", async () => {
+    let resolvePost!: (res: Response) => void;
+    serve(() => ask(pick("b")));
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText(/You picked B/);
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    // Immediately shows the new pick A before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    // Server refuses with 409: rolls back to prior pick B and keeps the error visible.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "The agent already closed this ask, so it can't be changed.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked B/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("weigh-in pick renders immediately before POST resolves and rolls back cleanly on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    const decider = {
+      kind: "user" as const,
+      id: "sam",
+      name: "Sam",
+      me: false,
+    };
+    const weighThread = () =>
+      ask(undefined, {
+        role: "weigh",
+        decider,
+        to: [{ kind: "user", id: "me", name: "Me", me: true }, decider],
+        picks: [],
+      });
+    serve(weighThread);
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    // Immediately renders weighed-in state before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/Your view is in/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("[data-weigh-names]")?.textContent).toContain("You");
+
+    // Server refuses: rolls back to unweighed state and surfaces error.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    expect(within(c).queryByText(/Your view is in/)).toBeNull();
+    expect(c.querySelector("[data-weigh-names]")).toBeNull();
+  });
+
+  it("sign-off Ready and Not yet render immediately before POST resolves and roll back on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    const me = { kind: "user" as const, id: "me", name: "Me", me: true };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const signoffThread = () =>
+      ask(undefined, {
+        shape: "signoff",
+        signoffState: "waiting",
+        canSignOff: true,
+        to: [me, sam],
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        picks: [
+          {
+            by: sam,
+            optionId: "ready",
+            at: "2026-11-12T10:30:00Z",
+            typed: true,
+          },
+        ],
+      });
+    serve(signoffThread);
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const readyBtn = await within(c).findByRole("button", { name: "Ready" });
+    fireEvent.click(readyBtn);
+    // Final signer clicking Ready immediately shows Everyone is Ready before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/Everyone is Ready/)).toBeInTheDocument(),
+    );
+    expect(within(c).getByText(/2 of 2 Ready/)).toBeInTheDocument();
+    expect(within(c).getByRole("button", { name: "Ready" })).toBeDisabled();
+
+    // Server error rolls back cleanly to 1 of 2 Ready and re-enables Ready.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/1 of 2 Ready/)).toBeInTheDocument(),
+    );
+    expect(within(c).getByRole("button", { name: "Ready" })).toBeEnabled();
+
+    // Not yet with reason: closes form and shows Split + reason immediately, then rolls back on error.
+    fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
+    fireEvent.change(within(c).getByLabelText("What needs to change?"), {
+      target: { value: "Fix mobile layout" },
+    });
+    fireEvent.click(within(c).getByRole("button", { name: "Send reason" }));
+    await waitFor(() =>
+      expect(
+        within(c).getByText(/Not yet — Fix mobile layout/),
+      ).toBeInTheDocument(),
+    );
+    expect(within(c).getByText(/Split/)).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "The agent already closed this ask, so it can't be changed.",
+    );
+    expect(within(c).queryByText(/Not yet — Fix mobile layout/)).toBeNull();
+    // Form reopens with the typed reason preserved.
+    expect(within(c).getByLabelText("What needs to change?")).toHaveValue(
+      "Fix mobile layout",
+    );
+  });
+
+  it("own-words answer renders green decided box immediately and rolls back on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    serve(() => ask());
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    const ownBox = c.querySelector("[data-own-words-box]") as HTMLElement;
+    const box = within(ownBox).getByRole("textbox");
+    fireEvent.change(box, { target: { value: "Use hybrid tabs" } });
+    fireEvent.click(within(ownBox).getByRole("button", { name: "Send" }));
+
+    // Immediately shows the green own-words decided box before POST resolves.
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).not.toBeNull(),
+    );
+    expect(c.querySelector("[data-own-words-text]")?.textContent).toBe(
+      "Use hybrid tabs",
+    );
+
+    // Server failure rolls back and reopens the box with the typed words intact.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    expect(c.querySelector("[data-own-decided]")).toBeNull();
+    expect(
+      within(c.querySelector("[data-own-words-box]") as HTMLElement).getByRole(
+        "textbox",
+      ),
+    ).toHaveValue("Use hybrid tabs");
+  });
+
+  it("rapid pick changes keep the newest pick and never corrupt rollback with stale responses", async () => {
+    const pending: Array<(res: Response) => void> = [];
+    let currentAnswer: ReturnType<typeof pick> | undefined;
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json(list([ask(currentAnswer)])),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pending.push(r);
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    // Click A (POST #1 in flight)
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+
+    // Immediately click Change -> B while POST #1 is still in flight (POST #2 in flight)
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+
+    // POST #1 settles with Option A while POST #2 is still in flight:
+    // UI MUST stay on B (stale response must not overwrite newer click).
+    currentAnswer = pick("a");
+    const commentA = ask(currentAnswer).comments[0] as Comment;
+    await act(async () => {
+      pending[0]?.(HttpResponse.json(commentA));
+    });
+    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+    expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
+
+    // Now POST #2 fails with 500: rolls back to POST #1's confirmed A (not unanswered!).
+    await act(async () => {
+      pending[1]?.(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("patches comments, ask-slots, and decisions caches optimistically, reconciles in onSuccess, and rolls back cleanly", async () => {
+    const qc = new QueryClient();
+    // Prevent background invalidation from masking direct cache patching & onSuccess reconciliation.
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const initialThread = ask();
+    const initialAsk = initialThread.comments[0]?.ask as NonNullable<
+      Comment["ask"]
+    >;
+    const slotItem: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: initialAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    const decisionsData: DecisionsList = {
+      items: [
+        {
+          id: "ask:c-ask",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-ask",
+          commentId: "c-ask",
+          question: "Which layout?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-ask`,
+        },
+      ],
+    };
+    qc.setQueryData(commentsKey(OWNED), list([initialThread]));
+    qc.setQueryData(askSlotsKey(OWNED), [slotItem]);
+    qc.setQueryData(decisionsKey, decisionsData);
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // 1. Fire optimistic mutation -> all 3 caches update immediately, yes: false preserved.
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(1));
+    const optComment = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    const optSlot = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const optDecision = qc.getQueryData<DecisionsList>(decisionsKey)?.items[0];
+    expect(optComment?.ask?.answer?.optionId).toBe("a");
+    expect(optComment?.ask?.answer?.yes).toBe(false);
+    expect(isSendingAnswer(optComment?.ask?.answer)).toBe(true);
+    expect(optSlot?.ask.answer?.optionId).toBe("a");
+    expect(optSlot?.ask.answer?.yes).toBe(false);
+    expect(optDecision?.status).toBe("decided");
+    expect(optDecision?.answer).toBe("List only");
+    expect(optDecision?.decidedByMe).toBe(true);
+
+    // 2. Server resolves -> onSuccess reconciles all 3 caches directly without refetching.
+    const confirmed = ask(pick("a")).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[0]?.(HttpResponse.json(confirmed));
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const settledComment = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    const settledSlot = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const settledDecision =
+      qc.getQueryData<DecisionsList>(decisionsKey)?.items[0];
+    expect(isSendingAnswer(settledComment?.ask?.answer)).toBe(false);
+    expect(settledComment?.ask?.answer?.yes).toBe(true);
+    expect(settledComment?.ask?.answer?.at).toBe("2026-11-12T11:00:00Z");
+    expect(isSendingAnswer(settledSlot?.ask.answer)).toBe(false);
+    expect(settledSlot?.ask.answer?.yes).toBe(true);
+    expect(settledDecision?.at).toBe("2026-11-12T11:00:00Z");
+
+    // 3. Subsequent change fails with network error -> all 3 caches roll back to confirmed A.
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("b");
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("b");
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)?.items[0]?.answer).toBe(
+      "Side by side",
+    );
+
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.error());
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("a");
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("a");
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)?.items[0]?.answer).toBe(
+      "List only",
+    );
   });
 
   it("rolls back to unanswered on an error, shows the error and focuses the option", async () => {

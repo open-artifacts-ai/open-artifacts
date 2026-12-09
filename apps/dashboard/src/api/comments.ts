@@ -2,10 +2,12 @@ import {
   ANON_ID_HEADER,
   type ArtifactAgent,
   ArtifactAgentSchema,
+  type AskPick,
   COMMENT_BODY_MAX,
   COMMENT_REACTION_ACTORS_CAP,
   COMMENT_STATUS_CHANGED_HEADER,
   type Comment,
+  type CommentAsk,
   type CommentList,
   CommentListSchema,
   type CommentReaction,
@@ -13,6 +15,8 @@ import {
   CommentSchema,
   type CommentThread,
   CommentThreadSchema,
+  type DecisionEntry,
+  type DecisionsList,
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
@@ -39,8 +43,14 @@ import {
   saveAnonToken,
   withMintLock,
 } from "../viewer/anonId";
+import { isSendingAnswer } from "../viewer/comments/askState";
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
-import { invalidateAskSlots } from "./askSlots";
+import {
+  ASK_SLOTS_KEY,
+  findAskSlotInCaches,
+  invalidateAskSlots,
+  mapAskSlotCaches,
+} from "./askSlots";
 import { ApiClientError, api, type RequestExtra } from "./client";
 import {
   billingContext,
@@ -226,10 +236,8 @@ type Patch<V> = {
 /**
  * Optimistic edits to the cached list (TanStack onMutate): `apply` shows the
  * result at once, an error puts the snapshot back, and the settle refetch makes
- * the server's record the truth. Used only for actions whose outcome is
- * predictable. Never for answering an ask (it must show the server's record:
- * who answered, a 409 for a closed ask), a confirm step (#2263), or
- * an edit the server may refuse for rights the client cannot see.
+ * the server's record the truth. Used for predictable list edits; ask answers
+ * use their own multi-cache optimistic mutation (`useAnswerAsk`) below.
  */
 const useRefetching = <V, T>(
   id: string,
@@ -629,89 +637,499 @@ export const useArtifactAgents = (
     queryFn: ({ signal }) => api.get(R.artifactAgents(id), AgentList, signal),
   });
 
+export type AnswerAskVars = {
+  thread: string;
+  comment: string;
+  optionId?: string;
+  ownWords?: { text: string };
+  addToAnswer?: string;
+  reason?: string;
+};
+
+type AskFlightState = {
+  latestSeq: number;
+  inFlight: number;
+  baselineComment?: Comment;
+  baselineSlotAsk?: CommentAsk;
+  baselineDecision?: DecisionEntry;
+};
+
+const askFlightsByClient = new WeakMap<
+  QueryClient,
+  Map<string, AskFlightState>
+>();
+
+function askFlightMap(qc: QueryClient): Map<string, AskFlightState> {
+  let m = askFlightsByClient.get(qc);
+  if (!m) {
+    m = new Map();
+    askFlightsByClient.set(qc, m);
+  }
+  return m;
+}
+
+const actorForAsk = (
+  ask: CommentAsk,
+  fallback: Comment["author"],
+): Comment["author"] =>
+  (ask.decider?.me ? ask.decider : undefined) ??
+  ask.to.find((a) => a.me) ??
+  ask.picks?.find((p) => p.by.me)?.by ??
+  fallback;
+
+const samePerson = (a: Comment["author"], b: Comment["author"]): boolean =>
+  (a.me && b.me) ||
+  (a.id !== undefined && b.id !== undefined
+    ? a.id === b.id
+    : a.name === b.name);
+
+function upsertPick(
+  picks: readonly AskPick[] | undefined,
+  nextPick: AskPick,
+): AskPick[] {
+  const list = picks ?? [];
+  const idx = list.findIndex((p) => samePerson(p.by, nextPick.by));
+  if (idx < 0) return [...list, nextPick];
+  return list.map((p, i) => (i === idx ? nextPick : p));
+}
+
+function applyAskAnswer(
+  ask: CommentAsk,
+  v: AnswerAskVars,
+  fallbackMe: Comment["author"],
+  now: string,
+): CommentAsk {
+  if (ask.closed || ask.withdrawn || ask.replacedBy) return ask;
+  const actor = actorForAsk(ask, fallbackMe);
+  const trimmedWords = v.ownWords ? v.ownWords.text.trim() : undefined;
+
+  if (ask.shape === "signoff") {
+    if (!v.optionId) return ask;
+    const nextPick = {
+      by: actor,
+      optionId: v.optionId,
+      ...(v.reason ? { reason: v.reason } : {}),
+      at: now,
+      typed: true,
+      sending: true,
+    } as AskPick;
+    const nextPicks = upsertPick(ask.picks, nextPick);
+    const allReady =
+      ask.to.length > 0 &&
+      ask.to.every(
+        (person) =>
+          nextPicks.find((p) =>
+            person.id ? p.by.id === person.id : p.by.name === person.name,
+          )?.optionId === "ready",
+      );
+    const signoffState: "waiting" | "ready" | "split" = allReady
+      ? "ready"
+      : nextPicks.some((p) => p.optionId === "ready") &&
+          nextPicks.some((p) => p.optionId === "not_yet")
+        ? "split"
+        : "waiting";
+    return {
+      ...ask,
+      picks: nextPicks,
+      signoffState,
+      ...(allReady
+        ? {
+            answer: {
+              optionId: "ready",
+              by: actor,
+              at: now,
+              typed: true,
+              yes: false,
+              sending: true,
+            } as NonNullable<CommentAsk["answer"]>,
+          }
+        : { answer: undefined }),
+    };
+  }
+
+  if (ask.role === "weigh") {
+    const nextPick = {
+      by: actor,
+      ...(v.optionId ? { optionId: v.optionId } : {}),
+      ...(trimmedWords !== undefined
+        ? { ownWords: { text: trimmedWords } }
+        : {}),
+      ...(v.reason ? { reason: v.reason } : {}),
+      at: now,
+      typed: true,
+      sending: true,
+    } as AskPick;
+    return {
+      ...ask,
+      picks: upsertPick(ask.picks, nextPick),
+    };
+  }
+
+  if (v.addToAnswer) {
+    const prior = ask.answer;
+    if (!prior || trimmedWords === undefined) return ask;
+    const startedFromOptionId =
+      prior.startedFromOptionId ?? (prior.optionId || undefined);
+    const combined = prior.ownWords?.text
+      ? `${prior.ownWords.text}\n${trimmedWords}`
+      : trimmedWords;
+    const { optionId: _dropOpt, verified: _dropVerified, ...restPrior } = prior;
+    return {
+      ...ask,
+      answerDelivery: undefined,
+      answer: {
+        ...restPrior,
+        ...(startedFromOptionId ? { startedFromOptionId } : {}),
+        ownWords: { text: combined },
+        by: actor,
+        at: now,
+        typed: true,
+        yes: false,
+        sending: true,
+      } as NonNullable<CommentAsk["answer"]>,
+    };
+  }
+
+  const prevAnswer = ask.answer;
+  const prevConfirmedOptionId =
+    prevAnswer && !isSendingAnswer(prevAnswer)
+      ? prevAnswer.optionId
+      : undefined;
+  const rawWas =
+    prevAnswer && prevConfirmedOptionId && prevConfirmedOptionId !== v.optionId
+      ? { optionId: prevConfirmedOptionId, at: prevAnswer.at }
+      : prevAnswer?.was;
+  const was = rawWas && rawWas.optionId !== v.optionId ? rawWas : undefined;
+
+  return {
+    ...ask,
+    answerDelivery: undefined,
+    answer: {
+      ...(v.optionId ? { optionId: v.optionId } : {}),
+      ...(trimmedWords !== undefined
+        ? { ownWords: { text: trimmedWords } }
+        : {}),
+      by: actor,
+      at: now,
+      typed: true,
+      ...(was ? { was } : {}),
+      // Never spoof server-verified yes on an optimistic answer.
+      yes: false,
+      sending: true,
+    } as NonNullable<CommentAsk["answer"]>,
+  };
+}
+
+function patchDecisionFromAsk(
+  entry: DecisionEntry,
+  ask: CommentAsk,
+): DecisionEntry {
+  if (ask.shape === "signoff") {
+    if (ask.signoffState !== "ready") return entry;
+    const by = ask.answer?.by ?? ask.picks?.at(-1)?.by ?? entry.actor;
+    return {
+      ...entry,
+      status: "decided",
+      answer: "Everyone is Ready",
+      ownWords: undefined,
+      actor: by,
+      decidedByMe: !!by?.me,
+      at: ask.answer?.at ?? ask.picks?.at(-1)?.at ?? entry.at,
+    };
+  }
+  const ans = ask.answer;
+  if (!ans) return entry;
+  const answerText =
+    ans.ownWords?.text ??
+    (ans.optionId
+      ? (ask.options.find((o) => o.id === ans.optionId)?.label ?? ans.optionId)
+      : null);
+  if (answerText === null) return entry;
+  const was = ans.was
+    ? {
+        optionId: ans.was.optionId,
+        label:
+          ask.options.find((o) => o.id === ans.was?.optionId)?.label ??
+          ans.was.optionId,
+        at: ans.was.at,
+      }
+    : entry.was;
+  return {
+    ...entry,
+    status: "decided",
+    answer: answerText,
+    ...(ans.ownWords ? { ownWords: true } : { ownWords: undefined }),
+    actor: ans.by,
+    decidedByMe: ans.by.me,
+    ...(was ? { was } : {}),
+    at: ans.at,
+  };
+}
+
 /**
- * Tap an option on an ask: the pick shows at once and settles to the server's
- * record on the refetch. The card only marks the picked option as sending
- * until then (never "You picked"). A refusal, a 409 included, rolls it back to
- * unanswered, and the settle refetch then shows whoever answered first.
+ * Tap an option on an ask (#4190): immediately render the chosen/decided/picked
+ * state across comments, inline ask slots, and cached decisions; reconcile
+ * directly from the POST's returned Comment in `onSuccess` (with background
+ * invalidation); and roll back cleanly to the exact prior state on refusal/409.
  * The optimistic answer is never a person's yes (`yes: false`), whatever the server later says.
  */
-export const useAnswerAsk = (id: string) =>
-  useRefetching(
-    id,
-    false,
-    false,
-    (
-      v: {
-        thread: string;
-        comment: string;
-        optionId?: string;
-        ownWords?: { text: string };
-        addToAnswer?: string;
-        reason?: string;
-      },
-      x,
-    ) =>
-      api.send(
-        "POST",
-        R.commentAnswer(id, v.thread, v.comment),
-        v.ownWords
-          ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
-          : { optionId: v.optionId, reason: v.reason },
-        CommentSchema,
-        undefined,
-        x,
+export const useAnswerAsk = (id: string) => {
+  const qc = useQueryClient();
+  return useMutation<
+    Comment,
+    ApiClientError,
+    AnswerAskVars,
+    { askKey: string; seq: number }
+  >({
+    mutationFn: (v) =>
+      withAnon(false, false, (x) =>
+        api.send(
+          "POST",
+          R.commentAnswer(id, v.thread, v.comment),
+          v.ownWords
+            ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+            : { optionId: v.optionId, reason: v.reason },
+          CommentSchema,
+          undefined,
+          x,
+        ),
       ),
-    {
-      apply: (list, v, me) =>
-        mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) =>
-            c.id !== v.comment ||
-            !c.ask ||
-            c.ask.closed ||
-            c.ask.shape === "signoff" ||
-            v.addToAnswer ||
-            // #2381: a weigh-in is not the decision; it shows when the server confirms.
-            c.ask.role === "weigh"
-              ? c
-              : {
-                  ...c,
-                  ask: {
-                    ...c.ask,
-                    answer: {
-                      optionId: v.optionId,
-                      by: me,
-                      at: new Date().toISOString(),
-                      typed: true,
-                      ...(v.ownWords ? { ownWords: v.ownWords } : {}),
-                      yes: false,
-                      // Not answered until the server confirms: the card keeps its
-                      // "needs you" border and the header keeps counting it.
-                      sending: true,
-                    } as NonNullable<typeof c.ask.answer>,
-                  },
-                },
-          ),
-        })),
-      undo: (list, v, prev) => {
-        if (v.addToAnswer) return list;
-        const priorAsk = prev.threads
-          .find((t) => t.id === v.thread)
-          ?.comments.find((c) => c.id === v.comment)?.ask;
-        if (priorAsk?.shape) return list;
-        const was = priorAsk?.answer;
-        return mapThread(list, v.thread, (t) => ({
-          ...t,
-          comments: t.comments.map((c) =>
-            c.id === v.comment && c.ask
-              ? { ...c, ask: { ...c.ask, answer: was } }
-              : c,
-          ),
-        }));
-      },
+    onMutate: (v) => {
+      const askKey = `${id}/${v.thread}/${v.comment}`;
+      const flights = askFlightMap(qc);
+      let flight = flights.get(askKey);
+      const isFirst = !flight;
+      if (!flight) {
+        flight = { latestSeq: 0, inFlight: 0 };
+        flights.set(askKey, flight);
+      }
+      const seq = ++flight.latestSeq;
+      flight.inFlight++;
+
+      // Cancel in-flight refetches that could overwrite our optimistic patch,
+      // without aborting an uncached initial load (#3504).
+      void qc.cancelQueries({
+        queryKey: commentsKey(id),
+        predicate: (q) => q.state.data !== undefined,
+      });
+      void qc.cancelQueries({
+        queryKey: ASK_SLOTS_KEY,
+        predicate: (q) => q.state.data !== undefined,
+      });
+      void qc.cancelQueries({
+        queryKey: decisionsKey,
+        predicate: (q) => q.state.data !== undefined,
+      });
+
+      const matchSlot = (s: {
+        home: { artifactId: string };
+        threadId: string;
+        commentId: string;
+      }) =>
+        s.home.artifactId === id &&
+        s.threadId === v.thread &&
+        s.commentId === v.comment;
+
+      const curComments = qc.getQueryData<CommentList>(commentsKey(id));
+      const curComment = curComments?.threads
+        .find((t) => t.id === v.thread)
+        ?.comments.find((c) => c.id === v.comment);
+      const curSlot = findAskSlotInCaches(qc, matchSlot);
+      const curDecisions = qc.getQueryData<DecisionsList>(decisionsKey);
+      const curDecision = curDecisions?.items.find(
+        (item) =>
+          item.artifact.id === id &&
+          item.threadId === v.thread &&
+          item.commentId === v.comment,
+      );
+
+      if (isFirst) {
+        flight.baselineComment = curComment;
+        flight.baselineSlotAsk = curSlot?.ask;
+        flight.baselineDecision = curDecision;
+      }
+
+      const fallbackMe = viewerAuthor(qc, false);
+      const now = new Date().toISOString();
+      let nextAskForDecisions: CommentAsk | undefined;
+
+      if (curComments && curComment?.ask) {
+        const nextAsk = applyAskAnswer(curComment.ask, v, fallbackMe, now);
+        nextAskForDecisions = nextAsk;
+        if (nextAsk !== curComment.ask) {
+          qc.setQueryData<CommentList>(commentsKey(id), (list) =>
+            list
+              ? mapThread(list, v.thread, (t) => ({
+                  ...t,
+                  comments: t.comments.map((c) =>
+                    c.id === v.comment ? { ...c, ask: nextAsk } : c,
+                  ),
+                }))
+              : list,
+          );
+        }
+      }
+
+      mapAskSlotCaches(qc, matchSlot, (slot) => {
+        const nextAsk = applyAskAnswer(slot.ask, v, fallbackMe, now);
+        nextAskForDecisions ??= nextAsk;
+        return nextAsk === slot.ask ? slot : { ...slot, ask: nextAsk };
+      });
+
+      if (curDecisions && curDecision && nextAskForDecisions) {
+        const nextEntry = patchDecisionFromAsk(
+          curDecision,
+          nextAskForDecisions,
+        );
+        if (nextEntry !== curDecision) {
+          qc.setQueryData<DecisionsList>(decisionsKey, (data) =>
+            data
+              ? {
+                  ...data,
+                  items: data.items.map((item) =>
+                    item.artifact.id === id &&
+                    item.threadId === v.thread &&
+                    item.commentId === v.comment
+                      ? nextEntry
+                      : item,
+                  ),
+                }
+              : data,
+          );
+        }
+      }
+
+      return { askKey, seq };
     },
-  );
+    onSuccess: (serverComment, v, ctx) => {
+      if (!ctx) return;
+      const flight = askFlightMap(qc).get(ctx.askKey);
+      const isLatest = !flight || flight.latestSeq === ctx.seq;
+
+      if (!isLatest) {
+        // A newer click is already in flight: never overwrite its optimistic UI
+        // with this stale response, but advance the rollback baseline to the
+        // server's newly confirmed state in case the newer click fails.
+        if (flight) {
+          flight.baselineComment = serverComment;
+          if (serverComment.ask) {
+            flight.baselineSlotAsk = serverComment.ask;
+            if (flight.baselineDecision) {
+              flight.baselineDecision = patchDecisionFromAsk(
+                flight.baselineDecision,
+                serverComment.ask,
+              );
+            }
+          }
+        }
+        return;
+      }
+
+      qc.setQueryData<CommentList>(commentsKey(id), (list) =>
+        list
+          ? mapThread(list, v.thread, (t) => ({
+              ...t,
+              comments: t.comments.map((c) =>
+                c.id === v.comment ? serverComment : c,
+              ),
+            }))
+          : list,
+      );
+
+      if (serverComment.ask) {
+        const reconciledAsk = serverComment.ask;
+        mapAskSlotCaches(
+          qc,
+          (s) =>
+            s.home.artifactId === id &&
+            s.threadId === v.thread &&
+            s.commentId === v.comment,
+          (slot) => ({ ...slot, ask: reconciledAsk }),
+        );
+        qc.setQueryData<DecisionsList>(decisionsKey, (data) => {
+          if (!data) return data;
+          let changed = false;
+          const items = data.items.map((item) => {
+            if (
+              item.artifact.id !== id ||
+              item.threadId !== v.thread ||
+              item.commentId !== v.comment
+            )
+              return item;
+            const next = patchDecisionFromAsk(item, reconciledAsk);
+            if (next !== item) changed = true;
+            return next;
+          });
+          return changed ? { ...data, items } : data;
+        });
+      }
+    },
+    onError: (_e, v, ctx) => {
+      if (!ctx) return;
+      const flight = askFlightMap(qc).get(ctx.askKey);
+      if (!flight || flight.latestSeq !== ctx.seq) return;
+
+      if (flight.baselineComment) {
+        const restored = flight.baselineComment;
+        qc.setQueryData<CommentList>(commentsKey(id), (list) =>
+          list
+            ? mapThread(list, v.thread, (t) => ({
+                ...t,
+                comments: t.comments.map((c) =>
+                  c.id === v.comment ? restored : c,
+                ),
+              }))
+            : list,
+        );
+      }
+
+      if (flight.baselineSlotAsk) {
+        const restoredAsk = flight.baselineSlotAsk;
+        mapAskSlotCaches(
+          qc,
+          (s) =>
+            s.home.artifactId === id &&
+            s.threadId === v.thread &&
+            s.commentId === v.comment,
+          (slot) => ({ ...slot, ask: restoredAsk }),
+        );
+      }
+
+      if (flight.baselineDecision) {
+        const restoredDecision = flight.baselineDecision;
+        qc.setQueryData<DecisionsList>(decisionsKey, (data) =>
+          data
+            ? {
+                ...data,
+                items: data.items.map((item) =>
+                  item.artifact.id === id &&
+                  item.threadId === v.thread &&
+                  item.commentId === v.comment
+                    ? restoredDecision
+                    : item,
+                ),
+              }
+            : data,
+        );
+      }
+    },
+    onSettled: (_data, _error, _v, ctx) => {
+      const flights = askFlightMap(qc);
+      const flight = ctx ? flights.get(ctx.askKey) : undefined;
+      const isLatest = !flight || !ctx || flight.latestSeq === ctx.seq;
+      if (flight && ctx) {
+        flight.inFlight = Math.max(0, flight.inFlight - 1);
+        if (flight.inFlight === 0) flights.delete(ctx.askKey);
+      }
+      if (!isLatest) return;
+      void invalidateAskSlots(qc);
+      void qc.invalidateQueries({ queryKey: inboxKey });
+      void qc.invalidateQueries({ queryKey: decisionsKey });
+      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+      void qc.invalidateQueries({ queryKey: commentsKey(id) });
+    },
+  });
+};
 
 /** #2381: the asker's own user takes the decision back ("I'll decide this"). */
 export const useTakeBackAsk = (id: string) =>

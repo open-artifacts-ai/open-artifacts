@@ -33,6 +33,7 @@ import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { isSendingAsk } from "../viewer/comments/askState";
 import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
@@ -958,16 +959,17 @@ function AskView({
   );
   const c = thread?.comments.find((x) => x.id === cid);
   const waits = thread ? asksForMe([thread]).length > 0 : null;
+  const sending = isSendingAsk(c?.ask);
   const waited = useRef(false);
   const gone = threads.isSuccess && !c;
-  // Answered here (the server's record, not the pick on its way), or gone: the row goes, back to the list.
+  // Answered here (once the server confirms, so a refusal stays on screen to show its error), or gone: the row goes, back to the list.
   useEffect(() => {
     if (waits) waited.current = true;
-    if ((waited.current && waits === false) || gone) {
+    if ((waited.current && waits === false && !sending) || gone) {
       drop(item.id);
       back(true);
     }
-  }, [waits, gone, drop, item.id, back]);
+  }, [waits, sending, gone, drop, item.id, back]);
   useEffect(() => backRef.current?.focus(), []);
   const href = safePath(item.href);
   // #2860: mute the asking agent right where its ask is.

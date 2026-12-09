@@ -97,6 +97,7 @@ A builder's PR for UI names the design of record for what it changes and lists e
   ship tests covering both flag-off and flag-on behavior. Staging/dev flag
   toggles are autonomous; production flag flips require Leo's explicit pick on
   an ask card (Leo's directive of 2026-12-05).
+- **Prefer optimistic updates in the frontend.** Interactive frontend mutations (such as Ask card picks, triage actions, toggles, and renames) should update the UI optimistically on click, reconcile directly from the mutation response in `onSuccess`, and roll back cleanly with visible error feedback on server refusal or network error — never spoof server-verified security/action confirmations (Leo's directive of 2026-12-09).
 - **Clean up git worktrees when done.** Every agent that creates a git worktree
   (feature, review, proof, or overlay) must remove it as soon as the work is
   finished: right after the PR merges or closes, or the review/proof/overlay is

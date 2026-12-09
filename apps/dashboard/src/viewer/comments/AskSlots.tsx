@@ -21,7 +21,7 @@ import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
 import type { AskSlotStore } from "./askSlotStore";
-import { myPickOf } from "./askState";
+import { isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
@@ -264,7 +264,7 @@ function AskSlotCard({
   const answer = useAnswerAsk(slot.home.artifactId);
   const errCtx = useCommentErrorCtx();
   const [err, setErr] = useState<unknown>(null);
-  const [pendingOpt, setPendingOpt] = useState<string | null>(null);
+  const mutSeqRef = useRef(0);
   const ref = useRef<HTMLDivElement>(null);
   const place = usePlacement(placement);
   const attach = useCallback(
@@ -303,7 +303,7 @@ function AskSlotCard({
 
   const pickOption = (optionId: string) => {
     setErr(null);
-    setPendingOpt(optionId);
+    const seq = ++mutSeqRef.current;
     answer.mutate(
       {
         thread: slot.threadId,
@@ -312,11 +312,8 @@ function AskSlotCard({
       },
       {
         onError: (e) => {
-          setPendingOpt(null);
+          if (seq !== mutSeqRef.current) return;
           setErr(e);
-        },
-        onSuccess: () => {
-          setPendingOpt(null);
         },
       },
     );
@@ -465,6 +462,9 @@ function AskSlotCard({
     >
       <section
         aria-label="Ask"
+        data-sending={
+          isSendingAsk(slot.ask) || answer.isPending ? "" : undefined
+        }
         className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
       >
         <div className="flex flex-col gap-0.5">
@@ -522,15 +522,11 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-option="ready"
-              disabled={answer.isPending || myPick?.optionId === "ready"}
+              disabled={myPick?.optionId === "ready"}
               onClick={() => pickOption("ready")}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[var(--oa-surface)] px-2.5 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {pendingOpt === "ready"
-                ? "Saving…"
-                : myPick?.optionId === "ready"
-                  ? "✓ Ready"
-                  : "Ready"}
+              {myPick?.optionId === "ready" ? "✓ Ready" : "Ready"}
             </button>
           </div>
         ) : canPickStandard ? (
@@ -550,7 +546,6 @@ function AskSlotCard({
               className="flex flex-wrap gap-1.5"
             >
               {slot.ask.options.map((opt) => {
-                const isSending = answer.isPending && pendingOpt === opt.id;
                 const isPicked =
                   slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
                 return (
@@ -559,16 +554,16 @@ function AskSlotCard({
                     type="button"
                     data-ask-slot-option={opt.id}
                     aria-pressed={isPicked ? "true" : undefined}
-                    disabled={answer.isPending || isPicked}
+                    disabled={isPicked}
                     onClick={() => pickOption(opt.id)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isPicked
-                        ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground"
+                        ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground disabled:opacity-100"
                         : "border-border bg-[var(--oa-surface)] text-foreground hover:bg-muted"
                     }`}
                   >
                     <span>
-                      {isSending ? `${opt.label}…` : opt.label}
+                      {opt.label}
                       {inline && opt.detail && (
                         <small className="block font-normal text-muted-foreground">
                           {opt.detail}
