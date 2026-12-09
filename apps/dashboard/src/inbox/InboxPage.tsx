@@ -1,6 +1,8 @@
+import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
@@ -17,6 +19,8 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { SearchableInbox } from "./SearchableInbox";
+import type { InboxUrlSearch } from "./searchModel";
 
 export type InboxTab = "needs-you" | "updates" | "decisions";
 
@@ -89,7 +93,21 @@ function Avatar({ x }: { x: InboxItem }) {
   );
 }
 
-export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
+export function InboxPage({
+  tab = "needs-you",
+  urlSearch,
+}: {
+  tab?: InboxTab;
+  urlSearch?: InboxUrlSearch;
+}) {
+  const searchV2 = useFlag(INBOX_SEARCH_V2_FLAG);
+  if (searchV2) {
+    return <SearchableInbox urlSearch={urlSearch ?? { tab }} />;
+  }
+  return <LegacyInboxPage tab={tab} />;
+}
+
+function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();
