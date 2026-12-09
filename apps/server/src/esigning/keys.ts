@@ -1,6 +1,6 @@
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { b64urlDecode, b64urlEncode } from "../util/crypto.js";
+import { b64urlDecode, b64urlEncode, sha256Hex } from "../util/crypto.js";
 
 /** RFC 8410 Ed25519 PKCS#8 DER prefix for a 32-byte private key seed. */
 const ED25519_PKCS8_PREFIX = new Uint8Array([
@@ -8,7 +8,29 @@ const ED25519_PKCS8_PREFIX = new Uint8Array([
   0x22, 0x04, 0x20,
 ]);
 
+/** Fixed HKDF-SHA256 domain salt and info label for derived Ed25519 e-signing keys. */
+const ESIGNING_HKDF_SALT = "open-artifacts/hkdf/v1";
+const ESIGNING_HKDF_INFO = "oa:esigning:ed25519:v1";
+
 const enc = new TextEncoder();
+
+/** Per-D1-binding isolate-local map of verified `kid -> x` persisted in `signing_public_keys`. */
+let persistedPublicKeysByDb = new WeakMap<D1Database, Map<string, string>>();
+const MAX_PERSISTED_CACHE_SIZE = 1024;
+
+/** Legacy pre-0082 deterministic dev signing key ID kept verifiable in dev JWKS. */
+const LEGACY_DEV_SIGNING_KID = "dev-ed25519-1";
+const SIGNING_KEY_CONFLICT_MESSAGE =
+  "Signing key kid conflicts with previously persisted public key";
+
+/** Reset isolate-local persisted public-key cache (for tests that truncate D1). */
+export function resetPersistedSigningKeyCache(db?: D1Database): void {
+  if (db) {
+    persistedPublicKeysByDb.delete(db);
+  } else {
+    persistedPublicKeysByDb = new WeakMap<D1Database, Map<string, string>>();
+  }
+}
 
 /** Public-only Ed25519 JWK published at /.well-known/oa-signing.json. */
 export interface PublicSigningJwk {
@@ -43,9 +65,15 @@ export interface LoadedSigningKeyset {
   publicKeys: PublicSigningJwk[];
 }
 
-type SigningKeyEnv = Pick<
-  Env,
-  "SIGNING_KEYS_JSON" | "ENVIRONMENT" | "SESSION_SECRET"
+export type SigningKeyEnv = Partial<
+  Pick<
+    Env,
+    | "SIGNING_KEYS_JSON"
+    | "ENVIRONMENT"
+    | "CONTENT_SIGNING_KEY"
+    | "SESSION_SECRET"
+    | "DB"
+  >
 >;
 
 async function wrapCrypto<T>(
@@ -269,65 +297,286 @@ async function importPrivateAndPublic(
   return { privateKey, publicJwk };
 }
 
-async function loadDevFallbackKeyset(
-  env: SigningKeyEnv,
-): Promise<LoadedSigningKeyset> {
-  const material = `oa:esigning:dev-key:v1:${env.SESSION_SECRET || "dev"}`;
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", enc.encode(material)),
-  );
-  const der = wrapRawSeedAsPkcs8(digest);
-  const privateKey = await crypto.subtle.importKey(
-    "pkcs8",
-    der,
-    { name: "Ed25519" },
-    true,
-    ["sign"],
-  );
-  const exported = (await crypto.subtle.exportKey(
-    "jwk",
-    privateKey,
-  )) as JsonWebKey;
-  if (typeof exported.x !== "string" || !exported.x) {
-    throw new ApiError(
-      "esigning_unavailable",
-      "Failed to derive dev signing public key",
-    );
-  }
-  const kid = "dev-ed25519-1";
+function toPublicSigningJwk(kid: string, x: string): PublicSigningJwk {
   return {
-    activeKid: kid,
-    activePrivateKey: privateKey,
-    publicKeys: [
-      {
-        kty: "OKP",
-        crv: "Ed25519",
-        kid,
-        x: exported.x,
-        use: "sig",
-        alg: "EdDSA",
-      },
-    ],
+    kty: "OKP",
+    crv: "Ed25519",
+    kid,
+    x,
+    use: "sig",
+    alg: "EdDSA",
   };
 }
 
+function resolveDerivedBaseSecret(env: SigningKeyEnv): string {
+  const contentSecret =
+    typeof env.CONTENT_SIGNING_KEY === "string" &&
+    env.CONTENT_SIGNING_KEY.trim().length > 0
+      ? env.CONTENT_SIGNING_KEY
+      : "";
+  if (contentSecret) return contentSecret;
+  const sessionSecret =
+    typeof env.SESSION_SECRET === "string" &&
+    env.SESSION_SECRET.trim().length > 0
+      ? env.SESSION_SECRET
+      : "";
+  if (sessionSecret) return sessionSecret;
+  throw new ApiError(
+    "esigning_unavailable",
+    "E-signing keys are not configured",
+  );
+}
+
 /**
- * Load the Ed25519 signing keyset from SIGNING_KEYS_JSON.
- * Falls back to a deterministic dev key ONLY when ENVIRONMENT === "dev".
- * Never falls back in production/staging — throws 503 esigning_unavailable.
+ * Derive a deterministic 32-byte Ed25519 keypair via WebCrypto HKDF-SHA256
+ * from the instance secret (CONTENT_SIGNING_KEY, falling back to SESSION_SECRET).
+ * Produces a deterministic kid from SHA-256(x) so secret rotations always mint a distinct kid.
+ */
+async function deriveSigningKeyset(
+  env: SigningKeyEnv,
+): Promise<LoadedSigningKeyset> {
+  const baseSecret = resolveDerivedBaseSecret(env);
+  let seed: Uint8Array<ArrayBuffer> | undefined;
+  let der: Uint8Array<ArrayBuffer> | undefined;
+  try {
+    seed = await wrapCrypto(async () => {
+      const ikm = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(baseSecret),
+        "HKDF",
+        false,
+        ["deriveBits"],
+      );
+      return new Uint8Array(
+        await crypto.subtle.deriveBits(
+          {
+            name: "HKDF",
+            hash: "SHA-256",
+            salt: enc.encode(ESIGNING_HKDF_SALT),
+            info: enc.encode(ESIGNING_HKDF_INFO),
+          },
+          ikm,
+          256,
+        ),
+      );
+    }, "Failed to derive e-signing Ed25519 seed");
+
+    const pkcs8 = wrapRawSeedAsPkcs8(seed);
+    der = pkcs8;
+    const probeKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      "Failed to import derived e-signing key",
+    );
+    const publicX = await derivePublicXFromPrivateKey(probeKey, "derived");
+    const activePrivateKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, [
+          "sign",
+        ]),
+      "Failed to import derived e-signing private key",
+    );
+    const xHashHex = await sha256Hex(publicX);
+    const kid = `oa-ed25519-${xHashHex.slice(0, 16)}`;
+    return {
+      activeKid: kid,
+      activePrivateKey,
+      publicKeys: [toPublicSigningJwk(kid, publicX)],
+    };
+  } finally {
+    seed?.fill(0);
+    der?.fill(0);
+  }
+}
+
+/**
+ * Derive the public-only JWK for the pre-0082 deterministic dev signing key
+ * (`dev-ed25519-1`) so certificates signed before migration 0082 remain
+ * verifiable against /.well-known/oa-signing.json in dev environments.
+ */
+async function deriveLegacyDevPublicJwk(
+  env: SigningKeyEnv,
+): Promise<PublicSigningJwk> {
+  const material = `oa:esigning:dev-key:v1:${env.SESSION_SECRET || "dev"}`;
+  let seed: Uint8Array<ArrayBuffer> | undefined;
+  let der: Uint8Array<ArrayBuffer> | undefined;
+  try {
+    seed = new Uint8Array(
+      await wrapCrypto(
+        () => crypto.subtle.digest("SHA-256", enc.encode(material)),
+        "Failed to derive legacy dev e-signing public key",
+      ),
+    );
+    const pkcs8 = wrapRawSeedAsPkcs8(seed);
+    der = pkcs8;
+    const probeKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      "Failed to import legacy dev e-signing key",
+    );
+    const publicX = await derivePublicXFromPrivateKey(
+      probeKey,
+      LEGACY_DEV_SIGNING_KID,
+    );
+    return toPublicSigningJwk(LEGACY_DEV_SIGNING_KID, publicX);
+  } finally {
+    seed?.fill(0);
+    der?.fill(0);
+  }
+}
+
+async function verifyPersistedPublicKeysMatch(
+  db: D1Database,
+  keysToCheck: readonly PublicSigningJwk[],
+): Promise<void> {
+  if (keysToCheck.length === 0) return;
+  if (keysToCheck.length === 1) {
+    const only = keysToCheck[0];
+    if (!only) return;
+    const existing = await db
+      .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+      .bind(only.kid)
+      .first<{ x: string }>();
+    if (!existing || existing.x !== only.x) {
+      throw new ApiError("esigning_unavailable", SIGNING_KEY_CONFLICT_MESSAGE);
+    }
+    return;
+  }
+  const existingResults = await db.batch<{ x: string }>(
+    keysToCheck.map((jwk) =>
+      db
+        .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+        .bind(jwk.kid),
+    ),
+  );
+  for (let i = 0; i < keysToCheck.length; i++) {
+    const jwk = keysToCheck[i];
+    const existing = existingResults[i]?.results?.[0];
+    if (!jwk || !existing || existing.x !== jwk.x) {
+      throw new ApiError("esigning_unavailable", SIGNING_KEY_CONFLICT_MESSAGE);
+    }
+  }
+}
+
+async function persistPublicSigningKeys(
+  db: D1Database | undefined,
+  publicKeys: readonly PublicSigningJwk[],
+): Promise<void> {
+  if (!db || publicKeys.length === 0) return;
+
+  let dbCache = persistedPublicKeysByDb.get(db);
+  if (!dbCache) {
+    dbCache = new Map<string, string>();
+    persistedPublicKeysByDb.set(db, dbCache);
+  }
+
+  const pending: PublicSigningJwk[] = [];
+  for (const jwk of publicKeys) {
+    const cachedX = dbCache.get(jwk.kid);
+    if (cachedX !== undefined) {
+      if (cachedX !== jwk.x) {
+        throw new ApiError(
+          "esigning_unavailable",
+          SIGNING_KEY_CONFLICT_MESSAGE,
+        );
+      }
+      continue;
+    }
+    pending.push(jwk);
+  }
+  if (pending.length === 0) return;
+
+  const now = Date.now();
+  await wrapCrypto(async () => {
+    if (pending.length === 1) {
+      const only = pending[0];
+      if (!only) return;
+      const res = await db
+        .prepare(
+          "INSERT OR IGNORE INTO signing_public_keys (kid, x, created_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(only.kid, only.x, now)
+        .run();
+      if ((res?.meta?.changes ?? 0) === 0) {
+        await verifyPersistedPublicKeysMatch(db, [only]);
+      }
+    } else {
+      const existingResults = await db.batch<{ x: string }>(
+        pending.map((jwk) =>
+          db
+            .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+            .bind(jwk.kid),
+        ),
+      );
+      const toInsert: PublicSigningJwk[] = [];
+      for (let i = 0; i < pending.length; i++) {
+        const jwk = pending[i];
+        if (!jwk) continue;
+        const existing = existingResults[i]?.results?.[0];
+        if (existing) {
+          if (existing.x !== jwk.x) {
+            throw new ApiError(
+              "esigning_unavailable",
+              SIGNING_KEY_CONFLICT_MESSAGE,
+            );
+          }
+        } else {
+          toInsert.push(jwk);
+        }
+      }
+      if (toInsert.length > 0) {
+        const results = await db.batch(
+          toInsert.map((jwk) =>
+            db
+              .prepare(
+                "INSERT OR IGNORE INTO signing_public_keys (kid, x, created_at) VALUES (?1, ?2, ?3)",
+              )
+              .bind(jwk.kid, jwk.x, now),
+          ),
+        );
+        const raced: PublicSigningJwk[] = [];
+        for (let i = 0; i < toInsert.length; i++) {
+          const jwk = toInsert[i];
+          if (jwk && (results[i]?.meta?.changes ?? 0) === 0) {
+            raced.push(jwk);
+          }
+        }
+        if (raced.length > 0) {
+          await verifyPersistedPublicKeysMatch(db, raced);
+        }
+      }
+    }
+  }, "Failed to persist e-signing public key");
+
+  if (dbCache.size + pending.length > MAX_PERSISTED_CACHE_SIZE) {
+    dbCache.clear();
+  }
+  for (const jwk of pending) {
+    dbCache.set(jwk.kid, jwk.x);
+  }
+}
+
+/**
+ * Load the Ed25519 signing keyset.
+ * Precedence:
+ * 1. Explicit SIGNING_KEYS_JSON (highest-precedence override).
+ * 2. Deterministic Ed25519 key derived via HKDF-SHA256 from CONTENT_SIGNING_KEY,
+ *    falling back to SESSION_SECRET only when CONTENT_SIGNING_KEY is unset.
+ * Fails closed with 503 esigning_unavailable when all key sources are missing or invalid.
+ * Persists active public JWK metadata (kid, x) into D1 signing_public_keys when DB is bound.
  */
 export async function loadSigningKeyset(
   env: SigningKeyEnv,
 ): Promise<LoadedSigningKeyset> {
   const raw = env.SIGNING_KEYS_JSON?.trim();
   if (!raw) {
-    if (env.ENVIRONMENT === "dev") {
-      return loadDevFallbackKeyset(env);
-    }
-    throw new ApiError(
-      "esigning_unavailable",
-      "E-signing keys are not configured",
-    );
+    const derived = await deriveSigningKeyset(env);
+    await persistPublicSigningKeys(env.DB, derived.publicKeys);
+    return derived;
   }
 
   let parsed: RawKeysetConfig;
@@ -389,24 +638,71 @@ export async function loadSigningKeyset(
     );
   }
 
+  await persistPublicSigningKeys(env.DB, publicKeys);
   return { activeKid, activePrivateKey, publicKeys };
 }
 
-/** Public JWKS payload served at GET /.well-known/oa-signing.json. */
+/**
+ * Public JWKS payload served at GET /.well-known/oa-signing.json.
+ * Returns the active key(s) plus all historical public JWKs persisted in D1
+ * `signing_public_keys`, deduped by `kid` and strictly limited to public OKP/Ed25519 fields.
+ */
 export async function publicSigningJwks(
   env: SigningKeyEnv,
 ): Promise<{ keys: PublicSigningJwk[] }> {
   const { publicKeys } = await loadSigningKeyset(env);
-  return {
-    keys: publicKeys.map((k) => ({
-      kty: "OKP",
-      crv: "Ed25519",
-      kid: k.kid,
-      x: k.x,
-      use: "sig",
-      alg: "EdDSA",
-    })),
-  };
+  const seenKids = new Set<string>();
+  const activeXByKid = new Map<string, string>();
+  const keys: PublicSigningJwk[] = [];
+
+  for (const k of publicKeys) {
+    if (seenKids.has(k.kid)) continue;
+    seenKids.add(k.kid);
+    activeXByKid.set(k.kid, k.x);
+    keys.push(toPublicSigningJwk(k.kid, k.x));
+  }
+
+  const db = env.DB;
+  if (db) {
+    const rows = await wrapCrypto(
+      async () =>
+        (
+          await db
+            .prepare(
+              "SELECT kid, x FROM signing_public_keys ORDER BY created_at ASC, kid ASC",
+            )
+            .all<{ kid: string; x: string }>()
+        ).results,
+      "Failed to load historical e-signing public keys",
+    );
+    for (const row of rows ?? []) {
+      const kid = typeof row.kid === "string" ? row.kid.trim() : "";
+      const x = typeof row.x === "string" ? row.x.trim() : "";
+      if (!kid || !x) continue;
+      const activeX = activeXByKid.get(kid);
+      if (activeX !== undefined) {
+        if (activeX !== x) {
+          throw new ApiError(
+            "esigning_unavailable",
+            SIGNING_KEY_CONFLICT_MESSAGE,
+          );
+        }
+        continue;
+      }
+      if (seenKids.has(kid)) continue;
+      if (b64urlDecode(x)?.byteLength !== 32) continue;
+      seenKids.add(kid);
+      keys.push(toPublicSigningJwk(kid, x));
+    }
+  }
+
+  if (env.ENVIRONMENT === "dev" && !seenKids.has(LEGACY_DEV_SIGNING_KID)) {
+    const legacyDevJwk = await deriveLegacyDevPublicJwk(env);
+    seenKids.add(legacyDevJwk.kid);
+    keys.push(legacyDevJwk);
+  }
+
+  return { keys };
 }
 
 /**

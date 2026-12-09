@@ -1,12 +1,17 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { sessionCookieName, signSession } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import {
   canonicalJson,
+  loadSigningKeyset,
   type PublicSigningJwk,
+  publicSigningJwks,
+  resetPersistedSigningKeyCache,
+  signCanonicalPayload,
   verifyCanonicalPayload,
 } from "../src/esigning/keys.js";
 import { signSignatureRequest } from "../src/esigning/service.js";
@@ -30,10 +35,19 @@ const ON_ENV: Env = {
   FLAG_OVERRIDES: "artifacts.esigning=true",
 } as Env;
 
-const PROD_NO_KEYS_ENV: Env = {
+const PROD_ZERO_CONFIG_ENV: Env = {
   ...(env as object),
   ENVIRONMENT: "production",
   SIGNING_KEYS_JSON: undefined,
+  FLAG_OVERRIDES: "artifacts.esigning=true",
+} as Env;
+
+const PROD_NO_SECRETS_ENV: Env = {
+  ...(env as object),
+  ENVIRONMENT: "production",
+  SIGNING_KEYS_JSON: undefined,
+  CONTENT_SIGNING_KEY: "",
+  SESSION_SECRET: "",
   FLAG_OVERRIDES: "artifacts.esigning=true",
 } as Env;
 
@@ -73,12 +87,29 @@ function reqWithEnv(
     headers.set("content-type", "application/json");
     body = JSON.stringify(opts.body);
   }
-  const req = new Request(`http://app.localhost${path}`, {
+  const scheme = targetEnv.ENVIRONMENT === "production" ? "https" : "http";
+  const req = new Request(`${scheme}://app.localhost${path}`, {
     method: opts.method ?? "GET",
     headers,
     body,
   });
   return app.fetch(req, targetEnv);
+}
+
+async function sessionCookieFor(
+  targetEnv: Env,
+  userId: string,
+): Promise<string> {
+  const row = await env.DB.prepare(
+    "select session_epoch e from users where id = ?",
+  )
+    .bind(userId)
+    .first<{ e: number }>();
+  const token = await signSession(targetEnv, userId, Date.now(), {
+    provider: "access",
+    epoch: row?.e ?? 0,
+  });
+  return `${sessionCookieName(targetEnv)}=${token}`;
 }
 
 describe("legal e-signing (#4005 slice 1)", () => {
@@ -222,14 +253,21 @@ describe("legal e-signing (#4005 slice 1)", () => {
     }
   });
 
-  it("fails closed with 503 in production when SIGNING_KEYS_JSON is missing", async () => {
-    const res = await reqWithEnv(
-      PROD_NO_KEYS_ENV,
-      "/.well-known/oa-signing.json",
-    );
-    expect(res.status).toBe(503);
-    const body = (await res.json()) as { error: { code: string } };
-    expect(body.error.code).toBe("esigning_unavailable");
+  it("fails closed with 503 when all signing key sources are missing", async () => {
+    for (const missingEnv of [
+      PROD_NO_SECRETS_ENV,
+      {
+        ...PROD_NO_SECRETS_ENV,
+        ENVIRONMENT: "dev" as const,
+        CONTENT_SIGNING_KEY: "   ",
+        SESSION_SECRET: "   ",
+      },
+    ]) {
+      const res = await reqWithEnv(missingEnv, "/.well-known/oa-signing.json");
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("esigning_unavailable");
+    }
   });
 
   it("publishes public-only Ed25519 JWKS at /.well-known/oa-signing.json and never leaks private key d", async () => {
@@ -265,8 +303,8 @@ describe("legal e-signing (#4005 slice 1)", () => {
     expect(res.status).toBe(200);
     const text = await res.text();
     const json = JSON.parse(text) as { keys: Record<string, unknown>[] };
-    expect(json.keys).toHaveLength(1);
-    expect(json.keys[0]).toEqual({
+    const prodKey = json.keys.find((k) => k.kid === "prod-k1");
+    expect(prodKey).toEqual({
       kty: "OKP",
       crv: "Ed25519",
       kid: "prod-k1",
@@ -274,8 +312,28 @@ describe("legal e-signing (#4005 slice 1)", () => {
       use: "sig",
       alg: "EdDSA",
     });
-    expect("d" in (json.keys[0] ?? {})).toBe(false);
+    for (const key of json.keys) {
+      expect("d" in key).toBe(false);
+    }
     expect(text).not.toContain(privJwk.d as string);
+
+    // Verify D1 signing_public_keys stores strictly public columns and never private material.
+    const cols = await env.DB.prepare(
+      "PRAGMA table_info(signing_public_keys)",
+    ).all<{ name: string }>();
+    expect(cols.results.map((c) => c.name).sort()).toEqual([
+      "created_at",
+      "kid",
+      "x",
+    ]);
+    const stored = await env.DB.prepare(
+      "SELECT kid, x, created_at FROM signing_public_keys WHERE kid = ?1",
+    )
+      .bind("prod-k1")
+      .first<{ kid: string; x: string; created_at: number }>();
+    expect(stored?.kid).toBe("prod-k1");
+    expect(stored?.x).toBe(privJwk.x);
+    expect(JSON.stringify(stored)).not.toContain(privJwk.d as string);
   });
 
   it("binds (artifactId, version, sha256(bytes)), supports supersedes chain, blocks PAT/agent & non-invited signers, seals 2-party Ed25519 certificate, and preserves v3 validity after publishing v4", async () => {
@@ -1202,5 +1260,666 @@ describe("legal e-signing (#4005 slice 1)", () => {
     expect(cert.contentHash).toBe(expectedManifestHash);
     expect(cert.certificate.hashFormat).toBe("oa-manifest-v1");
     expect(cert.certificate.files).toEqual(expectedFiles);
+  });
+
+  it("signs and verifies zero-config in production when SIGNING_KEYS_JSON is unset", async () => {
+    const prodOwnerCookie = await sessionCookieFor(
+      PROD_ZERO_CONFIG_ENV,
+      owner.userId,
+    );
+    const prodSignerACookie = await sessionCookieFor(
+      PROD_ZERO_CONFIG_ENV,
+      signerA.userId,
+    );
+
+    const createRes = await reqWithEnv(
+      PROD_ZERO_CONFIG_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      prodOwnerCookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice ZeroConfig", email: signerA.email }],
+        },
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const reqId = ((await createRes.json()) as { request: { id: string } })
+      .request.id;
+
+    const signRes = await reqWithEnv(
+      PROD_ZERO_CONFIG_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqId}/sign`,
+      prodSignerACookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice ZeroConfig" },
+      },
+    );
+    expect(signRes.status).toBe(200);
+    const signBody = (await signRes.json()) as {
+      completed: boolean;
+      request: { status: string; certificateKid: string };
+    };
+    expect(signBody.completed).toBe(true);
+    expect(signBody.request.status).toBe("completed");
+    expect(signBody.request.certificateKid).toMatch(
+      /^oa-ed25519-[0-9a-f]{16}$/,
+    );
+
+    const certRes = await reqWithEnv(
+      PROD_ZERO_CONFIG_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqId}/certificate`,
+      prodOwnerCookie,
+    );
+    expect(certRes.status).toBe(200);
+    const cert = (await certRes.json()) as {
+      kid: string;
+      canonicalPayload: string;
+      signature: string;
+    };
+
+    const jwksRes = await reqWithEnv(
+      PROD_ZERO_CONFIG_ENV,
+      "/.well-known/oa-signing.json",
+    );
+    expect(jwksRes.status).toBe(200);
+    const jwksText = await jwksRes.text();
+    const jwks = JSON.parse(jwksText) as { keys: PublicSigningJwk[] };
+    const key = jwks.keys.find((k) => k.kid === cert.kid);
+    expect(key).toBeDefined();
+    expect(
+      await verifyCanonicalPayload(
+        cert.canonicalPayload,
+        cert.signature,
+        key as PublicSigningJwk,
+      ),
+    ).toBe(true);
+    for (const k of jwks.keys) {
+      expect(Object.keys(k).sort()).toEqual([
+        "alg",
+        "crv",
+        "kid",
+        "kty",
+        "use",
+        "x",
+      ]);
+    }
+  });
+
+  it("preserves verifiable historical JWKs across secret rotation and SIGNING_KEYS_JSON overrides", async () => {
+    const secretA = `rotate-secret-a-${tag}-0123456789abcdef`;
+    const secretB = `rotate-secret-b-${tag}-fedcba9876543210`;
+    const envA: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      CONTENT_SIGNING_KEY: secretA,
+    };
+    const envB: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      CONTENT_SIGNING_KEY: secretB,
+    };
+    const prodOwnerCookie = await sessionCookieFor(envA, owner.userId);
+    const prodSignerACookie = await sessionCookieFor(envA, signerA.userId);
+    const prodSignerBCookie = await sessionCookieFor(envB, signerB.userId);
+
+    // 1. Create and sign a request under secret A.
+    const createA = await reqWithEnv(
+      envA,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      prodOwnerCookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice RotA", email: signerA.email }],
+        },
+      },
+    );
+    expect(createA.status).toBe(201);
+    const reqAId = ((await createA.json()) as { request: { id: string } })
+      .request.id;
+
+    const signA = await reqWithEnv(
+      envA,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqAId}/sign`,
+      prodSignerACookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Alice RotA" },
+      },
+    );
+    expect(signA.status).toBe(200);
+    const certA = (await (
+      await reqWithEnv(
+        envA,
+        `/api/v1/artifacts/${artifactId}/signatures/${reqAId}/certificate`,
+        prodOwnerCookie,
+      )
+    ).json()) as { kid: string; canonicalPayload: string; signature: string };
+    expect(certA.kid).toMatch(/^oa-ed25519-[0-9a-f]{16}$/);
+
+    // 2. Rotate CONTENT_SIGNING_KEY to secret B and sign a second request.
+    const createB = await reqWithEnv(
+      envB,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      prodOwnerCookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Bob RotB", email: signerB.email }],
+        },
+      },
+    );
+    expect(createB.status).toBe(201);
+    const reqBId = ((await createB.json()) as { request: { id: string } })
+      .request.id;
+
+    const signB = await reqWithEnv(
+      envB,
+      `/api/v1/artifacts/${artifactId}/signatures/${reqBId}/sign`,
+      prodSignerBCookie,
+      {
+        method: "POST",
+        body: { consentAccepted: true, typedLegalName: "Bob RotB" },
+      },
+    );
+    expect(signB.status).toBe(200);
+    const certB = (await (
+      await reqWithEnv(
+        envB,
+        `/api/v1/artifacts/${artifactId}/signatures/${reqBId}/certificate`,
+        prodOwnerCookie,
+      )
+    ).json()) as { kid: string; canonicalPayload: string; signature: string };
+    expect(certB.kid).toMatch(/^oa-ed25519-[0-9a-f]{16}$/);
+    expect(certB.kid).not.toBe(certA.kid);
+
+    // 3. /.well-known/oa-signing.json under secret B serves BOTH kidA and kidB.
+    const jwksBRes = await reqWithEnv(envB, "/.well-known/oa-signing.json");
+    expect(jwksBRes.status).toBe(200);
+    const jwksB = (await jwksBRes.json()) as { keys: PublicSigningJwk[] };
+    const keyA = jwksB.keys.find((k) => k.kid === certA.kid);
+    const keyB = jwksB.keys.find((k) => k.kid === certB.kid);
+    expect(keyA).toBeDefined();
+    expect(keyB).toBeDefined();
+    // Deduplicated by kid.
+    expect(new Set(jwksB.keys.map((k) => k.kid)).size).toBe(jwksB.keys.length);
+
+    // Old signature verifies against JWKS served after rotation; new signature verifies with kidB.
+    expect(
+      await verifyCanonicalPayload(
+        certA.canonicalPayload,
+        certA.signature,
+        keyA as PublicSigningJwk,
+      ),
+    ).toBe(true);
+    expect(
+      await verifyCanonicalPayload(
+        certB.canonicalPayload,
+        certB.signature,
+        keyB as PublicSigningJwk,
+      ),
+    ).toBe(true);
+    // Cross-verification with wrong key fails.
+    expect(
+      await verifyCanonicalPayload(
+        certA.canonicalPayload,
+        certA.signature,
+        keyB as PublicSigningJwk,
+      ),
+    ).toBe(false);
+
+    // 4. Explicit SIGNING_KEYS_JSON override signs with its activeKid AND preserves historical D1 keys in JWKS.
+    const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const privJwk = (await crypto.subtle.exportKey(
+      "jwk",
+      kp.privateKey,
+    )) as JsonWebKey;
+    const overrideKid = `explicit-override-${tag}`;
+    const envOverride: Env = {
+      ...envB,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: overrideKid,
+        keys: [
+          {
+            kid: overrideKid,
+            kty: "OKP",
+            crv: "Ed25519",
+            x: privJwk.x,
+            d: privJwk.d,
+          },
+        ],
+      }),
+    };
+
+    const jwksOverrideRes = await reqWithEnv(
+      envOverride,
+      "/.well-known/oa-signing.json",
+    );
+    expect(jwksOverrideRes.status).toBe(200);
+    const jwksOverrideText = await jwksOverrideRes.text();
+    const jwksOverride = JSON.parse(jwksOverrideText) as {
+      keys: PublicSigningJwk[];
+    };
+    expect(jwksOverride.keys.find((k) => k.kid === overrideKid)).toEqual({
+      kty: "OKP",
+      crv: "Ed25519",
+      kid: overrideKid,
+      x: privJwk.x,
+      use: "sig",
+      alg: "EdDSA",
+    });
+    expect(jwksOverride.keys.find((k) => k.kid === certA.kid)).toEqual(keyA);
+    expect(jwksOverride.keys.find((k) => k.kid === certB.kid)).toEqual(keyB);
+    expect(jwksOverrideText).not.toContain(privJwk.d as string);
+
+    // Ensure D1 rows never contain private key `d`.
+    const allStored = await env.DB.prepare(
+      "SELECT kid, x, created_at FROM signing_public_keys",
+    ).all<{ kid: string; x: string; created_at: number }>();
+    const serializedRows = JSON.stringify(allStored.results);
+    expect(serializedRows).not.toContain(privJwk.d as string);
+    expect(serializedRows).toContain(certA.kid);
+    expect(serializedRows).toContain(certB.kid);
+    expect(serializedRows).toContain(overrideKid);
+  });
+
+  it("fails closed with 503 when a configured kid conflicts with a previously persisted public key x", async () => {
+    const kp1 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const kp2 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const kpSibling = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const jwk1 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp1.privateKey,
+    )) as JsonWebKey;
+    const jwk2 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp2.privateKey,
+    )) as JsonWebKey;
+    const jwkSibling = (await crypto.subtle.exportKey(
+      "jwk",
+      kpSibling.privateKey,
+    )) as JsonWebKey;
+    const reusedKid = `conflict-kid-${tag}`;
+    const siblingKid = `conflict-sibling-${tag}`;
+
+    const envFirst: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: reusedKid,
+        keys: [{ kid: reusedKid, x: jwk1.x, d: jwk1.d }],
+      }),
+    };
+    const okRes = await reqWithEnv(envFirst, "/.well-known/oa-signing.json");
+    expect(okRes.status).toBe(200);
+
+    // Reusing the same kid with a DIFFERENT key material fails closed with 503 (warm cache path).
+    const envConflicting: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: reusedKid,
+        keys: [{ kid: reusedKid, x: jwk2.x, d: jwk2.d }],
+      }),
+    };
+    const warmConflictRes = await reqWithEnv(
+      envConflicting,
+      "/.well-known/oa-signing.json",
+    );
+    expect(warmConflictRes.status).toBe(503);
+    expect(
+      ((await warmConflictRes.json()) as { error: { code: string } }).error
+        .code,
+    ).toBe("esigning_unavailable");
+
+    // Simulate cold isolate restart: D1 check (INSERT OR IGNORE -> changes=0 -> SELECT x) still fails closed with 503!
+    resetPersistedSigningKeyCache(env.DB);
+    const coldConflictRes = await reqWithEnv(
+      envConflicting,
+      "/.well-known/oa-signing.json",
+    );
+    expect(coldConflictRes.status).toBe(503);
+    const coldBody = (await coldConflictRes.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(coldBody.error.code).toBe("esigning_unavailable");
+    expect(coldBody.error.message).toContain(
+      "Signing key kid conflicts with previously persisted public key",
+    );
+
+    // Multi-key config containing a conflicting kid also fails closed without inserting sibling keys.
+    resetPersistedSigningKeyCache(env.DB);
+    const envMultiConflict: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: siblingKid,
+        keys: [
+          { kid: siblingKid, x: jwkSibling.x, d: jwkSibling.d },
+          { kid: reusedKid, x: jwk2.x, d: jwk2.d },
+        ],
+      }),
+    };
+    await expect(loadSigningKeyset(envMultiConflict)).rejects.toMatchObject({
+      code: "esigning_unavailable",
+      message: "Signing key kid conflicts with previously persisted public key",
+    });
+    const siblingRow = await env.DB.prepare(
+      "SELECT kid FROM signing_public_keys WHERE kid = ?1",
+    )
+      .bind(siblingKid)
+      .first<{ kid: string }>();
+    expect(siblingRow).toBeNull();
+
+    // Original persisted x remains intact and matching config still succeeds after cache reset.
+    const stored = await env.DB.prepare(
+      "SELECT x FROM signing_public_keys WHERE kid = ?1",
+    )
+      .bind(reusedKid)
+      .first<{ x: string }>();
+    expect(stored?.x).toBe(jwk1.x);
+    const restoredRes = await reqWithEnv(
+      envFirst,
+      "/.well-known/oa-signing.json",
+    );
+    expect(restoredRes.status).toBe(200);
+  });
+
+  it("preserves verification of pre-0082 dev-ed25519-1 certificates against /.well-known/oa-signing.json in dev", async () => {
+    const devSessionSecret = `legacy-dev-session-${tag}-0123456789abcdef`;
+    const devEnv: Env = {
+      ...ON_ENV,
+      ENVIRONMENT: "dev",
+      SIGNING_KEYS_JSON: undefined,
+      SESSION_SECRET: devSessionSecret,
+    };
+
+    // Reproduce the exact pre-0082 legacy dev-ed25519-1 signing key (SHA-256 of material).
+    const material = `oa:esigning:dev-key:v1:${devSessionSecret}`;
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", enc.encode(material)),
+    );
+    const pkcs8Prefix = new Uint8Array([
+      0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70,
+      0x04, 0x22, 0x04, 0x20,
+    ]);
+    const der = new Uint8Array(pkcs8Prefix.length + digest.length);
+    der.set(pkcs8Prefix, 0);
+    der.set(digest, pkcs8Prefix.length);
+    const legacyPrivateKey = await crypto.subtle.importKey(
+      "pkcs8",
+      der,
+      { name: "Ed25519" },
+      false,
+      ["sign"],
+    );
+
+    const legacyPayload = canonicalJson({
+      artifactId,
+      version: 1,
+      kid: "dev-ed25519-1",
+      signedAt: 1700000000000,
+    });
+    const sigBuf = await crypto.subtle.sign(
+      { name: "Ed25519" },
+      legacyPrivateKey,
+      enc.encode(legacyPayload),
+    );
+    const legacySignature = btoa(String.fromCharCode(...new Uint8Array(sigBuf)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    // /.well-known/oa-signing.json in dev includes BOTH the active derived key and legacy dev-ed25519-1.
+    const jwksRes = await reqWithEnv(devEnv, "/.well-known/oa-signing.json");
+    expect(jwksRes.status).toBe(200);
+    const jwks = (await jwksRes.json()) as { keys: PublicSigningJwk[] };
+    const legacyKey = jwks.keys.find((k) => k.kid === "dev-ed25519-1");
+    expect(legacyKey).toBeDefined();
+    expect(Object.keys(legacyKey as PublicSigningJwk).sort()).toEqual([
+      "alg",
+      "crv",
+      "kid",
+      "kty",
+      "use",
+      "x",
+    ]);
+    expect(
+      await verifyCanonicalPayload(
+        legacyPayload,
+        legacySignature,
+        legacyKey as PublicSigningJwk,
+      ),
+    ).toBe(true);
+    // Deduplicated by kid.
+    expect(jwks.keys.filter((k) => k.kid === "dev-ed25519-1")).toHaveLength(1);
+
+    // Legacy dev-ed25519-1 is NOT emitted in production.
+    const prodJwksRes = await reqWithEnv(
+      { ...PROD_ZERO_CONFIG_ENV, SESSION_SECRET: devSessionSecret },
+      "/.well-known/oa-signing.json",
+    );
+    expect(prodJwksRes.status).toBe(200);
+    const prodJwks = (await prodJwksRes.json()) as { keys: PublicSigningJwk[] };
+    expect(
+      prodJwks.keys.find((k) => k.kid === "dev-ed25519-1"),
+    ).toBeUndefined();
+
+    // Never overwrites an explicitly configured dev-ed25519-1 key in dev.
+    const customKp = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const customPrivJwk = (await crypto.subtle.exportKey(
+      "jwk",
+      customKp.privateKey,
+    )) as JsonWebKey;
+    const customDevJwks = await publicSigningJwks({
+      ENVIRONMENT: "dev",
+      SESSION_SECRET: devSessionSecret,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: "dev-ed25519-1",
+        keys: [
+          {
+            kid: "dev-ed25519-1",
+            x: customPrivJwk.x,
+            d: customPrivJwk.d,
+          },
+        ],
+      }),
+    });
+    const configuredDevKeys = customDevJwks.keys.filter(
+      (k) => k.kid === "dev-ed25519-1",
+    );
+    expect(configuredDevKeys).toHaveLength(1);
+    expect(configuredDevKeys[0]?.x).toBe(customPrivJwk.x);
+  });
+
+  it("fails closed with 503 on signing when all secrets are missing without mutating signer state", async () => {
+    const prodOwnerCookie = await sessionCookieFor(
+      PROD_ZERO_CONFIG_ENV,
+      owner.userId,
+    );
+    const createRes = await reqWithEnv(
+      PROD_ZERO_CONFIG_ENV,
+      `/api/v1/artifacts/${artifactId}/signatures`,
+      prodOwnerCookie,
+      {
+        method: "POST",
+        body: {
+          version: 4,
+          parties: [{ name: "Alice NoSecret", email: signerA.email }],
+        },
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const reqId = ((await createRes.json()) as { request: { id: string } })
+      .request.id;
+
+    const signerAUser = await getUser(env, signerA.userId);
+    if (!signerAUser) throw new Error("Missing signerA");
+    await expect(
+      signSignatureRequest(
+        PROD_NO_SECRETS_ENV,
+        signerAUser,
+        "access",
+        artifactId,
+        reqId,
+        { consentAccepted: true, typedLegalName: "Alice NoSecret" },
+        {},
+      ),
+    ).rejects.toMatchObject({ code: "esigning_unavailable" });
+
+    const partyRow = await env.DB.prepare(
+      "SELECT status FROM signature_parties WHERE request_id = ?1",
+    )
+      .bind(reqId)
+      .first<{ status: string }>();
+    expect(partyRow?.status).toBe("pending");
+  });
+});
+
+describe("e-signing derived keyset unit behavior", () => {
+  it("derives from CONTENT_SIGNING_KEY, falls back to SESSION_SECRET only when unset, and handles missing DB gracefully", async () => {
+    const contentOnly = await loadSigningKeyset({
+      CONTENT_SIGNING_KEY: "unit-content-secret-0123456789abcdef",
+      SESSION_SECRET: "unit-session-secret-0123456789abcdef",
+    });
+    const contentWithoutSession = await loadSigningKeyset({
+      CONTENT_SIGNING_KEY: "unit-content-secret-0123456789abcdef",
+    });
+    expect(contentOnly.activeKid).toBe(contentWithoutSession.activeKid);
+    expect(contentOnly.publicKeys).toEqual(contentWithoutSession.publicKeys);
+    expect(contentOnly.activeKid).toMatch(/^oa-ed25519-[0-9a-f]{16}$/);
+    expect(contentOnly.activePrivateKey.extractable).toBe(false);
+
+    // Falls back to SESSION_SECRET only when CONTENT_SIGNING_KEY is unset.
+    const sessionFallback = await loadSigningKeyset({
+      SESSION_SECRET: "unit-session-secret-0123456789abcdef",
+    });
+    expect(sessionFallback.activeKid).toMatch(/^oa-ed25519-[0-9a-f]{16}$/);
+    expect(sessionFallback.activeKid).not.toBe(contentOnly.activeKid);
+
+    // Pure unit sign + verify + publicSigningJwks work without DB bound.
+    const signed = await signCanonicalPayload(
+      { SESSION_SECRET: "unit-session-secret-0123456789abcdef" },
+      { hello: "world", n: 1 },
+    );
+    const jwks = await publicSigningJwks({
+      SESSION_SECRET: "unit-session-secret-0123456789abcdef",
+    });
+    expect(jwks.keys).toHaveLength(1);
+    expect(jwks.keys[0]?.kid).toBe(signed.kid);
+    expect(
+      await verifyCanonicalPayload(
+        signed.canonicalPayload,
+        signed.signature,
+        jwks.keys[0] as PublicSigningJwk,
+      ),
+    ).toBe(true);
+
+    // Missing all secrets fails closed with 503 esigning_unavailable.
+    await expect(loadSigningKeyset({})).rejects.toMatchObject({
+      code: "esigning_unavailable",
+    });
+  });
+
+  it("avoids repeated D1 writes on hot paths via the per-DB isolate-local cache", async () => {
+    resetPersistedSigningKeyCache();
+    const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
+    const bind = vi.fn(() => ({ run }));
+    const prepare = vi.fn(() => ({ bind }));
+    const mockDb = { prepare } as unknown as D1Database;
+
+    const unitEnv = {
+      DB: mockDb,
+      CONTENT_SIGNING_KEY: "hot-path-secret-0123456789abcdef",
+    };
+
+    const first = await loadSigningKeyset(unitEnv);
+    const second = await loadSigningKeyset(unitEnv);
+    const third = await loadSigningKeyset(unitEnv);
+
+    expect(first.activeKid).toBe(second.activeKid);
+    expect(second.activeKid).toBe(third.activeKid);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("scopes persisted public-key dedup cache per D1 binding so two distinct DBs both persist the same key", async () => {
+    const makeInMemorySigningDb = () => {
+      const rows = new Map<
+        string,
+        { kid: string; x: string; created_at: number }
+      >();
+      const prepare = vi.fn((sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            if (sql.startsWith("INSERT OR IGNORE INTO signing_public_keys")) {
+              const [kid, x, createdAt] = args as [string, string, number];
+              if (rows.has(kid)) {
+                return { success: true, meta: { changes: 0 } };
+              }
+              rows.set(kid, { kid, x, created_at: createdAt });
+              return { success: true, meta: { changes: 1 } };
+            }
+            throw new Error(`Unexpected run SQL: ${sql}`);
+          },
+          first: async () => {
+            if (sql.startsWith("SELECT x FROM signing_public_keys")) {
+              const [kid] = args as [string];
+              const row = rows.get(kid);
+              return row ? { x: row.x } : null;
+            }
+            throw new Error(`Unexpected first SQL: ${sql}`);
+          },
+        }),
+      }));
+      return {
+        db: { prepare } as unknown as D1Database,
+        rows,
+        prepare,
+      };
+    };
+
+    const dbA = makeInMemorySigningDb();
+    const dbB = makeInMemorySigningDb();
+    const sharedSecret = "multi-db-shared-secret-0123456789abcdef";
+
+    const keyA = await loadSigningKeyset({
+      DB: dbA.db,
+      CONTENT_SIGNING_KEY: sharedSecret,
+    });
+    const keyB = await loadSigningKeyset({
+      DB: dbB.db,
+      CONTENT_SIGNING_KEY: sharedSecret,
+    });
+
+    expect(keyA.activeKid).toBe(keyB.activeKid);
+    // Both distinct D1 instances persisted the key into their own signing_public_keys table!
+    expect(dbA.rows.get(keyA.activeKid)?.x).toBe(keyA.publicKeys[0]?.x);
+    expect(dbB.rows.get(keyB.activeKid)?.x).toBe(keyB.publicKeys[0]?.x);
+    expect(dbA.prepare).toHaveBeenCalledTimes(1);
+    expect(dbB.prepare).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls against each DB still hit their own per-DB cache (no extra writes).
+    await loadSigningKeyset({ DB: dbA.db, CONTENT_SIGNING_KEY: sharedSecret });
+    await loadSigningKeyset({ DB: dbB.db, CONTENT_SIGNING_KEY: sharedSecret });
+    expect(dbA.prepare).toHaveBeenCalledTimes(1);
+    expect(dbB.prepare).toHaveBeenCalledTimes(1);
   });
 });
