@@ -16,7 +16,11 @@ import * as Y from "yjs";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { docToHtml } from "../../src/docs/render.js";
-import { DOC_ROLE_HEADER, type DocRoom } from "../../src/docs/room.js";
+import {
+  DOC_ROLE_HEADER,
+  type DocRoom,
+  SUGGESTION_AUTHORS_SEEDED_KEY,
+} from "../../src/docs/room.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { api, login } from "../helpers.js";
@@ -527,6 +531,212 @@ describe("DocRoom & MCP get_artifact smartChip export (#4142 Slice 3)", () => {
       await cBFresh.waitPong();
       cBFresh.ws.close();
       cBFresh.ydoc.destroy();
+    } finally {
+      (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = prevFlags;
+      if (stub) {
+        await runInDurableObject(stub, async (_r: DocRoom, state) => {
+          await state.storage.deleteAlarm();
+        });
+      }
+    }
+  });
+
+  it("backfills pre-upgrade chip-only suggestion ownership in v1-seeded rooms so resolution does not leave IDs unclaimed", async () => {
+    const prevFlags = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const commenterA = await login(`sc-v1-a-${tag}@x.com`);
+    const commenterB = await login(`sc-v1-b-${tag}@x.com`);
+
+    let stub: DurableObjectStub<DocRoom> | null = null;
+    try {
+      const createRes = await api(app, R.artifacts, owner.cookie, {
+        method: "POST",
+        body: { title: "V1 Seeded Chip Doc", format: "doc", content: "" },
+      });
+      expect(createRes.status).toBe(201);
+      const { id } = (await createRes.json()) as { id: string };
+
+      const ns = env.DOC_ROOM;
+      if (!ns) throw new Error("DOC_ROOM unbound");
+      const roomStub = ns.get(ns.idFromName(id));
+      stub = roomStub;
+
+      const connectRoom = async (actor: string, role: "edit" | "suggest") => {
+        const wsRes = await roomStub.fetch("https://room/ws", {
+          headers: {
+            Upgrade: "websocket",
+            [ACTOR_HEADER]: actor,
+            [DOC_ROLE_HEADER]: role,
+            [AUTHZ_AT_HEADER]: String(Date.now()),
+          },
+        });
+        const ws = wsRes.webSocket as WebSocket;
+        ws.accept();
+        const ydoc = new Y.Doc();
+        let pongs = 0;
+        const checks = new Set<() => void>();
+        let closeInfo: { code: number; reason: string } | null = null;
+        const closed = new Promise<{ code: number; reason: string }>((res) =>
+          ws.addEventListener("close", (e) => {
+            const ev = e as CloseEvent;
+            closeInfo = { code: ev.code, reason: ev.reason };
+            res(closeInfo);
+            for (const fn of [...checks]) fn();
+          }),
+        );
+        ws.addEventListener("message", (ev) => {
+          if (typeof ev.data !== "string") {
+            const dec = decoding.createDecoder(
+              new Uint8Array(ev.data as ArrayBuffer),
+            );
+            if (decoding.readVarUint(dec) === 0) {
+              const sub = decoding.peekVarUint(dec);
+              const reply = encoding.createEncoder();
+              syncProtocol.readSyncMessage(dec, reply, ydoc, "server");
+              if (sub === 1) pongs++;
+            }
+          }
+          for (const fn of [...checks]) fn();
+        });
+        const waitPong = () =>
+          new Promise<void>((resolve, reject) => {
+            const want = pongs + 1;
+            const check = () => {
+              if (closeInfo) {
+                checks.delete(check);
+                reject(
+                  new Error(
+                    `Socket closed (${closeInfo.code}: ${closeInfo.reason})`,
+                  ),
+                );
+                return;
+              }
+              if (pongs >= want) {
+                checks.delete(check);
+                resolve();
+              }
+            };
+            checks.add(check);
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, 0);
+            syncProtocol.writeSyncStep1(enc, ydoc);
+            ws.send(encoding.toUint8Array(enc));
+          });
+        await waitPong();
+        const sendDiff = (mutate: () => void) => {
+          const beforeSv = Y.encodeStateVector(ydoc);
+          ydoc.transact(mutate);
+          const enc = encoding.createEncoder();
+          encoding.writeVarUint(enc, 0);
+          syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(ydoc, beforeSv));
+          ws.send(encoding.toUint8Array(enc));
+        };
+        return { ws, ydoc, waitPong, sendDiff, closed };
+      };
+
+      const findChipElement = (ydoc: Y.Doc): Y.XmlElement => {
+        const frag = docFragment(ydoc);
+        const p = frag.get(0) as Y.XmlElement;
+        for (let i = 0; i < p.length; i++) {
+          const child = p.get(i);
+          if (child instanceof Y.XmlElement && child.nodeName === "smartChip") {
+            return child;
+          }
+        }
+        throw new Error("Expected smartChip in doc");
+      };
+
+      // 1. Seed a doc containing a smartChip with a chip-only suggested deletion by Commenter A.
+      const ed = await connectRoom(`u:${owner.userId}`, "edit");
+      ed.sendDiff(() => {
+        const frag = docFragment(ed.ydoc);
+        frag.delete(0, frag.length);
+        docToYXmlFragment(docFromJSON(CHIPS_DOC), frag);
+      });
+      await ed.waitPong();
+
+      const cA = await connectRoom(`u:${commenterA.userId}`, "suggest");
+      cA.sendDiff(() => {
+        const chip = findChipElement(cA.ydoc);
+        chip.setAttribute("suggestionType", "delete");
+        chip.setAttribute("suggestionId", "sug_v1_chip_only");
+        chip.setAttribute("authorId", commenterA.userId);
+        chip.setAttribute("authorName", "Commenter A");
+        chip.setAttribute("authorKind", "user");
+        chip.setAttribute("createdAt", "2026-12-09T10:00:00.000Z");
+      });
+      await cA.waitPong();
+      cA.ws.close();
+      cA.ydoc.destroy();
+      await ed.waitPong();
+
+      // 2. Simulate a pre-upgrade v1-seeded room: compact snapshot holds the chip-only
+      // suggestion, meta has only the old v1 'suggestion_authors_seeded' key (NOT v2),
+      // and suggestion_authors does not yet contain 'sug_v1_chip_only'.
+      await runInDurableObject(roomStub, (r: DocRoom) => {
+        r.compact();
+        const internal = r as unknown as {
+          sql: SqlStorage;
+          suggestionAuthorMap: Map<string, string> | null;
+        };
+        internal.sql.exec("DELETE FROM suggestion_authors");
+        internal.sql.exec(
+          "DELETE FROM meta WHERE k = ?",
+          SUGGESTION_AUTHORS_SEEDED_KEY,
+        );
+        internal.sql.exec(
+          "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+          Date.now(),
+        );
+        internal.suggestionAuthorMap = null;
+      });
+
+      // 3. Owner resolves (clears) the pre-upgrade chip-only suggestion.
+      ed.sendDiff(() => {
+        const chip = findChipElement(ed.ydoc);
+        chip.setAttribute("suggestionType", null as unknown as string);
+        chip.setAttribute("suggestionId", null as unknown as string);
+        chip.setAttribute("authorId", null as unknown as string);
+        chip.setAttribute("authorName", "");
+        chip.setAttribute("authorKind", "user");
+        chip.setAttribute("createdAt", "");
+      });
+      await ed.waitPong();
+      ed.ws.close();
+      ed.ydoc.destroy();
+
+      // 4. Commenter B attempts to reuse 'sug_v1_chip_only' -> v2 backfill runs
+      // before GC, claims ownership for Commenter A, marks v2 seeded, and blocks reuse!
+      const cB = await connectRoom(`u:${commenterB.userId}`, "suggest");
+      cB.sendDiff(() => {
+        const chip = findChipElement(cB.ydoc);
+        chip.setAttribute("suggestionType", "delete");
+        chip.setAttribute("suggestionId", "sug_v1_chip_only");
+        chip.setAttribute("authorId", commenterB.userId);
+        chip.setAttribute("authorName", "Commenter B");
+        chip.setAttribute("authorKind", "user");
+        chip.setAttribute("createdAt", "2026-12-09T10:05:00.000Z");
+      });
+      const closed = await cB.closed;
+      expect(closed.code).toBe(1007);
+      expect(closed.reason).toBe("forbidden_edit");
+      cB.ydoc.destroy();
+
+      // Verify ownership was backfilled and the v2 marker is now recorded.
+      await runInDurableObject(roomStub, (r: DocRoom) => {
+        const internal = r as unknown as { sql: SqlStorage };
+        const row = internal.sql
+          .exec<{ author_id: string }>(
+            "SELECT author_id FROM suggestion_authors WHERE suggestion_id = ?",
+            "sug_v1_chip_only",
+          )
+          .toArray()[0];
+        expect(row?.author_id).toBe(commenterA.userId);
+        const v2 = internal.sql
+          .exec("SELECT 1 FROM meta WHERE k = ?", SUGGESTION_AUTHORS_SEEDED_KEY)
+          .toArray();
+        expect(v2).toHaveLength(1);
+      });
     } finally {
       (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = prevFlags;
       if (stub) {

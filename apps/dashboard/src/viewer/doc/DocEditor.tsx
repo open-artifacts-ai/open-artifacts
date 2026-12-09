@@ -1,5 +1,6 @@
 import type { ArtifactAgent } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import { QueryClientContext } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
   CloudOffIcon,
@@ -7,7 +8,14 @@ import {
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type * as Y from "yjs";
 import { useArtifactAgents } from "../../api/comments";
 import { dismissToast } from "../../layout/toast";
@@ -51,6 +59,28 @@ import {
 } from "./useDocRoom";
 
 const EMPTY_AGENTS: readonly ArtifactAgent[] = [];
+
+/**
+ * Isolated React Query subscriber for live artifact agents. Rendered only when
+ * `suggestingEnabled` is true and a `QueryClientProvider` is mounted so flag-off
+ * paths and standalone unit tests never invoke React Query hooks.
+ */
+function ArtifactAgentsLoader({
+  artifactId,
+  enabled,
+  onChange,
+}: {
+  artifactId: string;
+  enabled: boolean;
+  onChange: (agents: readonly ArtifactAgent[]) => void;
+}) {
+  const agentsQ = useArtifactAgents(artifactId, enabled);
+  const data = agentsQ.data ?? EMPTY_AGENTS;
+  useEffect(() => {
+    onChange(data);
+  }, [data, onChange]);
+  return null;
+}
 
 /** The title bar's doc state: non-normal states only (normal saving/saved is quiet). */
 export type DocLabel =
@@ -346,11 +376,11 @@ function Loaded({
   >(null);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [hasAgentChip, setHasAgentChip] = useState(false);
-  const agentsQ = useArtifactAgents(
-    artifactId,
-    suggestingEnabled && canMention && (mentionOpen || hasAgentChip),
-  );
-  const liveAgents = agentsQ.data ?? EMPTY_AGENTS;
+  const hasQueryClient = Boolean(useContext(QueryClientContext));
+  const [loadedAgents, setLoadedAgents] =
+    useState<readonly ArtifactAgent[]>(EMPTY_AGENTS);
+  const liveAgents =
+    suggestingEnabled && hasQueryClient ? loadedAgents : EMPTY_AGENTS;
   const extensions = useMemo(
     () => [
       ...contentExtensions({ suggestingEnabled }),
@@ -632,7 +662,14 @@ function Loaded({
           <SmartChipContext.Provider value={smartChipCtx}>
             <EditorContent editor={editor} />
           </SmartChipContext.Provider>
-          {suggestingEnabled && editable && editor && (
+          {suggestingEnabled && hasQueryClient && (
+            <ArtifactAgentsLoader
+              artifactId={artifactId}
+              enabled={canMention && (mentionOpen || hasAgentChip)}
+              onChange={setLoadedAgents}
+            />
+          )}
+          {suggestingEnabled && hasQueryClient && editable && editor && (
             <DocMentionMenu
               editor={editor}
               artifactId={artifactId}

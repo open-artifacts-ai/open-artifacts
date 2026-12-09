@@ -929,7 +929,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       };
       internal.sql.exec("DELETE FROM suggestion_authors");
       internal.sql.exec(
-        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded_v2'",
       );
       internal.suggestionAuthorMap = null;
       const count = internal.sql
@@ -1246,7 +1246,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     sA.ws.close();
 
     // Simulate a pre-upgrade legacy room: snapshot present, suggestion_authors
-    // empty, suggestion_authors_seeded unset, cache cleared, docLoads = 0.
+    // empty, suggestion_authors_seeded_v2 unset, cache cleared, docLoads = 0.
     await runInDurableObject(roomOf(id), (r) => {
       r.compact();
       const internal = r as unknown as {
@@ -1255,7 +1255,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       };
       internal.sql.exec("DELETE FROM suggestion_authors");
       internal.sql.exec(
-        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded_v2'",
       );
       internal.suggestionAuthorMap = null;
       r.docLoads = 0;
@@ -1284,7 +1284,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       const internal = r as unknown as { sql: SqlStorage };
       expect(r.docLoads).toBe(0);
       const seeded = internal.sql
-        .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+        .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded_v2'")
         .toArray();
       expect(seeded).toHaveLength(0);
     });
@@ -1379,7 +1379,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       };
       internal.sql.exec("DELETE FROM suggestion_authors");
       internal.sql.exec(
-        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded_v2'",
       );
       internal.suggestionAuthorMap = null;
 
@@ -1394,7 +1394,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       expect(internal.suggestionAuthorMap).toBeNull();
       expect(
         internal.sql
-          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded_v2'")
           .toArray(),
       ).toHaveLength(0);
 
@@ -1623,7 +1623,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       };
       internal.sql.exec("DELETE FROM suggestion_authors");
       internal.sql.exec(
-        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded_v2'",
       );
       internal.suggestionAuthorMap = null;
       r.docLoads = 0;
@@ -1651,7 +1651,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       expect(r.docLoads).toBe(0);
       expect(
         internal.sql
-          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded_v2'")
           .toArray(),
       ).toHaveLength(0);
     });
@@ -1683,7 +1683,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       expect(r.docLoads).toBe(1);
       expect(
         internal.sql
-          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded_v2'")
           .toArray(),
       ).toHaveLength(1);
       const row = internal.sql
@@ -1747,7 +1747,7 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
       };
       expect(
         internal.sql
-          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded_v2'")
           .toArray(),
       ).toHaveLength(1);
       internal.suggestionAuthorMap = null;

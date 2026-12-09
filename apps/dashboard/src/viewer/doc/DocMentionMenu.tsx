@@ -301,17 +301,10 @@ export function DocMentionMenu({
   useEffect(() => {
     if (!open) {
       setDatePickerOpen(false);
-      setActiveKey(null);
       return;
     }
     return trackViewportVar();
   }, [open]);
-
-  // Reset active highlight whenever the typed query changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset selection key on query change
-  useEffect(() => {
-    setActiveKey(null);
-  }, [typed]);
 
   // Data source 1: Agents (synchronous filter over live oa-bus artifact agents).
   const matchedAgents = useMemo(() => {
@@ -429,6 +422,31 @@ export function DocMentionMenu({
     dateOptions,
     typed,
   ]);
+
+  const prevOpenRef = useRef(open);
+  const prevTypedRef = useRef(typed);
+  // Lock activeKey onto the first visible option as soon as options are ready so
+  // async rows arriving above it never hijack Enter before Arrow keys are pressed.
+  // Reset only when the popover closes or the user changes the search query.
+  useEffect(() => {
+    const queryChanged =
+      prevOpenRef.current !== open || prevTypedRef.current !== typed;
+    prevOpenRef.current = open;
+    prevTypedRef.current = typed;
+
+    if (!open) {
+      setActiveKey(null);
+      return;
+    }
+    if (queryChanged) {
+      setActiveKey(options[0]?.id ?? null);
+      return;
+    }
+    if (options.length === 0) return;
+    if (activeKey === null || !options.some((o) => o.id === activeKey)) {
+      setActiveKey(options[0].id);
+    }
+  }, [open, typed, options, activeKey]);
 
   const activeIdx = useMemo(() => {
     if (options.length === 0) return -1;

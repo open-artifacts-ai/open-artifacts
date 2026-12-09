@@ -192,6 +192,36 @@ describe("smartChip schema, Yjs round-trip, and Markdown/JSON export (#4142 Slic
     expect(reparsed.textContent).toContain("[Spec] *Final* _v1_");
   });
 
+  it("escapes ampersands so HTML entity-like chip labels (e.g. R&amp;D) round-trip literally", () => {
+    const doc = docFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "smartChip",
+              attrs: { kind: "agent", label: "R&amp;D" },
+            },
+            { type: "text", text: " and " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "artifact",
+                label: "R&amp;D Roadmap",
+                artifactId: "art_rnd_1",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const md = docToMarkdown(doc);
+    expect(md).toBe("@R\\&amp;D and [R\\&amp;D Roadmap](/a/art_rnd_1)\n");
+    const reparsed = markdownToDoc(md).doc;
+    expect(reparsed.textContent).toBe("@R&amp;D and R&amp;D Roadmap");
+  });
+
   it("validates artifactId, ISO date, and chip kind strictly", () => {
     expect(isAllowedArtifactId("Cd5fGhJkLm6nPqRs")).toBe(true);
     expect(isAllowedArtifactId("../escape")).toBe(false);

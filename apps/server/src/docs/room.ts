@@ -472,6 +472,9 @@ function findStructIndexByClock(
   return lo;
 }
 
+/** Meta key marking one-time suggestion-author backfill complete (v2 includes smartChip attributes). */
+export const SUGGESTION_AUTHORS_SEEDED_KEY = "suggestion_authors_seeded_v2";
+
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private buffer: Uint8Array[] = [];
@@ -929,7 +932,7 @@ export class DocRoom extends DurableObject<Env> {
   private isSuggestionAuthorsSeeded(): boolean {
     return (
       this.sql
-        .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+        .exec("SELECT 1 FROM meta WHERE k = ?", SUGGESTION_AUTHORS_SEEDED_KEY)
         .toArray().length > 0
     );
   }
@@ -953,7 +956,8 @@ export class DocRoom extends DurableObject<Env> {
       map.set(sid, authorId);
     }
     this.sql.exec(
-      "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+      "INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)",
+      SUGGESTION_AUTHORS_SEEDED_KEY,
       this.now(),
     );
     return map;
@@ -973,9 +977,10 @@ export class DocRoom extends DurableObject<Env> {
   /**
    * Once per room (lazily on commenter validation, suggestion-claiming editor
    * relays, or doc-loading paths — never on normal editor relays without
-   * suggestion marks): a room with pre-upgrade snapshot/update state may hold
-   * suggestion marks written before `suggestion_authors` existed. Extracts
-   * pairs before Yjs GC clears deleted format items and populates `authors`
+   * suggestion marks): a room with pre-upgrade snapshot/update state (including
+   * rooms only seeded at v1 before chip-only suggestions were tracked) may hold
+   * suggestion marks or chip suggestion attrs written before v2 backfill ran.
+   * Extracts pairs before Yjs GC clears deleted items and populates `authors`
    * only after the SQL transaction commits.
    */
   private seedLegacySuggestionAuthors(authors: Map<string, string>): void {
@@ -995,7 +1000,8 @@ export class DocRoom extends DurableObject<Env> {
               );
             }
             this.sql.exec(
-              "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+              "INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)",
+              SUGGESTION_AUTHORS_SEEDED_KEY,
               this.now(),
             );
           });
@@ -1008,7 +1014,8 @@ export class DocRoom extends DurableObject<Env> {
       return;
     }
     this.sql.exec(
-      "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+      "INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)",
+      SUGGESTION_AUTHORS_SEEDED_KEY,
       this.now(),
     );
   }

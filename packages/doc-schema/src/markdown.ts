@@ -48,7 +48,7 @@ const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+|$)/;
 
 /** Escape inline Markdown metacharacters so chip labels never parse as markup. */
 function escapeMarkdownText(text: string): string {
-  return text.replace(/[\\`*_[\]<>~]/g, "\\$&");
+  return text.replace(/[\\`*_[\]<>~&]/g, "\\$&");
 }
 
 function short(text: string): string {

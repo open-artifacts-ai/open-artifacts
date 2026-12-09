@@ -362,14 +362,19 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       ).not.toBeNull();
     });
 
-    // ArrowDown moves active selection from index 0 to index 1.
-    const firstOpt = document.querySelector('[data-mention-idx="0"]');
-    const secondOpt = document.querySelector('[data-mention-idx="1"]');
-    expect(firstOpt?.getAttribute("aria-selected")).toBe("true");
+    // ArrowDown moves active selection from the locked initial option to the next option.
+    const selectedBefore = document.querySelector(
+      '[role="option"][aria-selected="true"]',
+    );
+    expect(selectedBefore).not.toBeNull();
+    const startIdx = Number(selectedBefore?.getAttribute("data-mention-idx"));
+    const nextOpt = document.querySelector(
+      `[data-mention-idx="${startIdx + 1}"]`,
+    );
     act(() => {
       simulateKey(editor, "ArrowDown");
     });
-    expect(secondOpt?.getAttribute("aria-selected")).toBe("true");
+    expect(nextOpt?.getAttribute("aria-selected")).toBe("true");
 
     // Escape dismisses cleanly without dropping focus or deleting typed `@`.
     act(() => {
@@ -950,6 +955,80 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
     });
 
     // Today's date MUST still be selected, not shifted to an artifact!
+    expect(
+      screen
+        .getByRole("option", { name: /Today's date/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("option", { name: /Legal E-Signing: M3 Spec/ })
+        .getAttribute("aria-selected"),
+    ).toBe("false");
+
+    // Pressing Enter inserts Today's date, not the newly arrived artifact.
+    act(() => {
+      simulateKey(editor, "Enter");
+    });
+    const todayIso = localIsoDate(0);
+    await waitFor(() => {
+      const dateChip = container.querySelector('[data-chip-kind="date"]');
+      expect(dateChip?.getAttribute("data-chip-date")).toBe(todayIso);
+    });
+    expect(container.querySelector('[data-chip-kind="artifact"]')).toBeNull();
+  });
+
+  it("locks initial activeKey before Arrow keys so async artifacts arriving above Today's date do not hijack Enter", async () => {
+    let resolveArtifacts: ((val: unknown) => void) | null = null;
+    mockApis({
+      artifactsImpl: () =>
+        new Promise((res) => {
+          resolveArtifacts = res;
+        }),
+    });
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canMention: false,
+      initialDoc: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Due " }] },
+        ],
+      },
+    });
+    const editor = getPmView(container);
+
+    act(() => {
+      editor.commands.focus("end");
+      simulateTypeText(editor, "@");
+    });
+
+    // Only Dates are loaded initially; do NOT press any Arrow keys.
+    const todayOpt = await screen.findByRole("option", {
+      name: /Today's date/,
+    });
+    expect(todayOpt.getAttribute("aria-selected")).toBe("true");
+
+    // Resolve async artifacts above Dates in the list.
+    await waitFor(() => {
+      expect(resolveArtifacts).not.toBeNull();
+    });
+    await act(async () => {
+      resolveArtifacts?.({
+        items: MOCK_ARTIFACTS,
+        nextCursor: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("option", { name: /Legal E-Signing: M3 Spec/ }),
+      ).toBeTruthy();
+    });
+
+    // Today's date must remain highlighted even though no Arrow keys were pressed.
     expect(
       screen
         .getByRole("option", { name: /Today's date/ })
