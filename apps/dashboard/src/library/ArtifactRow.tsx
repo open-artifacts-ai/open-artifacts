@@ -62,6 +62,9 @@ export function ArtifactRow({
   snippet,
   showSpace = false,
   meId,
+  selecting = false,
+  selected = false,
+  onToggleSelect,
 }: {
   artifact: ArtifactSummary;
   controls?: ReactNode;
@@ -70,12 +73,21 @@ export function ArtifactRow({
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
   meId?: string;
+  /** When true, clicking the row/title toggles selection instead of navigating. */
+  selecting?: boolean;
+  /** Renders the selected accent outline (Section 5 DoR). */
+  selected?: boolean;
+  /** Called when the row/title is clicked while selecting. */
+  onToggleSelect?: (range: boolean) => void;
 }) {
   const slidesOn = useFlag("slides.enabled");
   const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
-    <article className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}>
+    <article
+      className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}
+      data-selected={selected ? "true" : undefined}
+    >
       <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
         <FormatIcon format={displayFormat} decorative={isSlides} />
         {isSlides && <span>Slides</span>}
@@ -84,6 +96,14 @@ export function ArtifactRow({
             <AppLink
               className={`${TITLE_LINK} min-w-0 truncate`}
               href={`/a/${a.id}`}
+              onClick={
+                selecting
+                  ? (e) => {
+                      e.preventDefault();
+                      onToggleSelect?.(e.shiftKey);
+                    }
+                  : undefined
+              }
             >
               {a.title}
             </AppLink>

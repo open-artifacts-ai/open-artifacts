@@ -7,7 +7,7 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import {
   artifactPermissions,
@@ -19,6 +19,7 @@ import { sharedSpaceName } from "../spaces/label";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
+import "./libraryHeaderV2.css";
 import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
@@ -63,6 +64,9 @@ export function LibraryItems({
   currentFolderId,
   folderSealed = false,
   mobileSingleColumn = false,
+  selecting,
+  onSelectingChange,
+  heading,
 }: {
   items: ArtifactSummary[];
   meId?: string;
@@ -71,13 +75,42 @@ export function LibraryItems({
   currentFolderId?: string | null;
   folderSealed?: boolean;
   mobileSingleColumn?: boolean;
+  /** When provided, selection mode is controlled externally (e.g. FolderView header Select/Done) with zero standalone Select row at rest. */
+  selecting?: boolean;
+  onSelectingChange?: (next: boolean) => void;
+  /** Optional heading rendered below the desktop selection bar and above the items list/grid (FolderView "Pages"). */
+  heading?: ReactNode;
 }) {
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
   const archive = useArchive(true);
   const navigate = useNavigate();
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const controlled = selecting !== undefined;
+  const [internalSelected, setInternalSelected] = useState<Set<string> | null>(
+    null,
+  );
+  const [prevSelecting, setPrevSelecting] = useState(selecting);
+  if (controlled && selecting !== prevSelecting) {
+    setPrevSelecting(selecting);
+    setInternalSelected(selecting ? new Set() : null);
+  }
   const anchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (controlled && !selecting) {
+      anchor.current = null;
+    }
+  }, [controlled, selecting]);
+  const selected = controlled
+    ? selecting
+      ? (internalSelected ?? new Set<string>())
+      : null
+    : internalSelected;
+  const setSelection = (next: Set<string> | null) => {
+    setInternalSelected(next);
+    if (controlled && next === null) {
+      onSelectingChange?.(false);
+    }
+  };
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
   const [moving, setMoving] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
@@ -96,157 +129,250 @@ export function LibraryItems({
       else next.delete(row.id);
     }
     anchor.current = id;
-    setSelected(next);
+    setSelection(next);
   }
+  const itemsList = (
+    <div
+      className={
+        (view === "grid"
+          ? mobileSingleColumn
+            ? GRID_MOBILE_SINGLE
+            : GRID
+          : LIST) +
+        (selected
+          ? controlled
+            ? " libv2-folder-sel-pad"
+            : " max-[600px]:pb-20"
+          : "")
+      }
+    >
+      {view === "list" && (
+        <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
+      )}
+      {items.map((a) => {
+        const can = artifactPermissions(a, hosted);
+        const canMoveFolder =
+          foldersEnabled &&
+          canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+        const isSelected = Boolean(
+          selected && can.delete && selected.has(a.id),
+        );
+        const controls = selected ? (
+          <input
+            key={a.id}
+            type="checkbox"
+            className={
+              controlled
+                ? "relative z-[1] size-5 cursor-pointer accent-[var(--oa-accent)]"
+                : "relative z-[1] size-5 accent-primary"
+            }
+            aria-label={`Select ${a.title}`}
+            disabled={!can.delete}
+            checked={isSelected}
+            onChange={(e) =>
+              toggle(
+                a.id,
+                "shiftKey" in e.nativeEvent && e.nativeEvent.shiftKey === true,
+              )
+            }
+            onKeyDown={
+              controlled
+                ? (e) => {
+                    if (e.key === "Enter" && !e.repeat) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (can.delete) toggle(a.id, e.shiftKey);
+                    }
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          (can.share || can.setVisibility || can.delete || canMoveFolder) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-8"
+                  aria-label={`Actions for ${a.title}`}
+                >
+                  •••
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {(can.share || can.setVisibility) && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({
+                        to: viewerPath(a.id),
+                        search: { panel: "open", tab: "share" },
+                      } as never)
+                    }
+                  >
+                    Share…
+                  </DropdownMenuItem>
+                )}
+                {canMoveFolder && (
+                  <DropdownMenuItem onSelect={() => setMoving(a)}>
+                    Move to folder…
+                  </DropdownMenuItem>
+                )}
+                {can.delete && (
+                  <DropdownMenuItem
+                    disabled={archive.isPending}
+                    onSelect={() => archive.mutate([a])}
+                  >
+                    Archive
+                  </DropdownMenuItem>
+                )}
+                {can.delete && (
+                  <DropdownMenuItem onSelect={() => setTargets([a])}>
+                    Delete
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        );
+        const props = {
+          artifact: a,
+          showSpace,
+          controls,
+          meId,
+          ...(controlled
+            ? {
+                selecting: Boolean(selected),
+                selected: isSelected,
+                onToggleSelect: can.delete
+                  ? (range: boolean) => toggle(a.id, range)
+                  : undefined,
+              }
+            : {}),
+        };
+        return view === "grid" ? (
+          <ArtifactCard key={a.id} {...props} />
+        ) : (
+          <ArtifactRow key={a.id} {...props} />
+        );
+      })}
+    </div>
+  );
+
   return (
     <>
       {manageable.length > 0 &&
         (selected ? (
-          <fieldset
-            aria-label="Selection actions"
-            className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
-          >
-            <span aria-live="polite">{picked.length} selected</span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!picked.length || archive.isPending}
-              onClick={() =>
-                archive.mutate(picked, {
-                  onSuccess: (failed) =>
-                    setSelected(
-                      failed.length ? new Set(failed.map((a) => a.id)) : null,
-                    ),
-                })
-              }
+          controlled ? (
+            <fieldset
+              aria-label="Selection actions"
+              className="libv2-folder-sel-bar"
             >
-              Archive
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={!picked.length || archive.isPending}
-              onClick={() => setTargets(picked)}
+              <span
+                aria-live="polite"
+                className="font-semibold text-foreground"
+              >
+                {picked.length} selected
+              </span>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs"
+                disabled={!picked.length || archive.isPending}
+                onClick={() =>
+                  archive.mutate(picked, {
+                    onSuccess: (failed) =>
+                      setSelection(
+                        failed.length ? new Set(failed.map((a) => a.id)) : null,
+                      ),
+                  })
+                }
+              >
+                Archive
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
+                disabled={!picked.length || archive.isPending}
+                onClick={() => setTargets(picked)}
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
+                onClick={() => setSelection(null)}
+              >
+                Cancel
+              </button>
+            </fieldset>
+          ) : (
+            <fieldset
+              aria-label="Selection actions"
+              className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
             >
-              Delete
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
-              Cancel
-            </Button>
-          </fieldset>
-        ) : (
+              <span aria-live="polite">{picked.length} selected</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!picked.length || archive.isPending}
+                onClick={() =>
+                  archive.mutate(picked, {
+                    onSuccess: (failed) =>
+                      setSelection(
+                        failed.length ? new Set(failed.map((a) => a.id)) : null,
+                      ),
+                  })
+                }
+              >
+                Archive
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={!picked.length || archive.isPending}
+                onClick={() => setTargets(picked)}
+              >
+                Delete
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSelection(null)}
+              >
+                Cancel
+              </Button>
+            </fieldset>
+          )
+        ) : !controlled ? (
           <Button
             className="self-end"
             variant="outline"
             size="sm"
             onClick={() => {
               anchor.current = null;
-              setSelected(new Set());
+              setSelection(new Set());
             }}
           >
             Select
           </Button>
-        ))}
-      <div
-        className={
-          (view === "grid"
-            ? mobileSingleColumn
-              ? GRID_MOBILE_SINGLE
-              : GRID
-            : LIST) + (selected ? " max-[600px]:pb-20" : "")
-        }
-      >
-        {view === "list" && (
-          <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
-        )}
-        {items.map((a) => {
-          const can = artifactPermissions(a, hosted);
-          const canMoveFolder =
-            foldersEnabled &&
-            canMoveArtifactToFolder(a, hosted, meId, folderSealed);
-          const controls = selected ? (
-            <input
-              key={a.id}
-              type="checkbox"
-              className="relative z-[1] size-5 accent-primary"
-              aria-label={`Select ${a.title}`}
-              disabled={!can.delete}
-              checked={can.delete && selected.has(a.id)}
-              onChange={(e) =>
-                toggle(
-                  a.id,
-                  "shiftKey" in e.nativeEvent &&
-                    e.nativeEvent.shiftKey === true,
-                )
-              }
-            />
-          ) : (
-            (can.share || can.setVisibility || can.delete || canMoveFolder) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    className="size-8"
-                    aria-label={`Actions for ${a.title}`}
-                  >
-                    •••
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {(can.share || can.setVisibility) && (
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        void navigate({
-                          to: viewerPath(a.id),
-                          search: { panel: "open", tab: "share" },
-                        } as never)
-                      }
-                    >
-                      Share…
-                    </DropdownMenuItem>
-                  )}
-                  {canMoveFolder && (
-                    <DropdownMenuItem onSelect={() => setMoving(a)}>
-                      Move to folder…
-                    </DropdownMenuItem>
-                  )}
-                  {can.delete && (
-                    <DropdownMenuItem
-                      disabled={archive.isPending}
-                      onSelect={() => archive.mutate([a])}
-                    >
-                      Archive
-                    </DropdownMenuItem>
-                  )}
-                  {can.delete && (
-                    <DropdownMenuItem onSelect={() => setTargets([a])}>
-                      Delete
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )
-          );
-          const props = { artifact: a, showSpace, controls, meId };
-          return view === "grid" ? (
-            <ArtifactCard key={a.id} {...props} />
-          ) : (
-            <ArtifactRow key={a.id} {...props} />
-          );
-        })}
-      </div>
+        ) : null)}
+      {heading ? (
+        <div className="flex flex-col gap-[var(--oa-space-2)]">
+          {heading}
+          {itemsList}
+        </div>
+      ) : (
+        itemsList
+      )}
       {targets.length > 0 && (
         <LibraryDeleteDialog
           artifacts={targets}
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
-            setSelected((current) => {
-              if (!current) return null;
-              const next = new Set(current);
-              for (const id of ids) next.delete(id);
-              return next.size ? next : null;
-            });
+            if (!selected) return;
+            const next = new Set(selected);
+            for (const id of ids) next.delete(id);
+            setSelection(next.size ? next : null);
           }}
         />
       )}

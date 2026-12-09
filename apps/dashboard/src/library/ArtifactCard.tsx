@@ -16,6 +16,12 @@ export type CardProps = {
   meId?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
+  /** When true, clicking the card/title toggles selection instead of navigating. */
+  selecting?: boolean;
+  /** Renders the selected accent outline (Section 5 DoR). */
+  selected?: boolean;
+  /** Called when the card/title is clicked while selecting. */
+  onToggleSelect?: (range: boolean) => void;
 };
 
 function Meta({
@@ -56,7 +62,7 @@ export function ArtifactCard(p: CardProps) {
   const slidesOn = useFlag("slides.enabled");
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
-    <article className={CARD}>
+    <article className={CARD} data-selected={p.selected ? "true" : undefined}>
       {/* The format tile is always there; a thumbnail covers it, so a missing,
           broken or blank one never leaves an empty block. 4:3 on phones. */}
       <div className="lib-thumb relative aspect-[16/10] overflow-hidden rounded-md bg-background max-[600px]:aspect-[4/3]">
@@ -82,7 +88,18 @@ export function ArtifactCard(p: CardProps) {
         )}
       </div>
       <h3 className="text-[length:var(--oa-text-sm)] font-semibold max-[600px]:line-clamp-2">
-        <AppLink className={TITLE_LINK} href={`/a/${a.id}`}>
+        <AppLink
+          className={TITLE_LINK}
+          href={`/a/${a.id}`}
+          onClick={
+            p.selecting
+              ? (e) => {
+                  e.preventDefault();
+                  p.onToggleSelect?.(e.shiftKey);
+                }
+              : undefined
+          }
+        >
           {a.title}
         </AppLink>
       </h3>

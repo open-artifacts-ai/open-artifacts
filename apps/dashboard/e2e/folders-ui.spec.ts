@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const SHOTS_DIR = process.env.OA_FOLDER_GRID_SHOTS_DIR;
-const MOCK_HTML = "/tmp/mock-folder-view-v3.html";
+const MOCK_HTML = "/tmp/mock-folder-view-v5.html";
 
 async function snap(page: Page, name: string) {
   if (!SHOTS_DIR) return;
@@ -257,13 +257,113 @@ for (const scheme of ["light", "dark"] as const) {
     const layoutGroup = page.getByRole("group", { name: "Folder layout" });
     const gridBtn = layoutGroup.getByRole("button", { name: "Grid view" });
     const listBtn = layoutGroup.getByRole("button", { name: "List view" });
+    const headerActions = page.locator("[data-folder-actions]");
 
     await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
     await expect(listBtn).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".lib-card").first()).toBeVisible();
     await expect(page.locator(".lib-row")).toHaveCount(0);
+
+    // #4193: Compact 38px subfolder chip matching Library + size-6 overflow menu.
+    const subChip = page.locator("[data-folder-chip]").first();
+    await expect(subChip).toBeVisible();
+    const chipBox = await subChip.boundingBox();
+    expect(chipBox).not.toBeNull();
+    expect(chipBox?.height ?? 0, "compact subfolder chip height").toBeCloseTo(
+      38,
+      0,
+    );
+    const chipMore = subChip.getByRole("button", { name: /^Actions for / });
+    await expect(chipMore).toBeVisible();
+    const moreBox = await chipMore.boundingBox();
+    expect(moreBox?.width ?? 0, "compact size-6 overflow width").toBeCloseTo(
+      24,
+      0,
+    );
+    expect(moreBox?.height ?? 0, "compact size-6 overflow height").toBeCloseTo(
+      24,
+      0,
+    );
+
+    // #4193: Inline Select button sits in [data-folder-actions] with zero extra row at rest.
+    await expect(page.getByRole("button", { name: "Select" })).toHaveCount(1);
+    const selectBtn = headerActions.getByRole("button", { name: "Select" });
+    await expect(selectBtn).toBeVisible();
+    await expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(
+      page.getByRole("group", { name: "Selection actions" }),
+    ).toHaveCount(0);
+    const [selectBox, layoutBox, newBox] = await Promise.all([
+      selectBtn.boundingBox(),
+      layoutGroup.boundingBox(),
+      headerActions.getByRole("button", { name: /^New$/i }).boundingBox(),
+    ]);
+    expect(selectBox).not.toBeNull();
+    expect(layoutBox).not.toBeNull();
+    expect(newBox).not.toBeNull();
+    expect(
+      Math.abs((selectBox?.y ?? 0) - (layoutBox?.y ?? 0)),
+      "Select aligns on same header row as Grid/List toggle",
+    ).toBeLessThanOrEqual(4);
+    expect(
+      Math.abs((layoutBox?.y ?? 0) - (newBox?.y ?? 0)),
+      "Grid/List toggle aligns on same header row as New",
+    ).toBeLessThanOrEqual(4);
     await noOverflow(page);
     await snap(page, `folder-grid-desktop-1280-${scheme}`);
+
+    // #4193: Clicking Select switches to Done, opens Selection actions bar ABOVE Pages heading,
+    // and clicking a page title toggles selection without navigating away from /f/:folderId.
+    await selectBtn.click();
+    const doneBtn = headerActions.getByRole("button", { name: "Done" });
+    await expect(doneBtn).toBeVisible();
+    await expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+    const selBar = page.getByRole("group", { name: "Selection actions" });
+    await expect(selBar).toBeVisible();
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+
+    const pagesHeading = page.getByRole("heading", { level: 2, name: "Pages" });
+    const [selBarBox, pagesHeadingBox] = await Promise.all([
+      selBar.boundingBox(),
+      pagesHeading.boundingBox(),
+    ]);
+    expect(selBarBox).not.toBeNull();
+    expect(pagesHeadingBox).not.toBeNull();
+    expect(
+      selBarBox?.y ?? 0,
+      "Folder View desktop selection bar renders above Pages heading",
+    ).toBeLessThan(pagesHeadingBox?.y ?? 0);
+
+    // Click the page title link in Grid view: toggles selection once, outlines card, keeps /f/:folderId URL.
+    const firstGridCard = page.locator(".lib-card").first();
+    await firstGridCard.getByRole("link").click();
+    await expect(page).toHaveURL(/\/f\/FldQ4Launch00001/);
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstGridCard).toHaveAttribute("data-selected", "true");
+    await noOverflow(page);
+    await snap(page, `folder-select-desktop-1280-${scheme}`);
+
+    // Keyboard Space and Enter on the focused Grid checkbox each toggle cleanly once (no double-toggle).
+    const firstGridCheckbox = firstGridCard.getByRole("checkbox");
+    await firstGridCheckbox.focus();
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstGridCard).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstGridCard).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstGridCard).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstGridCard).toHaveAttribute("data-selected", "true");
+
+    // Clicking Done exits selection mode cleanly back to Select.
+    await doneBtn.click();
+    await expect(selBar).toHaveCount(0);
+    await expect(selectBtn).toBeVisible();
+    await expect(selectBtn).toHaveAttribute("aria-pressed", "false");
 
     // Switch to List -> renders ArtifactRow, writes ?view=list and oa.library.view.
     await listBtn.click();
@@ -276,6 +376,35 @@ for (const scheme of ["light", "dark"] as const) {
     expect(
       await page.evaluate(() => localStorage.getItem("oa.library.view")),
     ).toBe("list");
+
+    // List view selection: clicking a row title link toggles selection once and keeps /f/:folderId URL.
+    await selectBtn.click();
+    await expect(selBar).toBeVisible();
+    const firstListRow = page.locator(".lib-row").first();
+    await firstListRow.getByRole("link").click();
+    await expect(page).toHaveURL(/\/f\/FldQ4Launch00001/);
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstListRow).toHaveAttribute("data-selected", "true");
+
+    // Keyboard Space and Enter on the focused List checkbox each toggle cleanly once (no double-toggle).
+    const firstListCheckbox = firstListRow.getByRole("checkbox");
+    await firstListCheckbox.focus();
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstListRow).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstListRow).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstListRow).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstListRow).toHaveAttribute("data-selected", "true");
+
+    await doneBtn.click();
+    await expect(selBar).toHaveCount(0);
+
     await noOverflow(page);
     await snap(page, `folder-list-desktop-1280-${scheme}`);
 
@@ -317,6 +446,52 @@ for (const scheme of ["light", "dark"] as const) {
       await page.evaluate(() => localStorage.getItem("oa.library.view")),
     ).toBe("grid");
 
+    // Inclusive breakpoint checks at exact 600px (bottom-docked selection bar) and exact 520px (equal 26px header controls).
+    await page.setViewportSize({ width: 600, height: 844 });
+    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+    await headerActions.getByRole("button", { name: "Select" }).click();
+    const bar600 = page.getByRole("group", { name: "Selection actions" });
+    await expect(bar600).toBeVisible();
+    const bar600Pos = await bar600.evaluate(
+      (el) => getComputedStyle(el).position,
+    );
+    expect(
+      bar600Pos,
+      "Selection bar is fixed bottom-docked at exact 600px",
+    ).toBe("fixed");
+    await noOverflow(page);
+
+    await page.setViewportSize({ width: 520, height: 844 });
+    const [done520Box, layout520Box, new520Box] = await Promise.all([
+      headerActions.getByRole("button", { name: "Done" }).boundingBox(),
+      layoutGroup.boundingBox(),
+      headerActions.getByRole("button", { name: /^New$/i }).boundingBox(),
+    ]);
+    expect(
+      done520Box?.height ?? 0,
+      "Done button height at exact 520px",
+    ).toBeCloseTo(26, 0);
+    expect(
+      layout520Box?.height ?? 0,
+      "Grid|List toggle height at exact 520px",
+    ).toBeCloseTo(26, 0);
+    expect(
+      new520Box?.height ?? 0,
+      "+ New button height at exact 520px",
+    ).toBeCloseTo(26, 0);
+    await bar600.getByRole("button", { name: "Cancel" }).click();
+    const select520Box = await headerActions
+      .getByRole("button", { name: "Select" })
+      .boundingBox();
+    expect(
+      select520Box?.height ?? 0,
+      "Select button height at exact 520px",
+    ).toBeCloseTo(26, 0);
+    await noOverflow(page);
+
     // Mobile 390px: Grid default (full-width single column) and List switched, compact icon toggle beside + New, 0px overflow.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
@@ -346,8 +521,51 @@ for (const scheme of ["light", "dark"] as const) {
       Math.abs((cardBox?.width ?? 0) - gridContentWidth),
       "FolderView ArtifactCard spans full parent grid content width on 390px phone",
     ).toBeLessThanOrEqual(2);
+    // #4193 on 390px phone: compact subfolder chip + inline Select on single header cluster + zero overflow.
+    const mobSubChip = page.locator("[data-folder-chip]").first();
+    await expect(mobSubChip).toBeVisible();
+    const mobChipBox = await mobSubChip.boundingBox();
+    expect(mobChipBox?.height ?? 0).toBeCloseTo(38, 0);
+    await expect(page.getByRole("button", { name: "Select" })).toHaveCount(1);
+    const mobSelectBtn = headerActions.getByRole("button", { name: "Select" });
+    await expect(mobSelectBtn).toBeVisible();
+    const [mobSelectBox, mobLayoutBox, mobNewBox] = await Promise.all([
+      mobSelectBtn.boundingBox(),
+      layoutGroup.boundingBox(),
+      headerActions.getByRole("button", { name: /^New$/i }).boundingBox(),
+    ]);
+    expect(
+      Math.abs((mobSelectBox?.y ?? 0) - (mobLayoutBox?.y ?? 0)),
+      "390px Select aligns on same row as Grid/List toggle",
+    ).toBeLessThanOrEqual(4);
+    expect(
+      Math.abs((mobLayoutBox?.y ?? 0) - (mobNewBox?.y ?? 0)),
+      "390px Grid/List toggle aligns on same row as New",
+    ).toBeLessThanOrEqual(4);
     await noOverflow(page);
     await snap(page, `folder-grid-mobile-390-${scheme}`);
+
+    // #4193 on 390px phone: Select toggles to Done and docks Selection actions bar to the bottom.
+    await mobSelectBtn.click();
+    const mobDoneBtn = headerActions.getByRole("button", { name: "Done" });
+    await expect(mobDoneBtn).toBeVisible();
+    const mobSelBar = page.getByRole("group", { name: "Selection actions" });
+    await expect(mobSelBar).toBeVisible();
+    const mobBarStyle = await mobSelBar.evaluate((el) => {
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return { position: s.position, bottom: r.bottom };
+    });
+    expect(mobBarStyle.position).toBe("fixed");
+    expect(mobBarStyle.bottom).toBeGreaterThan(700);
+    await page.getByRole("checkbox").first().click();
+    await expect(mobSelBar.getByText("1 selected")).toBeVisible();
+    await noOverflow(page);
+    await snap(page, `folder-select-mobile-390-${scheme}`);
+
+    await mobSelBar.getByRole("button", { name: "Cancel" }).click();
+    await expect(mobSelBar).toHaveCount(0);
+    await expect(mobSelectBtn).toBeVisible();
 
     await listBtn.click();
     await expect(page).toHaveURL(/view=list/);
@@ -363,7 +581,7 @@ for (const scheme of ["light", "dark"] as const) {
 test.describe("Design of Record Section 5 reference shots", () => {
   test.skip(
     !SHOTS_DIR || !existsSync(MOCK_HTML),
-    "Only runs when OA_FOLDER_GRID_SHOTS_DIR is set and /tmp/mock-folder-view-v3.html exists",
+    "Only runs when OA_FOLDER_GRID_SHOTS_DIR is set and /tmp/mock-folder-view-v5.html exists",
   );
 
   for (const scheme of ["light", "dark"] as const) {
@@ -377,6 +595,11 @@ test.describe("Design of Record Section 5 reference shots", () => {
       await page.locator("#folder-proto").scrollIntoViewIfNeeded();
       await snap(page, `mock-s5-grid-desktop-1280-${scheme}`);
 
+      await page.locator("#btn-folder-select").click();
+      await page.locator("#folder-pages-grid [data-sel-key]").first().click();
+      await snap(page, `mock-s5-select-desktop-1280-${scheme}`);
+
+      await page.locator("#btn-folder-select").click();
       await page.locator("#btn-fview-list").click();
       await snap(page, `mock-s5-list-desktop-1280-${scheme}`);
 

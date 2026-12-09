@@ -43,6 +43,7 @@ describe("Library", () => {
       if (!first) throw new Error("Expected an owned artifact");
       fireEvent.click(first);
       expect(screen.getByText("1 selected")).toBeVisible();
+      expect(first.closest("article")).not.toHaveAttribute("data-selected");
       expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
       expect(router.state.location.pathname).toBe("/");
       const last = allowed.at(-1);
@@ -53,6 +54,32 @@ describe("Library", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("checkbox")).toBeNull();
       expect(screen.queryByText("Move to folder…")).toBeNull();
+    },
+  );
+
+  it.each(["list", "grid"])(
+    "root Library %s selection does not set data-selected or hijack title links",
+    async (view) => {
+      const router = mount(`/?view=${view}`);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const checkboxes = (await screen.findAllByRole(
+        "checkbox",
+      )) as HTMLInputElement[];
+      const first = checkboxes.find((box) => !box.disabled);
+      if (!first) throw new Error("Expected an owned artifact");
+      const article = first.closest("article");
+      expect(article).not.toBeNull();
+      fireEvent.click(first);
+      expect(screen.getByText("1 selected")).toBeVisible();
+      expect(article).not.toHaveAttribute("data-selected");
+
+      // Title link still navigates to the artifact instead of toggling selection.
+      const titleLink = article?.querySelector("a");
+      if (!titleLink) throw new Error("Expected artifact title link");
+      fireEvent.click(titleLink);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toMatch(/^\/a\//),
+      );
     },
   );
 
