@@ -101,6 +101,15 @@ export {
   shareRank,
   shareWordOf,
 } from "./grants.js";
+export {
+  type InboxDecisionActorHint,
+  type InboxMentionRef,
+  type InboxSearchUpdateRow,
+  readInboxDecisionActors,
+  readInboxMentionRefs,
+  readInboxUpdateRows,
+  readVisibleFoldersForPages,
+} from "./inbox-search.js";
 export { listensFor } from "./listens.js";
 export {
   authorizePage,

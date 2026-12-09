@@ -250,10 +250,15 @@ describe("coverage (derived from the router and the registries)", () => {
     },
   );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
-    // offWhen (feature-off 404s, T19) is not an access rule.
+    // offWhen and runtimeFlag (feature-off 404s, T19 / #3947) are not access rules.
     for (const s of ORG_SURFACES) {
-      const { offWhen: _, ...p } = ROUTE_POLICY[s.route] as {
+      const {
+        offWhen: _,
+        runtimeFlag: _rf,
+        ...p
+      } = ROUTE_POLICY[s.route] as {
         offWhen?: string;
+        runtimeFlag?: string;
       };
       expect(p, s.route).toEqual(
         "user" in s.rule ? { user: expect.any(String) } : s.rule,
