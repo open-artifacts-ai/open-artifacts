@@ -4,6 +4,7 @@
 import {
   type ArtifactAgent,
   type BusAgent,
+  BusAgentsSchema,
   type CommentThread,
   R,
   viewerPath,
@@ -32,6 +33,8 @@ import {
   it,
   vi,
 } from "vitest";
+import { api } from "../src/api/client";
+import { qk } from "../src/api/queries";
 import {
   artifactIdFromPath,
   isViewingArtifactInFocusedTab,
@@ -53,7 +56,7 @@ import {
   type CommentsApi,
   CommentsProvider,
 } from "../src/viewer/comments/useComments";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, lastClient, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 type Opts = {
@@ -366,6 +369,13 @@ describe("#3999 Slice 1 UI flows", () => {
   };
 
   it("does not render a stale in-thread '· working' indicator row when a mentioned bus agent is working (#4179)", async () => {
+    const busAgentsHandler = vi.fn(() =>
+      HttpResponse.json({
+        live: true,
+        agents: [makeBusAgent({ status: "working" })],
+        droppedNotices: 0,
+      }),
+    );
     server.use(
       http.get(`*${R.comments(OWNED)}`, () =>
         HttpResponse.json({
@@ -374,13 +384,7 @@ describe("#3999 Slice 1 UI flows", () => {
           truncated: false,
         }),
       ),
-      http.get(`*${R.busAgents}`, () =>
-        HttpResponse.json({
-          live: true,
-          agents: [makeBusAgent({ status: "working" })],
-          droppedNotices: 0,
-        }),
-      ),
+      http.get(`*${R.busAgents}`, busAgentsHandler),
     );
 
     mount(viewerPath(OWNED));
@@ -389,6 +393,26 @@ describe("#3999 Slice 1 UI flows", () => {
     await waitFor(() => {
       expect(col.textContent).toContain("@Product please update v3");
     });
+
+    // Explicitly resolve GET /api/v1/bus/agents into the mounted QueryClient
+    // cache (deduplicating with any in-flight useBusAgents query) before
+    // asserting the stale in-thread working indicator remains absent.
+    await act(async () => {
+      await lastClient.fetchQuery({
+        queryKey: qk.busAgents,
+        queryFn: ({ signal }) => api.get(R.busAgents, BusAgentsSchema, signal),
+      });
+    });
+
+    expect(busAgentsHandler).toHaveBeenCalled();
+    expect(lastClient.getQueryData(qk.busAgents)).toEqual(
+      expect.objectContaining({
+        live: true,
+        agents: [
+          expect.objectContaining({ status: "working", role: "Product" }),
+        ],
+      }),
+    );
     expect(col.querySelector("[data-thread-agent-activity]")).toBeNull();
     expect(col.textContent).not.toContain("· working");
     expect(col.textContent).not.toContain('working: "Updating v3..."');
