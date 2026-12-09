@@ -511,10 +511,19 @@ function assertSuggestTargetClean(doc: PMNode, from: number, to: number): void {
       "Tracked suggestions are not supported inside code blocks. Target prose outside code blocks, or edit directly when you have edit access.",
     );
   }
-  doc.nodesBetween(from, to, (node) => {
+  doc.nodesBetween(from, to, (node, pos) => {
     if (node.type.spec.code) {
       throw invalid(
         "Tracked suggestions are not supported inside code blocks. Target prose outside code blocks, or edit directly when you have edit access.",
+      );
+    }
+    if (
+      node.type === nodes.hardBreak &&
+      pos >= from &&
+      pos + node.nodeSize <= to
+    ) {
+      throw invalid(
+        "Tracked suggestions cannot span an inline line break (hardBreak). Target prose before or after the line break separately.",
       );
     }
     if (node.type.name === SMART_CHIP_NODE) {
@@ -580,14 +589,13 @@ function assertInlineSuggestable(inline: Fragment): void {
   if (!hasMarkableContent(inline)) {
     throw invalid("Tracked suggestions cannot insert empty content.");
   }
-  if (
-    inline.firstChild?.type === nodes.hardBreak ||
-    inline.lastChild?.type === nodes.hardBreak
-  ) {
-    throw invalid(
-      "Tracked inline suggestions cannot start or end with a bare line break. Include text on both sides of the line break, or insert a new paragraph instead.",
-    );
-  }
+  inline.forEach((node) => {
+    if (node.type === nodes.hardBreak) {
+      throw invalid(
+        "Tracked suggestions do not support inline line breaks (hardBreak). Insert separate paragraphs instead.",
+      );
+    }
+  });
 }
 
 function assertMarkedBlocksNonEmpty(fragment: Fragment): void {
@@ -649,6 +657,11 @@ function markFragmentInsert(
     }
     if (node.type === nodes.horizontalRule) {
       throw invalid("Tracked suggestions cannot insert horizontal rules.");
+    }
+    if (node.type === nodes.hardBreak) {
+      throw invalid(
+        "Tracked suggestions do not support inline line breaks (hardBreak). Insert separate paragraphs instead.",
+      );
     }
     if (node.isLeaf) {
       out.push(node);

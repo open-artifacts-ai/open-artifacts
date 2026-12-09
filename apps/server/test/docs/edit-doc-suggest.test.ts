@@ -842,6 +842,65 @@ describe("compensating rollback when paired thread creation fails", () => {
       await api(app, R.comments(id), owner.cookie)
     ).json()) as CommentList;
     expect(threadsAfter2.threads).toHaveLength(0);
+
+    // Case 3: commentsAdd succeeds (persisting the thread in ArtifactRuntime),
+    // then the subsequent threadViews read (`commentsParticipants`) throws ->
+    // BOTH the DocRoom suggestion AND the newly written thread are cleaned up (zero orphans).
+    let addedDuringCase3 = 0;
+    let participantsThrew = false;
+    const failingEnv3 = {
+      ...env,
+      ARTIFACT_RUNTIME: {
+        idFromName: (name: string) => realRuntime.idFromName(name),
+        get: (doId: DurableObjectId) => {
+          const realStub = realRuntime.get(doId);
+          return new Proxy(realStub, {
+            get(target, prop) {
+              if (prop === "commentsAdd") {
+                return (...args: unknown[]) => {
+                  addedDuringCase3++;
+                  return (target.commentsAdd as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              if (prop === "commentsParticipants") {
+                return () => {
+                  participantsThrew = true;
+                  return Promise.reject(
+                    new Error("simulated threadViews read failure"),
+                  );
+                };
+              }
+              return (...args: unknown[]) =>
+                (
+                  target as unknown as Record<
+                    string,
+                    (...a: unknown[]) => unknown
+                  >
+                )[prop as string](...args);
+            },
+          });
+        },
+      },
+    } as typeof env;
+
+    await expect(
+      editDoc(failingEnv3, owner.member, null, id, {
+        suggest: true,
+        ops: [{ op: "replace", quote: "Friday", with: "Wednesday" }],
+      }),
+    ).rejects.toMatchObject({ code: "internal" });
+
+    expect(addedDuringCase3).toBe(1);
+    expect(participantsThrew).toBe(true);
+    const pmAfter3 = await loadRoomPM(stub);
+    expect(extractSuggestions(pmAfter3)).toHaveLength(0);
+    expect(docToMarkdown(pmAfter3)).toBe(original);
+    const threadsAfter3 = (await (
+      await api(app, R.comments(id), owner.cookie)
+    ).json()) as CommentList;
+    expect(threadsAfter3.threads).toHaveLength(0);
   });
 });
 

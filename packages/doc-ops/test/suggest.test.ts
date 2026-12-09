@@ -240,64 +240,61 @@ describe("doc-ops suggesting mode (#4142 Slice 4)", () => {
     ).toHaveLength(0);
   });
 
-  it("rejecting an inline multiline insertion restores the original paragraph with zero hardBreak residue", () => {
+  it("refuses hardBreak in suggest ops cleanly (zero unattributed hardBreak residue) while supporting multi-paragraph suggestions", () => {
     const original = "# Plan\n\nShip it on Friday.\n";
 
-    // Inline insert containing a hardBreak (`\\\n`) in the middle of a paragraph.
-    const yInsert = makeYDoc(original);
-    const rIns = applyDocOps(
-      yInsert,
+    // Inline insert, bare leading break, inline replace, and block insert with hardBreak are all refused cleanly.
+    const hardBreakOps = [
       [{ op: "insert", after: "Ship", markdown: " line one\\\nline two" }],
+      [{ op: "insert", after: "Ship", markdown: "\\\nsecond line" }],
+      [{ op: "replace", quote: "Friday", with: "Monday\\\nor Tuesday" }],
+      [{ op: "insert", at: "end", markdown: "Line one\\\nLine two" }],
+    ];
+    for (const ops of hardBreakOps) {
+      const ydoc = makeYDoc(original);
+      const r = applyDocOps(ydoc, ops, { suggest: mkSuggest() });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe("invalid_op");
+      expect(readDoc(ydoc)).toBe(original);
+      const pm = yXmlFragmentToDoc(docFragment(ydoc));
+      expect(extractSuggestions(pm)).toHaveLength(0);
+      let hardBreaks = 0;
+      pm.descendants((n) => {
+        if (n.type.name === "hardBreak") hardBreaks++;
+      });
+      expect(hardBreaks).toBe(0);
+    }
+
+    // Suggesting a delete/replace that spans an existing hardBreak is also refused cleanly.
+    const withExistingBreak = "Line one\\\nLine two.\n";
+    const yDelBreak = makeYDoc(withExistingBreak);
+    const rDel = applyDocOps(
+      yDelBreak,
+      [{ op: "delete", quote: "one\nLine" }],
       { suggest: mkSuggest() },
     );
-    expect(rIns.ok).toBe(true);
-    if (!rIns.ok) return;
-    expect(rIns.suggestionIds).toEqual(["sug_1"]);
+    expect(rDel.ok).toBe(false);
+    if (!rDel.ok) expect(rDel.error.code).toBe("invalid_op");
+    expect(readDoc(yDelBreak)).toBe(withExistingBreak);
 
-    // Reject via Yjs helper leaves zero hardBreak nodes and restores original verbatim.
-    const yInsertReject = new Y.Doc();
-    Y.applyUpdate(yInsertReject, Y.encodeStateAsUpdate(yInsert));
-    const rejectTr = new Transform(
-      yXmlFragmentToDoc(docFragment(yInsertReject)),
+    // Multi-paragraph suggestions work cleanly and reject cleanly even if a collaborator deletes one paragraph first.
+    const yMulti = makeYDoc(original);
+    const rMulti = applyDocOps(
+      yMulti,
+      [{ op: "insert", at: "end", markdown: "Para one.\n\nPara two." }],
+      { suggest: mkSuggest() },
     );
+    expect(rMulti.ok).toBe(true);
+    if (!rMulti.ok) return;
+    // Collaborator deletes the second suggested paragraph in Yjs before Reject.
+    yMulti.transact(() => {
+      const frag = docFragment(yMulti);
+      frag.delete(frag.length - 1, 1);
+    });
+    const rejectTr = new Transform(yXmlFragmentToDoc(docFragment(yMulti)));
     expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
     expect(extractSuggestions(rejectTr.doc)).toHaveLength(0);
-    let hardBreaks = 0;
-    rejectTr.doc.descendants((n) => {
-      if (n.type.name === "hardBreak") hardBreaks++;
-    });
-    expect(hardBreaks).toBe(0);
     expect(docToMarkdown(rejectTr.doc)).toBe(original);
-
-    // Accept keeps the multiline hardBreak cleanly.
-    const acceptTr = new Transform(yXmlFragmentToDoc(docFragment(yInsert)));
-    expect(applyAcceptSuggestion(acceptTr, "sug_1")).toBe(true);
-    expect(docToMarkdown(acceptTr.doc)).toBe(
-      "# Plan\n\nShip line one\\\nline two it on Friday.\n",
-    );
-
-    // Inline replace with a hardBreak also rejects cleanly with zero residue.
-    const yReplace = makeYDoc(original);
-    const rRep = applyDocOps(
-      yReplace,
-      [{ op: "replace", quote: "Friday", with: "Monday\\\nor Tuesday" }],
-      { suggest: mkSuggest() },
-    );
-    expect(rRep.ok).toBe(true);
-    if (!rRep.ok) return;
-    const repRejectTr = new Transform(yXmlFragmentToDoc(docFragment(yReplace)));
-    expect(applyRejectSuggestion(repRejectTr, "sug_1")).toBe(true);
-    expect(docToMarkdown(repRejectTr.doc)).toBe(original);
-    expect(extractSuggestions(repRejectTr.doc)).toHaveLength(0);
-
-    // Bare leading hardBreak inline insertion is refused cleanly (cannot be cleanly attributed).
-    const bareLead = applyDocOps(
-      makeYDoc(original),
-      [{ op: "insert", after: "Ship", markdown: "\\\nsecond line" }],
-      { suggest: mkSuggest() },
-    );
-    expect(bareLead.ok).toBe(false);
-    if (!bareLead.ok) expect(bareLead.error.code).toBe("invalid_op");
   });
 
   it("refuses empty block insertions (empty headings, empty list items, empty paragraphs) cleanly and restores blank docs on reject", () => {

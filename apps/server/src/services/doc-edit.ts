@@ -292,16 +292,12 @@ export async function editDoc(
               version: artifact.currentVersion,
               ...(exec ? { ctx: exec } : {}),
             },
+            onThreadWritten: (threadId, commentId) => {
+              createdThreads.push({ threadId, commentId });
+            },
           },
         );
         threadIds.push(thread.id);
-        const rootCommentId = thread.comments[0]?.id;
-        if (rootCommentId) {
-          createdThreads.push({
-            threadId: thread.id,
-            commentId: rootCommentId,
-          });
-        }
       }
     } catch (e) {
       const createdSuggestionIds = r.suggestionIds ?? [];
