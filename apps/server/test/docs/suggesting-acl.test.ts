@@ -753,6 +753,155 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     sVerify.ws.close();
   });
 
+  it("allows a Commenter to type the first suggestion into an empty paragraph (Y.XmlText child)", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    // Empty markdown seeds a doc with an empty <paragraph/> (0 children, no Y.XmlText yet).
+    const id = await mkDoc({ content: "" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    const ydoc = await syncClientDoc(sCommenter);
+
+    const before = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const para = docFragment(ydoc).get(0) as Y.XmlElement;
+      expect(para.length).toBe(0);
+      const ytext = new Y.XmlText();
+      ytext.insert(0, "First draft", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "empty-para-sug",
+          authorId: commenter.userId,
+          authorName: "Commenter",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+      para.insert(0, [ytext]);
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, before)));
+
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    await vi.waitFor(async () => {
+      const ownerDoc = await syncClientDoc(sOwner);
+      const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc)));
+      expect(sugs).toHaveLength(1);
+      expect(sugs[0]).toMatchObject({
+        suggestionId: "empty-para-sug",
+        authorId: commenter.userId,
+        kind: "insert",
+        insertedText: "First draft",
+      });
+    });
+
+    sCommenter.ws.close();
+    sOwner.ws.close();
+  });
+
+  it("still rejects Commenter inserting Y.XmlElement or placing Y.XmlText outside a textblock", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "" });
+
+    // 1. Inserting a new Y.XmlElement (e.g. a second paragraph) must be rejected.
+    const s1 = await openSock(id, commenter.cookie);
+    await s1.hello;
+    const doc1 = await syncClientDoc(s1);
+    const b1 = Y.encodeStateVector(doc1);
+    doc1.transact(() => {
+      const frag = docFragment(doc1);
+      const p2 = new Y.XmlElement("paragraph");
+      frag.insert(frag.length, [p2]);
+    });
+    s1.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(doc1, b1)));
+    expect((await s1.closed).code).toBe(1007);
+
+    // 2. Inserting a Y.XmlText directly into the root Y.XmlFragment must be rejected.
+    const s2 = await openSock(id, commenter.cookie);
+    await s2.hello;
+    const doc2 = await syncClientDoc(s2);
+    const b2 = Y.encodeStateVector(doc2);
+    doc2.transact(() => {
+      const frag = docFragment(doc2);
+      const stray = new Y.XmlText();
+      frag.insert(frag.length, [stray]);
+    });
+    s2.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(doc2, b2)));
+    expect((await s2.closed).code).toBe(1007);
+  });
+
+  it("rejects Commenter B reusing Commenter A's suggestionId even AFTER A's suggestion is resolved", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // Commenter A creates suggestion "reused-after-resolve".
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "One ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "reused-after-resolve",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    // Owner accepts Commenter A's suggestion (removing all marks for "reused-after-resolve").
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    let ownerDoc!: Y.Doc;
+    await vi.waitFor(async () => {
+      ownerDoc = await syncClientDoc(sOwner);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+    const bAccept = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 4, { [SUGGESTION_INSERT_MARK]: null });
+    });
+    sOwner.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, bAccept)));
+    await vi.waitFor(async () => {
+      expect(await roomOf(id).markdown()).toBe("One Alpha beta.\n");
+    });
+    sOwner.ws.close();
+
+    // Now Commenter B tries to create a suggestion reusing "reused-after-resolve".
+    const sB = await openSock(id, commenterB.cookie);
+    await sB.hello;
+    const docB = await syncClientDoc(sB);
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Two", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "reused-after-resolve",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:02:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+    const closed = await sB.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+  });
+
   it("blocks an already-connected Commenter socket immediately when the flag flips off mid-session", async () => {
     (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
     const id = await mkDoc({ content: "Hello world.\n" });

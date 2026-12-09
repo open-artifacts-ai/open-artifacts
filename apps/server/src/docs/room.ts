@@ -23,7 +23,12 @@ import {
   docFromJSON,
   docSchema,
   docToYXmlFragment,
+  extractSuggestions,
+  isAllowedAuthorId,
+  isAllowedSuggestionId,
   markdownToDoc,
+  SUGGESTION_DELETE_MARK,
+  SUGGESTION_INSERT_MARK,
   validateCommenterDocChange,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
@@ -271,6 +276,36 @@ function contributorOf(att: Attachment): Contributor {
   return { kind: "person", key: "anon" };
 }
 
+/**
+ * Extracts `(suggestionId, authorId)` pairs from Yjs ContentFormat structs in
+ * an already-decoded update without loading a Y.Doc (preserves relay-first).
+ */
+function extractUpdateSuggestionAuthors(
+  structs: ReturnType<typeof Y.decodeUpdate>["structs"],
+): [string, string][] {
+  const out: [string, string][] = [];
+  for (const st of structs) {
+    if (!(st instanceof Y.Item)) continue;
+    if (!(st.content instanceof Y.ContentFormat)) continue;
+    if (
+      st.content.key !== SUGGESTION_INSERT_MARK &&
+      st.content.key !== SUGGESTION_DELETE_MARK
+    ) {
+      continue;
+    }
+    const val = st.content.value;
+    if (!val || typeof val !== "object") continue;
+    const rec = val as Record<string, unknown>;
+    if (
+      isAllowedSuggestionId(rec.suggestionId) &&
+      isAllowedAuthorId(rec.authorId)
+    ) {
+      out.push([rec.suggestionId, rec.authorId]);
+    }
+  }
+  return out;
+}
+
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private buffer: Uint8Array[] = [];
@@ -311,6 +346,11 @@ export class DocRoom extends DurableObject<Env> {
     // the room's own clientID (seed, edit_doc, restore).
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS clients (client INTEGER PRIMARY KEY, actor TEXT NOT NULL)",
+    );
+    // Which authorId first owned each suggestionId (#4142): prevents another
+    // author from reusing a previously seen suggestionId even after resolution.
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS suggestion_authors (suggestion_id TEXT PRIMARY KEY, author_id TEXT NOT NULL)",
     );
     const sv = this.sql
       .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'sv'")
@@ -659,7 +699,9 @@ export class DocRoom extends DurableObject<Env> {
         role: "member",
         email: "",
       };
-      const flags = await runtimeFlags(this.env, flagUser, this.ctx);
+      const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+        allowStale: false,
+      });
       if (!flags[DOCS_SUGGESTING_FLAG]) {
         try {
           ws.send(FORBIDDEN_EDIT_FRAME);
@@ -682,6 +724,39 @@ export class DocRoom extends DurableObject<Env> {
 
   /** clientID -> owning actor, loaded from the clients table on first use. */
   private clientOwners: Map<number, string> | null = null;
+  /** suggestionId -> first owning authorId, loaded from suggestion_authors on first use (#4142). */
+  private suggestionAuthorMap: Map<string, string> | null = null;
+
+  private suggestionAuthors(): Map<string, string> {
+    if (!this.suggestionAuthorMap) {
+      this.suggestionAuthorMap = new Map(
+        this.sql
+          .exec<{ suggestion_id: string; author_id: string }>(
+            "SELECT suggestion_id, author_id FROM suggestion_authors",
+          )
+          .toArray()
+          .map((r) => [r.suggestion_id, r.author_id]),
+      );
+    }
+    return this.suggestionAuthorMap;
+  }
+
+  /** Records each newly seen suggestionId -> authorId durably (first owner wins). */
+  private claimSuggestionAuthors(pairs: readonly [string, string][]): string[] {
+    const map = this.suggestionAuthors();
+    const added: string[] = [];
+    for (const [sid, authorId] of pairs) {
+      if (map.has(sid)) continue;
+      this.sql.exec(
+        "INSERT OR IGNORE INTO suggestion_authors (suggestion_id, author_id) VALUES (?, ?)",
+        sid,
+        authorId,
+      );
+      map.set(sid, authorId);
+      added.push(sid);
+    }
+    return added;
+  }
 
   private owners(): Map<number, string> {
     if (!this.clientOwners) {
@@ -851,6 +926,7 @@ export class DocRoom extends DurableObject<Env> {
     // and may never mutate committed prose, formatting, block structure, other
     // roots, or another author's marks.
     const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
+    const updateSuggestionAuthors = extractUpdateSuggestionAuthors(structs);
     if (effectiveRole === "suggest") {
       const check = this.validateSuggestUpdate(att, update, decoded);
       if (!check.ok) {
@@ -893,9 +969,13 @@ export class DocRoom extends DurableObject<Env> {
     for (const [c, to] of cursor) this.sv.set(c, to);
     this.buffer.push(update);
     this.bufferBytes += update.byteLength;
+    let claimedSuggestionIds: string[] = [];
     try {
       this.ctx.storage.transactionSync(() => {
         this.claimClients(att.actor, fresh);
+        claimedSuggestionIds = this.claimSuggestionAuthors(
+          updateSuggestionAuthors,
+        );
         this.writeBuffer();
       });
     } catch (e) {
@@ -905,6 +985,8 @@ export class DocRoom extends DurableObject<Env> {
         if (was === undefined) this.sv.delete(c);
         else this.sv.set(c, was);
       for (const c of fresh) this.owners().delete(c);
+      for (const sid of claimedSuggestionIds)
+        this.suggestionAuthors().delete(sid);
       const i = this.buffer.lastIndexOf(update);
       if (i >= 0) {
         this.buffer.splice(i, 1);
@@ -1425,14 +1507,26 @@ export class DocRoom extends DurableObject<Env> {
       return { ok: false, reason: "anonymous_cannot_suggest" };
     }
     // Inspect decoded structs before applying: Commenters may only emit
-    // integrated text/format items (never Skip holes, new block/shared types,
-    // embeds, or unknown format attributes).
+    // integrated text/format items (or a Y.XmlText child inside an existing
+    // non-code textblock when typing into an empty paragraph), never Skip
+    // holes, map/attribute entries, block/shared types, embeds, or unknown
+    // format attributes.
+    const knownAuthors = this.suggestionAuthors();
+    const xmlTextStructs: Y.Item[] = [];
     for (const st of decoded.structs) {
       if (st instanceof Y.GC) continue;
       if (!(st instanceof Y.Item)) {
         return { ok: false, reason: "disallowed_struct_kind" };
       }
+      if (st.parentSub !== null) {
+        return { ok: false, reason: "disallowed_parent_sub" };
+      }
       if (
+        st.content instanceof Y.ContentType &&
+        st.content.type instanceof Y.XmlText
+      ) {
+        xmlTextStructs.push(st);
+      } else if (
         !(
           st.content instanceof Y.ContentString ||
           st.content instanceof Y.ContentFormat ||
@@ -1441,11 +1535,25 @@ export class DocRoom extends DurableObject<Env> {
       ) {
         return { ok: false, reason: "disallowed_content_kind" };
       }
-      if (
-        st.content instanceof Y.ContentFormat &&
-        !(st.content.key in docSchema.marks)
-      ) {
-        return { ok: false, reason: "disallowed_format_key" };
+      if (st.content instanceof Y.ContentFormat) {
+        if (!(st.content.key in docSchema.marks)) {
+          return { ok: false, reason: "disallowed_format_key" };
+        }
+        if (
+          (st.content.key === SUGGESTION_INSERT_MARK ||
+            st.content.key === SUGGESTION_DELETE_MARK) &&
+          st.content.value &&
+          typeof st.content.value === "object"
+        ) {
+          const sid = (st.content.value as Record<string, unknown>)
+            .suggestionId;
+          if (isAllowedSuggestionId(sid)) {
+            const owner = knownAuthors.get(sid);
+            if (owner !== undefined && owner !== expectedAuthorId) {
+              return { ok: false, reason: "suggestion_id_already_owned" };
+            }
+          }
+        }
       }
     }
     const doc = this.loadDoc();
@@ -1506,13 +1614,45 @@ export class DocRoom extends DurableObject<Env> {
           return { ok: false, reason: "new_root_created" };
         }
       }
+      // Every newly created Y.XmlText must be a direct, non-map child of an
+      // existing non-code textblock element (e.g. empty paragraph or heading).
+      for (const st of xmlTextStructs) {
+        const structs = doc.store.clients.get(st.id.client);
+        const found = structs?.find(
+          (s): s is Y.Item =>
+            s instanceof Y.Item &&
+            s.id.clock <= st.id.clock &&
+            st.id.clock < s.id.clock + s.length,
+        );
+        if (
+          !found ||
+          !(found.content instanceof Y.ContentType) ||
+          !(found.content.type instanceof Y.XmlText) ||
+          !(found.parent instanceof Y.XmlElement) ||
+          found.parent._item?.deleted ||
+          !docSchema.nodes[found.parent.nodeName]?.isTextblock ||
+          Boolean(docSchema.nodes[found.parent.nodeName]?.spec.code) ||
+          found.content.type._map.size > 0
+        ) {
+          return { ok: false, reason: "disallowed_xml_text_parent" };
+        }
+      }
       const afterPM = yXmlFragmentToDoc(fragment);
-      return validateCommenterDocChange(
+      const docCheck = validateCommenterDocChange(
         beforePM,
         afterPM,
         expectedAuthorId,
         expectedAuthorKind,
       );
+      if (!docCheck.ok) return docCheck;
+      for (const s of extractSuggestions(afterPM)) {
+        if (s.authorId !== expectedAuthorId) continue;
+        const owner = knownAuthors.get(s.suggestionId);
+        if (owner !== undefined && owner !== expectedAuthorId) {
+          return { ok: false, reason: "suggestion_id_already_owned" };
+        }
+      }
+      return { ok: true };
     } catch {
       return { ok: false, reason: "unreadable_update" };
     } finally {

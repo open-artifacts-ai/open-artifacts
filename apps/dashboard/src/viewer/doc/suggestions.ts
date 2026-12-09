@@ -15,7 +15,13 @@ import type { Editor } from "@tiptap/core";
 import { Extension, Mark, mergeAttributes } from "@tiptap/core";
 import { isChangeOrigin } from "@tiptap/extension-collaboration";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
-import { Mapping, type Step, type StepMap } from "@tiptap/pm/transform";
+import {
+  Mapping,
+  RemoveMarkStep,
+  ReplaceStep,
+  type Step,
+  type StepMap,
+} from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
 
 export type DocMode = "editing" | "suggesting" | "viewing";
@@ -501,12 +507,20 @@ function stopUndoCapturing(editor: Editor): void {
   if (typeof um?.stopCapturing === "function") um.stopCapturing();
 }
 
+type UndoTarget =
+  | { kind: "range"; from: number; to: number; expectedText: string }
+  | { kind: "point"; pos: number };
+
 interface ResolutionUndoRecord {
   stackItem: unknown | null;
   /** Original forward step maps and their inverted steps, in reverse order. */
   entries: { forwardMap: StepMap; inverseStep: Step }[];
   /** Accumulated mapping of all transactions applied AFTER this resolution. */
   afterMapping: Mapping;
+  /** Post-resolution affected spans/points tracked across subsequent edits. */
+  targets: UndoTarget[];
+  /** Set true if any subsequent transaction edited inside an affected span. */
+  tainted: boolean;
 }
 
 const resolutionUndoStore = new WeakMap<
@@ -530,6 +544,48 @@ function undoRecordsFor(editor: Editor): Map<string, ResolutionUndoRecord> {
     }) => {
       if (!transaction.docChanged || records.size === 0) return;
       for (const rec of records.values()) {
+        for (const stepMap of transaction.mapping.maps) {
+          if (!rec.tainted) {
+            for (const target of rec.targets) {
+              stepMap.forEach((oldStart, oldEnd) => {
+                if (target.kind === "range") {
+                  // Inserting strictly inside the resolved span or deleting/replacing
+                  // any part of it makes rebased Undo unsafe (would mark or delete later edits).
+                  const insideInsert =
+                    oldStart === oldEnd &&
+                    oldStart > target.from &&
+                    oldStart < target.to;
+                  const overlaps =
+                    oldStart < oldEnd &&
+                    oldStart < target.to &&
+                    oldEnd > target.from;
+                  if (insideInsert || overlaps) rec.tainted = true;
+                } else if (oldStart < target.pos && oldEnd > target.pos) {
+                  rec.tainted = true;
+                }
+              });
+            }
+          }
+          for (const target of rec.targets) {
+            if (target.kind === "range") {
+              const fromRes = stepMap.mapResult(target.from, 1);
+              const toRes = stepMap.mapResult(target.to, -1);
+              if (
+                fromRes.deleted ||
+                toRes.deleted ||
+                fromRes.pos >= toRes.pos
+              ) {
+                rec.tainted = true;
+              }
+              target.from = fromRes.pos;
+              target.to = toRes.pos;
+            } else {
+              const posRes = stepMap.mapResult(target.pos, -1);
+              if (posRes.deleted) rec.tainted = true;
+              target.pos = posRes.pos;
+            }
+          }
+        }
         rec.afterMapping.appendMapping(transaction.mapping);
       }
     };
@@ -548,6 +604,29 @@ function recordAndDispatchResolution(
   tr: ReturnType<Editor["state"]["tr"]["setMeta"]>,
 ): void {
   const entries: { forwardMap: StepMap; inverseStep: Step }[] = [];
+  const targets: UndoTarget[] = [];
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i];
+    if (!step) continue;
+    const tailMap = tr.mapping.slice(i + 1);
+    if (step instanceof RemoveMarkStep) {
+      const from = tailMap.map(step.from, 1);
+      const to = tailMap.map(step.to, -1);
+      if (from < to) {
+        targets.push({
+          kind: "range",
+          from,
+          to,
+          expectedText: tr.doc.textBetween(from, to, "\0", "\0"),
+        });
+      }
+    } else if (step instanceof ReplaceStep) {
+      targets.push({
+        kind: "point",
+        pos: tailMap.map(step.from, -1),
+      });
+    }
+  }
   for (let i = tr.steps.length - 1; i >= 0; i--) {
     const step = tr.steps[i];
     const docBefore = tr.docs[i];
@@ -569,6 +648,8 @@ function recordAndDispatchResolution(
     stackItem,
     entries,
     afterMapping: new Mapping(),
+    targets,
+    tainted: false,
   });
 }
 
@@ -622,15 +703,50 @@ export function undoSuggestionResolution(
   const key = suggestionKey(suggestionId, authorId ?? "");
   const rec = records.get(key);
   if (!rec) return false;
-  records.delete(key);
+
+  // Refuse safely if any later local or remote edit touched the affected span,
+  // changed the expected post-resolution text, or added another suggestion mark
+  // inside it (preventing rebased marks from swallowing newly typed prose).
+  if (rec.tainted) return false;
+  const doc = editor.state.doc;
+  for (const target of rec.targets) {
+    if (target.kind === "range") {
+      if (
+        target.from < 0 ||
+        target.to > doc.content.size ||
+        target.from >= target.to
+      ) {
+        return false;
+      }
+      if (
+        doc.textBetween(target.from, target.to, "\0", "\0") !==
+        target.expectedText
+      ) {
+        return false;
+      }
+      let hasSuggestionMark = false;
+      doc.nodesBetween(target.from, target.to, (node) => {
+        if (node.isText && node.marks.some(isSuggestionMark)) {
+          hasSuggestionMark = true;
+          return false;
+        }
+        return !hasSuggestionMark;
+      });
+      if (hasSuggestionMark) return false;
+    } else if (target.pos < 0 || target.pos > doc.content.size) {
+      return false;
+    }
+  }
 
   const stack = getUndoManager(editor)?.undoStack;
   if (
+    rec.afterMapping.maps.length === 0 &&
     rec.stackItem !== null &&
     Array.isArray(stack) &&
     stack.length > 0 &&
     stack[stack.length - 1] === rec.stackItem
   ) {
+    records.delete(key);
     return editor.commands.undo();
   }
 
@@ -644,6 +760,7 @@ export function undoSuggestionResolution(
     running = new Mapping([forwardMap, ...running.maps, mapped.getMap()]);
   }
   if (!tr.docChanged) return false;
+  records.delete(key);
   stopUndoCapturing(editor);
   editor.view.dispatch(tr);
   stopUndoCapturing(editor);

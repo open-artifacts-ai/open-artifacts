@@ -889,15 +889,18 @@ function Viewer({
     suggestionActionsRef.current?.focus(id, authorId ?? match?.authorId);
   }, []);
   const acceptDocSuggestion = useCallback(
-    (id: string, authorId?: string) => {
+    (
+      id: string,
+      authorId?: string,
+      resolvedThreadIds: readonly string[] = [],
+    ): boolean => {
       const item = docSuggestionsRef.current.find(
         (s) =>
           s.suggestionId === id &&
           (authorId === undefined || s.authorId === authorId),
       );
-      const ok = suggestionActionsRef.current?.accept(
-        id,
-        authorId ?? item?.authorId,
+      const ok = Boolean(
+        suggestionActionsRef.current?.accept(id, authorId ?? item?.authorId),
       );
       if (ok && item && docCanAcceptReject) {
         const key = suggestionKey(item.suggestionId, item.authorId);
@@ -909,22 +912,30 @@ function Viewer({
                 r.suggestion.authorId,
               ) !== key,
           ),
-          { suggestion: item, outcome: "accepted" },
+          {
+            suggestion: item,
+            outcome: "accepted",
+            resolvedThreadIds: [...resolvedThreadIds],
+          },
         ]);
       }
+      return ok;
     },
     [docCanAcceptReject],
   );
   const rejectDocSuggestion = useCallback(
-    (id: string, authorId?: string) => {
+    (
+      id: string,
+      authorId?: string,
+      resolvedThreadIds: readonly string[] = [],
+    ): boolean => {
       const item = docSuggestionsRef.current.find(
         (s) =>
           s.suggestionId === id &&
           (authorId === undefined || s.authorId === authorId),
       );
-      const ok = suggestionActionsRef.current?.reject(
-        id,
-        authorId ?? item?.authorId,
+      const ok = Boolean(
+        suggestionActionsRef.current?.reject(id, authorId ?? item?.authorId),
       );
       if (ok && item && docCanAcceptReject) {
         const key = suggestionKey(item.suggestionId, item.authorId);
@@ -936,26 +947,37 @@ function Viewer({
                 r.suggestion.authorId,
               ) !== key,
           ),
-          { suggestion: item, outcome: "rejected" },
+          {
+            suggestion: item,
+            outcome: "rejected",
+            resolvedThreadIds: [...resolvedThreadIds],
+          },
         ]);
       }
+      return ok;
     },
     [docCanAcceptReject],
   );
-  const undoDocSuggestion = useCallback((id: string, authorId?: string) => {
-    const ok = suggestionActionsRef.current?.undo(id, authorId);
-    if (ok) {
-      const key = suggestionKey(id, authorId ?? "");
-      setResolvedSuggestions((prev) =>
-        prev.filter(
-          (r) =>
-            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
-              key &&
-            (authorId !== undefined || r.suggestion.suggestionId !== id),
-        ),
-      );
-    }
-  }, []);
+  const undoDocSuggestion = useCallback(
+    (id: string, authorId?: string): boolean => {
+      const ok = Boolean(suggestionActionsRef.current?.undo(id, authorId));
+      if (ok) {
+        const key = suggestionKey(id, authorId ?? "");
+        setResolvedSuggestions((prev) =>
+          prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key &&
+              (authorId !== undefined || r.suggestion.suggestionId !== id),
+          ),
+        );
+      }
+      return ok;
+    },
+    [],
+  );
   const onInlineSuggestionClick = useCallback(
     (id: string, authorId?: string) => {
       const match = docSuggestionsRef.current.find(
@@ -1002,18 +1024,26 @@ function Viewer({
       undoDocSuggestion,
     ],
   );
-  const activeSuggestionIds = useMemo(
-    () => new Set(docSuggestions.map((s) => s.suggestionId)),
-    [docSuggestions],
-  );
+  const uniqueActiveSuggestionIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of docSuggestions) {
+      counts.set(s.suggestionId, (counts.get(s.suggestionId) ?? 0) + 1);
+    }
+    const unique = new Set<string>();
+    for (const [sid, count] of counts) {
+      if (count === 1) unique.add(sid);
+    }
+    return unique;
+  }, [docSuggestions]);
   const pairedOpenSuggestions = useMemo(() => {
-    if (!isDoc || !suggestingOn || activeSuggestionIds.size === 0) return 0;
+    if (!isDoc || !suggestingOn || uniqueActiveSuggestionIds.size === 0)
+      return 0;
     return cmt.threads.filter((t) => {
       if (t.status !== "open") return false;
       const sid = threadSuggestionId(t);
-      return sid !== null && activeSuggestionIds.has(sid);
+      return sid !== null && uniqueActiveSuggestionIds.has(sid);
     }).length;
-  }, [isDoc, suggestingOn, cmt.threads, activeSuggestionIds]);
+  }, [isDoc, suggestingOn, cmt.threads, uniqueActiveSuggestionIds]);
   const renameDoc = usePatchArtifact(artifact.id);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).

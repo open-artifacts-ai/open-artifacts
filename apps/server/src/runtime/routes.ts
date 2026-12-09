@@ -652,9 +652,11 @@ export function mountRuntime(app: AppType): void {
         !isGuestRole(who.user.role) &&
         r.artifact.comments === 1 &&
         can(r.level, "comments.write", ctx) &&
-        (await runtimeFlags(c.env, flagUserOf(who), execCtx(c)))[
-          DOCS_SUGGESTING_FLAG
-        ]
+        (
+          await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+            allowStale: false,
+          })
+        )[DOCS_SUGGESTING_FLAG]
       ) {
         role = "suggest";
       }

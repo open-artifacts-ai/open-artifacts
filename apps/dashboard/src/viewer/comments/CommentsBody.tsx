@@ -2912,32 +2912,85 @@ export function CommentsBody({
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
+  const suggestions = docSuggestions?.suggestions ?? [];
   const resolvedSuggestions = docSuggestions?.resolvedSuggestions ?? [];
-  const cardSuggestionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const s of docSuggestions?.suggestions ?? []) ids.add(s.suggestionId);
-    for (const r of docSuggestions?.resolvedSuggestions ?? [])
-      ids.add(r.suggestion.suggestionId);
-    return ids;
-  }, [docSuggestions?.suggestions, docSuggestions?.resolvedSuggestions]);
-  // Attach ALL threads sharing a suggestionId so concurrent first replies never vanish.
-  const pairedThreadsBySuggestion = useMemo(() => {
-    const map = new Map<string, CommentThread[]>();
-    if (!docSuggestions) return map;
+  // Pair threads per (suggestionId, authorId) card cleanly without letting a
+  // resolved session card or a different author's colliding suggestionId steal
+  // or resolve another author's discussion (#4142).
+  const { pairedThreadsByCardKey, pairedThreadIds } = useMemo(() => {
+    const byCard = new Map<string, CommentThread[]>();
+    const claimed = new Set<string>();
+    if (!docSuggestions) {
+      return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+    }
+    const activeCountBySid = new Map<string, number>();
+    for (const s of suggestions) {
+      activeCountBySid.set(
+        s.suggestionId,
+        (activeCountBySid.get(s.suggestionId) ?? 0) + 1,
+      );
+    }
+    const resolvedCountBySid = new Map<string, number>();
+    for (const r of resolvedSuggestions) {
+      resolvedCountBySid.set(
+        r.suggestion.suggestionId,
+        (resolvedCountBySid.get(r.suggestion.suggestionId) ?? 0) + 1,
+      );
+    }
+    const threadsBySid = new Map<string, CommentThread[]>();
+    const threadById = new Map<string, CommentThread>();
     for (const t of api.threads) {
       const sid = threadSuggestionId(t);
-      if (!sid || !cardSuggestionIds.has(sid)) continue;
-      const list = map.get(sid);
+      if (!sid) continue;
+      threadById.set(t.id, t);
+      const list = threadsBySid.get(sid);
       if (list) list.push(t);
-      else map.set(sid, [t]);
+      else threadsBySid.set(sid, [t]);
     }
-    return map;
-  }, [api.threads, docSuggestions, cardSuggestionIds]);
-  // Standalone comments exclude threads currently paired inside a rendered suggestion card.
-  const isStandalone = (t: CommentThread) => {
-    const sid = threadSuggestionId(t);
-    return !sid || !cardSuggestionIds.has(sid);
-  };
+    const attach = (cardKey: string, t: CommentThread) => {
+      if (claimed.has(t.id)) return;
+      claimed.add(t.id);
+      const list = byCard.get(cardKey);
+      if (list) list.push(t);
+      else byCard.set(cardKey, [t]);
+    };
+
+    // 1. Resolved session cards first claim the exact threads they resolved.
+    for (const r of resolvedSuggestions) {
+      const sid = r.suggestion.suggestionId;
+      const cardKey = suggestionKey(sid, r.suggestion.authorId);
+      for (const tid of r.resolvedThreadIds) {
+        const t = threadById.get(tid);
+        if (t && threadSuggestionId(t) === sid) attach(cardKey, t);
+      }
+      // If this resolved card is the sole card for `sid`, also keep its
+      // pre-existing resolved threads visible on the card (never stealing open
+      // threads from an active card or threads from another author).
+      const totalCardsForSid =
+        (activeCountBySid.get(sid) ?? 0) + (resolvedCountBySid.get(sid) ?? 0);
+      if (totalCardsForSid === 1) {
+        for (const t of threadsBySid.get(sid) ?? []) {
+          attach(cardKey, t);
+        }
+      }
+    }
+
+    // 2. Active cards claim threads only when unambiguous for their suggestionId.
+    for (const s of suggestions) {
+      const sid = s.suggestionId;
+      if ((activeCountBySid.get(sid) ?? 0) !== 1) continue;
+      const cardKey = suggestionKey(sid, s.authorId);
+      const hasResolvedSibling = (resolvedCountBySid.get(sid) ?? 0) > 0;
+      for (const t of threadsBySid.get(sid) ?? []) {
+        if (hasResolvedSibling && t.status !== "open") continue;
+        attach(cardKey, t);
+      }
+    }
+
+    return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+  }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
+  // Standalone comments exclude only threads actually paired onto a rendered suggestion card.
+  const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved" && isStandalone(t),
   ).length;
@@ -2947,16 +3000,17 @@ export function CommentsBody({
     );
   const ordered = visible(api.ordered);
   const orphans = visible(api.orphans);
-  const suggestions = docSuggestions?.suggestions ?? [];
   const suggestionCards = useMemo(() => {
     const items: {
       suggestion: (typeof suggestions)[number];
       resolvedOutcome?: "accepted" | "rejected";
+      resolvedThreadIds?: readonly string[];
     }[] = [
       ...suggestions.map((suggestion) => ({ suggestion })),
       ...resolvedSuggestions.map((r) => ({
         suggestion: r.suggestion,
         resolvedOutcome: r.outcome,
+        resolvedThreadIds: r.resolvedThreadIds,
       })),
     ];
     items.sort((a, b) => a.suggestion.from - b.suggestion.from);
@@ -3156,27 +3210,23 @@ export function CommentsBody({
                 aria-label="Suggestions"
                 className="m-0 flex list-none flex-col gap-2.5 p-0"
               >
-                {(() => {
-                  const claimedThreadSids = new Set<string>();
-                  return suggestionCards.map(
-                    ({ suggestion: s, resolvedOutcome }) => {
-                      const paired = claimedThreadSids.has(s.suggestionId)
-                        ? []
-                        : (pairedThreadsBySuggestion.get(s.suggestionId) ?? []);
-                      claimedThreadSids.add(s.suggestionId);
-                      return (
-                        <SuggestionCard
-                          key={suggestionKey(s.suggestionId, s.authorId)}
-                          suggestion={s}
-                          pairedThreads={paired}
-                          resolvedOutcome={resolvedOutcome}
-                          api={api}
-                          docSuggestions={docSuggestions}
-                        />
-                      );
-                    },
-                  );
-                })()}
+                {suggestionCards.map(
+                  ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
+                    const cardKey = suggestionKey(s.suggestionId, s.authorId);
+                    const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
+                    return (
+                      <SuggestionCard
+                        key={cardKey}
+                        suggestion={s}
+                        pairedThreads={paired}
+                        resolvedOutcome={resolvedOutcome}
+                        resolvedThreadIds={resolvedThreadIds}
+                        api={api}
+                        docSuggestions={docSuggestions}
+                      />
+                    );
+                  },
+                )}
               </ul>
             )}
             {showSuggestions &&

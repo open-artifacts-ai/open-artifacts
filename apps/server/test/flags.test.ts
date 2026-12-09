@@ -420,6 +420,85 @@ describe("caching and stale-while-revalidate", () => {
     );
     expect(fresh["folders.enabled"]).toBe(false);
   });
+
+  it("allowStale: false serves fresh TTL cache, awaits refresh when expired, and fails closed if refresh fails", async () => {
+    let t = 0;
+    const now = () => t;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pending.push(p);
+      },
+    } as Pick<ExecutionContext, "waitUntil">;
+
+    let calls = 0;
+    let mode: "true" | "false" | "error" = "true";
+    const fetchImpl = (async () => {
+      calls++;
+      if (mode === "error") return new Response("", { status: 500 });
+      return new Response(JSON.stringify(snap(mode === "true")), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const cache = fakeCache();
+
+    // Cold fetch populates cache with folders=true at t=0.
+    const first = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(first["folders.enabled"]).toBe(true);
+    expect(calls).toBe(1);
+    await Promise.all(pending.splice(0));
+
+    // Within 30s TTL: served from fresh memory cache without fetching.
+    t = 15_000;
+    const withinTtl = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(withinTtl["folders.enabled"]).toBe(true);
+    expect(calls).toBe(1);
+
+    // Past TTL and upstream flipped to false: MUST await refresh and NEVER serve stale true.
+    t = 31_000;
+    mode = "false";
+    const afterFlip = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(afterFlip["folders.enabled"]).toBe(false);
+    expect(calls).toBe(2);
+    await Promise.all(pending.splice(0));
+
+    // Re-seed true at t=31_000, then expire and make upstream fail: MUST fail closed (false), never stale true.
+    resetFlagsMemoryCache();
+    mode = "true";
+    const seeded = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache: fakeCache(), now, allowStale: false },
+    );
+    expect(seeded["folders.enabled"]).toBe(true);
+    await Promise.all(pending.splice(0));
+
+    t = 65_000;
+    mode = "error";
+    const failClosed = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache: fakeCache(), now, allowStale: false },
+    );
+    expect(failClosed["folders.enabled"]).toBe(false);
+  });
 });
 
 describe("cache key isolation (#3948)", () => {

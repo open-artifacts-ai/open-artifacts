@@ -4,6 +4,8 @@ import { createContext, useContext } from "react";
 export interface ResolvedSuggestionItem {
   suggestion: SuggestionItem;
   outcome: "accepted" | "rejected";
+  /** Exact thread IDs that THIS Accept/Reject action resolved (for safe Undo). */
+  resolvedThreadIds: readonly string[];
 }
 
 export interface DocSuggestionActions {
@@ -21,9 +23,17 @@ export interface DocSuggestionsContextValue {
   viewerId: string | null;
   activeSuggestionKey: string | null;
   selectSuggestion: (suggestionId: string, authorId?: string) => void;
-  accept: (suggestionId: string, authorId?: string) => void;
-  reject: (suggestionId: string, authorId?: string) => void;
-  undo: (suggestionId: string, authorId?: string) => void;
+  accept: (
+    suggestionId: string,
+    authorId?: string,
+    resolvedThreadIds?: readonly string[],
+  ) => boolean;
+  reject: (
+    suggestionId: string,
+    authorId?: string,
+    resolvedThreadIds?: readonly string[],
+  ) => boolean;
+  undo: (suggestionId: string, authorId?: string) => boolean;
 }
 
 const Ctx = createContext<DocSuggestionsContextValue | null>(null);

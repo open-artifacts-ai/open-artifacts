@@ -12,6 +12,7 @@ import { Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { api as apiClient } from "../src/api/client";
 import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import { SuggestionCard } from "../src/viewer/comments/SuggestionCards";
 import {
@@ -283,6 +284,34 @@ describe("Suggesting mode extension (Tiptap / Yjs)", () => {
     expect(extractSuggestions(editor.state.doc)).toHaveLength(2);
   });
 
+  it("refuses Undo safely when later edits insert text inside an accepted span without marking new prose", () => {
+    const { editor, stateRef, ydoc } = createSuggestEditor("<p>Hello world</p>");
+    // Insert " brave" after "Hello" (pos 6).
+    typeText(editor, 6, 6, " brave");
+    const sug = extractSuggestions(editor.state.doc)[0];
+    if (!sug) throw new Error("expected suggestion");
+
+    expect(acceptSuggestion(editor, sug.suggestionId, sug.authorId)).toBe(true);
+    expect(
+      docToMarkdown(yXmlFragmentToDoc(ydoc.getXmlFragment("default"))),
+    ).toBe("Hello brave world\n");
+
+    // Editor switches to direct editing and types " new" strictly INSIDE "brave" ("bra newve").
+    stateRef.current = { ...stateRef.current, mode: "editing" };
+    const braveIdx = editor.state.doc.textContent.indexOf("brave");
+    // ProseMirror offset is +1 for the paragraph start token; +3 lands between "bra" and "ve".
+    const insidePos = braveIdx + 1 + 3;
+    editor.view.dispatch(editor.state.tr.insertText(" new", insidePos));
+    expect(editor.state.doc.textContent).toBe("Hello bra newve world");
+
+    // Clicking Undo on the resolved card MUST safely return false and add ZERO suggestion marks!
+    expect(
+      undoSuggestionResolution(editor, sug.suggestionId, sug.authorId),
+    ).toBe(false);
+    expect(extractSuggestions(editor.state.doc)).toEqual([]);
+    expect(editor.state.doc.textContent).toBe("Hello bra newve world");
+  });
+
   it("blocks untracked direct formatting (e.g. Bold) while in Suggesting mode", () => {
     const { editor } = createSuggestEditor("<p>Hello world</p>");
     editor.commands.setTextSelection({ from: 1, to: 6 });
@@ -504,6 +533,7 @@ describe("SuggestionCard ACL and rendering", () => {
     opts?: {
       pairedThreads?: CommentThread[];
       resolvedOutcome?: "accepted" | "rejected";
+      resolvedThreadIds?: readonly string[];
     },
   ) {
     const qc = new QueryClient({
@@ -517,9 +547,9 @@ describe("SuggestionCard ACL and rendering", () => {
       viewerId: "owner-1",
       activeSuggestionKey: null,
       selectSuggestion: vi.fn(),
-      accept: vi.fn(),
-      reject: vi.fn(),
-      undo: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
       ...docSuggestions,
     };
     render(
@@ -529,6 +559,7 @@ describe("SuggestionCard ACL and rendering", () => {
             suggestion={sampleSuggestion}
             pairedThreads={opts?.pairedThreads ?? []}
             resolvedOutcome={opts?.resolvedOutcome}
+            resolvedThreadIds={opts?.resolvedThreadIds}
             api={mkApi(canComment)}
             docSuggestions={ctx}
           />
@@ -543,9 +574,9 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.getByText("legacy PDF flow")).toBeTruthy();
     expect(screen.getByText("unified e-signing flow")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(ctx.accept).toHaveBeenCalledWith("s-1", "commenter-1");
+    expect(ctx.accept).toHaveBeenCalledWith("s-1", "commenter-1", []);
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1", []);
   });
 
   it("hides Accept/Reject for Commenter viewing another author's suggestion", () => {
@@ -568,7 +599,7 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     const withdraw = screen.getByRole("button", { name: "Withdraw" });
     fireEvent.click(withdraw);
-    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1", []);
   });
 
   it("renders Accepted / Rejected resolved pill and Undo button matching the mock", () => {
@@ -588,6 +619,105 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.getByText("Rejected")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(ctxRej.undo).toHaveBeenCalledWith("s-1", "commenter-1");
+  });
+
+  it("keeps pre-existing resolved threads resolved on Undo and only reopens threads resolved by Accept", async () => {
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockResolvedValue({} as never);
+    try {
+      const preResolved: CommentThread = {
+        id: "t-pre-resolved",
+        version: 1,
+        anchor: { kind: "note", suggestionId: "s-1" },
+        status: "resolved",
+        resolvedBy: { kind: "user", id: "u-1", name: "Leo", me: true },
+        resolvedAt: "2026-12-09T03:00:00.000Z",
+        createdAt: "2026-12-09T02:00:00.000Z",
+        comments: [],
+      };
+      const openThread: CommentThread = {
+        id: "t-open",
+        version: 1,
+        anchor: { kind: "note", suggestionId: "s-1" },
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: "2026-12-09T03:30:00.000Z",
+        comments: [],
+      };
+
+      // Step 1: Accept only resolves openThread and records ["t-open"].
+      const ctxAccept = renderCard({ canEdit: true, viewerId: "owner-1" }, true, {
+        pairedThreads: [preResolved, openThread],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+      expect(ctxAccept.accept).toHaveBeenCalledWith("s-1", "commenter-1", [
+        "t-open",
+      ]);
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(sendSpy.mock.calls[0]?.[1]).toContain("t-open");
+      expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "resolved" });
+
+      sendSpy.mockClear();
+
+      // Step 2: Undo reopens ONLY "t-open", never "t-pre-resolved".
+      const resolvedOpenThread: CommentThread = {
+        ...openThread,
+        status: "resolved",
+      };
+      renderCard({ canEdit: true, viewerId: "owner-1" }, true, {
+        pairedThreads: [preResolved, resolvedOpenThread],
+        resolvedOutcome: "accepted",
+        resolvedThreadIds: ["t-open"],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(sendSpy.mock.calls[0]?.[1]).toContain("t-open");
+      expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "open" });
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("reopens zero threads and shows an inline hint when document Undo returns false", async () => {
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockResolvedValue({} as never);
+    try {
+      const resolvedThread: CommentThread = {
+        id: "t-resolved-by-accept",
+        version: 1,
+        anchor: { kind: "note", suggestionId: "s-1" },
+        status: "resolved",
+        resolvedBy: { kind: "user", id: "u-1", name: "Leo", me: true },
+        resolvedAt: "2026-12-09T04:00:00.000Z",
+        createdAt: "2026-12-09T03:30:00.000Z",
+        comments: [],
+      };
+      const ctx = renderCard(
+        {
+          canEdit: true,
+          viewerId: "owner-1",
+          undo: vi.fn(() => false),
+        },
+        true,
+        {
+          pairedThreads: [resolvedThread],
+          resolvedOutcome: "accepted",
+          resolvedThreadIds: ["t-resolved-by-accept"],
+        },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(ctx.undo).toHaveBeenCalledWith("s-1", "commenter-1");
+      await Promise.resolve();
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /later edits changed this text/i,
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
   });
 });
 
@@ -737,9 +867,9 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
       viewerId: "owner-1",
       activeSuggestionKey: null,
       selectSuggestion: vi.fn(),
-      accept: vi.fn(),
-      reject: vi.fn(),
-      undo: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
     };
     render(
       <QueryClientProvider client={qc}>
@@ -791,9 +921,9 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
       viewerId: "owner-1",
       activeSuggestionKey: null,
       selectSuggestion: vi.fn(),
-      accept: vi.fn(),
-      reject: vi.fn(),
-      undo: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
     };
     const { container } = render(
       <QueryClientProvider client={qc}>
@@ -808,5 +938,98 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
     expect(cards).toHaveLength(2);
     expect(screen.getByText("Alice text")).toBeTruthy();
     expect(screen.getByText("Bob text")).toBeTruthy();
+  });
+
+  it("does not let a resolved session card or colliding author steal another author's threads", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const threadA: CommentThread = {
+      ...makeThread(
+        "t-a",
+        "shared-sid",
+        "Alice resolved discussion",
+        "Alice",
+        "2026-12-09T04:00:01.000Z",
+      ),
+      status: "resolved",
+    };
+    const threadB = makeThread(
+      "t-b",
+      "shared-sid",
+      "Bob open discussion",
+      "Bob",
+      "2026-12-09T04:05:00.000Z",
+    );
+    const accept = vi.fn(() => true);
+    const ctx: DocSuggestionsContextValue = {
+      suggestions: [
+        {
+          suggestionId: "shared-sid",
+          authorId: "author-b",
+          authorName: "Bob",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:05:00.000Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Bob text",
+          from: 20,
+          to: 28,
+        },
+      ],
+      resolvedSuggestions: [
+        {
+          suggestion: {
+            suggestionId: "shared-sid",
+            authorId: "author-a",
+            authorName: "Alice",
+            authorKind: "user",
+            createdAt: "2026-12-09T04:00:00.000Z",
+            kind: "insert",
+            deletedText: "",
+            insertedText: "Alice text",
+            from: 1,
+            to: 11,
+          },
+          outcome: "accepted",
+          resolvedThreadIds: ["t-a"],
+        },
+      ],
+      canEdit: true,
+      canComment: true,
+      viewerId: "owner-1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept,
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
+    };
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider value={makeCommentsApi([threadA, threadB])}>
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    const cardA = container.querySelector(
+      "[data-suggestion-card='shared-sid'][data-suggestion-author='author-a']",
+    );
+    const cardB = container.querySelector(
+      "[data-suggestion-card='shared-sid'][data-suggestion-author='author-b']",
+    );
+    expect(cardA?.textContent).toContain("Alice resolved discussion");
+    expect(cardA?.textContent).not.toContain("Bob open discussion");
+    expect(cardB?.textContent).toContain("Bob open discussion");
+    expect(cardB?.textContent).not.toContain("Alice resolved discussion");
+
+    // Accepting Bob's card only passes ["t-b"], never touching Alice's thread.
+    const acceptBtn = cardB?.querySelector<HTMLButtonElement>(
+      "button[data-accept='shared-sid']",
+    );
+    expect(acceptBtn).not.toBeNull();
+    if (acceptBtn) fireEvent.click(acceptBtn);
+    expect(accept).toHaveBeenCalledWith("shared-sid", "author-b", ["t-b"]);
   });
 });

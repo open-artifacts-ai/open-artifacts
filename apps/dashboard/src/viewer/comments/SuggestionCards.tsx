@@ -89,17 +89,20 @@ export function SuggestionCard({
   suggestion,
   pairedThreads,
   resolvedOutcome,
+  resolvedThreadIds,
   api,
   docSuggestions,
 }: {
   suggestion: SuggestionItem;
   pairedThreads: readonly CommentThread[];
   resolvedOutcome?: "accepted" | "rejected";
+  resolvedThreadIds?: readonly string[];
   api: CommentsApi;
   docSuggestions: DocSuggestionsContextValue;
 }) {
   const [replyText, setReplyText] = useState("");
   const [replyError, setReplyError] = useState<string | null>(null);
+  const [undoError, setUndoError] = useState<string | null>(null);
   const createThread = useCreateThread(api.artifactId, api.guest);
   const addReply = useReply(api.artifactId, api.guest);
   const setStatus = useSetThreadStatus(api.artifactId);
@@ -120,37 +123,62 @@ export function SuggestionCard({
   const primaryThread =
     pairedThreads.find((t) => t.status === "open") ?? pairedThreads[0];
 
-  const resolvePaired = () => {
+  const openPairedThreadIds = () =>
+    api.outsider
+      ? []
+      : pairedThreads.filter((t) => t.status === "open").map((t) => t.id);
+
+  const resolveThreads = (ids: readonly string[]) => {
     if (api.outsider) return;
-    for (const t of pairedThreads) {
-      if (t.status === "open") {
-        setStatus.mutate({ thread: t.id, status: "resolved" });
-      }
+    for (const id of ids) {
+      setStatus.mutate({ thread: id, status: "resolved" });
     }
   };
 
-  const reopenPaired = () => {
+  const reopenThreads = (ids: readonly string[]) => {
     if (api.outsider) return;
-    for (const t of pairedThreads) {
-      if (t.status === "resolved") {
-        setStatus.mutate({ thread: t.id, status: "open" });
-      }
+    for (const id of ids) {
+      setStatus.mutate({ thread: id, status: "open" });
     }
   };
 
   const handleAccept = () => {
-    docSuggestions.accept(suggestion.suggestionId, suggestion.authorId);
-    resolvePaired();
+    setUndoError(null);
+    const toResolve = openPairedThreadIds();
+    const ok = docSuggestions.accept(
+      suggestion.suggestionId,
+      suggestion.authorId,
+      toResolve,
+    );
+    if (!ok) return;
+    resolveThreads(toResolve);
   };
 
   const handleReject = () => {
-    docSuggestions.reject(suggestion.suggestionId, suggestion.authorId);
-    resolvePaired();
+    setUndoError(null);
+    const toResolve = openPairedThreadIds();
+    const ok = docSuggestions.reject(
+      suggestion.suggestionId,
+      suggestion.authorId,
+      toResolve,
+    );
+    if (!ok) return;
+    resolveThreads(toResolve);
   };
 
   const handleUndo = () => {
-    docSuggestions.undo(suggestion.suggestionId, suggestion.authorId);
-    reopenPaired();
+    setUndoError(null);
+    const ok = docSuggestions.undo(
+      suggestion.suggestionId,
+      suggestion.authorId,
+    );
+    if (!ok) {
+      setUndoError("Can't undo because later edits changed this text.");
+      return;
+    }
+    if (resolvedThreadIds && resolvedThreadIds.length > 0) {
+      reopenThreads(resolvedThreadIds);
+    }
   };
 
   const submitting = createThread.isPending || addReply.isPending;
@@ -292,6 +320,12 @@ export function SuggestionCard({
             )}
           </div>
         )
+      )}
+
+      {undoError && (
+        <p role="alert" className="oa-sug-reply-err">
+          {undoError}
+        </p>
       )}
 
       {(replies.length > 0 || (api.canComment && !resolvedOutcome)) && (
