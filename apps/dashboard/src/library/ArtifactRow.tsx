@@ -1,6 +1,12 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
-import type { ReactNode } from "react";
+import type {
+  DragEvent,
+  KeyboardEvent,
+  MouseEvent,
+  PointerEvent,
+  ReactNode,
+} from "react";
 import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SpaceMarker } from "../spaces/SpaceMarker";
@@ -65,6 +71,18 @@ export function ArtifactRow({
   selecting = false,
   selected = false,
   onToggleSelect,
+  draggable,
+  dragging = false,
+  contextMenuOpen = false,
+  onDragStart,
+  onDragEnd,
+  onContextMenu,
+  onKeyDown,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onClickCapture,
 }: {
   artifact: ArtifactSummary;
   controls?: ReactNode;
@@ -79,14 +97,44 @@ export function ArtifactRow({
   selected?: boolean;
   /** Called when the row/title is clicked while selecting. */
   onToggleSelect?: (range: boolean) => void;
+  /** #4194: drag-and-drop & context menu interaction props (only active when library.dnd_context_menu is ON). */
+  draggable?: boolean;
+  dragging?: boolean;
+  contextMenuOpen?: boolean;
+  onDragStart?: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
+  onContextMenu?: (e: MouseEvent<HTMLElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+  onPointerDown?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerMove?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerUp?: () => void;
+  onPointerCancel?: () => void;
+  onClickCapture?: (e: MouseEvent<HTMLElement>) => void;
 }) {
   const slidesOn = useFlag("slides.enabled");
   const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+  const extraClass =
+    (draggable ? " oa-dnd-draggable" : "") +
+    (dragging ? " oa-dnd-dragging-src" : "") +
+    (contextMenuOpen ? " oa-ctx-target" : "");
   return (
     <article
-      className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}
+      className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}${extraClass}`}
+      data-artifact-id={a.id}
       data-selected={selected ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      data-ctx-open={contextMenuOpen ? "true" : undefined}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onClickCapture={onClickCapture}
     >
       <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
         <FormatIcon format={displayFormat} decorative={isSlides} />

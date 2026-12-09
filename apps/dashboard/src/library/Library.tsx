@@ -31,6 +31,8 @@ import { useFlag } from "../api/useFlag";
 import { useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
+import { FolderChip } from "../folders/FolderChip";
+import { useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { TeamFoldersBanner } from "../folders/TeamFoldersBanner";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -53,6 +55,7 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "./agentCatalog";
+import { folderCanForSpace } from "./ContextMenu";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
@@ -155,7 +158,8 @@ function useConnectionName(via: string | undefined): string | undefined {
 export function Library({ scope }: { scope: Scope }) {
   const me = useMe();
   const { space } = useCurrentSpace();
-  const { spaces, cap } = useHosted();
+  const hosted = useHosted();
+  const { spaces, cap } = hosted;
   const personal = space?.kind === "personal";
   const spaceName = space
     ? personal
@@ -352,6 +356,8 @@ export function Library({ scope }: { scope: Scope }) {
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
   const foldersEnabled = useFlag("folders.enabled");
+  const dndMenuEnabled = useFlag("library.dnd_context_menu");
+  const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
 
   const filtered = Boolean(s.format || agent || agentVia || filter || audience);
@@ -552,21 +558,82 @@ export function Library({ scope }: { scope: Scope }) {
           <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
             Folders
           </h2>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
-            {topFolders.map((f) => (
-              <AppLink
-                key={f.id}
-                href={`/f/${encodeURIComponent(f.id)}`}
-                className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
-              >
-                <FolderIcon
-                  className="size-4 flex-none text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span className="truncate">{f.name}</span>
-              </AppLink>
-            ))}
-          </div>
+          {dndMenuEnabled ? (
+            <ul
+              aria-label="Folders"
+              className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
+            >
+              {topFolders.map((f) => {
+                const effectiveSpaceId =
+                  f.spaceId ??
+                  space?.id ??
+                  hosted.personalSpaceId ??
+                  meId ??
+                  null;
+                const folderCan = folderCanForSpace(
+                  { kind: f.kind, spaceId: effectiveSpaceId ?? undefined },
+                  hosted,
+                  meId,
+                  guest,
+                );
+                const chipSpaceLabel =
+                  space && !personal
+                    ? sharedSpaceName(space.name)
+                    : "My Artifacts";
+                return (
+                  <FolderChip
+                    key={f.id}
+                    folder={f}
+                    spaceId={effectiveSpaceId}
+                    can={folderCan}
+                    readOnlyDrop={!folderCan.move && f.kind === "normal"}
+                    actions={{
+                      onNewSubfolder: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "new",
+                          parentId: f.id,
+                          spaceId: effectiveSpaceId ?? undefined,
+                        }),
+                      onRename: () =>
+                        dnd.openRailFolderDialog({ kind: "rename", folder: f }),
+                      onMove: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "move",
+                          folder: f,
+                          spaceLabel: chipSpaceLabel,
+                        }),
+                      onMerge: () =>
+                        dnd.openRailFolderDialog({
+                          kind: "merge",
+                          folder: f,
+                          spaceLabel: chipSpaceLabel,
+                        }),
+                      onShare: () =>
+                        dnd.openRailFolderDialog({ kind: "share", folder: f }),
+                      onTrash: () =>
+                        dnd.openRailFolderDialog({ kind: "trash", folder: f }),
+                    }}
+                  />
+                );
+              })}
+            </ul>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)]">
+              {topFolders.map((f) => (
+                <AppLink
+                  key={f.id}
+                  href={`/f/${encodeURIComponent(f.id)}`}
+                  className="flex min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card px-[var(--oa-space-3)] py-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-card-foreground no-underline shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)]"
+                >
+                  <FolderIcon
+                    className="size-4 flex-none text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{f.name}</span>
+                </AppLink>
+              ))}
+            </div>
+          )}
           {topFoldersQ.hasNextPage && (
             <Button
               type="button"

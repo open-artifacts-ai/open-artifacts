@@ -28,6 +28,7 @@ import {
   RenameFolderInputSchema,
   type Share,
   type ShareRole,
+  SuggestFolderInputSchema,
   stripNameControls,
   TopFoldersQuerySchema,
   type TrashFolder,
@@ -437,6 +438,17 @@ export function createFolderMock(d: FolderMockDeps) {
         };
         folders.push(f);
         return HttpResponse.json(view(f), { status: 201 });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/suggest",
+      authed(async ({ request }) => {
+        const r = await d.body(request, SuggestFolderInputSchema);
+        if (r.error) return r.error;
+        return HttpResponse.json({
+          suggestions: [],
+          suggestedNewName: null,
+        });
       }),
     ),
     http.get(
