@@ -54,6 +54,10 @@ export function CommentsTabs({
   className?: string;
 }) {
   const docSuggestions = useDocSuggestions();
+  const hasDocSuggestions =
+    docSuggestions !== null &&
+    (docSuggestions.suggestions.length > 0 ||
+      docSuggestions.resolvedSuggestions.length > 0);
   const pairedOpen = docSuggestions
     ? countPairedOpenSuggestionThreads(
         api.threads,
@@ -66,9 +70,9 @@ export function CommentsTabs({
       docSuggestions.suggestions.length
     : api.listedOpen;
   const tabs: { id: CommentsApi["view"]; label: string; n?: number }[] = [];
-  if (api.enabled) {
+  if (api.enabled || hasDocSuggestions) {
     tabs.push({ id: "comments", label: "Comments", n: openCount });
-    if (!api.outsider)
+    if (api.enabled && !api.outsider)
       tabs.push({
         id: "decisions",
         label: "Decisions",

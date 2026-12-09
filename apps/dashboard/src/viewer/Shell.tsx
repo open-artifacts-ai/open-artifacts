@@ -733,6 +733,14 @@ function Viewer({
   inlineEditRef.current = inlineEdit;
   const canInlineEditRef = useRef(canInlineEdit && canDirectInlineFormat);
   canInlineEditRef.current = canInlineEdit && canDirectInlineFormat;
+  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
+  const [resolvedSuggestions, setResolvedSuggestions] = useState<
+    ResolvedSuggestionItem[]
+  >([]);
+  const hasDocSuggestions =
+    isDocEarly &&
+    suggestingOn &&
+    (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const cmt = useCommentsController({
     artifact,
     version,
@@ -754,6 +762,7 @@ function Viewer({
     activeState,
     viewState,
     chatTextState,
+    hasDocSuggestions,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
@@ -780,14 +789,6 @@ function Viewer({
           0,
         ),
   );
-  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
-  const [resolvedSuggestions, setResolvedSuggestions] = useState<
-    ResolvedSuggestionItem[]
-  >([]);
-  const hasDocSuggestions =
-    isDocEarly &&
-    suggestingOn &&
-    (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const commentsOn =
     cmt.chatEnabled ||
     (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
@@ -1201,6 +1202,7 @@ function Viewer({
       setActiveSuggestionKey(
         suggestionKey(id, authorId ?? match?.authorId ?? ""),
       );
+      cmtRef.current.setView("comments");
       openSurface.current();
     },
     [],

@@ -276,7 +276,10 @@ export function useCommentsController({
   activeState,
   viewState,
   chatTextState,
+  hasDocSuggestions = false,
 }: {
+  /** True when doc suggestions keep the Comments pane active even if comments are disabled. */
+  hasDocSuggestions?: boolean;
   /** #4143: suspend text-selection comment triggers while inline editing is active. */
   suspendSelection?: boolean;
   /**
@@ -371,12 +374,15 @@ export function useCommentsController({
   const wantsChat = !isEmbed() && artifact.chat === true;
   const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
   const chatEnabled = wantsChat && !chatIsOff(chatState.error);
+  const hasCommentsPane = enabled || hasDocSuggestions;
   const view =
-    !enabled && chatEnabled
+    !hasCommentsPane && chatEnabled
       ? "chat"
       : selectedView === "chat" && !chatEnabled
         ? "comments"
-        : selectedView;
+        : selectedView === "decisions" && !enabled
+          ? "comments"
+          : selectedView;
   const [openDecision, setOpenDecision] = useState<string | null>(null);
   const decisions = useMemo(() => decisionsOf(all ?? []), [all]);
   const [guestName, setGuestName] = useState("");
