@@ -25,10 +25,18 @@ export interface SourceFileMeta {
 
 export type LoadedSourceFile =
   | { status: "loading" }
-  | { status: "ready"; text: string; baseText: string }
+  | { status: "ready"; text: string; baseText: string; baseDigest?: string }
   | { status: "binary"; reason: string }
   | { status: "too_large"; size: number }
   | { status: "error"; message: string };
+
+export interface EditSourceFlushResult {
+  ok: boolean;
+  /** True if any save has persisted during this Edit Source session (including this flush). */
+  saved: boolean;
+  /** Latest version saved during this Edit Source session, if any. */
+  version?: number;
+}
 
 export interface UseEditSourceOptions {
   artifactId: string;
@@ -36,6 +44,8 @@ export interface UseEditSourceOptions {
   version: number;
   /** Latest known artifact version (for conflict detection). */
   currentVersion: number;
+  /** Entry contentHash (SHA-256 hex) of the loaded version, if known (catches same-version coalesced races). */
+  contentHash?: string | null;
   /** Artifact format eligible for Edit Source. */
   format: "html" | "markdown" | "code" | undefined;
   /** Entry file path from VersionInfo. */
@@ -65,7 +75,7 @@ export interface UseEditSourceReturn {
   /** Edited CSS buffers keyed by normalized relative path, for live HTML bundle preview. */
   editedCssFiles: ReadonlyMap<string, string>;
   onFileChange: (path: string, nextText: string) => void;
-  flush: () => Promise<boolean>;
+  flush: () => Promise<EditSourceFlushResult>;
   retry: () => Promise<void>;
   keepMine: () => Promise<void>;
   reloadLatest: () => void;
@@ -74,6 +84,20 @@ export interface UseEditSourceReturn {
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Encoder = new TextEncoder();
+
+async function sha256Hex(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return undefined;
+  try {
+    const digest = new Uint8Array(
+      await subtle.digest("SHA-256", bytes as BufferSource),
+    );
+    return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return undefined;
+  }
+}
 
 function parseConflictVersion(details: unknown): number | undefined {
   if (!details || typeof details !== "object") return undefined;
@@ -136,6 +160,7 @@ export function useEditSource({
   artifactId,
   version,
   currentVersion,
+  contentHash,
   format,
   entry,
   files: rawFiles,
@@ -159,14 +184,19 @@ export function useEditSource({
   const [error, setError] = useState<InlineEditError | null>(null);
 
   const loadedRef = useRef(loadedMap);
-  loadedRef.current = loadedMap;
   const dirtyRef = useRef<Map<string, string>>(new Map());
+  const inFlightFilesRef = useRef<Map<string, string>>(new Map());
   const sessionIdRef = useRef<string | null>(null);
+  const sessionGenRef = useRef(0);
   const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
+  const expectedContentHashRef = useRef<string | null>(contentHash ?? null);
+  const skipHashCheckRef = useRef(false);
+  const savedInSessionRef = useRef(false);
+  const latestSavedVersionRef = useRef<number | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const inFlightRef = useRef<Promise<boolean> | null>(null);
+  const inFlightRef = useRef<Promise<EditSourceFlushResult> | null>(null);
   const pendingAgainRef = useRef(false);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const onSavedRef = useRef(onSaved);
@@ -174,12 +204,23 @@ export function useEditSource({
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
 
-  // Keep expectedVersion tracking fresh when Edit Source is not active.
+  const updateLoaded = useCallback(
+    (mutate: (next: Map<string, LoadedSourceFile>) => void) => {
+      const next = new Map(loadedRef.current);
+      mutate(next);
+      loadedRef.current = next;
+      setLoadedMap(next);
+    },
+    [],
+  );
+
+  // Keep expectedVersion & expectedContentHash tracking fresh when Edit Source is not active.
   useEffect(() => {
     if (!active) {
       expectedVersionRef.current = Math.max(version, currentVersion);
+      expectedContentHashRef.current = contentHash ?? null;
     }
-  }, [active, version, currentVersion]);
+  }, [active, version, currentVersion, contentHash]);
 
   const cancelAllLoads = useCallback(() => {
     for (const ctrl of abortControllersRef.current.values()) {
@@ -189,18 +230,27 @@ export function useEditSource({
   }, []);
 
   const resetSession = useCallback(() => {
+    sessionGenRef.current += 1;
     clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = undefined;
     cancelAllLoads();
     dirtyRef.current.clear();
+    inFlightFilesRef.current.clear();
+    pendingAgainRef.current = false;
     sessionIdRef.current = null;
     expectedVersionRef.current = Math.max(version, currentVersion);
-    setLoadedMap(new Map());
+    expectedContentHashRef.current = contentHash ?? null;
+    skipHashCheckRef.current = false;
+    savedInSessionRef.current = false;
+    latestSavedVersionRef.current = null;
+    const empty = new Map<string, LoadedSourceFile>();
+    loadedRef.current = empty;
+    setLoadedMap(empty);
     setHasLocalEdits(false);
     setSavedInSession(false);
     setFlushing(false);
     setError(null);
-  }, [cancelAllLoads, version, currentVersion]);
+  }, [cancelAllLoads, version, currentVersion, contentHash]);
 
   // Reset buffers whenever Edit Source closes or switches to a different artifact.
   // biome-ignore lint/correctness/useExhaustiveDependencies: session resets strictly on open/close or artifact switch, not on version bumps from our own autosaves
@@ -211,6 +261,8 @@ export function useEditSource({
     }
     sessionIdRef.current = `ies-${newNonce()}`;
     expectedVersionRef.current = Math.max(version, currentVersion);
+    expectedContentHashRef.current = contentHash ?? null;
+    skipHashCheckRef.current = false;
     setActivePath((prev) =>
       prev && files.some((f) => f.path === prev) ? prev : entryPath,
     );
@@ -241,22 +293,18 @@ export function useEditSource({
       if (!force && existing && existing.status !== "error") return;
 
       if (!meta.editableByMeta) {
-        setLoadedMap((prev) => {
-          const next = new Map(prev);
+        updateLoaded((next) => {
           next.set(path, {
             status: "binary",
             reason: "Binary asset (read-only)",
           });
-          return next;
         });
         return;
       }
 
       if (meta.size > INLINE_EDIT_SOURCE_LIMITS.maxFileBytes) {
-        setLoadedMap((prev) => {
-          const next = new Map(prev);
+        updateLoaded((next) => {
           next.set(path, { status: "too_large", size: meta.size });
-          return next;
         });
         return;
       }
@@ -265,10 +313,8 @@ export function useEditSource({
       const ctrl = new AbortController();
       abortControllersRef.current.set(path, ctrl);
 
-      setLoadedMap((prev) => {
-        const next = new Map(prev);
+      updateLoaded((next) => {
         next.set(path, { status: "loading" });
-        return next;
       });
 
       const fetchVersion = expectedVersionRef.current;
@@ -284,10 +330,8 @@ export function useEditSource({
           if (ctrl.signal.aborted) return;
           const bytes = new Uint8Array(buf);
           if (bytes.byteLength > INLINE_EDIT_SOURCE_LIMITS.maxFileBytes) {
-            setLoadedMap((prev) => {
-              const next = new Map(prev);
+            updateLoaded((next) => {
               next.set(path, { status: "too_large", size: bytes.byteLength });
-              return next;
             });
             return;
           }
@@ -296,43 +340,49 @@ export function useEditSource({
           const head = bytesHead(bytes);
           const binKind = detectBinary(head.head);
           if (binKind) {
-            setLoadedMap((prev) => {
-              const next = new Map(prev);
+            updateLoaded((next) => {
               next.set(path, {
                 status: "binary",
                 reason: `This file is ${binKind} (read-only)`,
               });
-              return next;
             });
             return;
           }
           if (!isUtf8Text(bytes, false)) {
-            setLoadedMap((prev) => {
-              const next = new Map(prev);
+            updateLoaded((next) => {
               next.set(path, {
                 status: "binary",
                 reason: "Non-UTF-8 binary file (read-only)",
               });
-              return next;
             });
             return;
           }
 
           const text = utf8Decoder.decode(bytes);
-          setLoadedMap((prev) => {
-            const next = new Map(prev);
-            next.set(path, { status: "ready", text, baseText: text });
-            return next;
+          const baseDigest = await sha256Hex(bytes);
+          if (ctrl.signal.aborted) return;
+          if (
+            path === entryPath &&
+            baseDigest &&
+            !expectedContentHashRef.current
+          ) {
+            expectedContentHashRef.current = baseDigest;
+          }
+          updateLoaded((next) => {
+            next.set(path, {
+              status: "ready",
+              text,
+              baseText: text,
+              ...(baseDigest ? { baseDigest } : {}),
+            });
           });
         })
         .catch((err: unknown) => {
           if (ctrl.signal.aborted) return;
           const message =
             err instanceof Error ? err.message : `Couldn't load ${path}`;
-          setLoadedMap((prev) => {
-            const next = new Map(prev);
+          updateLoaded((next) => {
             next.set(path, { status: "error", message });
-            return next;
           });
         })
         .finally(() => {
@@ -341,7 +391,7 @@ export function useEditSource({
           }
         });
     },
-    [active, artifactId, files],
+    [active, artifactId, entryPath, files, updateLoaded],
   );
 
   // Load the active file (and entry file for live HTML/Markdown preview) whenever activePath changes.
@@ -359,50 +409,118 @@ export function useEditSource({
 
     if (dirtyRef.current.size === 0) return true;
 
+    const gen = sessionGenRef.current;
+    const skipHash = skipHashCheckRef.current;
     const batch = Array.from(dirtyRef.current.entries()).map(
-      ([path, content]) => ({ path, content }),
+      ([path, content]) => {
+        const cur = loadedRef.current.get(path);
+        const expectedDigest =
+          !skipHash && cur?.status === "ready" ? cur.baseDigest : undefined;
+        return {
+          path,
+          content,
+          ...(expectedDigest ? { expectedDigest } : {}),
+        };
+      },
     );
     const sessionId = sessionIdRef.current ?? `ies-${newNonce()}`;
     sessionIdRef.current = sessionId;
 
+    inFlightFilesRef.current.clear();
+    for (const f of batch) {
+      inFlightFilesRef.current.set(f.path, f.content);
+    }
+
     setFlushing(true);
     try {
+      const payload: {
+        editSessionId: string;
+        expectedVersion: number;
+        expectedContentHash?: string;
+        files: Array<{
+          path: string;
+          content: string;
+          expectedDigest?: string;
+        }>;
+      } = {
+        editSessionId: sessionId,
+        expectedVersion: expectedVersionRef.current,
+        files: batch,
+      };
+      if (!skipHash && expectedContentHashRef.current) {
+        payload.expectedContentHash = expectedContentHashRef.current;
+      }
+
       const res = await api.send(
         "POST",
         R.inlineEditSource(artifactId),
-        {
-          editSessionId: sessionId,
-          expectedVersion: expectedVersionRef.current,
-          files: batch,
-        },
+        payload,
         InlineEditSourceResultSchema,
       );
 
+      if (sessionGenRef.current !== gen) return true;
+
+      inFlightFilesRef.current.clear();
       expectedVersionRef.current = res.version;
+      expectedContentHashRef.current = res.contentHash;
+      skipHashCheckRef.current = false;
+      savedInSessionRef.current = true;
+      latestSavedVersionRef.current = res.version;
       setSavedInSession(true);
       setError(null);
 
-      // Update baseText for each saved file; keep dirty if edited again while in flight.
+      // Compute fallback per-file digests when server response omitted fileDigests (e.g. mocks).
+      const savedDigests = new Map<string, string | undefined>();
+      for (const f of batch) {
+        const serverDigest = res.fileDigests?.[f.path];
+        if (serverDigest) {
+          savedDigests.set(f.path, serverDigest);
+        } else {
+          savedDigests.set(
+            f.path,
+            await sha256Hex(utf8Encoder.encode(f.content)),
+          );
+        }
+      }
+      if (sessionGenRef.current !== gen) return true;
+
+      // Synchronously update baseText/baseDigest and reconcile dirtyRef so edits or
+      // undos performed while this save was in flight are preserved for a follow-up flush.
       const savedByPath = new Map(batch.map((f) => [f.path, f.content]));
-      setLoadedMap((prev) => {
-        const next = new Map(prev);
+      updateLoaded((next) => {
         for (const [p, savedText] of savedByPath) {
           const cur = next.get(p);
+          const nextDigest = savedDigests.get(p);
           if (cur && cur.status === "ready") {
-            next.set(p, { ...cur, baseText: savedText });
+            next.set(p, {
+              ...cur,
+              baseText: savedText,
+              ...(nextDigest ? { baseDigest: nextDigest } : {}),
+            });
             if (cur.text === savedText) {
               dirtyRef.current.delete(p);
+            } else {
+              dirtyRef.current.set(p, cur.text);
             }
           } else if (dirtyRef.current.get(p) === savedText) {
             dirtyRef.current.delete(p);
           }
         }
-        return next;
       });
 
       onSavedRef.current?.(res);
       return true;
     } catch (err) {
+      if (sessionGenRef.current !== gen) return false;
+      inFlightFilesRef.current.clear();
+      // If the user undid a file back to the unchanged server baseline while this failed
+      // request was in flight, prune the no-op dirty entry now that nothing is in flight.
+      for (const f of batch) {
+        const cur = loadedRef.current.get(f.path);
+        if (cur && cur.status === "ready" && cur.text === cur.baseText) {
+          dirtyRef.current.delete(f.path);
+        }
+      }
       if (
         err instanceof ApiClientError &&
         (err.status === 409 || err.code === "version_conflict")
@@ -426,25 +544,63 @@ export function useEditSource({
       setError({ kind: "error", message: msg });
       return false;
     } finally {
-      setFlushing(false);
+      if (sessionGenRef.current === gen) {
+        inFlightFilesRef.current.clear();
+        setFlushing(false);
+      }
     }
-  }, [artifactId]);
+  }, [artifactId, updateLoaded]);
 
-  const flush = useCallback(async (): Promise<boolean> => {
+  const flushRef = useRef<() => Promise<EditSourceFlushResult>>(async () => ({
+    ok: true,
+    saved: false,
+  }));
+
+  const scheduleAutosave = useCallback(() => {
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = undefined;
+      void flushRef.current();
+    }, INLINE_EDIT_DEBOUNCE_MS);
+  }, []);
+
+  const flush = useCallback(async (): Promise<EditSourceFlushResult> => {
     if (inFlightRef.current) {
       pendingAgainRef.current = true;
-      const prevOk = await inFlightRef.current;
-      if (!prevOk) return false;
-      if (dirtyRef.current.size === 0) return true;
+      const prev = await inFlightRef.current;
+      if (!prev.ok) return prev;
+      if (dirtyRef.current.size === 0) {
+        return {
+          ok: true,
+          saved: savedInSessionRef.current,
+          ...(latestSavedVersionRef.current !== null
+            ? { version: latestSavedVersionRef.current }
+            : {}),
+        };
+      }
+      return flush();
     }
-    const run = (async () => {
+    const run = (async (): Promise<EditSourceFlushResult> => {
       let ok = await flushOnce();
       while (ok && pendingAgainRef.current && dirtyRef.current.size > 0) {
         pendingAgainRef.current = false;
         ok = await flushOnce();
       }
       pendingAgainRef.current = false;
-      return ok;
+      if (
+        ok &&
+        dirtyRef.current.size > 0 &&
+        debounceTimerRef.current === undefined
+      ) {
+        scheduleAutosave();
+      }
+      return {
+        ok,
+        saved: savedInSessionRef.current,
+        ...(latestSavedVersionRef.current !== null
+          ? { version: latestSavedVersionRef.current }
+          : {}),
+      };
     })();
     inFlightRef.current = run;
     try {
@@ -454,15 +610,9 @@ export function useEditSource({
         inFlightRef.current = null;
       }
     }
-  }, [flushOnce]);
+  }, [flushOnce, scheduleAutosave]);
 
-  const scheduleAutosave = useCallback(() => {
-    clearTimeout(debounceTimerRef.current);
-    debounceTimerRef.current = setTimeout(() => {
-      debounceTimerRef.current = undefined;
-      void flush();
-    }, INLINE_EDIT_DEBOUNCE_MS);
-  }, [flush]);
+  flushRef.current = flush;
 
   const onFileChange = useCallback(
     (path: string, nextText: string) => {
@@ -471,19 +621,20 @@ export function useEditSource({
       if (cur.text === nextText) return;
 
       setHasLocalEdits(true);
-      if (nextText === cur.baseText) {
+      const isInFlight = inFlightFilesRef.current.has(path);
+      if (!isInFlight && nextText === cur.baseText) {
         dirtyRef.current.delete(path);
       } else {
+        // Keep the file queued even when undoing back to pre-flight baseText so a
+        // follow-up save persists the undo once the in-flight save commits.
         dirtyRef.current.set(path, nextText);
       }
 
-      setLoadedMap((prev) => {
-        const next = new Map(prev);
+      updateLoaded((next) => {
         const item = next.get(path);
         if (item && item.status === "ready") {
           next.set(path, { ...item, text: nextText });
         }
-        return next;
       });
 
       setError((prev) => (prev?.kind === "error" ? null : prev));
@@ -495,7 +646,7 @@ export function useEditSource({
         debounceTimerRef.current = undefined;
       }
     },
-    [scheduleAutosave],
+    [scheduleAutosave, updateLoaded],
   );
 
   const retry = useCallback(async () => {
@@ -504,10 +655,14 @@ export function useEditSource({
   }, [flush]);
 
   const keepMine = useCallback(async () => {
-    if (error?.kind === "conflict" && error.currentVersion !== undefined) {
-      expectedVersionRef.current = error.currentVersion;
-      // Start a fresh session ID so we allocate vN+1 cleanly instead of coalescing onto the external version.
+    if (error?.kind === "conflict") {
+      if (error.currentVersion !== undefined) {
+        expectedVersionRef.current = error.currentVersion;
+      }
+      // Start a fresh session ID so we allocate vN+1 cleanly instead of coalescing
+      // onto the external version, and bypass stale hash guards for this explicit overwrite.
       sessionIdRef.current = `ies-${newNonce()}`;
+      skipHashCheckRef.current = true;
     }
     setError(null);
     await flush();

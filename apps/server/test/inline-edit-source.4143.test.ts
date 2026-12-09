@@ -733,4 +733,257 @@ describe("inline edit source escape hatch (#4143 slice 4)", () => {
     ).text();
     expect(v3Content).toBe("<h1>Human v3</h1>");
   });
+
+  it("rejects source save with 409 when a concurrent same-version coalesced visual or source edit changed expectedContentHash / expectedDigest", async () => {
+    const id = await publishBundle();
+    await shareAllRoles(id);
+
+    // 1. Visual inline edit allocates v2 (H2a)
+    const visSess = "ie-visual-race-1";
+    const vis1Res = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: visSess,
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "element_path", path: "h1" },
+            beforeText: "Hello",
+            afterText: "Visual First",
+          },
+        ],
+      },
+    });
+    expect(vis1Res.status).toBe(201);
+    const vis1 = (await vis1Res.json()) as {
+      version: number;
+      contentHash: string;
+    };
+    expect(vis1.version).toBe(2);
+
+    // Source editor loads v2 at contentHash = vis1.contentHash.
+    // Meanwhile, visual editor coalesces another edit into the SAME version 2 (H2b).
+    const vis2Res = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: visSess,
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "element_path", path: "h1" },
+            beforeText: "Visual First",
+            afterText: "Visual Coalesced",
+          },
+        ],
+      },
+    });
+    expect(vis2Res.status).toBe(200);
+    const vis2 = (await vis2Res.json()) as {
+      version: number;
+      coalesced: boolean;
+      contentHash: string;
+    };
+    expect(vis2.version).toBe(2);
+    expect(vis2.coalesced).toBe(true);
+    expect(vis2.contentHash).not.toBe(vis1.contentHash);
+
+    // 2. Source editor tries to save with expectedVersion=2 + stale expectedContentHash=vis1.contentHash -> 409!
+    const staleEntryRes = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      editor.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "ies-race-stale-entry",
+          expectedVersion: 2,
+          expectedContentHash: vis1.contentHash,
+          files: [
+            {
+              path: "index.html",
+              content:
+                "<!doctype html><html><body><h1>Stale Source</h1></body></html>",
+              expectedDigest: vis1.contentHash,
+            },
+          ],
+        },
+      },
+    );
+    expect(staleEntryRes.status).toBe(409);
+    const staleBody = (await staleEntryRes.json()) as {
+      error: { code: string; details: { currentVersion: number } };
+    };
+    expect(staleBody.error.code).toBe("version_conflict");
+    expect(staleBody.error.details.currentVersion).toBe(2);
+
+    // Visual coalesced edit MUST still be intact!
+    const liveHtml = await (
+      await sendReq(ON_ENV, R.versionFile(id, 2, "index.html"), owner.cookie)
+    ).text();
+    expect(liveHtml).toContain("Visual Coalesced");
+
+    // 3. With fresh expectedContentHash=vis2.contentHash, source save succeeds and returns fileDigests
+    const srcSess = "ies-race-css-1";
+    const cssSave1Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: srcSess,
+          expectedVersion: 2,
+          expectedContentHash: vis2.contentHash,
+          files: [{ path: "styles.css", content: "h1 { color: teal; }" }],
+        },
+      },
+    );
+    expect(cssSave1Res.status).toBe(201);
+    const cssSave1 = InlineEditSourceResultSchema.parse(
+      await cssSave1Res.json(),
+    );
+    expect(cssSave1.version).toBe(3);
+    expect(cssSave1.contentHash).toBe(vis2.contentHash);
+    const cssDigest1 = cssSave1.fileDigests?.["styles.css"];
+    expect(cssDigest1).toBeTruthy();
+
+    // Coalesce a second styles.css edit into v3 (changes styles.css digest while entry digest stays vis2.contentHash)
+    const cssSave2Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: srcSess,
+          expectedVersion: 3,
+          expectedContentHash: cssSave1.contentHash,
+          files: [
+            {
+              path: "styles.css",
+              content: "h1 { color: purple; }",
+              expectedDigest: cssDigest1,
+            },
+          ],
+        },
+      },
+    );
+    expect(cssSave2Res.status).toBe(200);
+    const cssSave2 = InlineEditSourceResultSchema.parse(
+      await cssSave2Res.json(),
+    );
+    expect(cssSave2.coalesced).toBe(true);
+    expect(cssSave2.fileDigests?.["styles.css"]).not.toBe(cssDigest1);
+
+    // Concurrent editor saving styles.css with stale expectedDigest=cssDigest1 -> 409!
+    const staleCssRes = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      editor.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "ies-race-css-stale",
+          expectedVersion: 3,
+          expectedContentHash: cssSave1.contentHash,
+          files: [
+            {
+              path: "styles.css",
+              content: "h1 { color: orange; }",
+              expectedDigest: cssDigest1,
+            },
+          ],
+        },
+      },
+    );
+    expect(staleCssRes.status).toBe(409);
+    const liveCss = await (
+      await sendReq(ON_ENV, R.versionFile(id, 3, "styles.css"), owner.cookie)
+    ).text();
+    expect(liveCss).toBe("h1 { color: purple; }");
+  });
+
+  it("validates FULL existing file bytes beyond 8 KiB and rejects late NUL or invalid UTF-8 bytes", async () => {
+    const id = await publishBundle();
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!row) throw new Error("missing v1 manifest");
+    const manifest = JSON.parse(row.manifest) as Array<{
+      path: string;
+      key: string;
+      size: number;
+      contentType: string;
+      digest?: string;
+    }>;
+    const cssEntry = manifest.find((m) => m.path === "styles.css");
+    if (!cssEntry) throw new Error("missing styles.css entry");
+
+    // 1. Overwrite R2 bytes of styles.css with 10 KiB (> 8 KiB SNIFF_BYTES) valid ASCII followed by a late NUL byte.
+    const prefix = new TextEncoder().encode("/* clean */\n".repeat(900));
+    expect(prefix.byteLength).toBeGreaterThan(8192);
+    const lateNulBytes = new Uint8Array(prefix.byteLength + 4);
+    lateNulBytes.set(prefix, 0);
+    lateNulBytes.set([0x00, 0x61, 0x62, 0x0a], prefix.byteLength);
+    await env.FILES.put(cssEntry.key, lateNulBytes, {
+      httpMetadata: { contentType: "text/css; charset=utf-8" },
+    });
+    cssEntry.size = lateNulBytes.byteLength;
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 1",
+    )
+      .bind(JSON.stringify(manifest), id)
+      .run();
+
+    const nulRes = await sendReq(ON_ENV, R.inlineEditSource(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "ies-late-nul-1",
+        expectedVersion: 1,
+        files: [{ path: "styles.css", content: "body { color: black; }" }],
+      },
+    });
+    expect(nulRes.status).toBe(400);
+    const nulBody = (await nulRes.json()) as {
+      error: { code: string; details?: { reason?: string } };
+    };
+    expect(nulBody.error.code).toBe("binary_entry");
+    expect(nulBody.error.details?.reason).toBe("not_text");
+
+    // 2. Overwrite R2 bytes of styles.css with > 8 KiB valid ASCII followed by invalid UTF-8 bytes (0xff, 0xfe).
+    const lateBadUtf8 = new Uint8Array(prefix.byteLength + 3);
+    lateBadUtf8.set(prefix, 0);
+    lateBadUtf8.set([0xff, 0xfe, 0x0a], prefix.byteLength);
+    await env.FILES.put(cssEntry.key, lateBadUtf8, {
+      httpMetadata: { contentType: "text/css; charset=utf-8" },
+    });
+    cssEntry.size = lateBadUtf8.byteLength;
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 1",
+    )
+      .bind(JSON.stringify(manifest), id)
+      .run();
+
+    const badUtf8Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "ies-late-utf8-1",
+          expectedVersion: 1,
+          files: [{ path: "styles.css", content: "body { color: green; }" }],
+        },
+      },
+    );
+    expect(badUtf8Res.status).toBe(400);
+    const badUtf8Body = (await badUtf8Res.json()) as {
+      error: { code: string; details?: { reason?: string } };
+    };
+    expect(badUtf8Body.error.code).toBe("binary_entry");
+    expect(badUtf8Body.error.details?.reason).toBe("not_text");
+  });
 });

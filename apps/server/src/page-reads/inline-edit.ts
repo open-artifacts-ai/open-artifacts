@@ -19,7 +19,6 @@ import {
   type Member,
   newId,
   normalizePath,
-  SNIFF_BYTES,
   textHead,
   viewerPath,
 } from "@oa/shared";
@@ -40,6 +39,7 @@ import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import {
+  INLINE_EDIT_CONTENT_HASH_HEADER,
   INLINE_EDIT_USER_HEADER,
   INLINE_EDIT_VERSION_HEADER,
 } from "../inline-edit/room.js";
@@ -584,6 +584,21 @@ export async function connectInlineEditRoom(
   const id = pageOf(proof, "view");
   const displayName = editorDisplayName(user);
   const initials = editorInitials(displayName);
+  let currentContentHash: string | null = null;
+  try {
+    const row = await env.DB.prepare(
+      "select entry, manifest from versions where artifact_id = ?1 and version = ?2",
+    )
+      .bind(id, proof.artifact.currentVersion)
+      .first<{ entry: string; manifest: string }>();
+    if (row) {
+      const entries = JSON.parse(row.manifest) as ManifestEntry[];
+      currentContentHash =
+        entries.find((e) => e.path === row.entry)?.digest ?? null;
+    }
+  } catch {
+    // Non-fatal: room still works with version-based checks if digest lookup fails.
+  }
   const { ACTOR_HEADER, AUTHZ_AT_HEADER, runtimeStub } = await import(
     "../runtime/do.js"
   );
@@ -598,6 +613,9 @@ export async function connectInlineEditRoom(
         displayName,
         initials,
       }),
+      ...(currentContentHash
+        ? { [INLINE_EDIT_CONTENT_HASH_HEADER]: currentContentHash }
+        : {}),
     },
   });
 }
@@ -957,7 +975,11 @@ export async function applyInlineEdit(
       // Opportunistically sweep expired unreferenced keys past the grace window.
       await later(ctx, sweepSupersededInlineEditKeys(env, now));
       // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
-      const ev = versionEvent(user, null, now);
+      const ev = {
+        ...versionEvent(user, null, now),
+        contentHash,
+        coalesced: true,
+      };
       if (onCommitted) {
         await onCommitted(coalescedVersion, ev);
       } else {
@@ -1132,7 +1154,11 @@ export async function applyInlineEdit(
   }
 
   // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
-  const ev = versionEvent(user, null, now);
+  const ev = {
+    ...versionEvent(user, null, now),
+    contentHash,
+    coalesced: false,
+  };
   if (onCommitted) {
     await onCommitted(newVersion, ev);
   } else {
@@ -1182,6 +1208,7 @@ export async function applyInlineEditSource(
     path: string;
     content: string;
     bytes: Uint8Array;
+    expectedDigest?: string;
   }> = [];
   let totalEditBytes = 0;
 
@@ -1243,7 +1270,14 @@ export async function applyInlineEditSource(
         { path: norm.path, reason: "not_text" },
       );
     }
-    normalizedFiles.push({ path: norm.path, content: file.content, bytes });
+    normalizedFiles.push({
+      path: norm.path,
+      content: file.content,
+      bytes,
+      ...(file.expectedDigest !== undefined
+        ? { expectedDigest: file.expectedDigest }
+        : {}),
+    });
   }
 
   const expected = input.expectedVersion;
@@ -1284,6 +1318,26 @@ export async function applyInlineEditSource(
 
   const entries = JSON.parse(cur.manifest) as ManifestEntry[];
   const byPath = new Map(entries.map((m) => [m.path, m]));
+  const entryExisting = byPath.get(cur.entry);
+  let liveEntryDigest: string | null = entryExisting?.digest ?? null;
+
+  // Verify expectedContentHash against the live entry digest BEFORE writing R2 so a
+  // concurrent same-version coalesced visual or source save is never silently overwritten.
+  if (input.expectedContentHash !== undefined) {
+    if (!liveEntryDigest && entryExisting) {
+      const entryObj = await env.FILES.get(entryExisting.key);
+      if (entryObj) {
+        const entryBuf = new Uint8Array(await entryObj.arrayBuffer());
+        liveEntryDigest = await sha256Hex(entryBuf);
+      }
+    }
+    if (
+      liveEntryDigest === null ||
+      liveEntryDigest !== input.expectedContentHash
+    ) {
+      throw versionConflict(a.currentVersion, expected);
+    }
+  }
 
   // Verify every targeted file exists in the current bundle and is UTF-8 text (never binary).
   const staged = new Map<
@@ -1322,27 +1376,43 @@ export async function applyInlineEditSource(
       );
     }
 
-    // Authoritative sniff on the existing R2 bytes so binary files with text extensions stay locked.
-    const existingObj = await env.FILES.get(existing.key, {
-      range: { offset: 0, length: SNIFF_BYTES },
-    });
+    // Authoritative full-file UTF-8 / binary validation on the existing R2 bytes
+    // (not just the first 8 KiB) so text-labelled files with late NUL/non-UTF-8 bytes stay locked.
+    const existingObj = await env.FILES.get(existing.key);
     if (!existingObj) {
       throw new ApiError(
         "internal",
         `File "${existing.path}" is missing from storage.`,
       );
     }
-    const existingHead = new Uint8Array(await existingObj.arrayBuffer());
-    const existingTruncated = existing.size > existingHead.byteLength;
+    const existingBytes = new Uint8Array(await existingObj.arrayBuffer());
+    if (existingBytes.byteLength > EDIT_MAX_BYTES) {
+      throw new ApiError(
+        "too_large",
+        `"${existing.path}" exceeds the ${EDIT_MAX_BYTES}-byte source edit limit.`,
+        { path: existing.path, reason: "too_large" },
+      );
+    }
+    const existingHead = bytesHead(existingBytes).head;
     if (
       detectBinary(existingHead) !== null ||
-      !isUtf8Text(existingHead, existingTruncated)
+      !isUtf8Text(existingBytes, false)
     ) {
       throw new ApiError(
         "binary_entry",
         `"${existing.path}" contains binary or non-UTF-8 bytes and cannot be edited as text.`,
         { path: existing.path, reason: "not_text" },
       );
+    }
+
+    // Compare per-file expectedDigest (when supplied) against the live file bytes so
+    // concurrent same-version coalesced edits on non-entry bundle files also trigger 409.
+    if (file.expectedDigest !== undefined) {
+      const liveFileDigest =
+        existing.digest ?? (await sha256Hex(existingBytes));
+      if (liveFileDigest !== file.expectedDigest) {
+        throw versionConflict(a.currentVersion, expected);
+      }
     }
 
     if (existing.path === cur.entry) {
@@ -1455,7 +1525,12 @@ export async function applyInlineEditSource(
   const entryStaged = staged.get(cur.entry);
   const contentHash =
     entryStaged?.digest ??
+    liveEntryDigest ??
     (await sha256Hex(utf8Encoder.encode(newManifestJson)));
+  const fileDigests: Record<string, string> = {};
+  for (const [p, item] of staged) {
+    fileDigests[p] = item.digest;
+  }
   const updatedFiles = normalizedFiles.map((f) => f.path);
   const message = input.message ?? null;
   const language =
@@ -1564,7 +1639,11 @@ export async function applyInlineEditSource(
 
     if (coalescedVersion === expected) {
       await later(ctx, sweepSupersededInlineEditKeys(env, now));
-      const ev = versionEvent(user, null, now);
+      const ev = {
+        ...versionEvent(user, null, now),
+        contentHash,
+        coalesced: true,
+      };
       await later(ctx, enqueueIndex(env, id, coalescedVersion, true, ev));
       return {
         id,
@@ -1574,6 +1653,7 @@ export async function applyInlineEditSource(
         editSessionId: input.editSessionId,
         contentHash,
         updatedFiles,
+        fileDigests,
         url: appOrigin(env) + viewerPath(id),
       };
     }
@@ -1706,7 +1786,11 @@ export async function applyInlineEditSource(
     throw versionConflict(row.v, expected);
   }
 
-  const ev = versionEvent(user, null, now);
+  const ev = {
+    ...versionEvent(user, null, now),
+    contentHash,
+    coalesced: false,
+  };
   await later(ctx, enqueueIndex(env, id, newVersion, true, ev));
 
   return {
@@ -1717,6 +1801,7 @@ export async function applyInlineEditSource(
     editSessionId: input.editSessionId,
     contentHash,
     updatedFiles,
+    fileDigests,
     url: appOrigin(env) + viewerPath(id),
   };
 }

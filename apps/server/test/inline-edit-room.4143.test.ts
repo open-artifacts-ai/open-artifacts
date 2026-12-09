@@ -19,6 +19,7 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
+  INLINE_EDIT_CONTENT_HASH_HEADER,
   INLINE_EDIT_TAG,
   INLINE_EDIT_USER_HEADER,
   INLINE_EDIT_VERSION_HEADER,
@@ -2853,5 +2854,137 @@ ${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")
     ]);
 
     sock.close();
+  });
+
+  it("notifies open InlineEditRoom editors on same-version coalesced source saves and resets cleanly on hash-upgraded reconnect", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    const nowMs = 5_000_000;
+
+    const mockCtx = {
+      acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+        let attachment: unknown = null;
+        Object.defineProperty(ws, "serializeAttachment", {
+          configurable: true,
+          value: (v: unknown) => {
+            attachment = v;
+          },
+        });
+        Object.defineProperty(ws, "deserializeAttachment", {
+          configurable: true,
+          value: () => attachment,
+        });
+        ws.accept();
+        accepted.push({ ws, tags });
+      },
+      getWebSockets(tag?: string) {
+        return accepted
+          .filter((entry) => !tag || entry.tags.includes(tag))
+          .map((entry) => entry.ws);
+      },
+      storage: {
+        kv: {
+          get: <T>(k: string) => kv.get(k) as T | undefined,
+          put: (k: string, v: unknown) => {
+            kv.set(k, v);
+          },
+          delete: (k: string) => kv.delete(k),
+        },
+      },
+    } as unknown as DurableObjectState;
+
+    const host: InlineEditRoomHost = {
+      ctx: mockCtx,
+      artifactId: () => "art-same-ver-coalesce",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async () => {
+        throw new Error("persist not expected");
+      },
+    };
+
+    const room = new InlineEditRoom(host);
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+
+    // 1. Visual editor connects to InlineEditRoom at v2 with contentHash = hashA
+    const resA = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "2",
+          [INLINE_EDIT_CONTENT_HASH_HEADER]: hashA,
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-vis",
+            displayName: "Visual Editor",
+            initials: "VE",
+          }),
+        },
+      }),
+      "u:u-vis",
+      "u-vis",
+      nowMs,
+      true,
+    );
+    expect(resA.status).toBe(101);
+    const sockA = wrapSocket(
+      (resA as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const helloA = await sockA.waitFor("hello");
+    expect(helloA.baseVersion).toBe(2);
+
+    // 2. Room's own internal flush notification (fromInlineEditRoom: true) MUST NOT trigger conflict
+    room.onExternalVersion(2, {
+      contentHash: hashA,
+      coalesced: true,
+      fromInlineEditRoom: true,
+    });
+    expect(sockA.frames.filter((f) => f.type === "conflict")).toHaveLength(0);
+
+    // 3. External same-version coalesced source save changes v2 contentHash to hashB -> MUST broadcast conflict!
+    room.onExternalVersion(2, {
+      contentHash: hashB,
+      coalesced: true,
+    });
+    const conflict = await sockA.waitFor("conflict");
+    expect(conflict.currentVersion).toBe(2);
+    expect(conflict.message).toMatch(/v2/i);
+
+    // 4. Reloaded visual editor reconnects at v2 with the new contentHash = hashB ->
+    //    conflicted room cleanly resets so the reloaded editor starts without stale conflict!
+    const resB = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "2",
+          [INLINE_EDIT_CONTENT_HASH_HEADER]: hashB,
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-vis2",
+            displayName: "Reloaded Editor",
+            initials: "RE",
+          }),
+        },
+      }),
+      "u:u-vis2",
+      "u-vis2",
+      nowMs,
+      true,
+    );
+    expect(resB.status).toBe(101);
+    const sockB = wrapSocket(
+      (resB as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const helloB = await sockB.waitFor("hello");
+    expect(helloB.baseVersion).toBe(2);
+    expect(sockB.frames.filter((f) => f.type === "conflict")).toHaveLength(0);
+    const resetA = await sockA.waitFor("reset");
+    expect(resetA.baseVersion).toBe(2);
+
+    sockA.close();
+    sockB.close();
   });
 });

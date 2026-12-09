@@ -602,6 +602,8 @@ export function isSourceEditableMetadata(
 export const InlineEditSourceFileSchema = z.strictObject({
   path: z.string().min(1).max(LIMITS.pathMaxChars),
   content: z.string().refine(noNul, "Source file must not contain NUL bytes"),
+  /** Optional SHA-256 hex digest of this file when loaded; catches concurrent same-version coalesced edits. */
+  expectedDigest: z.string().min(1).max(128).optional(),
 });
 export type InlineEditSourceFile = z.infer<typeof InlineEditSourceFileSchema>;
 
@@ -609,6 +611,8 @@ export type InlineEditSourceFile = z.infer<typeof InlineEditSourceFileSchema>;
 export const InlineEditSourceInputSchema = z.strictObject({
   editSessionId: InlineEditSessionIdSchema,
   expectedVersion: z.number().int().min(1),
+  /** Optional entry contentHash (SHA-256 hex) observed when source was loaded; catches concurrent coalesced saves at the same version. */
+  expectedContentHash: z.string().min(1).max(128).optional(),
   files: z
     .array(InlineEditSourceFileSchema)
     .min(1)
@@ -631,6 +635,8 @@ export const InlineEditSourceResultSchema = z.object({
   editSessionId: InlineEditSessionIdSchema,
   contentHash: z.string().min(1),
   updatedFiles: z.array(z.string()).min(1),
+  /** Per-file SHA-256 hex digests for every file written by this save, used to advance client conflict guards. */
+  fileDigests: z.record(z.string(), z.string().min(1)).optional(),
   url: z.string(),
 });
 export type InlineEditSourceResult = z.infer<

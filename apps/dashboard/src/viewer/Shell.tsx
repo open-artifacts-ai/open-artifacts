@@ -7,6 +7,7 @@ import {
   isExpiredMessage,
   type Me,
   onPrintShortcut,
+  R,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -660,6 +661,7 @@ function Viewer({
     artifactId: artifact.id,
     version: effectiveVersion,
     currentVersion: effectiveLatest,
+    contentHash: versionInfo?.contentHash ?? null,
     format: canSourceFormat ? fmt : undefined,
     entry: versionInfo?.entry,
     files: versionInfo?.files,
@@ -1632,15 +1634,15 @@ function Viewer({
       }
     : undefined;
   const exitSourceMode = async (enterInlineAfter = false) => {
-    const ok = await sourceEdit.flush();
+    const { ok, saved, version: savedVer } = await sourceEdit.flush();
     if (!ok) return;
-    const saved = sourceEdit.savedInSession;
     setSourceMode(false);
     if (saved) {
+      const nextVer = Math.max(effectiveVersion, savedVer ?? version);
       void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
       void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
-      if (effectiveVersion > version && onInlineReloadLatest) {
-        inlineReloadRef.current(effectiveVersion);
+      if (nextVer > version && onInlineReloadLatest) {
+        inlineReloadRef.current(nextVer);
       } else {
         reloadWith(true);
       }
@@ -2017,6 +2019,10 @@ function Viewer({
                       format={fmt}
                       theme={theme}
                       contentUrl={url}
+                      sandboxAttr={SANDBOX}
+                      getFileUrl={(p) =>
+                        R.versionFile(artifact.id, effectiveVersion, p)
+                      }
                       files={sourceEdit.files}
                       activePath={sourceEdit.activePath}
                       loadedByPath={sourceEdit.loadedByPath}

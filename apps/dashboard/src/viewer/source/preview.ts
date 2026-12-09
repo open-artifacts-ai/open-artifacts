@@ -86,7 +86,8 @@ export function buildHtmlPreviewDoc(
   if (extraStyles.length === 0) return html;
   const block = extraStyles.join("\n");
   if (/<\/head>/i.test(html)) {
-    return html.replace(/<\/head>/i, `${block}\n</head>`);
+    // Use a callback function so `$&`, `` $` ``, `$'` in user CSS cannot expand surrounding HTML.
+    return html.replace(/<\/head>/i, (headClose) => `${block}\n${headClose}`);
   }
   return `${block}\n${html}`;
 }
@@ -115,12 +116,24 @@ function renderInlineMarkdown(raw: string): string {
     },
   );
 
-  // Bold, italic, strikethrough
-  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-  text = text.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  text = text.replace(/_([^_]+)_/g, "<em>$1</em>");
-  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  // Bold, italic, strikethrough (callbacks avoid replacement-string `$` interpolation)
+  text = text.replace(
+    /\*\*([^*]+)\*\*/g,
+    (_m, inner: string) => `<strong>${inner}</strong>`,
+  );
+  text = text.replace(
+    /__([^_]+)__/g,
+    (_m, inner: string) => `<strong>${inner}</strong>`,
+  );
+  text = text.replace(
+    /\*([^*]+)\*/g,
+    (_m, inner: string) => `<em>${inner}</em>`,
+  );
+  text = text.replace(/_([^_]+)_/g, (_m, inner: string) => `<em>${inner}</em>`);
+  text = text.replace(
+    /~~([^~]+)~~/g,
+    (_m, inner: string) => `<del>${inner}</del>`,
+  );
 
   // Restore inline code spans
   text = text.replace(
@@ -138,7 +151,9 @@ export function buildMarkdownPreviewDoc(
   markdown: string,
   theme: "light" | "dark",
 ): string {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  // Normalize CR/CRLF and Unicode line/paragraph separators (U+2028/U+2029) so
+  // JS `.` regexes never fail on an unsplit line containing Unicode line breaks.
+  const lines = markdown.replace(/\r\n?|\u2028|\u2029/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
 
@@ -160,6 +175,7 @@ export function buildMarkdownPreviewDoc(
   }
 
   while (i < lines.length) {
+    const prevI = i;
     const line = lines[i] ?? "";
 
     // Blank line
@@ -286,7 +302,14 @@ export function buildMarkdownPreviewDoc(
       para.push(lines[i] ?? "");
       i++;
     }
-    out.push(`<p>${renderInlineMarkdown(para.join(" "))}</p>`);
+    if (para.length > 0) {
+      out.push(`<p>${renderInlineMarkdown(para.join(" "))}</p>`);
+    }
+    if (i === prevI) {
+      // Explicit forward-progress guard: never hang the tab on any unexpected line.
+      out.push(`<p>${renderInlineMarkdown(line)}</p>`);
+      i++;
+    }
   }
 
   const isDark = theme === "dark";

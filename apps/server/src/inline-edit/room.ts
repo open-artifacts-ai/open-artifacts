@@ -24,6 +24,8 @@ export const INLINE_EDIT_TAG = "ie";
 export const INLINE_EDIT_VERSION_HEADER = "X-OA-Inline-Edit-Version";
 /** Trusted internal header carrying the verified caller profile JSON on WS connect. */
 export const INLINE_EDIT_USER_HEADER = "X-OA-Inline-Edit-User";
+/** Trusted internal header carrying the current version's entry contentHash on WS connect. */
+export const INLINE_EDIT_CONTENT_HASH_HEADER = "X-OA-Inline-Edit-Content-Hash";
 
 const ROOM_STATE_KV_KEY = "ie:room";
 const LIVE_LEAVES_KV_KEY = "ie:leaves";
@@ -55,11 +57,13 @@ export interface InlineEditSocketMeta {
 
 interface StoredRoomState {
   baseVersion: number;
+  baseContentHash?: string | null;
   editSessionId: string;
   sessionUserId: string | null;
   lastEditorUserId: string | null;
   flushDueAt: number | null;
   conflictVersion: number | null;
+  conflictContentHash?: string | null;
   hasEditedInRoom: boolean;
 }
 
@@ -390,6 +394,7 @@ export class InlineEditRoom {
   private flushChain: Promise<void> = Promise.resolve();
   private internalFlushActive = false;
   private lastInternalSavedVersion = 0;
+  private lastInternalSavedContentHash: string | null = null;
 
   constructor(host: InlineEditRoomHost) {
     this.host = host;
@@ -624,6 +629,11 @@ export class InlineEditRoom {
     if (!user || user.userId !== userId) {
       return new Response("Invalid editor profile", { status: 400 });
     }
+    const rawConnectHash = req.headers
+      .get(INLINE_EDIT_CONTENT_HASH_HEADER)
+      ?.trim();
+    const connectContentHash =
+      rawConnectHash && rawConnectHash.length > 0 ? rawConnectHash : null;
 
     const initialActive = this.liveSockets();
     if (initialActive.length >= INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom) {
@@ -745,16 +755,26 @@ export class InlineEditRoom {
     let leaves = this.loadLiveLeaves();
     let hasDirty = Object.keys(leaves).length > 0;
     let resetOtherEditors = false;
+    const isSameVersionHashUpgrade =
+      room !== null &&
+      room.conflictVersion === room.baseVersion &&
+      connectVersion === room.baseVersion &&
+      connectContentHash !== null &&
+      connectContentHash !== (room.baseContentHash ?? null);
     const isEmptyRoomReset =
       room !== null &&
       active.length === 0 &&
       (!hasDirty ||
         room.conflictVersion !== null ||
-        connectVersion > room.baseVersion);
+        connectVersion > room.baseVersion ||
+        (connectVersion === room.baseVersion &&
+          connectContentHash !== null &&
+          room.baseContentHash != null &&
+          connectContentHash !== room.baseContentHash));
     const isConflictedUpgradeReset =
       room !== null &&
       room.conflictVersion !== null &&
-      connectVersion > room.baseVersion;
+      (connectVersion > room.baseVersion || isSameVersionHashUpgrade);
 
     if (!room || isEmptyRoomReset || isConflictedUpgradeReset) {
       const nextConflictVersion =
@@ -771,11 +791,13 @@ export class InlineEditRoom {
       }
       room = {
         baseVersion: connectVersion,
+        baseContentHash: connectContentHash,
         editSessionId: `ie-${newId()}`,
         sessionUserId: user.userId,
         lastEditorUserId: user.userId,
         flushDueAt: null,
         conflictVersion: nextConflictVersion,
+        conflictContentHash: null,
         hasEditedInRoom: false,
       };
       this.saveRoomState(room);
@@ -788,18 +810,39 @@ export class InlineEditRoom {
           }
         }
       }
-    } else if (connectVersion > room.baseVersion) {
+    } else if (
+      connectVersion > room.baseVersion ||
+      (connectVersion === room.baseVersion &&
+        connectContentHash !== null &&
+        room.baseContentHash != null &&
+        connectContentHash !== room.baseContentHash)
+    ) {
       if (hasDirty || room.hasEditedInRoom) {
         room = {
           ...room,
           conflictVersion: Math.max(room.conflictVersion ?? 0, connectVersion),
+          conflictContentHash:
+            connectContentHash ?? room.conflictContentHash ?? null,
           flushDueAt: null,
         };
         this.saveRoomState(room);
       } else {
-        room = { ...room, baseVersion: connectVersion };
+        room = {
+          ...room,
+          baseVersion: connectVersion,
+          ...(connectContentHash !== null
+            ? { baseContentHash: connectContentHash }
+            : {}),
+        };
         this.saveRoomState(room);
       }
+    } else if (
+      connectContentHash !== null &&
+      room.baseContentHash == null &&
+      connectVersion === room.baseVersion
+    ) {
+      room = { ...room, baseContentHash: connectContentHash };
+      this.saveRoomState(room);
     }
 
     const editors = this.presenceSnapshot();
@@ -1246,27 +1289,57 @@ export class InlineEditRoom {
 
   /**
    * Called by ArtifactRuntime whenever any version event is broadcast.
-   * Detects concurrent external/agent publishes and notifies live room editors immediately.
+   * Detects concurrent external/agent publishes AND same-version coalesced source/REST
+   * updates (via `contentHash` / `coalesced`) and notifies live room editors immediately.
    */
-  onExternalVersion(version: number): void {
-    if (this.internalFlushActive || version === this.lastInternalSavedVersion) {
+  onExternalVersion(
+    version: number,
+    meta?: {
+      contentHash?: string;
+      coalesced?: boolean;
+      fromInlineEditRoom?: boolean;
+    },
+  ): void {
+    if (this.internalFlushActive || meta?.fromInlineEditRoom) {
       return;
+    }
+    const incomingHash =
+      typeof meta?.contentHash === "string" && meta.contentHash.length > 0
+        ? meta.contentHash
+        : null;
+    if (version === this.lastInternalSavedVersion && meta?.coalesced !== true) {
+      if (
+        incomingHash === null ||
+        incomingHash === this.lastInternalSavedContentHash
+      ) {
+        return;
+      }
     }
     const sockets = this.liveSockets();
     if (sockets.length === 0) return;
     const room = this.loadRoomState();
     if (!room) return;
-    if (version <= room.baseVersion) return;
+    if (version < room.baseVersion) return;
+
+    const sameVersionChange =
+      version === room.baseVersion &&
+      (meta?.coalesced === true ||
+        (incomingHash !== null &&
+          incomingHash !== (room.baseContentHash ?? null)));
+    if (version === room.baseVersion && !sameVersionChange) return;
 
     this.saveRoomState({
       ...room,
       conflictVersion: Math.max(room.conflictVersion ?? 0, version),
+      conflictContentHash: incomingHash ?? room.conflictContentHash ?? null,
       flushDueAt: null,
     });
     this.broadcast({
       type: "conflict",
       currentVersion: version,
-      message: `Version v${version} was published while you were editing. Your local edits are safe.`,
+      message: sameVersionChange
+        ? `Version v${version} was updated externally while you were editing. Your local edits are safe.`
+        : `Version v${version} was published while you were editing. Your local edits are safe.`,
     });
   }
 
@@ -1384,6 +1457,7 @@ export class InlineEditRoom {
           patches,
         });
         this.lastInternalSavedVersion = saved.version;
+        this.lastInternalSavedContentHash = saved.contentHash;
         lastSavedVersion = saved.version;
 
         // Reconcile liveLeaves with any newer keystrokes that arrived while persisting.
@@ -1445,8 +1519,10 @@ export class InlineEditRoom {
         currentRoom = {
           ...currentRoom,
           baseVersion: saved.version,
+          baseContentHash: saved.contentHash,
           sessionUserId: userId,
           conflictVersion: null,
+          conflictContentHash: null,
           flushDueAt: nextFlushDue,
         };
         this.saveRoomState(currentRoom);

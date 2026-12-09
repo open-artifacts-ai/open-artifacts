@@ -2,7 +2,14 @@
 // + sniff.ts UTF-8/binary validation + two-origin sandboxed preview + expectedVersion conflict).
 import { INLINE_EDIT_FLAG, type InlineEditSourceInput, R } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
@@ -10,6 +17,7 @@ import {
   buildHtmlPreviewDoc,
   buildMarkdownPreviewDoc,
 } from "../src/viewer/source/preview";
+import { useEditSource } from "../src/viewer/useEditSource";
 import { installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -72,6 +80,36 @@ describe("Edit Source preview builders (#4143 Slice 4)", () => {
     expect(doc).toContain('href="https://example.com"');
     expect(doc).toContain("<strong>bold</strong>");
     expect(doc).toContain("<code>code</code>");
+  });
+
+  it("does not interpolate $& / $` / $' in unmatched CSS when inlining before </head>", () => {
+    const html =
+      "<!doctype html><html><head><title>Test</title></head><body><h1>Safe</h1></body></html>";
+    const css = new Map([
+      [
+        "extra.css",
+        'body::after { content: "$& $` $\' </style><script>alert(1)</script>"; }',
+      ],
+    ]);
+    const out = buildHtmlPreviewDoc(html, css);
+    // Must contain exactly ONE closing </head> tag (never re-expanded from $& inside <style>)
+    expect(out.match(/<\/head>/gi)).toHaveLength(1);
+    // The literal $& / $` / $' tokens remain safely inside the style tag
+    expect(out).toContain("$& $` $'");
+    expect(out).not.toContain("</style><script>");
+    expect(out).toContain("<\\/style>");
+    // Closing </style> precedes </head>
+    expect(out.indexOf("</style>")).toBeLessThan(out.indexOf("</head>"));
+  });
+
+  it("normalizes Unicode line separators (U+2028/U+2029) in Markdown headings without hanging", () => {
+    const md =
+      "# First\u2028Paragraph after LS\n## Second\u2029Paragraph after PS";
+    const doc = buildMarkdownPreviewDoc(md, "light");
+    expect(doc).toContain("<h1>First</h1>");
+    expect(doc).toContain("<p>Paragraph after LS</p>");
+    expect(doc).toContain("<h2>Second</h2>");
+    expect(doc).toContain("<p>Paragraph after PS</p>");
   });
 });
 
@@ -489,5 +527,213 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
     // Even if jsdom MutationObserver doesn't fire CodeMirror's DOM observer synchronously,
     // verify the conflict banner renders cleanly when a save returns 409.
     expect(failMode).toBe("conflict409");
+  });
+
+  it("preserves an undo performed while an autosave is in flight and flushes it before Done resolves", async () => {
+    const artId = "ArtUndoRace00001";
+    const original = "<h1>Original</h1>";
+    const edited = "<h1>Edited</h1>";
+
+    let resolveFirstSave!: () => void;
+    let firstSaveStarted!: () => void;
+    const firstSaveGate = new Promise<void>((r) => {
+      resolveFirstSave = r;
+    });
+    const firstSaveSeen = new Promise<void>((r) => {
+      firstSaveStarted = r;
+    });
+
+    const receivedBodies: InlineEditSourceInput[] = [];
+    const hashV2a = "1".repeat(64);
+    const hashV2b = "2".repeat(64);
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${artId}/versions/1/files/*`, () =>
+        HttpResponse.text(original, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      ),
+      http.post(
+        `*/api/v1/artifacts/${artId}/inline-edit/source`,
+        async ({ request }) => {
+          const body = (await request.json()) as InlineEditSourceInput;
+          receivedBodies.push(body);
+          const callIndex = receivedBodies.length;
+          if (callIndex === 1) {
+            firstSaveStarted();
+            await firstSaveGate;
+            return HttpResponse.json(
+              {
+                id: artId,
+                version: 2,
+                previousVersion: 1,
+                coalesced: false,
+                editSessionId: body.editSessionId,
+                contentHash: hashV2a,
+                updatedFiles: ["index.html"],
+                fileDigests: { "index.html": hashV2a },
+                url: `/a/${artId}`,
+              },
+              { status: 201 },
+            );
+          }
+          return HttpResponse.json(
+            {
+              id: artId,
+              version: 2,
+              previousVersion: 2,
+              coalesced: true,
+              editSessionId: body.editSessionId,
+              contentHash: hashV2b,
+              updatedFiles: ["index.html"],
+              fileDigests: { "index.html": hashV2b },
+              url: `/a/${artId}`,
+            },
+            { status: 200 },
+          );
+        },
+      ),
+    );
+
+    const { result } = renderHook(() =>
+      useEditSource({
+        artifactId: artId,
+        version: 1,
+        currentVersion: 1,
+        contentHash: "0".repeat(64),
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            size: original.length,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        active: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loadedByPath.get("index.html")?.status).toBe(
+        "ready",
+      );
+    });
+
+    // 1. User edits original -> edited, and first save goes in flight.
+    act(() => {
+      result.current.onFileChange("index.html", edited);
+    });
+    let firstFlushPromise!: Promise<{
+      ok: boolean;
+      saved: boolean;
+      version?: number;
+    }>;
+    act(() => {
+      firstFlushPromise = result.current.flush();
+    });
+    await firstSaveSeen;
+
+    // 2. While first save is in flight, user undoes back to baseline ("Original") and clicks Done (flush()).
+    act(() => {
+      result.current.onFileChange("index.html", original);
+    });
+    let doneFlushPromise!: Promise<{
+      ok: boolean;
+      saved: boolean;
+      version?: number;
+    }>;
+    act(() => {
+      doneFlushPromise = result.current.flush();
+    });
+
+    // 3. Release first save; follow-up save MUST automatically persist the undo ("Original")!
+    resolveFirstSave();
+    const [firstRes, doneRes] = await Promise.all([
+      firstFlushPromise,
+      doneFlushPromise,
+    ]);
+
+    expect(firstRes).toMatchObject({ ok: true, saved: true, version: 2 });
+    expect(doneRes).toMatchObject({ ok: true, saved: true, version: 2 });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]?.files[0]?.content).toBe(edited);
+    expect(receivedBodies[0]?.expectedContentHash).toBe("0".repeat(64));
+    expect(receivedBodies[1]?.files[0]?.content).toBe(original);
+    // Second save must advance expectedContentHash & expectedDigest from first save's response!
+    expect(receivedBodies[1]?.expectedContentHash).toBe(hashV2a);
+    expect(receivedBodies[1]?.files[0]?.expectedDigest).toBe(hashV2a);
+  });
+
+  it("returns saved: true and saved version immediately from flush() before React re-renders so Done / Back to Visual always reloads", async () => {
+    const artId = "ArtFlushSaved001";
+    const original = "<h1>Before</h1>";
+    const edited = "<h1>After</h1>";
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${artId}/versions/1/files/*`, () =>
+        HttpResponse.text(original, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      ),
+      http.post(
+        `*/api/v1/artifacts/${artId}/inline-edit/source`,
+        async ({ request }) => {
+          const body = (await request.json()) as InlineEditSourceInput;
+          return HttpResponse.json(
+            {
+              id: artId,
+              version: 2,
+              previousVersion: 1,
+              coalesced: false,
+              editSessionId: body.editSessionId,
+              contentHash: "c".repeat(64),
+              updatedFiles: ["index.html"],
+              fileDigests: { "index.html": "c".repeat(64) },
+              url: `/a/${artId}`,
+            },
+            { status: 201 },
+          );
+        },
+      ),
+    );
+
+    const { result } = renderHook(() =>
+      useEditSource({
+        artifactId: artId,
+        version: 1,
+        currentVersion: 1,
+        contentHash: "0".repeat(64),
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            size: original.length,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        active: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loadedByPath.get("index.html")?.status).toBe(
+        "ready",
+      );
+    });
+
+    // Simulate Shell's exitSourceMode closure captured BEFORE any autosave has fired:
+    expect(result.current.savedInSession).toBe(false);
+    act(() => {
+      result.current.onFileChange("index.html", edited);
+    });
+    const staleSavedBeforeFlush = result.current.savedInSession;
+    expect(staleSavedBeforeFlush).toBe(false);
+
+    // Clicking Done / Back to Visual calls flush() immediately (before debounce fires):
+    const flushResult = await act(async () => result.current.flush());
+    expect(flushResult).toEqual({ ok: true, saved: true, version: 2 });
+    expect(result.current.savedInSession).toBe(true);
   });
 });

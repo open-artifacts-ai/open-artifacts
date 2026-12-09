@@ -1,12 +1,40 @@
-import { R } from "@oa/shared";
 import { useEffect, useMemo, useState } from "react";
-import { SANDBOX, safeContentUrl } from "../frame";
 import type { LoadedSourceFile, SourceFileMeta } from "../useEditSource";
 import { CodeMirrorEditor } from "./CodeMirrorEditor";
 import { buildHtmlPreviewDoc, buildMarkdownPreviewDoc } from "./preview";
 
 const PREVIEW_DEBOUNCE_MS = 180;
 const MOBILE_PREVIEW_QUERY = "(max-width: 860px)";
+// Keep this lazy chunk free of runtime `@oa/shared` / `../frame` imports so the
+// bundler never hoists `@oa/shared` + Zod schemas into a shared chunk evaluated
+// before `main.tsx`'s `import "./zod-config"` (`config({ jitless: true })`).
+const DEFAULT_SANDBOX_ATTR =
+  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
+
+function safePreviewUrl(u: string | null): string | null {
+  if (!u) return null;
+  try {
+    const p = new URL(u);
+    return (p.protocol === "https:" || p.protocol === "http:") &&
+      p.origin !== location.origin
+      ? u
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultVersionFileUrl(
+  artifactId: string,
+  version: number,
+  path: string,
+): string {
+  const encodedPath = path
+    .split("/")
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+  return `/api/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${version}/files/${encodedPath}`;
+}
 
 const LANGUAGE_LABELS: Record<string, string> = {
   html: "HTML",
@@ -72,6 +100,10 @@ export interface EditSourcePaneProps {
   theme: "light" | "dark";
   /** Cross-origin signed/public content URL for clean initial sandboxed preview. */
   contentUrl: string | null;
+  /** Optional sandbox attribute passed from Shell (`SANDBOX`). */
+  sandboxAttr?: string;
+  /** Optional version-file download URL builder passed from Shell (`R.versionFile`). */
+  getFileUrl?: (path: string) => string;
   files: readonly SourceFileMeta[];
   activePath: string | null;
   loadedByPath: ReadonlyMap<string, LoadedSourceFile>;
@@ -103,6 +135,8 @@ export default function EditSourcePane({
   format,
   theme,
   contentUrl,
+  sandboxAttr = DEFAULT_SANDBOX_ATTR,
+  getFileUrl,
   files,
   activePath,
   loadedByPath,
@@ -179,7 +213,11 @@ export default function EditSourcePane({
     ? loadedByPath.get(activeMeta.path)
     : undefined;
   const isMultiFile = files.length > 1;
-  const safeUrl = safeContentUrl(contentUrl);
+  const safeUrl = safePreviewUrl(contentUrl);
+  const resolveFileUrl = (path: string) =>
+    getFileUrl
+      ? getFileUrl(path)
+      : defaultVersionFileUrl(artifactId, version, path);
   // Use real content-origin URL before any local edits; switch to opaque srcdoc
   // the moment local edits begin (or when no cross-origin contentUrl is present).
   const useContentOriginPreview =
@@ -331,7 +369,7 @@ export default function EditSourcePane({
                 </div>
                 <a
                   className="oa-ie-btn"
-                  href={R.versionFile(artifactId, version, activeMeta.path)}
+                  href={resolveFileUrl(activeMeta.path)}
                   download
                 >
                   Download file
@@ -350,7 +388,7 @@ export default function EditSourcePane({
                 </p>
                 <a
                   className="oa-ie-btn"
-                  href={R.versionFile(artifactId, version, activeMeta.path)}
+                  href={resolveFileUrl(activeMeta.path)}
                   download
                 >
                   Download file
@@ -401,7 +439,7 @@ export default function EditSourcePane({
                   data-source-preview-frame=""
                   title="Live sandboxed preview"
                   src={safeUrl}
-                  sandbox={SANDBOX}
+                  sandbox={sandboxAttr}
                   referrerPolicy="no-referrer"
                 />
               ) : debouncedPreviewDoc !== null ? (

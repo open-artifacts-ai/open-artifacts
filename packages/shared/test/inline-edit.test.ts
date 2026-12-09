@@ -73,12 +73,19 @@ describe("inline-edit shared helpers (#4143)", () => {
     const input = InlineEditSourceInputSchema.parse({
       editSessionId: "ie-source-session-1",
       expectedVersion: 2,
+      expectedContentHash: "a".repeat(64),
       files: [
-        { path: "index.html", content: "<h1>Hi</h1>" },
+        {
+          path: "index.html",
+          content: "<h1>Hi</h1>",
+          expectedDigest: "b".repeat(64),
+        },
         { path: "styles.css", content: "h1 { color: red; }" },
       ],
     });
     expect(input.files).toHaveLength(2);
+    expect(input.expectedContentHash).toBe("a".repeat(64));
+    expect(input.files[0]?.expectedDigest).toBe("b".repeat(64));
 
     // Rejects NUL bytes in source file content
     expect(
@@ -106,9 +113,11 @@ describe("inline-edit shared helpers (#4143)", () => {
       editSessionId: "ie-source-session-1",
       contentHash: "a".repeat(64),
       updatedFiles: ["index.html"],
+      fileDigests: { "index.html": "a".repeat(64) },
       url: "https://app.example.com/a/Cd5fGhJkLm6nPqRs",
     });
     expect(res.updatedFiles).toEqual(["index.html"]);
+    expect(res.fileDigests?.["index.html"]).toBe("a".repeat(64));
 
     expect(isSourceEditableMetadata("index.html", "text/html")).toBe(true);
     expect(isSourceEditableMetadata("app.ts", "text/plain")).toBe(true);
