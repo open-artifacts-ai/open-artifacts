@@ -1557,6 +1557,7 @@ describe("the frame can't change the bridge's artifact", () => {
       [
         "clearSelection",
         "commentOnSelection",
+        "disableSlides",
         "dispose",
         "focusComment",
         "print",
@@ -1678,6 +1679,7 @@ it("ignores slide state, escape, and commands when slides.enabled is off", () =>
   send(state);
   send(escapeSignal);
   bridge.slide("next");
+  bridge.disableSlides();
   expect(onSlideState).not.toHaveBeenCalled();
   expect(onSlideEscape).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
@@ -1697,5 +1699,41 @@ it("ignores slide state, escape, and commands when slides.enabled is off", () =>
     stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
     "*",
   );
+
+  // Mid-session true -> false: proactive disableSlides sends slides.disable once,
+  // and subsequent slide commands/messages are dropped without posting.
+  post.mockClear();
+  onSlideState.mockClear();
+  onSlideEscape.mockClear();
+  slidesOn = false;
+  bridge.disableSlides();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  bridge.disableSlides();
+  bridge.slide("next");
+  send(state);
+  send(escapeSignal);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  // Re-activating then flipping off without calling disableSlides directly:
+  // a late slides.state is dropped AND triggers one slides.disable teardown.
+  slidesOn = true;
+  bridge.slide("state");
+  post.mockClear();
+  slidesOn = false;
+  send(state);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  send(state);
+  expect(post).not.toHaveBeenCalled();
   bridge.dispose();
 });

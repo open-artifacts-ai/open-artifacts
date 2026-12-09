@@ -20,6 +20,7 @@ export type SlideCommand =
   | "first"
   | "last"
   | "goto";
+export type SlideFrameCommand = SlideCommand | "disable";
 export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
@@ -71,7 +72,7 @@ const validTarget = (target: unknown): target is SlideTarget => {
 /** A command is tied to the iframe's current intentional, nonce-stamped load. */
 export function postSlideFrameCommand(
   frame: HTMLIFrameElement,
-  command: SlideCommand,
+  command: SlideFrameCommand,
   target?: SlideTarget,
 ): boolean {
   const load = frameLoad(frame);

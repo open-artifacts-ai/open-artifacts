@@ -5,7 +5,18 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
   let stage: HTMLElement | null = null;
   let pages: HTMLElement[] = [];
   let observer: MutationObserver | undefined;
+  let style: HTMLStyleElement | undefined;
   let last = "";
+
+  const deactivate = () => {
+    observer?.disconnect();
+    observer = undefined;
+    style?.remove();
+    style = undefined;
+    stage = null;
+    pages = [];
+    last = "";
+  };
 
   const stateOf = () => {
     const index = pages.findIndex((page) => !page.hidden);
@@ -23,6 +34,7 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
   };
 
   const report = (force = false) => {
+    if (!stage) return;
     const state = stateOf();
     if (!state) return;
     const key = JSON.stringify(state);
@@ -44,6 +56,10 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
       Object.keys(m).length !== (m.type === "slides.goto" ? 6 : 4)
     )
       return;
+    if (m.type === "slides.disable") {
+      deactivate();
+      return;
+    }
     if (m.type === "slides.state") {
       if (!stage) {
         const candidate = document.querySelector<HTMLElement>(
@@ -61,12 +77,12 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
           return;
         stage = candidate;
         pages = found;
-        const style = document.createElement("style");
-        style.media = "(prefers-reduced-motion: reduce)";
-        style.textContent =
+        const reduced = document.createElement("style");
+        reduced.media = "(prefers-reduced-motion: reduce)";
+        reduced.textContent =
           "#os-frame, #os-frame *, #os-frame *::before, #os-frame *::after { transition: none !important; animation: none !important; }";
-        document.head.append(style);
-        signal?.addEventListener("abort", () => style.remove(), { once: true });
+        document.head.append(reduced);
+        style = reduced;
         observer = new MutationObserver(() => report());
         observer.observe(stage, {
           subtree: true,
@@ -180,7 +196,7 @@ export function installSlideFrame(nonce: string, signal?: AbortSignal) {
     () => {
       window.removeEventListener("message", onMessage);
       window.removeEventListener("keydown", onKeyDown);
-      observer?.disconnect();
+      deactivate();
     },
     { once: true },
   );

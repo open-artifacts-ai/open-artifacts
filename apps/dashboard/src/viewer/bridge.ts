@@ -248,6 +248,7 @@ export function createBridge(opts: BridgeOptions) {
   let minting: Promise<void> | null = null;
   const subs = new Map<string, Sub>();
   let disposed = false;
+  let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
   let thumbPending = false;
@@ -612,27 +613,39 @@ export function createBridge(opts: BridgeOptions) {
     (opts.version === artifact.currentVersion ? artifact.format : undefined);
   const isSlides = () =>
     (opts.slidesEnabled?.() ?? false) && format() === "slides";
+  const disableSlidesFrame = () => {
+    if (disposed || !slidesActive) return;
+    slidesActive = false;
+    postSlideFrameCommand(iframe, "disable");
+  };
 
   const handle = (e: MessageEvent) => {
     if (disposed) return;
     if (e.source !== iframe.contentWindow || e.origin !== "null") return;
     if (
-      isSlides() &&
       e.data?.oa === 1 &&
       e.data.type === "slides.escape" &&
       e.data.protocol === 1 &&
       e.data.nonce === current.nonce &&
       Object.keys(e.data).length === 4
     ) {
-      opts.onSlideEscape?.();
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideEscape?.();
+      } else {
+        disableSlidesFrame();
+      }
       return;
     }
-    if (isSlides() && opts.onSlideState) {
-      const state = parseSlideState(e.data, current.nonce);
-      if (state) {
-        opts.onSlideState(state);
-        return;
+    const slideState = parseSlideState(e.data, current.nonce);
+    if (slideState) {
+      if (isSlides()) {
+        slidesActive = true;
+        opts.onSlideState?.(slideState);
+      } else {
+        disableSlidesFrame();
       }
+      return;
     }
     const m = parseArtifactMessage(e.data);
     if (!m || m.nonce !== current.nonce) return;
@@ -718,6 +731,7 @@ export function createBridge(opts: BridgeOptions) {
 
   const dispose = () => {
     disposed = true;
+    slidesActive = false;
     abort.abort();
     window.removeEventListener("message", onMessage);
     iframe.removeEventListener("load", onLoad);
@@ -748,7 +762,10 @@ export function createBridge(opts: BridgeOptions) {
     dispose,
     slide(command: SlideCommand, target?: SlideTarget) {
       if (disposed || !isSlides()) return;
-      postSlideFrameCommand(iframe, command, target);
+      if (postSlideFrameCommand(iframe, command, target)) slidesActive = true;
+    },
+    disableSlides() {
+      disableSlidesFrame();
     },
     print() {
       reply({ oa: 1, type: "print" });

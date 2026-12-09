@@ -373,14 +373,27 @@ function Viewer({
       stopPresentation();
       return;
     }
+    if (!slides) return;
     setReadingSlides(false);
     setPresentingSlides(true);
     viewerElement.current?.focus();
     // The fixed-viewport layout remains usable when fullscreen is unavailable.
     void viewerElement.current?.requestFullscreen?.().catch(() => {});
-  }, [presentingSlides, stopPresentation]);
+  }, [slides, presentingSlides, stopPresentation]);
   useEffect(() => {
-    if (!presentingSlides) return;
+    if (!slides && presentingSlides) stopPresentation();
+  }, [slides, presentingSlides, stopPresentation]);
+  const wasSlides = useRef(slides);
+  useEffect(() => {
+    if (!slides && wasSlides.current) {
+      setReadingSlides(false);
+      setSlideReport(undefined);
+      bridge.current?.disableSlides?.();
+    }
+    wasSlides.current = slides;
+  }, [slides]);
+  useEffect(() => {
+    if (!slides || !presentingSlides) return;
     const onFullscreenChange = () => {
       if (
         document.fullscreenElement !== viewerElement.current &&
@@ -433,7 +446,7 @@ function Viewer({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [presentingSlides, sendSlideCommand, stopPresentation]);
+  }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;

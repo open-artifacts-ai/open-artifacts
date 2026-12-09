@@ -150,3 +150,163 @@ it("binds commands to the parent and nonce, and relays step and page changes", (
     document.body.replaceChildren();
   }
 });
+
+it("does not observe before activation, disconnects MutationObserver on slides.disable, and can re-activate", async () => {
+  const originalParent = window.parent;
+  const parent = { postMessage: vi.fn() };
+  const abort = new AbortController();
+  Object.defineProperty(window, "parent", {
+    configurable: true,
+    value: parent,
+  });
+  document.body.innerHTML = `<div class="os-frame" id="os-frame" data-osd-canvas>
+    <div class="os-page" data-idx="0"></div>
+    <div class="os-page" data-idx="1" hidden><i data-osd-step="pending"></i></div>
+  </div><span id="os-cur">1</span>`;
+  const pages = Array.from(document.querySelectorAll<HTMLElement>(".os-page"));
+  const step = pages[1].firstElementChild;
+  const send = (
+    type: string,
+    nonce = "live",
+    source: unknown = parent,
+    protocol = 1,
+    extra: Record<string, unknown> = {},
+  ) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: source as Window,
+        data: { oa: 1, type, protocol, nonce, ...extra },
+      }),
+    );
+  const showPage = (index: number) => {
+    pages.forEach((page, i) => {
+      page.hidden = i !== index;
+    });
+  };
+  try {
+    installSlideFrame("live", abort.signal);
+
+    // Before host activation, DOM mutations never trigger slides.state posts.
+    showPage(1);
+    step?.setAttribute("data-osd-step", "revealed");
+    await Promise.resolve();
+    expect(parent.postMessage).not.toHaveBeenCalled();
+
+    // Activate via valid slides.state command.
+    showPage(0);
+    step?.setAttribute("data-osd-step", "pending");
+    send("slides.state");
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      {
+        oa: 1,
+        type: "slides.state",
+        protocol: 1,
+        nonce: "live",
+        index: 0,
+        count: 2,
+        step: 0,
+        steps: 0,
+      },
+      "*",
+    );
+    expect(
+      document.querySelectorAll("style[media*='prefers-reduced-motion']"),
+    ).toHaveLength(1);
+
+    // Observer posts slides.state on DOM mutation while active.
+    parent.postMessage.mockClear();
+    showPage(1);
+    await Promise.resolve();
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      {
+        oa: 1,
+        type: "slides.state",
+        protocol: 1,
+        nonce: "live",
+        index: 1,
+        count: 2,
+        step: 0,
+        steps: 1,
+      },
+      "*",
+    );
+
+    // Invalid slides.disable signals are ignored; observer stays active.
+    send("slides.disable", "stale");
+    send("slides.disable", "live", window);
+    send("slides.disable", "live", parent, 2);
+    send("slides.disable", "live", parent, 1, { extra: true });
+    parent.postMessage.mockClear();
+    step?.setAttribute("data-osd-step", "revealed");
+    await Promise.resolve();
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      {
+        oa: 1,
+        type: "slides.state",
+        protocol: 1,
+        nonce: "live",
+        index: 1,
+        count: 2,
+        step: 1,
+        steps: 1,
+      },
+      "*",
+    );
+
+    // Valid slides.disable disconnects the observer, removes style, and silences Escape/commands.
+    parent.postMessage.mockClear();
+    send("slides.disable");
+    expect(
+      document.querySelectorAll("style[media*='prefers-reduced-motion']"),
+    ).toHaveLength(0);
+    showPage(0);
+    step?.setAttribute("data-osd-step", "pending");
+    await Promise.resolve();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    send("slides.next");
+    send("slides.goto", "live", parent, 1, { index: 1, step: 0 });
+    expect(parent.postMessage).not.toHaveBeenCalled();
+
+    // Re-activating via slides.state starts observing cleanly without duplicating styles.
+    send("slides.state");
+    expect(
+      document.querySelectorAll("style[media*='prefers-reduced-motion']"),
+    ).toHaveLength(1);
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      {
+        oa: 1,
+        type: "slides.state",
+        protocol: 1,
+        nonce: "live",
+        index: 0,
+        count: 2,
+        step: 0,
+        steps: 0,
+      },
+      "*",
+    );
+    parent.postMessage.mockClear();
+    showPage(1);
+    await Promise.resolve();
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith(
+      {
+        oa: 1,
+        type: "slides.state",
+        protocol: 1,
+        nonce: "live",
+        index: 1,
+        count: 2,
+        step: 0,
+        steps: 1,
+      },
+      "*",
+    );
+  } finally {
+    abort.abort();
+    Object.defineProperty(window, "parent", {
+      configurable: true,
+      value: originalParent,
+    });
+    document.body.replaceChildren();
+  }
+});
