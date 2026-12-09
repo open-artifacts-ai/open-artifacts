@@ -3281,7 +3281,11 @@ function orgProbe(
   const [method = "GET", path = ""] = route.split(" ");
   return async (base, cred, t, io) => {
     const p =
-      path === "/api/v1/me/handle" ? path + "?handle=sample" : fill(path, t);
+      path === "/api/v1/me/handle"
+        ? `${path}?handle=sample`
+        : path === "/api/v1/inbox/facets"
+          ? `${path}?kind=page`
+          : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
       // A 409 is allowed only as member_active (past the transfer guard).
@@ -3341,6 +3345,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me/sign-in-methods", U, [200]],
   ["DELETE /api/v1/me/sign-in-methods/:provider", U],
   ["GET /api/v1/me/inbox", U, [200]],
+  ["GET /api/v1/inbox/search", U, [200]],
+  ["GET /api/v1/inbox/facets", U, [200]],
   ["GET /api/v1/me/decisions", U, [200, 404]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
