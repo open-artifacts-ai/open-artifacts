@@ -68,6 +68,14 @@ export const TUNABLES: Record<string, Tunable> = {
         ? undefined
         : "expected an integer from 0 to 400",
   },
+  // #1008: OAuth provider store mode (kv, dual, d1). Kept across deploys so
+  // installs migrated to dual or d1 never drop back to kv on --upgrade.
+  OAUTH_STORE: {
+    check: (v) =>
+      v === "kv" || v === "dual" || v === "d1"
+        ? undefined
+        : 'expected "kv", "dual", or "d1" (or empty to clear)',
+  },
 };
 
 /** The canonical form of a valid value: EMBED_ORIGINS gets lowercase hosts, no :443, no duplicates. */

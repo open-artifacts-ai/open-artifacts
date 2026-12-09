@@ -31,11 +31,21 @@ export function parseVarFlags(
   return out;
 }
 
+/** Monotonic forward migration rank for OAUTH_STORE: stale saved state never downgrades a live dual/d1 install. */
+const OAUTH_STORE_RANK: Record<string, number> = {
+  "": 0,
+  kv: 0,
+  dual: 1,
+  d1: 2,
+};
+
 /**
  * The vars to render: the flag, then saved state, then the live Worker's value,
- * else the template default. An empty flag or saved value clears. `kept` lists
- * the values that came only from the live Worker (set in the dashboard);
- * `ignored` / `ignoredSaved` list live / saved values that failed validation and were dropped.
+ * else the template default. An empty flag or saved value clears (except
+ * OAUTH_STORE, where a live dual or d1 value is never downgraded or dropped by
+ * stale saved state when no --var flag is passed). `kept` lists the values that
+ * came from the live Worker; `ignored` / `ignoredSaved` list live / saved values
+ * that failed validation and were dropped.
  */
 export function resolveVars(o: {
   flags: Record<string, string>;
@@ -52,7 +62,11 @@ export function resolveVars(o: {
   const ignored: string[] = [];
   const ignoredSaved: string[] = [];
   for (const name of Object.keys(TUNABLES)) {
-    let live = o.live[name]?.trim() || undefined;
+    const rawLive = o.live[name]?.trim() || undefined;
+    // The server parses OAUTH_STORE case-insensitively; normalize live values
+    // before checking so a dashboard-entered "D1" or "DUAL" is preserved rather than dropped.
+    let live =
+      name === "OAUTH_STORE" && rawLive ? rawLive.toLowerCase() : rawLive;
     if (live && TUNABLES[name]?.check(live)) {
       ignored.push(name);
       live = undefined;
@@ -62,10 +76,17 @@ export function resolveVars(o: {
       ignoredSaved.push(name);
       saved = undefined;
     }
-    const v = o.flags[name] ?? saved ?? live;
+    const flag = o.flags[name];
+    const liveWins =
+      name === "OAUTH_STORE" &&
+      flag === undefined &&
+      live !== undefined &&
+      (saved === undefined ||
+        (OAUTH_STORE_RANK[live] ?? 0) > (OAUTH_STORE_RANK[saved] ?? 0));
+    const v = flag ?? (liveWins ? live : (saved ?? live));
     if (v === undefined) continue;
     values[name] = normalizeVar(name, v);
-    if (o.flags[name] === undefined && saved === undefined && live)
+    if (flag === undefined && (liveWins || (saved === undefined && live)))
       kept.push(`${name}=${live}`);
   }
   return { values, kept, ignored, ignoredSaved };

@@ -10,7 +10,7 @@ import {
   TUNABLES,
 } from "../src/tunables.ts";
 import { ROOT, STATE } from "./fakes.ts";
-import { HOSTS, world } from "./world.ts";
+import { app, HOSTS, POLICY, world } from "./world.ts";
 
 const CONFIG = join(ROOT, "apps/server/wrangler.jsonc");
 const TEMPLATE = readFileSync(
@@ -43,6 +43,7 @@ describe("validators", () => {
       "FREE_DATA_DAILY_WRITES_TOTAL",
       "FREE_DATA_DOCS",
       "FREE_STORAGE_BYTES",
+      "OAUTH_STORE",
       "PUBLIC_HOME",
       "SITE_HOSTS",
     ]);
@@ -57,6 +58,22 @@ describe("validators", () => {
       expect(err("AUDIT_TEAM_WINDOW_DAYS", bad), bad).toMatch(
         /AUDIT_TEAM_WINDOW_DAYS/,
       );
+  });
+
+  it("OAUTH_STORE: kv, dual, d1, or empty to clear", () => {
+    for (const ok of ["kv", "dual", "d1", ""])
+      expect(err("OAUTH_STORE", ok), ok).toBeUndefined();
+    for (const bad of [
+      "invalid",
+      "D1",
+      "DUAL",
+      "KV",
+      "d2",
+      "sqlite",
+      " 1",
+      "kv,d1",
+    ])
+      expect(err("OAUTH_STORE", bad), bad).toMatch(/OAUTH_STORE/);
   });
 
   it("PUBLIC_HOME: an artifact id, or empty to clear", () => {
@@ -527,5 +544,192 @@ describe("setup --var", () => {
     w.lines.length = 0;
     await run([...HOSTS, "--check", "--json"], w.deps, ROOT);
     expect(line(w, "deploy").data.vars).toEqual({ ANON_WRITES_PER_MIN: "120" });
+  });
+});
+
+describe("OAUTH_STORE preservation (#1008)", () => {
+  const SECRETS = [
+    "ACCESS_CLIENT_SECRET",
+    "SESSION_SECRET",
+    "CONTENT_SIGNING_KEY",
+  ];
+  const LIVE_VARS = {
+    ENVIRONMENT: "production",
+    APP_HOST: "app.example.com",
+    CONTENT_HOST: "a.b.usercontent.example.com",
+    OWNER_EMAIL: "owner@example.com",
+    ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+    ACCESS_CLIENT_ID: "cid-open-artifacts",
+  };
+  const liveInstall = (oauthStore: string) => {
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: SECRETS,
+      worker: { ...LIVE_VARS, OAUTH_STORE: oauthStore },
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    return w;
+  };
+
+  it("resolveVars never lets stale saved state downgrade or drop live dual or d1", () => {
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "kv" },
+        live: { OAUTH_STORE: "dual" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "dual" },
+      kept: ["OAUTH_STORE=dual"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "" },
+        live: { OAUTH_STORE: "dual" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "dual" },
+      kept: ["OAUTH_STORE=dual"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "dual" },
+        live: { OAUTH_STORE: "d1" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "d1" },
+      kept: ["OAUTH_STORE=d1"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: {},
+        live: { OAUTH_STORE: " D1 " },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "d1" },
+      kept: ["OAUTH_STORE=d1"],
+    });
+    // Explicit flag still wins when the operator asks to change or clear it.
+    expect(
+      resolveVars({
+        flags: { OAUTH_STORE: "" },
+        state: { OAUTH_STORE: "d1" },
+        live: { OAUTH_STORE: "d1" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "" },
+      kept: [],
+    });
+  });
+
+  for (const mode of ["dual", "d1"] as const) {
+    it(`stateless --ci --upgrade preserves live OAUTH_STORE=${mode} with no state file and no flag`, async () => {
+      const w = liveInstall(mode);
+      const argv = [...HOSTS.filter((a) => a !== "--yes"), "--ci", "--upgrade"];
+      expect(await run(argv, w.deps, ROOT)).toBe(0);
+      expect(w.files.has(STATE)).toBe(false);
+      expect(cfgVars(w).OAUTH_STORE).toBe(mode);
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe(mode);
+      expect(line(w, "deploy").message).toContain(
+        `kept live OAUTH_STORE=${mode}`,
+      );
+      expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: mode });
+    });
+
+    it(`by-name --upgrade preserves live OAUTH_STORE=${mode} with no state file and no flag`, async () => {
+      const w = liveInstall(mode);
+      const argv = ["--name", "open-artifacts", "--yes", "--json", "--upgrade"];
+      expect(await run(argv, w.deps, ROOT)).toBe(0);
+      expect(cfgVars(w).OAUTH_STORE).toBe(mode);
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe(mode);
+      expect(w.state().vars).toEqual({ OAUTH_STORE: mode });
+      expect(line(w, "deploy").message).toContain(
+        `kept live OAUTH_STORE=${mode}`,
+      );
+    });
+  }
+
+  it("--check --strict --upgrade (preflight) reports live OAUTH_STORE=d1 with no state file", async () => {
+    const w = liveInstall("d1");
+    const argv = [
+      ...HOSTS.filter((a) => a !== "--yes"),
+      "--check",
+      "--strict",
+      "--upgrade",
+    ];
+    expect(await run(argv, w.deps, ROOT)).toBe(0);
+    expect(w.files.has(STATE)).toBe(false);
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "d1" });
+    expect(line(w, "deploy").message).toContain("kept live OAUTH_STORE=d1");
+  });
+
+  it("local --upgrade never downgrades live OAUTH_STORE=d1 when saved state still has dual or kv", async () => {
+    for (const stale of ["kv", "dual"] as const) {
+      const w = liveInstall("d1");
+      w.files.set(
+        STATE,
+        JSON.stringify({
+          name: "open-artifacts",
+          accountId: "acc1",
+          appHost: "app.example.com",
+          contentHost: "a.b.usercontent.example.com",
+          ownerEmail: "owner@example.com",
+          team: false,
+          vars: { OAUTH_STORE: stale },
+        }),
+      );
+      expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+      expect(cfgVars(w).OAUTH_STORE).toBe("d1");
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("d1");
+      expect(w.state().vars).toEqual({ OAUTH_STORE: "d1" });
+      expect(line(w, "deploy").message).toContain("kept live OAUTH_STORE=d1");
+    }
+  });
+
+  it("explicit --var OAUTH_STORE=dual and --var OAUTH_STORE=d1 sets it in config and state", async () => {
+    const w = world();
+    expect(
+      await run([...HOSTS, "--var", "OAUTH_STORE=dual"], w.deps, ROOT),
+    ).toBe(0);
+    expect(cfgVars(w).OAUTH_STORE).toBe("dual");
+    expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("dual");
+    expect(w.state().vars).toEqual({ OAUTH_STORE: "dual" });
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "dual" });
+
+    w.lines.length = 0;
+    expect(
+      await run(
+        [...HOSTS, "--upgrade", "--var", "OAUTH_STORE=d1"],
+        w.deps,
+        ROOT,
+      ),
+    ).toBe(0);
+    expect(cfgVars(w).OAUTH_STORE).toBe("d1");
+    expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("d1");
+    expect(w.state().vars).toEqual({ OAUTH_STORE: "d1" });
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "d1" });
+  });
+
+  it("rejects an invalid --var OAUTH_STORE value cleanly before anything runs", async () => {
+    for (const bad of ["bogus", "D1", "sqlite", "kv,d1"]) {
+      const w = world();
+      expect(
+        await run([...HOSTS, "--var", `OAUTH_STORE=${bad}`], w.deps, ROOT),
+      ).toBe(1);
+      expect(line(w, "args")).toMatchObject({ status: "error" });
+      expect(line(w, "args").message).toContain("OAUTH_STORE");
+      expect(w.ops).toEqual([]);
+      expect(w.files.has(STATE)).toBe(false);
+    }
   });
 });
