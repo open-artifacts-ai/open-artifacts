@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.379.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.1...v0.379.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dashboard:** keep Ask context text size consistent when toggling More ([#4136](https://github.com/open-artifacts-ai/open-artifacts/issues/4136)) ([d279d08](https://github.com/open-artifacts-ai/open-artifacts/commit/d279d08506e2f6825ddf6fe10cdaa8905165aeb6))
+
 ## [0.379.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.0...v0.379.1) (2026-12-09)
 
 
