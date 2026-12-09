@@ -683,6 +683,8 @@ export function createDocRoom(
           } else if (!atCap && fullFromHello) {
             error = null;
             fullFromHello = false;
+          } else if (error === FORBIDDEN_EDIT_CODE) {
+            error = null;
           }
           publish();
         }

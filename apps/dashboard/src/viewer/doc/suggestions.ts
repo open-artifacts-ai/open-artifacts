@@ -8,12 +8,14 @@ import {
   type SuggestionAuthorKind,
   type SuggestionItem,
   suggestionAttrsOf,
+  suggestionKey,
 } from "@oa/doc-schema";
 import { newId } from "@oa/shared";
 import type { Editor } from "@tiptap/core";
 import { Extension, Mark, mergeAttributes } from "@tiptap/core";
 import { isChangeOrigin } from "@tiptap/extension-collaboration";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Mapping, type Step, type StepMap } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
 
 export type DocMode = "editing" | "suggesting" | "viewing";
@@ -73,30 +75,49 @@ function suggestionAttributes() {
   };
 }
 
+export interface SuggestionMarkOptions {
+  /** When false (flag OFF), neutralize inline suggestion styling & attributes. */
+  renderStyled: boolean;
+}
+
 /** Inline green-underlined tracked insertion mark synced in Yjs (#4142). */
-export const SuggestionInsert = Mark.create({
+export const SuggestionInsert = Mark.create<SuggestionMarkOptions>({
   name: SUGGESTION_INSERT_MARK,
   inclusive: false,
   excludes: `${SUGGESTION_INSERT_MARK} ${SUGGESTION_DELETE_MARK}`,
+  addOptions() {
+    return { renderStyled: true };
+  },
   addAttributes: suggestionAttributes,
   parseHTML() {
+    if (!this.options.renderStyled) return [];
     return [{ tag: "ins[data-suggestion-id]" }];
   },
   renderHTML({ HTMLAttributes }) {
+    if (!this.options.renderStyled) {
+      return ["span", {}, 0];
+    }
     return ["ins", mergeAttributes({ class: "oa-sug-ins" }, HTMLAttributes), 0];
   },
 });
 
 /** Inline red/muted strikethrough tracked deletion mark synced in Yjs (#4142). */
-export const SuggestionDelete = Mark.create({
+export const SuggestionDelete = Mark.create<SuggestionMarkOptions>({
   name: SUGGESTION_DELETE_MARK,
   inclusive: false,
   excludes: `${SUGGESTION_DELETE_MARK} ${SUGGESTION_INSERT_MARK}`,
+  addOptions() {
+    return { renderStyled: true };
+  },
   addAttributes: suggestionAttributes,
   parseHTML() {
+    if (!this.options.renderStyled) return [];
     return [{ tag: "del[data-suggestion-id]" }];
   },
   renderHTML({ HTMLAttributes }) {
+    if (!this.options.renderStyled) {
+      return ["span", {}, 0];
+    }
     return ["del", mergeAttributes({ class: "oa-sug-del" }, HTMLAttributes), 0];
   },
 });
@@ -460,27 +481,111 @@ export function createSuggestingExtension(
   });
 }
 
-function stopUndoCapturing(editor: Editor): void {
+interface YUndoManagerLike {
+  stopCapturing?: () => void;
+  undoStack?: unknown[];
+}
+
+function getUndoManager(editor: Editor): YUndoManagerLike | null {
   for (const plugin of editor.state.plugins) {
     const st = plugin.getState(editor.state) as
-      | { undoManager?: { stopCapturing?: () => void } }
+      | { undoManager?: YUndoManagerLike }
       | undefined;
-    if (typeof st?.undoManager?.stopCapturing === "function") {
-      st.undoManager.stopCapturing();
+    if (st?.undoManager) return st.undoManager;
+  }
+  return null;
+}
+
+function stopUndoCapturing(editor: Editor): void {
+  const um = getUndoManager(editor);
+  if (typeof um?.stopCapturing === "function") um.stopCapturing();
+}
+
+interface ResolutionUndoRecord {
+  stackItem: unknown | null;
+  /** Original forward step maps and their inverted steps, in reverse order. */
+  entries: { forwardMap: StepMap; inverseStep: Step }[];
+  /** Accumulated mapping of all transactions applied AFTER this resolution. */
+  afterMapping: Mapping;
+}
+
+const resolutionUndoStore = new WeakMap<
+  Editor,
+  { records: Map<string, ResolutionUndoRecord>; attached: boolean }
+>();
+
+function undoRecordsFor(editor: Editor): Map<string, ResolutionUndoRecord> {
+  let slot = resolutionUndoStore.get(editor);
+  if (!slot) {
+    slot = { records: new Map(), attached: false };
+    resolutionUndoStore.set(editor, slot);
+  }
+  if (!slot.attached) {
+    slot.attached = true;
+    const records = slot.records;
+    const onTx = ({
+      transaction,
+    }: {
+      transaction: { docChanged: boolean; mapping: Mapping };
+    }) => {
+      if (!transaction.docChanged || records.size === 0) return;
+      for (const rec of records.values()) {
+        rec.afterMapping.appendMapping(transaction.mapping);
+      }
+    };
+    editor.on("transaction", onTx);
+    editor.on("destroy", () => {
+      records.clear();
+      editor.off("transaction", onTx);
+    });
+  }
+  return slot.records;
+}
+
+function recordAndDispatchResolution(
+  editor: Editor,
+  key: string,
+  tr: ReturnType<Editor["state"]["tr"]["setMeta"]>,
+): void {
+  const entries: { forwardMap: StepMap; inverseStep: Step }[] = [];
+  for (let i = tr.steps.length - 1; i >= 0; i--) {
+    const step = tr.steps[i];
+    const docBefore = tr.docs[i];
+    if (step && docBefore) {
+      entries.push({
+        forwardMap: step.getMap(),
+        inverseStep: step.invert(docBefore),
+      });
     }
   }
+  const records = undoRecordsFor(editor);
+  stopUndoCapturing(editor);
+  editor.view.dispatch(tr);
+  stopUndoCapturing(editor);
+  const stack = getUndoManager(editor)?.undoStack;
+  const stackItem =
+    Array.isArray(stack) && stack.length > 0 ? stack[stack.length - 1] : null;
+  records.set(key, {
+    stackItem,
+    entries,
+    afterMapping: new Mapping(),
+  });
 }
 
 /** Accept a suggestion in ONE atomic ProseMirror/Yjs transaction. */
 export function acceptSuggestion(
   editor: Editor,
   suggestionId: string,
+  authorId?: string,
 ): boolean {
   const tr = editor.state.tr.setMeta(SUGGESTION_TR_META, true);
-  if (!applyAcceptSuggestion(tr, suggestionId, editor.schema)) return false;
-  stopUndoCapturing(editor);
-  editor.view.dispatch(tr);
-  stopUndoCapturing(editor);
+  if (!applyAcceptSuggestion(tr, suggestionId, editor.schema, authorId))
+    return false;
+  recordAndDispatchResolution(
+    editor,
+    suggestionKey(suggestionId, authorId ?? ""),
+    tr,
+  );
   return true;
 }
 
@@ -488,9 +593,57 @@ export function acceptSuggestion(
 export function rejectSuggestion(
   editor: Editor,
   suggestionId: string,
+  authorId?: string,
 ): boolean {
   const tr = editor.state.tr.setMeta(SUGGESTION_TR_META, true);
-  if (!applyRejectSuggestion(tr, suggestionId, editor.schema)) return false;
+  if (!applyRejectSuggestion(tr, suggestionId, editor.schema, authorId))
+    return false;
+  recordAndDispatchResolution(
+    editor,
+    suggestionKey(suggestionId, authorId ?? ""),
+    tr,
+  );
+  return true;
+}
+
+/**
+ * Undo a prior Accept or Reject on a resolved session card (#4142):
+ * - When that resolution is still the top atomic item on Yjs UndoManager,
+ *   reverts it directly via `editor.commands.undo()`.
+ * - Otherwise rebases the resolution's inverted steps through subsequent
+ *   transactions and applies them in ONE atomic ProseMirror/Yjs transaction.
+ */
+export function undoSuggestionResolution(
+  editor: Editor,
+  suggestionId: string,
+  authorId?: string,
+): boolean {
+  const records = undoRecordsFor(editor);
+  const key = suggestionKey(suggestionId, authorId ?? "");
+  const rec = records.get(key);
+  if (!rec) return false;
+  records.delete(key);
+
+  const stack = getUndoManager(editor)?.undoStack;
+  if (
+    rec.stackItem !== null &&
+    Array.isArray(stack) &&
+    stack.length > 0 &&
+    stack[stack.length - 1] === rec.stackItem
+  ) {
+    return editor.commands.undo();
+  }
+
+  const tr = editor.state.tr.setMeta(SUGGESTION_TR_META, true);
+  let running = new Mapping([...rec.afterMapping.maps]);
+  for (const { forwardMap, inverseStep } of rec.entries) {
+    const mapped = inverseStep.map(running);
+    if (!mapped) return false;
+    const res = tr.maybeStep(mapped);
+    if (res.failed) return false;
+    running = new Mapping([forwardMap, ...running.maps, mapped.getMap()]);
+  }
+  if (!tr.docChanged) return false;
   stopUndoCapturing(editor);
   editor.view.dispatch(tr);
   stopUndoCapturing(editor);
@@ -498,9 +651,15 @@ export function rejectSuggestion(
 }
 
 /** Scroll to and focus a suggestion's inline marks in the editor. */
-export function focusSuggestion(editor: Editor, suggestionId: string): boolean {
+export function focusSuggestion(
+  editor: Editor,
+  suggestionId: string,
+  authorId?: string,
+): boolean {
   const item = extractSuggestions(editor.state.doc).find(
-    (s) => s.suggestionId === suggestionId,
+    (s) =>
+      s.suggestionId === suggestionId &&
+      (authorId === undefined || s.authorId === authorId),
   );
   if (!item) return false;
   const clamped = Math.min(
@@ -511,11 +670,13 @@ export function focusSuggestion(editor: Editor, suggestionId: string): boolean {
     .setSelection(TextSelection.near(editor.state.doc.resolve(clamped)))
     .scrollIntoView();
   editor.view.dispatch(tr);
-  const el = editor.view.dom.querySelector<HTMLElement>(
-    `[data-suggestion-id="${CSS.escape(suggestionId)}"]`,
-  );
+  const selector =
+    authorId !== undefined
+      ? `[data-suggestion-id="${CSS.escape(suggestionId)}"][data-author-id="${CSS.escape(authorId)}"]`
+      : `[data-suggestion-id="${CSS.escape(suggestionId)}"]`;
+  const el = editor.view.dom.querySelector<HTMLElement>(selector);
   el?.scrollIntoView({ block: "center", behavior: "smooth" });
   return true;
 }
 
-export { extractSuggestions, type SuggestionItem };
+export { extractSuggestions, type SuggestionItem, suggestionKey };

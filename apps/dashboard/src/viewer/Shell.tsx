@@ -79,6 +79,7 @@ import {
   type DocSuggestionActions,
   type DocSuggestionsContextValue,
   DocSuggestionsProvider,
+  type ResolvedSuggestionItem,
 } from "./doc/DocSuggestionsContext";
 import {
   isDocArtifact,
@@ -86,7 +87,7 @@ import {
   mockDocReadOnly,
 } from "./doc/docMock";
 import { isFresh } from "./doc/fresh";
-import type { DocMode } from "./doc/suggestions";
+import { type DocMode, suggestionKey } from "./doc/suggestions";
 import {
   type DocSnapshot,
   showsNote as docShowsNote,
@@ -824,13 +825,50 @@ function Viewer({
   const [docRoomRole, setDocRoomRole] = useState<DocSnapshot["role"]>(null);
   const [pickedDocMode, setPickedDocMode] = useState<DocMode | null>(null);
   const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
-  const [activeSuggestionId, setActiveSuggestionId] = useState<string | null>(
+  const [resolvedSuggestions, setResolvedSuggestions] = useState<
+    ResolvedSuggestionItem[]
+  >([]);
+  const [activeSuggestionKey, setActiveSuggestionKey] = useState<string | null>(
     null,
   );
   const suggestionActionsRef = useRef<DocSuggestionActions | null>(null);
+  const docSuggestionsRef = useRef(docSuggestions);
+  docSuggestionsRef.current = docSuggestions;
+  // Clear session-resolved Undo cards when switching artifacts or disabling flag.
+  const suggestionScope = `${artifact.id}:${suggestingOn ? "1" : "0"}`;
+  const prevSuggestionScope = useRef(suggestionScope);
+  useEffect(() => {
+    if (prevSuggestionScope.current === suggestionScope) return;
+    prevSuggestionScope.current = suggestionScope;
+    setResolvedSuggestions([]);
+    setActiveSuggestionKey(null);
+  }, [suggestionScope]);
+  const handleSuggestionsChange = useCallback((next: SuggestionItem[]) => {
+    setDocSuggestions(next);
+    if (next.length > 0) {
+      const liveKeys = new Set(
+        next.map((s) => suggestionKey(s.suggestionId, s.authorId)),
+      );
+      setResolvedSuggestions((prev) => {
+        const filtered = prev.filter(
+          (r) =>
+            !liveKeys.has(
+              suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId),
+            ),
+        );
+        return filtered.length === prev.length ? prev : filtered;
+      });
+    }
+  }, []);
   const docCanEdit = can.edit && !readOnly && !mockDocReadOnly();
   const docCanComment =
-    cmt.enabled && cmt.canComment && authed && !mockDocNoComment();
+    cmt.enabled &&
+    cmt.canComment &&
+    authed &&
+    role !== "guest" &&
+    !mockDocNoComment();
+  const docCanAcceptReject =
+    docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest";
   const effectiveDocMode: DocMode = !suggestingOn
     ? "editing"
     : docRoomRole === "read" || (!docCanEdit && !docCanComment)
@@ -840,47 +878,128 @@ function Viewer({
           ? "viewing"
           : "suggesting"
         : (pickedDocMode ?? "editing");
-  const selectSuggestion = useCallback((id: string) => {
-    setActiveSuggestionId(id);
-    suggestionActionsRef.current?.focus(id);
+  const selectSuggestion = useCallback((id: string, authorId?: string) => {
+    const match = docSuggestionsRef.current.find(
+      (s) =>
+        s.suggestionId === id &&
+        (authorId === undefined || s.authorId === authorId),
+    );
+    const resolvedAuthorId = authorId ?? match?.authorId ?? "";
+    setActiveSuggestionKey(suggestionKey(id, resolvedAuthorId));
+    suggestionActionsRef.current?.focus(id, authorId ?? match?.authorId);
   }, []);
-  const acceptDocSuggestion = useCallback((id: string) => {
-    suggestionActionsRef.current?.accept(id);
+  const acceptDocSuggestion = useCallback(
+    (id: string, authorId?: string) => {
+      const item = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      const ok = suggestionActionsRef.current?.accept(
+        id,
+        authorId ?? item?.authorId,
+      );
+      if (ok && item && docCanAcceptReject) {
+        const key = suggestionKey(item.suggestionId, item.authorId);
+        setResolvedSuggestions((prev) => [
+          ...prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key,
+          ),
+          { suggestion: item, outcome: "accepted" },
+        ]);
+      }
+    },
+    [docCanAcceptReject],
+  );
+  const rejectDocSuggestion = useCallback(
+    (id: string, authorId?: string) => {
+      const item = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      const ok = suggestionActionsRef.current?.reject(
+        id,
+        authorId ?? item?.authorId,
+      );
+      if (ok && item && docCanAcceptReject) {
+        const key = suggestionKey(item.suggestionId, item.authorId);
+        setResolvedSuggestions((prev) => [
+          ...prev.filter(
+            (r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) !== key,
+          ),
+          { suggestion: item, outcome: "rejected" },
+        ]);
+      }
+    },
+    [docCanAcceptReject],
+  );
+  const undoDocSuggestion = useCallback((id: string, authorId?: string) => {
+    const ok = suggestionActionsRef.current?.undo(id, authorId);
+    if (ok) {
+      const key = suggestionKey(id, authorId ?? "");
+      setResolvedSuggestions((prev) =>
+        prev.filter(
+          (r) =>
+            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
+              key &&
+            (authorId !== undefined || r.suggestion.suggestionId !== id),
+        ),
+      );
+    }
   }, []);
-  const rejectDocSuggestion = useCallback((id: string) => {
-    suggestionActionsRef.current?.reject(id);
-  }, []);
-  const onInlineSuggestionClick = useCallback((id: string) => {
-    setActiveSuggestionId(id);
-    openSurface.current();
-  }, []);
+  const onInlineSuggestionClick = useCallback(
+    (id: string, authorId?: string) => {
+      const match = docSuggestionsRef.current.find(
+        (s) =>
+          s.suggestionId === id &&
+          (authorId === undefined || s.authorId === authorId),
+      );
+      setActiveSuggestionKey(
+        suggestionKey(id, authorId ?? match?.authorId ?? ""),
+      );
+      openSurface.current();
+    },
+    [],
+  );
   const docSuggestionsCtx = useMemo<DocSuggestionsContextValue | null>(
     () =>
       isDoc && suggestingOn
         ? {
             suggestions: docSuggestions,
-            canEdit:
-              docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest",
+            resolvedSuggestions,
+            canEdit: docCanAcceptReject,
             canComment: docCanComment && docRoomRole !== "read",
             viewerId: meId ?? null,
-            activeSuggestionId,
+            activeSuggestionKey,
             selectSuggestion,
             accept: acceptDocSuggestion,
             reject: rejectDocSuggestion,
+            undo: undoDocSuggestion,
           }
         : null,
     [
       isDoc,
       suggestingOn,
       docSuggestions,
-      docCanEdit,
+      resolvedSuggestions,
+      docCanAcceptReject,
       docCanComment,
       docRoomRole,
       meId,
-      activeSuggestionId,
+      activeSuggestionKey,
       selectSuggestion,
       acceptDocSuggestion,
       rejectDocSuggestion,
+      undoDocSuggestion,
     ],
   );
   const activeSuggestionIds = useMemo(
@@ -1511,7 +1630,7 @@ function Viewer({
                   suggestingEnabled={suggestingOn}
                   docMode={effectiveDocMode}
                   onDocRole={setDocRoomRole}
-                  onSuggestionsChange={setDocSuggestions}
+                  onSuggestionsChange={handleSuggestionsChange}
                   onSuggestionClick={onInlineSuggestionClick}
                   suggestionActionsRef={suggestionActionsRef}
                   onStatus={setDocStatus}

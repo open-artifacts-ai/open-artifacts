@@ -132,29 +132,61 @@ for (const scheme of ["light", "dark"] as const) {
       await snap(page, `live-desktop-${scheme}-menu`);
       await page.keyboard.press("Escape");
 
-      // Accept commits "Friday" and removes "Thursday" in one atomic transaction.
+      // Accept commits "Friday" and removes "Thursday" in one atomic transaction,
+      // retaining a resolved session card with an Accepted pill + Undo button.
       await card.getByRole("button", { name: "Accept" }).click();
-      await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
+      await expect(
+        page.locator("[data-suggestion-resolved='accepted']"),
+      ).toHaveCount(1);
+      await expect(card).toContainText("Accepted");
+      await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
+        "Suggestions (0)",
+      );
       await expect(editor.locator("ins.oa-sug-ins")).toHaveCount(0);
       await expect(editor.locator("del.oa-sug-del")).toHaveCount(0);
       await expect(editor).toContainText("Friday");
       await expect(editor).not.toContainText("Thursday");
 
-      // Undo (Ctrl/Cmd+Z) restores the suggestion marks and sidebar card cleanly.
+      // Clicking the resolved card's Undo button reverts the atomic Yjs transaction.
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(editor.locator("del.oa-sug-del")).toHaveText("Thursday");
+      await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
+      await expect(page.locator("[data-suggestion-resolved]")).toHaveCount(0);
+      await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
+        "Suggestions (1)",
+      );
+
+      // Accept again, then verify Ctrl/Cmd+Z in the editor also restores the active card.
+      await card.getByRole("button", { name: "Accept" }).click();
+      await expect(
+        page.locator("[data-suggestion-resolved='accepted']"),
+      ).toHaveCount(1);
       await editor.click();
       const mod = process.platform === "darwin" ? "Meta" : "Control";
       await page.keyboard.press(`${mod}+z`);
       await expect(editor.locator("del.oa-sug-del")).toHaveText("Thursday");
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
-      await expect(page.locator("[data-suggestion-card]")).toHaveCount(1);
+      await expect(page.locator("[data-suggestion-resolved]")).toHaveCount(0);
 
-      // Reject restores "Thursday" and deletes "Friday".
+      // Reject restores "Thursday" and deletes "Friday", retaining a Rejected + Undo card.
       await page
         .locator("[data-suggestion-card]")
         .first()
         .getByRole("button", { name: "Reject" })
         .click();
-      await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
+      await expect(
+        page.locator("[data-suggestion-resolved='rejected']"),
+      ).toHaveCount(1);
+      await expect(card).toContainText("Rejected");
+      await expect(editor).toContainText("Thursday");
+      await expect(editor).not.toContainText("Friday");
+      // Undo from Rejected restores the suggestion, then Reject once more.
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
+      await card.getByRole("button", { name: "Reject" }).click();
+      await expect(
+        page.locator("[data-suggestion-resolved='rejected']"),
+      ).toHaveCount(1);
       await expect(editor).toContainText("Thursday");
       await expect(editor).not.toContainText("Friday");
 

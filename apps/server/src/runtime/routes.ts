@@ -41,6 +41,7 @@ import { recordDataCreator } from "../billing/creators.js";
 import { planNow } from "../billing/features.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import {
+  DOC_FLAG_USER_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
   type DocRole,
@@ -648,6 +649,7 @@ export function mountRuntime(app: AppType): void {
       if (can(r.level, "publish", ctx)) {
         role = "edit";
       } else if (
+        !isGuestRole(who.user.role) &&
         r.artifact.comments === 1 &&
         can(r.level, "comments.write", ctx) &&
         (await runtimeFlags(c.env, flagUserOf(who), execCtx(c)))[
@@ -666,6 +668,9 @@ export function mountRuntime(app: AppType): void {
           [AUTHZ_AT_HEADER]: String(authzAt),
           [DOC_ROLE_HEADER]: role,
           [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          ...(role === "suggest" && who.kind === "user"
+            ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+            : {}),
         },
       });
   });

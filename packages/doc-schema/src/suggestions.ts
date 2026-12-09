@@ -23,6 +23,11 @@ export interface SuggestionTransformLike {
 export const SUGGESTION_INSERT_MARK = "suggestionInsert" as const;
 export const SUGGESTION_DELETE_MARK = "suggestionDelete" as const;
 
+/** Composite key binding a suggestion to its author (prevents cross-author collisions). */
+export function suggestionKey(suggestionId: string, authorId: string): string {
+  return `${suggestionId}\0${authorId}`;
+}
+
 export type SuggestionAuthorKind = "user" | "agent";
 
 export interface SuggestionAttrs {
@@ -80,10 +85,10 @@ export function suggestionAttrsOf(mark: Mark): SuggestionAttrs | null {
 
 /**
  * Scan a ProseMirror doc in document order and group all `suggestionInsert` and
- * `suggestionDelete` ranges by `suggestionId`.
+ * `suggestionDelete` ranges by `(suggestionId, authorId)`.
  */
 export function extractSuggestions(doc: PMNode): SuggestionItem[] {
-  const byId = new Map<
+  const byKey = new Map<
     string,
     {
       attrs: SuggestionAttrs;
@@ -103,7 +108,8 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
     const attrs = suggestionAttrsOf(mark);
     if (!attrs) return true;
     const end = pos + node.nodeSize;
-    let entry = byId.get(attrs.suggestionId);
+    const key = suggestionKey(attrs.suggestionId, attrs.authorId);
+    let entry = byKey.get(key);
     if (!entry) {
       entry = {
         attrs,
@@ -112,7 +118,7 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
         from: pos,
         to: end,
       };
-      byId.set(attrs.suggestionId, entry);
+      byKey.set(key, entry);
     } else {
       entry.from = Math.min(entry.from, pos);
       entry.to = Math.max(entry.to, end);
@@ -135,7 +141,7 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
     insertedParts,
     from,
     to,
-  } of byId.values()) {
+  } of byKey.values()) {
     const deletedText = deletedParts.join("");
     const insertedText = insertedParts.join("");
     if (!deletedText && !insertedText) continue;
@@ -167,6 +173,7 @@ export function applyAcceptSuggestion(
   tr: SuggestionTransformLike,
   suggestionId: string,
   schema: Schema = tr.doc.type.schema,
+  authorId?: string,
 ): boolean {
   const insType = schema.marks[SUGGESTION_INSERT_MARK];
   const delType = schema.marks[SUGGESTION_DELETE_MARK];
@@ -180,6 +187,7 @@ export function applyAcceptSuggestion(
     const end = pos + node.nodeSize;
     for (const m of node.marks) {
       if (m.attrs.suggestionId !== suggestionId) continue;
+      if (authorId !== undefined && m.attrs.authorId !== authorId) continue;
       if (m.type === insType) insRanges.push({ from: pos, to: end, mark: m });
       else if (m.type === delType) delRanges.push({ from: pos, to: end });
     }
@@ -210,6 +218,7 @@ export function applyRejectSuggestion(
   tr: SuggestionTransformLike,
   suggestionId: string,
   schema: Schema = tr.doc.type.schema,
+  authorId?: string,
 ): boolean {
   const insType = schema.marks[SUGGESTION_INSERT_MARK];
   const delType = schema.marks[SUGGESTION_DELETE_MARK];
@@ -223,6 +232,7 @@ export function applyRejectSuggestion(
     const end = pos + node.nodeSize;
     for (const m of node.marks) {
       if (m.attrs.suggestionId !== suggestionId) continue;
+      if (authorId !== undefined && m.attrs.authorId !== authorId) continue;
       if (m.type === delType) delRanges.push({ from: pos, to: end, mark: m });
       else if (m.type === insType) insRanges.push({ from: pos, to: end });
     }
@@ -333,7 +343,31 @@ export function validateCommenterDocChange(
   if (!isAllowedAuthorId(allowedAuthorId)) {
     return { ok: false, reason: "invalid_allowed_author" };
   }
-  // 1. Validate every suggestion mark owned by allowedAuthorId in afterDoc.
+  // 1. Collect all suggestionIds already owned by another author (or another
+  //    authorKind) so a Commenter can never hijack/collide with another
+  //    author's suggestionId.
+  const otherAuthorSuggestionIds = new Set<string>();
+  const recordOther = (doc: PMNode) => {
+    doc.descendants((node) => {
+      if (!node.isText) return true;
+      for (const m of node.marks) {
+        if (!isSuggestionMark(m)) continue;
+        const attrs = suggestionAttrsOf(m);
+        if (!attrs) continue;
+        if (
+          attrs.authorId !== allowedAuthorId ||
+          attrs.authorKind !== allowedAuthorKind
+        ) {
+          otherAuthorSuggestionIds.add(attrs.suggestionId);
+        }
+      }
+      return true;
+    });
+  };
+  recordOther(beforeDoc);
+  recordOther(afterDoc);
+
+  // 2. Validate every suggestion mark in afterDoc.
   let markError: string | null = null;
   afterDoc.descendants((node) => {
     if (markError || !node.isText) return !markError;
@@ -353,13 +387,17 @@ export function validateCommenterDocChange(
           markError = "author_kind_mismatch";
           return false;
         }
+        if (otherAuthorSuggestionIds.has(attrs.suggestionId)) {
+          markError = "suggestion_id_collision";
+          return false;
+        }
       }
     }
     return true;
   });
   if (markError) return { ok: false, reason: markError };
 
-  // 2. Projected baseline equality: stripping allowedAuthorId's suggestion
+  // 3. Projected baseline equality: stripping allowedAuthorId's suggestion
   //    marks from beforeDoc and afterDoc must produce the EXACT same document.
   const baseBefore = projectDocWithoutAuthor(beforeDoc, allowedAuthorId);
   const baseAfter = projectDocWithoutAuthor(afterDoc, allowedAuthorId);

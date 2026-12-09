@@ -110,6 +110,72 @@ describe("suggestion marks & Yjs round-trip", () => {
     ]);
   });
 
+  it("extracts distinct authors sharing a suggestionId as separate items and scopes accept/reject by authorId", () => {
+    const doc = para(
+      {
+        type: "text",
+        text: "Alpha",
+        marks: [
+          {
+            type: SUGGESTION_INSERT_MARK,
+            attrs: mkAttrs("shared-1", "author-a", "Alice"),
+          },
+        ],
+      },
+      { type: "text", text: " " },
+      {
+        type: "text",
+        text: "Beta",
+        marks: [
+          {
+            type: SUGGESTION_INSERT_MARK,
+            attrs: mkAttrs("shared-1", "author-b", "Bob"),
+          },
+        ],
+      },
+    );
+    const list = extractSuggestions(doc);
+    expect(list).toHaveLength(2);
+    expect(
+      list.map((s) => [s.suggestionId, s.authorId, s.insertedText]),
+    ).toEqual([
+      ["shared-1", "author-a", "Alpha"],
+      ["shared-1", "author-b", "Beta"],
+    ]);
+
+    const acceptOps: string[] = [];
+    expect(
+      applyAcceptSuggestion(
+        {
+          doc,
+          removeMark: (from, to, mark) =>
+            acceptOps.push(`removeMark:${mark.attrs.authorId}:${from}-${to}`),
+          delete: (from, to) => acceptOps.push(`delete:${from}-${to}`),
+        },
+        "shared-1",
+        docSchema,
+        "author-a",
+      ),
+    ).toBe(true);
+    expect(acceptOps).toEqual(["removeMark:author-a:1-6"]);
+
+    const rejectOps: string[] = [];
+    expect(
+      applyRejectSuggestion(
+        {
+          doc,
+          removeMark: (from, to, mark) =>
+            rejectOps.push(`removeMark:${mark.attrs.authorId}:${from}-${to}`),
+          delete: (from, to) => rejectOps.push(`delete:${from}-${to}`),
+        },
+        "shared-1",
+        docSchema,
+        "author-b",
+      ),
+    ).toBe(true);
+    expect(rejectOps).toEqual(["delete:7-11"]);
+  });
+
   it("collects atomic accept and reject operations in safe order", () => {
     const doc = para(
       { type: "text", text: "Say " },
@@ -379,6 +445,52 @@ describe("validateCommenterDocChange (server Commenter ACL)", () => {
     expect(
       validateCommenterDocChange(withOwn, forgedAccept, "commenter-1").ok,
     ).toBe(false);
+  });
+
+  it("rejects Commenter B colliding with Commenter A's existing suggestionId", () => {
+    const withA = para(
+      {
+        type: "text",
+        text: "Note ",
+        marks: [
+          {
+            type: SUGGESTION_INSERT_MARK,
+            attrs: mkAttrs("sug-a", "commenter-a", "Alice"),
+          },
+        ],
+      },
+      { type: "text", text: "Hello " },
+      { type: "text", text: "world", marks: [{ type: "bold" }] },
+      { type: "text", text: " today." },
+    );
+    const withCollision = para(
+      {
+        type: "text",
+        text: "Note ",
+        marks: [
+          {
+            type: SUGGESTION_INSERT_MARK,
+            attrs: mkAttrs("sug-a", "commenter-a", "Alice"),
+          },
+        ],
+      },
+      {
+        type: "text",
+        text: "Hijack ",
+        marks: [
+          {
+            type: SUGGESTION_INSERT_MARK,
+            attrs: mkAttrs("sug-a", "commenter-b", "Bob"),
+          },
+        ],
+      },
+      { type: "text", text: "Hello " },
+      { type: "text", text: "world", marks: [{ type: "bold" }] },
+      { type: "text", text: " today." },
+    );
+    expect(
+      validateCommenterDocChange(withA, withCollision, "commenter-b", "user"),
+    ).toEqual({ ok: false, reason: "suggestion_id_collision" });
   });
 
   it("rejects block structure mutations (splitting paragraphs)", () => {

@@ -27,6 +27,7 @@ import {
   rejectSuggestion,
   type SuggestingRuntimeState,
   type SuggestionItem,
+  undoSuggestionResolution,
 } from "./suggestions";
 import { TitleField } from "./TitleField";
 import { Toolbar } from "./Toolbar";
@@ -161,7 +162,7 @@ export interface DocEditorProps {
   /** Reports active suggestions extracted from the live Yjs doc (#4142). */
   onSuggestionsChange?: (suggestions: SuggestionItem[]) => void;
   /** Click on an inline tracked suggestion mark in the doc body (#4142). */
-  onSuggestionClick?: (suggestionId: string) => void;
+  onSuggestionClick?: (suggestionId: string, authorId?: string) => void;
   /** Imperative accept / reject / focus handle for sidebar suggestion cards (#4142). */
   suggestionActionsRef?: React.MutableRefObject<DocSuggestionActions | null>;
   /** Reports the saved/saving text for the title bar; null on unmount. */
@@ -351,7 +352,7 @@ function Loaded({
   const getSuggestingState = useCallback(() => suggestingStateRef.current, []);
   const extensions = useMemo(
     () => [
-      ...contentExtensions(),
+      ...contentExtensions({ suggestingEnabled }),
       ...collabExtensions({
         ydoc: room.ydoc,
         provider: room.provider,
@@ -418,9 +419,10 @@ function Loaded({
       return;
     }
     suggestionActionsRef.current = {
-      accept: (id) => acceptSuggestion(editor, id),
-      reject: (id) => rejectSuggestion(editor, id),
-      focus: (id) => focusSuggestion(editor, id),
+      accept: (id, authorId) => acceptSuggestion(editor, id, authorId),
+      reject: (id, authorId) => rejectSuggestion(editor, id, authorId),
+      undo: (id, authorId) => undoSuggestionResolution(editor, id, authorId),
+      focus: (id, authorId) => focusSuggestion(editor, id, authorId),
     };
     return () => {
       suggestionActionsRef.current = null;
@@ -433,7 +435,8 @@ function Loaded({
       const target = ev.target as HTMLElement | null;
       const markEl = target?.closest<HTMLElement>("[data-suggestion-id]");
       const id = markEl?.getAttribute("data-suggestion-id");
-      if (id) onSuggestionClick(id);
+      const authorId = markEl?.getAttribute("data-author-id") ?? undefined;
+      if (id) onSuggestionClick(id, authorId);
     };
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);

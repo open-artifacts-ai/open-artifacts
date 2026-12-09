@@ -1,15 +1,29 @@
-import { docToMarkdown, yXmlFragmentToDoc } from "@oa/doc-schema";
+import {
+  docFragment,
+  docToMarkdown,
+  SUGGESTION_DELETE_MARK,
+  SUGGESTION_INSERT_MARK,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
+import type { CommentThread } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import { SuggestionCard } from "../src/viewer/comments/SuggestionCards";
-import type { CommentsApi } from "../src/viewer/comments/useComments";
+import {
+  type CommentsApi,
+  CommentsProvider,
+} from "../src/viewer/comments/useComments";
 import { DocEditor } from "../src/viewer/doc/DocEditor";
 import { DocModeSwitcher } from "../src/viewer/doc/DocModeSwitcher";
-import type { DocSuggestionsContextValue } from "../src/viewer/doc/DocSuggestionsContext";
+import {
+  type DocSuggestionsContextValue,
+  DocSuggestionsProvider,
+} from "../src/viewer/doc/DocSuggestionsContext";
 import { contentExtensions } from "../src/viewer/doc/extensions";
 import {
   acceptSuggestion,
@@ -18,6 +32,7 @@ import {
   extractSuggestions,
   rejectSuggestion,
   type SuggestingRuntimeState,
+  undoSuggestionResolution,
 } from "../src/viewer/doc/suggestions";
 import { fakeProviders } from "./doc-fake-provider";
 
@@ -226,6 +241,48 @@ describe("Suggesting mode extension (Tiptap / Yjs)", () => {
     expect(extractSuggestions(editor.state.doc)).toHaveLength(1);
   });
 
+  it("undoSuggestionResolution reverts both in-order and out-of-order Accept/Reject atomically", () => {
+    const { editor, ydoc } = createSuggestEditor("<p>Alpha and Beta</p>");
+    // Suggestion 1: Replace "Alpha" (1..6) with "One"
+    typeText(editor, 1, 6, "One");
+    const s1 = extractSuggestions(editor.state.doc)[0];
+    if (!s1) throw new Error("expected s1");
+    // Suggestion 2: Replace "Beta" with "Two"
+    const docText = editor.state.doc.textContent;
+    const betaOffset = docText.indexOf("Beta") + 1;
+    typeText(editor, betaOffset, betaOffset + 4, "Two");
+    const allSugs = extractSuggestions(editor.state.doc);
+    expect(allSugs).toHaveLength(2);
+    const s2 = allSugs[1];
+    if (!s2) throw new Error("expected s2");
+
+    // Accept s1, then Accept s2, then Undo s1 OUT OF ORDER!
+    expect(acceptSuggestion(editor, s1.suggestionId, s1.authorId)).toBe(true);
+    expect(acceptSuggestion(editor, s2.suggestionId, s2.authorId)).toBe(true);
+    expect(extractSuggestions(editor.state.doc)).toEqual([]);
+    expect(
+      docToMarkdown(yXmlFragmentToDoc(ydoc.getXmlFragment("default"))),
+    ).toBe("One and Two\n");
+
+    expect(undoSuggestionResolution(editor, s1.suggestionId, s1.authorId)).toBe(
+      true,
+    );
+    const afterUndo1 = extractSuggestions(editor.state.doc);
+    expect(afterUndo1).toHaveLength(1);
+    expect(afterUndo1[0]).toMatchObject({
+      suggestionId: s1.suggestionId,
+      kind: "replace",
+      deletedText: "Alpha",
+      insertedText: "One",
+    });
+
+    // Undo s2 as well.
+    expect(undoSuggestionResolution(editor, s2.suggestionId, s2.authorId)).toBe(
+      true,
+    );
+    expect(extractSuggestions(editor.state.doc)).toHaveLength(2);
+  });
+
   it("blocks untracked direct formatting (e.g. Bold) while in Suggesting mode", () => {
     const { editor } = createSuggestEditor("<p>Hello world</p>");
     editor.commands.setTextSelection({ from: 1, to: 6 });
@@ -323,6 +380,63 @@ describe("DocEditor flag-off vs flag-on behavior", () => {
     expect(statuses.at(-1)).toBe("view");
   });
 
+  it("flag OFF: neutralizes existing tracked suggestion marks (renders zero suggestion styling)", () => {
+    const { make, made } = fakeProviders();
+    const { container } = render(
+      <DocEditor
+        artifactId="doc-flag-off-marks"
+        title="Plan"
+        canEdit={true}
+        canComment={true}
+        viewerId="owner-1"
+        viewer={{ name: "Leo" }}
+        outsider={false}
+        suggestingEnabled={false}
+        makeProvider={make}
+      />,
+    );
+    act(() => {
+      made.last?.connect();
+      made.last?.frame(
+        JSON.stringify({
+          type: "hello",
+          role: "edit",
+          bytes: 100,
+          cap: 2097152,
+          version: 1,
+        }),
+      );
+      const ydoc = made.last?.doc;
+      if (ydoc) {
+        ydoc.transact(() => {
+          const frag = docFragment(ydoc);
+          const p = new Y.XmlElement("paragraph");
+          const t = new Y.XmlText();
+          const attrs = {
+            suggestionId: "s-hidden",
+            authorId: "u-1",
+            authorName: "Alice",
+            authorKind: "user",
+            createdAt: "2026-12-09T04:00:00.000Z",
+          };
+          t.insert(0, "Old", { [SUGGESTION_DELETE_MARK]: attrs });
+          t.insert(3, "New", { [SUGGESTION_INSERT_MARK]: attrs });
+          p.insert(0, [t]);
+          frag.insert(0, [p]);
+        });
+      }
+    });
+    expect(container.textContent).toContain("OldNew");
+    expect(container.querySelectorAll(".oa-sug-ins, .oa-sug-del")).toHaveLength(
+      0,
+    );
+    expect(
+      container.querySelectorAll(".oa-doc-sug-insert, .oa-doc-sug-delete"),
+    ).toHaveLength(0);
+    expect(container.querySelectorAll("ins, del")).toHaveLength(0);
+    expect(container.querySelectorAll("[data-suggestion-id]")).toHaveLength(0);
+  });
+
   it("flag ON: Commenter with role='suggest' gets editable Suggesting mode without top formatting toolbar", () => {
     const { make, made } = fakeProviders();
     const statuses: (string | null)[] = [];
@@ -387,19 +501,25 @@ describe("SuggestionCard ACL and rendering", () => {
   function renderCard(
     docSuggestions: Partial<DocSuggestionsContextValue>,
     canComment = true,
+    opts?: {
+      pairedThreads?: CommentThread[];
+      resolvedOutcome?: "accepted" | "rejected";
+    },
   ) {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const ctx: DocSuggestionsContextValue = {
       suggestions: [sampleSuggestion],
+      resolvedSuggestions: [],
       canEdit: true,
       canComment: true,
       viewerId: "owner-1",
-      activeSuggestionId: null,
+      activeSuggestionKey: null,
       selectSuggestion: vi.fn(),
       accept: vi.fn(),
       reject: vi.fn(),
+      undo: vi.fn(),
       ...docSuggestions,
     };
     render(
@@ -407,7 +527,8 @@ describe("SuggestionCard ACL and rendering", () => {
         <ul>
           <SuggestionCard
             suggestion={sampleSuggestion}
-            pairedThread={undefined}
+            pairedThreads={opts?.pairedThreads ?? []}
+            resolvedOutcome={opts?.resolvedOutcome}
             api={mkApi(canComment)}
             docSuggestions={ctx}
           />
@@ -417,14 +538,14 @@ describe("SuggestionCard ACL and rendering", () => {
     return ctx;
   }
 
-  it("shows Accept and Reject for Owners/Editors and triggers atomic callbacks", () => {
+  it("shows Accept and Reject for Owners/Editors and triggers atomic callbacks with authorId", () => {
     const ctx = renderCard({ canEdit: true, viewerId: "owner-1" });
     expect(screen.getByText("legacy PDF flow")).toBeTruthy();
     expect(screen.getByText("unified e-signing flow")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(ctx.accept).toHaveBeenCalledWith("s-1");
+    expect(ctx.accept).toHaveBeenCalledWith("s-1", "commenter-1");
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(ctx.reject).toHaveBeenCalledWith("s-1");
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
   });
 
   it("hides Accept/Reject for Commenter viewing another author's suggestion", () => {
@@ -447,6 +568,245 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     const withdraw = screen.getByRole("button", { name: "Withdraw" });
     fireEvent.click(withdraw);
-    expect(ctx.reject).toHaveBeenCalledWith("s-1");
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
+  });
+
+  it("renders Accepted / Rejected resolved pill and Undo button matching the mock", () => {
+    const ctxAcc = renderCard({ canEdit: true, viewerId: "owner-1" }, true, {
+      resolvedOutcome: "accepted",
+    });
+    expect(screen.getByText("Accepted")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(ctxAcc.undo).toHaveBeenCalledWith("s-1", "commenter-1");
+  });
+
+  it("renders Rejected pill and Undo button when rejected", () => {
+    const ctxRej = renderCard({ canEdit: true, viewerId: "owner-1" }, true, {
+      resolvedOutcome: "rejected",
+    });
+    expect(screen.getByText("Rejected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(ctxRej.undo).toHaveBeenCalledWith("s-1", "commenter-1");
+  });
+});
+
+describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
+  function makeThread(
+    id: string,
+    suggestionId: string,
+    body: string,
+    authorName: string,
+    createdAt: string,
+  ): CommentThread {
+    return {
+      id,
+      version: 1,
+      anchor: { kind: "note", suggestionId },
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt,
+      comments: [
+        {
+          id: `c-${id}`,
+          author: { kind: "user", id: `u-${id}`, name: authorName, me: false },
+          body,
+          createdAt,
+          editedAt: null,
+          typed: true,
+          can: { edit: false, delete: false },
+          reactions: [],
+        },
+      ],
+    };
+  }
+
+  function makeCommentsApi(threads: CommentThread[]): CommentsApi {
+    return {
+      enabled: true,
+      shown: true,
+      viewerId: "owner-1",
+      viewerName: "Leo",
+      canComment: true,
+      canMention: false,
+      canShare: false,
+      capped: false,
+      guest: false,
+      outsider: false,
+      artifactId: "doc-1",
+      version: 1,
+      pinFormat: null,
+      contentHash: null,
+      mode: "select",
+      pinChosen: false,
+      setMode: () => {},
+      older: false,
+      open: threads.length,
+      listedOpen: threads.length,
+      loading: false,
+      error: null,
+      refetch: () => {},
+      threads,
+      live: {
+        kept: new Set(),
+        tint: new Set(),
+        arrived: [],
+        announce: { text: "", n: 0 },
+      },
+      ordered: threads,
+      orphans: [],
+      positions: new Map(),
+      active: null,
+      select: () => {},
+      reveal: () => {},
+      revealed: { id: null, tick: 0 },
+      revealDone: { current: 0 },
+      draft: null,
+      pinBeside: null,
+      cancelDraft: () => {},
+      draftSeed: null,
+      reopenDraft: () => {},
+      setDraftDirty: () => {},
+      draftText: { current: "" },
+      setDraftText: () => {},
+      showResolved: false,
+      setShowResolved: () => {},
+      view: "comments",
+      setView: () => {},
+      chatText: "",
+      setChatText: () => {},
+      chatDraftId: 1,
+      clearChatDraft: () => {},
+      chatSending: false,
+      markChatSending: () => {},
+      decisions: [],
+      openDecision: null,
+      setOpenDecision: () => {},
+      guestName: "",
+      setGuestName: () => {},
+      onSelect: () => {},
+      onPositions: () => {},
+      onOpen: () => {},
+      onPin: () => {},
+      onEscape: () => {},
+      hasSelection: false,
+      onSelection: () => {},
+      commentOnSelection: () => {},
+      dropDraft: () => {},
+      onAway: () => {},
+      resync: () => {},
+    } as unknown as CommentsApi;
+  }
+
+  it("displays ALL replies when two concurrent first-reply threads share the same suggestionId", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const t1 = makeThread(
+      "t-1",
+      "s-concurrent",
+      "Reply from Alice",
+      "Alice",
+      "2026-12-09T04:00:01.000Z",
+    );
+    const t2 = makeThread(
+      "t-2",
+      "s-concurrent",
+      "Simultaneous reply from Bob",
+      "Bob",
+      "2026-12-09T04:00:02.000Z",
+    );
+    const suggestion = {
+      suggestionId: "s-concurrent",
+      authorId: "commenter-1",
+      authorName: "Sam",
+      authorKind: "user" as const,
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "insert" as const,
+      deletedText: "",
+      insertedText: "Extra clause",
+      from: 1,
+      to: 13,
+    };
+    const ctx: DocSuggestionsContextValue = {
+      suggestions: [suggestion],
+      resolvedSuggestions: [],
+      canEdit: true,
+      canComment: true,
+      viewerId: "owner-1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(),
+      reject: vi.fn(),
+      undo: vi.fn(),
+    };
+    render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider value={makeCommentsApi([t1, t2])}>
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Reply from Alice")).toBeTruthy();
+    expect(screen.getByText("Simultaneous reply from Bob")).toBeTruthy();
+  });
+
+  it("renders separate cards when two distinct authors share the same suggestionId", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const ctx: DocSuggestionsContextValue = {
+      suggestions: [
+        {
+          suggestionId: "dup-id",
+          authorId: "author-a",
+          authorName: "Alice",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Alice text",
+          from: 1,
+          to: 11,
+        },
+        {
+          suggestionId: "dup-id",
+          authorId: "author-b",
+          authorName: "Bob",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:01:00.000Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Bob text",
+          from: 15,
+          to: 23,
+        },
+      ],
+      resolvedSuggestions: [],
+      canEdit: true,
+      canComment: true,
+      viewerId: "owner-1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(),
+      reject: vi.fn(),
+      undo: vi.fn(),
+    };
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider value={makeCommentsApi([])}>
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    const cards = container.querySelectorAll("[data-suggestion-card='dup-id']");
+    expect(cards).toHaveLength(2);
+    expect(screen.getByText("Alice text")).toBeTruthy();
+    expect(screen.getByText("Bob text")).toBeTruthy();
   });
 });

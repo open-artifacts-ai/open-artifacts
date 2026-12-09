@@ -28,6 +28,7 @@ type U = { cookie: string; userId: string; member: Member; email: string };
 let owner: U;
 let editor: U;
 let commenter: U;
+let commenterB: U;
 let viewer: U;
 let guestCommenter: U;
 let guestViewer: U;
@@ -49,6 +50,7 @@ beforeAll(async () => {
   owner = await mk("sug-owner", "member");
   editor = await mk("sug-editor", "member");
   commenter = await mk("sug-commenter", "member");
+  commenterB = await mk("sug-commenter-b", "member");
   viewer = await mk("sug-viewer", "member");
   guestCommenter = await mk("sug-gcomm", "guest");
   guestViewer = await mk("sug-gview", "guest");
@@ -85,6 +87,10 @@ async function mkDoc(
   });
   await putShare(env, owner.member, id, {
     email: commenter.email,
+    role: "commenter",
+  });
+  await putShare(env, owner.member, id, {
+    email: commenterB.email,
     role: "commenter",
   });
   await putShare(env, owner.member, id, {
@@ -129,7 +135,8 @@ function wrap(ws: WebSocket): Sock {
   ws.addEventListener("message", (e) => {
     if (typeof e.data === "string") {
       textFrames.push(e.data);
-      if (textFrames.length === 1) resolveHello(JSON.parse(e.data) as Hello);
+      const parsed = JSON.parse(e.data) as Hello;
+      if (parsed.type === "hello") resolveHello(parsed);
     } else if (e.data instanceof ArrayBuffer) {
       binaryFrames.push(new Uint8Array(e.data));
     }
@@ -234,9 +241,32 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     expect((await sCommenter.hello).role).toBe("suggest");
     sCommenter.ws.close();
 
+    // Signed-in guests with a Commenter share stay read-only ("read") per OA's
+    // guest isolation model and cannot submit suggestions.
     const sGuestCommenter = await openSock(id, guestCommenter.cookie);
-    expect((await sGuestCommenter.hello).role).toBe("suggest");
+    const guestHello = await sGuestCommenter.hello;
+    expect(guestHello.role).toBe("read");
+    expect(guestHello.reason).toBe("access");
+    const guestDoc = await syncClientDoc(sGuestCommenter);
+    const beforeGuest = Y.encodeStateVector(guestDoc);
+    guestDoc.transact(() => {
+      const para = docFragment(guestDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "GuestSug ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "guest-sug",
+          authorId: guestCommenter.userId,
+          authorName: "Guest",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sGuestCommenter.ws.send(
+      syncUpdateFrame(Y.encodeStateAsUpdate(guestDoc, beforeGuest)),
+    );
     sGuestCommenter.ws.close();
+    expect(await roomOf(id).markdown()).toBe("Hello world today.\n");
 
     const sViewer = await openSock(id, viewer.cookie);
     expect((await sViewer.hello).role).toBe("read");
@@ -545,6 +575,251 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     expect(
       extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc))),
     ).toHaveLength(1);
+    sVerify.ws.close();
+  });
+
+  it("rejects Yjs pending deletion (future-clock DeleteSet) smuggling from a Commenter socket", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Hello.\n" });
+
+    // Owner and Commenter sync the initial doc.
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    const ownerDoc = await syncClientDoc(sOwner);
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const commenterDoc = await syncClientDoc(sCommenter);
+
+    // Owner prepares a future edit (" world") that has NOT been sent to the room yet.
+    const beforeOwner = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(5, " world");
+    });
+    const futureEditorUpdate = Y.encodeStateAsUpdate(ownerDoc, beforeOwner);
+
+    // Attacker applies that future update locally, deletes " world", and sends
+    // ONLY the delete-only update (which would hide in Yjs pendingDs until the
+    // editor writes).
+    Y.applyUpdate(commenterDoc, futureEditorUpdate);
+    const beforeDel = Y.encodeStateVector(commenterDoc);
+    commenterDoc.transact(() => {
+      const para = docFragment(commenterDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.delete(5, 6);
+    });
+    const maliciousPendingDelete = Y.encodeStateAsUpdate(
+      commenterDoc,
+      beforeDel,
+    );
+
+    sCommenter.ws.send(syncUpdateFrame(maliciousPendingDelete));
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Now the Owner sends their legitimate update: committed prose must NOT be
+    // silently deleted by any smuggled pendingDs.
+    sOwner.ws.send(syncUpdateFrame(futureEditorUpdate));
+    await vi.waitFor(async () => {
+      expect(await roomOf(id).markdown()).toBe("Hello world.\n");
+    });
+    sOwner.ws.close();
+  });
+
+  it("rejects Yjs pending future-clock struct smuggling from a Commenter socket", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Hello.\n" });
+
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    const ownerDoc = await syncClientDoc(sOwner);
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const commenterDoc = await syncClientDoc(sCommenter);
+
+    // Owner writes a future update not yet sent to the room.
+    const beforeOwner = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(5, " world");
+    });
+    const futureEditorUpdate = Y.encodeStateAsUpdate(ownerDoc, beforeOwner);
+
+    // Attacker applies the unseen owner update locally and inserts unmarked
+    // prose anchored after the owner's unseen item (creates a pendingStruct
+    // waiting on owner's future clock).
+    Y.applyUpdate(commenterDoc, futureEditorUpdate);
+    const beforeEvil = Y.encodeStateVector(commenterDoc);
+    commenterDoc.transact(() => {
+      const para = docFragment(commenterDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(11, " PWNED");
+    });
+    const maliciousPendingStruct = Y.encodeStateAsUpdate(
+      commenterDoc,
+      beforeEvil,
+    );
+
+    sCommenter.ws.send(syncUpdateFrame(maliciousPendingStruct));
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // When the Owner's real edit arrives, zero smuggled text activates.
+    sOwner.ws.send(syncUpdateFrame(futureEditorUpdate));
+    await vi.waitFor(async () => {
+      expect(await roomOf(id).markdown()).toBe("Hello world.\n");
+    });
+    sOwner.ws.close();
+  });
+
+  it("rejects Commenter B reusing Commenter A's suggestionId", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // Commenter A creates a legitimate suggestion "shared-id".
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "One ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "shared-id",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    // Wait for server to hold Commenter A's suggestion.
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sCheck);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(1);
+    });
+    sCheck.ws.close();
+    sA.ws.close();
+
+    // Commenter B tries to attach their own mark under "shared-id".
+    const sB = await openSock(id, commenterB.cookie);
+    expect((await sB.hello).role).toBe("suggest");
+    const docB = await syncClientDoc(sB);
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Two", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "shared-id",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:01:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+    const closed = await sB.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Server must still contain ONLY Commenter A's suggestion.
+    const sVerify = await openSock(id, owner.cookie);
+    await sVerify.hello;
+    const vDoc = await syncClientDoc(sVerify);
+    const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc)));
+    expect(sugs).toHaveLength(1);
+    expect(sugs[0]?.authorId).toBe(commenter.userId);
+    sVerify.ws.close();
+  });
+
+  it("blocks an already-connected Commenter socket immediately when the flag flips off mid-session", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Hello world.\n" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    const cDoc = await syncClientDoc(sCommenter);
+
+    // While flag is ON, first suggestion succeeds.
+    const b1 = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "First ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "before-flip",
+          authorId: commenter.userId,
+          authorName: "Commenter",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b1)));
+
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sCheck);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(1);
+    });
+    sCheck.ws.close();
+
+    // Flip the Quonfig flag OFF mid-session while Commenter socket stays open!
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = undefined;
+
+    const b2 = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Second", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "after-flip",
+          authorId: commenter.userId,
+          authorName: "Commenter",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:01:00.000Z",
+        },
+      });
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b2)));
+
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(4403);
+    expect(closed.reason).toBe("flag_disabled");
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Second suggestion must NEVER be persisted.
+    const sVerify = await openSock(id, owner.cookie);
+    await sVerify.hello;
+    const vDoc = await syncClientDoc(sVerify);
+    const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc)));
+    expect(sugs.map((s) => s.suggestionId)).toEqual(["before-flip"]);
     sVerify.ws.close();
   });
 

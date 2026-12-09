@@ -181,7 +181,11 @@ function caretFlags(
  * The content extensions: exactly the set @oa/doc-schema mirrors (see its
  * test/tiptap.test.ts). Change one and the schema-equality test fails.
  */
-export function contentExtensions(): Extensions {
+export function contentExtensions(opts?: {
+  /** When false (flag OFF), keep schema parity while neutralizing suggestion mark rendering. */
+  suggestingEnabled?: boolean;
+}): Extensions {
+  const renderStyled = opts?.suggestingEnabled ?? true;
   return [
     StarterKit.configure({
       underline: false,
@@ -246,8 +250,8 @@ export function contentExtensions(): Extensions {
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
-    SuggestionInsert,
-    SuggestionDelete,
+    SuggestionInsert.configure({ renderStyled }),
+    SuggestionDelete.configure({ renderStyled }),
     LinkGuard,
   ];
 }

@@ -1,4 +1,4 @@
-import type { SuggestionItem } from "@oa/doc-schema";
+import { type SuggestionItem, suggestionKey } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
 import { Bot } from "lucide-react";
 import { useState } from "react";
@@ -81,17 +81,20 @@ export function SuggestionRailTabs({
  * One paired suggestion card in the Comments sidebar matching 4uTb9BSENVv51rWw:
  * author avatar + name + timestamp, diff summary (`Insert:` / `Delete:` /
  * `Replace: "..." with "..."`), Accept / Reject (Editors/Owners) or Withdraw
- * (Commenter's own suggestion), and threaded replies backed by a paired
- * comment thread (`anchor: { kind: "note", suggestionId }`).
+ * (Commenter's own suggestion), resolved session state (`Accepted`/`Rejected`
+ * pill + `Undo` button), and threaded replies backed by paired comment threads
+ * (`anchor: { kind: "note", suggestionId }`).
  */
 export function SuggestionCard({
   suggestion,
-  pairedThread,
+  pairedThreads,
+  resolvedOutcome,
   api,
   docSuggestions,
 }: {
   suggestion: SuggestionItem;
-  pairedThread: CommentThread | undefined;
+  pairedThreads: readonly CommentThread[];
+  resolvedOutcome?: "accepted" | "rejected";
   api: CommentsApi;
   docSuggestions: DocSuggestionsContextValue;
 }) {
@@ -106,26 +109,48 @@ export function SuggestionCard({
     suggestion.authorId === docSuggestions.viewerId;
   const canAcceptReject = docSuggestions.canEdit;
   const canWithdraw = !canAcceptReject && docSuggestions.canComment && isOwn;
-  const active = docSuggestions.activeSuggestionId === suggestion.suggestionId;
+  const cardKey = suggestionKey(suggestion.suggestionId, suggestion.authorId);
+  const active =
+    !resolvedOutcome && docSuggestions.activeSuggestionKey === cardKey;
   const authorLabel = suggestion.authorName || "Someone";
   const timeLabel = suggestion.createdAt
     ? versionDate(suggestion.createdAt)
     : "just now";
 
+  const primaryThread =
+    pairedThreads.find((t) => t.status === "open") ?? pairedThreads[0];
+
   const resolvePaired = () => {
-    if (pairedThread && pairedThread.status === "open" && !api.outsider) {
-      setStatus.mutate({ thread: pairedThread.id, status: "resolved" });
+    if (api.outsider) return;
+    for (const t of pairedThreads) {
+      if (t.status === "open") {
+        setStatus.mutate({ thread: t.id, status: "resolved" });
+      }
+    }
+  };
+
+  const reopenPaired = () => {
+    if (api.outsider) return;
+    for (const t of pairedThreads) {
+      if (t.status === "resolved") {
+        setStatus.mutate({ thread: t.id, status: "open" });
+      }
     }
   };
 
   const handleAccept = () => {
-    docSuggestions.accept(suggestion.suggestionId);
+    docSuggestions.accept(suggestion.suggestionId, suggestion.authorId);
     resolvePaired();
   };
 
   const handleReject = () => {
-    docSuggestions.reject(suggestion.suggestionId);
+    docSuggestions.reject(suggestion.suggestionId, suggestion.authorId);
     resolvePaired();
+  };
+
+  const handleUndo = () => {
+    docSuggestions.undo(suggestion.suggestionId, suggestion.authorId);
+    reopenPaired();
   };
 
   const submitting = createThread.isPending || addReply.isPending;
@@ -136,9 +161,9 @@ export function SuggestionCard({
     setReplyError(null);
     setReplyText("");
     try {
-      if (pairedThread) {
+      if (primaryThread) {
         await addReply.mutateAsync({
-          thread: pairedThread.id,
+          thread: primaryThread.id,
           body,
           ...(api.guest ? { guestName: api.guestName.trim() } : {}),
         });
@@ -155,13 +180,17 @@ export function SuggestionCard({
     }
   };
 
-  const replies = pairedThread?.comments ?? [];
+  const replies = pairedThreads
+    .flatMap((t) => t.comments)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   return (
     <li
-      className={`oa-sug-card ${active ? "is-active" : ""}`}
+      className={`oa-sug-card ${active ? "is-active" : ""} ${resolvedOutcome ? "is-resolved" : ""}`}
       data-suggestion-card={suggestion.suggestionId}
+      data-suggestion-author={suggestion.authorId}
       data-suggestion-kind={suggestion.kind}
+      data-suggestion-resolved={resolvedOutcome}
     >
       <div className="oa-sug-head">
         {suggestion.authorKind === "agent" ? (
@@ -185,7 +214,13 @@ export function SuggestionCard({
       <button
         type="button"
         className="oa-sug-summary"
-        onClick={() => docSuggestions.selectSuggestion(suggestion.suggestionId)}
+        disabled={Boolean(resolvedOutcome)}
+        onClick={() =>
+          docSuggestions.selectSuggestion(
+            suggestion.suggestionId,
+            suggestion.authorId,
+          )
+        }
       >
         {suggestion.kind === "replace" ? (
           <>
@@ -207,41 +242,59 @@ export function SuggestionCard({
         )}
       </button>
 
-      {(canAcceptReject || canWithdraw) && (
+      {resolvedOutcome ? (
         <div className="oa-sug-actions">
-          {canAcceptReject ? (
-            <>
-              <button
-                type="button"
-                className="oa-sug-btn oa-sug-btn-accent"
-                data-accept={suggestion.suggestionId}
-                onClick={handleAccept}
-              >
-                Accept
-              </button>
+          <span
+            className={`oa-sug-pill ${resolvedOutcome === "accepted" ? "oa-sug-pill-ok" : "oa-sug-pill-muted"}`}
+          >
+            {resolvedOutcome === "accepted" ? "Accepted" : "Rejected"}
+          </span>
+          <button
+            type="button"
+            className="oa-sug-btn oa-sug-btn-ghost"
+            data-undo={suggestion.suggestionId}
+            onClick={handleUndo}
+          >
+            Undo
+          </button>
+        </div>
+      ) : (
+        (canAcceptReject || canWithdraw) && (
+          <div className="oa-sug-actions">
+            {canAcceptReject ? (
+              <>
+                <button
+                  type="button"
+                  className="oa-sug-btn oa-sug-btn-accent"
+                  data-accept={suggestion.suggestionId}
+                  onClick={handleAccept}
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  className="oa-sug-btn"
+                  data-reject={suggestion.suggestionId}
+                  onClick={handleReject}
+                >
+                  Reject
+                </button>
+              </>
+            ) : (
               <button
                 type="button"
                 className="oa-sug-btn"
-                data-reject={suggestion.suggestionId}
+                data-withdraw={suggestion.suggestionId}
                 onClick={handleReject}
               >
-                Reject
+                Withdraw
               </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="oa-sug-btn"
-              data-withdraw={suggestion.suggestionId}
-              onClick={handleReject}
-            >
-              Withdraw
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )
       )}
 
-      {(replies.length > 0 || api.canComment) && (
+      {(replies.length > 0 || (api.canComment && !resolvedOutcome)) && (
         <div className="oa-sug-reply">
           {replies.map((c) => (
             <div key={c.id} className="oa-sug-reply-item">
@@ -257,7 +310,7 @@ export function SuggestionCard({
               <span className="oa-sug-reply-body">{c.body}</span>
             </div>
           ))}
-          {api.canComment && (
+          {api.canComment && !resolvedOutcome && (
             <form
               className="oa-sug-reply-form"
               onSubmit={(e) => {

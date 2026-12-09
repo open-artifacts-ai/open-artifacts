@@ -21,6 +21,7 @@ import {
 import {
   docFragment,
   docFromJSON,
+  docSchema,
   docToYXmlFragment,
   markdownToDoc,
   validateCommenterDocChange,
@@ -28,14 +29,17 @@ import {
 } from "@oa/doc-schema";
 import {
   accessChangedCloseReason,
+  DOCS_SUGGESTING_FLAG,
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
+  RoleSchema,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import type { Env } from "../env.js";
+import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logError } from "../log.js";
 import {
   ACTOR_HEADER,
@@ -61,6 +65,8 @@ export const DOC_VERSION_HEADER = "X-OA-Doc-Version";
 
 /** Trusted header from the route: the socket's display name (agents). */
 export const DOC_NAME_HEADER = "X-OA-Doc-Name";
+/** Trusted header from the route: FlagUser JSON for live flag checks on suggest sockets. */
+export const DOC_FLAG_USER_HEADER = "X-OA-Doc-Flag-User";
 
 /** Automatic versions: after this long without an edit... */
 export const AUTOSAVE_IDLE_MS = 2 * 60_000;
@@ -161,6 +167,8 @@ interface Attachment {
   actor: string;
   /** Display name of an agent socket (trusted header, optional). */
   name?: string;
+  /** Flag evaluation user context for live flag checks on suggest sockets. */
+  flagUser?: FlagUser;
   /** Accept time (ms): the socket TTL counts from here. */
   t?: number;
   /** Awareness [clientId, clock] pairs this socket announced (for removal). */
@@ -281,6 +289,7 @@ export class DocRoom extends DurableObject<Env> {
   private synced = new WeakSet<WebSocket>();
   private vs: VsState = freshVs();
   private chain: Promise<unknown> = Promise.resolve();
+  private suggestChain: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -398,12 +407,34 @@ export class DocRoom extends DurableObject<Env> {
       `a:${actor}`,
     ]);
     const rawName = req.headers.get(DOC_NAME_HEADER);
+    let flagUser: FlagUser | undefined;
+    const rawFlagUser = req.headers.get(DOC_FLAG_USER_HEADER);
+    if (granted === "suggest" && rawFlagUser) {
+      try {
+        const parsed = JSON.parse(rawFlagUser) as Partial<FlagUser>;
+        const parsedRole = RoleSchema.safeParse(parsed.role);
+        if (
+          typeof parsed.id === "string" &&
+          parsedRole.success &&
+          typeof parsed.email === "string"
+        ) {
+          flagUser = {
+            id: parsed.id.slice(0, 128),
+            role: parsedRole.data,
+            email: parsed.email.slice(0, 256),
+          };
+        }
+      } catch {
+        // ignore malformed optional header; fallback derived from actor
+      }
+    }
     const t = this.now();
     server.serializeAttachment({
       write: granted !== "read",
       role: granted,
       actor,
       ...(rawName ? { name: rawName.slice(0, 80) } : {}),
+      ...(flagUser ? { flagUser } : {}),
       t,
       aw: [],
       reserved: true,
@@ -528,7 +559,10 @@ export class DocRoom extends DurableObject<Env> {
 
   // ------------------------------------------------------------ messages
 
-  override webSocketMessage(ws: WebSocket, data: ArrayBuffer | string) {
+  override webSocketMessage(
+    ws: WebSocket,
+    data: ArrayBuffer | string,
+  ): void | Promise<void> {
     if (typeof data === "string") return;
     const att = ws.deserializeAttachment() as Attachment | null;
     if (!att) return;
@@ -540,22 +574,30 @@ export class DocRoom extends DurableObject<Env> {
       const dec = decoding.createDecoder(msg);
       const type = decoding.readVarUint(dec);
       if (type === MSG_SYNC) {
-        this.onSync(ws, att, dec);
+        return this.onSync(ws, att, dec);
       } else if (type === MSG_AWARENESS) this.onAwareness(ws, att, msg);
       else throw new BadFrame("unknown message type");
     } catch {
       // Malformed frame (truncated, bad lengths, unknown type): nothing from
       // it was stored or relayed; tell the sender and close its socket.
-      try {
-        ws.send(BAD_UPDATE_FRAME);
-        ws.close(1007, "bad frame");
-      } catch {
-        // closing
-      }
+      this.closeBadFrame(ws);
     }
   }
 
-  private onSync(ws: WebSocket, att: Attachment, dec: decoding.Decoder) {
+  private closeBadFrame(ws: WebSocket) {
+    try {
+      ws.send(BAD_UPDATE_FRAME);
+      ws.close(1007, "bad frame");
+    } catch {
+      // closing
+    }
+  }
+
+  private onSync(
+    ws: WebSocket,
+    att: Attachment,
+    dec: decoding.Decoder,
+  ): void | Promise<void> {
     const sub = decoding.readVarUint(dec);
     if (sub === SYNC_STEP1) {
       const sv = decoding.readVarUint8Array(dec);
@@ -591,7 +633,51 @@ export class DocRoom extends DurableObject<Env> {
     if (decoding.hasContent(dec)) throw new BadFrame("trailing bytes");
     if (!att.write) return;
     if (isEmptyUpdate(update)) return;
+    const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
+    if (effectiveRole === "suggest") {
+      // Copy update bytes out of the frame view before crossing an async boundary.
+      const copy = new Uint8Array(update);
+      return this.handleSuggestUpdate(ws, att, copy);
+    }
     this.acceptUpdate(ws, att, update);
+  }
+
+  /**
+   * Serialized async gate for `role === "suggest"` writes: re-checks the live
+   * `docs.suggesting_and_ask_bar` Quonfig flag before validating and accepting
+   * the update so flipping the flag off immediately blocks existing sockets.
+   */
+  private handleSuggestUpdate(
+    ws: WebSocket,
+    att: Attachment,
+    update: Uint8Array,
+  ): Promise<void> {
+    const run = this.suggestChain.then(async () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const flagUser: FlagUser = att.flagUser ?? {
+        id: att.actor.startsWith("u:") ? att.actor.slice(2) : att.actor,
+        role: "member",
+        email: "",
+      };
+      const flags = await runtimeFlags(this.env, flagUser, this.ctx);
+      if (!flags[DOCS_SUGGESTING_FLAG]) {
+        try {
+          ws.send(FORBIDDEN_EDIT_FRAME);
+          ws.close(4403, "flag_disabled");
+        } catch {
+          // closing
+        }
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        this.acceptUpdate(ws, att, update);
+      } catch {
+        this.closeBadFrame(ws);
+      }
+    });
+    this.suggestChain = run.catch(() => {});
+    return run;
   }
 
   /** clientID -> owning actor, loaded from the clients table on first use. */
@@ -738,12 +824,13 @@ export class DocRoom extends DurableObject<Env> {
     // Decode the whole update (structs and delete set) before accepting it:
     // parseUpdateMeta skips the delete set, so a truncated update would pass
     // and then wedge every flush, compaction and joiner.
-    let structs: { id: { client: number; clock: number }; length: number }[];
+    let decoded: ReturnType<typeof Y.decodeUpdate>;
     try {
-      structs = Y.decodeUpdate(update).structs;
+      decoded = Y.decodeUpdate(update);
     } catch {
       throw new BadFrame("undecodable update");
     }
+    const structs = decoded.structs;
     // The size check first: an update that large is refused as too large (it
     // would trip the struct-length limit below, and say bad_update instead).
     if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES) {
@@ -765,7 +852,7 @@ export class DocRoom extends DurableObject<Env> {
     // roots, or another author's marks.
     const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
     if (effectiveRole === "suggest") {
-      const check = this.validateSuggestUpdate(att, update);
+      const check = this.validateSuggestUpdate(att, update, decoded);
       if (!check.ok) {
         try {
           ws.send(FORBIDDEN_EDIT_FRAME);
@@ -1318,11 +1405,13 @@ export class DocRoom extends DurableObject<Env> {
   /**
    * Validates that a Commenter ("suggest" role) Yjs update ONLY modifies the
    * caller's own `suggestionInsert`/`suggestionDelete` marks in the `default`
-   * fragment and never alters committed prose, structure, or other marks.
+   * fragment and never alters committed prose, structure, other marks, or
+   * smuggles pending Yjs structs / pending deletions.
    */
   private validateSuggestUpdate(
     att: Attachment,
     update: Uint8Array,
+    decoded: ReturnType<typeof Y.decodeUpdate>,
   ): { ok: true } | { ok: false; reason: string } {
     let expectedAuthorId: string;
     let expectedAuthorKind: "user" | "agent";
@@ -1335,19 +1424,49 @@ export class DocRoom extends DurableObject<Env> {
     } else {
       return { ok: false, reason: "anonymous_cannot_suggest" };
     }
+    // Inspect decoded structs before applying: Commenters may only emit
+    // integrated text/format items (never Skip holes, new block/shared types,
+    // embeds, or unknown format attributes).
+    for (const st of decoded.structs) {
+      if (st instanceof Y.GC) continue;
+      if (!(st instanceof Y.Item)) {
+        return { ok: false, reason: "disallowed_struct_kind" };
+      }
+      if (
+        !(
+          st.content instanceof Y.ContentString ||
+          st.content instanceof Y.ContentFormat ||
+          st.content instanceof Y.ContentDeleted
+        )
+      ) {
+        return { ok: false, reason: "disallowed_content_kind" };
+      }
+      if (
+        st.content instanceof Y.ContentFormat &&
+        !(st.content.key in docSchema.marks)
+      ) {
+        return { ok: false, reason: "disallowed_format_key" };
+      }
+    }
     const doc = this.loadDoc();
     try {
+      // Fail closed if the room's own store already holds unresolved state.
+      if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+        return { ok: false, reason: "pending_state_forbidden" };
+      }
       const fragment = docFragment(doc);
       const beforeKeys = new Set(doc.share.keys());
       const beforePM = yXmlFragmentToDoc(fragment);
       let touchedOtherRoot = false;
       const onAfter = (tr: Y.Transaction) => {
         for (const parent of tr.changedParentTypes.keys()) {
-          // Walk up to top-level shared type.
+          // Walk up to top-level shared type, rejecting deleted ancestors too.
           let top = parent;
           while (top._item && top._item.parent instanceof Y.AbstractType) {
+            if (top._item.deleted) touchedOtherRoot = true;
             top = top._item.parent;
           }
+          if (top._item?.deleted) touchedOtherRoot = true;
           if ((top as unknown) !== (fragment as unknown))
             touchedOtherRoot = true;
         }
@@ -1357,6 +1476,27 @@ export class DocRoom extends DurableObject<Env> {
         Y.applyUpdate(doc, update);
       } finally {
         doc.off("afterTransaction", onAfter);
+      }
+      // Reject any update that leaves unresolved pendingStructs or pendingDs
+      // (e.g. future-clock structs or deletions that would activate later when
+      // an Editor writes).
+      if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
+        return { ok: false, reason: "pending_state_forbidden" };
+      }
+      const afterSV = Y.decodeStateVector(Y.encodeStateVector(doc));
+      for (const st of decoded.structs) {
+        const maxClock = afterSV.get(st.id.client) ?? 0;
+        if (st.id.clock + st.length > maxClock) {
+          return { ok: false, reason: "unintegrated_struct" };
+        }
+      }
+      for (const [client, items] of decoded.ds.clients) {
+        const maxClock = afterSV.get(client) ?? 0;
+        for (const item of items) {
+          if (item.clock + item.len > maxClock) {
+            return { ok: false, reason: "pending_delete_forbidden" };
+          }
+        }
       }
       if (touchedOtherRoot) {
         return { ok: false, reason: "other_root_modified" };

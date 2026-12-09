@@ -31,6 +31,7 @@ export {
   type SuggestionItem,
   type SuggestionKind,
   suggestionAttrsOf,
+  suggestionKey,
   validateCommenterDocChange,
 } from "./suggestions.ts";
 export {
