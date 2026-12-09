@@ -6,10 +6,11 @@ import {
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
+import { DocBottomBar } from "./DocBottomBar";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
   collabExtensions,
@@ -115,6 +116,12 @@ export interface DocEditorProps {
   canEdit: boolean;
   /** artifact.can.comment: when suggesting is enabled, Commenters may suggest (#4142). */
   canComment?: boolean;
+  /** Whether the viewer can fetch and @mention live oa-bus agents (#4142). */
+  canMention?: boolean;
+  /** Signed-out viewer (for comment submission parity). */
+  guest?: boolean;
+  /** Shown artifact version for text-anchored Ask Agent comments (#4142). */
+  version?: number;
   /** Signed-in viewer's user id, used for suggestion authorship (#4142). */
   viewerId?: string | null;
   /** The signed-in viewer, or null (signed out). */
@@ -125,6 +132,8 @@ export interface DocEditorProps {
   suggestingEnabled?: boolean;
   /** Current document mode when `suggestingEnabled` is true (#4142). */
   docMode?: DocMode;
+  /** Called after a comment-backed Ask Agent thread posts so the sidebar reveals it (#4142). */
+  onAskPosted?: (threadId: string) => void;
   /** Reports the server-granted room role (`edit` | `suggest` | `read` | null). */
   onDocRole?: (role: DocSnapshot["role"]) => void;
   /** Reports active suggestions extracted from the live Yjs doc (#4142). */
@@ -245,11 +254,15 @@ function Loaded({
   title,
   canEdit,
   canComment = false,
+  canMention = false,
+  guest = false,
+  version,
   viewerId = null,
   viewer,
   outsider,
   suggestingEnabled = false,
   docMode,
+  onAskPosted,
   onSuggestionsChange,
   onSuggestionClick,
   suggestionActionsRef,
@@ -338,9 +351,19 @@ function Loaded({
       extensions,
       editable,
       editorProps: {
-        // Keep the caret clear of the phone toolbar at the bottom.
-        scrollMargin: { top: 8, right: 8, bottom: 64, left: 8 },
-        scrollThreshold: { top: 8, right: 8, bottom: 64, left: 8 },
+        // Keep the caret clear of the phone toolbar / floating bottom bar.
+        scrollMargin: {
+          top: 8,
+          right: 8,
+          bottom: suggestingEnabled ? 120 : 64,
+          left: 8,
+        },
+        scrollThreshold: {
+          top: 8,
+          right: 8,
+          bottom: suggestingEnabled ? 120 : 64,
+          left: 8,
+        },
         attributes: {
           class: "oa-doc-prose",
           "aria-label": title,
@@ -436,6 +459,12 @@ function Loaded({
       clearFresh(artifactId);
     } else editor.commands.focus("start");
   }, [editor, editable, status, fresh, artifactId, title]);
+  const [askOpen, setAskOpen] = useState(false);
+  const showBottomBar =
+    suggestingEnabled &&
+    Boolean(editor) &&
+    effectiveMode !== "viewing" &&
+    (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
   return (
@@ -443,8 +472,12 @@ function Loaded({
       className="oa-doc"
       data-editable={editable ? "" : undefined}
       data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
+      data-bottom-bar={showBottomBar ? "" : undefined}
+      data-ask-open={showBottomBar && askOpen ? "" : undefined}
     >
-      {directEditing && editor && <Toolbar editor={editor} />}
+      {!suggestingEnabled && directEditing && editor && (
+        <Toolbar editor={editor} />
+      )}
       {message && (
         <div className="oa-doc-error">
           <p role="alert">{message}</p>
@@ -528,6 +561,22 @@ function Loaded({
           <EditorContent editor={editor} />
         </div>
       </div>
+      {showBottomBar && editor && (
+        <DocBottomBar
+          editor={editor}
+          artifactId={artifactId}
+          title={title}
+          version={version}
+          directEditing={directEditing}
+          editable={editable}
+          docMode={effectiveMode}
+          canComment={canComment}
+          canMention={canMention}
+          guest={guest}
+          onAskOpenChange={setAskOpen}
+          onAskPosted={onAskPosted}
+        />
+      )}
     </div>
   );
 }

@@ -1287,6 +1287,14 @@ async function startMocks() {
           return res;
         },
       ),
+      // e2e (#4142): &agents=none simulates empty-bus state (zero live oa-bus agents).
+      ...(params.get("agents") === "none"
+        ? [
+            http.get("*/api/v1/artifacts/:id/agents", () =>
+              HttpResponse.json([]),
+            ),
+          ]
+        : []),
       // e2e (#1100): window.__oaMe401 makes /me answer 401, as once the
       // session has ended, so the doc room's sign-in check sees it.
       http.get("*/api/v1/me", () =>
