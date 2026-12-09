@@ -170,6 +170,148 @@ function nextSeqKey(
   return candidate;
 }
 
+function nextSplitPrefixKey(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+): string {
+  const prefix = `${baseKey}:split:`;
+  let suffix = 1;
+  let candidate = `${prefix}${suffix}`;
+  while (target.has(candidate)) {
+    suffix++;
+    candidate = `${prefix}${suffix}`;
+  }
+  return candidate;
+}
+
+function splitOversizedPatch(
+  patch: BridgeInlineEditPatch,
+): BridgeInlineEditPatch[] {
+  if (
+    patchTextBytes(patch.beforeText, patch.afterText) <=
+    INLINE_EDIT_LIMITS.maxRequestTextBytes
+  ) {
+    return [patch];
+  }
+  let intermediate = "";
+  if (patch.locator.kind === "markdown_block") {
+    do {
+      intermediate = `oaie${newNonce().slice(0, 8)}`;
+    } while (
+      patch.beforeText.includes(intermediate) ||
+      patch.afterText.includes(intermediate)
+    );
+  }
+  const step2Locator: InlineEditLocator =
+    patch.locator.kind === "markdown_block" &&
+    patch.locator.occurrence !== undefined
+      ? {
+          kind: "markdown_block",
+          ...(patch.locator.line !== undefined
+            ? { line: patch.locator.line }
+            : {}),
+          ...(patch.locator.blockKind !== undefined
+            ? { blockKind: patch.locator.blockKind }
+            : {}),
+        }
+      : patch.locator;
+  return [
+    {
+      ...(patch.leafId ? { leafId: patch.leafId } : {}),
+      locator: patch.locator,
+      beforeText: patch.beforeText,
+      afterText: intermediate,
+    },
+    {
+      ...(patch.leafId ? { leafId: patch.leafId } : {}),
+      locator: step2Locator,
+      beforeText: intermediate,
+      afterText: patch.afterText,
+    },
+  ];
+}
+
+function replaceWithSplitInMap(
+  map: Map<string, BridgeInlineEditPatch>,
+  targetKey: string,
+  prefixKey: string,
+  step1: BridgeInlineEditPatch,
+  step2: BridgeInlineEditPatch,
+): void {
+  const entries = Array.from(map.entries());
+  map.clear();
+  for (const [k, v] of entries) {
+    if (k === targetKey) {
+      map.set(prefixKey, step1);
+      map.set(targetKey, step2);
+    } else {
+      map.set(k, v);
+    }
+  }
+}
+
+function findSplitTailForPrefix(
+  splitPrefixByTail: ReadonlyMap<string, string>,
+  prefixKey: string,
+): string | undefined {
+  for (const [tailKey, pKey] of splitPrefixByTail) {
+    if (pKey === prefixKey) return tailKey;
+  }
+  return undefined;
+}
+
+function rebasePendingEntryInMaps(
+  pending: Map<string, BridgeInlineEditPatch>,
+  splitPrefixByTail: Map<string, string>,
+  rebasedRevertTargets: Map<string, string>,
+  key: string,
+  persistedText: string,
+): void {
+  const cur = pending.get(key);
+  if (!cur) return;
+  const existingPrefixKey = splitPrefixByTail.get(key);
+  let baseLocator = cur.locator;
+  if (existingPrefixKey) {
+    const existingPrefix = pending.get(existingPrefixKey);
+    if (existingPrefix) {
+      baseLocator = existingPrefix.locator;
+      pending.delete(existingPrefixKey);
+    }
+    splitPrefixByTail.delete(key);
+  }
+  rebasedRevertTargets.delete(key);
+  const rebased: BridgeInlineEditPatch = {
+    ...cur,
+    locator: baseLocator,
+    beforeText: persistedText,
+  };
+  const parts = splitOversizedPatch(rebased);
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    const prefixKey = nextSplitPrefixKey(pending, key);
+    replaceWithSplitInMap(pending, key, prefixKey, parts[0], parts[1]);
+    splitPrefixByTail.set(key, prefixKey);
+  } else {
+    pending.set(key, rebased);
+  }
+}
+
+function findRestoredPatchKey(
+  pending: ReadonlyMap<string, BridgeInlineEditPatch>,
+  patch: BridgeInlineEditPatch,
+): string | undefined {
+  const targetRoomKey = inlineEditRoomLeafKey(patch.locator, patch.leafId);
+  for (const [k, v] of pending) {
+    if (
+      v.beforeText === patch.beforeText &&
+      v.afterText === patch.afterText &&
+      inlineEditRoomLeafKey(v.locator, v.leafId) === targetRoomKey
+    ) {
+      return k;
+    }
+  }
+  return undefined;
+}
+
 function findExistingTailKey(
   target: ReadonlyMap<string, BridgeInlineEditPatch>,
   patch: BridgeInlineEditPatch,
@@ -421,10 +563,17 @@ export function useInlineEdit({
   const sessionIdRef = useRef<string | null>(null);
   const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
   const pendingRef = useRef<Map<string, BridgeInlineEditPatch>>(new Map());
-  /** Per-pending-key history of WS-sent `{ seq, afterText }` for partial-ack reconciliation. */
+  /** Per-pending-key history of WS-sent `{ seq, afterText, locator }` for partial-ack reconciliation. */
   const pendingWsHistoryRef = useRef<
-    Map<string, Array<{ seq: number; afterText: string }>>
+    Map<
+      string,
+      Array<{ seq: number; afterText: string; locator: InlineEditLocator }>
+    >
   >(new Map());
+  /** Maps a split tail pending key -> its synthetic split prefix key (created for >128 KiB rebases). */
+  const splitPrefixByTailRef = useRef<Map<string, string>>(new Map());
+  /** Tracks final target text for pending entries rebased from an unacked WS revert (`A -> B -> A`). */
+  const rebasedRevertTargetsRef = useRef<Map<string, string>>(new Map());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -587,6 +736,8 @@ export function useInlineEdit({
       teardownWs();
       pendingRef.current.clear();
       pendingWsHistoryRef.current.clear();
+      splitPrefixByTailRef.current.clear();
+      rebasedRevertTargetsRef.current.clear();
       pendingLeafSeqRef.current.clear();
       editedInCurrentSessionRef.current = false;
       frameDirtyRef.current = false;
@@ -617,12 +768,33 @@ export function useInlineEdit({
       ) {
         return false;
       }
-      // Prune any preserved no-op revert entries (beforeText === afterText) before
-      // constructing HTTP requests so we never POST an identity patch.
+      // Reconcile preserved no-op revert entries (beforeText === afterText) before
+      // constructing HTTP requests:
+      // - If no unacked intermediate WS text exists, prune as a true no-op.
+      // - If an unacked intermediate WS edit (e.g. A -> B) may have been persisted
+      //   by the room before WS dropped, rebase `beforeText` onto that last unacked
+      //   intermediate text (`B -> A`) so HTTP fallback never silently drops the revert.
       for (const [key, patch] of Array.from(pendingRef.current.entries())) {
-        if (patch.beforeText === patch.afterText) {
+        if (patch.beforeText !== patch.afterText) continue;
+        const wsHistory = pendingWsHistoryRef.current.get(key);
+        let lastUnackedIdx = -1;
+        if (wsHistory) {
+          for (let i = wsHistory.length - 1; i >= 0; i--) {
+            if (wsHistory[i]?.afterText !== patch.afterText) {
+              lastUnackedIdx = i;
+              break;
+            }
+          }
+        }
+        if (lastUnackedIdx === -1) {
+          const splitPrefix = splitPrefixByTailRef.current.get(key);
+          if (splitPrefix) {
+            pendingRef.current.delete(splitPrefix);
+            splitPrefixByTailRef.current.delete(key);
+          }
           pendingRef.current.delete(key);
           pendingWsHistoryRef.current.delete(key);
+          rebasedRevertTargetsRef.current.delete(key);
           if (patch.leafId) {
             const hasOther = Array.from(pendingRef.current.values()).some(
               (entry) => entry.leafId === patch.leafId,
@@ -630,6 +802,19 @@ export function useInlineEdit({
             if (!hasOther) {
               pendingLeafSeqRef.current.delete(patch.leafId);
             }
+          }
+        } else {
+          const lastUnacked = wsHistory?.[lastUnackedIdx];
+          if (lastUnacked) {
+            const nextAfterUnacked = wsHistory?.[lastUnackedIdx + 1];
+            const rebasedRevert: BridgeInlineEditPatch = {
+              ...patch,
+              locator: nextAfterUnacked?.locator ?? patch.locator,
+              beforeText: lastUnacked.afterText,
+              afterText: patch.afterText,
+            };
+            pendingRef.current.set(key, rebasedRevert);
+            rebasedRevertTargetsRef.current.set(key, patch.afterText);
           }
         }
       }
@@ -648,6 +833,32 @@ export function useInlineEdit({
       if (!sessionIdRef.current) {
         sessionIdRef.current = `ie-${newNonce()}`;
       }
+      // Guard against any single oversized pending patch (>128 KiB, e.g. from a
+      // rebased edit or unacked revert) by splitting it into two sequential <=128 KiB
+      // steps before batching so no request can ever exceed maxRequestTextBytes.
+      for (const [key, patch] of Array.from(pendingRef.current.entries())) {
+        if (
+          patchTextBytes(patch.beforeText, patch.afterText) >
+          INLINE_EDIT_LIMITS.maxRequestTextBytes
+        ) {
+          const parts = splitOversizedPatch(patch);
+          if (parts.length === 2 && parts[0] && parts[1]) {
+            const prefixKey = nextSplitPrefixKey(pendingRef.current, key);
+            replaceWithSplitInMap(
+              pendingRef.current,
+              key,
+              prefixKey,
+              parts[0],
+              parts[1],
+            );
+            splitPrefixByTailRef.current.set(key, prefixKey);
+            const revertTarget = rebasedRevertTargetsRef.current.get(key);
+            if (revertTarget !== undefined) {
+              rebasedRevertTargetsRef.current.set(prefixKey, revertTarget);
+            }
+          }
+        }
+      }
       // Take a prefix of pendingRef that fits within the server's 128 KiB /
       // maxPatches single-request caps; remaining entries stay queued and are
       // flushed sequentially once this save advances expectedVersion.
@@ -656,6 +867,16 @@ export function useInlineEdit({
       for (const entry of pendingRef.current.entries()) {
         const [, patch] = entry;
         const bytes = patchTextBytes(patch.beforeText, patch.afterText);
+        if (bytes > INLINE_EDIT_LIMITS.maxRequestTextBytes) {
+          if (batchEntries.length === 0) {
+            setErrorSync(
+              { kind: "error", message: "Edit payload exceeds size limit." },
+              "api",
+            );
+            return false;
+          }
+          break;
+        }
         if (
           batchEntries.length > 0 &&
           (batchEntries.length >= INLINE_EDIT_LIMITS.maxPatches ||
@@ -669,7 +890,29 @@ export function useInlineEdit({
       const batch = batchEntries.map(([, patch]) => patch);
       const saveStartedSeq = frameEventSeqRef.current;
       const batchLeafSeqs = new Map<string, number>();
-      for (const [key, p] of batchEntries) {
+      const batchRevertTargets = new Map<
+        number,
+        { key: string; target: string }
+      >();
+      const pairedTailByPrefixKey = new Map<string, string>();
+      for (let i = 0; i < batchEntries.length; i++) {
+        const entry = batchEntries[i];
+        if (!entry) continue;
+        const [key, p] = entry;
+        const revertTarget = rebasedRevertTargetsRef.current.get(key);
+        if (revertTarget !== undefined) {
+          batchRevertTargets.set(i, { key, target: revertTarget });
+          rebasedRevertTargetsRef.current.delete(key);
+        }
+        const splitTail = findSplitTailForPrefix(
+          splitPrefixByTailRef.current,
+          key,
+        );
+        if (splitTail) {
+          pairedTailByPrefixKey.set(key, splitTail);
+          splitPrefixByTailRef.current.delete(splitTail);
+        }
+        splitPrefixByTailRef.current.delete(key);
         pendingRef.current.delete(key);
         pendingWsHistoryRef.current.delete(key);
         if (p.leafId) {
@@ -690,6 +933,7 @@ export function useInlineEdit({
       const expectedVersion =
         overrideExpectedVersion ?? expectedVersionRef.current;
       const editSessionId = sessionIdRef.current;
+      let retryAfterDroppedRevert = false;
 
       const run = (async (): Promise<boolean> => {
         try {
@@ -743,8 +987,100 @@ export function useInlineEdit({
           return true;
         } catch (err) {
           if (unmountedRef.current) return false;
+          // If a rebased unacked WS revert (`B -> A`) got `before_text_mismatch`
+          // where storage ALREADY has `actualText === A`, drop that already-satisfied
+          // revert entry cleanly and retry any remaining edits in the batch.
+          if (
+            err instanceof ApiClientError &&
+            err.status === 409 &&
+            err.code === "conflict" &&
+            err.details &&
+            typeof err.details === "object"
+          ) {
+            const details = err.details as {
+              reason?: unknown;
+              patchIndex?: unknown;
+              actualText?: unknown;
+            };
+            if (
+              details.reason === "before_text_mismatch" &&
+              typeof details.patchIndex === "number" &&
+              typeof details.actualText === "string"
+            ) {
+              const revertMeta = batchRevertTargets.get(details.patchIndex);
+              if (revertMeta && details.actualText === revertMeta.target) {
+                const pairedTail = pairedTailByPrefixKey.get(revertMeta.key);
+                if (pairedTail) {
+                  pendingRef.current.delete(pairedTail);
+                  pendingWsHistoryRef.current.delete(pairedTail);
+                  rebasedRevertTargetsRef.current.delete(pairedTail);
+                }
+                const remainingBatch = batch.filter(
+                  (_, idx) => idx !== details.patchIndex,
+                );
+                if (remainingBatch.length > 0) {
+                  pendingRef.current = mergeFailedBatchFront(
+                    remainingBatch,
+                    pendingRef.current,
+                  );
+                  for (const [idx, meta] of batchRevertTargets) {
+                    if (idx === details.patchIndex) continue;
+                    const restPatch = batch[idx];
+                    if (restPatch) {
+                      const restoredKey = findRestoredPatchKey(
+                        pendingRef.current,
+                        restPatch,
+                      );
+                      if (restoredKey) {
+                        rebasedRevertTargetsRef.current.set(
+                          restoredKey,
+                          meta.target,
+                        );
+                      }
+                    }
+                  }
+                }
+                for (const [leafId, seq] of batchLeafSeqs) {
+                  const hasStillPending = Array.from(
+                    pendingRef.current.values(),
+                  ).some((entry) => entry.leafId === leafId);
+                  if (hasStillPending) {
+                    const newer = pendingLeafSeqRef.current.get(leafId);
+                    if (newer === undefined || newer < seq) {
+                      pendingLeafSeqRef.current.set(leafId, seq);
+                    }
+                  }
+                }
+                retryAfterDroppedRevert = true;
+                if (pendingRef.current.size === 0) {
+                  if (
+                    overrideExpectedVersion !== undefined &&
+                    errorRef.current?.kind === "conflict"
+                  ) {
+                    expectedVersionRef.current = overrideExpectedVersion;
+                  }
+                  if (frameLeafErrorsRef.current.size === 0) {
+                    setErrorSync(null);
+                  }
+                }
+                return true;
+              }
+            }
+          }
           // Preserve failed batch at the front so user never loses edits.
           pendingRef.current = mergeFailedBatchFront(batch, pendingRef.current);
+          for (const [idx, meta] of batchRevertTargets) {
+            const failedPatch = batch[idx];
+            if (failedPatch) {
+              const restoredKey = findRestoredPatchKey(
+                pendingRef.current,
+                failedPatch,
+              );
+              if (restoredKey) {
+                rebasedRevertTargetsRef.current.set(restoredKey, meta.target);
+              }
+            }
+          }
           for (const [leafId, seq] of batchLeafSeqs) {
             const newer = pendingLeafSeqRef.current.get(leafId);
             if (newer === undefined || newer < seq) {
@@ -785,9 +1121,12 @@ export function useInlineEdit({
       inFlightRef.current = run;
       const ok = await run;
 
-      // If new patches arrived while this save was in flight and it succeeded, schedule another save.
+      // If new patches arrived while this save was in flight and it succeeded,
+      // or an already-satisfied unacked revert was dropped, flush remaining work.
       if (ok && !unmountedRef.current && pendingRef.current.size > 0) {
-        return flushNow();
+        return flushNow(
+          retryAfterDroppedRevert ? overrideExpectedVersion : undefined,
+        );
       }
       return ok;
     },
@@ -1026,8 +1365,14 @@ export function useInlineEdit({
                 remainingHistory.length === 0 &&
                 cur.afterText === ackedItem.afterText
               ) {
+                const splitPrefix = splitPrefixByTailRef.current.get(key);
+                if (splitPrefix) {
+                  pendingRef.current.delete(splitPrefix);
+                  splitPrefixByTailRef.current.delete(key);
+                }
                 pendingRef.current.delete(key);
                 pendingWsHistoryRef.current.delete(key);
+                rebasedRevertTargetsRef.current.delete(key);
                 if (cur.leafId) {
                   const hasOther = Array.from(pendingRef.current.values()).some(
                     (entry) => entry.leafId === cur.leafId,
@@ -1037,10 +1382,13 @@ export function useInlineEdit({
                   }
                 }
               } else {
-                pendingRef.current.set(key, {
-                  ...cur,
-                  beforeText: persistedText,
-                });
+                rebasePendingEntryInMaps(
+                  pendingRef.current,
+                  splitPrefixByTailRef.current,
+                  rebasedRevertTargetsRef.current,
+                  key,
+                  persistedText,
+                );
                 if (remainingHistory.length > 0) {
                   pendingWsHistoryRef.current.set(key, remainingHistory);
                 } else {
@@ -1052,7 +1400,8 @@ export function useInlineEdit({
 
           // Also rebase the head pending entry for any leaf persisted by another
           // editor in this batch so HTTP fallback always carries the actual
-          // persisted `beforeText` for `msg.version`.
+          // persisted `beforeText` for `msg.version` (splitting into two sequential
+          // <=128 KiB patches if the rebased patch would exceed maxRequestTextBytes).
           if (msg.persistedLeaves) {
             const rebasedRoomKeys = new Set<string>();
             for (const [key, cur] of Array.from(pendingRef.current.entries())) {
@@ -1062,10 +1411,17 @@ export function useInlineEdit({
               if (Object.hasOwn(msg.persistedLeaves, roomKey)) {
                 const persistedText = msg.persistedLeaves[roomKey] as string;
                 if (cur.beforeText !== persistedText) {
-                  pendingRef.current.set(key, {
-                    ...cur,
-                    beforeText: persistedText,
-                  });
+                  const splitTailKey = findSplitTailForPrefix(
+                    splitPrefixByTailRef.current,
+                    key,
+                  );
+                  rebasePendingEntryInMaps(
+                    pendingRef.current,
+                    splitPrefixByTailRef.current,
+                    rebasedRevertTargetsRef.current,
+                    splitTailKey ?? key,
+                    persistedText,
+                  );
                 }
               }
             }
@@ -1173,6 +1529,8 @@ export function useInlineEdit({
           clearTimeout(debounceTimerRef.current);
           pendingRef.current.clear();
           pendingWsHistoryRef.current.clear();
+          splitPrefixByTailRef.current.clear();
+          rebasedRevertTargetsRef.current.clear();
           pendingLeafSeqRef.current.clear();
           editedInCurrentSessionRef.current = false;
           frameDirtyRef.current = false;
@@ -1248,8 +1606,10 @@ export function useInlineEdit({
           preserveNoOp: hasUnackedWs,
         });
         keyedPatches.push({ key, patch: p });
+        rebasedRevertTargetsRef.current.delete(key);
         if (!pendingRef.current.has(key)) {
           pendingWsHistoryRef.current.delete(key);
+          splitPrefixByTailRef.current.delete(key);
         }
         if (!p.leafId) continue;
         if (pendingRef.current.has(key)) {
@@ -1306,10 +1666,14 @@ export function useInlineEdit({
           if (sent && pendingRef.current.has(key)) {
             const history = pendingWsHistoryRef.current.get(key);
             if (history) {
-              history.push({ seq, afterText: p.afterText });
+              history.push({
+                seq,
+                afterText: p.afterText,
+                locator: p.locator,
+              });
             } else {
               pendingWsHistoryRef.current.set(key, [
-                { seq, afterText: p.afterText },
+                { seq, afterText: p.afterText, locator: p.locator },
               ]);
             }
           }
@@ -1461,6 +1825,8 @@ export function useInlineEdit({
     );
     pendingRef.current.clear();
     pendingWsHistoryRef.current.clear();
+    splitPrefixByTailRef.current.clear();
+    rebasedRevertTargetsRef.current.clear();
     pendingLeafSeqRef.current.clear();
     editedInCurrentSessionRef.current = false;
     frameDirtyRef.current = false;
@@ -1502,8 +1868,14 @@ export function useInlineEdit({
       // reverts (A -> B -> A cancelled on the room before any flush ran).
       for (const [key, patch] of Array.from(pendingRef.current.entries())) {
         if (patch.beforeText === patch.afterText) {
+          const splitPrefix = splitPrefixByTailRef.current.get(key);
+          if (splitPrefix) {
+            pendingRef.current.delete(splitPrefix);
+            splitPrefixByTailRef.current.delete(key);
+          }
           pendingRef.current.delete(key);
           pendingWsHistoryRef.current.delete(key);
+          rebasedRevertTargetsRef.current.delete(key);
           if (patch.leafId) {
             const hasOther = Array.from(pendingRef.current.values()).some(
               (entry) => entry.leafId === patch.leafId,
@@ -1663,6 +2035,8 @@ export function useInlineEdit({
     teardownWs();
     pendingRef.current.clear();
     pendingWsHistoryRef.current.clear();
+    splitPrefixByTailRef.current.clear();
+    rebasedRevertTargetsRef.current.clear();
     pendingLeafSeqRef.current.clear();
     editedInCurrentSessionRef.current = false;
     frameDirtyRef.current = false;

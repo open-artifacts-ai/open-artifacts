@@ -69,6 +69,67 @@ interface StoredLiveLeaf extends InlineEditLiveLeaf {
   clientSeqs?: Record<string, number>;
   /** Locator for the first edit arriving while this leaf is in an in-flight flush. */
   afterFlushLocator?: InlineEditLocator;
+  /** Host timestamp when this leaf was last written (used to order legacy key merges). */
+  updatedAt?: number;
+}
+
+function mergeLeafClientSeqs(
+  a?: Record<string, number>,
+  b?: Record<string, number>,
+): Record<string, number> | undefined {
+  if (!a && !b) return undefined;
+  const out: Record<string, number> = { ...(a ?? {}) };
+  if (b) {
+    for (const [editorKey, seq] of Object.entries(b)) {
+      const prev = out[editorKey];
+      out[editorKey] = prev !== undefined ? Math.max(prev, seq) : seq;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function mergeStoredLiveLeaves(
+  first: StoredLiveLeaf,
+  second: StoredLiveLeaf,
+): StoredLiveLeaf {
+  let older: StoredLiveLeaf;
+  let newer: StoredLiveLeaf;
+  if (first.updatedAt !== undefined || second.updatedAt !== undefined) {
+    const aTime = first.updatedAt ?? Number.NEGATIVE_INFINITY;
+    const bTime = second.updatedAt ?? Number.NEGATIVE_INFINITY;
+    if (bTime >= aTime) {
+      older = first;
+      newer = second;
+    } else {
+      older = second;
+      newer = first;
+    }
+  } else if (first.text === second.baseText && second.text !== first.baseText) {
+    older = first;
+    newer = second;
+  } else if (second.text === first.baseText && first.text !== second.baseText) {
+    older = second;
+    newer = first;
+  } else {
+    older = first;
+    newer = second;
+  }
+
+  const clientSeqs = mergeLeafClientSeqs(older.clientSeqs, newer.clientSeqs);
+  const chained = older.text === newer.baseText;
+  const afterFlushLocator = newer.afterFlushLocator ?? older.afterFlushLocator;
+  const updatedAt = newer.updatedAt ?? older.updatedAt;
+  return {
+    leafId: newer.leafId,
+    locator: chained ? older.locator : newer.locator,
+    baseText: chained ? older.baseText : newer.baseText,
+    text: newer.text,
+    updatedBy: newer.updatedBy,
+    updatedByUserId: newer.updatedByUserId,
+    ...(clientSeqs ? { clientSeqs } : {}),
+    ...(afterFlushLocator ? { afterFlushLocator } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
 }
 
 function patchTextBytes(beforeText: string, afterText: string): number {
@@ -305,11 +366,29 @@ export class InlineEditRoom {
   }
 
   private loadLiveLeaves(): Record<string, StoredLiveLeaf> {
-    return (
+    const raw =
       this.host.ctx.storage.kv.get<Record<string, StoredLiveLeaf>>(
         LIVE_LEAVES_KV_KEY,
-      ) ?? {}
-    );
+      ) ?? {};
+    const normalized: Record<string, StoredLiveLeaf> = {};
+    let modified = false;
+    for (const [storedKey, leaf] of Object.entries(raw)) {
+      const canonicalKey = inlineEditRoomLeafKey(leaf.locator, leaf.leafId);
+      if (canonicalKey !== storedKey) {
+        modified = true;
+      }
+      const prev = normalized[canonicalKey];
+      if (!prev) {
+        normalized[canonicalKey] = leaf;
+      } else {
+        modified = true;
+        normalized[canonicalKey] = mergeStoredLiveLeaves(prev, leaf);
+      }
+    }
+    if (modified) {
+      this.saveLiveLeaves(normalized);
+    }
+    return normalized;
   }
 
   private saveLiveLeaves(leaves: Record<string, StoredLiveLeaf>): void {
@@ -832,6 +911,7 @@ export class InlineEditRoom {
           text: msg.afterText,
           updatedBy: meta.editorKey,
           updatedByUserId: meta.userId,
+          updatedAt: this.host.now(),
           clientSeqs: {
             ...(existing?.clientSeqs ?? {}),
             [meta.editorKey]:
@@ -1144,6 +1224,14 @@ export class InlineEditRoom {
 
     this.internalFlushActive = true;
     try {
+      // Register ALL keys across ALL snapshotted chunks BEFORE flushing chunk 0
+      // so a revert on a leaf in chunk 1+ cannot delete it while an earlier
+      // chunk is awaiting persist().
+      for (const chunk of chunks) {
+        for (const [key] of chunk) {
+          this.inFlightFlushKeys.add(key);
+        }
+      }
       for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
         const chunk = chunks[chunkIdx] as Array<[string, StoredLiveLeaf]>;
         const patches: InlineEditPatch[] = chunk.map(([, leaf]) => ({
@@ -1161,9 +1249,6 @@ export class InlineEditRoom {
           ]),
         );
 
-        for (const key of snapshotByKey.keys()) {
-          this.inFlightFlushKeys.add(key);
-        }
         const saved = await this.host.persist(userId, {
           editSessionId: currentRoom.editSessionId,
           expectedVersion: currentRoom.baseVersion,
@@ -1176,7 +1261,8 @@ export class InlineEditRoom {
         const currentLeaves = this.loadLiveLeaves();
         const ackedByEditor: Record<string, Set<number>> = {};
         const persistedLeaves: Record<string, string> = {};
-        let stillDirty = false;
+        const isLastChunk = chunkIdx + 1 >= chunks.length;
+        let stillDirty = !isLastChunk;
         for (const [key, snap] of snapshotByKey) {
           persistedLeaves[key] = snap.text;
           mergeClientSeqs(ackedByEditor, snap.clientSeqs);
@@ -1210,10 +1296,12 @@ export class InlineEditRoom {
             stillDirty = true;
           }
         }
-        for (const cur of Object.values(currentLeaves)) {
-          if (cur.text !== cur.baseText) {
-            stillDirty = true;
-            break;
+        if (!stillDirty) {
+          for (const cur of Object.values(currentLeaves)) {
+            if (cur.text !== cur.baseText) {
+              stillDirty = true;
+              break;
+            }
           }
         }
         this.saveLiveLeaves(currentLeaves);
@@ -1221,7 +1309,6 @@ export class InlineEditRoom {
           this.inFlightFlushKeys.delete(key);
         }
 
-        const isLastChunk = chunkIdx + 1 >= chunks.length;
         const nextFlushDue =
           isLastChunk && stillDirty
             ? this.host.now() + INLINE_EDIT_ROOM_LIMITS.flushDebounceMs

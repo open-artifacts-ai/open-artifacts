@@ -2562,4 +2562,475 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
       expect(bytes).toBeLessThanOrEqual(128 * 1024);
     }
   });
+
+  it("preserves and rebases unacked WS A -> B -> A revert on HTTP fallback before saved arrives, and handles 409 already-at-A cleanly (Codex v3 #2)", async () => {
+    class MockLiveWs {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 0;
+      sent: string[] = [];
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = MockLiveWs.CLOSED;
+        this.onclose?.({ code, reason } as CloseEvent);
+      }
+      emitOpen() {
+        this.readyState = MockLiveWs.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      emitServer(msg: Record<string, unknown>) {
+        this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
+      }
+    }
+
+    // Part A: Server coalesced B into v2 before WS dropped (no `saved` frame arrived) ->
+    // HTTP fallback MUST NOT drop the A -> B -> A revert; it rebases to B -> A and succeeds!
+    const httpRequestsA: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        httpRequestsA.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: 2,
+          previousVersion: 2,
+          coalesced: true,
+          editSessionId: body.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const socketsA: MockLiveWs[] = [];
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+      applyInlineEditRemotePatch: vi.fn(),
+      setInlineEditRemoteFocus: vi.fn(),
+    } as never;
+
+    let apiRefA!: ReturnType<typeof useInlineEdit>;
+    function HarnessA() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 10,
+        createWebSocket: (url) => {
+          const s = new MockLiveWs(url);
+          socketsA.push(s);
+          return s as unknown as WebSocket;
+        },
+      });
+      apiRefA = ie;
+      return null;
+    }
+
+    const viewA = render(<HarnessA />);
+    act(() => apiRefA.enter());
+    act(() => {
+      socketsA[0]?.emitOpen();
+      socketsA[0]?.emitServer({
+        type: "hello",
+        editorKey: "ed-lu",
+        baseVersion: 2,
+        editSessionId: "ie-unacked-revert-1",
+        editors: [],
+        liveLeaves: [],
+      });
+    });
+
+    // User sends A -> B (seq 1) and reverts B -> A (seq 2), then WS drops BEFORE any `saved` arrives!
+    act(() => {
+      apiRefA.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "A",
+          afterText: "B",
+        },
+      ]);
+      apiRefA.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "B",
+          afterText: "A",
+        },
+      ]);
+    });
+    act(() => {
+      socketsA[0]?.close(1006, "drop_before_saved");
+    });
+
+    await waitFor(() => expect(httpRequestsA).toHaveLength(1));
+    expect(httpRequestsA[0]).toEqual({
+      editSessionId: "ie-unacked-revert-1",
+      expectedVersion: 2,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "B",
+          afterText: "A",
+        },
+      ],
+    });
+    expect(apiRefA.error).toBeNull();
+    viewA.unmount();
+
+    // Part B: Server had NOT persisted B (storage at v2 still has "A"), and user also
+    // edited p2 ("Old" -> "New") -> first HTTP request gets 409 before_text_mismatch with
+    // actualText: "A", drops the already-satisfied revert, and retries p2 cleanly!
+    const httpRequestsB: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        httpRequestsB.push(body);
+        if (httpRequestsB.length === 1) {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "conflict",
+                message: "beforeText does not match current element text.",
+                details: {
+                  reason: "before_text_mismatch",
+                  patchIndex: 0,
+                  actualText: "A",
+                },
+              },
+            },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: 3,
+          previousVersion: 2,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "b".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const socketsB: MockLiveWs[] = [];
+    let apiRefB!: ReturnType<typeof useInlineEdit>;
+    function HarnessB() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 10,
+        createWebSocket: (url) => {
+          const s = new MockLiveWs(url);
+          socketsB.push(s);
+          return s as unknown as WebSocket;
+        },
+      });
+      apiRefB = ie;
+      return null;
+    }
+
+    render(<HarnessB />);
+    act(() => apiRefB.enter());
+    act(() => {
+      socketsB[0]?.emitOpen();
+      socketsB[0]?.emitServer({
+        type: "hello",
+        editorKey: "ed-lu",
+        baseVersion: 2,
+        editSessionId: "ie-unacked-revert-2",
+        editors: [],
+        liveLeaves: [],
+      });
+    });
+
+    act(() => {
+      apiRefB.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "A",
+          afterText: "B",
+        },
+      ]);
+      apiRefB.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "B",
+          afterText: "A",
+        },
+        {
+          leafId: "oa_id:p2:0",
+          locator: { kind: "oa_id", oaId: "p2" },
+          beforeText: "Old",
+          afterText: "New",
+        },
+      ]);
+    });
+    act(() => {
+      socketsB[0]?.close(1006, "drop_before_saved_b");
+    });
+
+    await waitFor(() => expect(httpRequestsB).toHaveLength(2));
+    expect(httpRequestsB[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "B",
+        afterText: "A",
+      },
+      {
+        locator: { kind: "oa_id", oaId: "p2" },
+        beforeText: "Old",
+        afterText: "New",
+      },
+    ]);
+    expect(httpRequestsB[1]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "p2" },
+        beforeText: "Old",
+        afterText: "New",
+      },
+    ]);
+    expect(apiRefB.error).toBeNull();
+  });
+
+  it("splits oversized >128 KiB rebased HTTP fallback patches into two sequential <=128 KiB requests (Codex v3 #3)", async () => {
+    class MockLiveWs {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 0;
+      sent: string[] = [];
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = MockLiveWs.CLOSED;
+        this.onclose?.({ code, reason } as CloseEvent);
+      }
+      emitOpen() {
+        this.readyState = MockLiveWs.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      emitServer(msg: Record<string, unknown>) {
+        this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
+      }
+    }
+
+    const utf8Bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+    const large1 = "あ".repeat(24_000); // 72,000 UTF-8 bytes
+    const large2 = "い".repeat(24_000); // 72,000 UTF-8 bytes (combined 144,000 > 131,072!)
+
+    const httpRequests: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    let ver = 3;
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        httpRequests.push(body);
+        ver += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "d".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const sockets: MockLiveWs[] = [];
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+      applyInlineEditRemotePatch: vi.fn(),
+      setInlineEditRemoteFocus: vi.fn(),
+    } as never;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 10,
+        createWebSocket: (url) => {
+          const s = new MockLiveWs(url);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      });
+      apiRef = ie;
+      return null;
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+    act(() => {
+      sockets[0]?.emitOpen();
+      sockets[0]?.emitServer({
+        type: "hello",
+        editorKey: "ed-lu",
+        baseVersion: 2,
+        editSessionId: "ie-split-rebase-1",
+        editors: [],
+        liveLeaves: [],
+      });
+    });
+
+    // 1. Editor A queues an edit to large2 (72 KiB) on both an HTML leaf and a Markdown table_cell.
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "oa_id:p1:0",
+          locator: { kind: "oa_id", oaId: "p1" },
+          beforeText: "Init",
+          afterText: large2,
+        },
+        {
+          leafId: "markdown_block:5:table_cell:c1",
+          locator: {
+            kind: "markdown_block",
+            line: 5,
+            blockKind: "table_cell",
+            occurrence: 1,
+          },
+          beforeText: "CellInit",
+          afterText: large2,
+        },
+      ]);
+    });
+
+    // 2. Another editor persists large1 (72 KiB) onto both leaves in v3 ->
+    //    rebasing beforeText onto large1 would create 144 KiB > 128 KiB patches!
+    act(() => {
+      sockets[0]?.emitServer({
+        type: "saved",
+        version: 3,
+        previousVersion: 2,
+        coalesced: false,
+        contentHash: "a".repeat(64),
+        editSessionId: "ie-split-rebase-1",
+        ackedSeqs: { "ed-other": [1] },
+        persistedLeaves: {
+          "oa_id:p1:0": large1,
+          "markdown_block:5:table_cell:markdown_block:5:table_cell:c1": large1,
+        },
+        hasMoreDirty: true,
+      });
+    });
+
+    // 3. WS drops -> HTTP fallback MUST split each oversized rebased patch into two
+    //    sequential <=128 KiB steps (4 total HTTP requests across the 2 leaves)!
+    act(() => {
+      sockets[0]?.close(1006, "drop_after_large_rebase");
+    });
+
+    await waitFor(() => expect(httpRequests).toHaveLength(4));
+
+    // HTML leaf split: large1 -> "" then "" -> large2
+    expect(httpRequests[0]).toMatchObject({
+      expectedVersion: 3,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "p1" },
+          beforeText: large1,
+          afterText: "",
+        },
+      ],
+    });
+    expect(httpRequests[1]).toMatchObject({
+      expectedVersion: 4,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "p1" },
+          beforeText: "",
+          afterText: large2,
+        },
+      ],
+    });
+
+    // Markdown table_cell split: large1 -> non-empty intermediate (occurrence: 1),
+    // then intermediate -> large2 (occurrence cleared for unique intermediate match)!
+    const mdStep1 = httpRequests[2]?.patches[0];
+    const mdStep2 = httpRequests[3]?.patches[0];
+    expect(httpRequests[2]?.expectedVersion).toBe(5);
+    expect(httpRequests[3]?.expectedVersion).toBe(6);
+    expect(mdStep1?.locator).toEqual({
+      kind: "markdown_block",
+      line: 5,
+      blockKind: "table_cell",
+      occurrence: 1,
+    });
+    expect(mdStep1?.beforeText).toBe(large1);
+    expect(mdStep1?.afterText.length).toBeGreaterThan(0);
+    expect(mdStep2?.locator).toEqual({
+      kind: "markdown_block",
+      line: 5,
+      blockKind: "table_cell",
+    });
+    expect(mdStep2?.beforeText).toBe(mdStep1?.afterText);
+    expect(mdStep2?.afterText).toBe(large2);
+
+    // Every single HTTP request MUST be <= 128 KiB!
+    for (const req of httpRequests) {
+      const bytes = req.patches.reduce(
+        (acc, p) => acc + utf8Bytes(p.beforeText) + utf8Bytes(p.afterText),
+        0,
+      );
+      expect(bytes).toBeLessThanOrEqual(128 * 1024);
+    }
+  });
 });

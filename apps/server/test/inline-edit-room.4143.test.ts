@@ -7,6 +7,7 @@ import {
   INLINE_EDIT_LIMITS,
   INLINE_EDIT_ROOM_LIMITS,
   type InlineEditClientMessage,
+  type InlineEditLocator,
   type InlineEditServerMessage,
   InlineEditServerMessageSchema,
   newId,
@@ -1797,5 +1798,417 @@ ${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")
       await Promise.all([sockA2.closed, sockB.closed]);
       await cleanupAlarm(id);
     });
+  });
+
+  it("normalizes legacy occurrence-keyed stored leaves on load and merges duplicates by updatedAt (Codex v3 #1)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    let nowMs = 40_000;
+    let persistedVersion = 1;
+    const persistCalls: Array<{
+      patches: Array<{
+        locator: InlineEditLocator;
+        beforeText: string;
+        afterText: string;
+      }>;
+    }> = [];
+
+    const host: InlineEditRoomHost = {
+      ctx: {
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      } as unknown as DurableObjectState,
+      artifactId: () => "art-legacy-key-norm",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => {
+        persistCalls.push({ patches: [...input.patches] });
+        persistedVersion += 1;
+        return {
+          id: "art-legacy-key-norm",
+          version: persistedVersion,
+          previousVersion: input.expectedVersion,
+          coalesced: false,
+          editSessionId: input.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: input.patches.length,
+          url: "/a/art-legacy-key-norm",
+        };
+      },
+    };
+
+    // Seed DO storage with TWO legacy occurrence-keyed entries for the SAME
+    // Markdown table_cell (different occurrence indices, older + newer updatedAt)
+    // plus an active room state so handleFetch does not reset dirty leaves.
+    kv.set("ie:room", {
+      baseVersion: 1,
+      editSessionId: "ie-legacy-sess-1",
+      sessionUserId: "u-a",
+      lastEditorUserId: "u-a",
+      flushDueAt: null,
+      conflictVersion: null,
+      hasEditedInRoom: true,
+    });
+    kv.set("ie:leaves", {
+      "markdown_block:5:table_cell:1": {
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        baseText: "Alpha",
+        text: "",
+        updatedBy: "ed-old",
+        updatedByUserId: "u-a",
+        updatedAt: 1_000,
+        clientSeqs: { "ed-old": 1 },
+      },
+      "markdown_block:5:table_cell:0": {
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        baseText: "",
+        text: "Beta",
+        updatedBy: "ed-old",
+        updatedByUserId: "u-a",
+        updatedAt: 2_000,
+        clientSeqs: { "ed-old": 2 },
+      },
+    });
+
+    const room = new InlineEditRoom(host);
+    const res = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "1",
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-a",
+            displayName: "Alice",
+            initials: "AL",
+          }),
+        },
+      }),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    const sock = wrapSocket(
+      (res as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const hello = await sock.waitFor("hello");
+    const serverWs = accepted[0]?.ws as WebSocket;
+
+    // On load, the two legacy keys MUST normalize and merge into 1 canonical key,
+    // preserving the anchored baseText/locator ("Alpha", occurrence: 1) and newer text ("Beta")!
+    const canonicalKey =
+      "markdown_block:5:table_cell:markdown_block:5:table_cell:c1";
+    const afterLoad = kv.get("ie:leaves") as Record<
+      string,
+      {
+        baseText: string;
+        text: string;
+        locator: InlineEditLocator;
+        clientSeqs?: Record<string, number>;
+      }
+    >;
+    expect(Object.keys(afterLoad)).toEqual([canonicalKey]);
+    expect(afterLoad[canonicalKey]).toMatchObject({
+      baseText: "Alpha",
+      text: "Beta",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+        occurrence: 1,
+      },
+      clientSeqs: { "ed-old": 2 },
+    });
+    expect(hello.liveLeaves).toHaveLength(1);
+    expect(hello.liveLeaves[0]?.text).toBe("Beta");
+
+    // Incoming patch on the same cell with omitted occurrence MUST coalesce into
+    // that single canonical entry (NEVER creating a second entry!).
+    nowMs += 500;
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({
+        type: "patch",
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+        },
+        beforeText: "Beta",
+        afterText: "Gamma",
+        clientSeq: 1,
+      }),
+    );
+    const afterPatch = kv.get("ie:leaves") as Record<string, { text: string }>;
+    expect(Object.keys(afterPatch)).toEqual([canonicalKey]);
+    expect(afterPatch[canonicalKey]?.text).toBe("Gamma");
+
+    // Flush persists a single coalesced patch Alpha -> Gamma with occurrence: 1!
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({ type: "flush", requestId: "fl-legacy" }),
+    );
+    const flushed = await sock.waitFor("flushed");
+    expect(flushed).toMatchObject({ ok: true, version: 2 });
+    expect(persistCalls).toEqual([
+      {
+        patches: [
+          {
+            locator: {
+              kind: "markdown_block",
+              line: 5,
+              blockKind: "table_cell",
+              occurrence: 1,
+            },
+            beforeText: "Alpha",
+            afterText: "Gamma",
+          },
+        ],
+      },
+    ]);
+
+    sock.close();
+  });
+
+  it("protects leaves in later snapshotted chunks from mid-flush revert deletion while chunk 0 is flushing (Codex v3 #2)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    let nowMs = 50_000;
+    let persistedVersion = 1;
+    let armedDue: number | null = null;
+    const storedText = new Map<string, string>();
+    const persistCalls: Array<{
+      expectedVersion: number;
+      patches: Array<{
+        oaId: string;
+        beforeText: string;
+        afterText: string;
+      }>;
+    }> = [];
+
+    let chunk0GateResolve!: () => void;
+    const chunk0Gate = new Promise<void>((resolve) => {
+      chunk0GateResolve = resolve;
+    });
+
+    const BLOCK_COUNT = 6;
+    const BLOCK_LEN = 14_000; // ~28 KiB per patch -> 4 blocks in chunk 0, 2 blocks in chunk 1!
+    const initTexts = Array.from(
+      { length: BLOCK_COUNT },
+      (_, i) => `A${i}-${"a".repeat(BLOCK_LEN)}`,
+    );
+    const editedTexts = Array.from(
+      { length: BLOCK_COUNT },
+      (_, i) => `B${i}-${"b".repeat(BLOCK_LEN)}`,
+    );
+    for (let i = 0; i < BLOCK_COUNT; i++) {
+      storedText.set(`p${i}`, initTexts[i] as string);
+    }
+
+    const host: InlineEditRoomHost = {
+      ctx: {
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      } as unknown as DurableObjectState,
+      artifactId: () => "art-multichunk-revert",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async (t) => {
+        armedDue = t;
+      },
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => {
+        const callIndex = persistCalls.length;
+        persistCalls.push({
+          expectedVersion: input.expectedVersion,
+          patches: input.patches.map((p) => ({
+            oaId: p.locator.kind === "oa_id" ? p.locator.oaId : "",
+            beforeText: p.beforeText,
+            afterText: p.afterText,
+          })),
+        });
+        if (callIndex === 0) {
+          await chunk0Gate;
+        }
+        for (const p of input.patches) {
+          if (p.locator.kind !== "oa_id") throw new Error("expected oa_id");
+          expect(p.beforeText).toBe(storedText.get(p.locator.oaId));
+          storedText.set(p.locator.oaId, p.afterText);
+        }
+        persistedVersion += 1;
+        return {
+          id: "art-multichunk-revert",
+          version: persistedVersion,
+          previousVersion: input.expectedVersion,
+          coalesced: false,
+          editSessionId: input.editSessionId,
+          contentHash: "c".repeat(64),
+          appliedPatches: input.patches.length,
+          url: "/a/art-multichunk-revert",
+        };
+      },
+    };
+
+    const room = new InlineEditRoom(host);
+    const res = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "1",
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-a",
+            displayName: "Alice",
+            initials: "AL",
+          }),
+        },
+      }),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    const sock = wrapSocket(
+      (res as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const hello = await sock.waitFor("hello");
+    const serverWs = accepted[0]?.ws as WebSocket;
+
+    // 1. Queue 6 blocks (~168 KiB > 128 KiB -> 2 chunks: p0..p3 in chunk 0, p4..p5 in chunk 1).
+    for (let i = 0; i < BLOCK_COUNT; i++) {
+      await room.handleMessage(
+        serverWs,
+        JSON.stringify({
+          type: "patch",
+          leafId: `oa_id:p${i}:0`,
+          locator: { kind: "oa_id", oaId: `p${i}` },
+          beforeText: initTexts[i],
+          afterText: editedTexts[i],
+          clientSeq: i + 1,
+        }),
+      );
+    }
+
+    // 2. Start flush; pauses on chunk 0 (p0..p3).
+    const flushPromise = room.handleMessage(
+      serverWs,
+      JSON.stringify({ type: "flush", requestId: "fl-multi" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(persistCalls).toHaveLength(1);
+    expect(persistCalls[0]?.patches.map((p) => p.oaId)).toEqual([
+      "p0",
+      "p1",
+      "p2",
+      "p3",
+    ]);
+
+    // 3. WHILE chunk 0 is flushing, user reverts p5 (which lives in chunk 1!) back to A5!
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:p5:0",
+        locator: { kind: "oa_id", oaId: "p5" },
+        beforeText: editedTexts[5],
+        afterText: initTexts[5],
+        clientSeq: 7,
+      }),
+    );
+
+    // p5 MUST remain in ie:leaves (NOT deleted!) because chunk 1 is already snapshotted!
+    const midLeaves = kv.get("ie:leaves") as Record<string, { text: string }>;
+    expect(midLeaves?.["oa_id:p5:0"]?.text).toBe(initTexts[5]);
+
+    // 4. Release chunk 0 -> chunk 0 and chunk 1 complete; chunk 1 reconciles p5 as
+    //    baseText=B5, text=A5 and arms follow-up flush!
+    chunk0GateResolve();
+    await flushPromise;
+    const saved1 = await sock.waitFor("saved");
+    const saved2 = await sock.waitFor("saved");
+    expect(persistCalls).toHaveLength(2);
+    expect(persistCalls[1]?.patches.map((p) => p.oaId)).toEqual(["p4", "p5"]);
+    expect(storedText.get("p5")).toBe(editedTexts[5]);
+    expect(armedDue).not.toBeNull();
+
+    // 5. Alarm fires -> follow-up flush reverts p5 from B5 back to A5 and acks seq 7!
+    nowMs = (armedDue ?? nowMs) + 1;
+    await room.onAlarm(nowMs);
+    const saved3 = await sock.waitFor("saved");
+    expect(persistCalls).toHaveLength(3);
+    expect(persistCalls[2]).toEqual({
+      expectedVersion: 3,
+      patches: [
+        {
+          oaId: "p5",
+          beforeText: editedTexts[5],
+          afterText: initTexts[5],
+        },
+      ],
+    });
+    expect(storedText.get("p5")).toBe(initTexts[5]);
+    expect(storedText.get("p4")).toBe(editedTexts[4]);
+    expect(kv.get("ie:leaves")).toBeUndefined();
+
+    const ackedSeqs = [saved1, saved2, saved3]
+      .flatMap((f) => f.ackedSeqs?.[hello.editorKey] ?? [])
+      .sort((a, b) => a - b);
+    expect(ackedSeqs).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(saved1.hasMoreDirty).toBe(true);
+    expect(saved2.hasMoreDirty).toBe(true);
+    expect(saved3.hasMoreDirty).toBeUndefined();
+
+    sock.close();
   });
 });
