@@ -1,0 +1,630 @@
+// #4145 Slice 3B: Saved Filters Sidebar Management & Bulk Triage UI + Keyboard Shortcuts.
+// Covers desktop 1280x800 and phone 390x844 in light & dark modes:
+// - Saved Filters rail/mobile strip, inline Save Filter popover, create/apply/rename/delete
+// - Per-row checkboxes, Select-All (indeterminate + checked), Group-by-Page group select
+// - Sticky/floating Bulk Action Bar (Done, Mark read, Snooze presets menu, Mute source, Clear)
+// - Bulk error preservation + Keyboard shortcuts (j -> x -> e, j -> h, ignored in inputs)
+// - Zero horizontal overflow, 40px+ mobile touch targets, and axe-core a11y checks
+// Set OA_4145_S3B_SHOTS_DIR to save PNG screenshots for visual verification.
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import {
+  INBOX_SEARCH_V2_FLAG,
+  type InboxBulkBody,
+  type InboxSavedFilter,
+  type InboxSearchItem,
+  type InboxSearchResponse,
+  parseInboxQuery,
+  R,
+} from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { expect, type Page, test } from "@playwright/test";
+import { getResponse } from "msw";
+
+const OUT = process.env.OA_4145_S3B_SHOTS_DIR;
+const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js", {
+  paths: [new URL("../../../packages/ui", import.meta.url).pathname],
+});
+
+const FIXED_NOW = new Date("2026-12-09T12:00:00.000Z");
+
+const LIVE_1: InboxSearchItem = {
+  id: "ask:c_live_1",
+  level: "needs_you",
+  kind: "ask",
+  urgency: "approval",
+  waitingSince: "2026-12-09T11:56:00.000Z",
+  artifact: { id: "a_rel", title: "Release Checklist v0.42" },
+  actor: {
+    kind: "agent",
+    name: "Manager",
+    for: "Leo",
+    me: false,
+    linked: true,
+    animal: { id: "jelly", color: 1 },
+  },
+  text: "Manager asks: Approve production deploy for v0.42.1 (Quonfig flags verified)?",
+  href: "/a/a_rel?thread=t_rel",
+  createdAt: "2026-12-09T11:56:00.000Z",
+  readAt: null,
+  scope: "needs_you",
+  folder: { id: "fld_oa", name: "Open Artifacts" },
+  snoozed: false,
+  agentState: "live",
+  agentHarness: "antigravity",
+  liveBucket: "live",
+  decision: {
+    status: "open",
+    threadId: "t_rel",
+    commentId: "c_live_1",
+    question: "Approve production deploy for v0.42.1 (Quonfig flags verified)?",
+    answer: null,
+    decidedByMe: false,
+    changed: false,
+  },
+};
+
+const LIVE_2: InboxSearchItem = {
+  id: "ask:c_live_2",
+  level: "needs_you",
+  kind: "ask",
+  urgency: "waiting",
+  waitingSince: "2026-12-09T11:48:00.000Z",
+  artifact: { id: "a_lib", title: "Library Header & Filters Simplification" },
+  actor: {
+    kind: "agent",
+    name: "Design",
+    for: "Leo",
+    me: false,
+    linked: true,
+    animal: { id: "rabbit", color: 3 },
+  },
+  text: "Design asks: Pick Q1-A single Filter popover vs Q1-B inline dropdowns?",
+  href: "/a/a_lib?thread=t_lib",
+  createdAt: "2026-12-09T11:48:00.000Z",
+  readAt: null,
+  scope: "needs_you",
+  folder: { id: "fld_oa", name: "Open Artifacts" },
+  snoozed: false,
+  agentState: "live",
+  agentHarness: "antigravity",
+  liveBucket: "live",
+  decision: {
+    status: "open",
+    threadId: "t_lib",
+    commentId: "c_live_2",
+    question: "Pick Q1-A single Filter popover vs Q1-B inline dropdowns?",
+    answer: null,
+    decidedByMe: false,
+    changed: false,
+  },
+};
+
+const LIVE_3: InboxSearchItem = {
+  id: "m_live_3",
+  level: "needs_you",
+  kind: "mention",
+  artifact: { id: "a_edit", title: "Edit Any Artifact (Pen Icon)" },
+  actor: {
+    kind: "agent",
+    name: "Product",
+    me: false,
+    linked: true,
+    animal: { id: "fox", color: 4 },
+  },
+  text: "@leo Ready to queue Stage 1 behind artifacts.inline_edit?",
+  href: "/a/a_edit?thread=t_edit",
+  createdAt: "2026-12-09T11:36:00.000Z",
+  readAt: null,
+  scope: "needs_you",
+  folder: { id: "fld_oa", name: "Open Artifacts" },
+  snoozed: false,
+  agentState: "live",
+  agentHarness: "claude-code",
+  liveBucket: "live",
+};
+
+const AWAY_1: InboxSearchItem = {
+  id: "ask:c_away_1",
+  level: "needs_you",
+  kind: "ask",
+  urgency: "plain",
+  artifact: { id: "a_oauth", title: "OAuth store move (#1008)" },
+  actor: {
+    kind: "agent",
+    name: "OA Prop5 Opus W",
+    me: false,
+    linked: true,
+    animal: { id: "owl", color: 5 },
+  },
+  text: "OA Prop5 Opus W asks: Should legacy OAuth token rows migrate lazily on next refresh?",
+  href: "/a/a_oauth?thread=t_oauth_1",
+  createdAt: "2026-12-01T10:00:00.000Z",
+  readAt: null,
+  scope: "needs_you",
+  folder: { id: "fld_infra", name: "Infra" },
+  snoozed: false,
+  agentState: "away",
+  agentHarness: "claude-code",
+  liveBucket: "away",
+  decision: {
+    status: "open",
+    threadId: "t_oauth_1",
+    commentId: "c_away_1",
+    question: "Should legacy OAuth token rows migrate lazily on next refresh?",
+    answer: null,
+    decidedByMe: false,
+    changed: false,
+  },
+};
+
+const AWAY_2: InboxSearchItem = {
+  ...AWAY_1,
+  id: "ask:c_away_2",
+  text: "OA Prop5 Opus W asks: Keep fallback read on KV table for 1 release after D1 cutover?",
+  href: "/a/a_oauth?thread=t_oauth_2",
+  decision: {
+    status: "open",
+    threadId: "t_oauth_2",
+    commentId: "c_away_2",
+    question: "Keep fallback read on KV table for 1 release after D1 cutover?",
+    answer: null,
+    decidedByMe: false,
+    changed: false,
+  },
+};
+
+const SEED_FILTERS: InboxSavedFilter[] = [
+  {
+    id: "flt_oa",
+    name: "Open Artifacts asks",
+    query: 'folder:"Open Artifacts" type:ask',
+    position: 0,
+    createdAt: "2026-12-08T10:00:00.000Z",
+    updatedAt: "2026-12-08T10:00:00.000Z",
+  },
+  {
+    id: "flt_design",
+    name: "Design reviews",
+    query: "from:Design after:3d",
+    position: 1,
+    createdAt: "2026-12-08T11:00:00.000Z",
+    updatedAt: "2026-12-08T11:00:00.000Z",
+  },
+];
+
+const settled = (page: Page) =>
+  page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running"),
+  );
+
+async function saveShot(page: Page, name: string) {
+  if (!OUT) return;
+  mkdirSync(OUT, { recursive: true });
+  await settled(page);
+  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: false });
+}
+
+async function checkNoOverflow(page: Page, width: number) {
+  const sw = await page.evaluate(
+    () => (document.scrollingElement as Element).scrollWidth,
+  );
+  expect(sw).toBeLessThanOrEqual(width);
+}
+
+async function checkAxe(page: Page) {
+  await page.mouse.move(0, 0);
+  await settled(page);
+  await page.addScriptTag({ path: AXE });
+  const violations = await page.evaluate(async () => {
+    // @ts-expect-error injected
+    const res = await axe.run(document, { resultTypes: ["violations"] });
+    return res.violations
+      .filter(
+        (v: { impact: string }) =>
+          v.impact === "serious" || v.impact === "critical",
+      )
+      .map(
+        (v: { id: string; impact: string; nodes: { target: string[] }[] }) =>
+          `${v.impact} ${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`,
+      );
+  });
+  expect(violations, violations.join("\n")).toEqual([]);
+}
+
+async function mockTriageEnv(page: Page) {
+  let items: InboxSearchItem[] = structuredClone([
+    LIVE_1,
+    LIVE_2,
+    LIVE_3,
+    AWAY_1,
+    AWAY_2,
+  ]);
+  let savedFilters: InboxSavedFilter[] = structuredClone(SEED_FILTERS);
+  const bulkCalls: InboxBulkBody[] = [];
+
+  const handlers = createHandlers({
+    flags: {
+      [INBOX_SEARCH_V2_FLAG]: true,
+      "folders.enabled": true,
+    },
+  });
+
+  await page.route("**/api/v1/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const method = req.method();
+
+    if (url.pathname === R.me) {
+      const me = structuredClone(fixtures.me);
+      me.flags[INBOX_SEARCH_V2_FLAG] = true;
+      me.flags["folders.enabled"] = true;
+      me.inbox = { needsYou: items.length, unreadUpdates: 2 };
+      return route.fulfill({ json: me });
+    }
+
+    if (url.pathname === R.inboxSearch) {
+      const q = url.searchParams.get("q") ?? "";
+      const scope = (url.searchParams.get("scope") ??
+        "needs_you") as InboxSearchResponse["scope"];
+      const group = (url.searchParams.get("group") ??
+        "date") as InboxSearchResponse["group"];
+      const pageNum = Number(url.searchParams.get("page") ?? "1") || 1;
+      const pageSize = Number(url.searchParams.get("limit") ?? "25") || 25;
+      const parsed = parseInboxQuery(q);
+
+      let filtered = [...items];
+      if (q.includes("from:Design")) {
+        filtered = filtered.filter((i) => i.actor?.name === "Design");
+      } else if (q.includes("is:approval")) {
+        filtered = filtered.filter((i) => i.urgency === "approval");
+      } else if (q.includes("type:ask") && q.includes("agent:live")) {
+        filtered = filtered.filter(
+          (i) => i.kind === "ask" && i.agentState === "live",
+        );
+      } else if (q.includes("type:mention")) {
+        filtered = filtered.filter((i) => i.kind === "mention");
+      } else if (q.includes("is:snoozed")) {
+        filtered = filtered.filter((i) => i.snoozed);
+      } else if (q.includes("agent:live")) {
+        filtered = filtered.filter((i) => i.agentState === "live");
+      }
+
+      const liveCount = filtered.filter((i) => i.liveBucket !== "away").length;
+      const awayCount = filtered.filter((i) => i.liveBucket === "away").length;
+      const groups =
+        group === "page"
+          ? [...new Set(filtered.map((i) => i.artifact?.id ?? "general"))].map(
+              (artId) => {
+                const grpItems = filtered.filter(
+                  (i) => (i.artifact?.id ?? "general") === artId,
+                );
+                const head = grpItems[0] as InboxSearchItem;
+                return {
+                  key: artId,
+                  artifact: head.artifact,
+                  folder: head.folder,
+                  count: grpItems.length,
+                  totalInGroup: grpItems.length,
+                  latestAt: head.createdAt,
+                  items: grpItems,
+                };
+              },
+            )
+          : undefined;
+
+      const payload: InboxSearchResponse = {
+        items: filtered,
+        ...(groups ? { groups } : {}),
+        total: filtered.length,
+        page: pageNum,
+        pageSize,
+        hasMore: false,
+        scope,
+        group,
+        parsed,
+        ...(scope === "needs_you"
+          ? {
+              splitLiveAway: {
+                enabled: true,
+                staleDays: 7,
+                liveCount,
+                awayCount,
+              },
+            }
+          : {}),
+      };
+      return route.fulfill({ json: payload });
+    }
+
+    if (url.pathname === R.inboxFacets) {
+      const kind = url.searchParams.get("kind") ?? "from";
+      return route.fulfill({ json: { kind, q: "", facets: [] } });
+    }
+
+    if (url.pathname === R.inboxFilters) {
+      if (method === "GET") {
+        return route.fulfill({ json: { filters: savedFilters } });
+      }
+      if (method === "POST") {
+        const body = req.postDataJSON() as { name: string; query: string };
+        const created: InboxSavedFilter = {
+          id: `flt_${savedFilters.length + 1}`,
+          name: body.name.trim(),
+          query: body.query.trim(),
+          position: savedFilters.length,
+          createdAt: FIXED_NOW.toISOString(),
+          updatedAt: FIXED_NOW.toISOString(),
+        };
+        savedFilters = [...savedFilters, created];
+        return route.fulfill({ status: 201, json: created });
+      }
+    }
+
+    if (url.pathname.startsWith(`${R.inboxFilters}/`)) {
+      const id = decodeURIComponent(
+        url.pathname.slice(`${R.inboxFilters}/`.length),
+      );
+      if (method === "PATCH") {
+        const body = req.postDataJSON() as { name?: string; query?: string };
+        const existing = savedFilters.find((f) => f.id === id);
+        if (!existing) {
+          return route.fulfill({
+            status: 404,
+            json: { error: { code: "not_found", message: "Not found" } },
+          });
+        }
+        const updated: InboxSavedFilter = {
+          ...existing,
+          ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+          ...(body.query !== undefined ? { query: body.query.trim() } : {}),
+          updatedAt: FIXED_NOW.toISOString(),
+        };
+        savedFilters = savedFilters.map((f) => (f.id === id ? updated : f));
+        return route.fulfill({ json: updated });
+      }
+      if (method === "DELETE") {
+        savedFilters = savedFilters.filter((f) => f.id !== id);
+        return route.fulfill({ status: 204, body: "" });
+      }
+    }
+
+    if (url.pathname === R.inboxBulk && method === "POST") {
+      const body = req.postDataJSON() as InboxBulkBody;
+      bulkCalls.push(body);
+      if (body.action === "done" && body.itemIds) {
+        const drop = new Set(body.itemIds);
+        items = items.filter((i) => !drop.has(i.id));
+      } else if (body.action === "snooze" && body.itemIds) {
+        const snoozed = new Set(body.itemIds);
+        items = items.map((i) =>
+          snoozed.has(i.id) ? { ...i, snoozed: true } : i,
+        );
+      }
+      return route.fulfill({
+        json: {
+          ok: true,
+          action: body.action,
+          updated: body.itemIds?.length ?? 1,
+          skipped: 0,
+        },
+      });
+    }
+
+    const response = await getResponse(
+      handlers,
+      new Request(url, { headers: { Authorization: "Bearer mock" } }),
+    );
+    return route.fulfill({
+      status: response?.status ?? 404,
+      contentType: "application/json",
+      body: (await response?.text()) ?? "",
+    });
+  });
+
+  return { bulkCalls };
+}
+
+for (const vp of [
+  { width: 1280, height: 800, label: "desktop-1280" },
+  { width: 390, height: 844, label: "mobile-390" },
+]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`saved filters, bulk triage bar, snooze menu, and group select at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      const { bulkCalls } = await mockTriageEnv(page);
+
+      await page.goto("/inbox?mock=off");
+      await expect(
+        page.getByRole("link", {
+          name: /Approve production deploy for v0\.42\.1/,
+        }),
+      ).toBeVisible();
+
+      if (vp.width >= 1000) {
+        const savedRail = page.locator("[data-inbox-saved-rail]");
+        await expect(savedRail).toBeVisible();
+        await expect(
+          savedRail.getByRole("button", {
+            name: "Open Artifacts asks",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          savedRail.getByRole("button", {
+            name: "Design reviews",
+            exact: true,
+          }),
+        ).toBeVisible();
+      } else {
+        await expect(
+          page.locator('[data-inbox-mob-saved="flt_oa"]'),
+        ).toBeVisible();
+      }
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `01-saved-filters-rail-${vp.label}-${theme}`);
+
+      // Open Save filter popover with prefilled query and create a new filter.
+      const searchInput = page.getByRole("combobox", {
+        name: "Search inbox query",
+      });
+      await searchInput.fill("is:approval agent:live");
+      await searchInput.press("Enter");
+      await expect(page).toHaveURL(/is%3Aapproval/);
+
+      await page.locator("[data-inbox-save-query]").click();
+      const savePop = page.locator("[data-inbox-save-popover]");
+      await expect(savePop).toBeVisible();
+      await expect(page.locator("[data-inbox-save-query-input]")).toHaveValue(
+        "is:approval agent:live",
+      );
+      await page.locator("[data-inbox-save-name]").fill("Prod gates only");
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `02-save-filter-dialog-${vp.label}-${theme}`);
+
+      await page.locator("[data-inbox-save-submit]").click();
+      await expect(savePop).toBeHidden();
+      if (vp.width >= 1000) {
+        await expect(
+          page
+            .locator("[data-inbox-saved-rail]")
+            .getByRole("button", { name: "Prod gates only", exact: true }),
+        ).toBeVisible();
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Prod gates only", exact: true }),
+        ).toBeVisible();
+      }
+
+      // Clear filter back to default stream so all items are visible.
+      await page.locator("[data-inbox-search-clear]").click();
+      await expect(
+        page.getByRole("link", {
+          name: /Pick Q1-A single Filter popover/,
+        }),
+      ).toBeVisible();
+
+      // Select two rows -> sticky/floating Bulk Action Bar appears.
+      await page.locator('[data-inbox-row-checkbox="ask:c_live_1"]').check();
+      await page.locator('[data-inbox-row-checkbox="ask:c_live_2"]').check();
+      const bulkBar = page.locator("[data-inbox-bulk-bar]");
+      await expect(bulkBar).toBeVisible();
+      await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+        "2 selected",
+      );
+      await checkNoOverflow(page, vp.width);
+      if (vp.width >= 1000) {
+        await checkAxe(page);
+      } else {
+        const doneBox = await page
+          .locator("[data-inbox-bulk-done]")
+          .boundingBox();
+        expect(doneBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+      }
+      await saveShot(page, `03-bulk-selection-bar-${vp.label}-${theme}`);
+
+      // Open Snooze preset menu.
+      await page.locator("[data-inbox-bulk-snooze]").click();
+      const snoozeMenu = page.locator("[data-inbox-snooze-menu]");
+      await expect(snoozeMenu).toBeVisible();
+      await expect(
+        snoozeMenu.locator('[data-inbox-snooze-option="tomorrow"]'),
+      ).toBeVisible();
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `04-snooze-menu-open-${vp.label}-${theme}`);
+
+      // Snooze selected items for 4h -> fires bulk API & clears selection.
+      await snoozeMenu.locator('[data-inbox-snooze-option="4h"]').click();
+      await expect(bulkBar).toBeHidden();
+      expect(bulkCalls[0]).toMatchObject({
+        action: "snooze",
+        until: "4h",
+        itemIds: ["ask:c_live_1", "ask:c_live_2"],
+      });
+
+      // Switch to Group: Page and select the OAuth store group (2 items) via group checkbox.
+      await page.locator('[data-inbox-group="page"]').click();
+      const oauthGroupCb = page.locator(
+        '[data-inbox-group-checkbox="a_oauth"]',
+      );
+      await expect(oauthGroupCb).toBeVisible();
+      await oauthGroupCb.check();
+      await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+        "2 selected",
+      );
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `05-group-by-page-selected-${vp.label}-${theme}`);
+
+      // Execute bulk Done on selected group -> removes those 2 items cleanly.
+      await page.locator("[data-inbox-bulk-done]").click();
+      await expect(bulkBar).toBeHidden();
+      await expect(
+        page.locator('[data-inbox-page-group="a_oauth"]'),
+      ).toHaveCount(0);
+      expect(bulkCalls[1]).toEqual({
+        action: "done",
+        itemIds: ["ask:c_away_1", "ask:c_away_2"],
+      });
+    });
+  }
+}
+
+test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore typing in search", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(FIXED_NOW);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { bulkCalls } = await mockTriageEnv(page);
+
+  await page.goto("/inbox?mock=off");
+  await expect(
+    page.getByRole("link", {
+      name: /Approve production deploy for v0\.42\.1/,
+    }),
+  ).toBeVisible();
+
+  // j focuses first row, x selects it, e marks Done.
+  await page.keyboard.press("j");
+  await expect(
+    page.locator('[data-inbox-search-row="ask:c_live_1"]'),
+  ).toHaveAttribute("data-focused", "true");
+  await page.keyboard.press("x");
+  await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+    "1 selected",
+  );
+  await page.keyboard.press("e");
+  await expect(
+    page.locator('[data-inbox-search-row="ask:c_live_1"]'),
+  ).toHaveCount(0);
+  expect(bulkCalls[0]).toEqual({
+    action: "done",
+    itemIds: ["ask:c_live_1"],
+  });
+
+  // After row 0 is archived, focus stays at index 0 (ask:c_live_2); pressing h opens Snooze menu for it.
+  await expect(
+    page.locator('[data-inbox-search-row="ask:c_live_2"]'),
+  ).toHaveAttribute("data-focused", "true");
+  await page.keyboard.press("h");
+  await expect(page.locator("[data-inbox-snooze-menu]")).toBeVisible();
+  await page.locator('[data-inbox-snooze-option="tomorrow"]').click();
+  await expect(page.locator("[data-inbox-bulk-bar]")).toBeHidden();
+  expect(bulkCalls[1]).toMatchObject({
+    action: "snooze",
+    until: "tomorrow",
+    itemIds: ["ask:c_live_2"],
+  });
+
+  // Typing x, e, h inside the search input must never trigger triage shortcuts.
+  const searchInput = page.getByRole("combobox", {
+    name: "Search inbox query",
+  });
+  await searchInput.click();
+  await searchInput.type("xeh");
+  await expect(page.locator("[data-inbox-bulk-bar]")).toHaveCount(0);
+  expect(bulkCalls).toHaveLength(2);
+});

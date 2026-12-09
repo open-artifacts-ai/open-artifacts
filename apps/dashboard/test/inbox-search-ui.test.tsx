@@ -250,6 +250,7 @@ function setupMock(opts?: {
   const foldersEnabled = opts?.foldersEnabled ?? false;
   const searchCalls: URL[] = [];
   const facetCalls: URL[] = [];
+  const filterCalls: URL[] = [];
 
   server.use(
     http.get(`*${R.me}`, () => {
@@ -260,6 +261,10 @@ function setupMock(opts?: {
       return HttpResponse.json(me);
     }),
     http.get(`*${R.meInbox}`, () => HttpResponse.json(LEGACY_INBOX)),
+    http.get(`*${R.inboxFilters}`, ({ request }) => {
+      filterCalls.push(new URL(request.url));
+      return HttpResponse.json({ filters: [] });
+    }),
     http.get(`*${R.inboxSearch}`, ({ request }) => {
       const url = new URL(request.url);
       searchCalls.push(url);
@@ -344,7 +349,7 @@ function setupMock(opts?: {
     }),
   );
 
-  return { searchCalls, facetCalls };
+  return { searchCalls, facetCalls, filterCalls };
 }
 
 describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
@@ -413,7 +418,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
     // Click a built-in preset -> updates URL & highlights active preset.
     const rail = screen.getByRole("complementary", {
-      name: "Inbox views and presets",
+      name: "Inbox views and saved filters",
     });
     const blockingBtn = within(rail).getByRole("button", {
       name: /Blocking now/,
@@ -817,7 +822,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
 
     const rail = screen.getByRole("complementary", {
-      name: "Inbox views and presets",
+      name: "Inbox views and saved filters",
     });
     const blockingBtn = within(rail).getByRole("button", {
       name: /Blocking now/,
@@ -931,7 +936,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     setupMock({ searchV2: true });
     mount("/inbox");
     const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and presets",
+      name: "Inbox views and saved filters",
     });
 
     await waitFor(() =>
@@ -981,7 +986,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
 
     mount("/inbox");
     const rail = await screen.findByRole("complementary", {
-      name: "Inbox views and presets",
+      name: "Inbox views and saved filters",
     });
     await waitFor(() =>
       expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
