@@ -1470,11 +1470,144 @@ describe("Comment-backed Ask Agent composer", () => {
       const payload = sendSpy.mock.calls[0]?.[2] as {
         body: string;
         mentions?: unknown;
+        notifyPageAgent?: boolean;
       };
       expect(payload.body).toBe("Draft intro");
       expect(payload.mentions).toBeUndefined();
+      expect(payload.notifyPageAgent).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps Send disabled and shows Checking live agents… while retrying after an initial roster failure until recovery completes", async () => {
+    let agentFetchCount = 0;
+    let resolveRetry: ((agents: ArtifactAgent[]) => void) | null = null;
+    vi.spyOn(apiClient, "get").mockImplementation((url) => {
+      if (url.includes("/agents")) {
+        agentFetchCount++;
+        if (agentFetchCount === 1) {
+          return Promise.reject(
+            new ApiClientError("internal", "Initial roster outage", 503),
+          );
+        }
+        return new Promise<ArtifactAgent[]>((resolve) => {
+          resolveRetry = resolve;
+        }) as never;
+      }
+      return Promise.resolve({ id: "doc-4142", pageAgent: null }) as never;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-retry-ok", (body as { body: string }).body),
+      );
+
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Initial failure retry safety",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    const input = await screen.findByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "Review release notes" } });
+
+    // Initial fetch fails with no cached data -> Send disabled.
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-agents-error]")).not.toBeNull();
+    });
+    const sendBtn = container.querySelector(
+      "[data-ask-send]",
+    ) as HTMLButtonElement;
+    expect(sendBtn).toBeDisabled();
+
+    // Click Retry -> query becomes pending with no cached data; Send MUST stay disabled.
+    fireEvent.click(
+      container.querySelector("[data-ask-retry-agents]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(resolveRetry).not.toBeNull();
+      expect(
+        container.querySelector("[data-ask-agents-loading]"),
+      ).toHaveTextContent("Checking live agents…");
+    });
+    expect(sendBtn).toBeDisabled();
+
+    // Forcing form submit while retry is pending must not post without the agent.
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Once retry resolves with live agents, target appears and Send re-enables.
+    await act(async () => {
+      resolveRetry?.(LIVE_AGENTS);
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Product",
+      );
+    });
+    expect(container.querySelector("[data-ask-agents-loading]")).toBeNull();
+    expect(sendBtn).not.toBeDisabled();
+
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(sendSpy.mock.calls[0]?.[2]).toMatchObject({
+      mentions: [{ key: "agent:product" }],
+    });
+  });
+
+  it("unconditionally sends notifyPageAgent: false for explicit teammates choice even when pageAgent metadata is null or unavailable", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) {
+        throw new ApiClientError("internal", "Roster unavailable", 503);
+      }
+      // Artifact metadata unavailable (pageAgent absent/null).
+      throw new ApiClientError("internal", "Metadata unavailable", 503);
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-teammates-nopa", (body as { body: string }).body),
+      );
+
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Teammates fallback test",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector("[data-ask-send-teammates]"),
+      ).not.toBeNull();
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-send-teammates]") as HTMLButtonElement,
+    );
+
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "For teammates only" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    const payload = sendSpy.mock.calls[0]?.[2] as {
+      body: string;
+      mentions?: unknown;
+      notifyPageAgent?: boolean;
+    };
+    expect(payload.body).toBe("For teammates only");
+    expect(payload.mentions).toBeUndefined();
+    expect(payload.notifyPageAgent).toBe(false);
   });
 });

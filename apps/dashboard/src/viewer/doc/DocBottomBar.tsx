@@ -573,6 +573,10 @@ function AskAgentComposer({
   ]);
 
   const rosterUnavailable = agentsError && agentChoice.kind !== "teammates";
+  const rosterLoading =
+    mentionAllowed &&
+    agentChoice.kind !== "teammates" &&
+    (agentsQ.isPending || (agentsQ.isError && agentsQ.isFetching));
   const explicitTargetMissing =
     mentionAllowed && agentChoice.kind === "agent" && !targetAgent;
   const emptyBus =
@@ -603,7 +607,8 @@ function AskAgentComposer({
       !synced ||
       pickedOffline ||
       explicitTargetMissing ||
-      rosterUnavailable
+      rosterUnavailable ||
+      rosterLoading
     ) {
       return;
     }
@@ -648,7 +653,7 @@ function AskAgentComposer({
         body,
         ...(targetAgent
           ? { mentions: [{ key: targetAgent.key }] }
-          : pageAgent
+          : agentChoice.kind === "teammates" || pageAgent
             ? { notifyPageAgent: false }
             : {}),
       });
@@ -840,6 +845,13 @@ function AskAgentComposer({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        ) : rosterLoading ? (
+          <span
+            className="oa-ask-pill oa-ask-pill-muted"
+            data-ask-agents-loading=""
+          >
+            Checking live agents…
+          </span>
         ) : rosterUnavailable ? (
           <span
             className="oa-ask-pill oa-ask-pill-warn"
@@ -860,10 +872,6 @@ function AskAgentComposer({
             data-ask-target-offline-pill=""
           >
             @{agentChoice.name} offline
-          </span>
-        ) : !agentsSettled ? (
-          <span className="oa-ask-pill oa-ask-pill-muted">
-            Checking agents…
           </span>
         ) : (
           <span className="oa-ask-pill oa-ask-pill-warn" data-ask-no-target="">
@@ -1016,6 +1024,7 @@ function AskAgentComposer({
             pickedOffline ||
             explicitTargetMissing ||
             rosterUnavailable ||
+            rosterLoading ||
             promptTooLong
           }
         >
