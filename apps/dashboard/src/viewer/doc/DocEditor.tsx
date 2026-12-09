@@ -1,13 +1,12 @@
 import { Button } from "@oa/ui/shadcn";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
-  CheckIcon,
   CloudOffIcon,
   LoaderCircleIcon,
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type * as Y from "yjs";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
@@ -35,15 +34,16 @@ import {
   type VersionEvent,
 } from "./useDocRoom";
 
-/** The title bar's doc state: the room's, or "view" for a reader by access. */
-export type DocLabel = DocStatus | "view" | "reconnecting";
+/** The title bar's doc state: non-normal states only (normal saving/saved is quiet). */
+export type DocLabel =
+  | Exclude<DocStatus, "saving" | "saved">
+  | "view"
+  | "reconnecting";
 
 export const STATUS_TEXT: Record<DocLabel, string> = {
   connecting: "Connecting…",
-  saving: "Saving…",
-  saved: "Saved",
   offline: "Offline",
-  // Product: a quiet label where Saved sits, no banner.
+  // Product: a quiet label in the title bar, no banner.
   view: "View only",
   // Product: signed in again, the room still refusing (nothing unsent).
   reconnecting: "Reconnecting…",
@@ -52,68 +52,36 @@ export const STATUS_TEXT: Record<DocLabel, string> = {
 /**
  * Design: under 480px the state is a 16px icon (its text stays the
  * accessible name and the title), so the header never wraps. A spinner for
- * work in flight (no spin under prefers-reduced-motion), a check for Saved,
- * cloud-off for Offline. "View only" keeps its words.
+ * connecting/reconnecting (no spin under prefers-reduced-motion), cloud-off
+ * for Offline. "View only" keeps its words.
  */
 export const STATUS_ICON: Partial<
   Record<DocLabel, { icon: LucideIcon; spin?: boolean }>
 > = {
   connecting: { icon: LoaderCircleIcon, spin: true },
-  saving: { icon: LoaderCircleIcon, spin: true },
   reconnecting: { icon: LoaderCircleIcon, spin: true },
-  saved: { icon: CheckIcon },
   offline: { icon: CloudOffIcon },
 };
 
-/** #2752: how long after the last ack "Saved" waits, so typing does not flicker. */
-export const SAVED_SETTLE_MS = 1000;
-
-/**
- * While typing the room flips saving, saved, saving on every keystroke. Once
- * it has shown Saved and then Saving it holds Saving until the room has been
- * saved for SAVED_SETTLE_MS (the first save of an open is not held). Any
- * other state (Offline, Reconnecting, View only, ...) shows at once, ends the
- * hold and makes the next Saving unheld.
- */
-function useSettled(label: DocLabel | null): DocLabel | null {
-  const [shown, setShown] = useState(label);
-  // Whether Saved was the last settled state: only then is Saving typing.
-  const wasSaved = useRef(false);
-  const holding = label === "saved" && shown === "saving" && wasSaved.current;
-  useEffect(() => {
-    if (!holding) {
-      setShown(label);
-      if (label === "saved") wasSaved.current = true;
-      else if (label !== "saving") wasSaved.current = false;
-      return;
-    }
-    const t = setTimeout(() => {
-      setShown("saved");
-      wasSaved.current = true;
-    }, SAVED_SETTLE_MS);
-    return () => clearTimeout(t);
-  }, [holding, label]);
-  return holding ? "saving" : label;
-}
-
-/** The doc's state in the title bar (where Saved sits). */
+/** The doc's state in the title bar (quiet during normal saving/saved). */
 export function DocState({
   label,
   note,
 }: {
-  label: DocLabel;
-  /** A version note shown in its place for a few seconds. */
+  label?: DocLabel | null;
+  /** A transient version note shown only when no non-normal state is active. */
   note?: string | null;
 }) {
-  const text = note ?? STATUS_TEXT[label];
-  const glyph = STATUS_ICON[label];
+  const text = label ? STATUS_TEXT[label] : (note ?? null);
+  if (!text) return null;
+  const glyph = label ? STATUS_ICON[label] : undefined;
   const Icon = glyph?.icon;
   return (
     <span
       className="oa-docstate"
       role="status"
       aria-live="polite"
-      data-state={label}
+      data-state={label ?? undefined}
       data-icon={Icon ? "" : undefined}
       title={text}
     >
@@ -138,7 +106,7 @@ export interface DocEditorProps {
   viewer: { name: string | null; email?: string } | null;
   /** Signed-out or guest viewers never see agent details. */
   outsider: boolean;
-  /** Reports the saved/saving text for the title bar; null on unmount. */
+  /** Reports non-normal doc status for the title bar; null during normal saves or on unmount. */
   onStatus?: (status: DocLabel | null) => void;
   /** A version was saved or restored (the room says so; no polling). */
   onVersion?: (e: VersionEvent) => void;
@@ -179,10 +147,10 @@ export function DocEditor(props: DocEditorProps) {
   useEffect(() => {
     if (version !== null) onCurrentVersion?.(version);
   }, [onCurrentVersion, version]);
-  // The state belongs to editing. Design: a doc that ended (deleted, access
-  // removed, logged out) shows none, since "Offline" would be false and its
-  // notice says it all; any reader (the page says so, or the room's hello, by
-  // access or because the room is full) sees "View only".
+  // The state belongs to editing. Design: normal saving/saved is quiet (#4139);
+  // a doc that ended (deleted, access removed, logged out, save_failed) shows
+  // its notice banner instead; any reader (the page says so, or the room's
+  // hello, by access or because the room is full) sees "View only".
   const label: DocLabel | null =
     ended === "not_found" ||
     ended === "access_removed" ||
@@ -193,11 +161,12 @@ export function DocEditor(props: DocEditorProps) {
         ? "view"
         : snap.reconnecting
           ? "reconnecting"
-          : status;
-  const settled = useSettled(label);
+          : status === "saving" || status === "saved"
+            ? null
+            : status;
   useEffect(() => {
-    onStatus?.(room ? settled : null);
-  }, [onStatus, room, settled]);
+    onStatus?.(room ? label : null);
+  }, [onStatus, room, label]);
   useEffect(() => () => onStatus?.(null), [onStatus]);
   // Design: while this tab holds edits the room does not have, leaving or
   // closing it asks first. Off again once they are delivered.
