@@ -53,6 +53,8 @@ export type FolderMoveConfirmRow = {
   itemId: string;
   destinationId: string | null;
   confirmToken: string;
+  previewBody: string;
+  previewQuestion: string;
   status: "pending" | "confirmed" | "cancelled";
   createdAt: number;
   expiresAt: number;
@@ -103,6 +105,7 @@ export async function resolveConfirmTokenPeople(
   const principals = new Set<string>();
 
   for (const row of results) {
+    if (row.principal.startsWith("__")) continue;
     if (row.resource_kind !== "artifact" && row.resource_kind !== "folder")
       continue;
     const b = JSON.parse(row.before) as EffectVec;
@@ -342,18 +345,22 @@ export async function recordFolderMoveConfirm(
     itemId: string;
     destinationId: string | null;
     confirmToken: string;
+    previewBody: string;
+    previewQuestion: string;
     createdAt: number;
     expiresAt: number;
   },
 ): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(
-      "delete from folder_move_confirms where expires_at < ? and status <> 'pending'",
-    ).bind(row.createdAt - 24 * 60 * 60_000),
+      `delete from folder_move_confirms
+       where (status <> 'pending' and expires_at < ?)
+          or (status = 'pending' and expires_at < ?)`,
+    ).bind(row.createdAt - 24 * 60 * 60_000, row.createdAt),
     env.DB.prepare(
       `insert into folder_move_confirms
-         (id, comment_id, ask_artifact_id, thread_id, actor_id, action, item_id, destination_id, confirm_token, status, created_at, expires_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+         (id, comment_id, ask_artifact_id, thread_id, actor_id, action, item_id, destination_id, confirm_token, preview_body, preview_question, status, created_at, expires_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     ).bind(
       row.id,
       row.commentId,
@@ -364,6 +371,8 @@ export async function recordFolderMoveConfirm(
       row.itemId,
       row.destinationId,
       row.confirmToken,
+      row.previewBody,
+      row.previewQuestion,
       row.createdAt,
       row.expiresAt,
     ),
@@ -372,7 +381,8 @@ export async function recordFolderMoveConfirm(
 
 const CONFIRM_COLS = `id, comment_id as commentId, ask_artifact_id as askArtifactId,
   thread_id as threadId, actor_id as actorId, action, item_id as itemId,
-  destination_id as destinationId, confirm_token as confirmToken, status,
+  destination_id as destinationId, confirm_token as confirmToken,
+  preview_body as previewBody, preview_question as previewQuestion, status,
   created_at as createdAt, expires_at as expiresAt`;
 
 export async function findFolderMoveConfirmByCard(
@@ -408,6 +418,43 @@ export async function markFolderMoveConfirmStatus(
   )
     .bind(status, id)
     .run();
+}
+
+/**
+ * Returns actor-only move preview text for the requesting user's bound Ask
+ * confirmation cards. Never returns rows belonging to another actor.
+ */
+export async function readActorMovePreviews(
+  env: Env,
+  actorId: string,
+  commentIds: readonly string[],
+): Promise<Map<string, { previewBody: string; previewQuestion: string }>> {
+  const out = new Map<
+    string,
+    { previewBody: string; previewQuestion: string }
+  >();
+  if (commentIds.length === 0) return out;
+  for (let i = 0; i < commentIds.length; i += 50) {
+    const chunk = commentIds.slice(i, i + 50);
+    const { results } = await env.DB.prepare(
+      `select comment_id as commentId, preview_body as previewBody, preview_question as previewQuestion
+       from folder_move_confirms
+       where actor_id = ? and comment_id in (${chunk.map(() => "?").join(",")})`,
+    )
+      .bind(actorId, ...chunk)
+      .all<{
+        commentId: string;
+        previewBody: string;
+        previewQuestion: string;
+      }>();
+    for (const r of results) {
+      out.set(r.commentId, {
+        previewBody: r.previewBody,
+        previewQuestion: r.previewQuestion,
+      });
+    }
+  }
+  return out;
 }
 
 export { verifyMovePreviewFresh };

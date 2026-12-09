@@ -184,6 +184,7 @@ export {
   moveArtifactMeta,
   moveFolderMeta,
   type ResolvedAccessChanges,
+  readActorMovePreviews,
   recordFolderMoveConfirm,
   resolveConfirmTokenPeople,
   verifyMovePreviewFresh,

@@ -176,14 +176,14 @@ export const TOOL_DEFS = [
     inputSchema: MoveArtifactFolderToolInputSchema,
     example: { id: ID, folderId: "9Kd3mXc7KpR4tWbZ" },
     description:
-      "Open Artifacts: Preview moving a page into a folder (or to the top level with folderId: null) within the same space, showing who newly gains or loses access, and post an ask confirmation card for the user. Pass askArtifactId to post the confirmation card on another comment-enabled page when comments are off on the moved page. Nothing moves until the user confirms on the card in an interactive browser session. Owner of My Artifacts, or a manager of the shared space.",
+      "Open Artifacts: Preview moving a page into a folder (or to the top level with folderId: null) within the same space, showing who newly gains or loses access, and post an ask confirmation card for the user. Pass askArtifactId (a comment-enabled page in the same space) when comments are off on the moved page. Recipient and path details on the card are visible only to the requesting user. Nothing moves until the user confirms on the card in an interactive browser session. Owner of My Artifacts, or a manager of the shared space.",
   },
   {
     name: "move_folder",
     inputSchema: MoveFolderToolInputSchema,
     example: { id: ID, parentId: "9Kd3mXc7KpR4tWbZ" },
     description:
-      "Open Artifacts: Preview moving a folder into another parent folder (or to the top level with parentId: null) within the same space, showing who newly gains or loses access. Pass askArtifactId (a comment-enabled page you can edit) to post an ask confirmation card so the user can confirm and execute the move in an interactive browser session. Nothing moves until confirmed. Owner of My Artifacts, or a manager of the shared space.",
+      "Open Artifacts: Preview moving a folder into another parent folder (or to the top level with parentId: null) within the same space, showing who newly gains or loses access. Pass askArtifactId (a comment-enabled page you can edit in the same space) to post an ask confirmation card so the user can confirm and execute the move in an interactive browser session. Recipient and path details on the card are visible only to the requesting user. Nothing moves until confirmed. Owner of My Artifacts, or a manager of the shared space.",
   },
   {
     name: "suggest_folder",
@@ -541,6 +541,7 @@ export const NO_SPACES_TEXT: Readonly<
   ],
   move_artifact_folder: [
     { from: " within the same space", to: "" },
+    { from: " in the same space", to: "" },
     {
       from: " Owner of My Artifacts, or a manager of the shared space.",
       to: "",
@@ -548,6 +549,7 @@ export const NO_SPACES_TEXT: Readonly<
   ],
   move_folder: [
     { from: " within the same space", to: "" },
+    { from: " in the same space", to: "" },
     {
       from: " Owner of My Artifacts, or a manager of the shared space.",
       to: "",

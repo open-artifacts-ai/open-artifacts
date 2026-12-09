@@ -88,6 +88,7 @@ These tools require e-signing to be enabled on the instance. Only an invited sig
 
 - `create_folder`: makes a folder in My Artifacts, or inside another folder with `parentId`. Folders nest up to 20 levels. Names are 1 to 120 characters, with no slash, and unique among siblings.
 - `rename_folder`, `trash_folder`, `restore_folder`: rename a folder, or move it and everything in it to the trash and back.
+- `move_artifact_folder`, `move_folder`: preview moving a page into a folder (`folderId`, or `null` for top level) or a folder under another parent (`parentId`, or `null` for top level) within the same space, returning who newly gains, shifts, or loses access, and post a bound ask confirmation card (pass `askArtifactId` for a comment-enabled page in the same space when needed). Recipient and path details on the card are visible only to the requesting user. Nothing moves until the user confirms on the card in an interactive browser session.
 - `suggest_folder`: suggests matching non-sealed folders in your space (or `spaceId`) for a page's `title`, `description`, and `format`, plus a contextual new-folder name. Never suggests sealed folders. Pass a suggested folder's id as `folderId` to `publish_artifact`, or pass `autoFile: true` to auto-file when confident.
 - `search_artifacts` and `list_artifacts` take `folderId`. A folder you cannot open answers like one that does not exist.
 

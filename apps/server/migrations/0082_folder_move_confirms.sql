@@ -12,9 +12,13 @@ CREATE TABLE folder_move_confirms (
   item_id TEXT NOT NULL,
   destination_id TEXT,
   confirm_token TEXT NOT NULL,
+  preview_body TEXT NOT NULL,
+  preview_question TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'cancelled')),
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
 --> statement-breakpoint
 CREATE INDEX folder_move_confirms_expires ON folder_move_confirms (expires_at);
+--> statement-breakpoint
+CREATE INDEX folder_move_confirms_actor_artifact ON folder_move_confirms (ask_artifact_id, actor_id);

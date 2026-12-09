@@ -124,6 +124,35 @@ const prepFrag = (env: Env, f: Frag): D1PreparedStatement =>
   env.DB.prepare(f.sql).bind(...f.params);
 
 /**
+ * Deterministic SQL fingerprint of a live folder's full ancestor chain
+ * (root down to `folderId`: id, parent_id, hex-encoded name). Used in both
+ * `ConfirmOp` and the atomic in-batch CAS check so renaming or reparenting
+ * the destination (or any of its ancestors) invalidates the preview.
+ */
+function folderPathFingerprintFrag(folderId: string, spaceId: string): Frag {
+  return q`coalesce((select group_concat(id || ':' || coalesce(parent_id, '') || ':' || hex(name), '/')
+    from (select f.id, f.parent_id, f.name
+          from folder_paths fp
+          join folders f on f.id = fp.ancestor_id
+          where fp.folder_id = ${folderId} and f.space_id = ${spaceId} and f.deleted_at is null
+          order by fp.distance desc limit -1)), '')`;
+}
+
+async function folderPathFingerprint(
+  env: Env,
+  spaceId: string,
+  folderId: string | null,
+): Promise<string> {
+  if (folderId === null) return "";
+  // page-read-ok: destination ancestor chain fingerprint for an already-authorized mover
+  const f = folderPathFingerprintFrag(folderId, spaceId);
+  const row = await env.DB.prepare(`select ${f.sql} as fp`)
+    .bind(...f.params)
+    .first<{ fp: string }>();
+  return row?.fp ?? "";
+}
+
+/**
  * In-SQL move authority recheck: active, non-restricted, non-capped-guest
  * caller who owns the personal space or holds Manager (rank 3) in the shared
  * space.
@@ -250,8 +279,9 @@ export async function moveFolder(
     if (destFolder.depth + 1 + maxHeight > MAX_FOLDER_DEPTH) throw tooDeep();
   }
 
-  // No-op: already at this parent.
+  // No-op: already at this parent (a confirmToken issued for another source is stale).
   if (folder.parentId === destId) {
+    if (input.confirmToken) throw previewStale();
     return folder as FolderLifecycleRow;
   }
 
@@ -270,6 +300,7 @@ export async function moveFolder(
   if (size.overBound) throw folderTooLarge();
 
   const now = Date.now();
+  const destPath = await folderPathFingerprint(env, folder.spaceId, destId);
   const sizeTarget = { folderId: folder.id, spaceId: folder.spaceId };
   const op: ConfirmOp = {
     action: "folder.move",
@@ -277,6 +308,8 @@ export async function moveFolder(
     itemId: folder.id,
     sourceId: folder.parentId ?? "",
     destinationId: destId ?? "",
+    itemName: folder.name,
+    destPath,
   };
   const effectFrag = folderMoveEffectSql({
     env,
@@ -306,12 +339,13 @@ export async function moveFolder(
   const casCond =
     destId === null
       ? q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
-          and updated_at = ${folder.updatedAt}
+          and name = ${folder.name} and updated_at = ${folder.updatedAt}
           and deleted_at is null and kind = 'normal' and ${right}`
       : q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
-          and updated_at = ${folder.updatedAt}
+          and name = ${folder.name} and updated_at = ${folder.updatedAt}
           and deleted_at is null and kind = 'normal' and ${right}
           and exists (select 1 from folders p where p.id = ${destId} and p.space_id = ${folder.spaceId} and p.deleted_at is null and p.kind = 'normal')
+          and ${folderPathFingerprintFrag(destId, folder.spaceId)} = ${destPath}
           and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${destId} and cyc.ancestor_id = ${folder.id})
           and (select p.depth from folders p where p.id = ${destId}) + 1 + coalesce((select max(fp.distance) from folder_paths fp where fp.ancestor_id = ${folder.id}), 0) <= ${MAX_FOLDER_DEPTH}`;
 
@@ -482,18 +516,23 @@ export async function moveArtifactFolder(
     if (destFolder.deletedAt !== null) throw parentInTrash();
   }
 
-  // No-op: already in this folder (or already at root).
+  // No-op: already in this folder (a confirmToken issued for another source is stale).
   if ((artifact.folderId ?? null) === destId) {
+    if (input.confirmToken) throw previewStale();
     return getSummary(env, who, artifactId);
   }
 
   const now = Date.now();
+  const destPath = await folderPathFingerprint(env, spaceId, destId);
   const op: ConfirmOp = {
     action: "artifact.move_folder",
     actorId: user.id,
     itemId: artifactId,
     sourceId: artifact.folderId ?? "",
     destinationId: destId ?? "",
+    itemVersion: artifact.currentVersion,
+    itemTitle: artifact.title,
+    destPath,
   };
   const effectFrag = artifactMoveEffectSql({
     env,
@@ -525,12 +564,15 @@ export async function moveArtifactFolder(
     destId === null
       ? q`id = ${artifactId} and space_id = ${spaceId} and deleted_at is null
           and folder_id is ${oldFolderId}
+          and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
           and ${right}`
       : q`id = ${artifactId} and space_id = ${spaceId} and deleted_at is null
           and folder_id is ${oldFolderId}
+          and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
           and exists (select 1 from folders df where df.id = ${destId} and df.space_id = ${spaceId} and df.deleted_at is null and df.kind = 'normal')
+          and ${folderPathFingerprintFrag(destId, spaceId)} = ${destPath}
           and ${right}`;
 
   // Order of a move batch: 1. Verify -> 2. Capture -> 3. Mutate (+ CAS abort) -> Audit.
@@ -651,12 +693,16 @@ export async function verifyMovePreviewFresh(
         throw sealedRefusal("takes nothing in");
       if (destFolder.deletedAt !== null) throw parentInTrash();
     }
+    const destPath = await folderPathFingerprint(env, spaceId, destId);
     const op: ConfirmOp = {
       action: "artifact.move_folder",
       actorId: user.id,
       itemId,
       sourceId: artifact.folderId ?? "",
       destinationId: destId ?? "",
+      itemVersion: artifact.currentVersion,
+      itemTitle: artifact.title,
+      destPath,
     };
     const { tokenId, opHash } = await verifyConfirmToken(
       env,
@@ -740,12 +786,15 @@ export async function verifyMovePreviewFresh(
   const size = await countSubtreeSize(env, folder.id, folder.spaceId);
   if (size.overBound) throw folderTooLarge();
 
+  const destPath = await folderPathFingerprint(env, folder.spaceId, destId);
   const op: ConfirmOp = {
     action: "folder.move",
     actorId: user.id,
     itemId: folder.id,
     sourceId: folder.parentId ?? "",
     destinationId: destId ?? "",
+    itemName: folder.name,
+    destPath,
   };
   const { tokenId, opHash } = await verifyConfirmToken(
     env,

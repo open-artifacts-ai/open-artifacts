@@ -375,6 +375,9 @@ describe("MCP move_artifact_folder into an unshared folder", () => {
       owner.cookie,
     );
     expect(confirmEdited.status).toBe(409);
+    // Refused edited card must NEVER leave a recorded "Confirm move" answer.
+    const editCardAfter = await readAskCard(c, resEdit.card);
+    expect(editCardAfter.comment.ask?.answer).toBeUndefined();
     expect(
       (
         await env.DB.prepare("select folder_id from artifacts where id = ?")
@@ -976,5 +979,418 @@ describe("refusals: sealed/memory, cross-space, cycle, read-only PAT, unauthoriz
     expect(body.length).toBeLessThanOrEqual(COMMENT_BODY_MAX);
     expect(body).toContain("New people gaining access (100):");
     expect(body).toMatch(/\.\.\.and \d+ more/);
+  });
+});
+
+describe("privacy, snapshot binding, atomic answer ordering, and expired pending cleanup", () => {
+  it("redacts recipient PII and folder paths from other readers before and after confirmation and refuses cross-space askArtifactId", async () => {
+    const secretFolder = await makeFolderApi(owner.cookie, {
+      name: `SecretBoard-${tag}`,
+      spaceId: sharedSpaceId,
+    });
+    const externalEmail = `outside-priv-${tag}@example.com`;
+    await shareFolderConfirmed(
+      owner.cookie,
+      secretFolder.id,
+      alice.email,
+      "editor",
+    );
+    await shareFolderConfirmed(
+      owner.cookie,
+      secretFolder.id,
+      externalEmail,
+      "viewer",
+    );
+    const sharedPage = await makePageApi(owner.cookie, {
+      title: `ConfidentialMemo-${tag}`,
+      spaceId: sharedSpaceId,
+    });
+    const personalPage = await makePageApi(owner.cookie, {
+      title: `PersonalHost-${tag}`,
+    });
+
+    const cOwner = await connectClient(ownerPat);
+    const cEditor = await connectClient(editorPat);
+
+    // Cross-space askArtifactId is refused for both move_artifact_folder and move_folder.
+    const crossAskPage = await tool(cOwner, "move_artifact_folder", {
+      id: sharedPage.id,
+      folderId: secretFolder.id,
+      askArtifactId: personalPage.id,
+    });
+    expect(crossAskPage.isError).toBe(true);
+    expect(textOf(crossAskPage)).toContain("same space");
+
+    const secretSubFolder = await makeFolderApi(owner.cookie, {
+      name: `SecretChild-${tag}`,
+      parentId: secretFolder.id,
+      spaceId: sharedSpaceId,
+    });
+    const crossAskFolder = await tool(cOwner, "move_folder", {
+      id: secretSubFolder.id,
+      parentId: null,
+      askArtifactId: personalPage.id,
+    });
+    expect(crossAskFolder.isError).toBe(true);
+    expect(textOf(crossAskFolder)).toContain("same space");
+
+    // Request preview on sharedPage itself (readable by editor before confirmation).
+    const prev = await tool(cOwner, "move_artifact_folder", {
+      id: sharedPage.id,
+      folderId: secretFolder.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    expect(res.card).toBeTruthy();
+    if (!res.card) throw new Error("Missing card");
+
+    // Requesting actor sees full recipient names/emails/roles & destination path on the Ask card.
+    const ownerCard = await readAskCard(cOwner, res.card);
+    expect(ownerCard.comment.body).toContain(alice.email);
+    expect(ownerCard.comment.body).toContain(externalEmail);
+    expect(ownerCard.comment.body).toContain(secretFolder.name);
+    expect(ownerCard.comment.ask?.question).toContain(secretFolder.name);
+
+    // Requesting actor's interactive browser REST read also sees the full preview.
+    const ownerRest = await api(
+      app,
+      R.comments(sharedPage.id),
+      owner.cookie,
+      {},
+      ON,
+    );
+    expect(ownerRest.status).toBe(200);
+    const ownerRestJson = (await ownerRest.json()) as CommentList;
+    const ownerRestComment = ownerRestJson.threads
+      .flatMap((t) => t.comments)
+      .find((cm) => cm.id === res.card?.commentId);
+    expect(ownerRestComment?.body).toContain(alice.email);
+    expect(ownerRestComment?.body).toContain(externalEmail);
+    expect(ownerRestComment?.body).toContain(secretFolder.name);
+
+    // Another reader (editor) reading via REST or MCP BEFORE confirmation sees ZERO PII or paths!
+    const editorRest = await api(
+      app,
+      R.comments(sharedPage.id),
+      editor.cookie,
+      {},
+      ON,
+    );
+    expect(editorRest.status).toBe(200);
+    const editorRestText = await editorRest.text();
+    expect(editorRestText).not.toContain(alice.email);
+    expect(editorRestText).not.toContain("Alice Lovelace");
+    expect(editorRestText).not.toContain(externalEmail);
+    expect(editorRestText).not.toContain(secretFolder.name);
+    expect(editorRestText).toContain("visible only to the requesting user");
+
+    const editorMcp = await tool(cEditor, "list_comments", {
+      id: sharedPage.id,
+      threadId: res.card.threadId,
+    });
+    expect(editorMcp.isError, textOf(editorMcp)).toBeFalsy();
+    const editorMcpJson = JSON.stringify(editorMcp.structuredContent);
+    expect(editorMcpJson).not.toContain(alice.email);
+    expect(editorMcpJson).not.toContain("Alice Lovelace");
+    expect(editorMcpJson).not.toContain(externalEmail);
+    expect(editorMcpJson).not.toContain(secretFolder.name);
+
+    // Confirm the move: newly granted recipient (alice) ALSO cannot see other recipients' PII or folder path!
+    const confirmed = await answerCard(
+      ownerCard.answerPath,
+      ownerCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+
+    const aliceRest = await api(
+      app,
+      R.comments(sharedPage.id),
+      alice.cookie,
+      {},
+      ON,
+    );
+    expect(aliceRest.status).toBe(200);
+    const aliceRestText = await aliceRest.text();
+    expect(aliceRestText).not.toContain(externalEmail);
+    expect(aliceRestText).not.toContain(alice.email);
+    expect(aliceRestText).not.toContain(secretFolder.name);
+    expect(aliceRestText).toContain("visible only to the requesting user");
+  });
+
+  it("rejects stale move_artifact_folder preview on version change or destination rename/reparent without recording an answer", async () => {
+    const parentA = await makeFolderApi(owner.cookie, {
+      name: `ParentA-${tag}`,
+    });
+    const parentB = await makeFolderApi(owner.cookie, {
+      name: `ParentB-${tag}`,
+    });
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `LeafDest-${tag}`,
+      parentId: parentA.id,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `VersionBound-${tag}`,
+    });
+
+    const c = await connectClient(ownerPat);
+
+    // 1. Preview move, then publish v2 of the page -> confirm must fail 409 preview_stale with NO recorded answer!
+    const prev1 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev1.isError, textOf(prev1)).toBeFalsy();
+    const res1 = prev1.structuredContent as MovePreviewResult;
+    const card1 = await readAskCard(c, res1.card);
+
+    const pub2 = await tool(c, "publish_artifact", {
+      id: page.id,
+      format: "markdown",
+      content: "# Replaced sensitive content v2",
+    });
+    expect(pub2.isError, textOf(pub2)).toBeFalsy();
+
+    const staleVer = await answerCard(
+      card1.answerPath,
+      card1.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleVer.status).toBe(409);
+    expect((await errOf(staleVer)).code).toBe("preview_stale");
+    expect(
+      (await readAskCard(c, res1.card)).comment.ask?.answer,
+    ).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+
+    // 2. Preview move again, then reparent dest under equally-permissioned parentB -> 409 preview_stale, NO recorded answer!
+    const prev2 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev2.isError, textOf(prev2)).toBeFalsy();
+    const res2 = prev2.structuredContent as MovePreviewResult;
+    const card2 = await readAskCard(c, res2.card);
+
+    // Reparent dest from parentA -> parentB (identical permissions: both unshared).
+    const rpPrev = await api(
+      app,
+      R.moveFolder(dest.id),
+      owner.cookie,
+      { method: "POST", body: { parentId: parentB.id } },
+      ON,
+    );
+    expect(rpPrev.status).toBe(200);
+    const { confirmToken: rpToken } =
+      (await rpPrev.json()) as AccessChangePreview;
+    const rpCommit = await api(
+      app,
+      R.moveFolder(dest.id),
+      owner.cookie,
+      { method: "POST", body: { parentId: parentB.id, confirmToken: rpToken } },
+      ON,
+    );
+    expect(rpCommit.status).toBe(200);
+
+    const stalePath = await answerCard(
+      card2.answerPath,
+      card2.confirmOptionId,
+      owner.cookie,
+    );
+    expect(stalePath.status).toBe(409);
+    expect((await errOf(stalePath)).code).toBe("preview_stale");
+    expect(
+      (await readAskCard(c, res2.card)).comment.ask?.answer,
+    ).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+
+    // 3. Preview move again, then rename dest -> 409 preview_stale, NO recorded answer!
+    const prev3 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev3.isError, textOf(prev3)).toBeFalsy();
+    const res3 = prev3.structuredContent as MovePreviewResult;
+    const card3 = await readAskCard(c, res3.card);
+
+    const renamed = await tool(c, "rename_folder", {
+      id: dest.id,
+      name: `RenamedDest-${tag}`,
+    });
+    expect(renamed.isError, textOf(renamed)).toBeFalsy();
+
+    const staleRename = await answerCard(
+      card3.answerPath,
+      card3.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleRename.status).toBe(409);
+    expect((await errOf(staleRename)).code).toBe("preview_stale");
+    expect(
+      (await readAskCard(c, res3.card)).comment.ask?.answer,
+    ).toBeUndefined();
+  });
+
+  it("rejects stale move_folder preview on subtree page version change or destination reparent without recording an answer", async () => {
+    const src = await makeFolderApi(owner.cookie, { name: `SubSrc-${tag}` });
+    const innerPage = await makePageApi(owner.cookie, {
+      title: `InnerDoc-${tag}`,
+      folderId: src.id,
+    });
+    const hostPage = await makePageApi(owner.cookie, {
+      title: `FolderAskHost-${tag}`,
+    });
+    const parent1 = await makeFolderApi(owner.cookie, {
+      name: `DstParent1-${tag}`,
+    });
+    const parent2 = await makeFolderApi(owner.cookie, {
+      name: `DstParent2-${tag}`,
+    });
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `FolderDst-${tag}`,
+      parentId: parent1.id,
+    });
+
+    const c = await connectClient(ownerPat);
+
+    // 1. Preview move_folder, then publish v2 of innerPage -> 409 preview_stale, NO recorded answer!
+    const prev1 = await tool(c, "move_folder", {
+      id: src.id,
+      parentId: dest.id,
+      askArtifactId: hostPage.id,
+    });
+    expect(prev1.isError, textOf(prev1)).toBeFalsy();
+    const res1 = prev1.structuredContent as MovePreviewResult;
+    const card1 = await readAskCard(c, res1.card);
+
+    const pub2 = await tool(c, "publish_artifact", {
+      id: innerPage.id,
+      format: "markdown",
+      content: "# Inner page revised to v2",
+    });
+    expect(pub2.isError, textOf(pub2)).toBeFalsy();
+
+    const staleSubtree = await answerCard(
+      card1.answerPath,
+      card1.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleSubtree.status).toBe(409);
+    expect((await errOf(staleSubtree)).code).toBe("preview_stale");
+    expect(
+      (await readAskCard(c, res1.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // 2. Preview move_folder again, then reparent dest under equally-permissioned parent2 -> 409 preview_stale, NO recorded answer!
+    const prev2 = await tool(c, "move_folder", {
+      id: src.id,
+      parentId: dest.id,
+      askArtifactId: hostPage.id,
+    });
+    expect(prev2.isError, textOf(prev2)).toBeFalsy();
+    const res2 = prev2.structuredContent as MovePreviewResult;
+    const card2 = await readAskCard(c, res2.card);
+
+    const rpPrev = await api(
+      app,
+      R.moveFolder(dest.id),
+      owner.cookie,
+      { method: "POST", body: { parentId: parent2.id } },
+      ON,
+    );
+    const { confirmToken: rpToken } =
+      (await rpPrev.json()) as AccessChangePreview;
+    const rpCommit = await api(
+      app,
+      R.moveFolder(dest.id),
+      owner.cookie,
+      { method: "POST", body: { parentId: parent2.id, confirmToken: rpToken } },
+      ON,
+    );
+    expect(rpCommit.status).toBe(200);
+
+    const staleDst = await answerCard(
+      card2.answerPath,
+      card2.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleDst.status).toBe(409);
+    expect((await errOf(staleDst)).code).toBe("preview_stale");
+    expect(
+      (await readAskCard(c, res2.card)).comment.ask?.answer,
+    ).toBeUndefined();
+  });
+
+  it("cleans up abandoned expired pending bindings while preserving unexpired pending bindings", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `CleanupDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `CleanupPage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    // Create two pending bindings on the artifact.
+    const p1 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(p1.isError, textOf(p1)).toBeFalsy();
+    const r1 = p1.structuredContent as MovePreviewResult;
+    const p2 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(p2.isError, textOf(p2)).toBeFalsy();
+    const r2 = p2.structuredContent as MovePreviewResult;
+    if (!r1.card || !r2.card) throw new Error("Missing cards");
+
+    // Backdate only the first pending row so it is expired.
+    await env.DB.prepare(
+      "update folder_move_confirms set expires_at = ? where comment_id = ?",
+    )
+      .bind(Date.now() - 1_000, r1.card.commentId)
+      .run();
+
+    // Recording a third pending binding sweeps expired pending rows cleanly.
+    const p3 = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(p3.isError, textOf(p3)).toBeFalsy();
+    const r3 = p3.structuredContent as MovePreviewResult;
+    if (!r3.card) throw new Error("Missing third card");
+
+    const row1 = await env.DB.prepare(
+      "select id from folder_move_confirms where comment_id = ?",
+    )
+      .bind(r1.card.commentId)
+      .first();
+    const row2 = await env.DB.prepare(
+      "select id from folder_move_confirms where comment_id = ?",
+    )
+      .bind(r2.card.commentId)
+      .first();
+    const row3 = await env.DB.prepare(
+      "select id from folder_move_confirms where comment_id = ?",
+    )
+      .bind(r3.card.commentId)
+      .first();
+
+    expect(row1).toBeNull();
+    expect(row2).toBeTruthy();
+    expect(row3).toBeTruthy();
   });
 });

@@ -1945,12 +1945,15 @@ export const folderMoveConfirms = sqliteTable(
     itemId: text("item_id").notNull(),
     destinationId: text("destination_id"),
     confirmToken: text("confirm_token").notNull(),
+    previewBody: text("preview_body").notNull(),
+    previewQuestion: text("preview_question").notNull(),
     status: text("status").notNull().default("pending"),
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
   },
   (t) => [
     index("folder_move_confirms_expires").on(t.expiresAt),
+    index("folder_move_confirms_actor_artifact").on(t.askArtifactId, t.actorId),
     check(
       "folder_move_confirms_action_check",
       inList("action", ["artifact.move_folder", "folder.move"]),

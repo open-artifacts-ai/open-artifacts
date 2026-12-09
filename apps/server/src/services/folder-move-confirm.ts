@@ -42,6 +42,10 @@ import { isFoldersEnabled } from "./folders.js";
 const CONFIRM_PREFIX = "confirm_folder_move_";
 const CANCEL_OPTION_ID = "cancel_folder_move";
 
+const REDACTED_MOVE_CARD_BODY =
+  "Folder move confirmation requested. Access preview and destination details are visible only to the requesting user.";
+const REDACTED_MOVE_CARD_QUESTION = "Confirm this folder move?";
+
 const ROLE_RANK: Record<ShareRole, number> = {
   viewer: 1,
   commenter: 2,
@@ -261,6 +265,7 @@ async function attachConfirmCard(args: {
   caller: RequestCaller;
   askArtifactId: string;
   explicitAskArtifact: boolean;
+  itemSpaceId: string;
   action: "artifact.move_folder" | "folder.move";
   itemId: string;
   destinationId: string | null;
@@ -278,6 +283,7 @@ async function attachConfirmCard(args: {
     caller,
     askArtifactId,
     explicitAskArtifact,
+    itemSpaceId,
     action,
     itemId,
     destinationId,
@@ -295,6 +301,13 @@ async function attachConfirmCard(args: {
     askArtifactId,
     "comments.moderate",
   );
+  if (askArtifact.spaceId !== itemSpaceId) {
+    throw new ApiError(
+      "bad_request",
+      "The confirmation card artifact must be in the same space as the item being moved.",
+      { path: "askArtifactId", reason: "folder_space_mismatch" },
+    );
+  }
   if (askArtifact.comments !== 1) {
     throw new ApiError(
       "comments_off",
@@ -305,7 +318,7 @@ async function attachConfirmCard(args: {
   }
 
   const kind = action === "artifact.move_folder" ? "artifact" : "folder";
-  const body = formatMovePreviewBody({
+  const previewBody = formatMovePreviewBody({
     kind,
     itemLabel,
     fromLabel,
@@ -316,7 +329,7 @@ async function attachConfirmCard(args: {
 
   const confirmId = newId();
   const widens = widensAccess(preview, accessChanges);
-  const question = clip(
+  const previewQuestion = clip(
     `Confirm moving ${kind === "artifact" ? "page" : "folder"} "${itemLabel}" to ${toLabel}?`,
     ASK_QUESTION_MAX,
   );
@@ -325,17 +338,21 @@ async function attachConfirmCard(args: {
 
   let card: { threadId: string; commentId: string } | undefined;
   try {
+    // Store only a redacted, non-PII placeholder in the shared comment thread
+    // (DO, inbox, emails, ask index). The full recipient names, emails, roles
+    // and folder paths are persisted in `folder_move_confirms` and hydrated on
+    // read strictly for `actorId`.
     const thread = await addThread(
       env,
       askArtifact,
       who,
       viewer,
       {
-        body,
+        body: REDACTED_MOVE_CARD_BODY,
         anchor: { kind: "note" },
         notifyPageAgent: false,
         ask: {
-          question,
+          question: REDACTED_MOVE_CARD_QUESTION,
           options: [
             {
               id: CONFIRM_PREFIX + confirmId,
@@ -367,6 +384,8 @@ async function attachConfirmCard(args: {
       itemId,
       destinationId,
       confirmToken,
+      previewBody,
+      previewQuestion,
       createdAt: now,
       expiresAt: Number.isFinite(expiresAt) ? expiresAt : now + 10 * 60_000,
     });
@@ -455,6 +474,7 @@ export async function requestArtifactFolderMove(
       caller,
       askArtifactId,
       explicitAskArtifact: input.askArtifactId !== undefined,
+      itemSpaceId: meta.spaceId,
       action: "artifact.move_folder",
       itemId: input.id,
       destinationId: input.folderId,
@@ -554,6 +574,7 @@ export async function requestFolderMove(
       caller,
       askArtifactId: input.askArtifactId,
       explicitAskArtifact: true,
+      itemSpaceId: meta.spaceId,
       action: "folder.move",
       itemId: input.id,
       destinationId: input.parentId,

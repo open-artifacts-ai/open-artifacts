@@ -1600,6 +1600,8 @@ export const RULES: Record<string, Rule> = {
         item_id: a.id,
         destination_id: null,
         confirm_token: `tok_${i}.sig`,
+        preview_body: `Move preview ${i}`,
+        preview_question: `Confirm move ${i}?`,
         status: "pending",
         created_at: now,
         expires_at: now + 10 * 60_000,

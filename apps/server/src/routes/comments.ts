@@ -951,6 +951,38 @@ export function mountComments(app: AppType): void {
       interactiveSession(c),
       execCtx(c),
     );
+    const caps = {
+      canDecide: meetsLevel(level, "editor"),
+      guest: capsReads(capOfCaller(cw)),
+    };
+    if (commitFolderMove) {
+      // Check editedAt and commit the folder/page move inside answerAsk BEFORE
+      // persisting or announcing the answer in the DO, so an edited card or a
+      // stale/concurrent change never leaves a recorded "Confirm move" answer.
+      let move: Awaited<ReturnType<typeof commitFolderMove.run>> | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        async ({ editedAt }) => {
+          if (commitFolderMove.mode === "confirm" && editedAt)
+            throw new ApiError(
+              "conflict",
+              "The original move confirmation card requires your direct approval.",
+            );
+          move = await commitFolderMove.run();
+        },
+      );
+      return c.json({ ...out, move });
+    }
     const out = await answerAsk(
       c.env,
       id,
@@ -963,10 +995,7 @@ export function mountComments(app: AppType): void {
       // #2263: only a browser session can carry a passkey assertion.
       { interactive: interactiveSession(c), assertion: raw.data.assertion },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
-      {
-        canDecide: meetsLevel(level, "editor"),
-        guest: capsReads(capOfCaller(cw)),
-      },
+      caps,
       raw.data.reason,
     );
     if (sendInvites) {
@@ -984,22 +1013,6 @@ export function mountComments(app: AppType): void {
           "The original signing confirmation card requires your direct approval.",
         );
       return c.json({ ...out, invitations: await sendInvites() });
-    }
-    if (commitFolderMove) {
-      // The access preview is the original server-authored body. An edited
-      // preview can never authorize moving the page or folder.
-      const answer = out.ask?.answer;
-      if (
-        (commitFolderMove.mode === "confirm" && out.editedAt) ||
-        !answer?.typed ||
-        !answer.yes ||
-        answer.optionId !== pick
-      )
-        throw new ApiError(
-          "conflict",
-          "The original move confirmation card requires your direct approval.",
-        );
-      return c.json({ ...out, move: await commitFolderMove.run() });
     }
     return c.json(out);
   });

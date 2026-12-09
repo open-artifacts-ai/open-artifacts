@@ -167,6 +167,7 @@ const API = [
   "purgeFolders",
   "purgeSealed",
   "putFolderShare",
+  "readActorMovePreviews",
   "readCommentThreads",
   "readableAskHomes",
   "readableTitles",
