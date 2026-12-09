@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.392.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.391.0...v0.392.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** agent edit_doc({ suggest: true }) server & MCP support behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 4) ([#4175](https://github.com/open-artifacts-ai/open-artifacts/issues/4175)) ([fad69c8](https://github.com/open-artifacts-ai/open-artifacts/commit/fad69c8927024d0554976e0e4ab52213610bddbd))
+
 ## [0.391.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.390.0...v0.391.0) (2026-12-09)
 
 
