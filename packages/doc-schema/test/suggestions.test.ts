@@ -1,3 +1,4 @@
+import { EditorState } from "prosemirror-state";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
@@ -286,6 +287,56 @@ describe("suggestion marks & Yjs round-trip", () => {
     ).toBe(true);
     // Deletes the entire third paragraph node (pos 32..44), not just its text.
     expect(acceptDeletes).toEqual([[32, 44]]);
+  });
+
+  it("removes sandwiched hardBreak nodes cleanly when rejecting or accepting an existing inline suggestion", () => {
+    const insMark = docSchema.marks[SUGGESTION_INSERT_MARK].create(
+      mkAttrs("sug_1"),
+    );
+    const delMark = docSchema.marks[SUGGESTION_DELETE_MARK].create(
+      mkAttrs("sug_2"),
+    );
+    const expected = docSchema.node("doc", null, [
+      docSchema.node("paragraph", null, [docSchema.text("Ship it.")]),
+    ]);
+
+    const insertDoc = docSchema.node("doc", null, [
+      docSchema.node("paragraph", null, [
+        docSchema.text("Ship"),
+        docSchema.text(" line one", [insMark]),
+        docSchema.node("hardBreak"),
+        docSchema.text("line two", [insMark]),
+        docSchema.text(" it."),
+      ]),
+    ]);
+    const rejectTr = EditorState.create({ doc: insertDoc }).tr;
+    expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
+    expect(rejectTr.doc.eq(expected)).toBe(true);
+    let rejectHardBreaks = 0;
+    rejectTr.doc.descendants((node) => {
+      if (node.type.name === "hardBreak") rejectHardBreaks++;
+      return true;
+    });
+    expect(rejectHardBreaks).toBe(0);
+
+    const deleteDoc = docSchema.node("doc", null, [
+      docSchema.node("paragraph", null, [
+        docSchema.text("Ship"),
+        docSchema.text(" line one", [delMark]),
+        docSchema.node("hardBreak"),
+        docSchema.text("line two", [delMark]),
+        docSchema.text(" it."),
+      ]),
+    ]);
+    const acceptTr = EditorState.create({ doc: deleteDoc }).tr;
+    expect(applyAcceptSuggestion(acceptTr, "sug_2")).toBe(true);
+    expect(acceptTr.doc.eq(expected)).toBe(true);
+    let acceptHardBreaks = 0;
+    acceptTr.doc.descendants((node) => {
+      if (node.type.name === "hardBreak") acceptHardBreaks++;
+      return true;
+    });
+    expect(acceptHardBreaks).toBe(0);
   });
 });
 

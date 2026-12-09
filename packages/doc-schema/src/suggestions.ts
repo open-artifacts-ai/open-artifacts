@@ -294,6 +294,84 @@ function isFullyMarkedSubtree(
 
 const LIST_NODE_NAMES = new Set(["bulletList", "orderedList", "taskList"]);
 
+function childMatchesSuggestion(
+  child: PMNode,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): boolean {
+  if (child.type.name === SMART_CHIP_NODE) {
+    const chipSug = chipSuggestionOf(child);
+    return (
+      chipSug !== null &&
+      chipSug.type === kind &&
+      chipSug.attrs.suggestionId === suggestionId &&
+      (authorId === undefined || chipSug.attrs.authorId === authorId)
+    );
+  }
+  if (!child.isText) return false;
+  const targetMark =
+    kind === "insert" ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
+  return child.marks.some(
+    (m) =>
+      m.type.name === targetMark &&
+      m.attrs.suggestionId === suggestionId &&
+      (authorId === undefined || m.attrs.authorId === authorId),
+  );
+}
+
+/**
+ * Collect `hardBreak` nodes inside `textblock` strictly bounded on both sides
+ * by children belonging to `(kind, suggestionId, authorId)` so Reject/Accept
+ * leaves zero stray `<hardBreak>` residue.
+ */
+function collectSandwichedHardBreaks(
+  textblock: PMNode,
+  contentStart: number,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  const count = textblock.childCount;
+  if (count < 3) return out;
+  const positions: number[] = [];
+  let offset = contentStart;
+  for (let i = 0; i < count; i++) {
+    positions.push(offset);
+    offset += textblock.child(i).nodeSize;
+  }
+  let i = 0;
+  while (i < count) {
+    if (textblock.child(i).type.name !== "hardBreak") {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < count && textblock.child(j).type.name === "hardBreak") {
+      j++;
+    }
+    if (
+      i > 0 &&
+      j < count &&
+      childMatchesSuggestion(
+        textblock.child(i - 1),
+        kind,
+        suggestionId,
+        authorId,
+      ) &&
+      childMatchesSuggestion(textblock.child(j), kind, suggestionId, authorId)
+    ) {
+      for (let k = i; k < j; k++) {
+        const from = positions[k] as number;
+        out.push({ from, to: from + textblock.child(k).nodeSize });
+      }
+    }
+    i = j;
+  }
+  return out;
+}
+
 /**
  * Accept a suggestion inside ONE ProseMirror transform:
  * - removes `suggestionInsert` marks matching `suggestionId` (commits text)
@@ -349,6 +427,17 @@ export function applyAcceptSuggestion(
         delRanges.push({ from: pos, to: pos + node.nodeSize });
         listRemaining.set(parent, rem - 1);
         return false;
+      }
+    }
+    if (node.isTextblock) {
+      for (const hb of collectSandwichedHardBreaks(
+        node,
+        pos + 1,
+        "delete",
+        suggestionId,
+        authorId,
+      )) {
+        delRanges.push(hb);
       }
     }
     if (node.type.name === SMART_CHIP_NODE) {
@@ -461,6 +550,17 @@ export function applyRejectSuggestion(
         insRanges.push({ from: pos, to: pos + node.nodeSize });
         listRemaining.set(parent, rem - 1);
         return false;
+      }
+    }
+    if (node.isTextblock) {
+      for (const hb of collectSandwichedHardBreaks(
+        node,
+        pos + 1,
+        "insert",
+        suggestionId,
+        authorId,
+      )) {
+        insRanges.push(hb);
       }
     }
     if (node.type.name === SMART_CHIP_NODE) {
