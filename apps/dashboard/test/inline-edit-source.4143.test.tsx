@@ -305,11 +305,14 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
         expect(
           document.querySelector("[data-edit-source-pane]"),
         ).not.toBeNull();
+        expect(
+          document.querySelector("[data-source-meta]")?.textContent,
+        ).toContain("Python");
+        expect(
+          document.querySelector('[data-source-file-tab="corrupt.txt"]'),
+        ).not.toBeNull();
       },
       { timeout: FIRST_LOAD_MS },
-    );
-    expect(document.querySelector("[data-source-meta]")?.textContent).toContain(
-      "Python",
     );
     expect(document.querySelector("[data-source-back-inline]")).toBeNull();
     expect(document.querySelector("[data-source-preview-pane]")).toBeNull();
@@ -498,22 +501,31 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
         '[data-source-file-tab="styles.css"]',
       ) as HTMLButtonElement,
     );
-    await waitFor(() => {
-      expect(document.querySelector("[data-source-codemirror]")).not.toBeNull();
-      expect(
-        document.querySelector("[data-source-meta]")?.textContent,
-      ).toContain("CSS");
-    });
+    await waitFor(
+      () => {
+        expect(
+          document.querySelector("[data-source-codemirror]"),
+        ).not.toBeNull();
+        expect(
+          document.querySelector("[data-source-meta]")?.textContent,
+        ).toContain("CSS");
+      },
+      { timeout: FIRST_LOAD_MS },
+    );
 
     // Simulate editing via CodeMirror DOM content update & verify conflict recovery
     failMode = "conflict409";
-    const cmContent = document.querySelector<HTMLElement>(".cm-content");
-    expect(cmContent).not.toBeNull();
+    const cmContent = await waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>(".cm-content");
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      },
+      { timeout: FIRST_LOAD_MS },
+    );
     // Trigger an edit through CodeMirror's text node / input
-    if (cmContent) {
-      cmContent.textContent = "h1 { color: #157a3a; }";
-      fireEvent.input(cmContent);
-    }
+    cmContent.textContent = "h1 { color: #157a3a; }";
+    fireEvent.input(cmContent);
 
     // Wait for silent autosave (650ms debounce) or trigger Done to flush
     const doneBtn = document.querySelector<HTMLButtonElement>(
