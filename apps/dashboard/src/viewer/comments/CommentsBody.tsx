@@ -2963,15 +2963,26 @@ export function CommentsBody({
   const lastRailRevealTick = useRef(api.revealed.tick);
   useEffect(() => {
     if (api.revealed.tick === lastRailRevealTick.current) return;
+    if (!api.revealed.id) {
+      lastRailRevealTick.current = api.revealed.tick;
+      return;
+    }
+    if (!api.threads.some((t) => t.id === api.revealed.id)) return;
     lastRailRevealTick.current = api.revealed.tick;
+    const isPaired = pairedThreadIds.has(api.revealed.id);
     if (
-      railFilter === "suggestions" &&
-      api.revealed.id &&
-      !pairedThreadIds.has(api.revealed.id)
+      (railFilter === "suggestions" && !isPaired) ||
+      (railFilter === "comments" && isPaired)
     ) {
       setRailFilter("all");
     }
-  }, [api.revealed.id, api.revealed.tick, pairedThreadIds, railFilter]);
+  }, [
+    api.revealed.id,
+    api.revealed.tick,
+    api.threads,
+    pairedThreadIds,
+    railFilter,
+  ]);
   const resolvedCount = api.threads.filter(
     (t) => t.status === "resolved" && isStandalone(t),
   ).length;

@@ -259,8 +259,8 @@ function AskSlotCard({
   /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
   phase2: boolean;
   inline?: boolean;
-  /** Called before opening a same-page thread (e.g. to close a reference popup). */
-  onOpenThread?: () => void;
+  /** Called before opening a same-page thread (e.g. to close a reference popup and return its trigger for dialog focus return). */
+  onOpenThread?: () => HTMLElement | null | undefined;
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
@@ -293,8 +293,9 @@ function AskSlotCard({
   }, [key, inline]);
   const thread = askThread(slot);
   const openInThread = () => {
-    onOpenThread?.();
-    (api.openThread ?? api.onOpen)(thread.id);
+    const returnFocusTo = onOpenThread?.() ?? undefined;
+    if (api.openThread) api.openThread(thread.id, { returnFocusTo });
+    else api.onOpen(thread.id);
   };
   const decided = decisionText(slot, phase2);
   const home = slot.home;
@@ -720,6 +721,7 @@ function LiveAskSurface({
           : () => {
               skipReturnFocus.current = true;
               setOpened(null);
+              return trigger.current;
             }
       }
       onSize={setSize}

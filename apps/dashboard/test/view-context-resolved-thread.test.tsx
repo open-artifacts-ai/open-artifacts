@@ -1,14 +1,32 @@
+import type { ArtifactSummary } from "@oa/shared";
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { commentsKey } from "../src/api/comments";
+import { makeQueryClient } from "../src/api/queryClient";
+import { RedirectProvider } from "../src/auth/redirect";
+import { createAppRouter } from "../src/router";
+import { CommentsColumn } from "../src/viewer/comments/surfaces";
+import {
+  type CommentsApi,
+  CommentsProvider,
+  useCommentsController,
+} from "../src/viewer/comments/useComments";
+import {
+  type DocSuggestionsContextValue,
+  DocSuggestionsProvider,
+} from "../src/viewer/doc/DocSuggestionsContext";
 import { installHarness, mount, server } from "./harness";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -178,7 +196,9 @@ beforeEach(() => {
     function (this: HTMLElement) {
       if (
         this.getAttribute("aria-label") === "Comments" ||
-        this.dataset.slot === "scroll-area-viewport"
+        this.dataset.slot === "scroll-area-viewport" ||
+        (this.classList.contains("overflow-y-auto") &&
+          Boolean(this.closest('[role="dialog"][aria-label="Comments"]')))
       ) {
         return new DOMRect(0, 0, 340, 400);
       }
@@ -187,6 +207,9 @@ beforeEach(() => {
       }
       if (this.dataset.thread === "t-open") {
         return new DOMRect(0, 560, 300, 120);
+      }
+      if (this.dataset.suggestionCard === "s-resolved") {
+        return new DOMRect(0, 680, 300, 120);
       }
       return new DOMRect(0, 0, 300, 100);
     },
@@ -631,5 +654,451 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       top: 280,
       behavior: "auto",
     });
+  });
+
+  it("clears openDecision and reveals the resolved thread when View context is clicked from an open decision thread", async () => {
+    viewport(1280);
+    enablePhase2();
+    serveThreadsAndSlots(
+      [slot("resolved", { threadId: "t-resolved", commentId: "c-t-resolved" })],
+      [
+        mkThread("t-open", "open", "Open discussion thread"),
+        mkThread("t-resolved", "resolved", "Ship it Friday?", ask()),
+      ],
+    );
+
+    mount(viewerPath(OWNED));
+    await reportSlots([{ key: "resolved" }]);
+
+    const askCard = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-ask-slot="resolved"]',
+      );
+      if (!el) throw new Error("missing ask slot");
+      return el;
+    });
+
+    // Open Comments column, go to Decisions, and open a decision in place so openDecision is populated.
+    fireEvent.click(screen.getByRole("button", { name: "Comments, 1 open" }));
+    const column = await screen.findByRole("complementary", {
+      name: "Comments",
+    });
+    fireEvent.click(within(column).getByRole("tab", { name: /Decisions/ }));
+    const decisionRow = await within(column).findByRole("button", {
+      name: "Yes, Friday",
+    });
+    fireEvent.click(decisionRow);
+    await waitFor(() =>
+      expect(column.querySelector("[data-decision-thread]")).not.toBeNull(),
+    );
+    scrollToSpy.mockClear();
+
+    // Jump from the ask slot while openDecision is populated.
+    fireEvent.click(
+      within(askCard).getByRole("button", { name: "View context in thread" }),
+    );
+
+    await waitFor(() => {
+      expect(column.querySelector("[data-decision-thread]")).toBeNull();
+      const threadEl = column.querySelector<HTMLElement>(
+        '[data-thread="t-resolved"][data-active]',
+      );
+      expect(threadEl).not.toBeNull();
+      expect(document.activeElement).toBe(threadEl);
+    });
+    expect(
+      within(column).getByRole("button", { name: "Hide resolved" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(scrollToSpy).toHaveBeenCalled();
+
+    // Switching back to Decisions confirms openDecision was cleared (shows list, not the old decision thread).
+    fireEvent.click(within(column).getByRole("tab", { name: /Decisions/ }));
+    expect(column.querySelector("[data-decision-thread]")).toBeNull();
+    expect(
+      within(column).getByRole("button", { name: "Yes, Friday" }),
+    ).toBeInTheDocument();
+  });
+
+  it("resets railFilter from suggestions for standalone resolved threads and reveals paired resolved suggestion cards cleanly", async () => {
+    viewport(1280);
+    const artifact = fixtures.artifacts.find(
+      (a) => a.id === OWNED,
+    ) as ArtifactSummary;
+    const standaloneResolved = mkThread(
+      "t-resolved",
+      "resolved",
+      "Standalone resolved thread",
+    );
+    const pairedResolved = {
+      ...mkThread("t-paired-resolved", "resolved", "Paired suggestion reply"),
+      anchor: { kind: "note" as const, suggestionId: "s-resolved" },
+    };
+    serveThreadsAndSlots(
+      [],
+      [
+        mkThread("t-open", "open", "Open discussion thread"),
+        standaloneResolved,
+        pairedResolved,
+      ],
+    );
+
+    const docSuggestions: DocSuggestionsContextValue = {
+      suggestions: [],
+      resolvedSuggestions: [
+        {
+          suggestion: {
+            suggestionId: "s-resolved",
+            authorId: "author-1",
+            authorName: "Sam",
+            authorKind: "user",
+            createdAt: "2026-11-05T10:00:00Z",
+            kind: "replace",
+            deletedText: "old copy",
+            insertedText: "new copy",
+            from: 1,
+            to: 10,
+          },
+          outcome: "accepted",
+          resolvedThreadIds: ["t-paired-resolved"],
+        },
+      ],
+      canEdit: true,
+      canComment: true,
+      viewerId: "me",
+      activeSuggestionKey: null,
+      selectSuggestion: () => {},
+      accept: () => true,
+      reject: () => true,
+      undo: () => true,
+    };
+
+    let apiRef: CommentsApi | null = null;
+    function Harness() {
+      const api = useCommentsController({
+        artifact,
+        version: 1,
+        pinned: false,
+        authed: true,
+        getBridge: () => null,
+        openSurface: () => {},
+      });
+      apiRef = api;
+      return (
+        <CommentsProvider value={api}>
+          <DocSuggestionsProvider value={docSuggestions}>
+            <CommentsColumn textFormat />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      );
+    }
+
+    const qc = makeQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    const column = await screen.findByRole("complementary", {
+      name: "Comments",
+    });
+    await waitFor(() => expect(apiRef?.threads.length).toBe(3));
+
+    const railTabs = within(column).getByRole("tablist", {
+      name: "Filter comments and suggestions",
+    });
+
+    // (a) Switch railFilter to "suggestions", hiding standalone threads.
+    fireEvent.click(
+      within(railTabs).getByRole("tab", { name: /^Suggestions/ }),
+    );
+    expect(
+      within(railTabs).getByRole("tab", { name: /^Suggestions/ }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(column.querySelector('[data-thread="t-open"]')).toBeNull();
+    expect(column.querySelector('[data-thread="t-resolved"]')).toBeNull();
+    scrollToSpy.mockClear();
+
+    // Reveal the standalone resolved thread: railFilter resets to "all", Resolved expands, thread focuses & scrolls.
+    act(() => {
+      apiRef?.openThread?.("t-resolved");
+    });
+
+    await waitFor(() => {
+      expect(
+        within(railTabs).getByRole("tab", { name: /^All/ }),
+      ).toHaveAttribute("aria-selected", "true");
+      const threadEl = column.querySelector<HTMLElement>(
+        '[data-thread="t-resolved"][data-active]',
+      );
+      expect(threadEl).not.toBeNull();
+      expect(document.activeElement).toBe(threadEl);
+    });
+    expect(
+      within(column).getByRole("button", { name: "Hide resolved" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 440,
+      behavior: "auto",
+    });
+
+    // Switch railFilter to "comments", hiding paired suggestion cards, then reveal the paired resolved thread.
+    fireEvent.click(within(railTabs).getByRole("tab", { name: /^Comments$/ }));
+    expect(
+      column.querySelector('[data-suggestion-card="s-resolved"]'),
+    ).toBeNull();
+    scrollToSpy.mockClear();
+
+    act(() => {
+      apiRef?.openThread?.("t-paired-resolved");
+    });
+
+    await waitFor(() => {
+      expect(
+        within(railTabs).getByRole("tab", { name: /^All/ }),
+      ).toHaveAttribute("aria-selected", "true");
+      const sugCard = column.querySelector<HTMLElement>(
+        '[data-suggestion-card="s-resolved"][data-active]',
+      );
+      expect(sugCard).not.toBeNull();
+      expect(sugCard?.classList.contains("is-active")).toBe(true);
+      expect(document.activeElement).toBe(sugCard);
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 400,
+      behavior: "auto",
+    });
+
+    // Also verify revealing the paired resolved thread while railFilter is "suggestions" focuses and smooth-scrolls it.
+    fireEvent.click(
+      within(railTabs).getByRole("tab", { name: /^Suggestions/ }),
+    );
+    const sugTab = within(railTabs).getByRole("tab", { name: /^Suggestions/ });
+    sugTab.focus();
+    expect(document.activeElement).toBe(sugTab);
+    scrollToSpy.mockClear();
+
+    act(() => {
+      apiRef?.openThread?.("t-paired-resolved");
+    });
+
+    await waitFor(() => {
+      const sugCard = column.querySelector<HTMLElement>(
+        '[data-suggestion-card="s-resolved"][data-active]',
+      );
+      expect(sugCard).not.toBeNull();
+      expect(document.activeElement).toBe(sugCard);
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 400,
+      behavior: "smooth",
+    });
+  });
+
+  it("waits for an in-flight refresh after stale cached threads before dropping ?thread= and jumps once the target thread arrives", async () => {
+    viewport(1280);
+    let resolveRefresh!: () => void;
+    let refreshStarted = false;
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        refreshStarted = true;
+        await new Promise<void>((r) => {
+          resolveRefresh = r;
+        });
+        return HttpResponse.json({
+          threads: [
+            mkThread("t-open", "open", "Open discussion thread"),
+            mkThread("t-resolved", "resolved", "Ship it Friday?", ask()),
+          ],
+          open: 1,
+          truncated: false,
+        });
+      }),
+    );
+
+    const qc = makeQueryClient();
+    // Seed stale cached threads omitting t-resolved so isPending is false while isFetching is true on mount.
+    qc.setQueryData(
+      commentsKey(OWNED),
+      {
+        threads: [mkThread("t-open", "open", "Stale cached open thread")],
+        open: 1,
+        truncated: false,
+      },
+      { updatedAt: 0 },
+    );
+
+    const router = createAppRouter(
+      createMemoryHistory({
+        initialEntries: [`${viewerPath(OWNED)}?thread=t-resolved`],
+      }),
+    );
+    render(
+      <QueryClientProvider client={qc}>
+        <RedirectProvider value={vi.fn()}>
+          <RouterProvider router={router} />
+        </RedirectProvider>
+      </QueryClientProvider>,
+    );
+
+    // Wait until the viewer renders with the stale cache and the background refresh is in flight.
+    await screen.findByRole("button", { name: "Comments, 1 open" });
+    await waitFor(() => expect(refreshStarted).toBe(true));
+
+    // While the refresh is still in flight, ?thread= must NOT be dropped and Comments must not have given up.
+    expect(router.state.location.searchStr).toContain("thread=t-resolved");
+    expect(
+      screen.queryByRole("complementary", { name: "Comments" }),
+    ).toBeNull();
+
+    // Finish the refresh returning t-resolved: jump executes cleanly and clears ?thread=.
+    await act(async () => {
+      resolveRefresh();
+    });
+
+    const column = await screen.findByRole("complementary", {
+      name: "Comments",
+    });
+    await waitFor(() => {
+      const threadEl = column.querySelector<HTMLElement>(
+        '[data-thread="t-resolved"][data-active]',
+      );
+      expect(threadEl).not.toBeNull();
+      expect(document.activeElement).toBe(threadEl);
+    });
+    expect(
+      within(column).getByRole("button", { name: "Hide resolved" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 440,
+      behavior: "auto",
+    });
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("thread="),
+    );
+  });
+
+  it("drops ?thread= once an in-flight refresh settles without finding the target thread", async () => {
+    viewport(1280);
+    let resolveRefresh!: () => void;
+    let refreshStarted = false;
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        refreshStarted = true;
+        await new Promise<void>((r) => {
+          resolveRefresh = r;
+        });
+        return HttpResponse.json({
+          threads: [mkThread("t-open", "open", "Open discussion thread")],
+          open: 1,
+          truncated: false,
+        });
+      }),
+    );
+
+    const qc = makeQueryClient();
+    qc.setQueryData(
+      commentsKey(OWNED),
+      {
+        threads: [mkThread("t-open", "open", "Stale cached open thread")],
+        open: 1,
+        truncated: false,
+      },
+      { updatedAt: 0 },
+    );
+
+    const router = createAppRouter(
+      createMemoryHistory({
+        initialEntries: [`${viewerPath(OWNED)}?thread=t-missing`],
+      }),
+    );
+    render(
+      <QueryClientProvider client={qc}>
+        <RedirectProvider value={vi.fn()}>
+          <RouterProvider router={router} />
+        </RedirectProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByRole("button", { name: "Comments, 1 open" });
+    await waitFor(() => expect(refreshStarted).toBe(true));
+    expect(router.state.location.searchStr).toContain("thread=t-missing");
+
+    await act(async () => {
+      resolveRefresh();
+    });
+
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("thread="),
+    );
+    expect(
+      screen.queryByRole("complementary", { name: "Comments" }),
+    ).toBeNull();
+  });
+
+  it("at 390px returns focus to the reference chip when pressing Escape from CommentsDialog opened via a reference popup", async () => {
+    viewport(390);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
+    enablePhase2();
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json({
+          threads: [
+            mkThread("t-open", "open", "Open discussion thread"),
+            mkThread("t-resolved", "resolved", "Ship it Friday?", ask()),
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.get(`*${R.askSlots(OWNED)}`, () =>
+        HttpResponse.json([
+          slot("ref-resolved", {
+            threadId: "t-resolved",
+            commentId: "c-t-resolved",
+          }),
+        ]),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await reportSlots([{ key: "ref-resolved", kind: "reference" }]);
+
+    const chip = await screen.findByRole("button", {
+      name: /Decided: Yes, Friday/,
+    });
+    fireEvent.click(chip);
+
+    const refDialog = await screen.findByRole("dialog");
+    const viewContextBtn = within(refDialog).getByRole("button", {
+      name: "View context in thread",
+    });
+    // Simulate keyboard focus on the button inside the closing reference popup.
+    viewContextBtn.focus();
+    expect(document.activeElement).toBe(viewContextBtn);
+
+    fireEvent.click(viewContextBtn);
+
+    const commentsDialog = await screen.findByRole("dialog", {
+      name: "Comments",
+    });
+    await waitFor(() => {
+      const threadEl = commentsDialog.querySelector<HTMLElement>(
+        '[data-thread="t-resolved"][data-active]',
+      );
+      expect(threadEl).not.toBeNull();
+      expect(document.activeElement).toBe(threadEl);
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 440,
+      behavior: "auto",
+    });
+
+    // Pressing Escape closes CommentsDialog and returns focus cleanly to the reference chip.
+    fireEvent.keyDown(commentsDialog, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Comments" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(chip);
   });
 });

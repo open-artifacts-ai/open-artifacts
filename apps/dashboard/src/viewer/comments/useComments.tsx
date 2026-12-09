@@ -118,6 +118,8 @@ export type CommentsApi = {
   /** Open threads in the list shown here, and so the toolbar count (differs from `open` on a pinned older version). */
   listedOpen: number;
   loading: boolean;
+  /** True while the threads query is fetching (including stale-cache refreshes). */
+  fetching?: boolean;
   error: unknown;
   refetch: () => void;
   /** Threads shown here: all of them, or the ones made on a pinned older version. */
@@ -133,7 +135,10 @@ export type CommentsApi = {
   /** Select, frame and bring the card into view and focus, even when it is already active. */
   reveal: (id: string) => void;
   /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
-  openThread?: (id: string) => void;
+  openThread?: (
+    id: string,
+    opts?: { returnFocusTo?: HTMLElement | null },
+  ) => void;
   /** The last reveal: its card scrolls and takes focus when `tick` changes. */
   revealed: { id: string | null; tick: number };
   /** The last `revealed.tick` a card focused for: a remounted card must not focus again. */
@@ -309,7 +314,7 @@ export function useCommentsController({
   notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
-  openSurface: () => void;
+  openSurface: (returnFocusTo?: HTMLElement | null) => void;
 }): CommentsApi {
   const id = artifact.id;
   // Absent `comments`: a server without them (older than #1496): nothing to show.
@@ -571,9 +576,9 @@ export function useCommentsController({
     [select, setView],
   );
   const openThread = useCallback(
-    (tid: string) => {
+    (tid: string, opts?: { returnFocusTo?: HTMLElement | null }) => {
       reveal(tid);
-      surface.current();
+      surface.current(opts?.returnFocusTo);
     },
     [reveal],
   );
@@ -775,6 +780,7 @@ export function useCommentsController({
         ? threads.filter((t) => t.status === "open").length
         : (q.data?.open ?? 0),
       loading: q.isPending && enabled,
+      fetching: q.isFetching && enabled,
       error: q.error,
       refetch: () => void refetch(),
       threads,
@@ -868,6 +874,7 @@ export function useCommentsController({
       older,
       q.data?.open,
       q.isPending,
+      q.isFetching,
       q.error,
       refetch,
       threads,
