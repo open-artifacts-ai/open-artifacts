@@ -41,7 +41,6 @@ import {
   type SuggestionItem,
   undoSuggestionResolution,
 } from "./suggestions";
-import { TitleField } from "./TitleField";
 import { Toolbar } from "./Toolbar";
 import {
   AUTH_POLL_MS,
@@ -189,11 +188,11 @@ export interface DocEditorProps {
   onVersion?: (e: VersionEvent) => void;
   /** The artifact's current version from the room's hello (#2490). */
   onCurrentVersion?: (version: number) => void;
-  /** Saves a new title as the artifact's title (the rename path). */
-  onRename?: (title: string) => void;
+  /** Imperative handle to focus the doc body (e.g. after Enter in TitleBar on a fresh doc). */
+  focusBodyRef?: React.MutableRefObject<(() => void) | null>;
   /** Buttons beside the "doc is full" message (New doc, Version history). */
   fullActions?: React.ReactNode;
-  /** Made by New doc a moment ago: open with the title selected. */
+  /** Made by New doc a moment ago: TitleBar owns initial title focus. */
   fresh?: boolean;
   /**
    * "Comment" on a selection (#1100): the selection, quoted, for the
@@ -309,7 +308,7 @@ function Loaded({
   onSuggestionsChange,
   onSuggestionClick,
   suggestionActionsRef,
-  onRename,
+  focusBodyRef,
   fullActions,
   fresh = false,
   onCommentSelection,
@@ -515,9 +514,14 @@ function Loaded({
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);
   }, [editor, suggestingEnabled, onSuggestionClick]);
-  // Once the server has said what the doc holds: a new doc puts the cursor in
-  // the title (selected), any other doc in the body.
-  const titleInput = useRef<HTMLInputElement>(null);
+  // Expose body focus to the shell (e.g. Enter in TitleBar after creating a new doc).
+  useEffect(() => {
+    if (!focusBodyRef) return;
+    focusBodyRef.current = editor ? () => editor.commands.focus("start") : null;
+    return () => {
+      focusBodyRef.current = null;
+    };
+  }, [editor, focusBodyRef]);
   // The New doc toast is only a nudge: the first key in the body ends it.
   useEffect(() => {
     const dom = editor?.view.dom;
@@ -560,17 +564,21 @@ function Loaded({
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
     placed.current = true;
-    // Already typing in the title or body: the cursor stays where the person put it.
-    const input = titleInput.current;
-    if (input && (document.activeElement === input || input.value !== title))
+    // A new doc starts with the TitleBar rename input focused; do not steal it.
+    if (fresh) {
+      clearFresh(artifactId);
+      return;
+    }
+    // Already typing in another input (e.g. TitleBar rename) or the body: keep focus there.
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement
+    )
       return;
     if (editor.isFocused) return;
-    if (fresh) {
-      titleInput.current?.focus();
-      titleInput.current?.select();
-      clearFresh(artifactId);
-    } else editor.commands.focus("start");
-  }, [editor, editable, status, fresh, artifactId, title]);
+    editor.commands.focus("start");
+  }, [editor, editable, status, fresh, artifactId]);
   const roomCanComment =
     canComment &&
     snap.ended === null &&
@@ -699,16 +707,6 @@ function Loaded({
               }}
             />
           )}
-          <TitleField
-            title={title}
-            editable={directEditing}
-            onSave={(t) => onRename?.(t)}
-            onEnter={() => {
-              dismissToast(NEW_DOC_TOAST);
-              editor?.commands.focus("start");
-            }}
-            inputRef={titleInput}
-          />
           <SmartChipContext.Provider value={smartChipCtx}>
             <EditorContent editor={editor} />
           </SmartChipContext.Provider>

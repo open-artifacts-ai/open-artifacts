@@ -1,0 +1,222 @@
+// Verifies that a doc artifact shows its title once in TitleBar (with inline
+// rename for editors and visible h1 for viewers) and does NOT render a
+// duplicate artifact title inside the doc canvas, while user-authored headings
+// inside the Yjs doc body continue to render untouched.
+import { viewerPath } from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { toast } from "../src/layout/toast";
+import {
+  clearFresh,
+  isFresh,
+  markFresh,
+  NEW_DOC_TOAST,
+} from "../src/viewer/doc/fresh";
+import { installClock } from "./clock";
+import { fakeProviders } from "./doc-fake-provider";
+import { installHarness, mount, server } from "./harness";
+
+const roomFactory = {
+  current: fakeProviders(),
+};
+
+vi.mock("../src/viewer/doc/useDocRoom", async (orig) => {
+  const actual = await orig<typeof import("../src/viewer/doc/useDocRoom")>();
+  return {
+    ...actual,
+    defaultProvider: (id: string, ydoc: Y.Doc) =>
+      roomFactory.current.make(id, ydoc),
+  };
+});
+
+// jsdom has no layout: ProseMirror's focus scroll asks ranges for rects.
+const noRects = () => Object.assign([], { item: () => null });
+Range.prototype.getClientRects ??= noRects as never;
+Range.prototype.getBoundingClientRect ??= (() =>
+  new DOMRect(0, 0, 0, 0)) as never;
+
+installHarness();
+installClock();
+
+const OWNED = (
+  fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
+).id;
+const VIEWER = (
+  fixtures.artifacts.find((a) => a.title === "Onboarding guide") as {
+    id: string;
+  }
+).id;
+
+function serveDoc(id: string, title: string, overrides: object = {}) {
+  const base = fixtures.artifacts.find((a) => a.id === id);
+  const docArtifact = {
+    ...base,
+    title,
+    format: "doc" as const,
+    ...overrides,
+  };
+  const versions = (fixtures.versions[id] ?? []).map((v) => ({
+    ...v,
+    format: "doc" as const,
+  }));
+  server.use(
+    http.get(`*/api/v1/artifacts/${id}`, () => HttpResponse.json(docArtifact)),
+    http.get(`*/api/v1/artifacts/${id}/versions`, () =>
+      HttpResponse.json(versions),
+    ),
+  );
+  return docArtifact;
+}
+
+beforeEach(() => {
+  roomFactory.current = fakeProviders();
+});
+
+afterEach(() => {
+  clearFresh(OWNED);
+});
+
+describe("doc viewer title", () => {
+  it("renders the artifact title once in TitleBar with inline rename and not in the doc canvas", async () => {
+    const docArtifact = serveDoc(OWNED, "Launch Plan");
+    let patchedBody: unknown;
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        patchedBody = await request.json();
+        return HttpResponse.json({ ...docArtifact, title: "Launch Plan v2" });
+      }),
+    );
+
+    mount(viewerPath(OWNED));
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+    act(() => roomFactory.current.made.last?.connect());
+
+    // TitleBar renders a visible h1 (not sr-only / data-in-doc) with inline rename.
+    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    expect(titleBar).not.toBeNull();
+    const h1 = titleBar.querySelector("h1");
+    expect(h1).not.toBeNull();
+    expect(h1).not.toHaveClass("sr-only");
+    expect(h1).not.toHaveAttribute("data-in-doc");
+    expect(h1).toHaveTextContent("Launch Plan");
+
+    // Doc canvas renders NO duplicate artifact title field or header.
+    const page = document.querySelector(".oa-doc-page") as HTMLElement;
+    expect(page).not.toBeNull();
+    expect(page.querySelector(".oa-doc-title")).toBeNull();
+    expect(page.querySelector("input")).toBeNull();
+    expect(page.textContent).not.toContain("Launch Plan");
+
+    // User-authored H1 inside the Yjs doc body still renders normally.
+    act(() => {
+      const ydoc = (
+        roomFactory.current.made.last as NonNullable<
+          typeof roomFactory.current.made.last
+        >
+      ).doc;
+      const frag = ydoc.getXmlFragment("default");
+      const heading = new Y.XmlElement("heading");
+      heading.setAttribute("level", 1 as unknown as string);
+      heading.insert(0, [new Y.XmlText("Body Heading One")]);
+      const para = new Y.XmlElement("paragraph");
+      para.insert(0, [new Y.XmlText("Hello from the doc body.")]);
+      ydoc.transact(() => {
+        frag.insert(0, [heading, para]);
+      });
+    });
+    await waitFor(() =>
+      expect(page.querySelector(".ProseMirror h1")?.textContent).toBe(
+        "Body Heading One",
+      ),
+    );
+    expect(page.textContent).toContain("Hello from the doc body.");
+
+    // Inline rename in TitleBar works and saves via PATCH.
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    expect(titleBar.contains(input)).toBe(true);
+    expect(page.contains(input)).toBe(false);
+    fireEvent.change(input, { target: { value: "Launch Plan v2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(patchedBody).toEqual({ title: "Launch Plan v2" }),
+    );
+  });
+
+  it("read-only doc viewer shows visible h1 in TitleBar without Rename and no title inside the doc canvas", async () => {
+    serveDoc(VIEWER, "Read Only Spec");
+    mount(viewerPath(VIEWER));
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+    act(() => roomFactory.current.made.last?.connect());
+
+    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    const h1 = titleBar.querySelector("h1");
+    expect(h1).not.toBeNull();
+    expect(h1).not.toHaveClass("sr-only");
+    expect(h1).toHaveTextContent("Read Only Spec");
+    expect(screen.queryByTitle("Rename")).toBeNull();
+
+    const page = document.querySelector(".oa-doc-page") as HTMLElement;
+    expect(page.querySelector(".oa-doc-title")).toBeNull();
+    expect(page.querySelector("input")).toBeNull();
+    expect(page.textContent).not.toContain("Read Only Spec");
+  });
+
+  it("fresh doc opens with TitleBar title focused & selected; Enter saves, dismisses toast, and focuses doc body", async () => {
+    const docArtifact = serveDoc(OWNED, "Untitled");
+    let patchedBody: unknown;
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        patchedBody = await request.json();
+        return HttpResponse.json({ ...docArtifact, title: "Brand New Doc" });
+      }),
+    );
+
+    markFresh(OWNED);
+    mount(viewerPath(OWNED));
+    act(() => {
+      toast({
+        title: "Type a title, then press Enter to start writing.",
+        tone: "neutral",
+        id: NEW_DOC_TOAST,
+      });
+    });
+
+    const input = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    expect(titleBar.contains(input)).toBe(true);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect([input.selectionStart, input.selectionEnd]).toEqual([
+      0,
+      "Untitled".length,
+    ]);
+
+    // Room syncing clears fresh without stealing focus away from TitleBar's title input.
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+    act(() => roomFactory.current.made.last?.connect());
+    await waitFor(() => expect(isFresh(OWNED)).toBe(false));
+    expect(input).toHaveFocus();
+
+    fireEvent.change(input, { target: { value: "Brand New Doc" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(patchedBody).toEqual({ title: "Brand New Doc" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveFocus(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Type a title, then press Enter to start writing."),
+      ).toBeNull(),
+    );
+  });
+});
