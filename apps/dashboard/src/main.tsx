@@ -1222,7 +1222,7 @@ async function startMocks() {
   if (params.get("viewers") === "1")
     extra.unshift(
       ...(await import("./mockViewers")).viewersHandlers([
-        ...pics,
+        ...extra,
         ...mainHandlers,
       ]),
     );
