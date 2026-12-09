@@ -2247,13 +2247,6 @@ export function AskBlock({
                 const isDecision =
                   optionIdOf(ask.answer) === o.id &&
                   !isSendingAnswer(ask.answer);
-                // #3803 (behind comments.ask_cards_v2): green outline on the recommended option while open & unselected.
-                const showRecOutline =
-                  askCardsV2 &&
-                  rec &&
-                  !decidedCard &&
-                  !isDecision &&
-                  !isSelected;
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
                 const isOwnDecisionPick = (
@@ -2305,9 +2298,7 @@ export function AskBlock({
                     ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)]"
                     : isSelected
                       ? "border-[var(--oa-accent)] bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)]"
-                      : showRecOutline
-                        ? "border-[var(--oa-success-fg)] bg-transparent hover:bg-[var(--oa-chrome)]/40"
-                        : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40";
+                      : "border-transparent bg-transparent hover:bg-[var(--oa-chrome)]/40";
                   const barContent = (
                     <>
                       <span className="flex w-full items-baseline justify-between gap-2">
@@ -2410,9 +2401,6 @@ export function AskBlock({
                       {barPicture ? (
                         <div
                           data-option-box=""
-                          data-recommended-outline={
-                            showRecOutline ? "" : undefined
-                          }
                           className={`relative flex items-start gap-2.5 rounded-[9px] border px-2 py-1.5 transition-colors ${barTone}`}
                         >
                           <OptionPicture
@@ -2442,9 +2430,6 @@ export function AskBlock({
                           type="button"
                           data-option={o.id}
                           data-option-barrow=""
-                          data-recommended-outline={
-                            showRecOutline ? "" : undefined
-                          }
                           aria-describedby={whyId}
                           aria-pressed={isSelected}
                           disabled={optionDisabled}
@@ -2541,17 +2526,12 @@ export function AskBlock({
                   <li key={o.id}>
                     <div
                       data-option-box={optBox ? "" : undefined}
-                      data-recommended-outline={
-                        optBox && showRecOutline ? "" : undefined
-                      }
                       className={
                         optBox
                           ? `relative flex items-start gap-2.5 rounded-[9px] border p-2 ${
                               isDecision || isSelected
                                 ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)]"
-                                : showRecOutline
-                                  ? "border-[var(--oa-success-fg)]"
-                                  : "border-[var(--oa-border)]"
+                                : "border-[var(--oa-border)]"
                             }${o.picture ? "" : " items-center px-[11px] py-[9px]"}`
                           : undefined
                       }
@@ -2585,9 +2565,7 @@ export function AskBlock({
                                     ? "border-[var(--oa-success-fg)] bg-[var(--oa-success-soft)] hover:bg-[var(--oa-success-soft)] dark:bg-[var(--oa-success-soft)] dark:hover:bg-[var(--oa-success-soft)] disabled:opacity-100"
                                     : isSelected
                                       ? `border-[var(--oa-accent)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] shadow-[inset_0_0_0_1px_var(--oa-accent)] ${answer.isPending ? "disabled:opacity-60" : "disabled:opacity-100"}`
-                                      : showRecOutline
-                                        ? "border-[var(--oa-success-fg)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
-                                        : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
+                                      : "border-[var(--oa-border)] bg-[var(--oa-surface)] dark:bg-[var(--oa-surface)] disabled:opacity-100"
                                 }`
                               : `h-auto min-h-10 w-full items-center justify-start gap-2 py-1 text-left whitespace-normal ${
                                   !sel && !isDecision
@@ -2605,9 +2583,6 @@ export function AskBlock({
                         aria-expanded={isOwn ? ownOpen : undefined}
                         data-option={o.id}
                         data-own-words={isOwn ? "" : undefined}
-                        data-recommended-outline={
-                          !optBox && showRecOutline ? "" : undefined
-                        }
                         onClick={handleOptionClick}
                       >
                         {!isOwn && !optBox && (

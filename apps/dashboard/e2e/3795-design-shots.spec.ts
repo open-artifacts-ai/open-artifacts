@@ -45,6 +45,34 @@ for (const w of [1280, 390]) {
       await expect(
         weigh.getByRole("button", { name: "Weigh in", exact: true }),
       ).toBeDisabled();
+      // Unselected recommended option keeps the Recommended pill & reason, with neutral default border (no green highlight).
+      const neutralBorder =
+        theme === "dark" ? "rgb(59, 65, 74)" : "rgb(190, 196, 205)";
+      const greenBorder =
+        theme === "dark" ? "rgb(111, 208, 143)" : "rgb(21, 122, 58)";
+      const greenFill =
+        theme === "dark" ? "rgb(23, 48, 34)" : "rgb(227, 243, 232)";
+      const weighA = weigh.locator('[data-option="a"]');
+      const weighRec = weigh.locator('[data-option="b"]');
+      await expect(weighRec).not.toHaveAttribute("data-recommended-outline");
+      await expect(weighRec.getByText("Recommended")).toBeVisible();
+      await expect(
+        weighRec.getByText("Why: It reads faster on a phone."),
+      ).toBeVisible();
+      await expect(weighRec).toHaveCSS("border-top-color", neutralBorder);
+      await expect(weighRec).toHaveCSS(
+        "border-top-color",
+        await weighA.evaluate((el) => getComputedStyle(el).borderTopColor),
+      );
+      await expect(weighRec).not.toHaveCSS("border-top-color", greenBorder);
+      await expect(weighRec).not.toHaveCSS("background-color", greenFill);
+      // Decided option on the same page DOES have green border & fill.
+      const decidedCard = page
+        .locator("[data-comment]")
+        .filter({ hasText: "Which plan card is shown first?" });
+      const decidedWin = decidedCard.locator('[data-option="b"]');
+      await expect(decidedWin).toHaveCSS("border-top-color", greenBorder);
+      await expect(decidedWin).toHaveCSS("background-color", greenFill);
       await weigh.getByRole("button", { name: /two columns/ }).click();
       await expect(weigh.locator("[data-ask-answer]")).toHaveCount(0);
       const weighConfirm = weigh.getByRole("button", {

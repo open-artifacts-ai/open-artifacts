@@ -1335,7 +1335,7 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByRole("button", { name: /^Weigh in/ })).toBeNull();
   });
 
-  it("#3795 + #3803: behind comments.ask_cards_v2, decider marks an option then clicks 'Decide: B', recommended gets green outline, and Something else is a muted dashed row", async () => {
+  it("#3795 + #3803: behind comments.ask_cards_v2, decider marks an option then clicks 'Decide: B', unselected recommended uses neutral border (no green outline), and Something else is a muted dashed row", async () => {
     enableAskCardsV2();
     let sent: unknown = null;
     serveThreads(() => [
@@ -1362,10 +1362,15 @@ describe("#2381 deciders on the card", () => {
     const c = await col();
     const decide0 = await within(c).findByRole("button", { name: "Decide" });
     expect(decide0).toBeDisabled();
-    // Recommended option (B: Side by side) has a green outline while unselected.
+    // Unselected recommended option (B: Side by side) keeps the Recommended pill and reason,
+    // but uses the neutral default option border (no green outline until actually decided).
     const recBtn = within(c).getByRole("button", { name: /Side by side/ });
-    expect(recBtn).toHaveAttribute("data-recommended-outline");
-    expect(recBtn.className).toContain("border-[var(--oa-success-fg)]");
+    expect(recBtn).not.toHaveAttribute("data-recommended-outline");
+    expect(recBtn.className).toContain("border-[var(--oa-border)]");
+    expect(recBtn.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(recBtn.className).not.toContain("bg-[var(--oa-success-soft)]");
+    expect(within(recBtn).getByText("Recommended")).toBeInTheDocument();
+    expect(recBtn).toHaveTextContent("Why: Both stay in view.");
     // "Something else…" is a muted dashed row with regular font weight, not bold.
     const ownBtn = within(c).getByRole("button", { name: "Something else…" });
     expect(ownBtn).toHaveAttribute("data-own-dashed");
@@ -1380,6 +1385,180 @@ describe("#2381 deciders on the card", () => {
     expect(decideB).toBeEnabled();
     fireEvent.click(decideB);
     await waitFor(() => expect(sent).toEqual({ optionId: "b" }));
+  });
+
+  it("green highlight appears only when an option is decided, never on an unselected recommended option (v2 cards, v2 bars, pictured options)", async () => {
+    enableAskCardsV2();
+    const alex = person("alex", "Alex");
+    const picOpts = [
+      {
+        id: "a",
+        label: "Stacked",
+        picture: { pictureId: "HeroPicA11111111" },
+      },
+      {
+        id: "b",
+        label: "Side by side",
+        picture: { pictureId: "HeroPicB11111111" },
+      },
+    ];
+    serveThreads(() => [
+      // 1. Open standard ask with recommended option B
+      askThread(
+        { id: "t-open" },
+        {
+          question: "Open standard ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+      // 2. Decided standard ask where option B was chosen
+      askThread(
+        { id: "t-decided" },
+        {
+          question: "Decided standard ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          closed: true,
+          answer: {
+            optionId: "b",
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+      // 3. Open 4+ person bar ask with recommended option B
+      askThread(
+        { id: "t-bars" },
+        {
+          question: "Open bars ask?",
+          to: [me, sam, maya, priya, alex],
+          decider: me,
+          role: "decide",
+          picks: [pick(sam, "a")],
+        },
+      ),
+      // 4. Open pictured ask with recommended option B
+      askThread(
+        { id: "t-pic" },
+        {
+          question: "Open pictured ask?",
+          options: picOpts,
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const cardOf = (q: string) => {
+      const el = Array.from(c.querySelectorAll("[data-comment]")).find((n) =>
+        n.textContent?.includes(q),
+      ) as HTMLElement | undefined;
+      if (!el) throw new Error(`missing card ${q}`);
+      return el;
+    };
+
+    await waitFor(() => cardOf("Open standard ask?"));
+
+    // Standard open: unselected recommended option has neutral border, no green highlight, keeps pill & why
+    const openRec = cardOf("Open standard ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(openRec.className).toContain("border-[var(--oa-border)]");
+    expect(openRec.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(openRec.className).not.toContain("bg-[var(--oa-success-soft)]");
+    expect(openRec).toHaveTextContent("Recommended");
+    expect(openRec).toHaveTextContent("Why: Both stay in view.");
+
+    // Standard decided: winning option HAS green border and green soft background; unpicked does NOT
+    const decidedWin = cardOf("Decided standard ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    const decidedLose = cardOf("Decided standard ask?").querySelector(
+      '[data-option="a"]',
+    ) as HTMLElement;
+    expect(decidedWin.className).toContain("border-[var(--oa-success-fg)]");
+    expect(decidedWin.className).toContain("bg-[var(--oa-success-soft)]");
+    expect(decidedLose.className).toContain("border-[var(--oa-border)]");
+    expect(decidedLose.className).not.toContain(
+      "border-[var(--oa-success-fg)]",
+    );
+
+    // 4+ person bar row: unselected recommended option has border-transparent, no green border
+    const barsRec = cardOf("Open bars ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(barsRec.className).toContain("border-transparent");
+    expect(barsRec.className).not.toContain("border-[var(--oa-success-fg)]");
+    expect(barsRec).toHaveTextContent("Recommended");
+
+    // Pictured option box: unselected recommended option has neutral border, no green border
+    const picRecBox = cardOf("Open pictured ask?")
+      .querySelector('[data-option="b"]')
+      ?.closest("[data-option-box]") as HTMLElement;
+    expect(picRecBox.className).toContain("border-[var(--oa-border)]");
+    expect(picRecBox.className).not.toContain("border-[var(--oa-success-fg)]");
+  });
+
+  it("default prod (comments.ask_cards_v2: false): unselected recommended option has no green highlight, while decided option does", async () => {
+    serveThreads(() => [
+      askThread(
+        { id: "t-legacy-open" },
+        {
+          question: "Legacy open ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+        },
+      ),
+      askThread(
+        { id: "t-legacy-decided" },
+        {
+          question: "Legacy decided ask?",
+          to: [me, sam],
+          decider: me,
+          role: "decide",
+          closed: false,
+          answer: {
+            optionId: "b",
+            by: me,
+            at: "2026-11-05T11:00:00Z",
+            typed: true,
+            yes: false,
+          },
+        },
+      ),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const cardOf = (q: string) => {
+      const el = Array.from(c.querySelectorAll("[data-comment]")).find((n) =>
+        n.textContent?.includes(q),
+      ) as HTMLElement | undefined;
+      if (!el) throw new Error(`missing card ${q}`);
+      return el;
+    };
+
+    await waitFor(() => cardOf("Legacy open ask?"));
+    const openRec = cardOf("Legacy open ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(openRec.className).not.toContain("oa-success-fg");
+    expect(openRec.className).not.toContain("oa-success-soft");
+    expect(openRec).toHaveTextContent("Recommended");
+    expect(openRec).toHaveTextContent("Why: Both stay in view.");
+
+    const decidedWin = cardOf("Legacy decided ask?").querySelector(
+      '[data-option="b"]',
+    ) as HTMLElement;
+    expect(decidedWin.className).toContain("ring-[var(--oa-success-fg)]");
+    expect(decidedWin.className).toContain("bg-[var(--oa-success-soft)]");
   });
 
   it("#3795: behind comments.ask_cards_v2, a former weigher on a decided ask sees only the Decided footer, never 'Your view is in.'", async () => {
