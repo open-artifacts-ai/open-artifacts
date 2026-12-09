@@ -402,7 +402,7 @@ describe("POST AUTH.codeVerify", () => {
       readOnly: false,
       user: { email: member, role: "member" },
     });
-    expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+    expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
     const cookie = cookieOf(r, SESSION);
     const sess = await readSession(s.e, cookie?.split("=")[1]);
     expect(sess).toMatchObject({ p: "code", m: 1 });
@@ -444,7 +444,7 @@ describe("POST AUTH.codeVerify", () => {
         readOnly: false,
         user: { email: addr, role },
       });
-      expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+      expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
       const cookie = cookieOf(r, SESSION);
       const sess = await readSession(s.e, cookie?.split("=")[1]);
       expect(sess).toMatchObject({ p: "code", m: 1 });
@@ -662,7 +662,7 @@ describe("POST AUTH.codeVerify", () => {
       readOnly: false,
       user: { role: "owner" },
     });
-    expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+    expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
     const sess = await readSession(e, cookieOf(r, SESSION)?.split("=")[1]);
     expect(sess).toMatchObject({ p: "code", t: "a.com" });
     // #1372: a code sign-in is itself a forced re-authentication (a fresh

@@ -24,8 +24,13 @@ import { verifyPat } from "../auth/pat.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import { isLinkOnlyProvider } from "../auth/provider-sessions.js";
 import {
+  isSessionRevoked,
+  MAX_AGE_S,
   readSignedSession,
+  renewalDue,
+  renewSession,
   type Session,
+  sessionCookie,
   sessionCookieName,
   sessionGenerationValid,
 } from "../auth/session.js";
@@ -67,6 +72,7 @@ export type AppVariables = {
   tokenScope: TokenScope | null;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
+  renewal?: { session: Session; at: number };
   /** How this request authenticated (Me.auth.method); null when anonymous. */
   authMethod: AuthMethod | null;
   /** Session expiry (ms) for a cookie session; null otherwise. */
@@ -319,6 +325,7 @@ export async function sessionStillValid(
   user?: Pick<Member, "role" | "email">,
 ): Promise<boolean> {
   if ((s.e ?? 0) !== sessionEpoch) return false;
+  if (await isSessionRevoked(env, s.sid)) return false;
   if (isLinkOnlyProvider(s.p)) {
     if (!authConfig(env)[s.p] || !(await sessionGenerationValid(env, s)))
       return false;
@@ -356,6 +363,24 @@ export const requestCaller = (c: Context<AppEnv>): RequestCaller =>
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
+  const renewal = c.var.renewal;
+  if (
+    renewal &&
+    c.res.ok &&
+    !c.res.headers
+      .getSetCookie()
+      .some((cookie) => cookie.startsWith(`${sessionCookieName(c.env)}=`))
+  ) {
+    c.header(
+      "set-cookie",
+      sessionCookie(
+        await renewSession(c.env, renewal.session, renewal.at),
+        c.env,
+      ),
+      { append: true },
+    );
+    c.header("cache-control", "private, no-store");
+  }
 };
 
 /** Reads the session once per request (idempotent); see `session()`. */
@@ -398,9 +423,11 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("sessionEpoch", row.sessionEpoch);
     }
   } else {
+    const now = Date.now();
     const s = await readSignedSession(
       c.env,
       getCookie(c, sessionCookieName(c.env)),
+      now,
     );
     const row = s
       ? await getUserWithEpoch(c.env, s.uid, { cookie: true })
@@ -434,9 +461,10 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
           ),
         );
       else setUser(c, row.user);
+      if (renewalDue(s, now)) c.set("renewal", { session: s, at: now });
       c.set("authMethod", s.p);
       setCred({ kind: "session", id: sessionCredId(s) });
-      c.set("sessionExp", s.exp);
+      c.set("sessionExp", c.var.renewal ? now + MAX_AGE_S * 1000 : s.exp);
       c.set("sessionIat", s.iat);
       c.set("sessionAuthAt", s.a ?? null);
       c.set("sessionGeneration", s.g ?? null);

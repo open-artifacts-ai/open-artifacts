@@ -24,6 +24,15 @@ import {
 const inList = (col: string, values: readonly string[]) =>
   sql.raw(`"${col}" in (${values.map((v) => `'${v}'`).join(", ")})`);
 
+export const revokedSessions = sqliteTable(
+  "revoked_sessions",
+  {
+    sid: text("sid").primaryKey(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [index("revoked_sessions_expiry").on(t.expiresAt)],
+);
+
 // EMAIL RULE: all email writes and lookups go through normalizeEmail() (@oa/auth-core),
 // because SQLite COLLATE NOCASE only folds ASCII.
 //

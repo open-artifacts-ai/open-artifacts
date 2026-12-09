@@ -30,14 +30,14 @@ describe("__Host- session cookie", () => {
 
   it("prod cookie: __Host-, Secure, HttpOnly, SameSite=Lax, Path=/, no Domain", () => {
     expect(sessionCookie("v", prod)).toBe(
-      `${HOST}=v; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`,
+      `${HOST}=v; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`,
     );
     expect(sessionCookie("v", prod)).not.toMatch(/domain=/i);
     expect(clearSessionCookie(prod)).toBe(
       `${HOST}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`,
     );
     expect(sessionCookie("v", env)).toBe(
-      `${PLAIN}=v; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800`,
+      `${PLAIN}=v; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`,
     );
   });
 

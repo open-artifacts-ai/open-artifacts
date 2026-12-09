@@ -338,11 +338,12 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
  * The chat-picture sweep (#3625) adds one query for expired reservations.
- * That is NIGHTLY_OTHER_QUERIES, 34. The folder lifecycle (#1499) adds 4 on an
+ * The revoked-session sweep (#3874) adds one bounded delete query, making 35.
+ * That is NIGHTLY_OTHER_QUERIES, 35. The folder lifecycle (#1499) adds 4 on an
  * idle night: purgeFolders' one leaf select (1), the outbox backstop's one
- * empty check (1), and sweepConfirmEffects' two deletes (2), making 38.
+ * empty check (1), and sweepConfirmEffects' two deletes (2), making 39.
  * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 34 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (14) = 50.
+ * 35 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (13) = 50.
  */
 const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES + 4;
 
@@ -918,7 +919,7 @@ describe("#769 and revocation", () => {
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // The purge took one level (its slot), the rest waits for tomorrow.
     expect(before - (await trashed())).toBe(1);
-    // The backstop had 4 left after the purge's pass: its empty check and
+    // The backstop had 3 left after the purge's pass: its empty check and
     // closing count, no drain run; the backlog stays for the alarm.
     expect(await count("select count(*) n from revoke_outbox")).toBe(200);
     // The sweep took its rows.
