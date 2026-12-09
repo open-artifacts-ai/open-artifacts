@@ -210,6 +210,7 @@ function InboxRow({
   item,
   focused,
   selected,
+  selectDisabled,
   foldersEnabled,
   onToggleSelect,
   onOpenHref,
@@ -219,6 +220,7 @@ function InboxRow({
   item: InboxSearchItem;
   focused: boolean;
   selected: boolean;
+  selectDisabled?: boolean;
   foldersEnabled: boolean;
   onToggleSelect: (id: string) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
@@ -264,6 +266,7 @@ function InboxRow({
           className="oa-ib-row-chk"
           data-inbox-row-checkbox={item.id}
           checked={selected}
+          disabled={selectDisabled}
           aria-label={`Select ${titleText}`}
           onClick={(e) => e.stopPropagation()}
           onChange={() => onToggleSelect(item.id)}
@@ -403,13 +406,14 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   );
-  const [focusedRowIdx, setFocusedRowIdx] = useState(-1);
+  const [focusedRowId, setFocusedRowId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [bulkNotice, setBulkNotice] = useState<{
     kind: "error" | "info";
     message: string;
   } | null>(null);
+  const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [filterDialog, setFilterDialog] = useState<
     null | { mode: "create" } | { mode: "edit"; filter: InboxSavedFilter }
   >(null);
@@ -423,11 +427,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const filterNameInputRef = useRef<HTMLInputElement>(null);
   const snoozeWrapRef = useRef<HTMLDivElement>(null);
   const snoozeFirstItemRef = useRef<HTMLButtonElement>(null);
-  const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
+  const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const draftQRef = useRef(draftQ);
   draftQRef.current = draftQ;
-  const focusedRowIdxRef = useRef(focusedRowIdx);
-  focusedRowIdxRef.current = focusedRowIdx;
+  const focusedRowIdRef = useRef<string | null>(focusedRowId);
+  focusedRowIdRef.current = focusedRowId;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
   const listboxId = useId();
@@ -490,8 +494,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [savedFiltersQuery.isError, savedFiltersQuery.data?.filters],
   );
   const activeSavedFilter = useMemo(
-    () => findActiveSavedFilter(state.q, savedFilters),
-    [state.q, savedFilters],
+    () => findActiveSavedFilter(state.q, savedFilters, activeFilterId),
+    [state.q, savedFilters, activeFilterId],
   );
 
   // Contextual autocomplete + live async facets
@@ -721,20 +725,35 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     items,
   ]);
 
+  const isPlaceholder = searchQuery.isPlaceholderData;
+  const triageDisabled = bulkTriage.isPending || isPlaceholder;
+
   // Reset focused row & selection when query/scope/page/group changes so stale IDs are never triaged.
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset when inbox search state changes
   useEffect(() => {
-    focusedRowIdxRef.current = -1;
-    setFocusedRowIdx(-1);
+    focusedRowIdRef.current = null;
+    setFocusedRowId(null);
     selectedIdsRef.current = new Set();
     setSelectedIds(new Set());
     setSnoozeOpen(false);
     setBulkNotice(null);
   }, [state.q, state.scope, state.group, state.page]);
 
+  // Clear focused row ID if that item disappears from visible rows (e.g. removed by Done/Snooze or group collapse).
+  useEffect(() => {
+    if (isPlaceholder) return;
+    if (
+      focusedRowId !== null &&
+      !visibleRows.some((row) => row.id === focusedRowId)
+    ) {
+      focusedRowIdRef.current = null;
+      setFocusedRowId(null);
+    }
+  }, [visibleRows, focusedRowId, isPlaceholder]);
+
   // Prune vanished item IDs after refetches on the same view/page.
   useEffect(() => {
-    if (!data || searchQuery.isPlaceholderData) return;
+    if (!data || isPlaceholder) return;
     const valid = new Set(data.items.map((it) => it.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
@@ -746,7 +765,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
       return changed ? next : prev;
     });
-  }, [data, searchQuery.isPlaceholderData]);
+  }, [data, isPlaceholder]);
 
   // Close Snooze popover on outside pointer down or when selection empties.
   useEffect(() => {
@@ -768,25 +787,29 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [snoozeOpen, selectedIds.size]);
 
-  const toggleRowSelect = useCallback((id: string) => {
-    setBulkNotice(null);
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
+  const toggleRowSelect = useCallback(
+    (id: string) => {
+      if (triageDisabled) return;
+      setBulkNotice(null);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) {
+          next.delete(id);
+          return next;
+        }
+        if (next.size >= INBOX_BULK_MAX_ITEMS) {
+          setBulkNotice({
+            kind: "info",
+            message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
+          });
+          return prev;
+        }
+        next.add(id);
         return next;
-      }
-      if (next.size >= INBOX_BULK_MAX_ITEMS) {
-        setBulkNotice({
-          kind: "info",
-          message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
-        });
-        return prev;
-      }
-      next.add(id);
-      return next;
-    });
-  }, []);
+      });
+    },
+    [triageDisabled],
+  );
 
   const visibleRowIds = useMemo(
     () => visibleRows.map((r) => r.id),
@@ -802,6 +825,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     selectedVisibleCount > 0 && selectedVisibleCount < visibleRowIds.length;
 
   const toggleSelectAll = useCallback(() => {
+    if (triageDisabled) return;
     setBulkNotice(null);
     if (allVisibleSelected) {
       setSelectedIds(new Set());
@@ -816,10 +840,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         message: `Selected the first ${INBOX_BULK_MAX_ITEMS} items (maximum per batch).`,
       });
     }
-  }, [allVisibleSelected, visibleRowIds]);
+  }, [triageDisabled, allVisibleSelected, visibleRowIds]);
 
   const togglePageGroupSelect = useCallback(
     (groupItems: readonly InboxSearchItem[]) => {
+      if (triageDisabled) return;
       setBulkNotice(null);
       const ids = groupItems.map((it) => it.id);
       setSelectedIds((prev) => {
@@ -848,7 +873,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return next;
       });
     },
-    [],
+    [triageDisabled],
   );
 
   const runBulkAction = useCallback(
@@ -857,7 +882,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       snoozePreset?: BulkSnoozePreset,
       explicitIds?: string[],
     ) => {
-      if (bulkTriage.isPending) return;
+      if (triageDisabled) return;
       const targetIds = explicitIds ?? [...selectedIdsRef.current];
       if (targetIds.length === 0) return;
       if (targetIds.length > INBOX_BULK_MAX_ITEMS) {
@@ -887,20 +912,41 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       setBulkNotice(null);
       setSnoozeOpen(false);
       bulkTriage.mutate(body, {
-        onSuccess: () => {
+        onSuccess: (res) => {
           setSelectedIds((prev) => {
             const next = new Set(prev);
             for (const id of targetIds) next.delete(id);
             return next;
           });
-          setBulkNotice(null);
+          if (
+            action !== "read" &&
+            res.updated > 0 &&
+            focusedRowIdRef.current !== null &&
+            targetIds.includes(focusedRowIdRef.current)
+          ) {
+            focusedRowIdRef.current = null;
+            setFocusedRowId(null);
+          }
+          if (res.skipped > 0 && res.updated === 0) {
+            setBulkNotice({
+              kind: "info",
+              message: `No items updated (${res.skipped} already handled or skipped).`,
+            });
+          } else if (res.skipped > 0 && res.updated > 0) {
+            setBulkNotice({
+              kind: "info",
+              message: `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`,
+            });
+          } else {
+            setBulkNotice(null);
+          }
         },
         onError: (err) => {
           setBulkNotice({ kind: "error", message: formatBulkError(err) });
         },
       });
     },
-    [bulkTriage],
+    [triageDisabled, bulkTriage],
   );
 
   const openCreateFilter = useCallback(() => {
@@ -950,7 +996,13 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setFilterError(null);
     if (filterDialog.mode === "create") {
       createFilter.mutate(parsed.data, {
-        onSuccess: () => {
+        onSuccess: (created) => {
+          if (
+            parseInboxQuery(created.query).canonical ===
+            parseInboxQuery(state.q).canonical
+          ) {
+            setActiveFilterId(created.id);
+          }
           setFilterDialog(null);
           setFilterName("");
           setFilterError(null);
@@ -985,6 +1037,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             activeSavedFilter?.id === updated.id &&
             updated.query !== state.q.trim()
           ) {
+            setActiveFilterId(updated.id);
             setDraftQ(updated.query);
             commitState({ q: updated.query, page: 1 });
           }
@@ -1005,6 +1058,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     deleteFilter.mutate(id, {
       onSuccess: () => {
         setConfirmDeleteId(null);
+        setActiveFilterId((prev) => (prev === id ? null : prev));
         if (filterDialog?.mode === "edit" && filterDialog.filter.id === id) {
           setFilterDialog(null);
           setFilterError(null);
@@ -1025,6 +1079,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setSnoozeOpen(false);
     setFilterDialog(null);
     setConfirmDeleteId(null);
+    setActiveFilterId(filter.id);
     setDraftQ(filter.query);
     commitState({ q: filter.query, page: 1 });
   };
@@ -1037,6 +1092,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         opt.insertion,
         !opt.keepOpen,
       );
+      setActiveFilterId(null);
       setDraftQ(nextValue);
       setCursorPos(nextCursor);
       setAcActiveIdx(0);
@@ -1092,6 +1148,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     if (e.key === "Enter") {
       e.preventDefault();
       setAcOpen(false);
+      setActiveFilterId(null);
       commitState({ q: draftQ, page: 1 });
     }
   };
@@ -1126,8 +1183,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           return;
         }
         setAcOpen(false);
-        focusedRowIdxRef.current = -1;
-        setFocusedRowIdx(-1);
+        focusedRowIdRef.current = null;
+        setFocusedRowId(null);
         return;
       }
 
@@ -1135,13 +1192,15 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "j") {
         e.preventDefault();
-        const next = Math.min(
-          focusedRowIdxRef.current + 1,
-          visibleRows.length - 1,
-        );
-        focusedRowIdxRef.current = next;
-        setFocusedRowIdx(next);
-        const el = rowRefs.current.get(next);
+        const currentIdx = focusedRowIdRef.current
+          ? visibleRows.findIndex((r) => r.id === focusedRowIdRef.current)
+          : -1;
+        const nextIdx = Math.min(currentIdx + 1, visibleRows.length - 1);
+        const nextRow = visibleRows[nextIdx];
+        if (!nextRow) return;
+        focusedRowIdRef.current = nextRow.id;
+        setFocusedRowId(nextRow.id);
+        const el = rowRefs.current.get(nextRow.id);
         el?.scrollIntoView({ block: "nearest" });
         el?.focus({ preventScroll: true });
         return;
@@ -1149,19 +1208,25 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "k") {
         e.preventDefault();
-        const next =
-          focusedRowIdxRef.current <= 0 ? 0 : focusedRowIdxRef.current - 1;
-        focusedRowIdxRef.current = next;
-        setFocusedRowIdx(next);
-        const el = rowRefs.current.get(next);
+        const currentIdx = focusedRowIdRef.current
+          ? visibleRows.findIndex((r) => r.id === focusedRowIdRef.current)
+          : -1;
+        const nextIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
+        const nextRow = visibleRows[nextIdx];
+        if (!nextRow) return;
+        focusedRowIdRef.current = nextRow.id;
+        setFocusedRowId(nextRow.id);
+        const el = rowRefs.current.get(nextRow.id);
         el?.scrollIntoView({ block: "nearest" });
         el?.focus({ preventScroll: true });
         return;
       }
 
       if (e.key === "x") {
-        if (focusedRowIdxRef.current < 0) return;
-        const row = visibleRows[focusedRowIdxRef.current];
+        if (e.repeat || triageDisabled) return;
+        const row = focusedRowIdRef.current
+          ? visibleRows.find((r) => r.id === focusedRowIdRef.current)
+          : undefined;
         if (!row) return;
         e.preventDefault();
         toggleRowSelect(row.id);
@@ -1169,12 +1234,15 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
 
       if (e.key === "e") {
+        if (e.repeat || triageDisabled) return;
+        const focusedRow = focusedRowIdRef.current
+          ? visibleRows.find((r) => r.id === focusedRowIdRef.current)
+          : undefined;
         const targetIds =
           selectedIdsRef.current.size > 0
             ? [...selectedIdsRef.current]
-            : focusedRowIdxRef.current >= 0 &&
-                visibleRows[focusedRowIdxRef.current]
-              ? [visibleRows[focusedRowIdxRef.current]?.id as string]
+            : focusedRow
+              ? [focusedRow.id]
               : [];
         if (targetIds.length === 0) return;
         e.preventDefault();
@@ -1183,26 +1251,26 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
 
       if (e.key === "h") {
-        if (bulkTriage.isPending) return;
+        if (e.repeat || triageDisabled) return;
         if (selectedIdsRef.current.size > 0) {
           e.preventDefault();
           setSnoozeOpen(true);
           requestAnimationFrame(() => snoozeFirstItemRef.current?.focus());
           return;
         }
-        if (focusedRowIdxRef.current >= 0) {
-          const row = visibleRows[focusedRowIdxRef.current];
-          if (!row) return;
-          e.preventDefault();
-          setSelectedIds(new Set([row.id]));
-          setSnoozeOpen(true);
-          requestAnimationFrame(() => snoozeFirstItemRef.current?.focus());
-          return;
-        }
+        const row = focusedRowIdRef.current
+          ? visibleRows.find((r) => r.id === focusedRowIdRef.current)
+          : undefined;
+        if (!row) return;
+        e.preventDefault();
+        setSelectedIds(new Set([row.id]));
+        setSnoozeOpen(true);
+        requestAnimationFrame(() => snoozeFirstItemRef.current?.focus());
         return;
       }
 
-      if (e.key === "Enter" && focusedRowIdx >= 0) {
+      if (e.key === "Enter" && focusedRowIdRef.current) {
+        if (e.repeat) return;
         const target = e.target;
         if (
           target instanceof HTMLElement &&
@@ -1210,7 +1278,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         ) {
           return;
         }
-        const row = visibleRows[focusedRowIdx];
+        const row = visibleRows.find((r) => r.id === focusedRowIdRef.current);
         if (!row) return;
         e.preventDefault();
         const to = resolveItemHref(row);
@@ -1228,7 +1296,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     visibleRows,
-    focusedRowIdx,
     markRead,
     navigate,
     snoozeOpen,
@@ -1236,11 +1303,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     confirmDeleteId,
     toggleRowSelect,
     runBulkAction,
-    bulkTriage.isPending,
+    triageDisabled,
   ]);
 
   const handleSelectView = (scope: InboxSearchScope) => {
     setAcOpen(false);
+    setActiveFilterId(null);
     setDraftQ("");
     commitState({ scope, q: "", page: 1 });
   };
@@ -1249,6 +1317,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     const preset = INBOX_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     setAcOpen(false);
+    setActiveFilterId(null);
     setDraftQ(preset.query);
     commitState({ scope: preset.scope, q: preset.query, page: 1 });
   };
@@ -1260,6 +1329,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const handleClearQuery = () => {
+    setActiveFilterId(null);
     setDraftQ("");
     setAcOpen(false);
     commitState({ q: "", page: 1 });
@@ -1267,12 +1337,14 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const handleRemoveToken = (idx: number) => {
     const next = removeQueryToken(draftQ, idx);
+    setActiveFilterId(null);
     setDraftQ(next);
     commitState({ q: next, page: 1 });
   };
 
   const handleOnlyLive = () => {
     const next = applyOnlyLiveQuery(draftQ);
+    setActiveFilterId(null);
     setDraftQ(next);
     setAcOpen(false);
     commitState({ scope: "needs_you", q: next, page: 1 });
@@ -1323,15 +1395,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
   const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
-
-  // Build index map for row refs so keyboard focus works across live, away, and grouped views.
-  const rowIndexMap = useMemo(() => {
-    const map = new Map<string, number>();
-    visibleRows.forEach((r, idx) => {
-      map.set(r.id, idx);
-    });
-    return map;
-  }, [visibleRows]);
 
   const viewCountFor = (id: "needs_you" | "updates" | "decisions") => {
     if (state.scope === id && !state.q.trim() && data) return data.total;
@@ -1669,23 +1732,52 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 </button>
               );
             })}
-            {savedFilters.map((f) => {
-              const active = activeSavedFilter?.id === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  data-inbox-mob-saved={f.id}
-                  aria-pressed={active}
-                  className={`oa-ib-btn oa-ib-btn-xs${active ? " oa-ib-btn-accent-soft" : ""}`}
-                  onClick={() => handleSelectSavedFilter(f)}
-                >
-                  <Bookmark size={12} aria-hidden="true" />
-                  <span>{f.name}</span>
-                </button>
-              );
-            })}
+            {savedFiltersQuery.isPending && !savedFiltersQuery.data ? (
+              <span
+                className="oa-ib-mob-saved-state"
+                data-inbox-mob-saved-loading=""
+                aria-live="polite"
+              >
+                Loading filters…
+              </span>
+            ) : (
+              savedFilters.map((f) => {
+                const active = activeSavedFilter?.id === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-inbox-mob-saved={f.id}
+                    aria-pressed={active}
+                    className={`oa-ib-btn oa-ib-btn-xs${active ? " oa-ib-btn-accent-soft" : ""}`}
+                    onClick={() => handleSelectSavedFilter(f)}
+                  >
+                    <Bookmark size={12} aria-hidden="true" />
+                    <span>{f.name}</span>
+                  </button>
+                );
+              })
+            )}
           </nav>
+
+          {/* Mobile Saved Filters fetch error + Retry banner (<= 900px) */}
+          {savedFiltersQuery.isError && (
+            <div
+              role="alert"
+              className="oa-ib-mob-saved-bar error"
+              data-inbox-mob-saved-error=""
+            >
+              <span>Couldn't load saved filters.</span>
+              <button
+                type="button"
+                data-inbox-mob-saved-retry=""
+                className="oa-ib-btn oa-ib-btn-xs"
+                onClick={() => void savedFiltersQuery.refetch()}
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
           {/* Mobile active Saved Filter management bar (<= 900px) */}
           {activeSavedFilter && (
@@ -1770,6 +1862,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 }}
                 onChange={(e) => {
                   const val = e.currentTarget.value;
+                  setActiveFilterId(null);
                   setDraftQ(val);
                   setCursorPos(e.currentTarget.selectionStart ?? val.length);
                   setAcOpen(true);
@@ -2032,7 +2125,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <TriCheckbox
                   checked={allVisibleSelected}
                   indeterminate={someVisibleSelected}
-                  disabled={visibleRowIds.length === 0 || bulkTriage.isPending}
+                  disabled={visibleRowIds.length === 0 || triageDisabled}
                   ariaLabel="Select all visible items"
                   dataAttr={{ "data-inbox-select-all": "" }}
                   onChange={toggleSelectAll}
@@ -2069,7 +2162,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     type="button"
                     data-inbox-bulk-done=""
                     className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
-                    disabled={bulkTriage.isPending}
+                    disabled={triageDisabled}
                     onClick={() => runBulkAction("done")}
                   >
                     <Check size={12} aria-hidden="true" />
@@ -2079,7 +2172,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     type="button"
                     data-inbox-bulk-read=""
                     className="oa-ib-btn oa-ib-btn-xs"
-                    disabled={bulkTriage.isPending}
+                    disabled={triageDisabled}
                     onClick={() => runBulkAction("read")}
                   >
                     Mark read
@@ -2092,8 +2185,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                       aria-haspopup="menu"
                       aria-expanded={snoozeOpen}
                       aria-controls={snoozeOpen ? snoozeMenuId : undefined}
-                      disabled={bulkTriage.isPending}
-                      onClick={() => setSnoozeOpen((o) => !o)}
+                      disabled={triageDisabled}
+                      onClick={() => {
+                        if (triageDisabled) return;
+                        setSnoozeOpen((o) => !o);
+                      }}
                     >
                       <Clock size={12} aria-hidden="true" />
                       <span>Snooze</span>
@@ -2115,7 +2211,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                             role="menuitem"
                             data-inbox-snooze-option={opt.value}
                             className="oa-ib-snooze-item"
-                            disabled={bulkTriage.isPending}
+                            disabled={triageDisabled}
                             onClick={() => runBulkAction("snooze", opt.value)}
                           >
                             <span>{opt.label}</span>
@@ -2131,7 +2227,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     type="button"
                     data-inbox-bulk-mute=""
                     className="oa-ib-btn oa-ib-btn-xs"
-                    disabled={bulkTriage.isPending}
+                    disabled={triageDisabled}
                     onClick={() => runBulkAction("mute_source")}
                   >
                     <BellOff size={12} aria-hidden="true" />
@@ -2142,7 +2238,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     data-inbox-bulk-clear=""
                     aria-label="Clear selection"
                     className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                    disabled={bulkTriage.isPending}
+                    disabled={triageDisabled}
                     onClick={() => {
                       setSelectedIds(new Set());
                       setSnoozeOpen(false);
@@ -2315,7 +2411,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                       <TriCheckbox
                         checked={grpAllSelected}
                         indeterminate={grpSomeSelected}
-                        disabled={bulkTriage.isPending}
+                        disabled={triageDisabled}
                         ariaLabel={`Select all items in ${pageTitle}`}
                         dataAttr={{ "data-inbox-group-checkbox": grp.key }}
                         onChange={() => togglePageGroupSelect(grp.items)}
@@ -2366,28 +2462,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     </div>
                     {!collapsed && (
                       <ul className="oa-ib-list">
-                        {grp.items.map((item) => {
-                          const flatIdx = rowIndexMap.get(item.id) ?? -1;
-                          return (
-                            <InboxRow
-                              key={item.id}
-                              item={item}
-                              focused={
-                                flatIdx >= 0 && flatIdx === focusedRowIdx
-                              }
-                              selected={selectedIds.has(item.id)}
-                              foldersEnabled={foldersEnabled}
-                              onToggleSelect={toggleRowSelect}
-                              onOpenHref={openHref}
-                              onMarkRead={(id) => markRead.mutate([id])}
-                              rowRef={(el) => {
-                                if (flatIdx < 0) return;
-                                if (el) rowRefs.current.set(flatIdx, el);
-                                else rowRefs.current.delete(flatIdx);
-                              }}
-                            />
-                          );
-                        })}
+                        {grp.items.map((item) => (
+                          <InboxRow
+                            key={item.id}
+                            item={item}
+                            focused={item.id === focusedRowId}
+                            selected={selectedIds.has(item.id)}
+                            selectDisabled={triageDisabled}
+                            foldersEnabled={foldersEnabled}
+                            onToggleSelect={toggleRowSelect}
+                            onOpenHref={openHref}
+                            onMarkRead={(id) => markRead.mutate([id])}
+                            rowRef={(el) => {
+                              if (el) rowRefs.current.set(item.id, el);
+                              else rowRefs.current.delete(item.id);
+                            }}
+                          />
+                        ))}
                       </ul>
                     )}
                   </section>
@@ -2398,26 +2489,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 {liveItems.length > 0 && (
                   <div className="oa-ib-stream-card" data-inbox-live-list="">
                     <ul className="oa-ib-list" aria-label="Inbox items">
-                      {liveItems.map((item) => {
-                        const flatIdx = rowIndexMap.get(item.id) ?? -1;
-                        return (
-                          <InboxRow
-                            key={item.id}
-                            item={item}
-                            focused={flatIdx >= 0 && flatIdx === focusedRowIdx}
-                            selected={selectedIds.has(item.id)}
-                            foldersEnabled={foldersEnabled}
-                            onToggleSelect={toggleRowSelect}
-                            onOpenHref={openHref}
-                            onMarkRead={(id) => markRead.mutate([id])}
-                            rowRef={(el) => {
-                              if (flatIdx < 0) return;
-                              if (el) rowRefs.current.set(flatIdx, el);
-                              else rowRefs.current.delete(flatIdx);
-                            }}
-                          />
-                        );
-                      })}
+                      {liveItems.map((item) => (
+                        <InboxRow
+                          key={item.id}
+                          item={item}
+                          focused={item.id === focusedRowId}
+                          selected={selectedIds.has(item.id)}
+                          selectDisabled={triageDisabled}
+                          foldersEnabled={foldersEnabled}
+                          onToggleSelect={toggleRowSelect}
+                          onOpenHref={openHref}
+                          onMarkRead={(id) => markRead.mutate([id])}
+                          rowRef={(el) => {
+                            if (el) rowRefs.current.set(item.id, el);
+                            else rowRefs.current.delete(item.id);
+                          }}
+                        />
+                      ))}
                     </ul>
                   </div>
                 )}
@@ -2463,28 +2551,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                           className="oa-ib-list"
                           aria-label="Away or stale agent items"
                         >
-                          {awayItems.map((item) => {
-                            const flatIdx = rowIndexMap.get(item.id) ?? -1;
-                            return (
-                              <InboxRow
-                                key={item.id}
-                                item={item}
-                                focused={
-                                  flatIdx >= 0 && flatIdx === focusedRowIdx
-                                }
-                                selected={selectedIds.has(item.id)}
-                                foldersEnabled={foldersEnabled}
-                                onToggleSelect={toggleRowSelect}
-                                onOpenHref={openHref}
-                                onMarkRead={(id) => markRead.mutate([id])}
-                                rowRef={(el) => {
-                                  if (flatIdx < 0) return;
-                                  if (el) rowRefs.current.set(flatIdx, el);
-                                  else rowRefs.current.delete(flatIdx);
-                                }}
-                              />
-                            );
-                          })}
+                          {awayItems.map((item) => (
+                            <InboxRow
+                              key={item.id}
+                              item={item}
+                              focused={item.id === focusedRowId}
+                              selected={selectedIds.has(item.id)}
+                              selectDisabled={triageDisabled}
+                              foldersEnabled={foldersEnabled}
+                              onToggleSelect={toggleRowSelect}
+                              onOpenHref={openHref}
+                              onMarkRead={(id) => markRead.mutate([id])}
+                              rowRef={(el) => {
+                                if (el) rowRefs.current.set(item.id, el);
+                                else rowRefs.current.delete(item.id);
+                              }}
+                            />
+                          ))}
                         </ul>
                       </div>
                     )}

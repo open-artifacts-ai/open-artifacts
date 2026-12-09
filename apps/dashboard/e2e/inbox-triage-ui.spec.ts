@@ -605,7 +605,11 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
     itemIds: ["ask:c_live_1"],
   });
 
-  // After row 0 is archived, focus stays at index 0 (ask:c_live_2); pressing h opens Snooze menu for it.
+  // After row 0 is archived, focus clears instead of auto-targeting the shifted row; press j to focus ask:c_live_2, then h to snooze it.
+  await expect(
+    page.locator('[data-inbox-search-row="ask:c_live_2"]'),
+  ).not.toHaveAttribute("data-focused", "true");
+  await page.keyboard.press("j");
   await expect(
     page.locator('[data-inbox-search-row="ask:c_live_2"]'),
   ).toHaveAttribute("data-focused", "true");

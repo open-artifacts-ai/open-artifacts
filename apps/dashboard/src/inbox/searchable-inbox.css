@@ -268,10 +268,27 @@
   color: var(--oa-text-2);
 }
 
+.oa-ib-mob-saved-bar.error {
+  background: var(--oa-danger-soft);
+  border-color: color-mix(in srgb, var(--oa-danger) 35%, transparent);
+  color: var(--oa-danger);
+}
+
 .oa-ib-mob-saved-bar-acts {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.oa-ib-mob-saved-state {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+  flex: none;
 }
 
 .oa-ib-main {
@@ -1311,6 +1328,9 @@
   .oa-ib-btn-xs {
     min-height: 40px;
     padding: 0 12px;
+  }
+  .oa-ib-mob-saved-state {
+    min-height: 40px;
   }
   .oa-ib-seg button {
     min-height: 40px;

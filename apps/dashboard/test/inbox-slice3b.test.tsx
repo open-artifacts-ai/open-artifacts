@@ -253,7 +253,10 @@ function setupMock(opts?: {
     details?: unknown;
   };
   failBulk?: boolean;
+  bulkResult?: (payload: InboxBulkBody) => { updated: number; skipped: number };
   paginate?: boolean;
+  delaySearch?: (url: URL) => Promise<void> | undefined;
+  delayFiltersGet?: () => Promise<void> | undefined;
 }) {
   const searchV2 = opts?.searchV2 ?? true;
   let filters = structuredClone(opts?.initialFilters ?? SEED_FILTERS);
@@ -278,9 +281,10 @@ function setupMock(opts?: {
       return HttpResponse.json(me);
     }),
     http.get(`*${R.meInbox}`, () => HttpResponse.json(LEGACY_INBOX)),
-    http.get(`*${R.inboxSearch}`, ({ request }) => {
+    http.get(`*${R.inboxSearch}`, async ({ request }) => {
       const url = new URL(request.url);
       searchCalls.push(url);
+      await opts?.delaySearch?.(url);
       const q = url.searchParams.get("q") ?? "";
       const page = Number(url.searchParams.get("page") ?? "1") || 1;
       if (opts?.paginate) {
@@ -305,12 +309,13 @@ function setupMock(opts?: {
       const kind = url.searchParams.get("kind") ?? "from";
       return HttpResponse.json({ kind, q: "", facets: [] });
     }),
-    http.get(`*${R.inboxFilters}`, ({ request }) => {
+    http.get(`*${R.inboxFilters}`, async ({ request }) => {
       filterRequests.push({
         method: "GET",
         path: new URL(request.url).pathname,
         csrf: request.headers.get("x-oa-request"),
       });
+      await opts?.delayFiltersGet?.();
       if (failFiltersGet) {
         return HttpResponse.json(
           {
@@ -404,6 +409,15 @@ function setupMock(opts?: {
           { error: { code: "internal", message: "Bulk triage failed" } },
           { status: 500 },
         );
+      }
+      if (opts?.bulkResult) {
+        const res = opts.bulkResult(payload);
+        return HttpResponse.json({
+          ok: true,
+          action: payload.action,
+          updated: res.updated,
+          skipped: res.skipped,
+        });
       }
       if (payload.action === "done" && payload.itemIds) {
         const drop = new Set(payload.itemIds);
@@ -890,6 +904,307 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       action: "snooze",
       until: "4h",
       itemIds: ["ask:c_live_2"],
+    });
+  });
+
+  it("blocks selection and x/e/h shortcuts while searchQuery.isPlaceholderData is true", async () => {
+    const manyItems = Array.from({ length: 30 }, (_, idx) => ({
+      ...LIVE_1,
+      id: `ask:ph_${idx}`,
+      decision: LIVE_1.decision
+        ? {
+            ...LIVE_1.decision,
+            commentId: `ph_${idx}`,
+            question: `Placeholder test item #${idx + 1}`,
+          }
+        : undefined,
+    }));
+    let releasePage2 = () => {};
+    const page2Gate = new Promise<void>((resolve) => {
+      releasePage2 = resolve;
+    });
+
+    const { bulkRequests } = setupMock({
+      items: manyItems,
+      paginate: true,
+      delaySearch: (url) => {
+        if (url.searchParams.get("page") === "2") return page2Gate;
+        return undefined;
+      },
+    });
+    mount("/inbox");
+
+    await screen.findByText("Placeholder test item #1");
+    const selectAll = screen.getByLabelText(
+      "Select all visible items",
+    ) as HTMLInputElement;
+    expect(selectAll.disabled).toBe(false);
+
+    // Navigate to page 2: page 1 stays rendered as placeholderData while page 2 loads.
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+
+    await waitFor(() => {
+      expect(selectAll.disabled).toBe(true);
+    });
+    const row0Cb = document.querySelector(
+      '[data-inbox-row-checkbox="ask:ph_0"]',
+    ) as HTMLInputElement;
+    expect(row0Cb.disabled).toBe(true);
+
+    // Attempt clicking checkboxes and using j -> x / e / h while placeholder data is shown.
+    fireEvent.click(selectAll);
+    fireEvent.click(row0Cb);
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "x" });
+    fireEvent.keyDown(window, { key: "e" });
+    fireEvent.keyDown(window, { key: "h" });
+
+    expect(document.querySelector("[data-inbox-bulk-bar]")).toBeNull();
+    expect(screen.queryByRole("menu", { name: "Snooze duration" })).toBeNull();
+    expect(bulkRequests).toHaveLength(0);
+
+    // Resolve page 2 -> real page 2 rows load and controls re-enable.
+    releasePage2();
+    await screen.findByText("Placeholder test item #26");
+    await waitFor(() => {
+      expect(selectAll.disabled).toBe(false);
+    });
+    const page2Cb = document.querySelector(
+      '[data-inbox-row-checkbox="ask:ph_25"]',
+    ) as HTMLInputElement;
+    expect(page2Cb.disabled).toBe(false);
+  });
+
+  it("ignores repeated e/x/h keydowns and does not complete shifted rows after Done", async () => {
+    const { bulkRequests } = setupMock();
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+
+    // Focus first row (LIVE_1) via j.
+    fireEvent.keyDown(window, { key: "j" });
+    const row1 = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_1"]',
+    );
+    expect(row1).toHaveAttribute("data-focused", "true");
+
+    // Repeated x, h, and e keydowns must be ignored.
+    fireEvent.keyDown(window, { key: "x", repeat: true });
+    expect(row1).not.toHaveAttribute("data-selected", "true");
+    fireEvent.keyDown(window, { key: "h", repeat: true });
+    expect(screen.queryByRole("menu", { name: "Snooze duration" })).toBeNull();
+    fireEvent.keyDown(window, { key: "e", repeat: true });
+    expect(bulkRequests).toHaveLength(0);
+
+    // Non-repeat e marks LIVE_1 done.
+    fireEvent.keyDown(window, { key: "e" });
+    // Holding e while mutation is in flight must not queue another Done.
+    fireEvent.keyDown(window, { key: "e", repeat: true });
+
+    await waitFor(() => {
+      expect(bulkRequests).toHaveLength(1);
+    });
+    expect(bulkRequests[0]?.body).toEqual({
+      action: "done",
+      itemIds: ["ask:c_live_1"],
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Approve production deploy for v0.42.1?"),
+      ).not.toBeInTheDocument();
+    });
+
+    // LIVE_2 has shifted into index 0, but focus tracked stable ID and cleared on removal.
+    // Neither repeated nor fresh e without pressing j may accidentally complete LIVE_2.
+    const row2 = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_2"]',
+    );
+    expect(row2).not.toHaveAttribute("data-focused", "true");
+    fireEvent.keyDown(window, { key: "e", repeat: true });
+    fireEvent.keyDown(window, { key: "e" });
+    expect(bulkRequests).toHaveLength(1);
+    expect(
+      screen.getByText("Pick single Filter popover vs inline dropdowns?"),
+    ).toBeInTheDocument();
+  });
+
+  it("highlights and renames/deletes the explicitly selected filter when two saved filters share equivalent queries", async () => {
+    const equivalentFilters: InboxSavedFilter[] = [
+      {
+        id: "flt_first",
+        name: "First asks",
+        query: "type:ask",
+        position: 0,
+        createdAt: "2026-12-08T10:00:00.000Z",
+        updatedAt: "2026-12-08T10:00:00.000Z",
+      },
+      {
+        id: "flt_second",
+        name: "Second asks",
+        query: "type:ask ",
+        position: 1,
+        createdAt: "2026-12-08T11:00:00.000Z",
+        updatedAt: "2026-12-08T11:00:00.000Z",
+      },
+    ];
+    const { filterRequests } = setupMock({
+      initialFilters: equivalentFilters,
+    });
+    mount("/inbox");
+
+    const mobSecondBtn = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-inbox-mob-saved="flt_second"]',
+      ) as HTMLButtonElement | null;
+      expect(el).not.toBeNull();
+      return el as HTMLButtonElement;
+    });
+    const mobFirstBtn = document.querySelector(
+      '[data-inbox-mob-saved="flt_first"]',
+    ) as HTMLButtonElement;
+
+    // Click the second saved filter in the mobile strip.
+    fireEvent.click(mobSecondBtn);
+
+    await waitFor(() => {
+      expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
+
+    const mobBar = document.querySelector(
+      '[data-inbox-mob-saved-bar="flt_second"]',
+    ) as HTMLElement;
+    expect(mobBar).not.toBeNull();
+    expect(mobBar).toHaveTextContent("Second asks");
+
+    // Rename via mobile management bar must PATCH flt_second, not flt_first.
+    fireEvent.click(within(mobBar).getByRole("button", { name: "Rename" }));
+    const nameInput = screen.getByLabelText("Saved filter name");
+    expect(nameInput).toHaveValue("Second asks");
+    fireEvent.change(nameInput, { target: { value: "Second asks renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(mobSecondBtn).toHaveTextContent("Second asks renamed");
+    });
+    const patchCall = filterRequests.find((r) => r.method === "PATCH");
+    expect(patchCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
+    expect(mobFirstBtn).toHaveTextContent("First asks");
+
+    // Delete via mobile management bar must DELETE flt_second, leaving flt_first intact.
+    fireEvent.click(within(mobBar).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(mobBar).getByRole("button", { name: "Confirm delete" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-inbox-mob-saved="flt_second"]'),
+      ).toBeNull();
+    });
+    const deleteCall = filterRequests.find((r) => r.method === "DELETE");
+    expect(deleteCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
+    expect(
+      document.querySelector('[data-inbox-mob-saved="flt_first"]'),
+    ).not.toBeNull();
+  });
+
+  it("renders mobile saved-filters loading and error + Retry states and refetches on Retry", async () => {
+    let releaseInitialGet = () => {};
+    let gateUsed = false;
+    const initialGetGate = new Promise<void>((resolve) => {
+      releaseInitialGet = resolve;
+    });
+
+    const mock = setupMock({
+      failFiltersGet: true,
+      delayFiltersGet: () => {
+        if (!gateUsed) {
+          gateUsed = true;
+          return initialGetGate;
+        }
+        return undefined;
+      },
+    });
+    mount("/inbox");
+
+    // While initial saved-filters fetch is pending, mobile strip shows loading indicator.
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-inbox-mob-saved-loading]"),
+      ).toHaveTextContent("Loading filters…");
+    });
+
+    // Release initial GET so it fails with 500 -> mobile error + Retry banner appears.
+    releaseInitialGet();
+    const mobErr = await waitFor(() => {
+      const el = document.querySelector(
+        "[data-inbox-mob-saved-error]",
+      ) as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(mobErr).toHaveAttribute("role", "alert");
+    expect(mobErr).toHaveTextContent("Couldn't load saved filters.");
+
+    // Click mobile Retry after recovery -> refetches and renders saved filter pills.
+    mock.setFailFiltersGet(false);
+    fireEvent.click(within(mobErr).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-inbox-mob-saved="flt_oa"]'),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector("[data-inbox-mob-saved-error]")).toBeNull();
+  });
+
+  it("surfaces inline notice when bulk triage skips items ({ updated: 0, skipped: 2 } and partial skip)", async () => {
+    let nextBulkResult = { updated: 0, skipped: 2 };
+    setupMock({
+      bulkResult: () => nextBulkResult,
+    });
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+
+    // Select both live rows and click Done -> server responds { updated: 0, skipped: 2 }.
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_1"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_2"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    const allSkippedNotice = await screen.findByRole("status");
+    expect(allSkippedNotice).toHaveAttribute("data-inbox-bulk-notice", "info");
+    expect(allSkippedNotice).toHaveTextContent(
+      "No items updated (2 already handled or skipped).",
+    );
+
+    // Partial skip { updated: 1, skipped: 1 } surfaces both counts.
+    nextBulkResult = { updated: 1, skipped: 1 };
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_1"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_2"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Updated 1 item; 1 skipped.",
+      );
     });
   });
 });

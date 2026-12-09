@@ -523,9 +523,16 @@ export const SNOOZE_PRESET_OPTIONS: readonly {
 export function findActiveSavedFilter(
   q: string,
   filters: readonly InboxSavedFilter[],
+  preferredId?: string | null,
 ): InboxSavedFilter | null {
   const canonical = parseInboxQuery(q).canonical;
   if (!canonical) return null;
+  if (preferredId) {
+    const preferred = filters.find((f) => f.id === preferredId);
+    if (preferred && parseInboxQuery(preferred.query).canonical === canonical) {
+      return preferred;
+    }
+  }
   for (const f of filters) {
     if (parseInboxQuery(f.query).canonical === canonical) {
       return f;
