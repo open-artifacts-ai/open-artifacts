@@ -212,7 +212,7 @@ export function applyAskAnswer(
 
 /**
  * Project a `CommentAsk` onto a cached `DecisionEntry`, matching the server
- * `GET /api/v1/me/decisions` rules (`apps/server/src/services/decisions.ts` &
+ * `GET /api/v1/me/decisions` rules (server decisions service &
  * `user-word-projection.ts` & `asks.ts`):
  * - Sign-offs: any viewer vote (`Ready` or `Not yet` + optional reason) records
  *   a `decided` entry (`"Ready"` or `"Not yet — <reason>"` / `"Not yet"`).
