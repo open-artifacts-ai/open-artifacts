@@ -17,7 +17,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts, shares } from "../src/db/schema.js";
-import { listQuery, publish } from "../src/services/artifacts.js";
+import {
+  list as listArtifacts,
+  listQuery,
+  publish,
+} from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -887,5 +891,108 @@ describe("list sort pagination (#4163)", () => {
     const combined = [...page1.items, ...page2.items];
     expect(combined.map((a) => a.title)).toEqual(["alpha", "Éclair", "Zeta"]);
     expect(new Set(combined.map((a) => a.id)).size).toBe(3);
+  });
+
+  it("emits sort=title cursor from candidate snapshot title so a rename before hydration does not skip Zeta", async () => {
+    const raceOwner = await mk("art-sort-rename");
+    await pub(raceOwner, "Zeta");
+    const eclair = await pub(raceOwner, "Éclair");
+
+    const realDb = env.DB;
+    let sawCandidateQuery = false;
+    let renamed = false;
+    const racingDb = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            const stmt = target.prepare(query);
+            const isCandidate =
+              query.includes(`"artifacts"."id"`) &&
+              query.includes(`"artifacts"."title"`) &&
+              !query.includes(" in (");
+            const isHydrate =
+              sawCandidateQuery && !renamed && query.includes(" in (");
+            if (isCandidate) sawCandidateQuery = true;
+            if (!isHydrate) return stmt;
+            return new Proxy(stmt, {
+              get(sTarget, sProp) {
+                const v = Reflect.get(sTarget, sProp, sTarget);
+                if (sProp === "bind") {
+                  return (...args: unknown[]) => {
+                    const bound = sTarget.bind(...args);
+                    return new Proxy(bound, {
+                      get(bTarget, bProp) {
+                        const bv = Reflect.get(bTarget, bProp, bTarget);
+                        if (bProp === "all" || bProp === "raw") {
+                          return async (...callArgs: unknown[]) => {
+                            if (!renamed) {
+                              renamed = true;
+                              await realDb
+                                .prepare(
+                                  "UPDATE artifacts SET title = ? WHERE id = ?",
+                                )
+                                .bind("Zulu", eclair.id)
+                                .run();
+                            }
+                            return (
+                              bv as (...a: unknown[]) => Promise<unknown>
+                            ).apply(bTarget, callArgs);
+                          };
+                        }
+                        return typeof bv === "function" ? bv.bind(bTarget) : bv;
+                      },
+                    });
+                  };
+                }
+                return typeof v === "function" ? v.bind(sTarget) : v;
+              },
+            });
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const racingEnv = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "DB") return racingDb;
+        return Reflect.get(target, prop, target);
+      },
+    });
+
+    const page1 = await listArtifacts(
+      racingEnv,
+      {
+        kind: "user",
+        user: raceOwner.member,
+      },
+      {
+        scope: "mine",
+        limit: 1,
+        sort: "title",
+        archived: false,
+        includeDeleted: false,
+      },
+    );
+
+    expect(renamed).toBe(true);
+    expect(page1.items.map((a) => ({ id: a.id, title: a.title }))).toEqual([
+      { id: eclair.id, title: "Zulu" },
+    ]);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = await items(
+      raceOwner,
+      `scope=mine&limit=1&sort=title&cursor=${encodeURIComponent(page1.nextCursor ?? "")}`,
+    );
+    expect(page2.items.map((a) => a.title)).toEqual(["Zeta"]);
+    expect(page2.nextCursor).toBeTruthy();
+
+    const page3 = await items(
+      raceOwner,
+      `scope=mine&limit=1&sort=title&cursor=${encodeURIComponent(page2.nextCursor ?? "")}`,
+    );
+    expect(page3.items.map((a) => a.title)).toEqual(["Zulu"]);
+    expect(page3.nextCursor).toBeNull();
   });
 });

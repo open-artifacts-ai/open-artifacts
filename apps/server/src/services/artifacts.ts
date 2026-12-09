@@ -1,6 +1,5 @@
 import {
   allocateVersion,
-  encodeListCursor,
   listSortSpec,
   listWhereConditions,
   PIN_CHAT,
@@ -2084,7 +2083,7 @@ export async function list(
   const hides = hidesAgents(caller);
   let ownerLookups = 0;
   let scanCursor = q.cursor;
-  await runListBatches(
+  const cursorFor = await runListBatches(
     env,
     caller,
     q,
@@ -2098,7 +2097,7 @@ export async function list(
         slidesEnabled: slidesOn,
         ids,
       }),
-    async (rawBatch, moreInSql, round) => {
+    async (rawBatch, moreInSql, round, encodeCursor) => {
       if (!isAgentScan) {
         const page = rawBatch.slice(0, q.limit);
         const last = page[page.length - 1];
@@ -2118,8 +2117,7 @@ export async function list(
             lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
           });
         }
-        nextCursor =
-          moreInSql && last ? encodeListCursor(q.sort, last.a) : null;
+        nextCursor = moreInSql && last ? encodeCursor(last.a) : null;
         return { stop: true };
       }
 
@@ -2171,19 +2169,19 @@ export async function list(
           entries.push({ row: r, level: r.level, lastAgent: la });
         } else {
           const lastMatch = entries[entries.length - 1];
-          if (lastMatch) nextCursor = encodeListCursor(q.sort, lastMatch.row.a);
+          if (lastMatch) nextCursor = encodeCursor(lastMatch.row.a);
           return { stop: true };
         }
       }
       const batchLast = batch[batch.length - 1];
       if (budgetCut) {
         nextCursor = batchLast
-          ? encodeListCursor(q.sort, batchLast.a)
+          ? encodeCursor(batchLast.a)
           : (scanCursor ?? null);
         return { stop: true };
       }
       if (!moreInSql || !batchLast) return { stop: true };
-      scanCursor = encodeListCursor(q.sort, batchLast.a);
+      scanCursor = encodeCursor(batchLast.a);
       if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
       return { stop: false, nextCursor: scanCursor };
     },
@@ -2263,7 +2261,7 @@ export async function list(
         items: kept,
         nextCursor: trimmed
           ? lastKept
-            ? encodeListCursor(q.sort, lastKept)
+            ? cursorFor(lastKept)
             : null
           : nextCursor,
       };

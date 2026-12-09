@@ -250,13 +250,14 @@ export async function runListBatches<T extends { a: { id: string } }>(
     rows: T[],
     moreInSql: boolean,
     round: number,
+    cursorFor: (row: ListCursorRow) => string,
   ) => Promise<{ stop: boolean; nextCursor?: string }>,
   opts?: {
     excludeMemory?: boolean;
     maxRounds?: number;
     batchLimit?: number;
   },
-): Promise<void> {
+): Promise<(row: ListCursorRow) => string> {
   const maxRounds = opts?.maxRounds ?? 1;
   const batchLimit = opts?.batchLimit ?? q.limit;
 
@@ -273,20 +274,27 @@ export async function runListBatches<T extends { a: { id: string } }>(
       ? candidates.filter((r) => compareTitleCursor(r, after) > 0)
       : candidates;
     filtered.sort(compareTitleCursor);
-    const orderedIds = filtered.map((r) => r.id);
+    const candidateTitleById = new Map<string, string>(
+      filtered.map((r) => [r.id, r.title]),
+    );
+    const cursorFor = (row: ListCursorRow) =>
+      encodeListCursor("title", {
+        ...row,
+        title: candidateTitleById.get(row.id) ?? row.title,
+      });
 
     let offset = 0;
     for (let round = 0; round < maxRounds; round++) {
-      const slice = orderedIds.slice(offset, offset + batchLimit);
+      const slice = filtered.slice(offset, offset + batchLimit);
       offset += slice.length;
-      const moreInSql = offset < orderedIds.length;
+      const moreInSql = offset < filtered.length;
       if (slice.length === 0) {
-        await onBatch([], false, round);
+        await onBatch([], false, round, cursorFor);
         break;
       }
       const hydrated: T[] = [];
       for (let i = 0; i < slice.length; i += TITLE_HYDRATE_CHUNK) {
-        const chunk = slice.slice(i, i + TITLE_HYDRATE_CHUNK);
+        const chunk = slice.slice(i, i + TITLE_HYDRATE_CHUNK).map((r) => r.id);
         const rows = await runQuery(
           { ...q, cursor: undefined, limit: chunk.length },
           chunk,
@@ -295,14 +303,15 @@ export async function runListBatches<T extends { a: { id: string } }>(
       }
       const byId = new Map(hydrated.map((r) => [r.a.id, r]));
       const ordered = slice
-        .map((id) => byId.get(id))
+        .map((c) => byId.get(c.id))
         .filter((r): r is T => r !== undefined);
-      const { stop } = await onBatch(ordered, moreInSql, round);
+      const { stop } = await onBatch(ordered, moreInSql, round, cursorFor);
       if (stop || !moreInSql) break;
     }
-    return;
+    return cursorFor;
   }
 
+  const cursorFor = (row: ListCursorRow) => encodeListCursor(q.sort, row);
   let scanCursor = q.cursor;
   for (let round = 0; round < maxRounds; round++) {
     const raw = await runQuery({
@@ -312,8 +321,14 @@ export async function runListBatches<T extends { a: { id: string } }>(
     });
     const moreInSql = raw.length > batchLimit;
     const batch = moreInSql ? raw.slice(0, batchLimit) : raw;
-    const { stop, nextCursor } = await onBatch(batch, moreInSql, round);
+    const { stop, nextCursor } = await onBatch(
+      batch,
+      moreInSql,
+      round,
+      cursorFor,
+    );
     if (stop || !moreInSql) break;
     scanCursor = nextCursor;
   }
+  return cursorFor;
 }

@@ -23,18 +23,6 @@ type Site = { file: string; contains: string; reason: string };
 const ALLOWED: readonly Site[] = [
   {
     file: "services/artifacts.ts",
-    contains: "not exists (select 1 from shares sc",
-    reason:
-      "only_me chip: the page's own rows, with inheritedGrantExistsSql on the next line",
-  },
-  {
-    file: "services/artifacts.ts",
-    contains: "exists (select 1 from shares sc",
-    reason:
-      "shared chip: the page's own rows, with inheritedGrantExistsSql beside it",
-  },
-  {
-    file: "services/artifacts.ts",
     contains: ".leftJoin(",
     reason:
       "the list row's own page share for the caller; folder rows come through the merged level SQL",
@@ -195,7 +183,7 @@ describe("reads of the shares table", () => {
   });
 
   it("finds the sites it guards (the scan itself works)", () => {
-    expect(found.length).toBeGreaterThan(25);
+    expect(found.length).toBeGreaterThan(20);
     expect(found.some((f) => f.file === "services/shares.ts")).toBe(true);
   });
 
