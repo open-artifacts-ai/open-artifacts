@@ -18,6 +18,13 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
+  INLINE_EDIT_TAG,
+  INLINE_EDIT_USER_HEADER,
+  INLINE_EDIT_VERSION_HEADER,
+  InlineEditRoom,
+  type InlineEditRoomHost,
+} from "../src/inline-edit/room.js";
+import {
   createSealedFolder,
   createSealedPage,
 } from "../src/page-reads/index.js";
@@ -553,6 +560,10 @@ describe("inline edit live sync room (#4143 slice 3)", () => {
         const savedC = await sockC.waitFor("saved");
         expect(savedA.version).toBe(2);
         expect(savedA.coalesced).toBe(false);
+        expect(savedA.ackedSeqs).toEqual({
+          [helloA.editorKey]: [1],
+          [helloB.editorKey]: [1],
+        });
         expect(savedB.version).toBe(2);
         expect(savedC.version).toBe(2);
         expect(flushedA).toMatchObject({
@@ -743,6 +754,456 @@ describe("inline edit live sync room (#4143 slice 3)", () => {
       await deleteShare(env, ownerMember as never, id, editor.email);
       const closed = await sock.closed;
       expect(closed.code).toBe(4403);
+      await cleanupAlarm(id);
+    });
+  });
+
+  it("blocks room broadcasts and presence to a pending socket until access-change and touchPresence admission complete (Codex v1 #1)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    let nowMs = 10_000;
+    let accessChanged: number | null = null;
+    let resolvePresence!: (allowed: boolean) => void;
+    let presenceGate: Promise<boolean> | null = null;
+
+    const makeMockCtx = () =>
+      ({
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          let attachment: unknown = null;
+          Object.defineProperty(ws, "serializeAttachment", {
+            configurable: true,
+            value: (v: unknown) => {
+              attachment = structuredClone(v);
+            },
+          });
+          Object.defineProperty(ws, "deserializeAttachment", {
+            configurable: true,
+            value: () => attachment,
+          });
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      }) as unknown as DurableObjectState;
+
+    const host: InlineEditRoomHost = {
+      ctx: makeMockCtx(),
+      artifactId: () => "art-race-1",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => accessChanged,
+      touchPresence: async () => {
+        if (presenceGate) return presenceGate;
+        return true;
+      },
+      reportToIndex: async () => {},
+      persist: async () => {
+        throw new Error("not expected");
+      },
+    };
+
+    const room = new InlineEditRoom(host);
+
+    const makeUpgradeReq = (userId: string, name: string, initials: string) =>
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "1",
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId,
+            displayName: name,
+            initials,
+          }),
+        },
+      });
+
+    // 1. Admit Editor A cleanly.
+    const resA = await room.handleFetch(
+      makeUpgradeReq("u-a", "Alice Owner", "AO"),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    expect(resA.status).toBe(101);
+    const sockA = wrapSocket(
+      (resA as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const helloA = await sockA.waitFor("hello");
+    expect(helloA.editors).toHaveLength(1);
+    const serverWsA = accepted[0]?.ws;
+    expect(serverWsA).toBeDefined();
+
+    // 2. Editor B starts connecting, paused inside touchPresence.
+    presenceGate = new Promise<boolean>((resolve) => {
+      resolvePresence = resolve;
+    });
+    const fetchBPromise = room.handleFetch(
+      makeUpgradeReq("u-b", "Bob Revoked", "BR"),
+      "u:u-b",
+      "u-b",
+      nowMs,
+      true,
+    );
+    // Let handleFetch advance into `await touchPresence`.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // While B is pending admission, A broadcasts a live patch & focus!
+    await room.handleMessage(
+      serverWsA as WebSocket,
+      JSON.stringify({
+        type: "focus",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+      }),
+    );
+    await room.handleMessage(
+      serverWsA as WebSocket,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Secret A",
+        afterText: "Secret Draft B",
+        clientSeq: 1,
+      }),
+    );
+
+    // Deny B's presence check (revoked!).
+    resolvePresence(false);
+    const resB = await fetchBPromise;
+    expect(resB.status).toBe(101);
+    const sockB = wrapSocket(
+      (resB as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const closedB = await sockB.closed;
+    expect(closedB.code).toBe(4403);
+    // B MUST have received ZERO room frames (never leaked patch/focus/hello!).
+    expect(sockB.frames).toEqual([]);
+    // A MUST NEVER have seen B in any presence broadcast.
+    expect(sockA.frames.filter((f) => f.type === "presence")).toEqual([]);
+
+    // 3. Stale accessChangedAt check rejects BEFORE calling ctx.acceptWebSocket at all!
+    presenceGate = null;
+    accessChanged = nowMs;
+    const acceptedCountBefore = accepted.length;
+    const resC = await room.handleFetch(
+      makeUpgradeReq("u-c", "Carol Stale", "CS"),
+      "u:u-c",
+      "u-c",
+      nowMs,
+      true,
+    );
+    expect(resC.status).toBe(101);
+    expect(accepted.length).toBe(acceptedCountBefore);
+    const sockC = wrapSocket(
+      (resC as Response & { webSocket: WebSocket }).webSocket,
+    );
+    expect((await sockC.closed).code).toBe(4403);
+    expect(sockC.frames).toEqual([]);
+
+    // 4. Revocation via onSocketsClosed while touchPresence is in flight also rejects B2!
+    accessChanged = null;
+    nowMs += 60_000;
+    let resolveD!: (allowed: boolean) => void;
+    presenceGate = new Promise<boolean>((resolve) => {
+      resolveD = resolve;
+    });
+    const fetchDPromise = room.handleFetch(
+      makeUpgradeReq("u-d", "Dan MidAwait", "DM"),
+      "u:u-d",
+      "u-d",
+      nowMs,
+      true,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const serverWsD = accepted.at(-1)?.ws;
+    expect(serverWsD).toBeDefined();
+    room.onSocketsClosed([serverWsD as WebSocket]);
+    resolveD(true);
+    const resD = await fetchDPromise;
+    const sockD = wrapSocket(
+      (resD as Response & { webSocket: WebSocket }).webSocket,
+    );
+    expect((await sockD.closed).code).toBe(4403);
+    expect(sockD.frames).toEqual([]);
+    expect(
+      host.ctx.getWebSockets(INLINE_EDIT_TAG).length,
+    ).toBeGreaterThanOrEqual(1);
+    sockA.close();
+  });
+
+  it("keys dirty leaves by canonical locator so mismatched or colliding local leafIds across editors never corrupt or collide (Codex v1 #2)", async () => {
+    const id = await createArtifact("html");
+    await shareAllRoles(id);
+
+    await withFlagOn(async () => {
+      const sockA = await openRoom(id, owner.cookie);
+      const helloA = await sockA.waitFor("hello");
+      const sockB = await openRoom(id, editor.cookie);
+      const helloB = await sockB.waitFor("hello");
+      await sockA.waitFor("presence");
+
+      // Editor A edits h1 with leafId "leaf-0".
+      sockA.send({
+        type: "patch",
+        leafId: "leaf-0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Initial Title",
+        afterText: "Title Step 1",
+        clientSeq: 1,
+      });
+      await sockB.waitFor("patch");
+
+      // Editor B edits the SAME h1 using a completely different local leafId "leaf-42".
+      sockB.send({
+        type: "patch",
+        leafId: "leaf-42",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Title Step 1",
+        afterText: "Title Step 2",
+        clientSeq: 1,
+      });
+      await sockA.waitFor("patch");
+
+      // Editor B ALSO edits p1 using the SAME leafId "leaf-0" that Editor A used for h1!
+      sockB.send({
+        type: "patch",
+        leafId: "leaf-0",
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: "Initial body copy.",
+        afterText: "Body Step 1",
+        clientSeq: 2,
+      });
+      await sockA.waitFor("patch");
+
+      // Flush -> both h1 ("Title Step 2") and p1 ("Body Step 1") persist cleanly into v2!
+      sockA.send({ type: "flush", requestId: "fl-loc" });
+      const savedA = await sockA.waitFor("saved");
+      const flushedA = await sockA.waitFor("flushed");
+      expect(flushedA).toMatchObject({ ok: true, version: 2 });
+      expect(savedA.ackedSeqs).toEqual({
+        [helloA.editorKey]: [1],
+        [helloB.editorKey]: [1, 2],
+      });
+
+      const fileRes = await sendReq(
+        env,
+        R.versionFile(id, 2, "index.html"),
+        owner.cookie,
+      );
+      expect(fileRes.status).toBe(200);
+      const html = await fileRes.text();
+      expect(html).toContain('<h1 data-oa-id="h1">Title Step 2</h1>');
+      expect(html).toContain('<p data-oa-id="p1">Body Step 1</p>');
+
+      sockA.close();
+      sockB.close();
+      await Promise.all([sockA.closed, sockB.closed]);
+      await cleanupAlarm(id);
+    });
+  });
+
+  it("clears stale conflicted dirty leaves and conflict flag when last editor disconnects so reconnect/Reload latest starts cleanly (Codex v1 #4)", async () => {
+    const id = await createArtifact("html");
+
+    await withFlagOn(async () => {
+      const sock1 = await openRoom(id, owner.cookie);
+      await sock1.waitFor("hello");
+
+      // Create a dirty leaf in v1.
+      sock1.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Initial Title",
+        afterText: "Stale Conflicted Draft",
+        clientSeq: 1,
+      });
+      sock1.send({ type: "ping" });
+      await sock1.waitFor("pong");
+
+      // External agent publishes v2 -> room enters conflicted state with dirty leaf.
+      const agentPub = await sendReq(env, R.versions(id), ownerFullPat, {
+        method: "POST",
+        body: {
+          format: "html",
+          content: SAMPLE_HTML.replace("Initial Title", "Agent v2 Title"),
+        },
+      });
+      expect(agentPub.status).toBe(201);
+      const conflict = await sock1.waitFor("conflict");
+      expect(conflict.currentVersion).toBe(2);
+
+      // Last editor disconnects (e.g. clicks "Reload latest" or closes tab).
+      sock1.close(1000, "reload_latest");
+      await sock1.closed;
+
+      // Ensure DO webSocketClose settled.
+      const stub = runtimeStub(
+        env,
+        id,
+      ) as unknown as DurableObjectStub<ArtifactRuntime>;
+      await runInDurableObject(stub, async (_rt: ArtifactRuntime) => {});
+
+      // Reconnecting editor connects cleanly to v2: MUST get baseVersion=2,
+      // liveLeaves=[], and ZERO conflict frame!
+      const sock2 = await openRoom(id, owner.cookie);
+      const hello2 = await sock2.waitFor("hello");
+      expect(hello2.baseVersion).toBe(2);
+      expect(hello2.liveLeaves).toEqual([]);
+      sock2.send({ type: "ping" });
+      await sock2.waitFor("pong");
+      expect(sock2.frames.filter((f) => f.type === "conflict")).toEqual([]);
+
+      // New edits against v2 persist cleanly into v3!
+      sock2.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Agent v2 Title",
+        afterText: "Clean Post-Reload Title",
+        clientSeq: 1,
+      });
+      sock2.send({ type: "flush", requestId: "fl-after-reload" });
+      const saved = await sock2.waitFor("saved");
+      const flushed = await sock2.waitFor("flushed");
+      expect(saved.version).toBe(3);
+      expect(flushed).toMatchObject({ ok: true, version: 3 });
+
+      const v3Res = await sendReq(
+        env,
+        R.versionFile(id, 3, "index.html"),
+        owner.cookie,
+      );
+      expect(await v3Res.text()).toContain("Clean Post-Reload Title");
+
+      sock2.close();
+      await sock2.closed;
+      await cleanupAlarm(id);
+    });
+  });
+
+  it("chunks multi-block edits exceeding 128 KiB across sequential coalesced persists on explicit flush and last-editor disconnect (Codex v1 #5)", async () => {
+    const BLOCK_COUNT = 6;
+    const BLOCK_LEN = 14_000; // ~28 KiB per patch (before+after) -> ~168 KiB total > 128 KiB!
+    const initialBlocks = Array.from(
+      { length: BLOCK_COUNT },
+      (_, i) => `B${i}-${"a".repeat(BLOCK_LEN)}`,
+    );
+    const largeHtml = `<!DOCTYPE html>
+<html><body>
+${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")}
+</body></html>
+`;
+    const id = await createArtifact("html", largeHtml);
+
+    await withFlagOn(async () => {
+      // 1. Explicit flush with >128 KiB total pending patches across 6 blocks.
+      const sock = await openRoom(id, owner.cookie);
+      const hello = await sock.waitFor("hello");
+
+      const updatedBlocks1 = initialBlocks.map(
+        (_, i) => `U${i}-${"b".repeat(BLOCK_LEN)}`,
+      );
+      for (let i = 0; i < BLOCK_COUNT; i++) {
+        sock.send({
+          type: "patch",
+          leafId: `oa_id:p${i}:0`,
+          locator: { kind: "oa_id", oaId: `p${i}` },
+          beforeText: initialBlocks[i] as string,
+          afterText: updatedBlocks1[i] as string,
+          clientSeq: i + 1,
+        });
+      }
+      sock.send({ type: "flush", requestId: "fl-big" });
+      const flushed = await sock.waitFor("flushed");
+      expect(flushed).toMatchObject({
+        type: "flushed",
+        requestId: "fl-big",
+        ok: true,
+        version: 2,
+      });
+
+      // Multiple chunks were persisted sequentially, all coalesced into v2, acking every seq 1..6!
+      const savedFrames = sock.frames.filter(
+        (f): f is Extract<InlineEditServerMessage, { type: "saved" }> =>
+          f.type === "saved",
+      );
+      expect(savedFrames.length).toBeGreaterThanOrEqual(2);
+      const allAcked = savedFrames
+        .flatMap((f) => f.ackedSeqs?.[hello.editorKey] ?? [])
+        .sort((a, b) => a - b);
+      expect(allAcked).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(sock.frames.filter((f) => f.type === "error")).toEqual([]);
+
+      const v2Res = await sendReq(
+        env,
+        R.versionFile(id, 2, "index.html"),
+        owner.cookie,
+      );
+      const v2Text = await v2Res.text();
+      for (let i = 0; i < BLOCK_COUNT; i++) {
+        expect(v2Text).toContain(
+          `<p data-oa-id="p${i}">${updatedBlocks1[i]}</p>`,
+        );
+      }
+
+      // 2. Last-editor disconnect with another >128 KiB batch also persists cleanly without getting stuck!
+      const updatedBlocks2 = initialBlocks.map(
+        (_, i) => `D${i}-${"c".repeat(BLOCK_LEN)}`,
+      );
+      for (let i = 0; i < BLOCK_COUNT; i++) {
+        sock.send({
+          type: "patch",
+          leafId: `oa_id:p${i}:0`,
+          locator: { kind: "oa_id", oaId: `p${i}` },
+          beforeText: updatedBlocks1[i] as string,
+          afterText: updatedBlocks2[i] as string,
+          clientSeq: BLOCK_COUNT + i + 1,
+        });
+      }
+      sock.send({ type: "ping" });
+      await sock.waitFor("pong");
+      sock.close(1000, "disconnect_big");
+      await sock.closed;
+
+      const stub = runtimeStub(
+        env,
+        id,
+      ) as unknown as DurableObjectStub<ArtifactRuntime>;
+      await runInDurableObject(stub, async (_rt: ArtifactRuntime, state) => {
+        // Ensure dirty leaves were completely flushed and cleared!
+        expect(state.storage.kv.get("ie:leaves")).toBeUndefined();
+      });
+
+      const v2AfterRes = await sendReq(
+        env,
+        R.versionFile(id, 2, "index.html"),
+        owner.cookie,
+      );
+      const v2AfterText = await v2AfterRes.text();
+      for (let i = 0; i < BLOCK_COUNT; i++) {
+        expect(v2AfterText).toContain(
+          `<p data-oa-id="p${i}">${updatedBlocks2[i]}</p>`,
+        );
+      }
       await cleanupAlarm(id);
     });
   });

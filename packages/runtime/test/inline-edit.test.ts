@@ -820,7 +820,7 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     );
     expect(focusOn).toMatchObject({
       type: "inlineEdit.focus",
-      leafId: "leaf-0",
+      leafId: "oa_id:h1:0",
       locator: { kind: "oa_id", oaId: "h1" },
     });
 
@@ -920,5 +920,80 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       "https://evil.example.com",
     );
     expect(p.textContent).toBe("Remote Updated Paragraph + Local");
+  });
+
+  it("assigns deterministic canonical leafIds across re-activations and matches remote edits/focus by canonical locator even when leafId is mismatched (Codex v1 #2)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Heading One</h1>
+        <p data-oa-id="p1">Paragraph One</p>
+      </main>
+    `;
+    await bootRuntime("html");
+
+    // Activate -> deactivate -> re-activate (simulating different activation history).
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p1 = document.querySelector("p") as HTMLElement;
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const firstLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(firstLeafId).toBe("oa_id:h1:0");
+
+    await sendShell({ type: "inlineEdit.mode", active: false });
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const secondLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(secondLeafId).toBe(firstLeafId);
+
+    // Send a remote patch whose leafId collides with h1 ("oa_id:h1:0") while
+    // its locator targets p1 -> MUST update p1 and leave h1 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Updated Via Locator",
+      editorKey: "ed-peer",
+    });
+    expect(p1.textContent).toBe("Updated Via Locator");
+    expect(h1.textContent).toBe("Heading One");
+
+    // Send remote focus whose leafId collides with h1 while its locator targets p1 ->
+    // MUST highlight p1 and NOT h1!
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-peer",
+          displayName: "Peer Editor",
+          color: "#0d9488",
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p1.getAttribute("data-oa-inline-remote-focus")).toBe("ed-peer");
+    expect(h1.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+
+    // Unknown locator with a colliding leafId MUST NOT fall back to mutating h1!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "does-not-exist" },
+      afterText: "Should Not Clobber H1",
+      editorKey: "ed-peer",
+    });
+    expect(h1.textContent).toBe("Heading One");
   });
 });

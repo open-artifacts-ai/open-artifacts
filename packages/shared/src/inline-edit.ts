@@ -176,6 +176,47 @@ export type InlineEditMarkdownBlockLocator = z.infer<
 >;
 export type InlineEditLocator = z.infer<typeof InlineEditLocatorSchema>;
 
+/**
+ * Canonical deterministic key for an `InlineEditLocator`.
+ * Independent of per-iframe counters or activation history so multiple editors
+ * always resolve and coalesce the exact same block.
+ */
+export function inlineEditLocatorKey(locator: InlineEditLocator): string {
+  switch (locator.kind) {
+    case "oa_id":
+      return `oa_id:${locator.oaId}:${locator.occurrence ?? 0}`;
+    case "element_path":
+      return `element_path:${locator.path.replace(/\s*>\s*/g, " > ")}:${locator.occurrence ?? 0}`;
+    case "markdown_block":
+      return `markdown_block:${locator.line ?? ""}:${locator.blockKind ?? ""}:${locator.occurrence ?? 0}`;
+  }
+}
+
+/**
+ * Canonical key for keying dirty leaves in `InlineEditRoom` and client live-leaf caches.
+ * Uses `inlineEditLocatorKey(locator)` directly for unambiguous locators (`oa_id`,
+ * `element_path`, and line-addressed non-table-cell `markdown_block`) so two editors
+ * never collide or duplicate even with different iframe-local `leafId`s.
+ * For `table_cell` or line-less `markdown_block` (where distinct cells on one row can
+ * share the same locator when their text differs), appends the deterministic `leafId`
+ * when provided so sibling cells never overwrite one another.
+ */
+export function inlineEditRoomLeafKey(
+  locator: InlineEditLocator,
+  leafId?: string,
+): string {
+  const base = inlineEditLocatorKey(locator);
+  if (
+    locator.kind === "markdown_block" &&
+    (locator.blockKind === "table_cell" || locator.line === undefined) &&
+    leafId &&
+    leafId.length > 0
+  ) {
+    return `${base}:${leafId}`;
+  }
+  return base;
+}
+
 /** One atomic surgical leaf-text patch. */
 export const InlineEditPatchSchema = z.strictObject({
   locator: InlineEditLocatorSchema,
@@ -287,7 +328,10 @@ export const INLINE_EDIT_COLLAB_COLORS = [
   "#0891b2",
 ] as const;
 
-const leafIdSchema = z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars);
+const leafIdSchema = z
+  .string()
+  .min(1)
+  .max(INLINE_EDIT_LIMITS.maxPathChars + 64);
 const editorKeySchema = z.string().min(1).max(64);
 const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 
@@ -401,6 +445,15 @@ export const InlineEditServerMessageSchema = z.discriminatedUnion("type", [
     coalesced: z.boolean(),
     contentHash: z.string().min(1),
     editSessionId: InlineEditSessionIdSchema,
+    /** Per-editor clientSeq values actually persisted in this batch (keyed by editorKey). */
+    ackedSeqs: z
+      .record(
+        editorKeySchema,
+        z.array(z.number().int().min(0).max(1_000_000_000)),
+      )
+      .optional(),
+    /** True when additional dirty leaves remain queued in the room after this chunk saved. */
+    hasMoreDirty: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal("conflict"),

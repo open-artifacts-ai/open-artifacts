@@ -8,6 +8,7 @@ import {
   type InlineEditLocator,
   type InlineEditMarkdownBlockKind,
   type InlineEditRemoteFocusEntry,
+  inlineEditLocatorKey,
 } from "@oa/shared";
 import { isRuntimeStampedBlockId } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
@@ -466,9 +467,44 @@ interface LeafState {
   el: HTMLElement;
   leafId: string;
   locator: InlineEditLocator;
+  locatorKey: string;
   lastSentText: string;
   prevContentEditable: string | null;
   singleLine: boolean;
+}
+
+function tableCellColumnIndex(el: Element): number | null {
+  const row = el.parentElement;
+  if (row?.localName.toLowerCase() !== "tr") return null;
+  let col = 0;
+  for (let sib = row.firstElementChild; sib; sib = sib.nextElementSibling) {
+    if (sib === el) return col;
+    const tag = sib.localName.toLowerCase();
+    if (tag === "td" || tag === "th") col++;
+  }
+  return null;
+}
+
+function canonicalLeafId(
+  el: HTMLElement,
+  locator: InlineEditLocator,
+  baseKey: string,
+  seen: Set<string>,
+): string {
+  let id = baseKey;
+  if (locator.kind === "markdown_block" && locator.blockKind === "table_cell") {
+    const col = tableCellColumnIndex(el);
+    if (col !== null) {
+      id = `${baseKey}:c${col}`;
+    }
+  }
+  if (seen.has(id)) {
+    let idx = 1;
+    while (seen.has(`${id}:i${idx}`)) idx++;
+    id = `${id}:i${idx}`;
+  }
+  seen.add(id);
+  return id;
 }
 
 export interface InlineEditRuntime {
@@ -487,9 +523,9 @@ export function createInlineEdit(
   let active = false;
   let disposed = false;
   let plaintextSupported: boolean | null = null;
-  let nextLeafId = 0;
   const leaves = new Map<HTMLElement, LeafState>();
   const leavesById = new Map<string, LeafState>();
+  const leavesByLocatorKey = new Map<string, LeafState[]>();
   const protectedEls = new Set<Element>();
   const dirty = new Set<HTMLElement>();
   const oversizedLeaves = new Set<HTMLElement>();
@@ -674,38 +710,39 @@ export function createInlineEdit(
     remoteTagLayer = null;
   };
 
-  const locatorsEqual = (
-    a: InlineEditLocator,
-    b: InlineEditLocator,
-  ): boolean => {
-    if (a.kind !== b.kind) return false;
-    if (a.kind === "oa_id" && b.kind === "oa_id") {
-      return a.oaId === b.oaId && a.occurrence === b.occurrence;
-    }
-    if (a.kind === "element_path" && b.kind === "element_path") {
-      return a.path === b.path && a.occurrence === b.occurrence;
-    }
-    if (a.kind === "markdown_block" && b.kind === "markdown_block") {
-      return (
-        a.line === b.line &&
-        a.blockKind === b.blockKind &&
-        a.occurrence === b.occurrence
-      );
-    }
-    return false;
-  };
-
   const findLeaf = (
     leafId: string,
     locator?: InlineEditLocator | null,
   ): LeafState | undefined => {
-    const direct = leavesById.get(leafId);
-    if (direct) return direct;
-    if (!locator) return undefined;
-    for (const state of leaves.values()) {
-      if (locatorsEqual(state.locator, locator)) return state;
+    if (locator) {
+      const targetKey = inlineEditLocatorKey(locator);
+      const candidates = leavesByLocatorKey.get(targetKey);
+      if (candidates && candidates.length === 1) {
+        return candidates[0];
+      }
+      if (candidates && candidates.length > 1) {
+        return candidates.find((state) => state.leafId === leafId);
+      }
+      // For dynamically-disambiguated empty Markdown table-cell refills whose
+      // patch locator carries a transient occurrence index, allow matching by
+      // canonical leafId ONLY within the same table row & blockKind.
+      if (
+        locator.kind === "markdown_block" &&
+        locator.blockKind === "table_cell"
+      ) {
+        const byId = leavesById.get(leafId);
+        if (
+          byId &&
+          byId.locator.kind === "markdown_block" &&
+          byId.locator.blockKind === "table_cell" &&
+          byId.locator.line === locator.line
+        ) {
+          return byId;
+        }
+      }
+      return undefined;
     }
-    return undefined;
+    return leavesById.get(leafId);
   };
 
   const clearRemoteFocusDom = () => {
@@ -1149,6 +1186,7 @@ export function createInlineEdit(
       }
       leaves.clear();
       leavesById.clear();
+      leavesByLocatorKey.clear();
       for (const el of protectedEls) {
         el.removeEventListener("mouseenter", onProtectedEnter);
         el.removeEventListener("mouseleave", onProtectedLeave);
@@ -1184,6 +1222,7 @@ export function createInlineEdit(
         format,
         scriptMutated,
       });
+      const seenLeafIds = new Set<string>();
       for (const el of eligible) {
         const beforeText = normalizeNewlines(el.textContent ?? "");
         const locator = buildInlineEditLocator(
@@ -1192,6 +1231,8 @@ export function createInlineEdit(
           eligible,
           beforeText,
         );
+        const locatorKey = inlineEditLocatorKey(locator);
+        const leafId = canonicalLeafId(el, locator, locatorKey, seenLeafIds);
         const prevContentEditable = el.getAttribute("contenteditable");
         if (plaintextSupported === null) {
           plaintextSupported = supportsPlaintextOnly(el);
@@ -1206,14 +1247,21 @@ export function createInlineEdit(
           SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
         const leafState: LeafState = {
           el,
-          leafId: `leaf-${nextLeafId++}`,
+          leafId,
           locator,
+          locatorKey,
           lastSentText: beforeText,
           prevContentEditable,
           singleLine,
         };
         leaves.set(el, leafState);
         leavesById.set(leafState.leafId, leafState);
+        const bucket = leavesByLocatorKey.get(locatorKey);
+        if (bucket) {
+          bucket.push(leafState);
+        } else {
+          leavesByLocatorKey.set(locatorKey, [leafState]);
+        }
         el.addEventListener("input", onInput);
         el.addEventListener("focusin", onFocusIn);
         el.addEventListener("blur", onBlur);

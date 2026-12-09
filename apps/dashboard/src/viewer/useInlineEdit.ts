@@ -1,5 +1,6 @@
 import {
   type BridgeInlineEditPatch,
+  INLINE_EDIT_LIMITS,
   type InlineEditClientMessage,
   type InlineEditEditorPresence,
   type InlineEditLiveLeaf,
@@ -9,6 +10,7 @@ import {
   type InlineEditResult,
   InlineEditResultSchema,
   InlineEditServerMessageSchema,
+  inlineEditRoomLeafKey,
   R,
 } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,6 +29,14 @@ const WS_FLUSH_TIMEOUT_MS = 3_000;
 const WS_PING_INTERVAL_MS = 25_000;
 const WS_RECONNECT_BASE_MS = 1_000;
 const WS_RECONNECT_MAX_MS = 15_000;
+const utf8Encoder = new TextEncoder();
+
+function patchTextBytes(beforeText: string, afterText: string): number {
+  return (
+    utf8Encoder.encode(beforeText).byteLength +
+    utf8Encoder.encode(afterText).byteLength
+  );
+}
 
 function inlineEditWsUrl(path: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -145,47 +155,55 @@ function nextAnonKey(
  *   patches when `leafId` is absent (including same-row cells that both carry
  *   `occurrence: 0` for different `beforeText`).
  */
+function coalesceSingleInlinePatch(
+  target: Map<string, BridgeInlineEditPatch>,
+  patch: BridgeInlineEditPatch,
+): string {
+  let key = locatorKey(patch.locator, patch.leafId);
+  let existing: BridgeInlineEditPatch | undefined;
+  if (patch.leafId && patch.leafId.length > 0) {
+    existing = target.get(key);
+  } else if (
+    isWholeElementHtmlLocator(patch.locator) ||
+    isSingleLeafMarkdownLocator(patch.locator)
+  ) {
+    const baseKey =
+      patch.locator.kind === "markdown_block"
+        ? singleLeafMarkdownKey(patch.locator)
+        : key;
+    const chained = findChainingEntry(target, baseKey, patch.beforeText);
+    if (chained) {
+      key = chained.key;
+      existing = chained.entry;
+    } else if (!target.has(baseKey)) {
+      key = baseKey;
+    } else {
+      key = nextAnonKey(target, baseKey);
+    }
+  } else {
+    key = nextAnonKey(target, key);
+  }
+  const beforeText = existing ? existing.beforeText : patch.beforeText;
+  if (patch.afterText === beforeText) {
+    target.delete(key);
+  } else {
+    const leafId = existing?.leafId ?? patch.leafId;
+    target.set(key, {
+      ...(leafId ? { leafId } : {}),
+      locator: existing ? existing.locator : patch.locator,
+      beforeText,
+      afterText: patch.afterText,
+    });
+  }
+  return key;
+}
+
 export function coalesceInlinePatches(
   target: Map<string, BridgeInlineEditPatch>,
   incoming: readonly BridgeInlineEditPatch[],
 ): void {
   for (const patch of incoming) {
-    let key = locatorKey(patch.locator, patch.leafId);
-    let existing: BridgeInlineEditPatch | undefined;
-    if (patch.leafId && patch.leafId.length > 0) {
-      existing = target.get(key);
-    } else if (
-      isWholeElementHtmlLocator(patch.locator) ||
-      isSingleLeafMarkdownLocator(patch.locator)
-    ) {
-      const baseKey =
-        patch.locator.kind === "markdown_block"
-          ? singleLeafMarkdownKey(patch.locator)
-          : key;
-      const chained = findChainingEntry(target, baseKey, patch.beforeText);
-      if (chained) {
-        key = chained.key;
-        existing = chained.entry;
-      } else if (!target.has(baseKey)) {
-        key = baseKey;
-      } else {
-        key = nextAnonKey(target, baseKey);
-      }
-    } else {
-      key = nextAnonKey(target, key);
-    }
-    const beforeText = existing ? existing.beforeText : patch.beforeText;
-    if (patch.afterText === beforeText) {
-      target.delete(key);
-    } else {
-      const leafId = existing?.leafId ?? patch.leafId;
-      target.set(key, {
-        ...(leafId ? { leafId } : {}),
-        locator: existing ? existing.locator : patch.locator,
-        beforeText,
-        afterText: patch.afterText,
-      });
-    }
+    coalesceSingleInlinePatch(target, patch);
   }
 }
 
@@ -323,6 +341,10 @@ export function useInlineEdit({
   const sessionIdRef = useRef<string | null>(null);
   const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
   const pendingRef = useRef<Map<string, BridgeInlineEditPatch>>(new Map());
+  /** Per-pending-key history of WS-sent `{ seq, afterText }` for partial-ack reconciliation. */
+  const pendingWsHistoryRef = useRef<
+    Map<string, Array<{ seq: number; afterText: string }>>
+  >(new Map());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -484,6 +506,7 @@ export function useInlineEdit({
       clearTimeout(debounceTimerRef.current);
       teardownWs();
       pendingRef.current.clear();
+      pendingWsHistoryRef.current.clear();
       pendingLeafSeqRef.current.clear();
       editedInCurrentSessionRef.current = false;
       frameDirtyRef.current = false;
@@ -529,10 +552,30 @@ export function useInlineEdit({
       if (!sessionIdRef.current) {
         sessionIdRef.current = `ie-${newNonce()}`;
       }
-      const batch = Array.from(pendingRef.current.values());
+      // Take a prefix of pendingRef that fits within the server's 128 KiB /
+      // maxPatches single-request caps; remaining entries stay queued and are
+      // flushed sequentially once this save advances expectedVersion.
+      const batchEntries: Array<[string, BridgeInlineEditPatch]> = [];
+      let batchBytes = 0;
+      for (const entry of pendingRef.current.entries()) {
+        const [, patch] = entry;
+        const bytes = patchTextBytes(patch.beforeText, patch.afterText);
+        if (
+          batchEntries.length > 0 &&
+          (batchEntries.length >= INLINE_EDIT_LIMITS.maxPatches ||
+            batchBytes + bytes > INLINE_EDIT_LIMITS.maxRequestTextBytes)
+        ) {
+          break;
+        }
+        batchEntries.push(entry);
+        batchBytes += bytes;
+      }
+      const batch = batchEntries.map(([, patch]) => patch);
       const saveStartedSeq = frameEventSeqRef.current;
       const batchLeafSeqs = new Map<string, number>();
-      for (const p of batch) {
+      for (const [key, p] of batchEntries) {
+        pendingRef.current.delete(key);
+        pendingWsHistoryRef.current.delete(key);
         if (p.leafId) {
           batchLeafSeqs.set(
             p.leafId,
@@ -548,7 +591,6 @@ export function useInlineEdit({
           afterText,
         }),
       );
-      pendingRef.current = new Map();
       const expectedVersion =
         overrideExpectedVersion ?? expectedVersionRef.current;
       const editSessionId = sessionIdRef.current;
@@ -796,9 +838,15 @@ export function useInlineEdit({
         }
 
         if (msg.type === "patch") {
-          // Update cached live leaves so an iframe reload/resync keeps remote edits.
+          // Update cached live leaves keyed by canonical locator so an iframe
+          // reload/resync keeps remote edits without duplicating mismatched leafIds.
+          const incomingRoomKey = inlineEditRoomLeafKey(
+            msg.locator,
+            msg.leafId,
+          );
           const prevLeaves = liveLeavesRef.current.filter(
-            (l) => l.leafId !== msg.leafId,
+            (l) =>
+              inlineEditRoomLeafKey(l.locator, l.leafId) !== incomingRoomKey,
           );
           prevLeaves.push({
             leafId: msg.leafId,
@@ -828,14 +876,66 @@ export function useInlineEdit({
               : Math.max(sessionVersionRef.current, msg.version);
           sessionVersionRef.current = nextSessionVer;
           setSessionVersion(nextSessionVer);
-          liveLeavesRef.current = [];
-          pendingRef.current.clear();
-          pendingLeafSeqRef.current.clear();
+          if (!msg.hasMoreDirty) {
+            liveLeavesRef.current = [];
+          }
+
+          // Clear/rebase ONLY pending patches whose clientSeq was actually
+          // persisted in this batch; preserve newer or rate-limited unpersisted
+          // edits in pendingRef so HTTP fallback never silently drops them.
+          const selfKey = selfEditorKeyRef.current;
+          const myAcked = selfKey ? msg.ackedSeqs?.[selfKey] : undefined;
+          if (myAcked && myAcked.length > 0) {
+            const ackSet = new Set(myAcked);
+            for (const [key, history] of Array.from(
+              pendingWsHistoryRef.current.entries(),
+            )) {
+              let lastAckIdx = -1;
+              for (let i = history.length - 1; i >= 0; i--) {
+                const item = history[i];
+                if (item && ackSet.has(item.seq)) {
+                  lastAckIdx = i;
+                  break;
+                }
+              }
+              if (lastAckIdx === -1) continue;
+              const ackedItem = history[lastAckIdx];
+              if (!ackedItem) continue;
+              const remainingHistory = history.slice(lastAckIdx + 1);
+              const cur = pendingRef.current.get(key);
+              if (!cur) {
+                pendingWsHistoryRef.current.delete(key);
+                continue;
+              }
+              if (cur.afterText === ackedItem.afterText) {
+                pendingRef.current.delete(key);
+                pendingWsHistoryRef.current.delete(key);
+                if (cur.leafId) {
+                  pendingLeafSeqRef.current.delete(cur.leafId);
+                }
+              } else {
+                pendingRef.current.set(key, {
+                  ...cur,
+                  beforeText: ackedItem.afterText,
+                });
+                if (remainingHistory.length > 0) {
+                  pendingWsHistoryRef.current.set(key, remainingHistory);
+                } else {
+                  pendingWsHistoryRef.current.delete(key);
+                }
+              }
+            }
+          }
+
           const stillNewerConflict =
             errorRef.current?.kind === "conflict" &&
             errorRef.current.currentVersion !== undefined &&
             errorRef.current.currentVersion > msg.version;
-          if (!stillNewerConflict && frameLeafErrorsRef.current.size === 0) {
+          if (
+            !stillNewerConflict &&
+            frameLeafErrorsRef.current.size === 0 &&
+            pendingRef.current.size === 0
+          ) {
             setErrorSync(null);
           }
           onSavedRef.current?.({
@@ -911,6 +1011,7 @@ export function useInlineEdit({
         if (ev.code === 4403) {
           clearTimeout(debounceTimerRef.current);
           pendingRef.current.clear();
+          pendingWsHistoryRef.current.clear();
           pendingLeafSeqRef.current.clear();
           editedInCurrentSessionRef.current = false;
           frameDirtyRef.current = false;
@@ -974,11 +1075,16 @@ export function useInlineEdit({
       editedInCurrentSessionRef.current = true;
       frameDirtyRef.current = false;
       const patchSeq = ++frameEventSeqRef.current;
-      coalesceInlinePatches(pendingRef.current, patches);
+      const keyedPatches: Array<{ key: string; patch: BridgeInlineEditPatch }> =
+        [];
       let clearedCancelledError = false;
       for (const p of patches) {
+        const key = coalesceSingleInlinePatch(pendingRef.current, p);
+        keyedPatches.push({ key, patch: p });
+        if (!pendingRef.current.has(key)) {
+          pendingWsHistoryRef.current.delete(key);
+        }
         if (!p.leafId) continue;
-        const key = locatorKey(p.locator, p.leafId);
         if (pendingRef.current.has(key)) {
           pendingLeafSeqRef.current.set(p.leafId, patchSeq);
         } else {
@@ -1014,16 +1120,27 @@ export function useInlineEdit({
       // the room DO handles coalesced persistence on pause / Done / disconnect.
       if (wsReadyRef.current) {
         let allSent = true;
-        for (const p of patches) {
+        for (const { key, patch: p } of keyedPatches) {
           const leafId = p.leafId ?? locatorKey(p.locator);
+          const seq = ++clientSeqRef.current;
           const sent = sendWsMessage({
             type: "patch",
             leafId,
             locator: p.locator,
             beforeText: p.beforeText,
             afterText: p.afterText,
-            clientSeq: ++clientSeqRef.current,
+            clientSeq: seq,
           });
+          if (sent && pendingRef.current.has(key)) {
+            const history = pendingWsHistoryRef.current.get(key);
+            if (history) {
+              history.push({ seq, afterText: p.afterText });
+            } else {
+              pendingWsHistoryRef.current.set(key, [
+                { seq, afterText: p.afterText },
+              ]);
+            }
+          }
           if (!sent) allSent = false;
         }
         if (allSent) {
@@ -1171,6 +1288,7 @@ export function useInlineEdit({
       sessionVersionRef.current ?? 0,
     );
     pendingRef.current.clear();
+    pendingWsHistoryRef.current.clear();
     pendingLeafSeqRef.current.clear();
     editedInCurrentSessionRef.current = false;
     frameDirtyRef.current = false;
@@ -1207,8 +1325,6 @@ export function useInlineEdit({
       wsFlushWaitersRef.current.set(reqId, finish);
     });
     if (res.ok) {
-      pendingRef.current.clear();
-      pendingLeafSeqRef.current.clear();
       return true;
     }
     return false;
@@ -1247,11 +1363,12 @@ export function useInlineEdit({
       let ok: boolean;
       if (wsReadyRef.current && errorRef.current?.kind !== "conflict") {
         ok = await requestWsFlush();
+        const errAfterFlush = errorRef.current as InlineEditError | null;
         if (
-          !ok &&
           !unmountedRef.current &&
-          errorRef.current === null &&
-          pendingRef.current.size > 0
+          errAfterFlush?.kind !== "conflict" &&
+          pendingRef.current.size > 0 &&
+          (!ok || errAfterFlush === null || errorSourceRef.current === "api")
         ) {
           ok = await flushNow();
         }
@@ -1356,6 +1473,7 @@ export function useInlineEdit({
     debounceTimerRef.current = undefined;
     teardownWs();
     pendingRef.current.clear();
+    pendingWsHistoryRef.current.clear();
     pendingLeafSeqRef.current.clear();
     editedInCurrentSessionRef.current = false;
     frameDirtyRef.current = false;

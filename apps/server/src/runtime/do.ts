@@ -2410,7 +2410,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // already closed
       }
     }
-    this.inlineEditRoomState?.onSocketsClosed();
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(all);
+    }
     return all.length;
   }
 
@@ -2436,7 +2441,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // already closed
       }
     }
-    this.inlineEditRoomState?.onSocketsClosed();
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(socks);
+    }
     return socks.size;
   }
 
@@ -2459,7 +2469,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // already closed
       }
     }
-    this.inlineEditRoomState?.onSocketsClosed();
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(all);
+    }
     return all.length;
   }
 

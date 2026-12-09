@@ -231,7 +231,11 @@ export const COMMENT_THREADS_MAX = 500;
 /** #4143: frame-to-shell inline-edit patch with an optional unique leaf/cell discriminator for host coalescing. */
 export const BridgeInlineEditPatchSchema = z.strictObject({
   ...InlineEditPatchSchema.shape,
-  leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).optional(),
+  leafId: z
+    .string()
+    .min(1)
+    .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+    .optional(),
 });
 export type BridgeInlineEditPatch = z.infer<typeof BridgeInlineEditPatchSchema>;
 
@@ -520,14 +524,21 @@ export const ArtifactToShellSchema = z.union([
     type: z.literal("inlineEdit.error"),
     code: z.enum(["text_too_long"]),
     message: z.string().min(1).max(300),
-    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).optional(),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+      .optional(),
   }),
   /** #4143: clears a per-leaf frame-side validation error when the leaf reverts cleanly without emitting a patch. */
   z.strictObject({
     oa: z.literal(1),
     nonce,
     type: z.literal("inlineEdit.errorCleared"),
-    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64),
   }),
   /** #4143: immediate zero-debounce signal when the user starts editing a leaf inside the frame. */
   z.strictObject({
@@ -541,7 +552,11 @@ export const ArtifactToShellSchema = z.union([
     oa: z.literal(1),
     nonce,
     type: z.literal("inlineEdit.focus"),
-    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).nullable(),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64)
+      .nullable(),
     locator: InlineEditLocatorSchema.nullable().optional(),
   }),
 ]);
@@ -729,7 +744,10 @@ export const ShellToArtifactSchema = z.union([
   z.strictObject({
     oa: z.literal(1),
     type: z.literal("inlineEdit.remotePatch"),
-    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars),
+    leafId: z
+      .string()
+      .min(1)
+      .max(INLINE_EDIT_LIMITS.maxPathChars + 64),
     locator: InlineEditLocatorSchema,
     afterText: z
       .string()

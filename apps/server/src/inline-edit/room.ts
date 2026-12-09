@@ -1,6 +1,7 @@
 import {
   accessChangedCloseReason,
   INLINE_EDIT_COLLAB_COLORS,
+  INLINE_EDIT_LIMITS,
   INLINE_EDIT_ROOM_LIMITS,
   InlineEditClientMessageSchema,
   type InlineEditEditorPresence,
@@ -10,6 +11,7 @@ import {
   type InlineEditPatch,
   type InlineEditResult,
   type InlineEditServerMessage,
+  inlineEditRoomLeafKey,
   newId,
 } from "@oa/shared";
 import { ApiError } from "../http/errors.js";
@@ -60,6 +62,80 @@ interface StoredRoomState {
 
 interface StoredLiveLeaf extends InlineEditLiveLeaf {
   updatedByUserId: string;
+  /** Latest accepted clientSeq per editorKey reflected in this leaf's text. */
+  clientSeqs?: Record<string, number>;
+}
+
+function patchTextBytes(beforeText: string, afterText: string): number {
+  return (
+    encoder.encode(beforeText).byteLength + encoder.encode(afterText).byteLength
+  );
+}
+
+function totalDirtyBytes(leaves: Record<string, StoredLiveLeaf>): number {
+  let total = 0;
+  for (const leaf of Object.values(leaves)) {
+    if (leaf.text !== leaf.baseText) {
+      total += patchTextBytes(leaf.baseText, leaf.text);
+    }
+  }
+  return total;
+}
+
+function partitionDirtyBatches(
+  entries: readonly [string, StoredLiveLeaf][],
+): Array<Array<[string, StoredLiveLeaf]>> {
+  const chunks: Array<Array<[string, StoredLiveLeaf]>> = [];
+  let current: Array<[string, StoredLiveLeaf]> = [];
+  let currentBytes = 0;
+  for (const entry of entries) {
+    const [, leaf] = entry;
+    const entryBytes = patchTextBytes(leaf.baseText, leaf.text);
+    if (
+      current.length > 0 &&
+      (current.length >= INLINE_EDIT_LIMITS.maxPatches ||
+        currentBytes + entryBytes > INLINE_EDIT_LIMITS.maxRequestTextBytes)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(entry);
+    currentBytes += entryBytes;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function mergeClientSeqs(
+  target: Record<string, Set<number>>,
+  seqs?: Record<string, number>,
+): void {
+  if (!seqs) return;
+  for (const [editorKey, seq] of Object.entries(seqs)) {
+    let bucket = target[editorKey];
+    if (!bucket) {
+      bucket = new Set<number>();
+      target[editorKey] = bucket;
+    }
+    bucket.add(seq);
+  }
+}
+
+function serializeAckedSeqs(
+  map: Record<string, Set<number>>,
+): Record<string, number[]> | undefined {
+  const out: Record<string, number[]> = {};
+  let hasAny = false;
+  for (const [editorKey, set] of Object.entries(map)) {
+    if (set.size > 0) {
+      out[editorKey] = Array.from(set).sort((a, b) => a - b);
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
 }
 
 export interface InlineEditRoomHost {
@@ -146,6 +222,7 @@ function isInlineEditMeta(v: unknown): v is InlineEditSocketMeta {
 export class InlineEditRoom {
   private readonly host: InlineEditRoomHost;
   private readonly closedSockets = new WeakSet<WebSocket>();
+  private readonly pendingSockets = new WeakSet<WebSocket>();
   private readonly msgRate = new WeakMap<WebSocket, number[]>();
   private flushChain: Promise<void> = Promise.resolve();
   private internalFlushActive = false;
@@ -155,10 +232,26 @@ export class InlineEditRoom {
     this.host = host;
   }
 
+  private computeStaleRetry(changed: number): number {
+    return Math.min(
+      SKEW_MS + STALE_RETRY_MARGIN_MS,
+      Math.max(
+        STALE_RETRY_MARGIN_MS,
+        changed + SKEW_MS + STALE_RETRY_MARGIN_MS - this.host.now(),
+      ),
+    );
+  }
+
   private liveSockets(exclude?: WebSocket): WebSocket[] {
     const out: WebSocket[] = [];
     for (const ws of this.host.ctx.getWebSockets(INLINE_EDIT_TAG)) {
-      if (ws === exclude || this.closedSockets.has(ws)) continue;
+      if (
+        ws === exclude ||
+        this.closedSockets.has(ws) ||
+        this.pendingSockets.has(ws)
+      ) {
+        continue;
+      }
       out.push(ws);
     }
     return out;
@@ -280,59 +373,62 @@ export class InlineEditRoom {
       return new Response("Invalid editor profile", { status: 400 });
     }
 
-    const active = this.liveSockets();
-    if (active.length >= INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom) {
+    const initialActive = this.liveSockets();
+    if (initialActive.length >= INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom) {
       return new Response("Inline edit room is full", { status: 429 });
     }
     const actorTag = `ie:a:${actor}`;
-    const actorSockets = this.host.ctx
+    const initialActorSockets = this.host.ctx
       .getWebSockets(actorTag)
-      .filter((ws) => !this.closedSockets.has(ws));
-    if (actorSockets.length >= INLINE_EDIT_ROOM_LIMITS.maxSocketsPerEditor) {
+      .filter(
+        (ws) => !this.closedSockets.has(ws) && !this.pendingSockets.has(ws),
+      );
+    if (
+      initialActorSockets.length >= INLINE_EDIT_ROOM_LIMITS.maxSocketsPerEditor
+    ) {
       return new Response("Too many inline edit connections", { status: 429 });
     }
 
-    const activeMetas = active
-      .map((ws) => this.readMeta(ws))
-      .filter((m): m is InlineEditSocketMeta => m !== null);
-    const color = pickCollaboratorColor(user.userId, activeMetas);
-    const editorKey = `ed-${newId().slice(0, 12)}`;
-    const t = this.host.now();
-    const meta: InlineEditSocketMeta = {
-      kind: "ie",
-      t,
-      editorKey,
-      userId: user.userId,
-      displayName: user.displayName,
-      initials: user.initials,
-      color,
-      focusedLeafId: null,
-      focusedLocator: null,
-    };
+    // Check access-change watermark BEFORE accepting/tagging the socket into
+    // the DO so a stale upgrade never becomes visible to room broadcasts.
+    const changedBefore = this.host.accessChangedAt();
+    if (changedBefore !== null && authzAt <= changedBefore + SKEW_MS) {
+      const retry = this.computeStaleRetry(changedBefore);
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      try {
+        pair[1].close(4403, accessChangedCloseReason(retry));
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
 
+    // Accept the socket as pending (un-broadcastable, invisible to presence and
+    // liveSockets, and unable to send messages) so closeActor/closeSockets can
+    // still catch a revocation racing with touchPresence without leaking any
+    // room traffic before admission completes.
     const pair = new WebSocketPair();
+    this.pendingSockets.add(pair[1]);
     this.host.ctx.acceptWebSocket(pair[1], [
       INLINE_EDIT_TAG,
       actorTag,
       `a:${actor}`,
     ]);
-    pair[1].serializeAttachment(meta);
+    const t = this.host.now();
     await this.host.armAt(t + this.host.socketTtlMs);
 
     // Anti-race access revocation check (mirrors ArtifactRuntime /events).
-    const changed = this.host.accessChangedAt();
-    const stale = changed !== null && authzAt <= changed + SKEW_MS;
-    if (stale || !(await this.host.touchPresence(userId, authzAt))) {
+    const allowed = await this.host.touchPresence(userId, authzAt);
+    const changedAfter = this.host.accessChangedAt();
+    const staleAfter =
+      changedAfter !== null && authzAt <= changedAfter + SKEW_MS;
+    if (this.closedSockets.has(pair[1]) || staleAfter || !allowed) {
       const retry =
-        stale && changed !== null
-          ? Math.min(
-              SKEW_MS + STALE_RETRY_MARGIN_MS,
-              Math.max(
-                STALE_RETRY_MARGIN_MS,
-                changed + SKEW_MS + STALE_RETRY_MARGIN_MS - this.host.now(),
-              ),
-            )
+        staleAfter && changedAfter !== null
+          ? this.computeStaleRetry(changedAfter)
           : null;
+      this.pendingSockets.delete(pair[1]);
       this.closedSockets.add(pair[1]);
       try {
         pair[1].close(
@@ -345,11 +441,66 @@ export class InlineEditRoom {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
 
+    // Re-check room/actor caps against currently admitted sockets after awaits.
+    const active = this.liveSockets();
+    const actorSockets = this.host.ctx
+      .getWebSockets(actorTag)
+      .filter(
+        (ws) => !this.closedSockets.has(ws) && !this.pendingSockets.has(ws),
+      );
+    if (
+      active.length >= INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom ||
+      actorSockets.length >= INLINE_EDIT_ROOM_LIMITS.maxSocketsPerEditor
+    ) {
+      this.pendingSockets.delete(pair[1]);
+      this.closedSockets.add(pair[1]);
+      try {
+        pair[1].close(1013, "Inline edit room is full");
+      } catch {
+        // already closed
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+
+    // Admission checks passed: atomically attach metadata and join broadcasts.
+    const activeMetas = active
+      .map((ws) => this.readMeta(ws))
+      .filter((m): m is InlineEditSocketMeta => m !== null);
+    const color = pickCollaboratorColor(user.userId, activeMetas);
+    const editorKey = `ed-${newId().slice(0, 12)}`;
+    const meta: InlineEditSocketMeta = {
+      kind: "ie",
+      t,
+      editorKey,
+      userId: user.userId,
+      displayName: user.displayName,
+      initials: user.initials,
+      color,
+      focusedLeafId: null,
+      focusedLocator: null,
+    };
+    pair[1].serializeAttachment(meta);
+    this.pendingSockets.delete(pair[1]);
+
     // Initialize or reconcile room state for this live editing session.
+    // When connecting to an empty room that had a stale conflict or older
+    // baseVersion (e.g. after "Reload latest" / "Keep my edits" / crash),
+    // clear stale dirty leaves so the new session starts cleanly from latest.
     let room = this.loadRoomState();
-    const leaves = this.loadLiveLeaves();
-    const hasDirty = Object.keys(leaves).length > 0;
-    if (!room || (active.length === 0 && !hasDirty)) {
+    let leaves = this.loadLiveLeaves();
+    let hasDirty = Object.keys(leaves).length > 0;
+    if (
+      !room ||
+      (active.length === 0 &&
+        (!hasDirty ||
+          room.conflictVersion !== null ||
+          connectVersion > room.baseVersion))
+    ) {
+      if (hasDirty) {
+        leaves = {};
+        hasDirty = false;
+        this.saveLiveLeaves(leaves);
+      }
       room = {
         baseVersion: connectVersion,
         editSessionId: `ie-${newId()}`,
@@ -408,7 +559,7 @@ export class InlineEditRoom {
 
   /** Handles an incoming client WebSocket frame on an `ie`-tagged socket. */
   async handleMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (this.closedSockets.has(ws)) return;
+    if (this.closedSockets.has(ws) || this.pendingSockets.has(ws)) return;
     const meta = this.readMeta(ws);
     if (!meta) {
       try {
@@ -500,8 +651,47 @@ export class InlineEditRoom {
     }
 
     if (msg.type === "patch") {
-      const leaves = this.loadLiveLeaves();
-      const existing = leaves[msg.leafId];
+      if (
+        patchTextBytes(msg.beforeText, msg.afterText) >
+        INLINE_EDIT_LIMITS.maxRequestTextBytes
+      ) {
+        this.send(ws, {
+          type: "error",
+          code: "too_large",
+          message: "Edit payload exceeds size limit.",
+        });
+        return;
+      }
+
+      const key = inlineEditRoomLeafKey(msg.locator, msg.leafId);
+      let leaves = this.loadLiveLeaves();
+      let existing = leaves[key];
+
+      // If coalescing this leaf with an earlier dirty baseText would exceed the
+      // 128 KiB single-request text limit (e.g. multibyte UTF-8), flush first.
+      if (
+        existing &&
+        patchTextBytes(existing.baseText, msg.afterText) >
+          INLINE_EDIT_LIMITS.maxRequestTextBytes
+      ) {
+        const preFlush = await this.flushPendingSerialized(
+          "size_limit",
+          meta.userId,
+        );
+        if (!preFlush.ok) {
+          this.send(ws, {
+            type: "error",
+            code: "too_large",
+            message:
+              preFlush.error ??
+              "Edit payload exceeds size limit; couldn't flush earlier changes.",
+          });
+          return;
+        }
+        leaves = this.loadLiveLeaves();
+        existing = leaves[key];
+      }
+
       if (
         !existing &&
         Object.keys(leaves).length >= INLINE_EDIT_ROOM_LIMITS.maxLiveLeaves
@@ -517,25 +707,40 @@ export class InlineEditRoom {
 
       const baseText = existing ? existing.baseText : msg.beforeText;
       if (msg.afterText === baseText) {
-        delete leaves[msg.leafId];
+        delete leaves[key];
       } else {
-        leaves[msg.leafId] = {
+        const prevSeq = existing?.clientSeqs?.[meta.editorKey];
+        leaves[key] = {
           leafId: msg.leafId,
           locator: existing ? existing.locator : msg.locator,
           baseText,
           text: msg.afterText,
           updatedBy: meta.editorKey,
           updatedByUserId: meta.userId,
+          clientSeqs: {
+            ...(existing?.clientSeqs ?? {}),
+            [meta.editorKey]:
+              prevSeq !== undefined
+                ? Math.max(prevSeq, msg.clientSeq)
+                : msg.clientSeq,
+          },
         };
       }
       this.saveLiveLeaves(leaves);
 
       const room = this.loadRoomState();
       if (room) {
-        const hasPending = Object.keys(leaves).length > 0;
+        const leafCount = Object.keys(leaves).length;
+        const hasPending = leafCount > 0;
+        const exceedsSingleBatch =
+          hasPending &&
+          (leafCount >= INLINE_EDIT_LIMITS.maxPatches ||
+            totalDirtyBytes(leaves) >= INLINE_EDIT_LIMITS.maxRequestTextBytes);
         const due =
           hasPending && room.conflictVersion === null
-            ? this.host.now() + INLINE_EDIT_ROOM_LIMITS.flushDebounceMs
+            ? exceedsSingleBatch
+              ? this.host.now()
+              : this.host.now() + INLINE_EDIT_ROOM_LIMITS.flushDebounceMs
             : null;
         this.saveRoomState({
           ...room,
@@ -586,6 +791,15 @@ export class InlineEditRoom {
 
   /** Handles editor disconnect: updates presence and flushes pending edits if last editor left. */
   async handleClose(ws: WebSocket, code: number): Promise<void> {
+    if (this.pendingSockets.delete(ws)) {
+      this.closedSockets.add(ws);
+      try {
+        ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
+      } catch {
+        // already closed
+      }
+      return;
+    }
     if (this.closedSockets.has(ws)) return;
     this.closedSockets.add(ws);
     const meta = this.readMeta(ws);
@@ -619,35 +833,56 @@ export class InlineEditRoom {
       return;
     }
 
-    // Last editor left: flush any remaining coalesced edits cleanly.
+    // Last editor left: if the room was conflicted, discard stale conflicted
+    // state immediately so reconnecting editors (e.g. "Reload latest") start
+    // cleanly from the latest persisted artifact version.
     const leaves = this.loadLiveLeaves();
     const room = this.loadRoomState();
-    if (
-      Object.keys(leaves).length > 0 &&
-      room &&
-      room.conflictVersion === null
-    ) {
+    if (room && room.conflictVersion !== null) {
+      this.saveLiveLeaves({});
+      this.saveRoomState(null);
+      return;
+    }
+    if (Object.keys(leaves).length > 0 && room) {
       await this.flushPendingSerialized(
         "last_disconnect",
         meta?.userId ?? room.lastEditorUserId ?? undefined,
       );
     }
-    // Reset ephemeral room state once empty and fully flushed.
-    if (
-      this.liveSockets().length === 0 &&
-      Object.keys(this.loadLiveLeaves()).length === 0
-    ) {
-      this.saveRoomState(null);
+    // Reset ephemeral room state once empty and either fully flushed or conflicted.
+    if (this.liveSockets().length === 0) {
+      const afterRoom = this.loadRoomState();
+      const afterLeaves = this.loadLiveLeaves();
+      if (
+        Object.keys(afterLeaves).length === 0 ||
+        afterRoom?.conflictVersion !== null
+      ) {
+        this.saveLiveLeaves({});
+        this.saveRoomState(null);
+      }
     }
   }
 
   /** Called when ArtifactRuntime closes sockets due to access revocation. */
-  onSocketsClosed(): void {
+  onSocketsClosed(closed?: Iterable<WebSocket>): void {
+    if (closed) {
+      for (const ws of closed) {
+        this.pendingSockets.delete(ws);
+        this.closedSockets.add(ws);
+      }
+    }
     const remaining = this.liveSockets();
     if (remaining.length > 0) {
       this.broadcast({ type: "presence", editors: this.presenceSnapshot() });
-    } else if (Object.keys(this.loadLiveLeaves()).length === 0) {
-      this.saveRoomState(null);
+    } else {
+      const room = this.loadRoomState();
+      if (
+        Object.keys(this.loadLiveLeaves()).length === 0 ||
+        room?.conflictVersion !== null
+      ) {
+        this.saveLiveLeaves({});
+        this.saveRoomState(null);
+      }
     }
   }
 
@@ -693,7 +928,7 @@ export class InlineEditRoom {
 
   /** Serializes persistence flushes so alarm + Done + disconnect never race. */
   private flushPendingSerialized(
-    reason: "alarm" | "explicit" | "last_disconnect",
+    reason: "alarm" | "explicit" | "last_disconnect" | "size_limit",
     preferredUserId?: string,
   ): Promise<{ ok: boolean; version?: number; error?: string }> {
     let result: { ok: boolean; version?: number; error?: string } = {
@@ -707,13 +942,13 @@ export class InlineEditRoom {
   }
 
   private async flushPendingOnce(
-    reason: "alarm" | "explicit" | "last_disconnect",
+    reason: "alarm" | "explicit" | "last_disconnect" | "size_limit",
     preferredUserId?: string,
   ): Promise<{ ok: boolean; version?: number; error?: string }> {
     const room = this.loadRoomState();
     const leaves = this.loadLiveLeaves();
-    const entries = Object.values(leaves).filter(
-      (leaf) => leaf.text !== leaf.baseText,
+    const entries = Object.entries(leaves).filter(
+      ([, leaf]) => leaf.text !== leaf.baseText,
     );
     if (!room || entries.length === 0) {
       if (room && room.flushDueAt !== null) {
@@ -745,76 +980,116 @@ export class InlineEditRoom {
         : null) ??
       preferredUserId ??
       room.lastEditorUserId ??
-      entries[entries.length - 1]?.updatedByUserId ??
+      entries[entries.length - 1]?.[1].updatedByUserId ??
       null;
     if (!userId) {
       return { ok: false, error: "No authorized editor available to save." };
     }
 
-    const patches: InlineEditPatch[] = entries.map((leaf) => ({
-      locator: leaf.locator,
-      beforeText: leaf.baseText,
-      afterText: leaf.text,
-    }));
-    const snapshotByLeaf = new Map(
-      entries.map((leaf) => [leaf.leafId, leaf.text]),
-    );
+    const chunks = partitionDirtyBatches(entries);
+    let currentRoom = room;
+    let lastSavedVersion = room.baseVersion;
 
     this.internalFlushActive = true;
     try {
-      const saved = await this.host.persist(userId, {
-        editSessionId: room.editSessionId,
-        expectedVersion: room.baseVersion,
-        patches,
-      });
-      this.lastInternalSavedVersion = saved.version;
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+        const chunk = chunks[chunkIdx] as Array<[string, StoredLiveLeaf]>;
+        const patches: InlineEditPatch[] = chunk.map(([, leaf]) => ({
+          locator: leaf.locator,
+          beforeText: leaf.baseText,
+          afterText: leaf.text,
+        }));
+        const snapshotByKey = new Map(
+          chunk.map(([key, leaf]) => [
+            key,
+            {
+              text: leaf.text,
+              clientSeqs: { ...(leaf.clientSeqs ?? {}) },
+            },
+          ]),
+        );
 
-      // Reconcile liveLeaves with any newer keystrokes that arrived while persisting.
-      const currentLeaves = this.loadLiveLeaves();
-      let stillDirty = false;
-      for (const [leafId, flushedText] of snapshotByLeaf) {
-        const cur = currentLeaves[leafId];
-        if (!cur) continue;
-        if (cur.text === flushedText) {
-          delete currentLeaves[leafId];
-        } else {
-          currentLeaves[leafId] = { ...cur, baseText: flushedText };
-          stillDirty = true;
+        const saved = await this.host.persist(userId, {
+          editSessionId: currentRoom.editSessionId,
+          expectedVersion: currentRoom.baseVersion,
+          patches,
+        });
+        this.lastInternalSavedVersion = saved.version;
+        lastSavedVersion = saved.version;
+
+        // Reconcile liveLeaves with any newer keystrokes that arrived while persisting.
+        const currentLeaves = this.loadLiveLeaves();
+        const ackedByEditor: Record<string, Set<number>> = {};
+        let stillDirty = false;
+        for (const [key, snap] of snapshotByKey) {
+          mergeClientSeqs(ackedByEditor, snap.clientSeqs);
+          const cur = currentLeaves[key];
+          if (!cur) continue;
+          if (cur.text === snap.text) {
+            mergeClientSeqs(ackedByEditor, cur.clientSeqs);
+            delete currentLeaves[key];
+          } else {
+            let remainingSeqs: Record<string, number> | undefined;
+            if (cur.clientSeqs) {
+              for (const [edKey, seq] of Object.entries(cur.clientSeqs)) {
+                const flushedSeq = snap.clientSeqs[edKey];
+                if (flushedSeq === undefined || seq > flushedSeq) {
+                  if (!remainingSeqs) remainingSeqs = {};
+                  remainingSeqs[edKey] = seq;
+                }
+              }
+            }
+            currentLeaves[key] = {
+              ...cur,
+              baseText: snap.text,
+              ...(remainingSeqs ? { clientSeqs: remainingSeqs } : {}),
+            };
+            if (!remainingSeqs) {
+              delete currentLeaves[key].clientSeqs;
+            }
+            stillDirty = true;
+          }
         }
-      }
-      for (const cur of Object.values(currentLeaves)) {
-        if (cur.text !== cur.baseText) {
-          stillDirty = true;
-          break;
+        for (const cur of Object.values(currentLeaves)) {
+          if (cur.text !== cur.baseText) {
+            stillDirty = true;
+            break;
+          }
         }
+        this.saveLiveLeaves(currentLeaves);
+
+        const isLastChunk = chunkIdx + 1 >= chunks.length;
+        const nextFlushDue =
+          isLastChunk && stillDirty
+            ? this.host.now() + INLINE_EDIT_ROOM_LIMITS.flushDebounceMs
+            : null;
+        currentRoom = {
+          ...currentRoom,
+          baseVersion: saved.version,
+          sessionUserId: userId,
+          conflictVersion: null,
+          flushDueAt: nextFlushDue,
+        };
+        this.saveRoomState(currentRoom);
+        if (nextFlushDue !== null) {
+          await this.host.armAt(nextFlushDue);
+        }
+
+        const ackedSeqs = serializeAckedSeqs(ackedByEditor);
+        // Q1 silent auto-save: inform connected editors of the saved version silently (zero toasts).
+        this.broadcast({
+          type: "saved",
+          version: saved.version,
+          previousVersion: saved.previousVersion,
+          coalesced: saved.coalesced,
+          contentHash: saved.contentHash,
+          editSessionId: saved.editSessionId,
+          ...(ackedSeqs ? { ackedSeqs } : {}),
+          ...(stillDirty ? { hasMoreDirty: true } : {}),
+        });
       }
-      this.saveLiveLeaves(currentLeaves);
 
-      const nextFlushDue = stillDirty
-        ? this.host.now() + INLINE_EDIT_ROOM_LIMITS.flushDebounceMs
-        : null;
-      this.saveRoomState({
-        ...room,
-        baseVersion: saved.version,
-        sessionUserId: userId,
-        conflictVersion: null,
-        flushDueAt: nextFlushDue,
-      });
-      if (nextFlushDue !== null) {
-        await this.host.armAt(nextFlushDue);
-      }
-
-      // Q1 silent auto-save: inform connected editors of the saved version silently (zero toasts).
-      this.broadcast({
-        type: "saved",
-        version: saved.version,
-        previousVersion: saved.previousVersion,
-        coalesced: saved.coalesced,
-        contentHash: saved.contentHash,
-        editSessionId: saved.editSessionId,
-      });
-
-      return { ok: true, version: saved.version };
+      return { ok: true, version: lastSavedVersion };
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === "version_conflict" || err.code === "conflict") {
@@ -822,10 +1097,10 @@ export class InlineEditRoom {
             typeof (err.details as { currentVersion?: unknown } | undefined)
               ?.currentVersion === "number"
               ? (err.details as { currentVersion: number }).currentVersion
-              : room.baseVersion + 1;
+              : currentRoom.baseVersion + 1;
           const message = `Version v${cv} was published while you were editing. Your local edits are safe.`;
           this.saveRoomState({
-            ...room,
+            ...currentRoom,
             conflictVersion: cv,
             flushDueAt: null,
           });
@@ -861,7 +1136,7 @@ export class InlineEditRoom {
           return { ok: false, error: err.message };
         }
         const message = err.message || "Couldn't save your last edit.";
-        this.saveRoomState({ ...room, flushDueAt: null });
+        this.saveRoomState({ ...currentRoom, flushDueAt: null });
         this.broadcast({ type: "error", code: err.code, message });
         return { ok: false, error: message };
       }
@@ -871,7 +1146,7 @@ export class InlineEditRoom {
         reason,
       });
       const message = "Couldn't save your last edit. Keep typing or retry.";
-      this.saveRoomState({ ...room, flushDueAt: null });
+      this.saveRoomState({ ...currentRoom, flushDueAt: null });
       this.broadcast({ type: "error", code: "internal", message });
       return { ok: false, error: message };
     } finally {

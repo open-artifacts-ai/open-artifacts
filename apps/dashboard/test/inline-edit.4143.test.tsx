@@ -1689,6 +1689,7 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
         coalesced: false,
         contentHash: "a".repeat(64),
         editSessionId: "ie-room-sess-1",
+        ackedSeqs: { "ed-lu": [1] },
       });
     });
     expect(apiRef.sessionVersion).toBe(3);
@@ -1718,5 +1719,277 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     });
     expect(apiRef.active).toBe(false);
     expect(setInlineEditMode).toHaveBeenCalledWith(false);
+  });
+
+  it("preserves newer and rate-limited unpersisted edits on partial-ack saved and rebases same-leaf deltas for HTTP fallback (Codex v1 #3)", async () => {
+    class MockLiveWs {
+      static OPEN = 1;
+      static CLOSED = 3;
+      readyState = 0;
+      sent: string[] = [];
+      onopen: ((ev: Event) => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onclose: ((ev: CloseEvent) => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = MockLiveWs.CLOSED;
+        this.onclose?.({ code, reason } as CloseEvent);
+      }
+      emitOpen() {
+        this.readyState = MockLiveWs.OPEN;
+        this.onopen?.(new Event("open"));
+      }
+      emitServer(msg: Record<string, unknown>) {
+        this.onmessage?.({ data: JSON.stringify(msg) } as MessageEvent);
+      }
+    }
+
+    const httpRequests: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    let httpVer = 3;
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        httpRequests.push(body);
+        httpVer += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: httpVer,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "b".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const sockets: MockLiveWs[] = [];
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+      applyInlineEditRemotePatch: vi.fn(),
+      setInlineEditRemoteFocus: vi.fn(),
+    } as never;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 10,
+        createWebSocket: (url) => {
+          const s = new MockLiveWs(url);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      });
+      apiRef = ie;
+      return null;
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    act(() => {
+      sockets[0]?.emitOpen();
+      sockets[0]?.emitServer({
+        type: "hello",
+        editorKey: "ed-lu",
+        baseVersion: 2,
+        editSessionId: "ie-ack-test-1",
+        editors: [
+          {
+            editorKey: "ed-lu",
+            userId: "u-lu",
+            displayName: "Leo Urbina",
+            initials: "LU",
+            color: "#0d9488",
+            focusedLeafId: null,
+            focusedLocator: null,
+          },
+        ],
+        liveLeaves: [],
+      });
+    });
+
+    // 1. Edit h1 ("Old H1" -> "H1 Step 1", seq 1), then edit h1 again ("H1 Step 1" -> "H1 Step 2", seq 2),
+    //    edit p1 ("Old P1" -> "P1 New", seq 3, e.g. newer/rate-limited), and edit p2 ("Old P2" -> "P2 Persisted", seq 4).
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "Old H1",
+          afterText: "H1 Step 1",
+        },
+      ]);
+      apiRef.onFramePatches([
+        {
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "H1 Step 1",
+          afterText: "H1 Step 2",
+        },
+        {
+          leafId: "oa_id:p1:0",
+          locator: { kind: "oa_id", oaId: "p1" },
+          beforeText: "Old P1",
+          afterText: "P1 New",
+        },
+        {
+          leafId: "oa_id:p2:0",
+          locator: { kind: "oa_id", oaId: "p2" },
+          beforeText: "Old P2",
+          afterText: "P2 Persisted",
+        },
+      ]);
+    });
+
+    // 2. Room broadcasts `saved` for ANOTHER editor first (does NOT ack any of ed-lu's seqs) ->
+    //    MUST NOT wipe ed-lu's pending edits!
+    act(() => {
+      sockets[0]?.emitServer({
+        type: "saved",
+        version: 3,
+        previousVersion: 2,
+        coalesced: false,
+        contentHash: "a".repeat(64),
+        editSessionId: "ie-ack-test-1",
+        ackedSeqs: { "ed-other": [1] },
+      });
+    });
+
+    // 3. Room broadcasts partial-ack `saved` for ed-lu acknowledging ONLY seq 1 (h1 Step 1) and seq 4 (p2),
+    //    while seq 2 (h1 Step 2) and seq 3 (p1, rate-limited/in-flight) were NOT persisted!
+    act(() => {
+      sockets[0]?.emitServer({
+        type: "saved",
+        version: 3,
+        previousVersion: 3,
+        coalesced: true,
+        contentHash: "c".repeat(64),
+        editSessionId: "ie-ack-test-1",
+        ackedSeqs: { "ed-lu": [1, 4] },
+      });
+    });
+
+    // 4. WebSocket drops -> HTTP fallback MUST run against expectedVersion: 3 and send:
+    //    - h1 rebased to { beforeText: "H1 Step 1", afterText: "H1 Step 2" }
+    //    - p1 intact as { beforeText: "Old P1", afterText: "P1 New" }
+    //    - NOT p2 (already persisted in seq 4)!
+    act(() => {
+      sockets[0]?.close(1006, "network_drop");
+    });
+
+    await waitFor(() => expect(httpRequests).toHaveLength(1));
+    expect(httpRequests[0]?.expectedVersion).toBe(3);
+    expect(httpRequests[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "H1 Step 1",
+        afterText: "H1 Step 2",
+      },
+      {
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: "Old P1",
+        afterText: "P1 New",
+      },
+    ]);
+  });
+
+  it("chunks >128 KiB multi-block HTTP fallback edits sequentially without exceeding single-request text limits (Codex v1 #5)", async () => {
+    const httpRequests: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    let ver = 2;
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        httpRequests.push(body);
+        ver += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "d".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+    } as never;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 10,
+      });
+      apiRef = ie;
+      return null;
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // 6 blocks x 28 KiB (~168 KiB total > 128 KiB cap).
+    const chunkPatches = Array.from({ length: 6 }, (_, i) => ({
+      leafId: `oa_id:p${i}:0`,
+      locator: { kind: "oa_id" as const, oaId: `p${i}` },
+      beforeText: `B${i}-${"a".repeat(14_000)}`,
+      afterText: `U${i}-${"b".repeat(14_000)}`,
+    }));
+    act(() => {
+      apiRef.onFramePatches(chunkPatches);
+    });
+
+    await waitFor(() => expect(httpRequests.length).toBeGreaterThanOrEqual(2));
+    const totalSent = httpRequests.reduce(
+      (sum, req) => sum + req.patches.length,
+      0,
+    );
+    expect(totalSent).toBe(6);
+    for (const req of httpRequests) {
+      const bytes = req.patches.reduce(
+        (acc, p) => acc + p.beforeText.length + p.afterText.length,
+        0,
+      );
+      expect(bytes).toBeLessThanOrEqual(128 * 1024);
+    }
+    expect(httpRequests[0]?.expectedVersion).toBe(2);
+    expect(httpRequests[1]?.expectedVersion).toBe(3);
   });
 });
