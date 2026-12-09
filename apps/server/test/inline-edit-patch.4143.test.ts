@@ -1120,4 +1120,143 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
     }
     expect(elapsedMs).toBeLessThan(1000);
   });
+
+  it("protects inline code spans across \\\\| escaped pipes in GFM tables matching markdown-it (#4143 v3 #3)", () => {
+    const tableMd = [
+      "| Code | Note |",
+      "| ---- | ---- |",
+      "| `a \\\\| secret_code` | plain note |",
+      "| lead \\\\| `other_secret` | second note |",
+      "",
+    ].join("\n");
+
+    for (const needle of ["secret_code", "other_secret"]) {
+      const res = applyMarkdownInlinePatches(tableMd, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: needle,
+          afterText: "tampered",
+        },
+      ]);
+      expect(res.ok, needle).toBe(false);
+      if (!res.ok) {
+        expect(res.code, needle).toBe("rejected");
+        expect(res.reason, needle).toBe("forbidden_region");
+      }
+    }
+
+    // Plain cells in the same table rows remain cleanly editable.
+    const ok = applyMarkdownInlinePatches(tableMd, [
+      {
+        locator: { kind: "markdown_block", line: 3 },
+        beforeText: "plain note",
+        afterText: "updated note",
+      },
+    ]);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.content).toContain("| `a \\\\| secret_code` | updated note |");
+    }
+  });
+
+  it("rejects cross-line emphasis completion and multi-patch emphasis injection in enclosing blocks (#4143 v3 #4)", () => {
+    // Exact Codex repro: closing `*` opened on the preceding line.
+    const crossLineMd = "Hello *first\nsecond\n";
+    const crossRes = applyMarkdownInlinePatches(crossLineMd, [
+      {
+        locator: { kind: "markdown_block", line: 2 },
+        beforeText: "second",
+        afterText: "second*",
+      },
+    ]);
+    expect(crossRes.ok).toBe(false);
+    if (!crossRes.ok) {
+      expect(crossRes.code).toBe("rejected");
+      expect(crossRes.reason).toBe("unsafe_markup");
+    }
+
+    // Same cross-line emphasis inside a blockquote and deeply nested list item.
+    for (const md of [
+      "> Hello *first\n> second\n",
+      "- outer\n  - inner\n\n    Hello *first\n    second\n",
+      "Hello _first\nsecond\n",
+    ]) {
+      const closing = md.includes("_first") ? "second_" : "second*";
+      const res = applyMarkdownInlinePatches(md, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: "second",
+          afterText: closing,
+        },
+      ]);
+      expect(res.ok, md).toBe(false);
+      if (!res.ok) {
+        expect(res.code, md).toBe("rejected");
+        expect(res.reason, md).toBe("unsafe_markup");
+      }
+    }
+
+    // Multi-patch cooperative cross-line emphasis (`first` -> `*first` + `second` -> `second*`).
+    const multiRes = applyMarkdownInlinePatches("Hello first\nsecond\n", [
+      {
+        locator: { kind: "markdown_block", line: 1 },
+        beforeText: "first",
+        afterText: "*first",
+      },
+      {
+        locator: { kind: "markdown_block", line: 2 },
+        beforeText: "second",
+        afterText: "second*",
+      },
+    ]);
+    expect(multiRes.ok).toBe(false);
+    if (!multiRes.ok) {
+      expect(multiRes.code).toBe("rejected");
+      expect(multiRes.reason).toBe("unsafe_markup");
+    }
+
+    // Editing plain text inside an existing cross-line emphasis block remains allowed.
+    const existingEmOk = applyMarkdownInlinePatches("Hello *first\nsecond*\n", [
+      {
+        locator: { kind: "markdown_block", line: 2 },
+        beforeText: "second",
+        afterText: "updated",
+      },
+    ]);
+    expect(existingEmOk.ok).toBe(true);
+    if (existingEmOk.ok) {
+      expect(existingEmOk.content).toBe("Hello *first\nupdated*\n");
+    }
+  });
+
+  it("runs in strict linear O(N) time with thousands of `![` openers + links and many blocks (#4143 v3 #5)", () => {
+    const parts: string[] = [];
+    // N pending `![` image openers followed by N `[a](b)` links in one paragraph.
+    parts.push(
+      `${"![".repeat(4_000)}${"[a](https://example.com) ".repeat(2_000)}`,
+    );
+    // Thousands of alternating forbidden code blocks and editable paragraphs.
+    for (let i = 0; i < 1_500; i++) {
+      parts.push("```\nprotected\n```");
+      parts.push(`Editable paragraph ${i}.`);
+    }
+    parts.push("Final linear tail.");
+    const bigMd = `${parts.join("\n\n")}\n`;
+
+    const t0 = performance.now();
+    const res = applyMarkdownInlinePatches(bigMd, [
+      {
+        locator: { kind: "markdown_block" },
+        beforeText: "Final linear tail.",
+        afterText: "Patched linear tail.",
+      },
+    ]);
+    const elapsedMs = performance.now() - t0;
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.content).toContain("Patched linear tail.");
+    }
+    expect(elapsedMs).toBeLessThan(1500);
+  });
 });

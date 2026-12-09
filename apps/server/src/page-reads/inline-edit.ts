@@ -125,8 +125,12 @@ export interface SigningVersionSnapshot {
   files: SigningManifestFile[];
 }
 
+/** Max size allowed for non-streaming `arrayBuffer()` fallback if an R2 stub lacks `.body`. */
+const MAX_NON_STREAM_SIGNING_HASH_BYTES = 1_048_576; // 1 MiB
+
 async function hashR2Object(
   obj: R2ObjectBody,
+  expectedSize?: number,
 ): Promise<{ sha256: string; bytes: number }> {
   if (obj.body) {
     const sink = sha256Sink();
@@ -150,6 +154,24 @@ async function hashR2Object(
       reader.releaseLock();
     }
     return { sha256: await sink.hex(), bytes };
+  }
+  const hasObjSize = typeof obj.size === "number" && Number.isFinite(obj.size);
+  const hasExpectedSize =
+    typeof expectedSize === "number" && Number.isFinite(expectedSize);
+  const effectiveSize = hasObjSize
+    ? obj.size
+    : hasExpectedSize
+      ? expectedSize
+      : Number.POSITIVE_INFINITY;
+  if (
+    effectiveSize < 0 ||
+    effectiveSize > MAX_NON_STREAM_SIGNING_HASH_BYTES ||
+    (hasExpectedSize && expectedSize > MAX_NON_STREAM_SIGNING_HASH_BYTES)
+  ) {
+    throw new ApiError(
+      "too_large",
+      `Artifact version file (${Number.isFinite(effectiveSize) ? effectiveSize : "unknown"} bytes) cannot be hashed without a readable stream`,
+    );
   }
   const buf = new Uint8Array(await obj.arrayBuffer());
   return { sha256: await sha256Hex(buf), bytes: buf.byteLength };
@@ -207,7 +229,7 @@ export async function readVersionSnapshotForSigning(
     if (!obj) {
       throw new ApiError("not_found", "Artifact version file missing");
     }
-    const { sha256, bytes } = await hashR2Object(obj);
+    const { sha256, bytes } = await hashR2Object(obj, entry.size);
     files.push({ path: entry.path, sha256, bytes });
   }
 
@@ -795,9 +817,13 @@ export async function applyInlineEdit(
     }
 
     let coalescedVersion: number | undefined;
+    let confirmedCasMiss = false;
     try {
       const batch = await db.batch<{ version: number }>(coalesceStmts);
-      coalescedVersion = batch[0]?.results[0]?.version;
+      const first = batch[0];
+      coalescedVersion = first?.results?.[0]?.version;
+      confirmedCasMiss =
+        coalescedVersion === undefined && first?.meta?.changes === 0;
     } catch (e) {
       await enqueueUncertainNewKey();
       throw e;
@@ -829,12 +855,14 @@ export async function applyInlineEdit(
       };
     }
 
-    // Confirmed CAS miss (0 rows updated): `newKey` was never committed.
+    // Only treat the CAS miss as proven when there is NO returning row AND
+    // `meta.changes === 0`. If `meta.changes` is missing or non-zero, never
+    // delete `newKey` synchronously — enqueue it for deferred GC instead.
     // Check whether a concurrent save/publish changed current_version or
     // manifest (409 version_conflict), or whether ONLY a signature request
     // attached to the unchanged manifest (fall through to Path B reusing
-    // `newKey`). Always delete `newKey` in `finally` unless we cleanly fall
-    // through, so a failed conflict reread can never strand `newKey`.
+    // `newKey`). Always clean up or enqueue `newKey` in `finally` unless we
+    // cleanly fall through, so a failed conflict reread can never strand it.
     let fallthroughToPathB = false;
     try {
       const live = await db
@@ -867,7 +895,11 @@ export async function applyInlineEdit(
       fallthroughToPathB = true;
     } finally {
       if (!fallthroughToPathB) {
-        await cleanupNewKey();
+        if (confirmedCasMiss) {
+          await cleanupNewKey();
+        } else {
+          await enqueueUncertainNewKey();
+        }
       }
     }
   }
@@ -930,9 +962,12 @@ export async function applyInlineEdit(
   if (creator) stmts.push(creator);
 
   let newVersion: number | undefined;
+  let confirmedCasMiss = false;
   try {
     const res = await db.batch<{ current_version: number }>(stmts);
-    newVersion = res[0]?.results[0]?.current_version;
+    const first = res[0];
+    newVersion = first?.results?.[0]?.current_version;
+    confirmedCasMiss = newVersion === undefined && first?.meta?.changes === 0;
   } catch (e) {
     // Commit outcome is uncertain on any D1 batch error; never delete `newKey`
     // synchronously. Enqueue it for deferred GC (which checks `versions`).
@@ -953,10 +988,16 @@ export async function applyInlineEdit(
   }
 
   if (newVersion === undefined) {
-    // Proven CAS miss (0 rows updated): `newKey` was definitely never
-    // committed. Delete it BEFORE the conflict reread so a failed reread
-    // cannot strand it.
-    await cleanupNewKey();
+    if (confirmedCasMiss) {
+      // Proven CAS miss (0 rows updated and no RETURNING row): `newKey` was
+      // definitely never committed. Delete it BEFORE the conflict reread so a
+      // failed reread cannot strand it.
+      await cleanupNewKey();
+    } else {
+      // Ambiguous or non-zero `meta.changes` without a RETURNING row: never
+      // synchronously delete `newKey`; defer to reference-checked GC instead.
+      await enqueueUncertainNewKey();
+    }
     const row = await db
       .prepare(
         "select current_version as v from artifacts where id = ?1 and deleted_at is null",

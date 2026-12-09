@@ -940,11 +940,11 @@ function scanInlineProtectedRanges(
   let noMoreGt = false;
   let noMorePiEnd = false;
   let noMoreCdataEnd = false;
-  let bracketStack: Array<{
-    start: number;
-    openBracket: number;
-    isImage: boolean;
-  }> = [];
+  // Separate strictly-ascending stacks for `[` (link) and `![` (image) openers:
+  // deactivating earlier link openers on a matched link is O(1) (`linkStack.length = 0`)
+  // without scanning pending `![` image openers (CommonMark §6.3).
+  const linkStack: Array<{ start: number; openBracket: number }> = [];
+  const imageStack: Array<{ start: number; openBracket: number }> = [];
 
   let i = rangeStart;
   while (i < rangeEnd) {
@@ -1017,31 +1017,41 @@ function scanInlineProtectedRanges(
       continue;
     }
 
-    // Open image `![` or link `[` bracket onto the linear stack.
+    // Open image `![` or link `[` bracket onto its respective linear stack.
     if (
       ch === 33 /* ! */ &&
       i + 1 < rangeEnd &&
       text.charCodeAt(i + 1) === 91 /* [ */
     ) {
-      bracketStack.push({ start: i, openBracket: i + 1, isImage: true });
+      imageStack.push({ start: i, openBracket: i + 1 });
       i += 2;
       continue;
     }
     if (ch === 91 /* [ */) {
-      bracketStack.push({ start: i, openBracket: i, isImage: false });
+      linkStack.push({ start: i, openBracket: i });
       i++;
       continue;
     }
 
-    // Closing `]`: pop nearest opener in O(1) — zero rescanning of unmatched `[`.
-    if (ch === 93 /* ] */ && bracketStack.length > 0) {
-      const opener = bracketStack.pop() as (typeof bracketStack)[number];
+    // Closing `]`: pop nearest opener across `linkStack` and `imageStack` in O(1).
+    if (ch === 93 /* ] */ && (linkStack.length > 0 || imageStack.length > 0)) {
+      const topLink =
+        linkStack.length > 0 ? linkStack[linkStack.length - 1] : undefined;
+      const topImage =
+        imageStack.length > 0 ? imageStack[imageStack.length - 1] : undefined;
+      const isImage =
+        topImage !== undefined &&
+        (topLink === undefined || topImage.openBracket > topLink.openBracket);
+      const opener = (isImage ? imageStack.pop() : linkStack.pop()) as {
+        start: number;
+        openBracket: number;
+      };
       if (i + 1 < rangeEnd) {
         const nextCh = text.charCodeAt(i + 1);
         if (nextCh === 40 /* ( */) {
           const closeParen = findInlineLinkCloseParen(text, i + 1, rangeEnd);
           if (closeParen !== -1) {
-            if (opener.isImage) {
+            if (isImage) {
               out.push({ start: opener.start, end: closeParen + 1 });
             } else {
               out.push({
@@ -1050,7 +1060,7 @@ function scanInlineProtectedRanges(
               });
               out.push({ start: i, end: closeParen + 1 });
               // CommonMark §6.3: links cannot contain other links; images can.
-              bracketStack = bracketStack.filter((b) => b.isImage);
+              linkStack.length = 0;
             }
             i = closeParen + 1;
             continue;
@@ -1058,7 +1068,7 @@ function scanInlineProtectedRanges(
         } else if (nextCh === 91 /* [ */) {
           const closeRef = findReferenceLinkCloseBracket(text, i + 1, rangeEnd);
           if (closeRef !== -1) {
-            if (opener.isImage) {
+            if (isImage) {
               out.push({ start: opener.start, end: closeRef + 1 });
             } else {
               out.push({
@@ -1066,7 +1076,7 @@ function scanInlineProtectedRanges(
                 end: opener.openBracket + 1,
               });
               out.push({ start: i, end: closeRef + 1 });
-              bracketStack = bracketStack.filter((b) => b.isImage);
+              linkStack.length = 0;
             }
             i = closeRef + 1;
             continue;
@@ -1081,24 +1091,39 @@ function scanInlineProtectedRanges(
 
 /**
  * Scans `[sliceStart, sliceEnd)` with `scanInlineProtectedRanges`, subtracting
- * any overlapping `blockForbidden` ranges so protected blocks are skipped.
+ * any overlapping `blockForbidden` ranges in amortized O(1) using a shared
+ * monotonic cursor across sorted non-overlapping blocks.
  */
 function scanBlockExcludingForbidden(
   text: string,
   sliceStart: number,
   sliceEnd: number,
   blockForbidden: readonly CharRange[],
+  forbiddenCursor: { index: number },
   out: CharRange[],
 ): void {
   if (sliceEnd <= sliceStart) return;
+  let idx = forbiddenCursor.index;
+  while (
+    idx < blockForbidden.length &&
+    (blockForbidden[idx] as CharRange).end <= sliceStart
+  ) {
+    idx++;
+  }
+  forbiddenCursor.index = idx;
+
   let cursor = sliceStart;
-  for (const r of blockForbidden) {
-    if (r.end <= cursor) continue;
+  while (idx < blockForbidden.length) {
+    const r = blockForbidden[idx] as CharRange;
     if (r.start >= sliceEnd) break;
     if (r.start > cursor) {
       scanInlineProtectedRanges(text, cursor, r.start, out);
     }
     cursor = Math.max(cursor, r.end);
+    if (r.end <= sliceEnd) {
+      idx++;
+      forbiddenCursor.index = idx;
+    }
     if (cursor >= sliceEnd) return;
   }
   if (cursor < sliceEnd) {
@@ -1106,39 +1131,64 @@ function scanBlockExcludingForbidden(
   }
 }
 
-/** Splits a GFM table row line on unescaped `|` so cells are scanned independently. */
+/**
+ * Splits a GFM table row line matching `markdown-it`'s exact `escapedSplit`
+ * (`lib/rules_block/table.mjs`): a `|` is escaped whenever the immediately
+ * preceding character is `\` (including `\\|`), keeping it inside the cell.
+ */
 function scanTableRowCells(
   text: string,
   lineStart: number,
   lineEnd: number,
   blockForbidden: readonly CharRange[],
+  forbiddenCursor: { index: number },
   out: CharRange[],
 ): void {
   let cellStart = lineStart;
-  let i = lineStart;
-  while (i < lineEnd) {
+  let isEscaped = false;
+  for (let i = lineStart; i < lineEnd; i++) {
     const ch = text.charCodeAt(i);
-    if (ch === 92 /* \ */) {
-      i += 2;
-      continue;
-    }
-    if (ch === 124 /* | */) {
+    if (ch === 124 /* | */ && !isEscaped) {
       if (i > cellStart) {
-        scanBlockExcludingForbidden(text, cellStart, i, blockForbidden, out);
+        scanBlockExcludingForbidden(
+          text,
+          cellStart,
+          i,
+          blockForbidden,
+          forbiddenCursor,
+          out,
+        );
       }
       cellStart = i + 1;
     }
-    i++;
+    isEscaped = ch === 92 /* \ */;
   }
   if (lineEnd > cellStart) {
-    scanBlockExcludingForbidden(text, cellStart, lineEnd, blockForbidden, out);
+    scanBlockExcludingForbidden(
+      text,
+      cellStart,
+      lineEnd,
+      blockForbidden,
+      forbiddenCursor,
+      out,
+    );
   }
+}
+
+interface MarkdownBlockMap {
+  startIdx: number;
+  endIdx: number;
+  isTableRow: boolean;
 }
 
 function findMarkdownForbiddenRanges(
   markdown: string,
   lines: readonly MarkdownLine[],
-): { blockForbidden: CharRange[]; allForbidden: CharRange[] } {
+): {
+  blockForbidden: CharRange[];
+  allForbidden: CharRange[];
+  enclosingBlocks: MarkdownBlockMap[];
+} {
   const blockRanges: CharRange[] = [];
   let startLineIdx = 0;
 
@@ -1169,11 +1219,7 @@ function findMarkdownForbiddenRanges(
         markdown.slice(lines[startLineIdx]?.start ?? markdown.length)
       : markdown;
   const tokens = mdParser.parse(bodyForParser, {});
-  const inlineBlockMaps: Array<{
-    startIdx: number;
-    endIdx: number;
-    isTableRow: boolean;
-  }> = [];
+  const inlineBlockMaps: MarkdownBlockMap[] = [];
   for (const token of tokens) {
     if (
       (token.type === "fence" ||
@@ -1260,9 +1306,14 @@ function findMarkdownForbiddenRanges(
   // 5. Inline protected spans (code spans, link destinations/brackets, images,
   // autolinks, raw HTML tags/comments) scanned strictly PER BLOCK (never across
   // block boundaries, so an unmatched backtick/bracket in a heading or list
-  // item can never poison a subsequent paragraph).
+  // item can never poison a subsequent paragraph) with a single monotonic
+  // forbidden-range pointer across sorted blocks.
+  inlineBlockMaps.sort(
+    (a, b) => a.startIdx - b.startIdx || a.endIdx - b.endIdx,
+  );
   const inlineRanges: CharRange[] = [];
   const scannedLines = new Uint8Array(lines.length);
+  const blockCursor = { index: 0 };
   for (const block of inlineBlockMaps) {
     if (block.isTableRow) {
       for (let li = block.startIdx; li < block.endIdx; li++) {
@@ -1273,6 +1324,7 @@ function findMarkdownForbiddenRanges(
           line.start,
           line.contentEnd,
           blockForbidden,
+          blockCursor,
           inlineRanges,
         );
       }
@@ -1287,12 +1339,14 @@ function findMarkdownForbiddenRanges(
         firstLine.start,
         lastLine.contentEnd,
         blockForbidden,
+        blockCursor,
         inlineRanges,
       );
     }
   }
   // Safety net: scan any uncovered non-forbidden line individually so no inline
   // syntax outside standard `inline`/`tr_open` maps is ever missed.
+  const safetyCursor = { index: 0 };
   for (let li = startLineIdx; li < lines.length; li++) {
     if (scannedLines[li] === 1) continue;
     const line = lines[li] as MarkdownLine;
@@ -1302,37 +1356,159 @@ function findMarkdownForbiddenRanges(
       line.start,
       line.contentEnd,
       blockForbidden,
+      safetyCursor,
       inlineRanges,
     );
   }
 
   const allForbidden = mergeSortedRanges([...blockForbidden, ...inlineRanges]);
-  return { blockForbidden, allForbidden };
+  return { blockForbidden, allForbidden, enclosingBlocks: inlineBlockMaps };
 }
 
-function markdownLineStructure(lineText: string): {
+interface MarkdownTokenLike {
+  type: string;
+  tag?: string;
+  children?: readonly MarkdownTokenLike[] | null;
+}
+
+function collectInlineTokenTypes(
+  children: readonly MarkdownTokenLike[] | null | undefined,
+  out: string[],
+): void {
+  if (!children) return;
+  for (const child of children) {
+    if (child.type !== "text") {
+      out.push(child.tag ? `${child.type}:${child.tag}` : child.type);
+    }
+    if (child.children && child.children.length > 0) {
+      out.push("(");
+      collectInlineTokenTypes(child.children, out);
+      out.push(")");
+    }
+  }
+}
+
+function markdownStructure(text: string): {
   block: string;
   inline: string;
+  allCodeBlock: boolean;
 } {
-  const tokens = mdParser.parse(lineText, {});
+  const tokens = mdParser.parse(text, {});
   const blockParts: string[] = [];
   const inlineParts: string[] = [];
+  let allCodeBlock = tokens.length > 0;
   for (const t of tokens) {
+    if (t.type !== "code_block") allCodeBlock = false;
     if (t.type === "inline") {
       blockParts.push("inline");
-      for (const child of t.children ?? []) {
-        if (child.type !== "text") {
-          inlineParts.push(child.type);
-        }
-      }
+      collectInlineTokenTypes(t.children, inlineParts);
+      inlineParts.push("|");
     } else {
       blockParts.push(t.tag ? `${t.type}:${t.tag}` : t.type);
     }
   }
-  return { block: blockParts.join(","), inline: inlineParts.join(",") };
+  return {
+    block: blockParts.join(","),
+    inline: inlineParts.join(","),
+    allCodeBlock,
+  };
+}
+
+function stripCommonLeadingSpaces(
+  beforeBlock: string,
+  afterBlock: string,
+): [string, string] {
+  const beforeLines = beforeBlock.split(/\r\n?|\n/);
+  let minIndent = Number.POSITIVE_INFINITY;
+  for (const line of beforeLines) {
+    if (line.trim().length === 0) continue;
+    let spaces = 0;
+    while (spaces < line.length && line.charCodeAt(spaces) === 32) spaces++;
+    if (spaces < minIndent) minIndent = spaces;
+  }
+  if (!Number.isFinite(minIndent) || minIndent < 4) {
+    return [beforeBlock, afterBlock];
+  }
+  const dedent = (s: string) =>
+    s
+      .split(/\r\n?|\n/)
+      .map((line) => {
+        let i = 0;
+        while (i < minIndent && i < line.length && line.charCodeAt(i) === 32) {
+          i++;
+        }
+        return line.slice(i);
+      })
+      .join("\n");
+  return [dedent(beforeBlock), dedent(afterBlock)];
+}
+
+function hasIdenticalMarkdownStructure(
+  beforeText: string,
+  afterText: string,
+): boolean {
+  const beforeStruct = markdownStructure(beforeText);
+  const afterStruct = markdownStructure(afterText);
+  if (
+    afterStruct.block !== beforeStruct.block ||
+    afterStruct.inline !== beforeStruct.inline
+  ) {
+    return false;
+  }
+  // If an isolated block slice from a deeply nested list had >= 4 leading
+  // spaces, standalone `mdParser.parse` parses it as a `code_block` and skips
+  // inline parsing. Dedent common leading spaces and re-compare so cross-line
+  // emphasis inside nested lists is also caught.
+  if (beforeStruct.allCodeBlock) {
+    const [dedentedBefore, dedentedAfter] = stripCommonLeadingSpaces(
+      beforeText,
+      afterText,
+    );
+    if (dedentedBefore !== beforeText || dedentedAfter !== afterText) {
+      const dBefore = markdownStructure(dedentedBefore);
+      const dAfter = markdownStructure(dedentedAfter);
+      if (dAfter.block !== dBefore.block || dAfter.inline !== dBefore.inline) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function findEnclosingBlockForLine(
+  blocks: readonly MarkdownBlockMap[],
+  lineIdx: number,
+): MarkdownBlockMap | undefined {
+  let lo = 0;
+  let hi = blocks.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const block = blocks[mid] as MarkdownBlockMap;
+    if (lineIdx < block.startIdx) hi = mid - 1;
+    else if (lineIdx >= block.endIdx) lo = mid + 1;
+    else return block;
+  }
+  return undefined;
+}
+
+function lowerBoundRangeByEnd(
+  ranges: readonly CharRange[],
+  pos: number,
+): number {
+  let lo = 0;
+  let hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((ranges[mid] as CharRange).end <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function validateMarkdownAfterText(
+  markdown: string,
+  lines: readonly MarkdownLine[],
+  enclosingBlock: MarkdownBlockMap | undefined,
   afterText: string,
   targetLine: MarkdownLine,
   chosenStart: number,
@@ -1393,20 +1569,48 @@ function validateMarkdownAfterText(
   const beforeLine = targetLine.text;
   const afterLine =
     beforeLine.slice(0, relStart) + afterText + beforeLine.slice(relEnd);
-  if (afterLine.trim().length > 0) {
-    const beforeStruct = markdownLineStructure(beforeLine);
-    const afterStruct = markdownLineStructure(afterLine);
-    if (
-      afterStruct.block !== beforeStruct.block ||
-      afterStruct.inline !== beforeStruct.inline
-    ) {
-      return {
-        ok: false,
-        code: "rejected",
-        reason: "unsafe_markup",
-        patchIndex,
-        message: `Patch ${patchIndex}: replacement text would alter Markdown block or inline structure.`,
-      };
+  if (
+    afterLine.trim().length > 0 &&
+    !hasIdenticalMarkdownStructure(beforeLine, afterLine)
+  ) {
+    return {
+      ok: false,
+      code: "rejected",
+      reason: "unsafe_markup",
+      patchIndex,
+      message: `Patch ${patchIndex}: replacement text would alter Markdown block or inline structure.`,
+    };
+  }
+
+  // Compare the FULL enclosing Markdown block's parsed token tree (including
+  // all inline children recursively) so edits cannot close or open cross-line
+  // emphasis (`Hello *first\nsecond` -> `second*`) or alter multi-line block
+  // structure (e.g., Setext heading underlines or splitting paragraphs).
+  if (enclosingBlock) {
+    const blockFirst = lines[enclosingBlock.startIdx] as MarkdownLine;
+    const blockLast = lines[enclosingBlock.endIdx - 1] as MarkdownLine;
+    const blockStart = blockFirst.start;
+    const blockEnd = blockLast.contentEnd;
+    if (chosenStart >= blockStart && chosenEnd <= blockEnd) {
+      const beforeBlock = markdown.slice(blockStart, blockEnd);
+      const relBlockStart = chosenStart - blockStart;
+      const relBlockEnd = chosenEnd - blockStart;
+      const afterBlock =
+        beforeBlock.slice(0, relBlockStart) +
+        afterText +
+        beforeBlock.slice(relBlockEnd);
+      if (
+        afterBlock.trim().length > 0 &&
+        !hasIdenticalMarkdownStructure(beforeBlock, afterBlock)
+      ) {
+        return {
+          ok: false,
+          code: "rejected",
+          reason: "unsafe_markup",
+          patchIndex,
+          message: `Patch ${patchIndex}: replacement text would alter enclosing Markdown block or inline structure.`,
+        };
+      }
     }
   }
   return null;
@@ -1489,14 +1693,19 @@ export function applyMarkdownInlinePatches(
   }
 
   const lines = indexMarkdownLines(markdown);
-  const { blockForbidden, allForbidden } = findMarkdownForbiddenRanges(
-    markdown,
-    lines,
-  );
+  const { blockForbidden, allForbidden, enclosingBlocks } =
+    findMarkdownForbiddenRanges(markdown, lines);
 
   const pending = new Map<
     string,
-    { start: number; end: number; currentText: string; replacement: string }
+    {
+      start: number;
+      end: number;
+      currentText: string;
+      replacement: string;
+      patchIndex: number;
+      enclosingBlock?: MarkdownBlockMap;
+    }
   >();
 
   for (let i = 0; i < patches.length; i++) {
@@ -1584,7 +1793,7 @@ export function applyMarkdownInlinePatches(
       );
       const editableMatches: number[] = [];
       let hitForbidden = false;
-      let rIdx = 0;
+      let rIdx = lowerBoundRangeByEnd(allForbidden, targetLine.start);
       for (const pos of lineMatches) {
         const end = pos + patch.beforeText.length;
         while (
@@ -1727,8 +1936,14 @@ export function applyMarkdownInlinePatches(
       resolvedLine = findLineForOffset(lines, chosenStart);
     }
 
+    const enclosingBlock = resolvedLine
+      ? findEnclosingBlockForLine(enclosingBlocks, resolvedLine.lineNumber - 1)
+      : undefined;
     if (resolvedLine) {
       const syntaxError = validateMarkdownAfterText(
+        markdown,
+        lines,
+        enclosingBlock,
         patch.afterText,
         resolvedLine,
         chosenStart,
@@ -1754,6 +1969,8 @@ export function applyMarkdownInlinePatches(
       end: chosenEnd,
       currentText: patch.afterText,
       replacement: patch.afterText,
+      patchIndex: i,
+      ...(enclosingBlock ? { enclosingBlock } : {}),
     });
   }
 
@@ -1768,6 +1985,51 @@ export function applyMarkdownInlinePatches(
         reason: "overlapping_patch",
         patchIndex: i,
         message: `Overlapping Markdown edit spans detected at offsets [${left.start}, ${left.end}] and [${right.start}, ${right.end}].`,
+      };
+    }
+  }
+
+  // Re-verify any enclosing Markdown block that received multiple edits so
+  // separate patches in the same block cannot cooperatively open & close
+  // emphasis or alter block structure across lines.
+  const editsByBlock = new Map<
+    string,
+    { block: MarkdownBlockMap; group: Array<(typeof edits)[number]> }
+  >();
+  for (const edit of edits) {
+    if (!edit.enclosingBlock) continue;
+    const bKey = `${edit.enclosingBlock.startIdx}:${edit.enclosingBlock.endIdx}`;
+    const entry = editsByBlock.get(bKey);
+    if (entry) entry.group.push(edit);
+    else editsByBlock.set(bKey, { block: edit.enclosingBlock, group: [edit] });
+  }
+  for (const { block, group } of editsByBlock.values()) {
+    if (group.length <= 1) continue;
+    const blockFirst = lines[block.startIdx] as MarkdownLine;
+    const blockLast = lines[block.endIdx - 1] as MarkdownLine;
+    const blockStart = blockFirst.start;
+    const blockEnd = blockLast.contentEnd;
+    const beforeBlock = markdown.slice(blockStart, blockEnd);
+    let afterBlock = beforeBlock;
+    // `group` inherits descending `start` order from `edits`.
+    for (const edit of group) {
+      if (edit.start < blockStart || edit.end > blockEnd) continue;
+      afterBlock =
+        afterBlock.slice(0, edit.start - blockStart) +
+        edit.replacement +
+        afterBlock.slice(edit.end - blockStart);
+    }
+    if (
+      afterBlock.trim().length > 0 &&
+      !hasIdenticalMarkdownStructure(beforeBlock, afterBlock)
+    ) {
+      const firstPatchIndex = Math.min(...group.map((e) => e.patchIndex));
+      return {
+        ok: false,
+        code: "rejected",
+        reason: "unsafe_markup",
+        patchIndex: firstPatchIndex,
+        message: `Patch ${firstPatchIndex}: combined replacements would alter enclosing Markdown block or inline structure.`,
       };
     }
   }
