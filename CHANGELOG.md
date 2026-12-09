@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.380.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.380.0...v0.380.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **docs:** make selection Comment pill opaque in dark mode and hide Saving/Saved indicator ([#4139](https://github.com/open-artifacts-ai/open-artifacts/issues/4139)) ([#4140](https://github.com/open-artifacts-ai/open-artifacts/issues/4140)) ([c631658](https://github.com/open-artifacts-ai/open-artifacts/commit/c63165897a9b58d5fb49afcbb16bb644f03ac386))
+* **library:** remove persistent agent docs hint line under Library tabs ([#4144](https://github.com/open-artifacts-ai/open-artifacts/issues/4144)) ([#4146](https://github.com/open-artifacts-ai/open-artifacts/issues/4146)) ([6450fb9](https://github.com/open-artifacts-ai/open-artifacts/commit/6450fb91a205eec116bcd58a40772482c8682482))
+
 ## [0.380.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.2...v0.380.0) (2026-12-09)
 
 
