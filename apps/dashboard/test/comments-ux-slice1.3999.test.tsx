@@ -1,9 +1,10 @@
-// #3999 Slice 1: live in-thread agent activity, active-tab ping suppression,
-// top-3 mention recency ranking, draft persistence across live version swaps,
-// and inline highlight/resolve polish.
+// #3999 Slice 1: active-tab ping suppression, top-3 mention recency ranking,
+// draft persistence across live version swaps, and inline highlight/resolve
+// polish (in-thread working indicator removed until #4179 harness hooks land).
 import {
   type ArtifactAgent,
   type BusAgent,
+  BusAgentsSchema,
   type CommentThread,
   R,
   viewerPath,
@@ -32,6 +33,8 @@ import {
   it,
   vi,
 } from "vitest";
+import { api } from "../src/api/client";
+import { qk } from "../src/api/queries";
 import {
   artifactIdFromPath,
   isViewingArtifactInFocusedTab,
@@ -49,7 +52,6 @@ import {
   recentMentionKeys,
   recordRecentMentions,
 } from "../src/viewer/comments/mentionRecency";
-import { workingAgentsInThread } from "../src/viewer/comments/threadActivity";
 import {
   type CommentsApi,
   CommentsProvider,
@@ -157,198 +159,6 @@ const makeThread = (over: Partial<CommentThread> = {}): CommentThread => ({
 });
 
 describe("#3999 Slice 1 unit helpers", () => {
-  it("workingAgentsInThread shows active working agent and clears on reply, idle, resolve, or foreign owner", () => {
-    const thread = makeThread();
-    const working = makeBusAgent();
-
-    // Open thread with working role-keyed agent -> shows status row
-    expect(workingAgentsInThread(thread, [working], "Alex")).toEqual([
-      { key: ROLE_PRODUCT_KEY, name: "Product", label: "Updating v3..." },
-    ]);
-
-    // Goes idle -> clears
-    expect(
-      workingAgentsInThread(thread, [{ ...working, status: "idle" }], "Alex"),
-    ).toEqual([]);
-
-    // Resolved thread -> clears
-    expect(
-      workingAgentsInThread(
-        { ...thread, status: "resolved" },
-        [working],
-        "Alex",
-      ),
-    ).toEqual([]);
-
-    // Agent replies after mention -> clears even while still working
-    const replied = makeThread({
-      comments: [
-        ...thread.comments,
-        {
-          id: "c-2",
-          author: { kind: "agent", name: "Product", me: false },
-          body: "Done, v3 is live.",
-          createdAt: "2026-12-06T12:01:00Z",
-          editedAt: null,
-          typed: false,
-          can: { edit: false, delete: false },
-        },
-      ],
-    });
-    expect(workingAgentsInThread(replied, [working], "Alex")).toEqual([]);
-
-    // Foreign user's session agent with same display name -> never cross-matched
-    const foreignThread = makeThread({
-      comments: [
-        {
-          id: "c-f1",
-          author: { kind: "user", name: "Sam", me: false },
-          body: "@claude-1 take a look",
-          createdAt: "2026-12-06T12:00:00Z",
-          editedAt: null,
-          typed: true,
-          can: { edit: false, delete: false },
-          mentions: [
-            {
-              key: "agent:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-              name: "claude-1",
-              for: "Sam",
-            },
-          ],
-        },
-      ],
-      agents: [
-        {
-          key: "agent:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-          name: "claude-1",
-          for: "Sam",
-          canRemove: false,
-        },
-      ],
-    });
-    expect(
-      workingAgentsInThread(
-        foreignThread,
-        [makeBusAgent({ role: undefined, roleId: undefined })],
-        "Alex",
-      ),
-    ).toEqual([]);
-
-    // Fail-closed: session agent with missing ownerFor (no canMute, no machine) -> never matched
-    const unownedThread = makeThread({
-      comments: [
-        {
-          id: "c-u1",
-          author: { kind: "user", name: "Alex", me: true },
-          body: "@claude-1 check this",
-          createdAt: "2026-12-06T12:00:00Z",
-          editedAt: null,
-          typed: true,
-          can: { edit: true, delete: true },
-          mentions: [
-            {
-              key: "agent:cccccccccccccccccccccccccccccccc",
-              name: "claude-1",
-            },
-          ],
-        },
-      ],
-      agents: [
-        {
-          key: "agent:cccccccccccccccccccccccccccccccc",
-          name: "claude-1",
-          canRemove: false,
-        },
-      ],
-    });
-    expect(
-      workingAgentsInThread(
-        unownedThread,
-        [makeBusAgent({ role: undefined, roleId: undefined })],
-        "Alex",
-      ),
-    ).toEqual([]);
-
-    // Fail-closed: matching display name in `for` alone without server-authoritative canMute/machine -> never matched
-    const collidingNameThread = makeThread({
-      comments: [
-        {
-          id: "c-u2",
-          author: { kind: "user", name: "Alex", me: false },
-          body: "@claude-1 check this",
-          createdAt: "2026-12-06T12:00:00Z",
-          editedAt: null,
-          typed: true,
-          can: { edit: false, delete: false },
-          mentions: [
-            {
-              key: "agent:dddddddddddddddddddddddddddddddd",
-              name: "claude-1",
-              for: "Alex",
-            },
-          ],
-        },
-      ],
-      agents: [
-        {
-          key: "agent:dddddddddddddddddddddddddddddddd",
-          name: "claude-1",
-          for: "Alex",
-          canRemove: false,
-        },
-      ],
-    });
-    expect(
-      workingAgentsInThread(
-        collidingNameThread,
-        [makeBusAgent({ role: undefined, roleId: undefined })],
-        "Alex",
-      ),
-    ).toEqual([]);
-
-    // Server-authoritative ownership (`canMute: true` or `machine` present) -> matched
-    const ownSessionThread = makeThread({
-      comments: [
-        {
-          id: "c-u3",
-          author: { kind: "user", name: "Alex", me: true },
-          body: "@claude-1 check this",
-          createdAt: "2026-12-06T12:00:00Z",
-          editedAt: null,
-          typed: true,
-          can: { edit: true, delete: true },
-          mentions: [
-            {
-              key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-              name: "claude-1",
-            },
-          ],
-        },
-      ],
-      agents: [
-        {
-          key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-          name: "claude-1",
-          canMute: true,
-          canRemove: true,
-        },
-      ],
-    });
-    expect(
-      workingAgentsInThread(
-        ownSessionThread,
-        [makeBusAgent({ role: undefined, roleId: undefined })],
-        "Alex",
-      ),
-    ).toEqual([
-      {
-        key: "agent:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-        name: "claude-1",
-        label: "Updating v3...",
-      },
-    ]);
-  });
-
   it("isViewingArtifactInFocusedTab checks visibilityState, hasFocus, and matching artifact path", () => {
     expect(artifactIdFromPath("/a/AbCd1234/v/2?thread=t1")).toBe("AbCd1234");
     expect(artifactIdFromPath("/a/AbCd1234/")).toBe("AbCd1234");
@@ -558,8 +368,14 @@ describe("#3999 Slice 1 UI flows", () => {
     return screen.findByRole("complementary", { name: "Comments" });
   };
 
-  it("renders live working agent status row in an open thread and clears when idle", async () => {
-    let busStatus: BusAgent["status"] = "working";
+  it("does not render a stale in-thread '· working' indicator row when a mentioned bus agent is working (#4179)", async () => {
+    const busAgentsHandler = vi.fn(() =>
+      HttpResponse.json({
+        live: true,
+        agents: [makeBusAgent({ status: "working" })],
+        droppedNotices: 0,
+      }),
+    );
     server.use(
       http.get(`*${R.comments(OWNED)}`, () =>
         HttpResponse.json({
@@ -568,34 +384,38 @@ describe("#3999 Slice 1 UI flows", () => {
           truncated: false,
         }),
       ),
-      http.get(`*${R.busAgents}`, () =>
-        HttpResponse.json({
-          live: true,
-          agents: [makeBusAgent({ status: busStatus })],
-          droppedNotices: 0,
-        }),
-      ),
+      http.get(`*${R.busAgents}`, busAgentsHandler),
     );
 
     mount(viewerPath(OWNED));
     const col = await openCol();
 
-    const row = await waitFor(() => {
-      const el = col.querySelector("[data-thread-agent-activity]");
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
+    await waitFor(() => {
+      expect(col.textContent).toContain("@Product please update v3");
     });
-    expect(row.textContent).toContain("Product");
-    expect(row.textContent).toContain('working: "Updating v3..."');
 
-    // Agent transitions to idle -> indicator clears automatically
-    busStatus = "idle";
+    // Explicitly resolve GET /api/v1/bus/agents into the mounted QueryClient
+    // cache (deduplicating with any in-flight useBusAgents query) before
+    // asserting the stale in-thread working indicator remains absent.
     await act(async () => {
-      await lastClient.invalidateQueries({ queryKey: ["bus", "agents"] });
+      await lastClient.fetchQuery({
+        queryKey: qk.busAgents,
+        queryFn: ({ signal }) => api.get(R.busAgents, BusAgentsSchema, signal),
+      });
     });
-    await waitFor(() =>
-      expect(col.querySelector("[data-thread-agent-activity]")).toBeNull(),
+
+    expect(busAgentsHandler).toHaveBeenCalled();
+    expect(lastClient.getQueryData(qk.busAgents)).toEqual(
+      expect.objectContaining({
+        live: true,
+        agents: [
+          expect.objectContaining({ status: "working", role: "Product" }),
+        ],
+      }),
     );
+    expect(col.querySelector("[data-thread-agent-activity]")).toBeNull();
+    expect(col.textContent).not.toContain("· working");
+    expect(col.textContent).not.toContain('working: "Updating v3..."');
   });
 
   it("floats top-3 recently mentioned people/agents in @ picker and preserves keyboard nav + Escape (#3985)", async () => {
