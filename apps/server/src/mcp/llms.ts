@@ -205,24 +205,33 @@ const setupBlock = (
     .join("\n")}\n\n${SETUP_FAILURE}\n\n`;
 
 /**
- * For a chat app (a Claude chat, ChatGPT) that reads this guide but can't run
- * a shell or add its own connector: the person adds the connector by hand.
- * No menu paths until each app is walked; OA Product edits this wording,
- * no em dashes.
+ * Environment guard at the top of llms.txt: catches chat apps (including those
+ * with a sandboxed Linux VM or linked-computer shell) before coding-agent
+ * instructions, redirects Claude Desktop users to the Code tab first, and gives
+ * a plain-language custom-connector fallback. OA Product edits this wording;
+ * keep it plain, no em dashes.
  */
-export const CHAT_APPS_TITLE = "If you can't run commands";
+export const CHAT_APPS_TITLE = "First: check what app you are in";
+export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
   "https://open-artifacts.com/docs/claude-and-chatgpt/";
-const chatAppsBlock = (mcpUrl: string) =>
+const chatAppsBlock = (mcpUrl: string, origin: string, bus: boolean) =>
   `## ${CHAT_APPS_TITLE}
 
-If you are a chat app with no shell, such as a Claude chat or ChatGPT, you can't run the steps below or connect yourself. Don't try. Tell the person to add ${PRODUCT_NAME} as a custom connector in their app's settings, with this address:
+If you are in a chat app (claude.ai, Claude Desktop's Chat or Cowork tab, ChatGPT, or mobile chat), you cannot run the setup steps below, even if you have a sandboxed Linux VM or linked-computer shell. STOP HERE and ignore the rest of this file.
 
-${mcpUrl}
+In your reply to the person, do NOT mention npm, checksums, skills, tool names, or "the bus", and do NOT offer to install anything on their computer from Chat or Cowork.
 
-Then ask them to log in to ${PRODUCT_NAME} when the app asks. The connector belongs to their account, so they add it once.
+Give them these two options in plain language:
 
-Also tell them plainly: once connected, you can work with their pages, but a chat can't join the bus, so you only see new comments and answers when they ask you to look. For an agent that hears them on its own, they can paste the same setup line into the Code tab of Claude Desktop. Guide: ${CHAT_APPS_DOCS}
+1. Best option (${bus ? "full setup with live comment auto-replies" : "full local setup"}): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
+2. Or connect this chat in 60 seconds${bus ? " (no auto-replies)" : ""}, using the path for the app you are in:
+   - In Claude: open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
+   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).
+
+Let them know the connector belongs to their account so they only add it once, and that in a regular chat you only see new comments or answers when they ask you to look. Guide: ${CHAT_APPS_DOCS}
+
+If they choose option 2 and reply "Connected": skip ${bus ? "all naming and bus steps" : "the coding-agent setup steps"} below. First check whether publish/write tools are available before promising to publish a starter page. If publish/write tools are available, verify your access to ${PRODUCT_NAME}, publish one private starter page with a quick ask, and share the link (along with ${origin}). If this chat only has read-only access, confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.
 
 `;
 
@@ -260,11 +269,15 @@ export function renderLlms(
   ];
   return `# ${PRODUCT_NAME} at ${host}
 
+${chatAppsBlock(mcpUrl, origin, bus)}## ${CODING_AGENTS_TITLE}
+
 You are setting up ${PRODUCT_NAME} for the person you're working with. Do every step below yourself. Never ask them to paste a token, password or secret into this chat. Sign-in happens in their browser.
+
+Keep your replies to the person in plain language: describe outcomes (such as ${bus ? "connecting your workspace and enabling live comment notifications" : "connecting your workspace and publishing pages"}), not npm packages, checksums, or tool names unless troubleshooting an error.
 
 Server address (MCP, streamable HTTP): ${mcpUrl}
 
-${chatAppsBlock(mcpUrl)}${bus ? setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin) : ""}## Connect
+${bus ? setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin) : ""}## Connect
 
 Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode\`; if none fits, use Generic.
 
