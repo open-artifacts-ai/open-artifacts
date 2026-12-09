@@ -93,104 +93,94 @@ function orderEqualTimestampLeaves(
   prevText?: string,
 ): StoredLiveLeaf[] {
   if (bucket.length <= 1) return [...bucket];
-  const used = new Array<boolean>(bucket.length).fill(false);
+
+  // Hierholzer's Eulerian trail algorithm on directed edges (baseText -> text):
+  // walks interleaved cycles (e.g. A->B, B->C, C->D, B->E, E->B => A->D)
+  // before the terminal edge so cycles are never stranded after the tail.
+  const adj = new Map<string, StoredLiveLeaf[]>();
+  const outDeg = new Map<string, number>();
+  const inDeg = new Map<string, number>();
+
+  for (const leaf of bucket) {
+    let edges = adj.get(leaf.baseText);
+    if (!edges) {
+      edges = [leaf];
+      adj.set(leaf.baseText, edges);
+    } else {
+      edges.push(leaf);
+    }
+    outDeg.set(leaf.baseText, (outDeg.get(leaf.baseText) ?? 0) + 1);
+    inDeg.set(leaf.text, (inDeg.get(leaf.text) ?? 0) + 1);
+  }
+
+  const nextEdge = new Map<string, number>();
   const ordered: StoredLiveLeaf[] = [];
+  let remaining = bucket.length;
 
-  const hasUnusedFrom = (text: string, excludeIdx: number): boolean => {
-    for (let i = 0; i < bucket.length; i++) {
-      if (i !== excludeIdx && !used[i] && bucket[i]?.baseText === text) {
-        return true;
+  const pickStartVertex = (preferred?: string): string | null => {
+    let exactOne: string | null = null;
+    let bestPositive: string | null = null;
+    let bestPositiveDiff = 0;
+    let firstAvailable: string | null = null;
+
+    for (const [vertex, edges] of adj) {
+      if ((nextEdge.get(vertex) ?? 0) >= edges.length) continue;
+      if (firstAvailable === null || vertex === preferred) {
+        firstAvailable = vertex;
       }
-    }
-    return false;
-  };
-
-  const findNextIndex = (fromText: string): number => {
-    let nonTerminal = -1;
-    let fallback = -1;
-    for (let i = 0; i < bucket.length; i++) {
-      if (used[i]) continue;
-      const entry = bucket[i] as StoredLiveLeaf;
-      if (entry.baseText !== fromText) continue;
-      if (entry.text === fromText) return i;
-      if (nonTerminal === -1 && hasUnusedFrom(entry.text, i)) {
-        nonTerminal = i;
-      }
-      if (fallback === -1) fallback = i;
-    }
-    return nonTerminal !== -1 ? nonTerminal : fallback;
-  };
-
-  const findHeadIndex = (): number => {
-    const inDeg = new Map<string, number>();
-    const outDeg = new Map<string, number>();
-    let firstUnused = -1;
-    for (let i = 0; i < bucket.length; i++) {
-      if (used[i]) continue;
-      if (firstUnused === -1) firstUnused = i;
-      const entry = bucket[i] as StoredLiveLeaf;
-      if (entry.baseText === entry.text) continue;
-      outDeg.set(entry.baseText, (outDeg.get(entry.baseText) ?? 0) + 1);
-      inDeg.set(entry.text, (inDeg.get(entry.text) ?? 0) + 1);
-    }
-
-    // Prefer an unused entry whose baseText does not equal any other unused
-    // non-noop entry's text; tie-break toward prevText and self-loops first.
-    let bestZeroIn = -1;
-    let bestZeroInRank = -1;
-    for (let i = 0; i < bucket.length; i++) {
-      if (used[i]) continue;
-      const entry = bucket[i] as StoredLiveLeaf;
-      if ((inDeg.get(entry.baseText) ?? 0) !== 0) continue;
-      const matchesPrev = prevText !== undefined && entry.baseText === prevText;
-      const isSelfLoop = entry.baseText === entry.text;
-      const rank = (matchesPrev ? 2 : 0) + (isSelfLoop ? 1 : 0);
-      if (rank > bestZeroInRank) {
-        bestZeroInRank = rank;
-        bestZeroIn = i;
-      }
-    }
-    if (bestZeroIn !== -1) return bestZeroIn;
-
-    // For a cycle with an exit (e.g. A->B, B->A, A->C), start at the surplus node.
-    let bestSurplus = -1;
-    for (let i = 0; i < bucket.length; i++) {
-      if (used[i]) continue;
-      const entry = bucket[i] as StoredLiveLeaf;
-      if (entry.baseText === entry.text) continue;
-      const incoming = inDeg.get(entry.baseText) ?? 0;
-      const outgoing = outDeg.get(entry.baseText) ?? 0;
-      if (outgoing > incoming) {
+      const diff = (outDeg.get(vertex) ?? 0) - (inDeg.get(vertex) ?? 0);
+      if (diff === 1) {
+        if (exactOne === null || vertex === preferred) {
+          exactOne = vertex;
+        }
+      } else if (diff > 0) {
         if (
-          bestSurplus === -1 ||
-          (hasUnusedFrom(entry.text, i) &&
-            !hasUnusedFrom(
-              (bucket[bestSurplus] as StoredLiveLeaf).text,
-              bestSurplus,
-            ))
+          diff > bestPositiveDiff ||
+          (diff === bestPositiveDiff && vertex === preferred)
         ) {
-          bestSurplus = i;
+          bestPositiveDiff = diff;
+          bestPositive = vertex;
         }
       }
     }
-    if (bestSurplus !== -1) return bestSurplus;
 
-    if (prevText !== undefined) {
-      const cont = findNextIndex(prevText);
-      if (cont !== -1) return cont;
-    }
-    return firstUnused;
+    return exactOne ?? bestPositive ?? firstAvailable;
   };
 
-  while (ordered.length < bucket.length) {
-    let idx = findHeadIndex();
-    while (idx !== -1) {
-      used[idx] = true;
-      const cur = bucket[idx] as StoredLiveLeaf;
-      ordered.push(cur);
-      idx = findNextIndex(cur.text);
+  while (remaining > 0) {
+    const preferred = ordered.length === 0 ? prevText : ordered.at(-1)?.text;
+    const start = pickStartVertex(preferred);
+    if (start === null) break;
+
+    const vertexStack: string[] = [start];
+    const edgeStack: StoredLiveLeaf[] = [];
+    const trail: StoredLiveLeaf[] = [];
+
+    while (vertexStack.length > 0) {
+      const cur = vertexStack[vertexStack.length - 1] as string;
+      const edges = adj.get(cur);
+      const cursor = nextEdge.get(cur) ?? 0;
+      if (edges && cursor < edges.length) {
+        nextEdge.set(cur, cursor + 1);
+        const edge = edges[cursor] as StoredLiveLeaf;
+        outDeg.set(edge.baseText, (outDeg.get(edge.baseText) ?? 1) - 1);
+        inDeg.set(edge.text, (inDeg.get(edge.text) ?? 1) - 1);
+        remaining--;
+        vertexStack.push(edge.text);
+        edgeStack.push(edge);
+      } else {
+        vertexStack.pop();
+        const incoming = edgeStack.pop();
+        if (incoming) {
+          trail.push(incoming);
+        }
+      }
     }
+
+    trail.reverse();
+    ordered.push(...trail);
   }
+
   return ordered;
 }
 
