@@ -1479,8 +1479,25 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       touchedArtifacts.clear();
     };
 
-    // 1. Guest /facets with scope=all AND scope=decisions MUST make ZERO thread DO reads
-    //    even when the guest has both open and decided decisions (v3 finding 1).
+    // 1a. Guest /facets with scope=updates or scope=needs_you (and empty-match
+    //     page facets on scope=all / scope=decisions) MUST make ZERO DO reads.
+    const zeroReadFacets: Record<string, string>[] = [
+      { kind: "page", scope: "updates" },
+      { kind: "page", scope: "needs_you" },
+      { kind: "page", scope: "all", q: "nonexistent-page-title" },
+      { kind: "page", scope: "decisions", q: "nonexistent-page-title" },
+    ];
+    for (const params of zeroReadFacets) {
+      resetCounts();
+      const facetsRes = await facetsApi(frank.cookie, params, countingEnv);
+      expect(facetsRes.status).toBe(200);
+      expect(commentsGetCalls).toBe(0);
+      expect(commentsListCalls).toBe(0);
+    }
+
+    // 1b. Guest /facets with scope=all AND scope=decisions hydrates ONLY the 1
+    //     decided decision thread via exact commentsGet (never touching updates,
+    //     open asks, or page2, and never calling listComments).
     for (const scope of ["all", "decisions"] as const) {
       resetCounts();
       const facetsRes = await facetsApi(
@@ -1496,8 +1513,10 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       if (scope === "all") {
         expect(facetsBody.facets.some((f) => f.id === page2)).toBe(true);
       }
-      expect(commentsGetCalls).toBe(0);
+      expect(commentsGetCalls).toBe(1);
       expect(commentsListCalls).toBe(0);
+      expect(touchedArtifacts.has(page1)).toBe(true);
+      expect(touchedArtifacts.has(page2)).toBe(false);
     }
 
     // 2. Guest /search with scope=decisions or scope=all and a structural filter that
@@ -2037,5 +2056,289 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(p2.hasMore).toBe(false);
     expect(p2.items.map((i) => i.id)).toEqual([aAwayId]);
     expect(p2.items[0]?.liveBucket).toBe("away");
+  });
+
+  it("accurately handles guest is:changed / -is:changed, excludes withdrawn/replaced decisions from search & facets, and attributes decisions answered by another user (#4145 v4 findings 1-3)", async () => {
+    const ivy = await mk("ivy-v4");
+    const pageMain = await mkPage(alice, "V4 Decisions Main");
+    const pageWithdrawn = await mkPage(alice, "V4 Withdrawn Only Page");
+    await putShare(E_ON, alice.member, pageMain, {
+      email: ivy.email,
+      role: "editor",
+    });
+    await putShare(E_ON, alice.member, pageWithdrawn, {
+      email: ivy.email,
+      role: "editor",
+    });
+
+    const signoffOptions = [
+      { id: "ready", label: "Ready" },
+      { id: "not_yet", label: "Not yet" },
+    ];
+
+    // 1. Changed decision by Ivy on pageMain (yes -> no) for Finding 1.
+    const changedThread = await addThread(
+      E_ON,
+      { id: pageMain, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Changed decision ask",
+        ask: {
+          question: "Use new cache backend?",
+          options: OPTS,
+          to: [{ key: ivy.userId }],
+          decider: { key: ivy.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const changedCommentId = changedThread.comments[0]?.id ?? "";
+    expect(changedCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageMain, changedThread.id, changedCommentId),
+          ivy.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageMain, changedThread.id, changedCommentId),
+          ivy.cookie,
+          { method: "POST", body: { optionId: "no" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Unchanged decision by Ivy on pageMain (yes) for -is:changed check.
+    const unchangedThread = await addThread(
+      E_ON,
+      { id: pageMain, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Unchanged decision ask",
+        ask: {
+          question: "Keep default retries?",
+          options: OPTS,
+          to: [{ key: ivy.userId }],
+          decider: { key: ivy.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const unchangedCommentId = unchangedThread.comments[0]?.id ?? "";
+    expect(unchangedCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageMain, unchangedThread.id, unchangedCommentId),
+          ivy.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 3. Withdrawn sign-off decision on pageWithdrawn for Finding 2:
+    //    Ivy votes "ready" (writing a user_words signoff_vote row) while
+    //    pending, then Alice withdraws the ask.
+    const withdrawnThread = await addThread(
+      E_ON,
+      { id: pageWithdrawn, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Withdrawn sign-off ask",
+        ask: {
+          shape: "signoff",
+          question: "Sign off on cancelled rollout?",
+          options: signoffOptions,
+          to: [{ key: alice.userId }, { key: ivy.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const withdrawnCommentId = withdrawnThread.comments[0]?.id ?? "";
+    expect(withdrawnCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(
+            pageWithdrawn,
+            withdrawnThread.id,
+            withdrawnCommentId,
+          ),
+          ivy.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentWithdraw(
+            pageWithdrawn,
+            withdrawnThread.id,
+            withdrawnCommentId,
+          ),
+          alice.cookie,
+          { method: "POST", body: {} },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 4. Decision whose final answer was supplied by another user (Alice) for Finding 3:
+    //    Ivy votes "ready" first (creating Ivy's user_words row), then Alice
+    //    votes "ready" to finalize the sign-off with ask.answer.by = Alice.
+    const otherAnsweredThread = await addThread(
+      E_ON,
+      { id: pageMain, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Joint sign-off ask",
+        ask: {
+          shape: "signoff",
+          question: "Sign off on Q2 launch?",
+          options: signoffOptions,
+          to: [{ key: alice.userId }, { key: ivy.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const otherAnsweredCommentId = otherAnsweredThread.comments[0]?.id ?? "";
+    expect(otherAnsweredCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(
+            pageMain,
+            otherAnsweredThread.id,
+            otherAnsweredCommentId,
+          ),
+          ivy.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(
+            pageMain,
+            otherAnsweredThread.id,
+            otherAnsweredCommentId,
+          ),
+          alice.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Downgrade Ivy to guest while keeping her direct page shares.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(ivy.userId)
+      .run();
+
+    // Finding 1: guest `is:changed` MUST include the changed decision, and
+    // `-is:changed` MUST exclude it while including unchanged decisions.
+    const changedRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(ivy.cookie, { q: "is:changed", scope: "decisions" })
+      ).json(),
+    );
+    expect(changedRes.items.map((i) => i.decision?.commentId)).toEqual([
+      changedCommentId,
+    ]);
+    expect(changedRes.items[0]?.decision?.changed).toBe(true);
+    expect(changedRes.items[0]?.decision?.was?.optionId).toBe("yes");
+
+    const notChangedRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(ivy.cookie, { q: "-is:changed", scope: "decisions" })
+      ).json(),
+    );
+    const notChangedIds = notChangedRes.items.map((i) => i.decision?.commentId);
+    expect(notChangedIds).not.toContain(changedCommentId);
+    expect(notChangedIds).toContain(unchangedCommentId);
+    expect(notChangedIds).toContain(otherAnsweredCommentId);
+    expect(notChangedIds).not.toContain(withdrawnCommentId);
+
+    // Finding 2: withdrawn decision MUST be excluded from BOTH guest /search
+    // AND guest /facets counts (pageWithdrawn has ONLY the withdrawn decision).
+    const allDecs = InboxSearchResponseSchema.parse(
+      await (await searchApi(ivy.cookie, { scope: "decisions" })).json(),
+    );
+    expect(allDecs.items.map((i) => i.decision?.commentId).sort()).toEqual(
+      [changedCommentId, unchangedCommentId, otherAnsweredCommentId].sort(),
+    );
+    expect(
+      allDecs.items.some((i) => i.decision?.commentId === withdrawnCommentId),
+    ).toBe(false);
+
+    const pageFacets = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(ivy.cookie, { kind: "page", scope: "decisions" })
+      ).json(),
+    );
+    expect(pageFacets.facets.some((f) => f.id === pageWithdrawn)).toBe(false);
+    const mainFacet = pageFacets.facets.find((f) => f.id === pageMain);
+    expect(mainFacet?.count).toBe(3);
+
+    // Finding 3: decision answered by Alice sets decidedByMe: false, attributes
+    // actor to Alice (me: false), does NOT match `from:me`, and does NOT count
+    // under Ivy in actor facets.
+    const otherItem = allDecs.items.find(
+      (i) => i.decision?.commentId === otherAnsweredCommentId,
+    );
+    expect(otherItem?.decision?.decidedByMe).toBe(false);
+    expect(otherItem?.actor?.me).toBe(false);
+    expect(otherItem?.actor?.id).toBe(alice.userId);
+
+    const fromMeRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(ivy.cookie, { q: "from:me", scope: "decisions" })
+      ).json(),
+    );
+    expect(fromMeRes.items.map((i) => i.decision?.commentId).sort()).toEqual(
+      [changedCommentId, unchangedCommentId].sort(),
+    );
+    expect(
+      fromMeRes.items.some(
+        (i) => i.decision?.commentId === otherAnsweredCommentId,
+      ),
+    ).toBe(false);
+
+    const fromFacets = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(ivy.cookie, { kind: "from", scope: "decisions" })
+      ).json(),
+    );
+    // 2 decisions decided by Ivy + 1 decision finalized by Alice (NOT 3 by Ivy, NOT 4 with withdrawn).
+    const totalFromCount = fromFacets.facets.reduce((s, f) => s + f.count, 0);
+    expect(totalFromCount).toBe(3);
+    expect(fromFacets.facets.map((f) => f.count).sort()).toEqual([1, 2]);
   });
 });

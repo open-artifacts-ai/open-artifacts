@@ -96,6 +96,12 @@ export async function listMyDecisions(
   opts?: {
     excludeMemory?: boolean;
     inbox?: Inbox | Promise<Inbox>;
+    /**
+     * When `false`, skips DO thread reads inside `listMyDecisions`. Only pass
+     * `false` when the caller performs its own post-filter DO thread hydration
+     * for withdrawn/replaced checks, `was` history, and `ask.answer.by`
+     * attribution (e.g. `inbox-search.ts`).
+     */
     enrich?: boolean;
   },
 ): Promise<DecisionsList> {
