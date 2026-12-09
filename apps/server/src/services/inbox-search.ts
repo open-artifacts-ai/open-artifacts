@@ -1601,16 +1601,20 @@ function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
 }
 
 /**
- * Predicts the subset of guaranteed-surviving (non-`decision_decided`) items
- * that can possibly land in `[offset, offset + limit)` under `group=page`
- * across ANY subset of Phase-1 decided decisions surviving or dropping.
+ * Predicts the EXACT subset of guaranteed-surviving (non-`decision_decided`)
+ * items that can land in `[offset, offset + limit)` under `group=page` across
+ * ANY subset of Phase-1 decided decisions surviving or dropping.
  *
  * Dropping a Phase-1 decision in group A can lower A's head timestamp and
- * demote all of A behind group B, pulling B onto page 1 even when A is much
- * larger than `limit`. Conversely, a reply whose minimum achievable index
- * across all Phase-1 drop outcomes is still `>= offset + limit` (or maximum
- * achievable index is `< offset`) can never land on the requested page and is
- * excluded so `rawThreadCache` never retains unreachable page-2+ replies.
+ * demote all of A behind group B, pulling B onto an earlier page even when A
+ * is much larger than `limit`. Conversely, a group with leading decisions
+ * ahead of another group B contributes either `0` items before B (if all its
+ * leading decisions drop) or `[baseSize + 1, fullSize]` items (if at least one
+ * survives) — leaving an unreachable gap in `[1, baseSize]`. For each group `g`
+ * and each possible head-rank state `k` of `g`, a boolean subset-sum DP over
+ * other groups `o !== g` computes the exact reachable start indices `S` in
+ * `[0, min(offset + limit, sorted.length))` so `rawThreadCache` has zero false
+ * negatives and zero false positives.
  */
 function predictPageGroupedPhase2Candidates(
   sorted: readonly CandidateItem[],
@@ -1619,7 +1623,7 @@ function predictPageGroupedPhase2Candidates(
 ): CandidateItem[] {
   const n = sorted.length;
   const pageEnd = offset + limit;
-  if (n === 0 || limit <= 0) return [];
+  if (n === 0 || limit <= 0 || offset < 0 || offset >= n) return [];
 
   type GroupInfo = {
     fullSize: number;
@@ -1657,9 +1661,11 @@ function predictPageGroupedPhase2Candidates(
     }
   }
 
+  // `groupList` is sorted by `fullHeadRank` ascending (Map insertion order).
+  const groupList = [...groups.values()];
   const baseWeight = new Int32Array(n);
   const fullWeight = new Int32Array(n);
-  for (const g of groups.values()) {
+  for (const g of groupList) {
     fullWeight[g.fullHeadRank] = g.fullSize;
     if (g.baseSize > 0) {
       baseWeight[g.baseHeadRank] = g.baseSize;
@@ -1672,44 +1678,119 @@ function predictPageGroupedPhase2Candidates(
     fullPrefix[i + 1] = (fullPrefix[i] ?? 0) + (fullWeight[i] ?? 0);
   }
 
+  const maxReach = Math.min(pageEnd, n);
+  let dp = new Uint8Array(maxReach);
+  let nextDp = new Uint8Array(maxReach);
+  const pref = new Int32Array(maxReach + 1);
+
   const reachable: CandidateItem[] = [];
-  for (const g of groups.values()) {
+  for (const g of groupList) {
     if (g.baseSize === 0) continue;
 
-    // Minimum possible starting index for group g's guaranteed survivors:
-    // drop all other groups' decisions (other groups shrink to baseSize at
-    // baseHeadRank), and either drop all of g's leading decisions (head =
-    // baseHeadRank) or keep only g's newest leading decision (+1 item before
-    // g's survivors, promoting head to leadingDecidedRanks[0]).
-    let minGroupStart = basePrefix[g.baseHeadRank] ?? 0;
-    const firstDecidedRank = g.leadingDecidedRanks[0];
-    if (firstDecidedRank !== undefined) {
-      const promotedStart = 1 + (basePrefix[firstDecidedRank] ?? 0);
-      if (promotedStart < minGroupStart) minGroupStart = promotedStart;
-    }
-    if (minGroupStart >= pageEnd) continue;
+    const leadingCount = g.leadingDecidedRanks.length;
+    const reached = new Uint8Array(g.survivors.length);
+    let remaining = g.survivors.length;
+    const lastFullPos = g.survivors[g.survivors.length - 1]?.fullPos ?? 0;
 
-    let maxGroupExtra = 0;
-    if (offset > 0) {
-      const otherFullBefore = (rank: number): number =>
-        (fullPrefix[rank] ?? 0) - (g.fullHeadRank < rank ? g.fullSize : 0);
-      const leadingCount = g.leadingDecidedRanks.length;
-      maxGroupExtra = otherFullBefore(g.baseHeadRank) - leadingCount;
-      for (let j = 0; j < leadingCount; j++) {
-        const dRank = g.leadingDecidedRanks[j] as number;
-        const extra = otherFullBefore(dRank) - j;
-        if (extra > maxGroupExtra) maxGroupExtra = extra;
+    // Enumerate g's exact possible head-rank states:
+    //   j < leadingCount: leadingDecidedRanks[0..j-1] drop, leadingDecidedRanks[j] survives (head = k)
+    //   j === leadingCount: all leading decisions drop (head = baseHeadRank)
+    for (let j = 0; j <= leadingCount && remaining > 0; j++) {
+      const k =
+        j < leadingCount
+          ? (g.leadingDecidedRanks[j] as number)
+          : g.baseHeadRank;
+      const minLocalFirst = j < leadingCount ? 1 : 0;
+      const maxLocalLast = lastFullPos - j;
+
+      // Fast bounds check before running exact DP for state k.
+      const minOther = basePrefix[k] ?? 0;
+      if (minOther + minLocalFirst >= pageEnd) continue;
+      if (offset > 0) {
+        const maxOther =
+          (fullPrefix[k] ?? 0) - (g.fullHeadRank < k ? g.fullSize : 0);
+        if (maxOther + maxLocalLast < offset) continue;
+      }
+
+      // Compute exact set of reachable item-count sums S in [0, maxReach)
+      // contributed by all other groups o !== g ahead of group g's head rank k.
+      dp.fill(0);
+      dp[0] = 1;
+      let anyReachable = true;
+
+      for (const o of groupList) {
+        if (o.fullHeadRank >= k) break;
+        if (o === g) continue;
+
+        let allowZero: boolean;
+        let minC: number;
+        const maxC = o.fullSize;
+        if (o.baseHeadRank < k) {
+          // o has a guaranteed survivor before k, so o MUST land before g.
+          allowZero = false;
+          minC = o.baseSize;
+        } else {
+          // o has leading decision(s) before k, while any guaranteed survivors
+          // are after k: dropping all leading decisions before k moves o after
+          // g (0 items before g); keeping >= 1 keeps o before g ([baseSize+1, fullSize]).
+          allowZero = true;
+          minC = o.baseSize + 1;
+        }
+
+        pref[0] = 0;
+        for (let s = 0; s < maxReach; s++) {
+          pref[s + 1] = (pref[s] ?? 0) + (dp[s] ?? 0);
+        }
+
+        let nextAny = false;
+        for (let s = 0; s < maxReach; s++) {
+          const b = s - minC;
+          const a = s - maxC > 0 ? s - maxC : 0;
+          const fromRange = b >= 0 && (pref[b + 1] ?? 0) > (pref[a] ?? 0);
+          const ok = (allowZero && dp[s] === 1) || fromRange;
+          nextDp[s] = ok ? 1 : 0;
+          if (ok) nextAny = true;
+        }
+
+        const tmp = dp;
+        dp = nextDp;
+        nextDp = tmp;
+        if (!nextAny) {
+          anyReachable = false;
+          break;
+        }
+      }
+
+      if (!anyReachable) continue;
+
+      pref[0] = 0;
+      for (let s = 0; s < maxReach; s++) {
+        pref[s + 1] = (pref[s] ?? 0) + (dp[s] ?? 0);
+      }
+
+      for (let p = 0; p < g.survivors.length; p++) {
+        if (reached[p] === 1) continue;
+        const entry = g.survivors[p] as {
+          candidate: CandidateItem;
+          fullPos: number;
+        };
+        const minLocal = j < leadingCount ? p + 1 : p;
+        const maxLocal = entry.fullPos - j;
+        const lo = Math.max(0, offset - maxLocal);
+        const hi = Math.min(maxReach - 1, pageEnd - 1 - minLocal);
+        if (lo <= hi && (pref[hi + 1] ?? 0) > (pref[lo] ?? 0)) {
+          reached[p] = 1;
+          remaining -= 1;
+        }
       }
     }
 
     for (let p = 0; p < g.survivors.length; p++) {
-      if (minGroupStart + p >= pageEnd) break;
-      const entry = g.survivors[p] as {
-        candidate: CandidateItem;
-        fullPos: number;
-      };
-      if (offset > 0 && entry.fullPos + maxGroupExtra < offset) continue;
-      reachable.push(entry.candidate);
+      if (reached[p] === 1) {
+        reachable.push(
+          (g.survivors[p] as { candidate: CandidateItem }).candidate,
+        );
+      }
     }
   }
 

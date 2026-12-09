@@ -4537,4 +4537,233 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(retainedBCommentIds).toEqual([replyBId]);
     expect(afterPhase2Size).toBe(0);
   });
+
+  it("group=page excludes reply whose exact reachable indices skip the requested offset/limit gap (#4145 v11 finding 1)", async () => {
+    const xena = await mk("xena-group-page-v11");
+    const pageA = await mkPage(alice, "V11 Gap Group A");
+    const pageB = await mkPage(alice, "V11 Gap Group B");
+    for (const pid of [pageA, pageB]) {
+      await putShare(E_ON, alice.member, pid, {
+        email: xena.email,
+        role: "editor",
+      });
+    }
+
+    // Group A: 1 live decision + 4 shares.
+    const threadA = await addThread(
+      E_ON,
+      { id: pageA, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Group A leading decision",
+        ask: {
+          question: "Approve Group A leading decision?",
+          options: OPTS,
+          to: [{ key: xena.userId }],
+          decider: { key: xena.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decACommentId = threadA.comments[0]?.id ?? "";
+    expect(decACommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageA, threadA.id, decACommentId),
+          xena.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Group B: 1 live decision + 1 reply in the SAME thread.
+    const threadB = await addThread(
+      E_ON,
+      { id: pageB, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Group B trailing decision",
+        ask: {
+          question: "Approve Group B trailing decision?",
+          options: OPTS,
+          to: [{ key: xena.userId }],
+          decider: { key: xena.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decBCommentId = threadB.comments[0]?.id ?? "";
+    expect(decBCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageB, threadB.id, decBCommentId),
+          xena.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    const replyBRes = await api(
+      app,
+      R.commentReplies(pageB, threadB.id),
+      alice.cookie,
+      { method: "POST", body: { body: "Group B reply only at index 0 or 5" } },
+      E_ON,
+    );
+    expect(replyBRes.status).toBe(201);
+    const replyBId = ((await replyBRes.json()) as { id: string }).id;
+    expect(replyBId).toBeTruthy();
+
+    // Pin exact timestamps (no sleeps) to reproduce Codex's exact counterexample:
+    //   rank 0: Group A decision  (now)
+    //   rank 1: Group B reply     (now - 10s)
+    //   ranks 2..5: four A shares (now - 20s .. now - 50s)
+    //   rank 6: Group B decision  (now - 60s)
+    // Under group=page, B reply can land ONLY at index 0 (A decision drops) or
+    // index 5 (A decision survives) — NEVER in offset=2, limit=2 ([2, 4)).
+    const now = Date.now();
+    await E.DB.prepare(
+      "update user_words set at = ?1 where user_id = ?2 and comment_id = ?3",
+    )
+      .bind(new Date(now).toISOString(), xena.userId, decACommentId)
+      .run();
+    await E.DB.prepare(
+      "update user_words set at = ?1 where user_id = ?2 and comment_id = ?3",
+    )
+      .bind(new Date(now - 60_000).toISOString(), xena.userId, decBCommentId)
+      .run();
+
+    await E.DB.prepare("delete from inbox_items where user_id = ?1")
+      .bind(xena.userId)
+      .run();
+    await writeInboxItems(E_ON, [
+      {
+        userId: xena.userId,
+        kind: "reply",
+        key: `reply:xena-b-${replyBId}`,
+        artifactId: pageB,
+        threadId: threadB.id,
+        commentId: replyBId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Group B reply only at index 0 or 5",
+        at: now - 10_000,
+      },
+      ...[0, 1, 2, 3].map((idx) => ({
+        userId: xena.userId,
+        kind: "share" as const,
+        key: `share:xena-a-${idx}-${tag}`,
+        artifactId: pageA,
+        actor: { kind: "user" as const, ref: alice.userId, name: "Alice" },
+        excerpt: `V11 Group A share ${idx}`,
+        at: now - (20_000 + idx * 10_000),
+      })),
+    ]);
+
+    // Downgrade Xena to guest so outsider two-phase hydration runs.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(xena.userId)
+      .run();
+    const guestXena = await getUser(E, xena.userId);
+    if (!guestXena) throw new Error("missing guest xena");
+    const guestCaller = mintRequestCaller({
+      kind: "user",
+      user: guestXena,
+    }) as Extract<ReturnType<typeof mintRequestCaller>, { kind: "user" }>;
+
+    let retainedAfterPhase1Offset2: string[] = ["sentinel"];
+    let afterPhase2Offset2Size = -1;
+
+    // offset=2, limit=2 (page=2, limit=2 -> indices [2, 4)):
+    // B reply can land ONLY at 0 or 5, so rawThreadCache MUST NOT retain B.
+    const page2Res = await searchInbox(
+      E_ON,
+      guestCaller,
+      { scope: "all", q: "", group: "page", page: 2, limit: 2 },
+      {
+        onThreadLoader: (phase, loader) => {
+          if (phase === "after_phase1") {
+            retainedAfterPhase1Offset2 = [
+              ...loader.inspectRawThreadCache().keys(),
+            ];
+          } else {
+            afterPhase2Offset2Size = loader.inspectRawThreadCache().size;
+          }
+        },
+      },
+    );
+    expect(page2Res.items).toHaveLength(2);
+    expect(page2Res.items.every((i) => i.artifact?.id === pageA)).toBe(true);
+    expect(retainedAfterPhase1Offset2).toEqual([]);
+    expect(afterPhase2Offset2Size).toBe(0);
+
+    // Sanity check: offset=4, limit=2 (page=3, limit=2 -> indices [4, 6))
+    // DOES include index 5, so B reply IS retained and fetched only once.
+    const commentsGetByPage = new Map<string, number>();
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const idToPage = new Map<string, string>();
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          const id = rawRuntime.idFromName(name);
+          idToPage.set(id.toString(), name);
+          return id;
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          const pageName = idToPage.get(id.toString()) ?? id.toString();
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetByPage.set(
+                    pageName,
+                    (commentsGetByPage.get(pageName) ?? 0) + 1,
+                  );
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    let retainedAfterPhase1Offset4: string[] = [];
+    let retainedBIdsOffset4: string[] = [];
+    const page3Res = await searchInbox(
+      countingEnv,
+      guestCaller,
+      { scope: "all", q: "", group: "page", page: 3, limit: 2 },
+      {
+        onThreadLoader: (phase, loader) => {
+          if (phase === "after_phase1") {
+            const snap = loader.inspectRawThreadCache();
+            retainedAfterPhase1Offset4 = [...snap.keys()];
+            retainedBIdsOffset4 =
+              snap.get(`${pageB}:${threadB.id}`)?.comments.map((c) => c.id) ??
+              [];
+          }
+        },
+      },
+    );
+    expect(page3Res.items).toHaveLength(2);
+    expect(page3Res.items[1]?.kind).toBe("reply");
+    expect(page3Res.items[1]?.artifact?.id).toBe(pageB);
+    expect(retainedAfterPhase1Offset4).toEqual([`${pageB}:${threadB.id}`]);
+    expect(retainedBIdsOffset4).toEqual([replyBId]);
+    expect(commentsGetByPage.get(pageB)).toBe(1);
+  });
 });
