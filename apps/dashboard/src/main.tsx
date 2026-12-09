@@ -913,12 +913,13 @@ async function startMocks() {
       activeWorker.stop();
       await activeWorker.start(startOptions);
     })();
-    const settled = next.finally(() => {
-      if (mswReady === settled) mswReady = null;
+    const p = next.then(() => {
+      if (mswReady === p) mswReady = null;
     });
-    // Prevent unhandled rejections if the page tears down mid-recovery.
-    settled.catch(() => {});
-    mswReady = settled;
+    // Prevent unhandled rejections if recovery fails or the page tears down,
+    // while keeping the rejected promise in mswReady so fetches stay gated.
+    p.catch(() => {});
+    mswReady = p;
   };
   window.addEventListener("pagehide", () => {
     pageHidden = true;
