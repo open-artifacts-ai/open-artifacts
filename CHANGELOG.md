@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.387.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.386.0...v0.387.0) (2026-12-09)
+
+
+### Features
+
+* **library:** simplify header to 1 compact row, single Filter popover, unified Agent picker & Upload dropzone ([#4163](https://github.com/open-artifacts-ai/open-artifacts/issues/4163)) ([#4165](https://github.com/open-artifacts-ai/open-artifacts/issues/4165)) ([5ebc392](https://github.com/open-artifacts-ai/open-artifacts/commit/5ebc392cf84664ade21e4d3249d8212188c6fad5))
+
 ## [0.386.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.385.0...v0.386.0) (2026-12-09)
 
 
