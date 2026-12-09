@@ -102,8 +102,10 @@ export {
   shareWordOf,
 } from "./grants.js";
 export {
+  type InboxDecisionActorHint,
   type InboxMentionRef,
   type InboxSearchUpdateRow,
+  readInboxDecisionActors,
   readInboxMentionRefs,
   readInboxUpdateRows,
   readVisibleFoldersForPages,

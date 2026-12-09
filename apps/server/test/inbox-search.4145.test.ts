@@ -1480,17 +1480,24 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     };
 
     // 1a. Guest /facets with scope=updates or scope=needs_you (and empty-match
-    //     page facets on scope=all / scope=decisions) MUST make ZERO DO reads.
+    //     page or from facets on scope=all / scope=decisions) MUST make ZERO DO reads.
     const zeroReadFacets: Record<string, string>[] = [
       { kind: "page", scope: "updates" },
       { kind: "page", scope: "needs_you" },
       { kind: "page", scope: "all", q: "nonexistent-page-title" },
       { kind: "page", scope: "decisions", q: "nonexistent-page-title" },
+      { kind: "from", scope: "all", q: "nonexistent-actor-xyz" },
+      { kind: "from", scope: "decisions", q: "nonexistent-actor-xyz" },
+      { kind: "from", scope: "decisions", q: "bob" },
     ];
     for (const params of zeroReadFacets) {
       resetCounts();
       const facetsRes = await facetsApi(frank.cookie, params, countingEnv);
       expect(facetsRes.status).toBe(200);
+      if (params.q) {
+        const body = InboxFacetsResponseSchema.parse(await facetsRes.json());
+        expect(body.facets).toEqual([]);
+      }
       expect(commentsGetCalls).toBe(0);
       expect(commentsListCalls).toBe(0);
     }
@@ -2340,5 +2347,297 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const totalFromCount = fromFacets.facets.reduce((s, f) => s + f.count, 0);
     expect(totalFromCount).toBe(3);
     expect(fromFacets.facets.map((f) => f.count).sort()).toEqual([1, 2]);
+  });
+
+  it("short-circuits unmatched kind=from facet queries with zero DO reads and marks decisions attributed to the viewer's live agent as agent:live (#4145 v5 findings 1 & 3)", async () => {
+    const jules = await mk("jules-v5");
+    const clara = await mk("clara-v5");
+    await E.DB.prepare("update users set display_name = ?1 where id = ?2")
+      .bind("Jules Viewer", jules.userId)
+      .run();
+    await E.DB.prepare("update users set display_name = ?1 where id = ?2")
+      .bind("Clara CoSigner", clara.userId)
+      .run();
+    const julesPage = await mkPage(jules, "V5 Live Agent Decision Page");
+    await putShare(E_ON, jules.member, julesPage, {
+      email: clara.email,
+      role: "editor",
+    });
+    const pulseIdentity = `id-pulse-live-${tag}`;
+
+    await E.DB.prepare(
+      "insert or ignore into bus_machines (id, user_id, label, token_hash, created_at, last_used_at) values (?, ?, 'devbox', ?, 0, 1)",
+    )
+      .bind(`m-${jules.userId}`, jules.userId, `h-${jules.userId}`)
+      .run();
+
+    // 1. Create a sign-off finalized by Clara CoSigner (writes user_words for Jules & Clara).
+    const signoffThread = await addThread(
+      E_ON,
+      { id: julesPage, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: jules.userId, typed: true },
+      { userId: jules.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Joint release sign-off",
+        ask: {
+          shape: "signoff",
+          question: "Approve v5 release?",
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          to: [{ key: jules.userId }, { key: clara.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const signoffCommentId = signoffThread.comments[0]?.id ?? "";
+    expect(signoffCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, signoffThread.id, signoffCommentId),
+          jules.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, signoffThread.id, signoffCommentId),
+          clara.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Create a decided ask for Jules (writes user_words row for Jules), then
+    //    attribute ask.answer.by in the DO to Jules's live bus agent "Pulse Live".
+    const decThread = await addThread(
+      E_ON,
+      { id: julesPage, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: jules.userId, typed: true },
+      { userId: jules.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Canary rollout?",
+        ask: {
+          question: "Promote canary to 100%?",
+          options: OPTS,
+          to: [{ key: jules.userId }],
+          decider: { key: jules.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decCommentId = decThread.comments[0]?.id ?? "";
+    expect(decCommentId).toBeTruthy();
+
+    const ansRes = await api(
+      app,
+      R.commentAnswer(julesPage, decThread.id, decCommentId),
+      jules.cookie,
+      { method: "POST", body: { optionId: "yes" } },
+      E_ON,
+    );
+    expect(ansRes.status).toBe(200);
+
+    const agentAnswer = {
+      optionId: "yes",
+      by: {
+        kind: "user",
+        ref: jules.userId,
+        agent: {
+          name: "Pulse Live",
+          via: null,
+          identity: {
+            identityId: pulseIdentity,
+            name: "Pulse Live",
+            kind: "claude-code",
+          },
+        },
+      },
+      at: new Date().toISOString(),
+    };
+    await runInDurableObject(
+      E_ON.ARTIFACT_RUNTIME.get(E_ON.ARTIFACT_RUNTIME.idFromName(julesPage)),
+      (_i, st) => {
+        st.storage.sql.exec(
+          "update comment_asks set answer = ? where comment_id = ?",
+          JSON.stringify(agentAnswer),
+          decCommentId,
+        );
+      },
+    );
+
+    let agentOnline = true;
+    let commentsGetCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const julesEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          busyOf: async () =>
+            agentOnline
+              ? {
+                  identities: [],
+                  roles: [],
+                  // Match real BusHub.busyOf which keys names lowercased.
+                  names: [{ name: "pulse live" }],
+                }
+              : { identities: [], roles: [], names: [] },
+          namesOf: async () => [
+            { identityId: pulseIdentity, name: "Pulse Live" },
+          ],
+          rolesOf: async () => [],
+          listRoleProposals: async () => [],
+          snapshot: async () => ({
+            connected: agentOnline ? [`m-${jules.userId}`] : [],
+            agents: [
+              {
+                id: `ag-${pulseIdentity}`,
+                namespace: "ns",
+                name: "Pulse Live",
+                kind: "claude-code",
+                machineId: `m-${jules.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: agentOnline ? "live" : "away",
+                running: agentOnline,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+            roles: [],
+          }),
+        }),
+      },
+    } as unknown as Env;
+
+    // Finding 1: unmatched kind=from facet query makes ZERO DO reads and returns [].
+    commentsGetCalls = 0;
+    const unmatchedFrom = await facetsApi(
+      jules.cookie,
+      { kind: "from", scope: "decisions", q: "zzz-no-such-actor" },
+      julesEnv,
+    );
+    expect(unmatchedFrom.status).toBe(200);
+    expect(
+      InboxFacetsResponseSchema.parse(await unmatchedFrom.json()).facets,
+    ).toEqual([]);
+    expect(commentsGetCalls).toBe(0);
+
+    // Matched kind=from facet query for co-signer Clara hydrates ONLY Clara's
+    // sign-off thread (1 DO read, skipping the non-Clara decision thread).
+    commentsGetCalls = 0;
+    const matchedClara = await facetsApi(
+      jules.cookie,
+      { kind: "from", scope: "decisions", q: "clara" },
+      julesEnv,
+    );
+    expect(matchedClara.status).toBe(200);
+    const matchedClaraBody = InboxFacetsResponseSchema.parse(
+      await matchedClara.json(),
+    );
+    expect(matchedClaraBody.facets).toHaveLength(1);
+    expect(matchedClaraBody.facets[0]?.label).toBe("Clara CoSigner");
+    expect(matchedClaraBody.facets[0]?.count).toBe(1);
+    expect(commentsGetCalls).toBe(1);
+
+    // Matched kind=from facet query for the live agent finds Pulse Live.
+    commentsGetCalls = 0;
+    const matchedFrom = await facetsApi(
+      jules.cookie,
+      { kind: "from", scope: "decisions", q: "pulse" },
+      julesEnv,
+    );
+    expect(matchedFrom.status).toBe(200);
+    const matchedFromBody = InboxFacetsResponseSchema.parse(
+      await matchedFrom.json(),
+    );
+    expect(matchedFromBody.facets).toHaveLength(1);
+    expect(matchedFromBody.facets[0]?.label).toBe("Pulse Live");
+    expect(matchedFromBody.facets[0]?.count).toBe(1);
+    expect(commentsGetCalls).toBeGreaterThanOrEqual(1);
+
+    // Finding 3: decision attributed to Jules's live agent is marked `live`
+    // and matched by `agent:live` (NOT marked `away` / excluded).
+    const liveRes = await searchApi(
+      jules.cookie,
+      { q: "agent:live", scope: "decisions" },
+      julesEnv,
+    );
+    expect(liveRes.status).toBe(200);
+    const liveBody = InboxSearchResponseSchema.parse(await liveRes.json());
+    expect(liveBody.items.map((i) => i.decision?.commentId)).toEqual([
+      decCommentId,
+    ]);
+    expect(liveBody.items[0]?.agentState).toBe("live");
+    expect(liveBody.items[0]?.agentHarness).toBe("claude-code");
+    expect(liveBody.items[0]?.actor?.kind).toBe("agent");
+    expect(liveBody.items[0]?.actor?.name).toBe("Pulse Live");
+
+    const awayWhileLiveRes = await searchApi(
+      jules.cookie,
+      { q: "agent:away", scope: "decisions" },
+      julesEnv,
+    );
+    expect(awayWhileLiveRes.status).toBe(200);
+    expect(
+      InboxSearchResponseSchema.parse(await awayWhileLiveRes.json()).items,
+    ).toEqual([]);
+
+    // When the agent goes offline/away, `agentState` flips to "away" and
+    // `agent:away` includes it while `agent:live` excludes it.
+    agentOnline = false;
+    const liveWhenAwayRes = await searchApi(
+      jules.cookie,
+      { q: "agent:live", scope: "decisions" },
+      julesEnv,
+    );
+    expect(liveWhenAwayRes.status).toBe(200);
+    expect(
+      InboxSearchResponseSchema.parse(await liveWhenAwayRes.json()).items,
+    ).toEqual([]);
+
+    const awayRes = await searchApi(
+      jules.cookie,
+      { q: "agent:away", scope: "decisions" },
+      julesEnv,
+    );
+    expect(awayRes.status).toBe(200);
+    const awayBody = InboxSearchResponseSchema.parse(await awayRes.json());
+    expect(awayBody.items.map((i) => i.decision?.commentId)).toEqual([
+      decCommentId,
+    ]);
+    expect(awayBody.items[0]?.agentState).toBe("away");
   });
 });

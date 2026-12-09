@@ -1,7 +1,6 @@
 import {
   type Comment,
   type CommentAuthor,
-  type CommentThread,
   type DecisionEntry,
   INBOX_FACETS_LIMIT,
   INBOX_STALE_DAYS,
@@ -33,17 +32,20 @@ import {
   type InboxMentionRef,
   type InboxSearchUpdateRow,
   type RequestCaller,
+  readInboxDecisionActors,
   readInboxMentionRefs,
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
-import { agentsBusyOn } from "./bus.js";
+import { productOf, shownName } from "./agent-display.js";
+import { agentsBusyOn, type BusyLookupResult, busView } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisions } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
+import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = { excludeMemory?: boolean; foldersEnabled?: boolean };
@@ -73,13 +75,14 @@ async function runBounded<T>(
   await Promise.all(workers);
 }
 
-type ThreadRef = {
+type CommentRef = {
   artifactId: string;
   threadId: string;
+  commentId: string;
 };
 
-type ThreadFetchResult =
-  | { status: "ok"; thread: CommentThread }
+type CommentFetchResult =
+  | { status: "ok"; comment: Comment }
   | { status: "denied" }
   | { status: "error" };
 
@@ -111,20 +114,29 @@ type OutsiderTarget =
     };
 
 /**
- * Per-request shared thread cache for exact bounded-parallel `listThread` DO
- * reads. Authorizes each artifact at most once, fetches each `(artifactId,
- * threadId)` at most once across both decision hydration and outsider comment
- * projection, and never calls `listComments`.
+ * Per-request shared comment cache for targeted bounded-parallel `listThread`
+ * DO reads. Authorizes each artifact at most once, passes `commentId` to
+ * `listThread` so only the requested comment slice is projected (never up to
+ * 200 unrelated replies), retains ONLY the requested `Comment` objects in
+ * cache, and never calls `listComments`.
  */
 class RequestThreadLoader {
   private readonly viewerCache = new Map<string, CommentViewer | null>();
-  private readonly threadCache = new Map<string, ThreadFetchResult>();
+  private readonly commentCache = new Map<string, CommentFetchResult>();
 
   constructor(
     private readonly env: Env,
     private readonly caller: MeCaller,
     private readonly guest: boolean,
   ) {}
+
+  private cacheKey(
+    artifactId: string,
+    threadId: string,
+    commentId: string,
+  ): string {
+    return `${artifactId}:${threadId}:${commentId}`;
+  }
 
   private async ensureViewers(artifactIds: readonly string[]): Promise<void> {
     const missing = [...new Set(artifactIds)].filter(
@@ -168,39 +180,61 @@ class RequestThreadLoader {
     );
   }
 
-  async load(refs: readonly ThreadRef[]): Promise<void> {
+  async load(refs: readonly CommentRef[]): Promise<void> {
     if (refs.length === 0) return;
 
-    const uniqueRefs = new Map<string, ThreadRef>();
+    const byThread = new Map<
+      string,
+      { artifactId: string; threadId: string; commentIds: Set<string> }
+    >();
     for (const ref of refs) {
-      if (!ref.threadId) continue;
-      const key = `${ref.artifactId}:${ref.threadId}`;
-      if (!this.threadCache.has(key) && !uniqueRefs.has(key)) {
-        uniqueRefs.set(key, ref);
+      if (!ref.threadId || !ref.commentId) continue;
+      if (
+        this.commentCache.has(
+          this.cacheKey(ref.artifactId, ref.threadId, ref.commentId),
+        )
+      ) {
+        continue;
       }
+      const threadKey = `${ref.artifactId}:${ref.threadId}`;
+      let group = byThread.get(threadKey);
+      if (!group) {
+        group = {
+          artifactId: ref.artifactId,
+          threadId: ref.threadId,
+          commentIds: new Set(),
+        };
+        byThread.set(threadKey, group);
+      }
+      group.commentIds.add(ref.commentId);
     }
-    if (uniqueRefs.size === 0) return;
+    if (byThread.size === 0) return;
 
-    const toFetch = [...uniqueRefs.entries()];
-    await this.ensureViewers(toFetch.map(([, r]) => r.artifactId));
+    const groups = [...byThread.values()];
+    await this.ensureViewers(groups.map((g) => g.artifactId));
 
     const tasks: {
-      key: string;
       artifactId: string;
       threadId: string;
+      commentIds: Set<string>;
       viewer: CommentViewer;
     }[] = [];
 
-    for (const [key, ref] of toFetch) {
-      const viewer = this.viewerCache.get(ref.artifactId) ?? null;
+    for (const group of groups) {
+      const viewer = this.viewerCache.get(group.artifactId) ?? null;
       if (!viewer) {
-        this.threadCache.set(key, { status: "denied" });
+        for (const commentId of group.commentIds) {
+          this.commentCache.set(
+            this.cacheKey(group.artifactId, group.threadId, commentId),
+            { status: "denied" },
+          );
+        }
         continue;
       }
       tasks.push({
-        key,
-        artifactId: ref.artifactId,
-        threadId: ref.threadId,
+        artifactId: group.artifactId,
+        threadId: group.threadId,
+        commentIds: group.commentIds,
         viewer,
       });
     }
@@ -208,28 +242,54 @@ class RequestThreadLoader {
     await runBounded(
       tasks,
       OUTSIDER_COMMENT_CONCURRENCY,
-      async ({ key, artifactId, threadId, viewer }) => {
-        try {
-          const list = await listThread(this.env, artifactId, viewer, threadId);
-          const thread = list.threads[0];
-          if (thread) {
-            this.threadCache.set(key, { status: "ok", thread });
-          } else {
-            this.threadCache.set(key, { status: "error" });
+      async ({ artifactId, threadId, commentIds, viewer }) => {
+        for (const commentId of commentIds) {
+          const key = this.cacheKey(artifactId, threadId, commentId);
+          if (this.commentCache.has(key)) continue;
+          try {
+            // Pass `commentId` so `listThread` slices to `[0, at-1, at]` BEFORE
+            // `threadViews`, never projecting up to 200 unrelated replies, and
+            // retain ONLY requested comments in cache.
+            const list = await listThread(
+              this.env,
+              artifactId,
+              viewer,
+              threadId,
+              commentId,
+            );
+            const comments = list.threads[0]?.comments;
+            if (comments) {
+              for (const cm of comments) {
+                if (commentIds.has(cm.id)) {
+                  this.commentCache.set(
+                    this.cacheKey(artifactId, threadId, cm.id),
+                    { status: "ok", comment: cm },
+                  );
+                }
+              }
+            }
+            if (!this.commentCache.has(key)) {
+              this.commentCache.set(key, { status: "error" });
+            }
+          } catch {
+            // Transient DO failure or deleted thread/comment: callers handle
+            // fail-closed / fallback.
+            this.commentCache.set(key, { status: "error" });
           }
-        } catch {
-          // Transient DO failure or deleted thread: callers handle fail-closed / fallback.
-          this.threadCache.set(key, { status: "error" });
         }
       },
     );
   }
 
-  getThread(
+  getCommentResult(
     artifactId: string,
-    threadId: string,
-  ): ThreadFetchResult | undefined {
-    return this.threadCache.get(`${artifactId}:${threadId}`);
+    threadId: string | null,
+    commentId: string | null,
+  ): CommentFetchResult | undefined {
+    if (!threadId || !commentId) return undefined;
+    return this.commentCache.get(
+      this.cacheKey(artifactId, threadId, commentId),
+    );
   }
 
   getComment(
@@ -237,10 +297,8 @@ class RequestThreadLoader {
     threadId: string | null,
     commentId: string | null,
   ): Comment | undefined {
-    if (!threadId || !commentId) return undefined;
-    const res = this.threadCache.get(`${artifactId}:${threadId}`);
-    if (res?.status !== "ok") return undefined;
-    return res.thread.comments.find((c) => c.id === commentId);
+    const res = this.getCommentResult(artifactId, threadId, commentId);
+    return res?.status === "ok" ? res.comment : undefined;
   }
 }
 
@@ -316,31 +374,96 @@ function buildSearchableText(
     .toLowerCase();
 }
 
+type AgentBusyKeySet = {
+  identities: Set<string>;
+  roles: Set<string>;
+  names: Set<string>;
+};
+
+const EMPTY_BUSY: BusyLookupResult = {
+  identities: new Map(),
+  roles: new Map(),
+  names: new Map(),
+};
+
+function collectAgentBusyKeys(
+  actor: CommentAuthor | null,
+  agentKey: string | undefined,
+  callerUserId: string,
+  out: AgentBusyKeySet,
+): void {
+  if (agentKey) out.identities.add(agentKey);
+  if (actor?.kind === "agent" && actor.id === callerUserId) {
+    if (actor.role?.name) out.roles.add(actor.role.name);
+    if (actor.role?.holder) out.names.add(actor.role.holder);
+    if (actor.session) out.names.add(actor.session);
+    if (actor.name) out.names.add(actor.name);
+  }
+}
+
+function hasBusyName(
+  busyNames: ReadonlyMap<string, number | undefined>,
+  name: string | undefined,
+): boolean {
+  if (!name) return false;
+  return busyNames.has(name.toLowerCase()) || busyNames.has(name);
+}
+
+function computeAgentState(
+  item: Pick<
+    InboxItem,
+    "kind" | "role" | "actor" | "urgency" | "waitingSince" | "agentKey"
+  >,
+  callerUserId: string,
+  busy: BusyLookupResult,
+): "live" | "away" | null {
+  if (item.kind === "role" && item.role?.holder) {
+    return item.role.holder.state;
+  }
+  if (item.actor?.kind !== "agent") return null;
+  const isLive =
+    item.urgency === "waiting" ||
+    item.waitingSince !== undefined ||
+    (item.agentKey !== undefined && busy.identities.has(item.agentKey)) ||
+    (item.actor.id === callerUserId &&
+      ((item.actor.role?.name !== undefined &&
+        busy.roles.has(item.actor.role.name)) ||
+        hasBusyName(busy.names, item.actor.role?.holder) ||
+        hasBusyName(busy.names, item.actor.session) ||
+        hasBusyName(busy.names, item.actor.name)));
+  return isLive ? "live" : "away";
+}
+
 /**
  * Hydrates surviving `decision_decided` candidates ONCE via exact bounded-
  * parallel `listThread` using the shared per-request cache (with guest
  * projection for outsiders). Drops withdrawn/replaced/unauthorized asks,
- * restores `decision.changed` / `was`, and attributes `actor` + `decidedByMe`
+ * restores `decision.changed` / `was`, attributes `actor` + `decidedByMe`
  * from `ask.answer.by` (or the viewer's own pending sign-off pick in
- * `ask.picks`) BEFORE evaluating `is:changed`, `from:`, `agent:`, free-text
- * filters, pagination, or `/facets` counts.
+ * `ask.picks`), and recomputes `agentState` (and `liveBucket` if present)
+ * against the viewer's live bus agents BEFORE evaluating `is:changed`,
+ * `from:`, `agent:`, free-text filters, pagination, or `/facets` counts.
  */
 async function hydrateDecidedDecisions(
+  env: Env,
   loader: RequestThreadLoader,
   caller: MeCaller,
   outsider: boolean,
   candidates: readonly CandidateItem[],
+  opts?: { resolveAgentState?: boolean; nowMs?: number },
 ): Promise<CandidateItem[]> {
-  const refs: ThreadRef[] = [];
+  const refs: CommentRef[] = [];
   for (const c of candidates) {
     if (
       c.item.decision?.status === "decided" &&
       c.item.artifact &&
-      c.item.decision.threadId
+      c.item.decision.threadId &&
+      c.item.decision.commentId
     ) {
       refs.push({
         artifactId: c.item.artifact.id,
         threadId: c.item.decision.threadId,
+        commentId: c.item.decision.commentId,
       });
     }
   }
@@ -348,30 +471,37 @@ async function hydrateDecidedDecisions(
 
   await loader.load(refs);
 
-  const out: CandidateItem[] = [];
+  const staged: {
+    candidate: CandidateItem;
+    hydratedActor: boolean;
+  }[] = [];
+  const busyKeys: AgentBusyKeySet = {
+    identities: new Set(),
+    roles: new Set(),
+    names: new Set(),
+  };
+
   for (const c of candidates) {
     const dec = c.item.decision;
     if (dec?.status !== "decided") {
-      out.push(c);
+      staged.push({ candidate: c, hydratedActor: false });
       continue;
     }
 
     const artifactId = c.item.artifact?.id;
-    const threadRes =
-      artifactId && dec.threadId
-        ? loader.getThread(artifactId, dec.threadId)
+    const commentRes =
+      artifactId && dec.threadId && dec.commentId
+        ? loader.getCommentResult(artifactId, dec.threadId, dec.commentId)
         : undefined;
 
     // Never emit decisions for artifacts where comments.read is denied,
     // trashed, or comments are disabled (matches decisions.ts).
-    if (threadRes?.status === "denied") {
+    if (commentRes?.status === "denied") {
       continue;
     }
 
     const projected =
-      threadRes?.status === "ok"
-        ? threadRes.thread.comments.find((cm) => cm.id === dec.commentId)
-        : undefined;
+      commentRes?.status === "ok" ? commentRes.comment : undefined;
     const ask = projected?.ask;
 
     if (ask) {
@@ -460,8 +590,7 @@ async function hydrateDecidedDecisions(
       const hydratedItem: InboxSearchItem = {
         ...c.item,
         actor,
-        agentState:
-          actor?.kind === "agent" ? (c.item.agentState ?? "away") : null,
+        agentState: actor?.kind === "agent" ? "away" : null,
         agentHarness: harnessOf(actor),
         text,
         decision: {
@@ -474,10 +603,16 @@ async function hydrateDecidedDecisions(
           ...(was ? { was } : {}),
         },
       };
-      out.push({
-        item: hydratedItem,
-        folderTrail: c.folderTrail,
-        searchableText: buildSearchableText(hydratedItem, c.folderTrail),
+      if (opts?.resolveAgentState !== false && actor?.kind === "agent") {
+        collectAgentBusyKeys(actor, c.item.agentKey, caller.user.id, busyKeys);
+      }
+      staged.push({
+        candidate: {
+          item: hydratedItem,
+          folderTrail: c.folderTrail,
+          searchableText: buildSearchableText(hydratedItem, c.folderTrail),
+        },
+        hydratedActor: actor?.kind === "agent",
       });
       continue;
     }
@@ -498,18 +633,53 @@ async function hydrateDecidedDecisions(
           changed: false,
         },
       };
-      out.push({
-        item: redactedItem,
-        folderTrail: c.folderTrail,
-        searchableText: buildSearchableText(redactedItem, c.folderTrail),
+      staged.push({
+        candidate: {
+          item: redactedItem,
+          folderTrail: c.folderTrail,
+          searchableText: buildSearchableText(redactedItem, c.folderTrail),
+        },
+        hydratedActor: false,
       });
     } else {
       // Member fallback on transient DO failure: keep D1 user_words entry.
-      out.push(c);
+      staged.push({ candidate: c, hydratedActor: false });
     }
   }
 
-  return out;
+  const busy: BusyLookupResult =
+    opts?.resolveAgentState !== false &&
+    (busyKeys.identities.size > 0 ||
+      busyKeys.roles.size > 0 ||
+      busyKeys.names.size > 0)
+      ? await agentsBusyOn(env, caller.user.id, {
+          identities: [...busyKeys.identities],
+          roles: [...busyKeys.roles],
+          names: [...busyKeys.names],
+        })
+      : EMPTY_BUSY;
+
+  const nowMs = opts?.nowMs ?? Date.now();
+  return staged.map(({ candidate, hydratedActor }) => {
+    if (!hydratedActor) return candidate;
+    const agentState = computeAgentState(candidate.item, caller.user.id, busy);
+    const updatedItem: InboxSearchItem = {
+      ...candidate.item,
+      agentState,
+      ...(candidate.item.liveBucket !== undefined
+        ? {
+            liveBucket: classifyLiveBucket(
+              { ...candidate.item, agentState },
+              nowMs,
+            ),
+          }
+        : {}),
+    };
+    return {
+      ...candidate,
+      item: updatedItem,
+    };
+  });
 }
 
 function applyOutsiderProjection(
@@ -662,7 +832,7 @@ async function hydrateOutsiderCandidates(
         )
       : new Map<string, InboxMentionRef>();
 
-  const refs: ThreadRef[] = [];
+  const refs: CommentRef[] = [];
   for (const c of candidates) {
     const t = c.outsiderTarget;
     if (!t) continue;
@@ -672,12 +842,14 @@ async function hydrateOutsiderCandidates(
         refs.push({
           artifactId: ref.artifactId,
           threadId: ref.threadId,
+          commentId: ref.commentId,
         });
       }
     } else if (t.threadId && t.commentId) {
       refs.push({
         artifactId: t.artifactId,
         threadId: t.threadId,
+        commentId: t.commentId,
       });
     }
   }
@@ -1010,35 +1182,35 @@ async function gatherInboxCandidates(
   // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
   // and caller-own live-agent lookup.
   const artifactIds: string[] = [];
-  const identities = new Set<string>();
-  const roles = new Set<string>();
-  const names = new Set<string>();
+  const busyKeys: AgentBusyKeySet = {
+    identities: new Set(),
+    roles: new Set(),
+    names: new Set(),
+  };
 
   for (const r of raw) {
     if (foldersEnabled && r.base.artifact) artifactIds.push(r.base.artifact.id);
-    if (r.base.agentKey) identities.add(r.base.agentKey);
-    const actor = r.base.actor;
-    if (actor?.kind === "agent" && actor.id === caller.user.id) {
-      if (actor.role?.name) roles.add(actor.role.name);
-      if (actor.name) names.add(actor.name);
-    }
+    collectAgentBusyKeys(
+      r.base.actor,
+      r.base.agentKey,
+      caller.user.id,
+      busyKeys,
+    );
   }
 
   const [folderMap, busy] = await Promise.all([
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
-    identities.size > 0 || roles.size > 0 || names.size > 0
+    busyKeys.identities.size > 0 ||
+    busyKeys.roles.size > 0 ||
+    busyKeys.names.size > 0
       ? agentsBusyOn(env, caller.user.id, {
-          identities: [...identities],
-          roles: [...roles],
-          names: [...names],
+          identities: [...busyKeys.identities],
+          roles: [...busyKeys.roles],
+          names: [...busyKeys.names],
         })
-      : Promise.resolve({
-          identities: new Map<string, number | undefined>(),
-          roles: new Map<string, number | undefined>(),
-          names: new Map<string, number | undefined>(),
-        }),
+      : Promise.resolve(EMPTY_BUSY),
   ]);
 
   return raw.map((r): CandidateItem => {
@@ -1048,21 +1220,7 @@ async function gatherInboxCandidates(
     const folder = fRefs ? { id: fRefs.ref.id, name: fRefs.ref.name } : null;
     const folderTrail = fRefs ? fRefs.trail.map((t) => t.name) : [];
 
-    let agentState: "live" | "away" | null = null;
-    if (r.base.kind === "role" && r.base.role?.holder) {
-      agentState = r.base.role.holder.state;
-    } else if (r.base.actor?.kind === "agent") {
-      const isLive =
-        r.base.urgency === "waiting" ||
-        r.base.waitingSince !== undefined ||
-        (r.base.agentKey !== undefined &&
-          busy.identities.has(r.base.agentKey)) ||
-        (r.base.actor.id === caller.user.id &&
-          ((r.base.actor.role?.name !== undefined &&
-            busy.roles.has(r.base.actor.role.name)) ||
-            busy.names.has(r.base.actor.name)));
-      agentState = isLive ? "live" : "away";
-    }
+    const agentState = computeAgentState(r.base, caller.user.id, busy);
 
     const agentHarness = harnessOf(r.base.actor);
 
@@ -1376,12 +1534,14 @@ export async function searchInbox(
 
   // 2. Hydrate surviving decision_decided candidates ONCE via exact bounded-
   //    parallel listThread to drop withdrawn/replaced/denied asks and restore
-  //    decision.changed, actor, decidedByMe, and guest-masked text.
+  //    decision.changed, actor, decidedByMe, agentState, and guest-masked text.
   const withHydratedDecisions = await hydrateDecidedDecisions(
+    env,
     loader,
     caller,
     outsider,
     preFiltered,
+    { resolveAgentState: true, nowMs },
   );
 
   // 3. Evaluate complete structural filters now that decision DO fields are set.
@@ -1535,14 +1695,115 @@ export async function searchInbox(
   };
 }
 
+function actorLabelOf(item: InboxSearchItem): string | null {
+  if (item.actor) return item.actor.role?.name ?? item.actor.name;
+  if (item.role) return item.role.name;
+  return null;
+}
+
+/**
+ * Pre-filters `kind=from` facet candidates by `needle` before decision DO
+ * hydration so unmatched `from` queries make ZERO decision DO reads while
+ * preserving decisions that could hydrate to a matching co-signer (`user_words`
+ * / `artifact_asks`) or one of the caller's own bus agents/roles.
+ */
+async function filterFromFacetCandidates(
+  env: Env,
+  caller: MeCaller,
+  outsider: boolean,
+  rawCandidates: readonly CandidateItem[],
+  needle: string,
+  opts: SearchOpts,
+): Promise<CandidateItem[]> {
+  const kept: CandidateItem[] = [];
+  const uncheckedDecisions: CandidateItem[] = [];
+
+  for (const c of rawCandidates) {
+    const label = actorLabelOf(c.item);
+    const matchesCurrent = label?.toLowerCase().includes(needle) ?? false;
+    if (c.item.decision?.status !== "decided") {
+      if (matchesCurrent) kept.push(c);
+    } else if (matchesCurrent) {
+      kept.push(c);
+    } else {
+      uncheckedDecisions.push(c);
+    }
+  }
+
+  if (uncheckedDecisions.length === 0) return kept;
+
+  const [hints, callerBus] = await Promise.all([
+    readInboxDecisionActors(
+      env,
+      caller,
+      uncheckedDecisions.map((c) => c.item.decision?.commentId ?? ""),
+      opts,
+    ),
+    busView(env, caller.user.id, { away: true, roles: true }).catch(() => null),
+  ]);
+
+  const callerAgentMatches =
+    callerBus !== null &&
+    (callerBus.agents.some((a) => {
+      const product = productOf(a.kind);
+      return (
+        a.name.toLowerCase().includes(needle) ||
+        (product?.toLowerCase().includes(needle) ?? false)
+      );
+    }) ||
+      (callerBus.roles ?? []).some((r) =>
+        r.name.toLowerCase().includes(needle),
+      ));
+
+  const memberFallbackMatch = "member".includes(needle);
+  const agentFallbackMatch = "a member's agent".includes(needle);
+
+  for (const c of uncheckedDecisions) {
+    if (callerAgentMatches) {
+      kept.push(c);
+      continue;
+    }
+    const artifactId = c.item.artifact?.id;
+    const commentId = c.item.decision?.commentId;
+    if (!artifactId || !commentId) continue;
+    const hint = hints.get(`${artifactId}:${commentId}`);
+    if (!hint) continue;
+
+    let mayMatch = false;
+    if (hint.hasUnknownUser && memberFallbackMatch) {
+      mayMatch = true;
+    } else if (hint.hasAgentAddressee && agentFallbackMatch) {
+      mayMatch = true;
+    } else {
+      for (const u of hint.users) {
+        const eff = shownEffectiveName(u);
+        const display =
+          !outsider && u.invited && eff === u.email
+            ? u.email
+            : shownName({ name: eff, email: u.email });
+        const lower = display.toLowerCase();
+        if (lower.includes(needle) || `${lower}'s agent`.includes(needle)) {
+          mayMatch = true;
+          break;
+        }
+      }
+    }
+
+    if (mayMatch) kept.push(c);
+  }
+
+  return kept;
+}
+
 /**
  * ACL-scoped inbox facets autocomplete (#4145 Slice 1).
  * Returns top 10 matches with live item counts, derived strictly from the
  * caller's own ACL-filtered inbox items (never leaking private page, folder,
  * or actor names across users or spaces). Updates, needs_you, and open asks
- * make ZERO DO reads; surviving decided decisions are hydrated via exact
- * bounded-parallel `listThread` so withdrawn/replaced decisions never inflate
- * counts and actor facets accurately attribute `ask.answer.by`.
+ * make ZERO DO reads; surviving decided decisions are hydrated via targeted
+ * single-comment bounded-parallel `listThread` so withdrawn/replaced decisions
+ * never inflate counts and actor facets accurately attribute `ask.answer.by`,
+ * while unmatched `page`, `folder`, and `from` queries make ZERO DO reads.
  */
 export async function inboxFacets(
   env: Env,
@@ -1572,36 +1833,47 @@ export async function inboxFacets(
   );
   const needle = query.q.trim().toLowerCase();
 
-  // For page and folder facets, pre-filter by `needle` before DO decision
-  // hydration because artifact titles/IDs and folders are D1-only metadata
-  // (0 DO reads when no matching pages/folders exist). Actor (`from`) facets
-  // hydrate decisions first so `ask.answer.by` is accurate.
-  const preFiltered =
-    needle && query.kind === "page"
-      ? rawCandidates.filter(
-          ({ item }) =>
-            item.artifact !== null &&
-            (item.artifact.title.toLowerCase().includes(needle) ||
-              item.artifact.id.toLowerCase().includes(needle)),
-        )
-      : needle && query.kind === "folder"
-        ? rawCandidates.filter(({ item }) => {
-            if (!item.folder) {
-              return "no folder".includes(needle) || "none".includes(needle);
-            }
-            return (
-              item.folder.name.toLowerCase().includes(needle) ||
-              item.folder.id.toLowerCase().includes(needle)
-            );
-          })
-        : rawCandidates;
+  // Pre-filter by `needle` BEFORE DO decision hydration for all facet kinds
+  // (page, folder, and from) so unmatched facet queries make ZERO DO reads.
+  let preFiltered: CandidateItem[];
+  if (needle && query.kind === "page") {
+    preFiltered = rawCandidates.filter(
+      ({ item }) =>
+        item.artifact !== null &&
+        (item.artifact.title.toLowerCase().includes(needle) ||
+          item.artifact.id.toLowerCase().includes(needle)),
+    );
+  } else if (needle && query.kind === "folder") {
+    preFiltered = rawCandidates.filter(({ item }) => {
+      if (!item.folder) {
+        return "no folder".includes(needle) || "none".includes(needle);
+      }
+      return (
+        item.folder.name.toLowerCase().includes(needle) ||
+        item.folder.id.toLowerCase().includes(needle)
+      );
+    });
+  } else if (needle && query.kind === "from") {
+    preFiltered = await filterFromFacetCandidates(
+      env,
+      caller,
+      outsider,
+      rawCandidates,
+      needle,
+      opts,
+    );
+  } else {
+    preFiltered = rawCandidates;
+  }
 
   const loader = new RequestThreadLoader(env, caller, outsider);
   const candidates = await hydrateDecidedDecisions(
+    env,
     loader,
     caller,
     outsider,
     preFiltered,
+    { resolveAgentState: false, nowMs },
   );
   const counts = new Map<string, InboxFacetItem>();
 

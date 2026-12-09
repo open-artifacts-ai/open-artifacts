@@ -188,3 +188,132 @@ export async function readVisibleFoldersForPages(
   }
   return out;
 }
+
+export type InboxDecisionActorHint = {
+  artifactId: string;
+  commentId: string;
+  users: {
+    email: string;
+    name: string;
+    displayName: string | null;
+    invited: boolean;
+  }[];
+  hasAgentAddressee: boolean;
+  hasUnknownUser: boolean;
+};
+
+/**
+ * ACL-scoped D1 participant hints for decided decisions (`user_words` co-voters
+ * and `artifact_asks` addressees) so `inboxFacets({ kind: "from", q })` can
+ * pre-filter unmatched actor queries without reading every decision thread DO.
+ */
+export async function readInboxDecisionActors(
+  env: Env,
+  who: UserCaller,
+  commentIds: readonly string[],
+  opts?: ReadOpts,
+): Promise<Map<string, InboxDecisionActorHint>> {
+  requestCallerOf(who);
+  const out = new Map<string, InboxDecisionActorHint>();
+  const unique = [...new Set(commentIds)].filter(Boolean);
+  if (unique.length === 0) return out;
+
+  const idsJson = JSON.stringify(unique);
+  const sealedSql = opts?.excludeMemory
+    ? sql`and ${notSealedPageSql()}`
+    : sql``;
+  const db = pageDb(env);
+
+  const [wordRows, askRows] = await Promise.all([
+    db.all<{
+      artifactId: string;
+      commentId: string;
+      email: string;
+      name: string;
+      displayName: string | null;
+      invited: number;
+    }>(sql`select w.artifact_id as artifactId, w.comment_id as commentId,
+      u.email, u.name, u.display_name as displayName,
+      (u.invited_at is not null and u.last_seen_at is null) as invited
+      from user_words w
+      join artifacts on artifacts.id = w.artifact_id
+      left join spaces on spaces.id = artifacts.space_id
+      left join shares on ${callerShareOn(who)}
+      join users u on u.id = w.user_id
+      where w.comment_id in (select value from json_each(${idsJson}))
+        and artifacts.deleted_at is null
+        and artifacts.comments = 1
+        and ${readableSql(who)}
+        and ${listFilterSql(who, "all")}
+        ${sealedSql}`),
+    db.all<{
+      artifactId: string;
+      commentId: string;
+      addressee: string;
+      email: string | null;
+      name: string | null;
+      displayName: string | null;
+      invited: number | null;
+    }>(sql`select a.artifact_id as artifactId, a.comment_id as commentId, a.addressee,
+      u.email, u.name, u.display_name as displayName,
+      (u.invited_at is not null and u.last_seen_at is null) as invited
+      from artifact_asks a
+      join artifacts on artifacts.id = a.artifact_id
+      left join spaces on spaces.id = artifacts.space_id
+      left join shares on ${callerShareOn(who)}
+      left join users u on u.id = a.addressee
+      where a.comment_id in (select value from json_each(${idsJson}))
+        and artifacts.deleted_at is null
+        and artifacts.comments = 1
+        and ${readableSql(who)}
+        and ${listFilterSql(who, "all")}
+        ${sealedSql}`),
+  ]);
+
+  const ensure = (artifactId: string, commentId: string) => {
+    const key = `${artifactId}:${commentId}`;
+    let cur = out.get(key);
+    if (!cur) {
+      cur = {
+        artifactId,
+        commentId,
+        users: [],
+        hasAgentAddressee: false,
+        hasUnknownUser: false,
+      };
+      out.set(key, cur);
+    }
+    return cur;
+  };
+
+  for (const r of wordRows) {
+    const h = ensure(r.artifactId, r.commentId);
+    h.users.push({
+      email: r.email,
+      name: r.name,
+      displayName: r.displayName,
+      invited: !!r.invited,
+    });
+  }
+
+  for (const r of askRows) {
+    const h = ensure(r.artifactId, r.commentId);
+    if (r.email !== null && r.name !== null) {
+      h.users.push({
+        email: r.email,
+        name: r.name,
+        displayName: r.displayName,
+        invited: !!r.invited,
+      });
+    } else if (
+      r.addressee.startsWith("agent:") ||
+      r.addressee.startsWith("role:")
+    ) {
+      h.hasAgentAddressee = true;
+    } else {
+      h.hasUnknownUser = true;
+    }
+  }
+
+  return out;
+}
