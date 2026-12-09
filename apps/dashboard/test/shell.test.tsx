@@ -1,3 +1,4 @@
+import type { SuggestionItem } from "@oa/doc-schema";
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
@@ -7,12 +8,78 @@ import {
 import { fixtures } from "@oa/shared/mocks";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
+import type { DocSuggestionActions } from "../src/viewer/doc/DocSuggestionsContext";
 import { loadArtifactFrame } from "../src/viewer/frame";
 import type { SlideState } from "../src/viewer/slides";
 import { installClock, settle } from "./clock";
 import { calls, installHarness, lastClient, mount, server } from "./harness";
+
+let docStubState: {
+  initialSuggestions: SuggestionItem[];
+  onSuggestionsChange?: (next: SuggestionItem[]) => void;
+} = { initialSuggestions: [] };
+
+vi.mock("../src/viewer/doc/DocEditor", async (orig) => {
+  const actual = await orig<typeof import("../src/viewer/doc/DocEditor")>();
+  return {
+    ...actual,
+    DocEditor: (props: {
+      onSuggestionsChange?: (next: SuggestionItem[]) => void;
+      suggestionActionsRef?: { current: DocSuggestionActions | null };
+    }) => {
+      const { onSuggestionsChange, suggestionActionsRef } = props;
+      useEffect(() => {
+        docStubState.onSuggestionsChange = onSuggestionsChange;
+        let current = [...docStubState.initialSuggestions];
+        onSuggestionsChange?.(current);
+        if (suggestionActionsRef) {
+          suggestionActionsRef.current = {
+            accept: (id, authorId) => {
+              const found = current.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              current = current.filter((s) => s !== found);
+              onSuggestionsChange?.(current);
+              return true;
+            },
+            reject: (id, authorId) => {
+              const found = current.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              current = current.filter((s) => s !== found);
+              onSuggestionsChange?.(current);
+              return true;
+            },
+            undo: (id, authorId) => {
+              const found = docStubState.initialSuggestions.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              if (!current.includes(found)) {
+                current = [...current, found];
+                onSuggestionsChange?.(current);
+              }
+              return true;
+            },
+            focus: () => true,
+          };
+        }
+      }, [onSuggestionsChange, suggestionActionsRef]);
+      return <div data-testid="doc-editor-stub" />;
+    },
+  };
+});
 
 const dispose = vi.fn();
 const createBridge = vi.fn(() => ({
@@ -31,6 +98,7 @@ installClock();
 beforeEach(() => {
   createBridge.mockClear();
   dispose.mockClear();
+  docStubState = { initialSuggestions: [] };
 });
 
 const id = (title: string) =>
@@ -572,5 +640,91 @@ describe("viewer shell", () => {
         Object.defineProperty(document, "exitFullscreen", origExitDesc);
       else Reflect.deleteProperty(document, "exitFullscreen");
     }
+  });
+
+  it("keeps the suggestion-backed Comments tab reachable at panel width when comments and chat are disabled", async () => {
+    const base = fixtures.artifacts.find((a) => a.id === OWNED);
+    if (!base) throw new Error("missing fixture");
+    const docArtifact = {
+      ...base,
+      format: "doc" as const,
+      comments: false,
+      chat: false,
+      capabilities: {
+        ...base.capabilities,
+        comments: false,
+      },
+    };
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-panel-1",
+      authorId: "commenter-1",
+      authorName: "Sam",
+      authorKind: "user",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "Thursday",
+      insertedText: "Friday",
+      from: 1,
+      to: 9,
+    };
+    docStubState = { initialSuggestions: [suggestion] };
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "docs.suggesting_and_ask_bar": true,
+          },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () =>
+        HttpResponse.json(docArtifact),
+      ),
+    );
+
+    // Default jsdom matchMedia returns false for both WIDE_QUERY and PHONE_QUERY -> panel surface.
+    mount(viewerPath(OWNED));
+    await screen.findByTestId("doc-editor-stub");
+
+    // Toolbar exposes the suggestion-backed Comments button (not mislabeled as Chat).
+    const commentsBtn = await screen.findByRole("button", {
+      name: /^Comments, 1 open$/,
+    });
+    fireEvent.click(commentsBtn);
+
+    // SidePanel stays on the Comments tab instead of redirecting to Versions.
+    const panelCommentsTab = await screen.findByRole("tab", {
+      name: "Comments, 1 open",
+    });
+    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+
+    // Accept moves the only suggestion into Resolved: Comments tab MUST still stay open
+    // (no redirect to Versions) so Show resolved and Undo remain reachable.
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(
+      await screen.findByRole("button", { name: "Show resolved (1)" }),
+    ).toBeInTheDocument();
+    const panelTabList = screen.getByRole("complementary", {
+      name: "Side panel",
+    });
+    const activePanelTab = panelTabList.querySelector(
+      '[role="tab"][data-slot="tabs-trigger"][aria-selected="true"]',
+    );
+    expect(activePanelTab?.textContent).toContain("Comments");
+    expect(screen.getByRole("tab", { name: "Versions" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+
+    // Show resolved reveals the accepted card, and Undo restores the open suggestion.
+    fireEvent.click(screen.getByRole("button", { name: "Show resolved (1)" }));
+    expect(screen.getByText("Accepted")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByRole("button", { name: "Accept" }),
+    ).toBeInTheDocument();
   });
 });

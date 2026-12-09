@@ -780,12 +780,21 @@ function Viewer({
           0,
         ),
   );
+  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
+  const [resolvedSuggestions, setResolvedSuggestions] = useState<
+    ResolvedSuggestionItem[]
+  >([]);
+  const hasDocSuggestions =
+    isDocEarly &&
+    suggestingOn &&
+    (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const commentsOn =
     cmt.chatEnabled ||
     (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
-  // The panel's Comments tab: offered only where comments are on and the list
-  // isn't a dialog; a link to it elsewhere falls back to Versions.
-  const commentsTab = commentsOn && surface !== "dialog";
+  const effectiveCommentsOn = commentsOn || hasDocSuggestions;
+  // The panel's Comments tab: offered only where comments (or doc suggestions)
+  // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
+  const commentsTab = effectiveCommentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
   const rootRef = viewerElement;
   useCommentsWidthVar(rootRef);
@@ -961,10 +970,6 @@ function Viewer({
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const [docRoomRole, setDocRoomRole] = useState<DocSnapshot["role"]>(null);
   const [pickedDocMode, setPickedDocMode] = useState<DocMode | null>(null);
-  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
-  const [resolvedSuggestions, setResolvedSuggestions] = useState<
-    ResolvedSuggestionItem[]
-  >([]);
   const [activeSuggestionKey, setActiveSuggestionKey] = useState<string | null>(
     null,
   );
@@ -1661,11 +1666,6 @@ function Viewer({
       ? Math.max(0, cmt.listedOpen - pairedOpenSuggestions) +
         docSuggestions.length
       : cmt.listedOpen;
-  const hasDocSuggestions =
-    isDoc &&
-    suggestingOn &&
-    (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
-  const effectiveCommentsOn = commentsOn || hasDocSuggestions;
   const listButton = effectiveCommentsOn
     ? surface === "column"
       ? {
@@ -1690,7 +1690,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
-    chatOnly: !cmt.enabled,
+    chatOnly: !cmt.enabled && !hasDocSuggestions,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -2211,7 +2211,7 @@ function Viewer({
                 version={version}
                 authed={authed}
                 comments={
-                  commentsTab || hasDocSuggestions ? (
+                  commentsTab ? (
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody textFormat={textFormat} />
                     </CompactComments>
@@ -2219,7 +2219,7 @@ function Viewer({
                 }
                 // #2486: between phones and wide windows the open count is on the tab, not in a band.
                 commentsCount={
-                  surface === "panel" && (commentsTab || hasDocSuggestions)
+                  surface === "panel" && commentsTab
                     ? totalCommentsOpen
                     : undefined
                 }

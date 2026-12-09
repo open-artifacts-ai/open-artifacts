@@ -21,9 +21,20 @@ export type RailFilter = "all" | "suggestions" | "comments";
 type PendingResolveBatch = {
   undone: boolean;
   pending: number;
+  inFlight: Set<string>;
   resolvedChanged: Set<string>;
   reopened: Set<string>;
   reopen?: (threadId: string) => void;
+  recordResolvedThread?: (
+    suggestionId: string,
+    authorId: string,
+    threadId: string,
+  ) => void;
+  finishResolveThread?: (
+    suggestionId: string,
+    authorId: string,
+    threadId: string,
+  ) => void;
 };
 
 const pendingResolveBatches = new Map<string, PendingResolveBatch>();
@@ -36,6 +47,98 @@ export function threadSuggestionId(t: CommentThread): string | null {
 }
 
 /**
+ * Pairs note threads (`anchor: { kind: "note", suggestionId }`) onto active and
+ * resolved suggestion cards using one shared set of rules so the Comments rail,
+ * `CommentsTabs`, and `Shell` badge counts can never diverge (#4142).
+ */
+export function pairSuggestionThreads(
+  threads: readonly CommentThread[],
+  suggestions: readonly SuggestionItem[],
+  resolvedSuggestions: readonly ResolvedSuggestionItem[] = [],
+): {
+  pairedThreadsByCardKey: Map<string, CommentThread[]>;
+  pairedThreadIds: Set<string>;
+} {
+  const byCard = new Map<string, CommentThread[]>();
+  const claimed = new Set<string>();
+  if (suggestions.length === 0 && resolvedSuggestions.length === 0) {
+    return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+  }
+  const activeCountBySid = new Map<string, number>();
+  for (const s of suggestions) {
+    activeCountBySid.set(
+      s.suggestionId,
+      (activeCountBySid.get(s.suggestionId) ?? 0) + 1,
+    );
+  }
+  const resolvedCountBySid = new Map<string, number>();
+  const resolvedOwnerByThreadId = new Map<string, string>();
+  for (const r of resolvedSuggestions) {
+    const sid = r.suggestion.suggestionId;
+    const cardKey = suggestionKey(sid, r.suggestion.authorId);
+    resolvedCountBySid.set(sid, (resolvedCountBySid.get(sid) ?? 0) + 1);
+    for (const tid of r.resolvedThreadIds) {
+      resolvedOwnerByThreadId.set(tid, cardKey);
+    }
+  }
+  const threadsBySid = new Map<string, CommentThread[]>();
+  const threadById = new Map<string, CommentThread>();
+  for (const t of threads) {
+    const sid = threadSuggestionId(t);
+    if (!sid) continue;
+    threadById.set(t.id, t);
+    const list = threadsBySid.get(sid);
+    if (list) list.push(t);
+    else threadsBySid.set(sid, [t]);
+  }
+  const attach = (cardKey: string, t: CommentThread) => {
+    if (claimed.has(t.id)) return;
+    claimed.add(t.id);
+    const list = byCard.get(cardKey);
+    if (list) list.push(t);
+    else byCard.set(cardKey, [t]);
+  };
+
+  // 1. Resolved session cards strictly claim only the exact threads they
+  // resolved (while still resolved) plus any paired threads whose resolve
+  // PATCH is still in flight. If a collaborator later reopens a previously
+  // resolved thread, it returns to the open Comments rail and open badge count
+  // instead of being hidden inside the Resolved bucket.
+  for (const r of resolvedSuggestions) {
+    const sid = r.suggestion.suggestionId;
+    const cardKey = suggestionKey(sid, r.suggestion.authorId);
+    for (const tid of r.resolvedThreadIds) {
+      const t = threadById.get(tid);
+      if (t && t.status === "resolved" && threadSuggestionId(t) === sid) {
+        attach(cardKey, t);
+      }
+    }
+    for (const tid of r.pendingResolveThreadIds ?? []) {
+      const t = threadById.get(tid);
+      if (t && threadSuggestionId(t) === sid) {
+        attach(cardKey, t);
+      }
+    }
+  }
+
+  // 2. Active cards claim threads only when unambiguous for their suggestionId.
+  for (const s of suggestions) {
+    const sid = s.suggestionId;
+    if ((activeCountBySid.get(sid) ?? 0) !== 1) continue;
+    const cardKey = suggestionKey(sid, s.authorId);
+    const hasResolvedSibling = (resolvedCountBySid.get(sid) ?? 0) > 0;
+    for (const t of threadsBySid.get(sid) ?? []) {
+      if (hasResolvedSibling && t.status !== "open") continue;
+      const owner = resolvedOwnerByThreadId.get(t.id);
+      if (owner && owner !== cardKey) continue;
+      attach(cardKey, t);
+    }
+  }
+
+  return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+}
+
+/**
  * Counts open comment threads paired onto an active suggestion card (or
  * currently being resolved by an accepted/rejected suggestion card) so open
  * badge counts never double-count or flicker during in-flight resolves.
@@ -45,31 +148,14 @@ export function countPairedOpenSuggestionThreads(
   suggestions: readonly SuggestionItem[],
   resolvedSuggestions: readonly ResolvedSuggestionItem[] = [],
 ): number {
-  const activeCounts = new Map<string, number>();
-  for (const s of suggestions) {
-    activeCounts.set(
-      s.suggestionId,
-      (activeCounts.get(s.suggestionId) ?? 0) + 1,
-    );
-  }
-  const uniqueActiveIds = new Set<string>();
-  for (const [sid, count] of activeCounts) {
-    if (count === 1) uniqueActiveIds.add(sid);
-  }
-  const pendingResolveById = new Map<string, string>();
-  for (const r of resolvedSuggestions) {
-    for (const tid of r.pendingResolveThreadIds ?? []) {
-      pendingResolveById.set(tid, r.suggestion.suggestionId);
-    }
-  }
-  if (uniqueActiveIds.size === 0 && pendingResolveById.size === 0) return 0;
-  return threads.filter((t) => {
-    if (t.status !== "open") return false;
-    const sid = threadSuggestionId(t);
-    if (sid === null) return false;
-    if (pendingResolveById.get(t.id) === sid) return true;
-    return uniqueActiveIds.has(sid);
-  }).length;
+  const { pairedThreadIds } = pairSuggestionThreads(
+    threads,
+    suggestions,
+    resolvedSuggestions,
+  );
+  if (pairedThreadIds.size === 0) return 0;
+  return threads.filter((t) => t.status === "open" && pairedThreadIds.has(t.id))
+    .length;
 }
 
 /**
@@ -194,6 +280,7 @@ export function SuggestionCard({
         : {
             undone: false,
             pending: 0,
+            inFlight: new Set(),
             resolvedChanged: new Set(),
             reopened: new Set(),
           };
@@ -203,11 +290,24 @@ export function SuggestionCard({
       batch.resolvedChanged.clear();
       batch.reopened.clear();
     }
-    if (ids.length === 0) return;
-    docSuggestions.beginResolveThreads?.(sid, authorId, ids);
-    batch.pending += ids.length;
+    batch.recordResolvedThread = docSuggestions.recordResolvedThread;
+    batch.finishResolveThread = docSuggestions.finishResolveThread;
+    // Re-claim any paired threads whose earlier resolve PATCH is still in
+    // flight (e.g. Accept -> Undo -> Accept before the first PATCH settles,
+    // where optimistic status is already "resolved" so openPairedThreadIds()
+    // omitted them), plus any newly open paired threads.
+    const newIds = ids.filter((id) => !batch.inFlight.has(id));
+    const toClaim = [...batch.inFlight, ...newIds];
+    if (toClaim.length > 0) {
+      docSuggestions.beginResolveThreads?.(sid, authorId, toClaim);
+    }
+    if (newIds.length === 0) return;
+    batch.pending += newIds.length;
+    for (const id of newIds) {
+      batch.inFlight.add(id);
+    }
     pendingResolveBatches.set(batchKey, batch);
-    for (const id of ids) {
+    for (const id of newIds) {
       void setStatus
         .mutateAsync({ thread: id, status: "resolved" })
         .then(({ changed }) => {
@@ -224,14 +324,15 @@ export function SuggestionCard({
             return;
           }
           batch.resolvedChanged.add(id);
-          docSuggestions.recordResolvedThread?.(sid, authorId, id);
+          batch.recordResolvedThread?.(sid, authorId, id);
         })
         .catch(() => {
           // Failed write: intentionally do not record in resolvedThreadIds so
           // a later Undo never reopens a thread this action didn't resolve.
         })
         .finally(() => {
-          docSuggestions.finishResolveThread?.(sid, authorId, id);
+          batch.inFlight.delete(id);
+          batch.finishResolveThread?.(sid, authorId, id);
           batch.pending--;
           if (
             batch.pending === 0 &&

@@ -13,13 +13,16 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Editor, Extension } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { Plugin } from "@tiptap/pm/state";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { api as apiClient } from "../src/api/client";
-import { useSetThreadStatus } from "../src/api/comments";
+import { commentsKey, useSetThreadStatus } from "../src/api/comments";
 import { CommentsBody } from "../src/viewer/comments/CommentsBody";
-import { SuggestionCard } from "../src/viewer/comments/SuggestionCards";
+import {
+  countPairedOpenSuggestionThreads,
+  SuggestionCard,
+} from "../src/viewer/comments/SuggestionCards";
 import {
   type CommentsApi,
   CommentsProvider,
@@ -2263,5 +2266,389 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
     expect(
       container.querySelector("[data-suggestion-card='s-acc']"),
     ).toBeNull();
+  });
+
+  it("keeps open counts and rail grouping consistent when a collaborator reopens a previously paired thread", async () => {
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-reopen",
+      authorId: "agent-1",
+      authorName: "DocBot",
+      authorKind: "agent",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "before",
+      insertedText: "after",
+      from: 1,
+      to: 7,
+    };
+    const pairedThread = makeThread(
+      "t-reopen",
+      "s-reopen",
+      "Paired discussion note",
+      "DocBot",
+      "2026-12-09T04:00:00.000Z",
+    );
+
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body, _s, _sig, extra) => {
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        extra?.onResponse?.(
+          new Response(null, {
+            headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+          }),
+        );
+        return {
+          ...pairedThread,
+          status: status ?? "resolved",
+        } as never;
+      });
+
+    try {
+      const { container, setThreads } = renderStatefulRail({
+        initialSuggestions: [suggestion],
+        initialThreads: [pairedThread],
+      });
+
+      // Accept the suggestion and wait for the paired thread resolve PATCH to settle.
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === "t-reopen"
+              ? {
+                  ...t,
+                  status: "resolved",
+                  resolvedBy: {
+                    kind: "user",
+                    id: "owner-1",
+                    name: "Leo",
+                    me: true,
+                  },
+                  resolvedAt: "2026-12-09T04:05:00.000Z",
+                }
+              : t,
+          ),
+        );
+      });
+
+      expect(screen.getByRole("tab", { name: "All (0)" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Suggestions (0)" })).toBeTruthy();
+      expect(container.querySelector("[data-tabs-count]")?.textContent).toBe(
+        "0",
+      );
+      expect(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Paired discussion note")).toBeNull();
+
+      // Collaborator reopens the previously paired thread while the suggestion stays accepted.
+      const reopenedThread: CommentThread = {
+        ...pairedThread,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+      };
+      await act(async () => {
+        setThreads(() => [reopenedThread]);
+      });
+
+      // Reopened thread returns to the open rail AND counts as 1 open consistently across
+      // the rail tabs, CommentsTabs badge, and Shell's countPairedOpenSuggestionThreads.
+      expect(screen.getByText("Paired discussion note")).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "All (1)" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Suggestions (0)" })).toBeTruthy();
+      expect(container.querySelector("[data-tabs-count]")?.textContent).toBe(
+        "1",
+      );
+      expect(
+        countPairedOpenSuggestionThreads(
+          [reopenedThread],
+          [],
+          [
+            {
+              suggestion,
+              outcome: "accepted",
+              resolvedThreadIds: ["t-reopen"],
+            },
+          ],
+        ),
+      ).toBe(0);
+      expect(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      ).toBeTruthy();
+
+      // Expanding Resolved reveals the accepted card; Undo restores it and re-pairs the open thread.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      );
+      const resolvedCard = container.querySelector(
+        "[data-suggestion-card='s-reopen'][data-suggestion-resolved='accepted']",
+      );
+      expect(resolvedCard).not.toBeNull();
+      expect(resolvedCard?.textContent).not.toContain("Paired discussion note");
+
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(
+        container.querySelector("[data-suggestion-card='s-reopen']"),
+      ).not.toBeNull();
+      expect(screen.getByRole("tab", { name: "All (1)" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Suggestions (1)" })).toBeTruthy();
+      expect(container.querySelector("[data-tabs-count]")?.textContent).toBe(
+        "1",
+      );
+      expect(
+        countPairedOpenSuggestionThreads([reopenedThread], [suggestion], []),
+      ).toBe(1);
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("re-claims an optimistically resolved paired thread on Accept -> Undo -> Accept before the first PATCH settles (no Show resolved (2) duplicate)", async () => {
+    let releaseFirstResolve!: () => void;
+    const firstResolveGate = new Promise<void>((resolve) => {
+      releaseFirstResolve = resolve;
+    });
+
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-rapid",
+      authorId: "agent-1",
+      authorName: "DocBot",
+      authorKind: "agent",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "old",
+      insertedText: "new",
+      from: 1,
+      to: 4,
+    };
+    const initialThread = makeThread(
+      "t-rapid",
+      "s-rapid",
+      "Rapid toggle rationale",
+      "DocBot",
+      "2026-12-09T04:00:00.000Z",
+    );
+
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body, _s, _sig, extra) => {
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        if (status === "resolved") {
+          await firstResolveGate;
+          extra?.onResponse?.(
+            new Response(null, {
+              headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+            }),
+          );
+          return { ...initialThread, status: "resolved" } as never;
+        }
+        extra?.onResponse?.(
+          new Response(null, {
+            headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+          }),
+        );
+        return { ...initialThread, status: "open" } as never;
+      });
+
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      qc.setQueryData(commentsKey("doc-1"), {
+        threads: [initialThread],
+        open: 1,
+        canComment: true,
+      });
+
+      function OptimisticCacheRail() {
+        const [suggestions, setSuggestions] = useState<SuggestionItem[]>([
+          suggestion,
+        ]);
+        const [resolvedSuggestions, setResolvedSuggestions] = useState<
+          ResolvedSuggestionItem[]
+        >([]);
+        const [threads, setThreads] = useState<CommentThread[]>([
+          initialThread,
+        ]);
+        const [showResolved, setShowResolved] = useState(false);
+
+        useEffect(() => {
+          return qc.getQueryCache().subscribe(() => {
+            const cached = qc.getQueryData<{ threads: CommentThread[] }>(
+              commentsKey("doc-1"),
+            );
+            if (cached) setThreads(cached.threads);
+          });
+        }, []);
+
+        const updateKey = (
+          id: string,
+          authorId: string,
+          updater: (r: ResolvedSuggestionItem) => ResolvedSuggestionItem,
+        ) => {
+          const key = suggestionKey(id, authorId);
+          setResolvedSuggestions((prev) =>
+            prev.map((r) =>
+              suggestionKey(
+                r.suggestion.suggestionId,
+                r.suggestion.authorId,
+              ) === key
+                ? updater(r)
+                : r,
+            ),
+          );
+        };
+
+        const ctx: DocSuggestionsContextValue = {
+          suggestions,
+          resolvedSuggestions,
+          canEdit: true,
+          canComment: true,
+          viewerId: "owner-1",
+          activeSuggestionKey: null,
+          selectSuggestion: vi.fn(),
+          accept: (sid, aid) => {
+            const item = suggestions.find(
+              (s) =>
+                s.suggestionId === sid &&
+                (aid === undefined || s.authorId === aid),
+            );
+            if (!item) return false;
+            setSuggestions((prev) => prev.filter((s) => s !== item));
+            setResolvedSuggestions((prev) => [
+              ...prev,
+              { suggestion: item, outcome: "accepted", resolvedThreadIds: [] },
+            ]);
+            return true;
+          },
+          reject: vi.fn(() => false),
+          beginResolveThreads: (sid, aid, tids) => {
+            if (tids.length === 0) return;
+            updateKey(sid, aid, (r) => ({
+              ...r,
+              pendingResolveThreadIds: [
+                ...new Set([...(r.pendingResolveThreadIds ?? []), ...tids]),
+              ],
+            }));
+          },
+          recordResolvedThread: (sid, aid, tid) => {
+            updateKey(sid, aid, (r) => ({
+              ...r,
+              resolvedThreadIds: r.resolvedThreadIds.includes(tid)
+                ? r.resolvedThreadIds
+                : [...r.resolvedThreadIds, tid],
+              pendingResolveThreadIds: r.pendingResolveThreadIds?.filter(
+                (x) => x !== tid,
+              ),
+            }));
+          },
+          finishResolveThread: (sid, aid, tid) => {
+            updateKey(sid, aid, (r) => ({
+              ...r,
+              pendingResolveThreadIds: r.pendingResolveThreadIds?.filter(
+                (x) => x !== tid,
+              ),
+            }));
+          },
+          undo: (sid, aid) => {
+            const entry = resolvedSuggestions.find(
+              (r) =>
+                r.suggestion.suggestionId === sid &&
+                (aid === undefined || r.suggestion.authorId === aid),
+            );
+            if (!entry) return false;
+            setResolvedSuggestions((prev) => prev.filter((r) => r !== entry));
+            setSuggestions((prev) => [...prev, entry.suggestion]);
+            return true;
+          },
+        };
+
+        return (
+          <QueryClientProvider client={qc}>
+            <CommentsProvider
+              value={makeCommentsApi(threads, {
+                showResolved,
+                setShowResolved,
+              })}
+            >
+              <DocSuggestionsProvider value={ctx}>
+                <CommentsBody heading />
+              </DocSuggestionsProvider>
+            </CommentsProvider>
+          </QueryClientProvider>
+        );
+      }
+
+      const { container } = render(<OptimisticCacheRail />);
+
+      // 1. First Accept starts the resolve PATCH and optimistically flips t-rapid to "resolved".
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+      await vi.waitFor(() => {
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        const cached = qc.getQueryData<{ threads: CommentThread[] }>(
+          commentsKey("doc-1"),
+        );
+        expect(cached?.threads[0]?.status).toBe("resolved");
+      });
+      expect(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      ).toBeTruthy();
+
+      // 2. Show resolved -> Undo BEFORE the first resolve PATCH settles.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(screen.getByRole("button", { name: "Accept" })).toBeTruthy();
+
+      // 3. Accept a second time while PATCH #1 is still in flight and t-rapid is
+      // already optimistically "resolved".
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+      // No duplicate resolve PATCH, and hiding resolved MUST show "Show resolved (1)" (never 2).
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Hide resolved" }));
+      expect(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Show resolved (2)" }),
+      ).toBeNull();
+
+      // 4. Let PATCH #1 settle: it must record onto the second Accept (not reopen t-rapid).
+      await act(async () => {
+        releaseFirstResolve();
+      });
+      await vi.waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Show resolved (1)" }),
+        ).toBeTruthy(),
+      );
+      expect(
+        sendSpy.mock.calls.filter(
+          (c) => (c[2] as { status?: string })?.status === "open",
+        ),
+      ).toHaveLength(0);
+
+      // 5. Expanding Resolved shows only the single paired resolved card; Undo now reopens t-rapid.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show resolved (1)" }),
+      );
+      expect(
+        container.querySelectorAll("[data-suggestion-resolved='accepted']"),
+      ).toHaveLength(1);
+      expect(container.querySelectorAll("[data-thread]")).toHaveLength(0);
+
+      sendSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(sendSpy.mock.calls[0]?.[1]).toContain("t-rapid");
+      expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "open" });
+    } finally {
+      sendSpy.mockRestore();
+    }
   });
 });
