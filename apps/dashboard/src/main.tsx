@@ -880,6 +880,73 @@ async function startMocks() {
         }),
       ),
     );
+  // Mock-only: MSW's own beforeunload listener posts CLIENT_CLOSED and drops
+  // this client from mockServiceWorker.js before Blink cancels in-flight
+  // requests, letting them bypass MSW and hit Vite's dev proxy (502
+  // ECONNREFUSED). Register before setupWorker().start() so in-flight mock
+  // fetches and pending API images abort first (listeners run in registration
+  // order). If another beforeunload listener (such as DocEditor's unsaved-edit
+  // guard) prompts and the user cancels, restore a fresh controller and
+  // re-activate MSW with mockServiceWorker.js (holding fetches until
+  // MOCKING_ENABLED) so subsequent /api requests stay intercepted instead of
+  // bypassing MSW to Vite's dev proxy.
+  const startOptions = { onUnhandledRequest: "bypass" } as const;
+  let worker: ReturnType<typeof setupWorker> | null = null;
+  let workerStarted = false;
+  let mswReady: Promise<void> | null = null;
+  let unload = new AbortController();
+  let pageHidden = false;
+  let pendingBeforeUnload: BeforeUnloadEvent | null = null;
+  const beforeUnloadPrompted = (event: BeforeUnloadEvent) =>
+    event.defaultPrevented ||
+    (typeof event.returnValue === "string" && event.returnValue !== "");
+  const resetUnload = () => {
+    pendingBeforeUnload = null;
+    const current = new AbortController();
+    unload = current;
+    if (!worker || !workerStarted) return;
+    const activeWorker = worker;
+    const prev = mswReady;
+    const next = (async () => {
+      await prev?.catch(() => {});
+      if (pageHidden || unload !== current || current.signal.aborted) return;
+      activeWorker.stop();
+      await activeWorker.start(startOptions);
+    })();
+    const p = next.then(() => {
+      if (mswReady === p) mswReady = null;
+    });
+    // Prevent unhandled rejections if recovery fails or the page tears down,
+    // while keeping the rejected promise in mswReady so fetches stay gated.
+    p.catch(() => {});
+    mswReady = p;
+  };
+  window.addEventListener("pagehide", () => {
+    pageHidden = true;
+    pendingBeforeUnload = null;
+    unload.abort();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      pageHidden = false;
+      resetUnload();
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    const current = unload;
+    pendingBeforeUnload = event;
+    current.abort();
+    for (const img of document.querySelectorAll<HTMLImageElement>(
+      'img[src^="/api/"]',
+    )) {
+      if (!img.complete) img.removeAttribute("src");
+    }
+    window.setTimeout(() => {
+      if (!pageHidden && unload === current && beforeUnloadPrompted(event)) {
+        resetUnload();
+      }
+    }, 0);
+  });
   // Mock-only: the mocks treat unauthenticated requests as anonymous, and a service worker
   // can't see the cookie header, so authenticate with a bearer token instead.
   // Like the cookie it stands in for, it never rides on a credentials:"omit" request.
@@ -888,10 +955,62 @@ async function startMocks() {
   const signedOut =
     params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
-    const req = new Request(input, init);
+    if (
+      !pageHidden &&
+      unload.signal.aborted &&
+      pendingBeforeUnload &&
+      pendingBeforeUnload.eventPhase === Event.NONE &&
+      beforeUnloadPrompted(pendingBeforeUnload)
+    ) {
+      resetUnload();
+    }
+    if (unload.signal.aborted) {
+      return Promise.reject(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+    }
+    // Explicit { signal: null } clears input.signal per Fetch/WebIDL;
+    // omitted or undefined inherits input.signal when input is a Request.
+    const callerSignal =
+      init?.signal === null
+        ? undefined
+        : (init?.signal ??
+          (input instanceof Request ? input.signal : undefined));
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, unload.signal])
+      : unload.signal;
+    const req = new Request(input, { ...init, signal });
     if (!signedOut && req.credentials !== "omit")
       req.headers.set("Authorization", "Bearer mock");
-    return realFetch(req);
+    const ready = mswReady;
+    if (!ready) return realFetch(req);
+    return new Promise<Response>((resolve, reject) => {
+      const abort = () =>
+        reject(
+          signal.reason !== undefined
+            ? signal.reason
+            : new DOMException("The operation was aborted.", "AbortError"),
+        );
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      ready.then(
+        () => {
+          signal.removeEventListener("abort", abort);
+          if (signal.aborted) {
+            abort();
+            return;
+          }
+          realFetch(req).then(resolve, reject);
+        },
+        (err) => {
+          signal.removeEventListener("abort", abort);
+          reject(err);
+        },
+      );
+    });
   };
   // The R.events socket; e2e drives it through window.__oaEvents.
   const events = createArtifactEvents();
@@ -1269,14 +1388,9 @@ async function startMocks() {
       signedOut,
     ),
   );
-  await setupWorker(
-    ...extra,
-    ...mainHandlers,
-    ...events.handlers,
-    seenUrls,
-  ).start({
-    onUnhandledRequest: "bypass",
-  });
+  worker = setupWorker(...extra, ...mainHandlers, ...events.handlers, seenUrls);
+  await worker.start(startOptions);
+  workerStarted = true;
 }
 
 await startMocks();
