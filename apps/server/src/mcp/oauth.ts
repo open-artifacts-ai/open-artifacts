@@ -412,9 +412,15 @@ function explainNoToken(req: Request, res: Response): Response {
   if (mcpEndpointOf(new URL(req.url).pathname) === null) return res;
   const auth = req.headers.get("authorization");
   const empty = auth !== null && /^(bearer)?$/i.test(auth.trim());
-  // A well-formed bearer token the resource server refused (unknown, expired,
-  // revoked, or issued for the other endpoint).
-  const refused = auth !== null && /^\s*bearer\s+\S+\s*$/i.test(auth);
+  // A well-formed bearer token the resource server parsed and refused
+  // (unknown, expired, revoked, or issued for the other endpoint). Must match
+  // the provider's Bearer parser (no commas or whitespace in the token) and
+  // its invalid_token challenge so malformed headers like `Bearer foo,bar`
+  // stay `invalid_request`.
+  const refused =
+    auth !== null &&
+    /^bearer[\t ]+[^\s,]+$/i.test(auth.trim()) &&
+    /\berror="invalid_token"/.test(res.headers.get("www-authenticate") ?? "");
   const body = refused
     ? { error: "invalid_token", error_description: "Invalid access token" }
     : auth === null || empty

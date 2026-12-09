@@ -205,6 +205,18 @@ describe("MCP auth: OAuth", () => {
       );
     });
 
+    it("comma-containing Bearer credential → invalid_request (matches main even with memory.enabled off)", async () => {
+      for (const auth of [
+        "Bearer foo,bar",
+        "Bearer u:g:tok,extra",
+        "Bearer a, b",
+      ]) {
+        const r = await listTools(auth);
+        expect(r.headers.get("www-authenticate")).not.toContain("error=");
+        await expect401(r, "invalid_request", /malformed/);
+      }
+    });
+
     it("an invalid OAuth token → JSON invalid_token", async () => {
       await expect401(
         await listTools("Bearer u:g:nope"),

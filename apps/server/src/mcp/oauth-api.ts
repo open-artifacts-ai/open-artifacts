@@ -5,7 +5,12 @@ import {
   OAuthError,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { MCP_PATH, MEMORY_FLAG, MEMORY_MCP_PATH } from "@oa/shared";
+import {
+  MCP_PATH,
+  MEMORY_FLAG,
+  MEMORY_MCP_PATH,
+  normalizeHost,
+} from "@oa/shared";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
@@ -31,13 +36,20 @@ type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
 const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
 
-/** True when the Quonfig runtime flag `memory.enabled` is on (#1217, #3947). */
+/**
+ * True when the Quonfig runtime flag `memory.enabled` is on (#1217, #3947).
+ * Disallows stale snapshots so an expired cache entry fails closed if Quonfig
+ * is unreachable rather than keeping the gated surface open indefinitely.
+ */
 export async function isMemoryEnabled(
   env: Env,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   user: FlagUser = ANON_FLAG_USER,
 ): Promise<boolean> {
-  return (await runtimeFlags(env, user, ctx))[MEMORY_FLAG] === true;
+  return (
+    (await runtimeFlags(env, user, ctx, { allowStale: false }))[MEMORY_FLAG] ===
+    true
+  );
 }
 
 /**
@@ -110,23 +122,35 @@ export function authServer(
   return s;
 }
 
+// Loopback aliases accepted in dev alongside APP_HOST (matches index.ts LOCAL_HOSTS
+// and server.ts LOOPBACK).
+const DEV_LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+
 /**
- * The request as the authorization server expects it: on the issuer's origin.
- * In dev on a non-loopback APP_HOST the issuer is https (OAuth allows http
- * only on loopback) while the dev server is reached over http; the request is
- * rebuilt on the issuer origin. A no-op everywhere else.
+ * The request as the authorization and resource servers expect it: on the
+ * issuer's origin. In dev, the Worker may be reached over http on a
+ * non-loopback APP_HOST (while the issuer is https, since OAuth allows http
+ * only on loopback), on an alternate port, or on a loopback alias
+ * (`localhost`, `127.0.0.1`, `[::1]`); the request is rebuilt on the issuer
+ * origin so OAuth discovery, registration and resource requests do not 404.
+ * A no-op everywhere else.
  */
 export function asIssuerRequest(req: Request, env: Env): Request {
   if (env.ENVIRONMENT !== "dev") return req;
   const url = new URL(req.url);
   const issuer = new URL(issuerOrigin(env));
-  if (url.protocol === issuer.protocol || url.host !== issuer.host) return req;
-  url.protocol = issuer.protocol;
+  if (url.origin === issuer.origin) return req;
+  const reqHost = normalizeHost(url.hostname);
+  const issuerHost = normalizeHost(issuer.hostname);
+  if (reqHost !== issuerHost && !DEV_LOOPBACK_HOST.test(reqHost)) return req;
+  const rebuilt = new URL(
+    `${issuer.origin}${url.pathname}${url.search}${url.hash}`,
+  );
   // A body already read (the consent form) is not carried over: the helpers
   // that take this request read only its URL, method and headers.
   return req.bodyUsed
-    ? new Request(url, { method: req.method, headers: req.headers })
-    : new Request(url, req);
+    ? new Request(rebuilt, { method: req.method, headers: req.headers })
+    : new Request(rebuilt, req);
 }
 
 /**

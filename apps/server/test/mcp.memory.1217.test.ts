@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
-import { MCP_PATH, MEMORY_MCP_PATH, newId, R } from "@oa/shared";
-import { describe, expect, it, vi } from "vitest";
+import { MCP_PATH, MEMORY_FLAG, MEMORY_MCP_PATH, newId, R } from "@oa/shared";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import * as entry from "../src/mcp/entry.js";
 import { oauthEnv } from "../src/mcp/oauth-store.js";
 import { grantUsage } from "../src/services/agent-usage.js";
@@ -214,6 +215,82 @@ describe("the memory connection (#1217): Quonfig memory.enabled=false (default i
       E(),
     );
     expect(okRefresh.status).toBe(200);
+  });
+
+  it("an expired Quonfig snapshot fails closed to 404 when Quonfig becomes unreachable", async () => {
+    const t0 = Date.now();
+    vi.useFakeTimers({ now: t0, toFake: ["Date"] });
+    resetFlagsMemoryCache();
+    let reachable = true;
+    const realFetch = globalThis.fetch;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url.endsWith("/api/v2/configs")) {
+          if (!reachable) return new Response("upstream down", { status: 500 });
+          return new Response(
+            JSON.stringify({
+              configs: [
+                {
+                  key: MEMORY_FLAG,
+                  type: "feature_flag",
+                  valueType: "bool",
+                  default: {
+                    rules: [
+                      { criteria: [], value: { type: "bool", value: true } },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return realFetch(input, init);
+      });
+    onTestFinished(() => {
+      fetchSpy.mockRestore();
+      vi.useRealTimers();
+      resetFlagsMemoryCache();
+    });
+
+    const quonfigEnv = E({
+      QUONFIG_SDK_KEY: `qf_sk_mem_stale_${tag}`,
+      FLAG_OVERRIDES: undefined,
+    });
+
+    // Fresh snapshot at t0 enables memory.enabled: metadata is 200 and /memory/mcp reaches auth (401).
+    const openMeta = await callWorker(
+      new Request(`${APP}/.well-known/oauth-protected-resource/memory/mcp`),
+      quonfigEnv,
+    );
+    expect(openMeta.status).toBe(200);
+    expect((await rpc(MEMORY_URL, undefined, {}, quonfigEnv)).status).toBe(401);
+
+    // Advance past the 30s snapshot TTL while Quonfig is unreachable: must fail closed (404), never serve stale true.
+    vi.setSystemTime(t0 + 31_000);
+    reachable = false;
+
+    const closedMeta = await callWorker(
+      new Request(`${APP}/.well-known/oauth-protected-resource/memory/mcp`),
+      quonfigEnv,
+    );
+    expect(closedMeta.status).toBe(404);
+    expect(
+      ((await closedMeta.json()) as { error: { code: string } }).error.code,
+    ).toBe("not_found");
+
+    const closedMcp = await rpc(MEMORY_URL, undefined, {}, quonfigEnv);
+    expect(closedMcp.status).toBe(404);
+    expect(
+      ((await closedMcp.json()) as { error: { code: string } }).error.code,
+    ).toBe("not_found");
   });
 });
 
@@ -705,5 +782,80 @@ describe("dev on a non-loopback host (#1217): the issuer is https, the dev serve
       });
     expect((await call("/mcp")).status).toBe(200);
     expect((await call("/memory/mcp")).status).toBe(401);
+  });
+
+  it("dev loopback aliases and alternate ports reach OAuth discovery and DCR registration without 404", async () => {
+    const loopbackEnv = E({
+      ENVIRONMENT: "dev",
+      APP_HOST: "localhost:8787",
+    });
+
+    // Loopback alias (127.0.0.1 and [::1]) and alternate port (localhost:9999).
+    for (const origin of [
+      "http://127.0.0.1:8787",
+      "http://[::1]:8787",
+      "http://localhost:9999",
+    ]) {
+      const meta = await callWorker(
+        new Request(`${origin}/.well-known/oauth-authorization-server`),
+        loopbackEnv,
+      );
+      expect(meta.status, origin).toBe(200);
+      expect(((await meta.json()) as { issuer: string }).issuer).toBe(
+        "http://localhost:8787",
+      );
+
+      const prm = await callWorker(
+        new Request(`${origin}/.well-known/oauth-protected-resource/mcp`),
+        loopbackEnv,
+      );
+      expect(prm.status, origin).toBe(200);
+
+      const reg = await callWorker(
+        new Request(`${origin}/oauth/register`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: "Loopback Dev Agent",
+            redirect_uris: [REDIRECT],
+            token_endpoint_auth_method: "none",
+          }),
+        }),
+        loopbackEnv,
+      );
+      expect(reg.status, origin).toBe(201);
+      expect(
+        ((await reg.json()) as { client_id: string }).client_id,
+      ).toBeTruthy();
+    }
+
+    // Non-loopback dev APP_HOST reached via alternate port or loopback alias.
+    for (const origin of [`http://${DEV}:8787`, "http://127.0.0.1:8787"]) {
+      const meta = await callWorker(
+        new Request(`${origin}/.well-known/oauth-authorization-server`),
+        dev(),
+      );
+      expect(meta.status, origin).toBe(200);
+      expect(((await meta.json()) as { issuer: string }).issuer).toBe(
+        `https://${DEV}`,
+      );
+
+      const reg = await callWorker(
+        new Request(`${origin}/oauth/register`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            client_name: "Alias Dev Agent",
+            redirect_uris: [REDIRECT],
+            token_endpoint_auth_method: "none",
+          }),
+        }),
+        dev(),
+      );
+      expect(reg.status, origin).toBe(201);
+      expect(
+        ((await reg.json()) as { client_id: string }).client_id,
+      ).toBeTruthy();
+    }
   });
 });
