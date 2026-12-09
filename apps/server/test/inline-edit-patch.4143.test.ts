@@ -927,4 +927,197 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
     }
     expect(elapsedMs).toBeLessThan(1000);
   });
+
+  it("blocks edits inside bare-CR (\\r) fenced code blocks while preserving bare-CR outside (#4143 v2 #3)", () => {
+    const crMd =
+      "```js\rconst crSecret = 'untouchable';\r```\rEditable bare CR line.\r";
+
+    const blocked = applyMarkdownInlinePatches(crMd, [
+      {
+        locator: { kind: "markdown_block" },
+        beforeText: "crSecret",
+        afterText: "hacked",
+      },
+    ]);
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.code).toBe("rejected");
+      expect(blocked.reason).toBe("forbidden_region");
+    }
+
+    const blockedByLine = applyMarkdownInlinePatches(crMd, [
+      {
+        locator: { kind: "markdown_block", line: 2 },
+        beforeText: "untouchable",
+        afterText: "hacked",
+      },
+    ]);
+    expect(blockedByLine.ok).toBe(false);
+    if (!blockedByLine.ok) {
+      expect(blockedByLine.code).toBe("rejected");
+      expect(blockedByLine.reason).toBe("forbidden_region");
+    }
+
+    const allowed = applyMarkdownInlinePatches(crMd, [
+      {
+        locator: { kind: "markdown_block", line: 4 },
+        beforeText: "Editable bare CR line.",
+        afterText: "Updated bare CR line.",
+      },
+    ]);
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) {
+      expect(allowed.content).toBe(
+        "```js\rconst crSecret = 'untouchable';\r```\rUpdated bare CR line.\r",
+      );
+    }
+  });
+
+  it("protects link destinations with apostrophes and scopes inline code spans per block (#4143 v2 #4)", () => {
+    // 1. Link destination containing apostrophe (bare URL and with title).
+    const linkMd =
+      "Read [bio](https://example.com/o'connor) and [notes](https://example.com/d'angelo \"D'Angelo's Notes\").\n";
+
+    for (const needle of [
+      "o'connor",
+      "https://example.com/o'connor",
+      "d'angelo",
+      "D'Angelo's Notes",
+    ]) {
+      const res = applyMarkdownInlinePatches(linkMd, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: needle,
+          afterText: "replaced",
+        },
+      ]);
+      expect(res.ok, needle).toBe(false);
+      if (!res.ok) {
+        expect(res.code, needle).toBe("rejected");
+        expect(res.reason, needle).toBe("forbidden_region");
+      }
+    }
+
+    // Visible link label remains editable without touching the apostrophe URL.
+    const editedLabel = applyMarkdownInlinePatches(linkMd, [
+      {
+        locator: { kind: "markdown_block", line: 1 },
+        beforeText: "bio",
+        afterText: "profile",
+      },
+    ]);
+    expect(editedLabel.ok).toBe(true);
+    if (editedLabel.ok) {
+      expect(editedLabel.content).toContain(
+        "[profile](https://example.com/o'connor)",
+      );
+    }
+
+    // 2. Unmatched backtick in a heading MUST NOT poison inline code in a later paragraph
+    //    (both with and without a separating blank line).
+    for (const mdWithHeadingTick of [
+      "# Title with ` tick\n\nUse `secret` here.\n",
+      "# Title with ` tick\nUse `secret` here.\n",
+    ]) {
+      const blockedCode = applyMarkdownInlinePatches(mdWithHeadingTick, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: "secret",
+          afterText: "tampered",
+        },
+      ]);
+      expect(blockedCode.ok, mdWithHeadingTick).toBe(false);
+      if (!blockedCode.ok) {
+        expect(blockedCode.code).toBe("rejected");
+        expect(blockedCode.reason).toBe("forbidden_region");
+      }
+
+      const okPlain = applyMarkdownInlinePatches(mdWithHeadingTick, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: "here.",
+          afterText: "now.",
+        },
+      ]);
+      expect(okPlain.ok, mdWithHeadingTick).toBe(true);
+      if (okPlain.ok) {
+        expect(okPlain.content).toContain("Use `secret` now.");
+      }
+    }
+  });
+
+  it("rejects Markdown emphasis and formatting injection in afterText (#4143 v2 #5)", () => {
+    const md = "Plain paragraph text.\n\nHello *unmatched word.\n";
+
+    for (const badAfter of [
+      "**bold**",
+      "*italic*",
+      "_em_",
+      "__strong__",
+      "prefix **bold** suffix",
+      "prefix *em* suffix",
+      "prefix _em_ suffix",
+    ]) {
+      const res = applyMarkdownInlinePatches(md, [
+        {
+          locator: { kind: "markdown_block", line: 1 },
+          beforeText: "paragraph",
+          afterText: badAfter,
+        },
+      ]);
+      expect(res.ok, badAfter).toBe(false);
+      if (!res.ok) {
+        expect(res.code, badAfter).toBe("rejected");
+        expect(res.reason, badAfter).toBe("unsafe_markup");
+      }
+    }
+
+    // Completing an unmatched `*` delimiter on the same line must also be rejected.
+    const completedEm = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 3 },
+        beforeText: "word",
+        afterText: "word*",
+      },
+    ]);
+    expect(completedEm.ok).toBe(false);
+    if (!completedEm.ok) {
+      expect(completedEm.code).toBe("rejected");
+      expect(completedEm.reason).toBe("unsafe_markup");
+    }
+
+    // Plain identifiers with intraword underscores and spaced math remain editable.
+    const okPlain = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 1 },
+        beforeText: "paragraph",
+        afterText: "snake_case_name and 2 * 3",
+      },
+    ]);
+    expect(okPlain.ok).toBe(true);
+    if (okPlain.ok) {
+      expect(okPlain.content).toContain(
+        "Plain snake_case_name and 2 * 3 text.",
+      );
+    }
+  });
+
+  it("scans thousands of unmatched `[` brackets in O(N) linear time (#4143 v2 #6)", () => {
+    const adversarialMd = `${"[".repeat(10_000)}\n\nEditable tail line.\n`;
+    const t0 = performance.now();
+    const res = applyMarkdownInlinePatches(adversarialMd, [
+      {
+        locator: { kind: "markdown_block", line: 3 },
+        beforeText: "Editable tail line.",
+        afterText: "Patched tail line.",
+      },
+    ]);
+    const elapsedMs = performance.now() - t0;
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.content).toContain("Patched tail line.");
+    }
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

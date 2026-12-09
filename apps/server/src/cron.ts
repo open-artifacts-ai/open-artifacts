@@ -356,20 +356,22 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
  * paid) among all its tasks, counted per statement (oauth-store.test.ts
  * "the nightly cron" pins the whole run). Slots:
- *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 35 on
- *    an idle night with the OAuth sweep at its OAUTH_SWEEP_QUERIES (including
- *    sweepRevokedSessions' 1 bounded delete).
+ *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 37 worst
+ *    case with the OAuth sweep at its OAUTH_SWEEP_QUERIES (including
+ *    sweepRevokedSessions' 1 bounded delete and sweepSupersededInlineEditKeys'
+ *    worst-case 2 statements: 1 SELECT + 1 DELETE when keys are eligible, 1 on
+ *    an idle night).
  *  - CONFIRM_SWEEP_QUERIES (2): the confirm-effects sweep (two deletes, one batch).
  *  - NIGHTLY_FOLDER_QUERIES: the folder purge, then the outbox backstop, which
  *    takes what the purge left. Idle: 1 + 1. Busiest on Free: one purge pass
- *    (10) then the backstop's empty check and closing count (2), no drain run
- *    (the alarm the purge's writes armed drains). A night with nothing to purge
- *    leaves the backstop 12: one drain run of 8 inside its slot of 10.
+ *    (10), leaving 1 (< BACKSTOP_FIXED=2) so the backstop yields to the alarm
+ *    the purge's writes armed. A night with nothing to purge leaves the
+ *    backstop 10: one drain run of 8 plus its 2 fixed checks.
  * Whatever a task cannot start stays queued and resumes the next night.
- * Free: 35 + 2 + 13 = 50.
+ * Free: 37 + 2 + 11 = 50.
  */
-export const NIGHTLY_OTHER_QUERIES = 36;
-export const NIGHTLY_FOLDER_QUERIES = { free: 12, paid: 900 } as const;
+export const NIGHTLY_OTHER_QUERIES = 37;
+export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 async function folderWork(env: Env, now: number): Promise<number> {

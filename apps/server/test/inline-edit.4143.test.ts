@@ -1531,4 +1531,321 @@ describe("inline edit (#4143 slice 1)", () => {
     expect(v3File.status).toBe(200);
     expect(await v3File.text()).toContain("Warm Cache v2.1");
   });
+
+  it("preserves committed R2 bytes on uncertain D1 batch errors (enqueues for safe GC) and cleans up newKey when conflict reread fails after confirmed CAS miss (#4143 v2 #1)", async () => {
+    // --- Case A: D1 batch commits but throws (simulated lost response after commit).
+    // Neither Path B (new version) nor Path A (coalesce) may synchronously delete newKey!
+    const idCommitErr = await createHtmlArtifact();
+    const capturedA: { key: string | null } = { key: null };
+    const filesSpyA = new Proxy(env.FILES, {
+      get(target, prop, receiver) {
+        if (prop === "put") {
+          return async (key: string, ...args: unknown[]) => {
+            capturedA.key = key;
+            return await (target.put as (...a: unknown[]) => unknown)(
+              key,
+              ...args,
+            );
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    let failNextBatchAfterCommit = true;
+    const dbLostResponse = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            const res = await target.batch(stmts);
+            if (failNextBatchAfterCommit) {
+              failNextBatchAfterCommit = false;
+              throw new Error("D1_NETWORK_ERROR: response lost after commit");
+            }
+            return res;
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const errRes = await sendReq(
+      { ...ON_ENV, DB: dbLostResponse, FILES: filesSpyA },
+      R.inlineEdit(idCommitErr),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-lost-resp-1",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "Committed Despite Lost Response",
+            },
+          ],
+        },
+      },
+    );
+    expect(errRes.status).toBe(500);
+    expect(capturedA.key).toBeTruthy();
+    const lostNewVersionKey = capturedA.key ?? "";
+    // Live v2 manifest MUST still resolve to intact R2 bytes!
+    expect(await env.FILES.get(lostNewVersionKey)).not.toBeNull();
+    // And even after deferred GC runs past the grace window, the referenced key is KEPT!
+    const queuedRow = await env.DB.prepare(
+      "select r2_key from inline_edit_superseded_keys where r2_key = ?1",
+    )
+      .bind(lostNewVersionKey)
+      .first<{ r2_key: string }>();
+    expect(queuedRow?.r2_key).toBe(lostNewVersionKey);
+    await sweepSupersededInlineEditKeys(
+      ON_ENV,
+      Date.now() + INLINE_EDIT_GC_GRACE_MS + 10_000,
+    );
+    expect(await env.FILES.get(lostNewVersionKey)).not.toBeNull();
+    const v2Read = await sendReq(
+      ON_ENV,
+      R.versionFile(idCommitErr, 2, "index.html"),
+      owner.cookie,
+    );
+    expect(v2Read.status).toBe(200);
+    expect(await v2Read.text()).toContain("Committed Despite Lost Response");
+
+    // --- Case B: Confirmed CAS miss on Path A (coalesce) where conflict reread throws!
+    // newKey MUST be synchronously cleaned up (never stranded in R2).
+    const idRereadFail = await createHtmlArtifact();
+    const setupV2 = await sendReq(
+      ON_ENV,
+      R.inlineEdit(idRereadFail),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-reread-fail",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "V2 Base",
+            },
+          ],
+        },
+      },
+    );
+    expect(setupV2.status).toBe(201);
+
+    const capturedB: { key: string | null } = { key: null };
+    const filesSpyB = new Proxy(env.FILES, {
+      get(target, prop, receiver) {
+        if (prop === "put") {
+          return async (key: string, ...args: unknown[]) => {
+            capturedB.key = key;
+            return await (target.put as (...a: unknown[]) => unknown)(
+              key,
+              ...args,
+            );
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    let injectedRace = false;
+    let failConflictReread = false;
+    const dbRereadFail = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!injectedRace) {
+              injectedRace = true;
+              // Mutate v2's manifest before the coalesce CAS batch executes so
+              // batch[0] returns 0 rows (confirmed CAS miss).
+              await target
+                .prepare(
+                  "update versions set manifest = manifest || ' ' where artifact_id = ?1 and version = 2",
+                )
+                .bind(idRereadFail)
+                .run();
+              failConflictReread = true;
+            }
+            return await target.batch(stmts);
+          };
+        }
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const stmt = target.prepare(sql);
+            if (
+              failConflictReread &&
+              sql.includes("select a.current_version as v")
+            ) {
+              failConflictReread = false;
+              return new Proxy(stmt, {
+                get(st, p, r) {
+                  if (p === "bind") {
+                    return (...args: unknown[]) => {
+                      const bound = st.bind(...args);
+                      return new Proxy(bound, {
+                        get(bs, bp, br) {
+                          if (bp === "first") {
+                            return async () => {
+                              throw new Error("D1_CONFLICT_REREAD_ERROR");
+                            };
+                          }
+                          const bv = Reflect.get(bs, bp, br);
+                          return typeof bv === "function" ? bv.bind(bs) : bv;
+                        },
+                      });
+                    };
+                  }
+                  const sv = Reflect.get(st, p, r);
+                  return typeof sv === "function" ? sv.bind(st) : sv;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const rereadErrRes = await sendReq(
+      { ...ON_ENV, DB: dbRereadFail, FILES: filesSpyB },
+      R.inlineEdit(idRereadFail),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-reread-fail",
+          expectedVersion: 2,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "V2 Base",
+              afterText: "V2 Lost CAS",
+            },
+          ],
+        },
+      },
+    );
+    expect(rereadErrRes.status).toBe(500);
+    expect(capturedB.key).toBeTruthy();
+    // Despite the conflict-reread error, newKey was cleaned up immediately!
+    expect(await env.FILES.get(capturedB.key ?? "")).toBeNull();
+  });
+
+  it("caches historical edit-session versions in content-server LRU while bypassing LRU for the active current session version (#4143 v2 #7)", async () => {
+    const id = await createHtmlArtifact();
+    // Allocate v2 (edit_session_id = "sess-lru-1").
+    const r2 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-lru-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Session V2",
+          },
+        ],
+      },
+    });
+    expect(r2.status).toBe(201);
+
+    // Allocate v3 (new session "sess-lru-2"), making v2 a HISTORICAL version
+    // that still retains non-null edit_session_id = "sess-lru-1", while v3 is
+    // the ACTIVE current session version.
+    const r3 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-lru-2",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Session V2",
+            afterText: "Session V3",
+          },
+        ],
+      },
+    });
+    expect(r3.status).toBe(201);
+
+    const v2Row = await env.DB.prepare(
+      "select edit_session_id from versions where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ edit_session_id: string | null }>();
+    expect(v2Row?.edit_session_id).toBe("sess-lru-1");
+
+    const versionJoins: string[] = [];
+    const countingDb = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("join versions v")) versionJoins.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const countedEnv: Env = { ...ON_ENV, DB: countingDb };
+
+    // 1. Historical v2 (edit_session_id != null, v !== current_version):
+    //    First fetch misses LRU (1 versions join) and populates LRU; second
+    //    fetch hits LRU (0 additional versions joins!).
+    const signedV2 = await signContent(ON_ENV, id, 2);
+    versionJoins.length = 0;
+    const h1 = await contentApp.fetch(
+      new Request(`http://content.localhost${signedV2.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      countedEnv,
+    );
+    expect(h1.status).toBe(200);
+    expect(await h1.text()).toContain("Session V2");
+    expect(versionJoins.length).toBe(1);
+
+    const h2 = await contentApp.fetch(
+      new Request(`http://content.localhost${signedV2.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      countedEnv,
+    );
+    expect(h2.status).toBe(200);
+    expect(await h2.text()).toContain("Session V2");
+    expect(versionJoins.length).toBe(1); // LRU hit!
+
+    // 2. Active current v3 (edit_session_id != null, v === current_version):
+    //    Must bypass LRU on every fetch (2 fetches -> 2 versions joins).
+    const signedV3 = await signContent(ON_ENV, id, 3);
+    versionJoins.length = 0;
+    const c1 = await contentApp.fetch(
+      new Request(`http://content.localhost${signedV3.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      countedEnv,
+    );
+    expect(c1.status).toBe(200);
+    expect(await c1.text()).toContain("Session V3");
+    expect(versionJoins.length).toBe(1);
+
+    const c2 = await contentApp.fetch(
+      new Request(`http://content.localhost${signedV3.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      countedEnv,
+    );
+    expect(c2.status).toBe(200);
+    expect(await c2.text()).toContain("Session V3");
+    expect(versionJoins.length).toBe(2); // Bypassed LRU!
+  });
 });

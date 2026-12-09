@@ -253,9 +253,13 @@ async function load(
     format: row.vformat ?? row.format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
-  // Only cache immutable versions; an active inline-edit session version may
-  // coalesce in place until finalized or signed (#4143).
-  if (row.edit_session_id == null) lruSet(key, data);
+  // Only skip the LRU cache for an active (current) inline-edit session
+  // version, which may coalesce in place until finalized, superseded, or
+  // signed (#4143). Historical versions (v !== row.current_version) are
+  // permanently immutable even if they still carry an edit_session_id.
+  if (row.edit_session_id == null || v !== row.current_version) {
+    lruSet(key, data);
+  }
   return { row, data };
 }
 

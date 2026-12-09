@@ -249,6 +249,7 @@ export {
   isInlineEditEnabled,
   readVersionSnapshotForSigning,
   type SignatureRequestCreateParams,
+  type SigningManifestFile,
   type SigningVersionSnapshot,
   sweepSupersededInlineEditKeys,
 } from "./inline-edit.js";

@@ -35,6 +35,7 @@ import { apiFormat, storedFormat } from "../services/doc-format.js";
 import { applyInlineEditPatches } from "../services/inline-edit-patch.js";
 import { EDIT_MAX_BYTES, type ManifestEntry } from "../services/manifest.js";
 import { seedSearchStmt } from "../services/search.js";
+import { sha256Sink } from "../util/digest.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
 import type { RequestCaller } from "./caller.js";
 import { authorizePage, type PageProof, pageOf } from "./proof.js";
@@ -112,18 +113,55 @@ export async function sweepSupersededInlineEditKeys(
   return { deleted: toDelete.length, kept };
 }
 
+export interface SigningManifestFile {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
 export interface SigningVersionSnapshot {
   version: number;
   manifestJson: string;
-  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }>;
+  files: SigningManifestFile[];
+}
+
+async function hashR2Object(
+  obj: R2ObjectBody,
+): Promise<{ sha256: string; bytes: number }> {
+  if (obj.body) {
+    const sink = sha256Sink();
+    const writer = sink.writable.getWriter();
+    const reader = obj.body.getReader();
+    let bytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          bytes += value.byteLength;
+          await writer.write(value);
+        }
+      }
+      await writer.close();
+    } catch (e) {
+      await writer.abort(e).catch(() => {});
+      throw e;
+    } finally {
+      reader.releaseLock();
+    }
+    return { sha256: await sink.hex(), bytes };
+  }
+  const buf = new Uint8Array(await obj.arrayBuffer());
+  return { sha256: await sha256Hex(buf), bytes: buf.byteLength };
 }
 
 /**
- * Reads a single consistent `(version, manifest)` snapshot and all of its R2
- * files by exact manifest key for e-signing (#4005, #4143). Returning the
- * exact `manifestJson` lets `buildSignatureRequestCreateStmts` atomically bind
- * the signature request to that manifest and clear `edit_session_id = NULL`,
- * eliminating any TOCTOU window with coalesced inline edits.
+ * Reads a single consistent `(version, manifest)` snapshot and streams each R2
+ * file sequentially through SHA-256 for e-signing (#4005, #4143) without
+ * retaining file bodies in Worker memory. Returning the exact `manifestJson`
+ * lets `buildSignatureRequestCreateStmts` atomically bind the signature request
+ * to that manifest and clear `edit_session_id = NULL`, eliminating any TOCTOU
+ * window with coalesced inline edits.
  */
 export async function readVersionSnapshotForSigning(
   env: Env,
@@ -163,16 +201,14 @@ export async function readVersionSnapshotForSigning(
     throw new ApiError("bad_request", "Artifact version has no files to sign");
   }
 
-  const files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }> = [];
+  const files: SigningManifestFile[] = [];
   for (const entry of sorted) {
     const obj = await env.FILES.get(entry.key);
     if (!obj) {
       throw new ApiError("not_found", "Artifact version file missing");
     }
-    files.push({
-      path: entry.path,
-      bytes: new Uint8Array(await obj.arrayBuffer()),
-    });
+    const { sha256, bytes } = await hashR2Object(obj);
+    files.push({ path: entry.path, sha256, bytes });
   }
 
   return { version: row.version, manifestJson: row.manifest, files };
@@ -641,6 +677,23 @@ export async function applyInlineEdit(
     );
   };
 
+  const now = Date.now();
+
+  const enqueueUncertainNewKey = async () => {
+    // When a D1 batch throws, the commit outcome is uncertain (e.g. a lost
+    // response after commit). Never delete `newKey` synchronously; enqueue it
+    // for deferred GC which only deletes keys unreferenced by `versions`.
+    await db
+      .prepare(
+        `insert or ignore into inline_edit_superseded_keys (
+           r2_key, artifact_id, superseded_at
+         ) values (?1, ?2, ?3)`,
+      )
+      .bind(newKey, id, now)
+      .run()
+      .catch((e) => logError("inline_edit_uncertain_key_enqueue_failed", e));
+  };
+
   const newManifestEntries: ManifestEntry[] = entries.map((m) =>
     m.path === cur.entry
       ? {
@@ -653,7 +706,6 @@ export async function applyInlineEdit(
       : m,
   );
   const newManifestJson = JSON.stringify(newManifestEntries);
-  const now = Date.now();
   const message = input.message ?? null;
 
   // Path A: Atomic session-coalesced update of the active human session version.
@@ -742,76 +794,81 @@ export async function applyInlineEdit(
       );
     }
 
+    let coalescedVersion: number | undefined;
     try {
       const batch = await db.batch<{ version: number }>(coalesceStmts);
-      const coalescedVersion = batch[0]?.results[0]?.version;
-      if (coalescedVersion === expected) {
-        // Opportunistically sweep expired unreferenced keys past the grace window.
-        await later(ctx, sweepSupersededInlineEditKeys(env, now));
-        // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
-        await later(
-          ctx,
-          enqueueIndex(
-            env,
-            id,
-            coalescedVersion,
-            true,
-            versionEvent(user, null, now),
-          ),
-        );
-        return {
-          id,
-          version: coalescedVersion,
-          previousVersion: expected,
-          coalesced: true,
-          editSessionId: input.editSessionId,
-          contentHash,
-          appliedPatches: outcome.appliedPatches,
-          url: appOrigin(env) + viewerPath(id),
-        };
-      }
+      coalescedVersion = batch[0]?.results[0]?.version;
     } catch (e) {
-      await cleanupNewKey();
+      await enqueueUncertainNewKey();
       throw e;
     }
 
-    // Coalesce lost a race: check whether a concurrent save/publish changed
-    // current_version or manifest (409 version_conflict), or whether ONLY a
-    // signature request attached to the unchanged manifest (allocate vN+1).
-    const live = await db
-      .prepare(
-        `select a.current_version as v,
-                v.manifest as manifest,
-                exists (
-                  select 1 from signature_requests sr
-                  where sr.artifact_id = a.id and sr.version = ?2
-                ) as signed
-         from artifacts a
-         left join versions v on v.artifact_id = a.id and v.version = ?2
-         where a.id = ?1 and a.deleted_at is null`,
-      )
-      .bind(id, expected)
-      .first<{ v: number; manifest: string | null; signed: number }>();
-    if (!live) {
-      await cleanupNewKey();
-      throw notFound();
+    if (coalescedVersion === expected) {
+      // Opportunistically sweep expired unreferenced keys past the grace window.
+      await later(ctx, sweepSupersededInlineEditKeys(env, now));
+      // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
+      await later(
+        ctx,
+        enqueueIndex(
+          env,
+          id,
+          coalescedVersion,
+          true,
+          versionEvent(user, null, now),
+        ),
+      );
+      return {
+        id,
+        version: coalescedVersion,
+        previousVersion: expected,
+        coalesced: true,
+        editSessionId: input.editSessionId,
+        contentHash,
+        appliedPatches: outcome.appliedPatches,
+        url: appOrigin(env) + viewerPath(id),
+      };
     }
-    if (live.v !== expected || live.manifest !== cur.manifest) {
-      await cleanupNewKey();
-      throw versionConflict(live.v, expected);
-    }
-    if (live.signed === 0) {
-      await cleanupNewKey();
-      throw versionConflict(live.v, expected);
-    }
-    // A signature request attached concurrently while the manifest remained
-    // identical: fall through to Path B to allocate a brand-new version vN+1
-    // without mutating the signed version.
+
+    // Confirmed CAS miss (0 rows updated): `newKey` was never committed.
+    // Check whether a concurrent save/publish changed current_version or
+    // manifest (409 version_conflict), or whether ONLY a signature request
+    // attached to the unchanged manifest (fall through to Path B reusing
+    // `newKey`). Always delete `newKey` in `finally` unless we cleanly fall
+    // through, so a failed conflict reread can never strand `newKey`.
+    let fallthroughToPathB = false;
     try {
+      const live = await db
+        .prepare(
+          `select a.current_version as v,
+                  v.manifest as manifest,
+                  exists (
+                    select 1 from signature_requests sr
+                    where sr.artifact_id = a.id and sr.version = ?2
+                  ) as signed
+           from artifacts a
+           left join versions v on v.artifact_id = a.id and v.version = ?2
+           where a.id = ?1 and a.deleted_at is null`,
+        )
+        .bind(id, expected)
+        .first<{ v: number; manifest: string | null; signed: number }>();
+      if (!live) {
+        throw notFound();
+      }
+      if (live.v !== expected || live.manifest !== cur.manifest) {
+        throw versionConflict(live.v, expected);
+      }
+      if (live.signed === 0) {
+        throw versionConflict(live.v, expected);
+      }
+      // A signature request attached concurrently while the manifest remained
+      // identical: fall through to Path B to allocate a brand-new version vN+1
+      // without mutating the signed version.
       await requireFreeStorage(env, 1);
-    } catch (e) {
-      await cleanupNewKey();
-      throw e;
+      fallthroughToPathB = true;
+    } finally {
+      if (!fallthroughToPathB) {
+        await cleanupNewKey();
+      }
     }
   }
 
@@ -877,7 +934,9 @@ export async function applyInlineEdit(
     const res = await db.batch<{ current_version: number }>(stmts);
     newVersion = res[0]?.results[0]?.current_version;
   } catch (e) {
-    await cleanupNewKey();
+    // Commit outcome is uncertain on any D1 batch error; never delete `newKey`
+    // synchronously. Enqueue it for deferred GC (which checks `versions`).
+    await enqueueUncertainNewKey();
     const msg = String((e as Error)?.message ?? "");
     if (msg.includes("UNIQUE constraint failed: versions")) {
       const row = await db
@@ -894,6 +953,9 @@ export async function applyInlineEdit(
   }
 
   if (newVersion === undefined) {
+    // Proven CAS miss (0 rows updated): `newKey` was definitely never
+    // committed. Delete it BEFORE the conflict reread so a failed reread
+    // cannot strand it.
     await cleanupNewKey();
     const row = await db
       .prepare(

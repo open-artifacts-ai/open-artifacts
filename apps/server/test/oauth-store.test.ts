@@ -339,13 +339,16 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
  * The chat-picture sweep (#3625) adds one query for expired reservations.
  * The revoked-session sweep (#3874) adds one bounded delete query, making 35.
- * That is NIGHTLY_OTHER_QUERIES, 35. The folder lifecycle (#1499) adds 4 on an
- * idle night: purgeFolders' one leaf select (1), the outbox backstop's one
- * empty check (1), and sweepConfirmEffects' two deletes (2), making 39.
+ * The inline-edit superseded-key sweep (#4143) adds 1 query on an idle night
+ * and 2 worst case (SELECT + DELETE when keys are eligible), making
+ * NIGHTLY_OTHER_QUERIES = 37 worst case (36 idle). The folder lifecycle (#1499)
+ * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
+ * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
+ * making 40 idle.
  * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 35 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (13) = 50.
+ * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
  */
-const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES + 4;
+const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -902,6 +905,15 @@ describe("#769 and revocation", () => {
     await env.DB.prepare(
       "insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at) values ('t', 'anon', 'artifact', 'a', '', '', 1)",
     ).run();
+    // Eligible expired inline-edit superseded key so its GC runs both SELECT + DELETE.
+    await env.DB.prepare(
+      "insert or ignore into artifacts (id, owner_id, title, format, visibility, current_version, created_at, updated_at) values ('nightly-gc-art', ?, 'Nightly GC', 'html', 'private', 1, 1, 1)",
+    )
+      .bind(a.member.userId)
+      .run();
+    await env.DB.prepare(
+      "insert or replace into inline_edit_superseded_keys (r2_key, artifact_id, superseded_at) values ('files/nightly-gc/expired-key', 'nightly-gc-art', 1)",
+    ).run();
     return a;
   }
 
@@ -910,7 +922,7 @@ describe("#769 and revocation", () => {
       NIGHTLY_OTHER_QUERIES +
         CONFIRM_SWEEP_QUERIES +
         NIGHTLY_FOLDER_QUERIES.free,
-    ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    ).toBe(NIGHTLY_BUDGET.free);
     await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
@@ -919,11 +931,16 @@ describe("#769 and revocation", () => {
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // The purge took one level (its slot), the rest waits for tomorrow.
     expect(before - (await trashed())).toBe(1);
-    // The backstop had 3 left after the purge's pass: its empty check and
-    // closing count, no drain run; the backlog stays for the alarm.
+    // The backstop had 1 left (< BACKSTOP_FIXED=2) after the purge's pass,
+    // so it ran zero queries and left the backlog for the alarm.
     expect(await count("select count(*) n from revoke_outbox")).toBe(200);
-    // The sweep took its rows.
+    // The confirm-effects and inline-edit superseded-key sweeps took their rows.
     expect(await count("select count(*) n from confirm_effects")).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from inline_edit_superseded_keys where r2_key = 'files/nightly-gc/expired-key'",
+      ),
+    ).toBe(0);
   });
 
   it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {

@@ -151,15 +151,7 @@ async function computeVersionContentHash(
     artifactId,
     requestedVersion,
   );
-
-  const manifestFiles: ManifestFileEntry[] = [];
-  for (const file of snapshot.files) {
-    manifestFiles.push({
-      path: file.path,
-      sha256: await sha256Hex(file.bytes),
-      bytes: file.bytes.byteLength,
-    });
-  }
+  const manifestFiles: ManifestFileEntry[] = snapshot.files;
 
   if (manifestFiles.length === 1) {
     const only = manifestFiles[0];

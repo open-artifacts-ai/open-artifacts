@@ -620,36 +620,47 @@ function indexMarkdownLines(markdown: string): MarkdownLine[] {
   const lines: MarkdownLine[] = [];
   let pos = 0;
   let lineNumber = 1;
-  while (pos <= markdown.length) {
-    const nl = markdown.indexOf("\n", pos);
-    if (nl === -1) {
-      const text = markdown.slice(pos);
-      const hasCr = text.endsWith("\r");
-      const contentEnd = hasCr ? markdown.length - 1 : markdown.length;
+  const len = markdown.length;
+  while (pos < len) {
+    let end = pos;
+    while (end < len) {
+      const ch = markdown.charCodeAt(end);
+      if (ch === 10 /* \n */ || ch === 13 /* \r */) break;
+      end++;
+    }
+    if (end === len) {
       lines.push({
         lineNumber,
         start: pos,
-        contentEnd,
-        rawEnd: markdown.length,
-        text: hasCr ? text.slice(0, -1) : text,
+        contentEnd: len,
+        rawEnd: len,
+        text: markdown.slice(pos, len),
       });
       break;
     }
-    const hasCr = nl > pos && markdown.charCodeAt(nl - 1) === 13;
-    const contentEnd = hasCr ? nl - 1 : nl;
+    const ch = markdown.charCodeAt(end);
+    const rawEnd =
+      ch === 13 && end + 1 < len && markdown.charCodeAt(end + 1) === 10
+        ? end + 2
+        : end + 1;
     lines.push({
       lineNumber,
       start: pos,
-      contentEnd,
-      rawEnd: nl + 1,
-      text: markdown.slice(pos, contentEnd),
+      contentEnd: end,
+      rawEnd,
+      text: markdown.slice(pos, end),
     });
-    pos = nl + 1;
+    pos = rawEnd;
     lineNumber++;
-    if (pos === markdown.length) {
-      // Trailing newline: no extra empty content line needed for matching.
-      break;
-    }
+  }
+  if (lines.length === 0) {
+    lines.push({
+      lineNumber: 1,
+      start: 0,
+      contentEnd: 0,
+      rawEnd: 0,
+      text: "",
+    });
   }
   return lines;
 }
@@ -733,129 +744,155 @@ function isCoveredBySorted(
   return candidate !== -1 && (merged[candidate] as CharRange).end >= end;
 }
 
-/** Find the end of the current paragraph (next blank line) within `[from, limit)`. */
-function findParagraphEnd(text: string, from: number, limit: number): number {
-  let i = from;
-  while (i < limit) {
-    const nl = text.indexOf("\n", i);
-    if (nl === -1 || nl >= limit) return limit;
-    let next = nl + 1;
-    while (
-      next < limit &&
-      (text.charCodeAt(next) === 32 ||
-        text.charCodeAt(next) === 9 ||
-        text.charCodeAt(next) === 13)
-    ) {
-      next++;
-    }
-    if (next < limit && text.charCodeAt(next) === 10) return nl;
-    i = nl + 1;
-  }
-  return limit;
+function isAsciiSpace(ch: number): boolean {
+  return (
+    ch === 32 /* space */ ||
+    ch === 9 /* \t */ ||
+    ch === 10 /* \n */ ||
+    ch === 13 /* \r */ ||
+    ch === 11 /* \v */ ||
+    ch === 12 /* \f */
+  );
 }
 
-/** Find matching `]` for `[` at `openIdx`, respecting escapes, code spans, and nested brackets. */
-function findMatchingBracket(
-  text: string,
-  openIdx: number,
-  limit: number,
-): number {
-  let depth = 1;
-  let i = openIdx + 1;
-  while (i < limit) {
-    const ch = text.charCodeAt(i);
-    if (ch === 92 /* \ */) {
-      i += 2;
-      continue;
-    }
-    if (ch === 96 /* ` */) {
-      let k = 1;
-      while (i + k < limit && text.charCodeAt(i + k) === 96) k++;
-      const close = findClosingBackticks(text, i + k, k, limit);
-      i = close !== -1 ? close + k : i + k;
-      continue;
-    }
-    if (ch === 91 /* [ */) {
-      depth++;
-    } else if (ch === 93 /* ] */) {
-      depth--;
-      if (depth === 0) return i;
-    }
-    i++;
-  }
-  return -1;
-}
-
-/** Find an exact run of `count` backticks starting at or after `from` before `limit`. */
-function findClosingBackticks(
-  text: string,
-  from: number,
-  count: number,
-  limit: number,
-): number {
-  let i = from;
-  while (i < limit) {
-    const idx = text.indexOf("`", i);
-    if (idx === -1 || idx >= limit) return -1;
-    let run = 1;
-    while (idx + run < limit && text.charCodeAt(idx + run) === 96) run++;
-    if (run === count) return idx;
-    i = idx + run;
-  }
-  return -1;
-}
-
-/** Find matching `)` for an inline link destination `(` at `openParenIdx`. */
+/**
+ * Finds the matching `)` for an inline link `(` at `openParenIdx` within
+ * `[openParenIdx, limit)` following CommonMark §6.3:
+ * - optional leading ASCII whitespace
+ * - optional destination: either `<...>` (no unescaped `<`, `>`, or line
+ *   break) or a bare destination (any non-whitespace non-control chars —
+ *   including apostrophes `'` and quotes `"` — with balanced parentheses up
+ *   to depth 32)
+ * - optional whitespace + title (`"..."`, `'...'`, or `(...)`)
+ * - optional trailing whitespace + `)`
+ */
 function findInlineLinkCloseParen(
   text: string,
   openParenIdx: number,
   limit: number,
 ): number {
   let i = openParenIdx + 1;
-  let parenDepth = 1;
-  let inAngle = false;
-  let quote: number | null = null;
+  while (i < limit && isAsciiSpace(text.charCodeAt(i))) i++;
+  if (i >= limit) return -1;
+  if (text.charCodeAt(i) === 41 /* ) */) return i;
+
+  // 1. Parse destination.
+  if (text.charCodeAt(i) === 60 /* < */) {
+    i++;
+    let closedAngle = false;
+    while (i < limit) {
+      const ch = text.charCodeAt(i);
+      if (ch === 92 /* \ */) {
+        if (i + 1 >= limit) return -1;
+        i += 2;
+        continue;
+      }
+      if (ch === 62 /* > */) {
+        i++;
+        closedAngle = true;
+        break;
+      }
+      if (ch === 10 || ch === 13 || ch === 60 /* < */) return -1;
+      i++;
+    }
+    if (!closedAngle) return -1;
+  } else {
+    let parenDepth = 0;
+    while (i < limit) {
+      const ch = text.charCodeAt(i);
+      if (ch === 92 /* \ */) {
+        if (i + 1 >= limit) return -1;
+        i += 2;
+        continue;
+      }
+      if (ch === 40 /* ( */) {
+        parenDepth++;
+        if (parenDepth > 32) return -1;
+        i++;
+        continue;
+      }
+      if (ch === 41 /* ) */) {
+        if (parenDepth === 0) return i;
+        parenDepth--;
+        i++;
+        continue;
+      }
+      if (ch <= 0x20 || ch === 0x7f) {
+        if (parenDepth !== 0) return -1;
+        break;
+      }
+      i++;
+    }
+    if (parenDepth !== 0) return -1;
+  }
+
+  // 2. Whitespace after destination; either `)` or an optional title follows.
+  const wsStart = i;
+  while (i < limit && isAsciiSpace(text.charCodeAt(i))) i++;
+  if (i >= limit) return -1;
+  if (text.charCodeAt(i) === 41 /* ) */) return i;
+  if (i === wsStart) return -1;
+
+  // 3. Optional title delimited by `"..."`, `'...'`, or `(...)`.
+  const opener = text.charCodeAt(i);
+  if (opener !== 34 /* " */ && opener !== 39 /* ' */ && opener !== 40 /* ( */) {
+    return -1;
+  }
+  const closer = opener === 40 ? 41 : opener;
+  i++;
+  let closedTitle = false;
   while (i < limit) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 /* \ */) {
+      if (i + 1 >= limit) return -1;
+      i += 2;
+      continue;
+    }
+    if (ch === closer) {
+      i++;
+      closedTitle = true;
+      break;
+    }
+    if (opener === 40 && ch === 40) return -1;
+    i++;
+  }
+  if (!closedTitle) return -1;
+
+  // 4. Optional trailing whitespace before `)`.
+  while (i < limit && isAsciiSpace(text.charCodeAt(i))) i++;
+  return i < limit && text.charCodeAt(i) === 41 /* ) */ ? i : -1;
+}
+
+/** CommonMark §4.7 link reference label `[ref]`: max 999 chars, no unescaped `[`. */
+function findReferenceLinkCloseBracket(
+  text: string,
+  openBracketIdx: number,
+  limit: number,
+): number {
+  const maxEnd = Math.min(limit, openBracketIdx + 1001);
+  let i = openBracketIdx + 1;
+  while (i < maxEnd) {
     const ch = text.charCodeAt(i);
     if (ch === 92 /* \ */) {
       i += 2;
       continue;
     }
-    if (quote !== null) {
-      if (ch === quote) quote = null;
-      i++;
-      continue;
-    }
-    if (inAngle) {
-      if (ch === 62 /* > */) inAngle = false;
-      else if (ch === 10 || ch === 13) return -1;
-      i++;
-      continue;
-    }
-    if (ch === 60 /* < */) {
-      inAngle = true;
-    } else if (ch === 34 /* " */ || ch === 39 /* ' */) {
-      quote = ch;
-    } else if (ch === 40 /* ( */) {
-      parenDepth++;
-    } else if (ch === 41 /* ) */) {
-      parenDepth--;
-      if (parenDepth === 0) return i;
-    }
+    if (ch === 91 /* [ */) return -1;
+    if (ch === 93 /* ] */) return i;
     i++;
   }
   return -1;
 }
 
 /**
- * Single-pass O(L) scanner for inline protected Markdown spans inside
- * `[rangeStart, rangeEnd)`:
- * - inline code spans (`` `...` ``)
+ * Single-pass O(L) scanner for inline protected Markdown spans inside a single
+ * block slice `[rangeStart, rangeEnd)` (never crossing block boundaries):
+ * - inline code spans (`` `...` ``) with lazily pre-indexed backtick runs
  * - autolinks (`<https://...>`, `<user@example.com>`)
  * - raw HTML tags, comments, processing instructions, CDATA
  * - images (`![alt](dest)`, `![alt][ref]`)
- * - link syntax & destinations (`[` and `](dest "title")` / `][ref]`), while
- *   keeping the plain-text link label inspectable and recursively scanned.
+ * - link syntax & destinations (`[` and `](dest "title")` / `][ref]`) via a
+ *   linear O(L) bracket stack, while keeping visible link labels inspectable.
  */
 function scanInlineProtectedRanges(
   text: string,
@@ -863,6 +900,52 @@ function scanInlineProtectedRanges(
   rangeEnd: number,
   out: CharRange[],
 ): void {
+  let backtickIndex: Map<
+    number,
+    { positions: number[]; cursor: number }
+  > | null = null;
+  const findClosingBacktickRun = (from: number, len: number): number => {
+    if (!backtickIndex) {
+      backtickIndex = new Map();
+      let p = rangeStart;
+      while (p < rangeEnd) {
+        if (text.charCodeAt(p) === 96 /* ` */) {
+          let run = 1;
+          while (p + run < rangeEnd && text.charCodeAt(p + run) === 96) run++;
+          let bucket = backtickIndex.get(run);
+          if (!bucket) {
+            bucket = { positions: [], cursor: 0 };
+            backtickIndex.set(run, bucket);
+          }
+          bucket.positions.push(p);
+          p += run;
+        } else {
+          p++;
+        }
+      }
+    }
+    const bucket = backtickIndex.get(len);
+    if (!bucket) return -1;
+    while (
+      bucket.cursor < bucket.positions.length &&
+      (bucket.positions[bucket.cursor] as number) < from
+    ) {
+      bucket.cursor++;
+    }
+    return bucket.cursor < bucket.positions.length
+      ? (bucket.positions[bucket.cursor] as number)
+      : -1;
+  };
+
+  let noMoreGt = false;
+  let noMorePiEnd = false;
+  let noMoreCdataEnd = false;
+  let bracketStack: Array<{
+    start: number;
+    openBracket: number;
+    isImage: boolean;
+  }> = [];
+
   let i = rangeStart;
   while (i < rangeEnd) {
     const ch = text.charCodeAt(i);
@@ -871,12 +954,11 @@ function scanInlineProtectedRanges(
       continue;
     }
 
-    // Inline code spans (CommonMark §6.1).
+    // Inline code spans (CommonMark §6.1) — take precedence over brackets.
     if (ch === 96 /* ` */) {
       let k = 1;
       while (i + k < rangeEnd && text.charCodeAt(i + k) === 96) k++;
-      const paraEnd = findParagraphEnd(text, i + k, rangeEnd);
-      const close = findClosingBackticks(text, i + k, k, paraEnd);
+      const close = findClosingBacktickRun(i + k, k);
       if (close !== -1) {
         out.push({ start: i, end: close + k });
         i = close + k;
@@ -896,85 +978,95 @@ function scanInlineProtectedRanges(
         i = end;
         continue;
       }
-      if (text.startsWith("<?", i)) {
+      if (!noMorePiEnd && text.startsWith("<?", i)) {
         const close = text.indexOf("?>", i + 2);
         if (close !== -1 && close + 2 <= rangeEnd) {
           out.push({ start: i, end: close + 2 });
           i = close + 2;
           continue;
         }
+        noMorePiEnd = true;
       }
-      if (text.startsWith("<![CDATA[", i)) {
+      if (!noMoreCdataEnd && text.startsWith("<![CDATA[", i)) {
         const close = text.indexOf("]]>", i + 9);
         if (close !== -1 && close + 3 <= rangeEnd) {
           out.push({ start: i, end: close + 3 });
           i = close + 3;
           continue;
         }
+        noMoreCdataEnd = true;
       }
-      const gt = text.indexOf(">", i + 1);
-      if (gt !== -1 && gt < rangeEnd) {
-        const slice = text.slice(i, gt + 1);
-        if (
-          URI_AUTOLINK_RE.test(slice) ||
-          EMAIL_AUTOLINK_RE.test(slice) ||
-          RAW_HTML_TAG_RE.test(slice)
-        ) {
-          out.push({ start: i, end: gt + 1 });
-          i = gt + 1;
-          continue;
+      if (!noMoreGt) {
+        const gt = text.indexOf(">", i + 1);
+        if (gt === -1 || gt >= rangeEnd) {
+          noMoreGt = true;
+        } else {
+          const slice = text.slice(i, gt + 1);
+          if (
+            URI_AUTOLINK_RE.test(slice) ||
+            EMAIL_AUTOLINK_RE.test(slice) ||
+            RAW_HTML_TAG_RE.test(slice)
+          ) {
+            out.push({ start: i, end: gt + 1 });
+            i = gt + 1;
+            continue;
+          }
         }
       }
       i++;
       continue;
     }
 
-    // Images (`![...](...)` / `![...][...]`) and links (`[...](...)` / `[...][...]`).
-    const isImage =
-      ch === 33 /* ! */ && i + 1 < rangeEnd && text.charCodeAt(i + 1) === 91;
-    const isLink = ch === 91 /* [ */;
-    if (isImage || isLink) {
-      const openBracket = isImage ? i + 1 : i;
-      const paraEnd = findParagraphEnd(text, openBracket, rangeEnd);
-      const closeBracket = findMatchingBracket(text, openBracket, paraEnd);
-      if (closeBracket !== -1 && closeBracket + 1 < paraEnd) {
-        const nextCh = text.charCodeAt(closeBracket + 1);
+    // Open image `![` or link `[` bracket onto the linear stack.
+    if (
+      ch === 33 /* ! */ &&
+      i + 1 < rangeEnd &&
+      text.charCodeAt(i + 1) === 91 /* [ */
+    ) {
+      bracketStack.push({ start: i, openBracket: i + 1, isImage: true });
+      i += 2;
+      continue;
+    }
+    if (ch === 91 /* [ */) {
+      bracketStack.push({ start: i, openBracket: i, isImage: false });
+      i++;
+      continue;
+    }
+
+    // Closing `]`: pop nearest opener in O(1) — zero rescanning of unmatched `[`.
+    if (ch === 93 /* ] */ && bracketStack.length > 0) {
+      const opener = bracketStack.pop() as (typeof bracketStack)[number];
+      if (i + 1 < rangeEnd) {
+        const nextCh = text.charCodeAt(i + 1);
         if (nextCh === 40 /* ( */) {
-          const closeParen = findInlineLinkCloseParen(
-            text,
-            closeBracket + 1,
-            paraEnd,
-          );
+          const closeParen = findInlineLinkCloseParen(text, i + 1, rangeEnd);
           if (closeParen !== -1) {
-            if (isImage) {
-              out.push({ start: i, end: closeParen + 1 });
+            if (opener.isImage) {
+              out.push({ start: opener.start, end: closeParen + 1 });
             } else {
-              out.push({ start: openBracket, end: openBracket + 1 });
-              out.push({ start: closeBracket, end: closeParen + 1 });
-              scanInlineProtectedRanges(
-                text,
-                openBracket + 1,
-                closeBracket,
-                out,
-              );
+              out.push({
+                start: opener.openBracket,
+                end: opener.openBracket + 1,
+              });
+              out.push({ start: i, end: closeParen + 1 });
+              // CommonMark §6.3: links cannot contain other links; images can.
+              bracketStack = bracketStack.filter((b) => b.isImage);
             }
             i = closeParen + 1;
             continue;
           }
         } else if (nextCh === 91 /* [ */) {
-          const closeRef = findMatchingBracket(text, closeBracket + 1, paraEnd);
+          const closeRef = findReferenceLinkCloseBracket(text, i + 1, rangeEnd);
           if (closeRef !== -1) {
-            if (isImage) {
-              out.push({ start: i, end: closeRef + 1 });
+            if (opener.isImage) {
+              out.push({ start: opener.start, end: closeRef + 1 });
             } else {
-              out.push({ start: openBracket, end: openBracket + 1 });
-              out.push({ start: closeBracket, end: closeRef + 1 });
-              scanInlineProtectedRanges(
-                text,
-                openBracket + 1,
-                closeBracket,
-                out,
-              );
+              out.push({
+                start: opener.openBracket,
+                end: opener.openBracket + 1,
+              });
+              out.push({ start: i, end: closeRef + 1 });
+              bracketStack = bracketStack.filter((b) => b.isImage);
             }
             i = closeRef + 1;
             continue;
@@ -984,6 +1076,62 @@ function scanInlineProtectedRanges(
     }
 
     i++;
+  }
+}
+
+/**
+ * Scans `[sliceStart, sliceEnd)` with `scanInlineProtectedRanges`, subtracting
+ * any overlapping `blockForbidden` ranges so protected blocks are skipped.
+ */
+function scanBlockExcludingForbidden(
+  text: string,
+  sliceStart: number,
+  sliceEnd: number,
+  blockForbidden: readonly CharRange[],
+  out: CharRange[],
+): void {
+  if (sliceEnd <= sliceStart) return;
+  let cursor = sliceStart;
+  for (const r of blockForbidden) {
+    if (r.end <= cursor) continue;
+    if (r.start >= sliceEnd) break;
+    if (r.start > cursor) {
+      scanInlineProtectedRanges(text, cursor, r.start, out);
+    }
+    cursor = Math.max(cursor, r.end);
+    if (cursor >= sliceEnd) return;
+  }
+  if (cursor < sliceEnd) {
+    scanInlineProtectedRanges(text, cursor, sliceEnd, out);
+  }
+}
+
+/** Splits a GFM table row line on unescaped `|` so cells are scanned independently. */
+function scanTableRowCells(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  blockForbidden: readonly CharRange[],
+  out: CharRange[],
+): void {
+  let cellStart = lineStart;
+  let i = lineStart;
+  while (i < lineEnd) {
+    const ch = text.charCodeAt(i);
+    if (ch === 92 /* \ */) {
+      i += 2;
+      continue;
+    }
+    if (ch === 124 /* | */) {
+      if (i > cellStart) {
+        scanBlockExcludingForbidden(text, cellStart, i, blockForbidden, out);
+      }
+      cellStart = i + 1;
+    }
+    i++;
+  }
+  if (lineEnd > cellStart) {
+    scanBlockExcludingForbidden(text, cellStart, lineEnd, blockForbidden, out);
   }
 }
 
@@ -1021,6 +1169,11 @@ function findMarkdownForbiddenRanges(
         markdown.slice(lines[startLineIdx]?.start ?? markdown.length)
       : markdown;
   const tokens = mdParser.parse(bodyForParser, {});
+  const inlineBlockMaps: Array<{
+    startIdx: number;
+    endIdx: number;
+    isTableRow: boolean;
+  }> = [];
   for (const token of tokens) {
     if (
       (token.type === "fence" ||
@@ -1034,6 +1187,19 @@ function findMarkdownForbiddenRanges(
         const firstLine = lines[startIdx] as MarkdownLine;
         const lastLine = lines[endIdx - 1] as MarkdownLine;
         blockRanges.push({ start: firstLine.start, end: lastLine.rawEnd });
+      }
+    } else if (
+      (token.type === "inline" || token.type === "tr_open") &&
+      token.map
+    ) {
+      const startIdx = Math.max(startLineIdx, token.map[0]);
+      const endIdx = Math.min(lines.length, token.map[1]);
+      if (endIdx > startIdx) {
+        inlineBlockMaps.push({
+          startIdx,
+          endIdx,
+          isTableRow: token.type === "tr_open",
+        });
       }
     }
   }
@@ -1092,17 +1258,52 @@ function findMarkdownForbiddenRanges(
   const blockForbidden = mergeSortedRanges(blockRanges);
 
   // 5. Inline protected spans (code spans, link destinations/brackets, images,
-  // autolinks, raw HTML tags/comments) in every non-block-forbidden slice.
+  // autolinks, raw HTML tags/comments) scanned strictly PER BLOCK (never across
+  // block boundaries, so an unmatched backtick/bracket in a heading or list
+  // item can never poison a subsequent paragraph).
   const inlineRanges: CharRange[] = [];
-  let cursor = 0;
-  for (const r of blockForbidden) {
-    if (r.start > cursor) {
-      scanInlineProtectedRanges(markdown, cursor, r.start, inlineRanges);
+  const scannedLines = new Uint8Array(lines.length);
+  for (const block of inlineBlockMaps) {
+    if (block.isTableRow) {
+      for (let li = block.startIdx; li < block.endIdx; li++) {
+        scannedLines[li] = 1;
+        const line = lines[li] as MarkdownLine;
+        scanTableRowCells(
+          markdown,
+          line.start,
+          line.contentEnd,
+          blockForbidden,
+          inlineRanges,
+        );
+      }
+    } else {
+      for (let li = block.startIdx; li < block.endIdx; li++) {
+        scannedLines[li] = 1;
+      }
+      const firstLine = lines[block.startIdx] as MarkdownLine;
+      const lastLine = lines[block.endIdx - 1] as MarkdownLine;
+      scanBlockExcludingForbidden(
+        markdown,
+        firstLine.start,
+        lastLine.contentEnd,
+        blockForbidden,
+        inlineRanges,
+      );
     }
-    cursor = Math.max(cursor, r.end);
   }
-  if (cursor < markdown.length) {
-    scanInlineProtectedRanges(markdown, cursor, markdown.length, inlineRanges);
+  // Safety net: scan any uncovered non-forbidden line individually so no inline
+  // syntax outside standard `inline`/`tr_open` maps is ever missed.
+  for (let li = startLineIdx; li < lines.length; li++) {
+    if (scannedLines[li] === 1) continue;
+    const line = lines[li] as MarkdownLine;
+    if (line.contentEnd <= line.start) continue;
+    scanBlockExcludingForbidden(
+      markdown,
+      line.start,
+      line.contentEnd,
+      blockForbidden,
+      inlineRanges,
+    );
   }
 
   const allForbidden = mergeSortedRanges([...blockForbidden, ...inlineRanges]);
@@ -1111,29 +1312,24 @@ function findMarkdownForbiddenRanges(
 
 function markdownLineStructure(lineText: string): {
   block: string;
-  protectedInlineCount: number;
+  inline: string;
 } {
   const tokens = mdParser.parse(lineText, {});
   const blockParts: string[] = [];
-  let protectedInlineCount = 0;
+  const inlineParts: string[] = [];
   for (const t of tokens) {
     if (t.type === "inline") {
       blockParts.push("inline");
       for (const child of t.children ?? []) {
-        if (
-          child.type === "link_open" ||
-          child.type === "image" ||
-          child.type === "code_inline" ||
-          child.type === "html_inline"
-        ) {
-          protectedInlineCount++;
+        if (child.type !== "text") {
+          inlineParts.push(child.type);
         }
       }
     } else {
       blockParts.push(t.tag ? `${t.type}:${t.tag}` : t.type);
     }
   }
-  return { block: blockParts.join(","), protectedInlineCount };
+  return { block: blockParts.join(","), inline: inlineParts.join(",") };
 }
 
 function validateMarkdownAfterText(
@@ -1162,6 +1358,26 @@ function validateMarkdownAfterText(
     };
   }
 
+  // Reject any Markdown inline formatting or structural syntax in `afterText`
+  // (emphasis `*x*`, `_x_`, strong `**x**`, strikethrough, code, links, HTML,
+  // hardbreaks, etc.): only plain `text` inline tokens are allowed.
+  if (afterText.length > 0) {
+    const inlineTokens = mdParser.parseInline(afterText, {});
+    for (const tok of inlineTokens) {
+      for (const child of tok.children ?? []) {
+        if (child.type !== "text") {
+          return {
+            ok: false,
+            code: "rejected",
+            reason: "unsafe_markup",
+            patchIndex,
+            message: `Patch ${patchIndex}: afterText contains Markdown formatting or structural syntax (${child.type}).`,
+          };
+        }
+      }
+    }
+  }
+
   const relStart = chosenStart - targetLine.start;
   const relEnd = chosenEnd - targetLine.start;
   if (relStart < 0 || relEnd > targetLine.text.length) {
@@ -1182,7 +1398,7 @@ function validateMarkdownAfterText(
     const afterStruct = markdownLineStructure(afterLine);
     if (
       afterStruct.block !== beforeStruct.block ||
-      afterStruct.protectedInlineCount > beforeStruct.protectedInlineCount
+      afterStruct.inline !== beforeStruct.inline
     ) {
       return {
         ok: false,
