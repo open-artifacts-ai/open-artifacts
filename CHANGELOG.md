@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.382.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.0...v0.382.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **staging:** switch staging cron trigger to 2-minute RECOVERY_CRON ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#4154](https://github.com/open-artifacts-ai/open-artifacts/issues/4154)) ([cd09352](https://github.com/open-artifacts-ai/open-artifacts/commit/cd09352cdcb71f6b08a578420a61ab285a0bb9db))
+
 ## [0.382.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.381.1...v0.382.0) (2026-12-09)
 
 
