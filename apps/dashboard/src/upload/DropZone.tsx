@@ -18,7 +18,23 @@ import { toast } from "../layout/toast";
 
 const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
 
-const UploadIcon = ({ size = 22 }: { size?: number }) => (
+const UploadIcon = () => (
+  <svg
+    viewBox="0 0 16 16"
+    width="22"
+    height="22"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10v3.5h11V10" />
+  </svg>
+);
+
+const CompactUploadIcon = ({ size }: { size: number }) => (
   <svg
     viewBox="0 0 16 16"
     width={size}
@@ -33,6 +49,9 @@ const UploadIcon = ({ size = 22 }: { size?: number }) => (
     <path d="M8 10.8V2.5M4.6 5.8 8 2.5l3.4 3.3M2.5 10.5v2.8h11v-2.8" />
   </svg>
 );
+
+const FOLDER_READ_ERROR =
+  "Could not read that folder. Try Choose folder instead.";
 
 /**
  * Window-level drop target plus a picker button; uploads create a new artifact. New
@@ -66,25 +85,32 @@ export function DropZone({
   const [dragging, setDragging] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverDragOver, setPopoverDragOver] = useState(false);
+  const [dropReading, setDropReading] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
   const popoverOpenRef = useRef(false);
   popoverOpenRef.current = popoverOpen;
   const [batch, setBatch] = useState<{ n: number; files: File[] } | null>(null);
   const busy = useRef(false);
-  busy.current = batch !== null;
+  busy.current = batch !== null || dropReading;
   const nextBatch = useRef(0);
   const start = useCallback((picked: File[]) => {
     setPopoverOpen(false);
     setPopoverDragOver(false);
+    setDropError(null);
     if (picked.length === 0) return toast({ title: "No files to upload" });
     // #779: an iPhone photo is converted before the dialog sees it, so its
     // name, entry and title all read as the JPEG it becomes.
-    void convertHeicPhotos(picked).then(({ files: next, converted }) => {
-      if (converted.length > 0)
-        toast({
-          title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
-        });
-      setBatch({ n: nextBatch.current++, files: next });
-    });
+    void convertHeicPhotos(picked)
+      .then(({ files: next, converted }) => {
+        if (converted.length > 0)
+          toast({
+            title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
+          });
+        setBatch({ n: nextBatch.current++, files: next });
+      })
+      .catch(() => {
+        toast({ title: "Could not prepare files for upload", tone: "danger" });
+      });
   }, []);
   const internalFilePicker = useRef<HTMLInputElement>(null);
   const filePicker = filePickerRef ?? internalFilePicker;
@@ -137,7 +163,9 @@ export function DropZone({
       reset();
       if (busy.current)
         return toast({ title: "Finish the current upload first" });
-      void filesFromDrop(e.dataTransfer).then(start);
+      void filesFromDrop(e.dataTransfer).then(start, () => {
+        toast({ title: FOLDER_READ_ERROR, tone: "danger" });
+      });
     };
     const key = (e: KeyboardEvent) => e.key === "Escape" && reset();
     window.addEventListener("dragenter", enter);
@@ -165,7 +193,7 @@ export function DropZone({
     e.target.value = "";
     start(f);
   };
-  const onPopoverDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const onPopoverDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setPopoverDragOver(false);
@@ -176,7 +204,16 @@ export function DropZone({
       return;
     }
     if (!e.dataTransfer) return;
-    void filesFromDrop(e.dataTransfer).then(start);
+    setDropError(null);
+    setDropReading(true);
+    try {
+      const files = await filesFromDrop(e.dataTransfer);
+      start(files);
+    } catch {
+      setDropError(FOLDER_READ_ERROR);
+    } finally {
+      setDropReading(false);
+    }
   };
   return (
     <>
@@ -186,7 +223,10 @@ export function DropZone({
             open={popoverOpen}
             onOpenChange={(next) => {
               setPopoverOpen(next);
-              if (!next) setPopoverDragOver(false);
+              if (!next) {
+                setPopoverDragOver(false);
+                setDropError(null);
+              }
             }}
           >
             <TooltipProvider>
@@ -201,7 +241,7 @@ export function DropZone({
                       title="Upload files or folder"
                       data-upload-trigger-v2=""
                     >
-                      <UploadIcon size={15} />
+                      <CompactUploadIcon size={15} />
                     </button>
                   </PopoverTrigger>
                 </TooltipTrigger>
@@ -232,6 +272,15 @@ export function DropZone({
                     ×
                   </button>
                 </div>
+                {dropError && (
+                  <div
+                    className="libv2-drop-err"
+                    role="alert"
+                    data-upload-drop-error=""
+                  >
+                    {dropError}
+                  </div>
+                )}
                 {/* biome-ignore lint/a11y/useSemanticElements: dropzone accepts drag-and-drop plus click/keyboard fallback */}
                 <div
                   role="button"
@@ -239,10 +288,15 @@ export function DropZone({
                   className="libv2-drop-target"
                   data-upload-dropzone=""
                   data-drag-over={popoverDragOver ? "true" : undefined}
-                  onClick={() => filePicker.current?.click()}
+                  aria-busy={dropReading || undefined}
+                  onClick={() => {
+                    setDropError(null);
+                    filePicker.current?.click();
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
+                      setDropError(null);
                       filePicker.current?.click();
                     }
                   }}
@@ -263,13 +317,15 @@ export function DropZone({
                     )
                       setPopoverDragOver(false);
                   }}
-                  onDrop={onPopoverDrop}
+                  onDrop={(e) => void onPopoverDrop(e)}
                 >
                   <div className="libv2-drop-ic">
-                    <UploadIcon size={17} />
+                    <CompactUploadIcon size={17} />
                   </div>
                   <strong className="text-[13px] font-semibold">
-                    Drop files or a folder here
+                    {dropReading
+                      ? "Reading dropped files…"
+                      : "Drop files or a folder here"}
                   </strong>
                   <span className="text-[11.5px] text-[var(--oa-text-2)]">
                     One file makes one artifact; drop a folder for a multi-file
@@ -282,7 +338,10 @@ export function DropZone({
                 <div className="libv2-drop-links">
                   <button
                     type="button"
-                    onClick={() => filePicker.current?.click()}
+                    onClick={() => {
+                      setDropError(null);
+                      filePicker.current?.click();
+                    }}
                   >
                     Choose files
                   </button>
@@ -294,7 +353,10 @@ export function DropZone({
                   </span>
                   <button
                     type="button"
-                    onClick={() => folderPicker.current?.click()}
+                    onClick={() => {
+                      setDropError(null);
+                      folderPicker.current?.click();
+                    }}
                   >
                     Choose folder
                   </button>

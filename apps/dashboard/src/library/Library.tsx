@@ -52,7 +52,6 @@ import {
   buildUnifiedAgentCatalog,
   isMultiMemberWorkspace,
   type LibrarySort,
-  sortArtifacts,
 } from "./agentCatalog";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
@@ -227,6 +226,7 @@ export function Library({ scope }: { scope: Scope }) {
     space: space?.id,
     audience,
     filter,
+    sort: headerV2 && sort !== "updated" ? sort : undefined,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
   // /me is stale. Refetch /me so it leaves the sidebar; the notice outlives the
@@ -292,20 +292,29 @@ export function Library({ scope }: { scope: Scope }) {
   const meId = authedMe?.user.id;
   const org = authedMe?.instance.name ?? "";
   // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
-  const knownMultiMember = isMultiMemberWorkspace(authedMe, undefined, spaces);
+  const workspaceTier =
+    authedMe?.instance.billing?.tier ?? authedMe?.instance.tier;
   const needsTeammatesCheck =
     headerV2 &&
     authedMe !== null &&
     !guest &&
     !isHostedSolo(authedMe) &&
-    !knownMultiMember;
+    workspaceTier !== "solo" &&
+    workspaceTier !== "free";
   const teammatesQ = useMyTeammates(needsTeammatesCheck);
-  const multiMember =
-    knownMultiMember ||
-    isMultiMemberWorkspace(authedMe, teammatesQ.data?.members.length, spaces);
+  const multiMember = isMultiMemberWorkspace(
+    authedMe,
+    teammatesQ.data?.members.length,
+  );
   const busEnabled = headerV2 && !guest && canUseBus(authedMe);
   const busAgentsQ = useBusAgents(busEnabled);
   const busRolesQ = useBusRoles(busEnabled);
+  const busAgentsError =
+    busEnabled && (busAgentsQ.isError || busRolesQ.isError);
+  const retryBusAgents = () => {
+    if (busAgentsQ.isError) void busAgentsQ.refetch();
+    if (busRolesQ.isError) void busRolesQ.refetch();
+  };
   const publisherCount = seenPublishers.current.size;
   const totalCountSum = [...seenCounts.current.values()].reduce(
     (acc, n) => acc + n,
@@ -316,8 +325,10 @@ export function Library({ scope }: { scope: Scope }) {
     void totalCountSum;
     return headerV2
       ? buildUnifiedAgentCatalog({
-          busAgents: busAgentsQ.data?.agents,
-          busRoles: busRolesQ.data?.roles,
+          busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
+          busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
+          busAgentsError: busAgentsQ.isError,
+          busRolesError: busRolesQ.isError,
           publishers: [...seenPublishers.current.values()],
           artifactCounts: seenCounts.current,
           selectedAgent: agent,
@@ -325,16 +336,14 @@ export function Library({ scope }: { scope: Scope }) {
       : [];
   }, [
     headerV2,
+    busAgentsQ.isError,
     busAgentsQ.data?.agents,
+    busRolesQ.isError,
     busRolesQ.data?.roles,
     agent,
     publisherCount,
     totalCountSum,
   ]);
-  const displayItems = useMemo(
-    () => (headerV2 ? sortArtifacts(items, sort) : items),
-    [headerV2, items, sort],
-  );
   const clearAllFilters = () =>
     set({
       format: undefined,
@@ -585,7 +594,7 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
       )}
-      {displayItems.length > 0 && (
+      {items.length > 0 && (
         <LibraryItems
           key={JSON.stringify([
             scope,
@@ -597,7 +606,7 @@ export function Library({ scope }: { scope: Scope }) {
             filter,
             headerV2 ? sort : undefined,
           ])}
-          items={displayItems}
+          items={items}
           view={view}
           meId={meId}
           showSpace={!space}
@@ -741,7 +750,6 @@ export function Library({ scope }: { scope: Scope }) {
             authedMember={me.status === "authed" && !guest}
             inSpace={Boolean(space)}
             multiMember={multiMember}
-            scope={scope}
             format={s.format}
             audience={audience}
             agent={agent}
@@ -750,6 +758,8 @@ export function Library({ scope }: { scope: Scope }) {
             sort={sort}
             view={view}
             agentCatalog={agentCatalog}
+            busAgentsError={busAgentsError}
+            onRetryBusAgents={retryBusAgents}
             onFormat={(format) => set({ format })}
             onAudience={(next) => set({ audience: next })}
             onAgent={(next) => set({ agent: next, agentVia: undefined })}

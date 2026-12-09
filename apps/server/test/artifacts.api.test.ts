@@ -12,10 +12,11 @@ import {
   R,
   VersionInfoSchema,
 } from "@oa/shared";
+import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { getDb } from "../src/db/client.js";
-import { shares } from "../src/db/schema.js";
+import { artifacts, shares } from "../src/db/schema.js";
 import { listQuery, publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
@@ -758,5 +759,111 @@ describe("dataWriters (#681)", () => {
     expect(p.status).toBe(200);
     expect(await canOf(member)).toBe(true);
     expect((await write(member)).status).toBe(200);
+  });
+});
+
+describe("list sort pagination (#4163)", () => {
+  it("paginates sort=created and sort=title cleanly across pages and rejects mismatched cursors", async () => {
+    const sortOwner = await mk("art-sort");
+    const specs = [
+      {
+        title: "Zeta Report",
+        createdAt: 1_700_000_001_000,
+        updatedAt: 1_700_000_050_000,
+      },
+      {
+        title: "alpha Spec",
+        createdAt: 1_700_000_002_000,
+        updatedAt: 1_700_000_040_000,
+      },
+      {
+        title: "Éclair Notes",
+        createdAt: 1_700_000_003_000,
+        updatedAt: 1_700_000_030_000,
+      },
+      {
+        title: "Beta Plan",
+        createdAt: 1_700_000_004_000,
+        updatedAt: 1_700_000_020_000,
+      },
+      {
+        title: "Alpha Brief",
+        createdAt: 1_700_000_005_000,
+        updatedAt: 1_700_000_010_000,
+      },
+    ];
+    const db = getDb(env);
+    for (const spec of specs) {
+      const { id } = await pub(sortOwner, spec.title);
+      await db
+        .update(artifacts)
+        .set({ createdAt: spec.createdAt, updatedAt: spec.updatedAt })
+        .where(eq(artifacts.id, id));
+    }
+
+    const collectAll = async (sort: string) => {
+      const titles: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      let firstCursor: string | null = null;
+      do {
+        const qs = new URLSearchParams({
+          scope: "mine",
+          limit: "2",
+          sort,
+        });
+        if (cursor) qs.set("cursor", cursor);
+        const page = await items(sortOwner, qs.toString());
+        titles.push(...page.items.map((a) => a.title));
+        if (pages === 0) firstCursor = page.nextCursor;
+        cursor = page.nextCursor;
+        pages++;
+      } while (cursor);
+      return { titles, pages, firstCursor };
+    };
+
+    // sort=created: newest createdAt first (opposite of updatedAt here).
+    const byCreated = await collectAll("created");
+    expect(byCreated.pages).toBe(3);
+    expect(byCreated.titles).toEqual([
+      "Alpha Brief",
+      "Beta Plan",
+      "Éclair Notes",
+      "alpha Spec",
+      "Zeta Report",
+    ]);
+
+    // sort=title: case-insensitive ascending title across pages (including UTF-8).
+    const byTitle = await collectAll("title");
+    expect(byTitle.pages).toBe(3);
+    expect(byTitle.titles).toEqual([
+      "Alpha Brief",
+      "alpha Spec",
+      "Beta Plan",
+      "Zeta Report",
+      "Éclair Notes",
+    ]);
+
+    // Invalid sort value -> 400.
+    expect((await list(sortOwner, "scope=mine&sort=bogus")).status).toBe(400);
+
+    // Mismatched cursor between sorts -> 400 Invalid cursor.
+    expect(byCreated.firstCursor).toBeTruthy();
+    expect(byTitle.firstCursor).toBeTruthy();
+    const mismatch1 = await list(
+      sortOwner,
+      `scope=mine&sort=title&cursor=${encodeURIComponent(byCreated.firstCursor ?? "")}`,
+    );
+    expect(mismatch1.status).toBe(400);
+    const mismatch2 = await list(
+      sortOwner,
+      `scope=mine&sort=created&cursor=${encodeURIComponent(byTitle.firstCursor ?? "")}`,
+    );
+    expect(mismatch2.status).toBe(400);
+    const mismatch3 = await list(
+      sortOwner,
+      `scope=mine&sort=updated&cursor=${encodeURIComponent(byCreated.firstCursor ?? "")}`,
+    );
+    expect(mismatch3.status).toBe(400);
   });
 });

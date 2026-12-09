@@ -7,9 +7,16 @@ import {
   R,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { qk } from "../src/api/queries";
 import {
   buildUnifiedAgentCatalog,
   filterAgentCatalog,
@@ -18,6 +25,8 @@ import {
 import {
   arts,
   installHarness,
+  intersect,
+  lastClient,
   mount,
   mountHosted,
   page,
@@ -132,15 +141,61 @@ describe("agentCatalog pure helpers (#4163)", () => {
     };
     expect(isMultiMemberWorkspace(hostedSolo, 3)).toBe(false);
 
-    const hostedTeam: Me = {
-      ...fixtures.me,
-      instance: {
-        ...fixtures.me.instance,
-        hosted: true,
-        tier: "team",
-      },
-    };
-    expect(isMultiMemberWorkspace(hostedTeam, 0)).toBe(true);
+    for (const tier of ["team", "business", "trial"] as const) {
+      const hostedPlan: Me = {
+        ...fixtures.me,
+        instance: {
+          ...fixtures.me.instance,
+          hosted: true,
+          tier,
+        },
+      };
+      // Zero teammates -> NOT multi-member even on Team/Business/Trial plans.
+      expect(isMultiMemberWorkspace(hostedPlan, 0)).toBe(false);
+      expect(isMultiMemberWorkspace(hostedPlan, undefined)).toBe(false);
+      // Actual teammate(s) -> multi-member.
+      expect(isMultiMemberWorkspace(hostedPlan, 1)).toBe(true);
+    }
+  });
+
+  it("drops stale bus live entries when busAgentsError or busRolesError is true", () => {
+    const catalog = buildUnifiedAgentCatalog({
+      busAgents: sampleBusAgents,
+      busRoles: [
+        ...sampleBusRoles,
+        {
+          id: "role-live",
+          namespace: "open-artifacts",
+          name: "LiveRole",
+          agentId: "ag-design",
+          holderName: "agy-design-1",
+          holderLinked: true,
+          vacant: false,
+          lastHolderName: null,
+          freedAt: null,
+          setAt: "2026-12-09T06:00:00Z",
+        },
+      ],
+      busAgentsError: true,
+      publishers: [{ name: "Design", version: "1.0", linked: true }],
+      artifactCounts: new Map([["Design", 2]]),
+    });
+    // Live bus rows are excluded; Design falls back to historical (never live).
+    expect(catalog.some((e) => e.state === "live")).toBe(false);
+    expect(catalog.find((e) => e.displayName === "Design")?.state).toBe(
+      "historical",
+    );
+    expect(catalog.find((e) => e.displayName === "LiveRole")).toBeUndefined();
+    expect(catalog.find((e) => e.displayName === "OA Code")).toBeUndefined();
+
+    const bothErrored = buildUnifiedAgentCatalog({
+      busAgents: sampleBusAgents,
+      busRoles: sampleBusRoles,
+      busAgentsError: true,
+      busRolesError: true,
+      publishers: [],
+    });
+    expect(bothErrored).toEqual([]);
   });
 
   it("unifies live bus agents, away bus roles, and historical publishers with search", () => {
@@ -205,6 +260,19 @@ describe("Library header v2 flag OFF (fail closed)", () => {
     expect(document.querySelector("[data-library-toolbar-v2]")).toBeNull();
     expect(seen.some((u) => u.pathname === R.meTeammates)).toBe(false);
     expect(seen.some((u) => u.pathname === R.busAgents)).toBe(false);
+
+    // Legacy drag overlay keeps the exact original SVG icon path when flag is off.
+    act(() => {
+      const e = new Event("dragenter", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "dataTransfer", {
+        value: { types: ["Files"] },
+      });
+      window.dispatchEvent(e);
+    });
+    const overlayPath = document.querySelector(".up-drop .up-icon svg path");
+    expect(overlayPath?.getAttribute("d")).toBe(
+      "M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10v3.5h11V10",
+    );
   });
 });
 
@@ -256,6 +324,28 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByRole("button", { name: "Public" })).toBeVisible();
   });
 
+  it("hides Team tab on hosted Team/Trial plans with 0 teammates and when visiting /team on solo", async () => {
+    mountHosted(
+      "/team",
+      { tier: "team" },
+      (m) => ({
+        ...m,
+        flags: { ...m.flags, "library.header_v2": true },
+      }),
+      [http.get(`*${R.meTeammates}`, () => HttpResponse.json({ members: [] }))],
+    );
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Library scope",
+    });
+    expect(within(tablist).getByRole("tab", { name: "All" })).toBeVisible();
+    expect(within(tablist).queryByRole("tab", { name: "Team" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    expect(within(pop).queryByRole("button", { name: "Team" })).toBeNull();
+  });
+
   it("shows Team tab and Team visibility chip on multi-member workspaces", async () => {
     mountHosted(
       "/",
@@ -276,7 +366,9 @@ describe("Library header v2 flag ON (#4163)", () => {
     const tablist = await screen.findByRole("tablist", {
       name: "Library scope",
     });
-    expect(within(tablist).getByRole("tab", { name: "Team" })).toBeVisible();
+    expect(
+      await within(tablist).findByRole("tab", { name: "Team" }),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
     const pop = await screen.findByLabelText("Filter Library");
@@ -395,6 +487,92 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByText("No matching agents")).toBeVisible();
   });
 
+  it("shows inline error + Retry on initial bus agent error instead of 'No matching agents'", async () => {
+    let failBus = true;
+    withHeaderV2({}, { canConnect: true, busOn: true }, [
+      http.get(`*${R.artifacts}`, () => page([], null)),
+      http.get(`*${R.busAgents}`, () => {
+        if (failBus) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          agents: sampleBusAgents,
+          live: true,
+          droppedNotices: 0,
+        });
+      }),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ roles: [], proposals: [], live: true }),
+      ),
+    ]);
+
+    mount("/");
+    await screen.findByRole("tablist", { name: "Library scope" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    const err = await within(pop).findByRole("alert");
+    expect(err).toHaveTextContent("Couldn't load live agents.");
+    expect(within(pop).queryByText("No matching agents")).toBeNull();
+
+    // Retry recovers and displays live bus agents.
+    failBus = false;
+    fireEvent.click(within(err).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(pop).queryByRole("alert")).toBeNull();
+      expect(within(pop).getByText("Design")).toBeVisible();
+    });
+  });
+
+  it("drops stale live agents and shows error + Retry when a bus refresh fails", async () => {
+    let failBus = false;
+    withHeaderV2({}, { canConnect: true, busOn: true }, [
+      http.get(`*${R.artifacts}`, () => page([], null)),
+      http.get(`*${R.busAgents}`, () => {
+        if (failBus) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          agents: sampleBusAgents,
+          live: true,
+          droppedNotices: 0,
+        });
+      }),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ roles: [], proposals: [], live: true }),
+      ),
+    ]);
+
+    mount("/");
+    await screen.findByRole("tablist", { name: "Library scope" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+
+    // Initial load shows live Design agent.
+    await waitFor(() => {
+      expect(within(pop).getByText("Design")).toBeVisible();
+      expect(within(pop).getByText(/· live/)).toBeVisible();
+    });
+
+    // Simulate a failed bus refresh (background poll/refetch).
+    failBus = true;
+    await act(async () => {
+      await lastClient.refetchQueries({ queryKey: qk.busAgents });
+    });
+
+    const err = await within(pop).findByRole("alert");
+    expect(err).toHaveTextContent("Couldn't load live agents.");
+    // Stale live agent must NOT remain shown as live.
+    expect(within(pop).queryByText("Design")).toBeNull();
+    expect(within(pop).queryByText(/· live/)).toBeNull();
+
+    // Retry restores live agents.
+    failBus = false;
+    fireEvent.click(within(err).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(within(pop).queryByRole("alert")).toBeNull();
+      expect(within(pop).getByText("Design")).toBeVisible();
+    });
+  });
+
   it("opens compact ↑ Upload dropzone popover and handles file & folder drag-and-drop", async () => {
     withHeaderV2();
     mount("/");
@@ -455,6 +633,70 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(await screen.findByDisplayValue("demo-site")).toBeVisible();
   });
 
+  it("shows inline error banner with no unhandled rejection when dropped folder read rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      unhandled.push(e.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    try {
+      withHeaderV2();
+      mount("/");
+
+      const uploadBtn = await screen.findByRole("button", {
+        name: "Upload files or folder",
+      });
+      fireEvent.click(uploadBtn);
+
+      const dropzone = await screen.findByRole("button", {
+        name: /Drop files or a folder here/,
+      });
+
+      const failingDirEntry = {
+        isFile: false,
+        isDirectory: true,
+        name: "blocked-folder",
+        fullPath: "/blocked-folder",
+        createReader: () => ({
+          readEntries: (
+            _cb: (entries: unknown[]) => void,
+            errCb: (err: unknown) => void,
+          ) => {
+            errCb(new DOMException("Permission denied", "NotReadableError"));
+          },
+        }),
+      };
+
+      fireEvent.drop(dropzone, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => failingDirEntry,
+              getAsFile: () => null,
+            },
+          ],
+        },
+      });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        "Could not read that folder. Try Choose folder instead.",
+      );
+      // Reading state cleared and popover remains open for retry / Choose folder.
+      expect(dropzone).not.toHaveAttribute("aria-busy");
+      expect(
+        screen.getByRole("button", { name: "Choose folder" }),
+      ).toBeVisible();
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
+
   it("renders Empty filter match with Clear filters and Error state with Try again", async () => {
     let fail = true;
     withHeaderV2({}, {}, [
@@ -483,7 +725,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     });
   });
 
-  it("sorts artifacts when Sort dropdown changes and restores URL filter/sort state", async () => {
+  it("passes sort to GET /api/v1/artifacts and paginates server-ordered pages cleanly", async () => {
     const base0 = arts[0];
     const base1 = arts[1];
     if (!base0 || !base1) throw new Error("Missing artifact fixtures");
@@ -498,23 +740,53 @@ describe("Library header v2 flag ON (#4163)", () => {
       {
         ...base1,
         id: "Ab3dEfGhJk4mNpQ2",
+        title: "Beta Spec",
+        createdAt: "2026-12-05T10:00:00Z",
+        updatedAt: "2026-12-07T10:00:00Z",
+      },
+      {
+        ...base0,
+        id: "Ab3dEfGhJk4mNpQ3",
         title: "Alpha Spec",
         createdAt: "2026-12-08T10:00:00Z",
-        updatedAt: "2026-12-08T10:00:00Z",
+        updatedAt: "2026-12-02T10:00:00Z",
       },
     ];
+    const seenSorts: Array<string | null> = [];
     withHeaderV2({}, {}, [
-      http.get(`*${R.artifacts}`, () => page(custom, null)),
+      http.get(`*${R.artifacts}`, ({ request }) => {
+        const u = new URL(request.url);
+        const sort = u.searchParams.get("sort");
+        const cursor = u.searchParams.get("cursor");
+        seenSorts.push(sort);
+        const ordered = [...custom];
+        if (sort === "title") {
+          ordered.sort((a, b) => a.title.localeCompare(b.title));
+        } else if (sort === "created") {
+          ordered.sort(
+            (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+          );
+        }
+        if (!cursor) return page(ordered.slice(0, 2), "p2");
+        return page(ordered.slice(2), null);
+      }),
     ]);
 
     const router = mount("/?sort=title");
     await screen.findByRole("link", { name: "Alpha Spec" });
 
-    const titles = screen
-      .getAllByRole("heading", { level: 3 })
-      .map((h) => h.textContent);
-    expect(titles).toEqual(["Alpha Spec", "Zeta Spec"]);
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["Alpha Spec", "Beta Spec"]);
     expect(screen.getByRole("button", { name: /Sort: Title/ })).toBeVisible();
     expect(router.state.location.search).toMatchObject({ sort: "title" });
+
+    // Load page 2 via sentinel -> appends Zeta Spec without reordering page 1.
+    intersect();
+    await screen.findByRole("link", { name: "Zeta Spec" });
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["Alpha Spec", "Beta Spec", "Zeta Spec"]);
+    expect(seenSorts.filter(Boolean)).toEqual(["title", "title"]);
   });
 });

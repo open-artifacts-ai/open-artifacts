@@ -1,5 +1,7 @@
 import {
   allocateVersion,
+  encodeListCursor,
+  listSortSpec,
   PIN_CHAT,
   PIN_CHAT_SQL,
   slidesFilterConditions,
@@ -37,7 +39,7 @@ import {
   VisibilitySchema,
   viewerPath,
 } from "@oa/shared";
-import { and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
   accessCtx,
@@ -2014,12 +2016,8 @@ export function listQuery(
   if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
   // Full-text over title/description/body (same sanitizer as search).
   if (q.q?.trim()) conds.push(ftsFilter(q.q));
-  if (q.cursor !== undefined) {
-    const c = decodeCursor(q.cursor);
-    conds.push(
-      sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
-    );
-  }
+  const { cursorCond, orderBy } = listSortSpec(q.sort, q.cursor);
+  if (cursorCond) conds.push(cursorCond);
   // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
@@ -2048,7 +2046,7 @@ export function listQuery(
       ),
     )
     .where(and(...conds))
-    .orderBy(desc(artifacts.updatedAt), desc(artifacts.id))
+    .orderBy(...orderBy)
     .limit(q.limit + 1);
 }
 
@@ -2125,9 +2123,7 @@ export async function list(
       });
     }
     nextCursor =
-      rows.length > q.limit && last
-        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-        : null;
+      rows.length > q.limit && last ? encodeListCursor(q.sort, last.a) : null;
   } else {
     // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
     // (live bus session renames, role intervals, and #1894 normalization) so
@@ -2195,11 +2191,7 @@ export async function list(
           entries.push({ row: r, level: r.level, lastAgent: la });
         } else {
           const lastMatch = entries[entries.length - 1];
-          if (lastMatch)
-            nextCursor = encodeCursor({
-              u: lastMatch.row.a.updatedAt,
-              i: lastMatch.row.a.id,
-            });
+          if (lastMatch) nextCursor = encodeListCursor(q.sort, lastMatch.row.a);
           foundExtra = true;
           break;
         }
@@ -2208,15 +2200,12 @@ export async function list(
       const batchLast = batch[batch.length - 1];
       if (budgetCut) {
         nextCursor = batchLast
-          ? encodeCursor({ u: batchLast.a.updatedAt, i: batchLast.a.id })
+          ? encodeListCursor(q.sort, batchLast.a)
           : (scanCursor ?? null);
         break;
       }
       if (!moreInSql || !batchLast) break;
-      scanCursor = encodeCursor({
-        u: batchLast.a.updatedAt,
-        i: batchLast.a.id,
-      });
+      scanCursor = encodeListCursor(q.sort, batchLast.a);
       if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
     }
   }
@@ -2290,7 +2279,7 @@ export async function list(
         items: kept,
         nextCursor: trimmed
           ? lastKept
-            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            ? encodeListCursor(q.sort, lastKept)
             : null
           : nextCursor,
       };

@@ -91,7 +91,39 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
 
-      // 1. Solo workspace: 3 scope tabs (All, Mine, Shared with me — NO Team).
+      // 1. Solo workspace: 3 scope tabs (All, Mine, Shared with me — NO Team),
+      // even when visiting `/team` directly or on a Team plan with 0 teammates.
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        const w = window as unknown as {
+          __mockTeammates?: Array<{
+            id: string;
+            name: string;
+            initials: string;
+          }>;
+        };
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof Request
+                ? input.url
+                : input.toString();
+          if (
+            w.__mockTeammates !== undefined &&
+            url.includes("/api/v1/me/teammates")
+          ) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ members: w.__mockTeammates }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          return origFetch(input, init);
+        };
+      });
+
       await page.goto(`/?hosted=solo&${FLAG_WITH_FOLDERS}`);
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
       await expect(page.locator("[data-library-toolbar-v2]")).toBeVisible();
@@ -108,7 +140,39 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await assertNoHorizontalOverflow(page);
       await snap(page, `solo-default-desktop-1280-${scheme}`);
 
-      // 2. Multi-member Team workspace + bus agents: 4 tabs (+Team) + unified Agent picker.
+      // Team plan with 0 teammates + direct `/team` visit must NOT force Team tab.
+      await page.addInitScript(() => {
+        (
+          window as unknown as {
+            __mockTeammates?: Array<{
+              id: string;
+              name: string;
+              initials: string;
+            }>;
+          }
+        ).__mockTeammates = [];
+      });
+      await page.goto(`/team?hosted=plan-team&${FLAG_WITH_FOLDERS}`);
+      await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+      await expect(
+        page.getByRole("tablist", { name: "Library scope" }).getByRole("tab"),
+      ).toHaveText(["All", "Mine", "Shared with me"]);
+
+      // 2. Multi-member Team workspace (>= 1 teammate seeded) + bus agents:
+      // 4 tabs (+Team) + unified Agent picker.
+      await page.addInitScript(() => {
+        (
+          window as unknown as {
+            __mockTeammates?: Array<{
+              id: string;
+              name: string;
+              initials: string;
+            }>;
+          }
+        ).__mockTeammates = [
+          { id: "u-2", name: "Bob Builder", initials: "BB" },
+        ];
+      });
       await page.goto(`/?hosted=plan-team&mock=bus&${FLAG_WITH_FOLDERS}`);
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
       const teamTabs = page.getByRole("tablist", { name: "Library scope" });

@@ -1,17 +1,10 @@
-import type {
-  AgentRef,
-  ArtifactSummary,
-  BusAgent,
-  BusRole,
-  Me,
-} from "@oa/shared";
-import type { MySpace } from "../api/contract";
+import type { AgentRef, BusAgent, BusRole, ListSort, Me } from "@oa/shared";
 import { appName } from "../bus/AgentApp";
 import { shortMachine } from "../bus/format";
 import { grantProduct } from "../settings/AgentRow";
 import { isHostedSolo } from "../spaces/solo";
 
-export type LibrarySort = "updated" | "created" | "title";
+export type LibrarySort = ListSort;
 
 export type UnifiedAgentState =
   | "live"
@@ -48,24 +41,18 @@ export type UnifiedAgentEntry = {
 
 /**
  * Q2 (Leo Urbina, 2026-12-09): show `Team` scope tab and `Team` visibility
- * option ONLY on multi-member workspaces. Solo workspaces (hosted Solo/Free,
- * or single-user self-hosted instances with zero teammates) stay on
- * `All · Mine · Shared with me`.
+ * option ONLY on actual multi-member workspaces (teammates > 0). Solo
+ * workspaces — including hosted Solo/Free, or hosted Team/Business/Trial
+ * workspaces with zero teammates — stay on `All · Mine · Shared with me`.
  */
 export function isMultiMemberWorkspace(
   me: Me | null | undefined,
   teammatesCount: number | undefined,
-  spaces: readonly MySpace[] = [],
 ): boolean {
   if (!me || me.user.role === "guest") return false;
   if (isHostedSolo(me)) return false;
   const tier = me.instance.billing?.tier ?? me.instance.tier;
   if (tier === "solo" || tier === "free") return false;
-  if (me.instance.hosted) {
-    if (tier === "team" || tier === "business" || tier === "trial") return true;
-    if (spaces.some((s) => s.kind === "shared")) return true;
-    return (teammatesCount ?? 0) > 0;
-  }
   return (teammatesCount ?? 0) > 0;
 }
 
@@ -112,18 +99,26 @@ function resolveHarness(
 export function buildUnifiedAgentCatalog({
   busAgents = [],
   busRoles = [],
+  busAgentsError = false,
+  busRolesError = false,
   publishers = [],
   artifactCounts = new Map<string, number>(),
   selectedAgent,
 }: {
   busAgents?: readonly BusAgent[];
   busRoles?: readonly BusRole[];
+  /** True when the live bus agents query is in error: exclude stale live bus rows. */
+  busAgentsError?: boolean;
+  /** True when the bus roles query is in error: exclude stale bus roles. */
+  busRolesError?: boolean;
   publishers?: readonly AgentRef[];
   artifactCounts?: ReadonlyMap<string, number>;
   selectedAgent?: string;
 }): UnifiedAgentEntry[] {
+  const effectiveBusAgents = busAgentsError ? [] : busAgents;
+  const effectiveBusRoles = busRolesError ? [] : busRoles;
   const byKey = new Map<string, UnifiedAgentEntry>();
-  const agentsById = new Map(busAgents.map((a) => [a.id, a]));
+  const agentsById = new Map(effectiveBusAgents.map((a) => [a.id, a]));
   const countFor = (name: string): number => {
     const exact = artifactCounts.get(name);
     if (exact !== undefined) return exact;
@@ -136,7 +131,7 @@ export function buildUnifiedAgentCatalog({
   };
 
   // 1. Live/known bus agents first (carry animal tile, harness product/kind, live state).
-  for (const a of busAgents) {
+  for (const a of effectiveBusAgents) {
     if (a.handedOver || a.pendingRole) continue;
     if (a.unnamed && !a.role) continue;
     const displayName = (a.role ?? a.name).trim();
@@ -167,8 +162,10 @@ export function buildUnifiedAgentCatalog({
   }
 
   // 2. Bus roles not already represented by a live agent (e.g. away or vacant roles).
-  for (const r of busRoles) {
+  for (const r of effectiveBusRoles) {
     if (r.autoName) continue;
+    // When live bus agents failed to load, never fabricate a stale "live" role row.
+    if (busAgentsError && !r.vacant && !r.awayHolder) continue;
     const displayName = r.name.trim();
     if (!displayName) continue;
     const key = norm(displayName);
@@ -291,22 +288,5 @@ export function filterAgentCatalog(
       .join(" ")
       .toLowerCase()
       .includes(needle),
-  );
-}
-
-/** Sort Library artifacts client-side when a non-default sort is active. */
-export function sortArtifacts(
-  items: readonly ArtifactSummary[],
-  sort: LibrarySort,
-): ArtifactSummary[] {
-  if (sort === "updated") return [...items];
-  const copy = [...items];
-  if (sort === "created") {
-    return copy.sort(
-      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
-    );
-  }
-  return copy.sort((a, b) =>
-    a.title.localeCompare(b.title, "en", { sensitivity: "base" }),
   );
 }

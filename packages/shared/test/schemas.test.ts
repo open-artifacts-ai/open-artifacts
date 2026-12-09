@@ -93,6 +93,11 @@ describe("misc", () => {
   it("ListQuery defaults and coercion", () => {
     const q = ListQuerySchema.parse({ limit: "10" });
     expect(q).toMatchObject({ scope: "all", limit: 10 });
+    expect(q.sort).toBeUndefined();
+    expect(ListQuerySchema.parse({ sort: "updated" }).sort).toBe("updated");
+    expect(ListQuerySchema.parse({ sort: "created" }).sort).toBe("created");
+    expect(ListQuerySchema.parse({ sort: "title" }).sort).toBe("title");
+    expect(ListQuerySchema.safeParse({ sort: "invalid" }).success).toBe(false);
   });
   it("PageSchema", () => {
     expect(

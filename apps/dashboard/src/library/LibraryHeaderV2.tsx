@@ -286,8 +286,6 @@ export type LibraryToolbarV2Props = {
   inSpace: boolean;
   /** Q2: show Team scope tab & Team visibility chip only on multi-member workspaces. */
   multiMember: boolean;
-  /** Current scope (kept so direct `/team` visits stay visible even while loading). */
-  scope: Scope;
   format: Format | undefined;
   audience: AudienceFilter | undefined;
   agent: string | undefined;
@@ -296,6 +294,9 @@ export type LibraryToolbarV2Props = {
   sort: LibrarySort;
   view: "grid" | "list";
   agentCatalog: readonly UnifiedAgentEntry[];
+  /** True when live bus agent/role fetches failed; shows inline error + Retry. */
+  busAgentsError?: boolean;
+  onRetryBusAgents?: () => void;
   onFormat: (f: Format | undefined) => void;
   onAudience: (a: AudienceFilter | undefined) => void;
   onAgent: (a: string | undefined) => void;
@@ -377,9 +378,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
     SORT_OPTIONS.find((o) => o.value === p.sort)?.label ?? "Updated";
 
   const showTeamTab = p.multiMember && !p.inSpace;
-  const tabs = SCOPE_TABS.filter(
-    (t) => t.id !== "team" || showTeamTab || p.scope === "team",
-  );
+  const tabs = SCOPE_TABS.filter((t) => t.id !== "team" || showTeamTab);
 
   const filterPanelBody = (mobile: boolean) => (
     <>
@@ -483,6 +482,24 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
             placeholder="Search role, agent, or harness..."
             aria-label="Search agents"
           />
+          {p.busAgentsError && (
+            <div
+              className="libv2-agent-err"
+              role="alert"
+              data-agent-bus-error=""
+            >
+              <span>Couldn&apos;t load live agents.</span>
+              {p.onRetryBusAgents && (
+                <button
+                  type="button"
+                  className="libv2-btn libv2-btn-xs"
+                  onClick={p.onRetryBusAgents}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
           <fieldset
             className="libv2-agent-list m-0 border-0 p-0"
             aria-label="Agents"
@@ -506,11 +523,11 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
                   }
                 />
               ))
-            ) : (
+            ) : !p.busAgentsError || agentQuery.trim().length > 0 ? (
               <div className="py-2.5 text-center text-[12px] text-[var(--oa-text-muted)]">
                 No matching agents
               </div>
-            )}
+            ) : null}
           </fieldset>
         </div>
       )}

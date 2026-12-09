@@ -403,6 +403,21 @@
   overflow-y: auto;
 }
 
+.libv2-agent-err,
+.libv2-drop-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--oa-danger);
+  border: 1px solid color-mix(in srgb, var(--oa-danger) 45%, var(--oa-border));
+  background: color-mix(in srgb, var(--oa-danger-soft) 35%, var(--oa-surface));
+}
+
 .libv2-agent-opt {
   display: flex;
   align-items: center;
