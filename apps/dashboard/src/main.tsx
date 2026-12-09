@@ -880,6 +880,21 @@ async function startMocks() {
         }),
       ),
     );
+  // Mock-only: MSW's own beforeunload listener posts CLIENT_CLOSED and drops
+  // this client from mockServiceWorker.js before Blink cancels in-flight
+  // requests, letting them bypass MSW and hit Vite's dev proxy (502
+  // ECONNREFUSED). Register before setupWorker().start() so in-flight mock
+  // fetches and pending API images abort first (listeners run in registration
+  // order).
+  const unload = new AbortController();
+  window.addEventListener("beforeunload", () => {
+    unload.abort();
+    for (const img of document.querySelectorAll<HTMLImageElement>(
+      'img[src^="/api/"]',
+    )) {
+      if (!img.complete) img.removeAttribute("src");
+    }
+  });
   // Mock-only: the mocks treat unauthenticated requests as anonymous, and a service worker
   // can't see the cookie header, so authenticate with a bearer token instead.
   // Like the cookie it stands in for, it never rides on a credentials:"omit" request.
@@ -888,7 +903,17 @@ async function startMocks() {
   const signedOut =
     params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
-    const req = new Request(input, init);
+    if (unload.signal.aborted) {
+      return Promise.reject(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+    }
+    const callerSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, unload.signal])
+      : unload.signal;
+    const req = new Request(input, { ...init, signal });
     if (!signedOut && req.credentials !== "omit")
       req.headers.set("Authorization", "Bearer mock");
     return realFetch(req);
