@@ -22,7 +22,10 @@ import {
 import { emailEnabled } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { listVersions, readVersionFile } from "../services/artifacts.js";
+import {
+  buildSignatureRequestCreateStmts,
+  readVersionSnapshotForSigning,
+} from "../page-reads/index.js";
 import { dispatchCompletion } from "./delivery.js";
 import {
   canonicalJson,
@@ -138,52 +141,24 @@ async function computeVersionContentHash(
   requestedVersion?: number,
 ): Promise<{
   version: number;
+  manifestJson: string;
   contentHash: string;
   files: ManifestFileEntry[];
 }> {
-  const versions = await listVersions(
+  const snapshot = await readVersionSnapshotForSigning(
     env,
     caller,
     artifactId,
-    requestedVersion !== undefined ? requestedVersion + 1 : undefined,
+    requestedVersion,
   );
-  const target =
-    requestedVersion !== undefined
-      ? versions.find((v) => v.version === requestedVersion)
-      : versions[0];
-  if (!target) {
-    throw new ApiError("not_found", "Artifact version not found");
-  }
-
-  const sortedFiles = [...target.files].sort((a, b) =>
-    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-  );
-  if (sortedFiles.length === 0) {
-    throw new ApiError("bad_request", "Artifact version has no files to sign");
-  }
-
-  const manifestFiles: ManifestFileEntry[] = [];
-  for (const file of sortedFiles) {
-    const { body } = await readVersionFile(
-      env,
-      caller,
-      artifactId,
-      target.version,
-      file.path,
-    );
-    const bytes = new Uint8Array(await body.arrayBuffer());
-    manifestFiles.push({
-      path: file.path,
-      sha256: await sha256Hex(bytes),
-      bytes: bytes.byteLength,
-    });
-  }
+  const manifestFiles: ManifestFileEntry[] = snapshot.files;
 
   if (manifestFiles.length === 1) {
     const only = manifestFiles[0];
     if (!only) throw new ApiError("not_found", "Artifact version file missing");
     return {
-      version: target.version,
+      version: snapshot.version,
+      manifestJson: snapshot.manifestJson,
       contentHash: only.sha256,
       files: manifestFiles,
     };
@@ -194,7 +169,8 @@ async function computeVersionContentHash(
     files: manifestFiles,
   });
   return {
-    version: target.version,
+    version: snapshot.version,
+    manifestJson: snapshot.manifestJson,
     contentHash: await sha256Hex(enc.encode(manifestJson)),
     files: manifestFiles,
   };
@@ -342,12 +318,8 @@ export async function createSignatureRequest(
     };
   });
 
-  const { version, contentHash, files } = await computeVersionContentHash(
-    env,
-    who,
-    artifactId,
-    input.version,
-  );
+  const { version, manifestJson, contentHash, files } =
+    await computeVersionContentHash(env, who, artifactId, input.version);
 
   const db = getDb(env);
   const now = Date.now();
@@ -394,81 +366,24 @@ export async function createSignatureRequest(
   const consentTextVersion =
     input.consentTextVersion ?? DEFAULT_CONSENT_TEXT_VERSION;
 
-  const stmts: D1PreparedStatement[] = [];
-
-  if (supersedesId) {
-    stmts.push(
-      env.DB.prepare(
-        `UPDATE signature_requests
-         SET status = 'superseded', updated_at = ?1
-         WHERE id = ?2
-           AND artifact_id = ?3
-           AND status IN ('pending', 'declined', 'withdrawn')`,
-      ).bind(now, supersedesId, artifactId),
-      env.DB.prepare(
-        `INSERT INTO signature_requests (
-          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
-          title, message, consent_text_version, certificate_json, certificate_sig,
-          certificate_kid, created_at, completed_at, updated_at
-        )
-        SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, NULL, ?10
-        WHERE EXISTS (
-          SELECT 1 FROM signature_requests
-          WHERE id = ?6 AND artifact_id = ?2 AND status = 'superseded'
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM signature_requests WHERE supersedes_id = ?6
-        )`,
-      ).bind(
-        requestId,
-        artifactId,
-        user.id,
-        version,
-        contentHash,
-        supersedesId,
-        title,
-        message,
-        consentTextVersion,
-        now,
-      ),
-      env.DB.prepare(
-        `INSERT INTO signature_events (
-          id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
-        )
-        SELECT ?1, ?2, NULL, 'request.superseded', ?3, 'user', ?4, ?5
-        WHERE EXISTS (
-          SELECT 1 FROM signature_requests WHERE id = ?6
-        )`,
-      ).bind(
-        newId(),
-        supersedesId,
-        user.id,
-        JSON.stringify({ supersededBy: requestId, newVersion: version }),
-        now,
-        requestId,
-      ),
-    );
-  } else {
-    stmts.push(
-      env.DB.prepare(
-        `INSERT INTO signature_requests (
-          id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
-          title, message, consent_text_version, certificate_json, certificate_sig,
-          certificate_kid, created_at, completed_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?7, ?8, NULL, NULL, NULL, ?9, NULL, ?9)`,
-      ).bind(
-        requestId,
-        artifactId,
-        user.id,
-        version,
-        contentHash,
-        title,
-        message,
-        consentTextVersion,
-        now,
-      ),
-    );
-  }
+  const {
+    stmts: createStmts,
+    insertIndex,
+    supersedeUpdateIndex,
+  } = buildSignatureRequestCreateStmts(env.DB, {
+    requestId,
+    artifactId,
+    ownerId: user.id,
+    version,
+    contentHash,
+    manifestJson,
+    supersedesId,
+    title,
+    message,
+    consentTextVersion,
+    now,
+  });
+  const stmts: D1PreparedStatement[] = [...createStmts];
 
   for (const p of normalizedParties) {
     stmts.push(
@@ -543,15 +458,20 @@ export async function createSignatureRequest(
     throw err;
   }
 
-  if (supersedesId) {
-    const updateRes = batchResults[0];
-    const insertRes = batchResults[1];
+  const insertRes = batchResults[insertIndex];
+  if (supersedeUpdateIndex !== null) {
+    const updateRes = batchResults[supersedeUpdateIndex];
     if (!updateRes?.meta.changes || !insertRes?.meta.changes) {
       throw new ApiError(
         "conflict",
-        "Prior signature request can no longer be superseded",
+        "Prior signature request can no longer be superseded or the artifact version changed",
       );
     }
+  } else if (!insertRes?.meta.changes) {
+    throw new ApiError(
+      "conflict",
+      "Artifact version content changed while creating the signature request. Retry.",
+    );
   }
 
   const loaded = await loadRequestWithParties(env, artifactId, requestId);

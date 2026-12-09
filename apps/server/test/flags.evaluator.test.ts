@@ -72,6 +72,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.esigning": false,
       "docs.suggesting_and_ask_bar": false,
       "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
     });
   });
 

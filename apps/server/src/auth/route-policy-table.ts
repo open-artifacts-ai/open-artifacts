@@ -1,4 +1,8 @@
-import type { ENV_FEATURE_FLAGS, RuntimeFlagKey } from "@oa/shared";
+import {
+  type ENV_FEATURE_FLAGS,
+  INLINE_EDIT_FLAG,
+  type RuntimeFlagKey,
+} from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
 // The route, content and tool policy tables. No runtime imports, so Node
@@ -433,6 +437,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     public:
       "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
+  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
+  // viewers/commenters/guests get 403 forbidden in authorizeInlineEdit.
+  [`POST ${ARTS}/inline-edit`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
   // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).
