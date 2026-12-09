@@ -104,6 +104,7 @@ export const SHAPE = {
   signature_requests: 1_000,
   signature_parties: 2_000,
   signature_events: 5_000,
+  signing_public_keys: 5,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -1579,6 +1580,16 @@ export const RULES: Record<string, Rule> = {
       return {
         sid: `${c.id("sid")}_${i}`,
         expires_at: c.time() + 30 * 86_400_000,
+      };
+    },
+  },
+  signing_public_keys: {
+    rows: (c) => c.count("signing_public_keys"),
+    row(i, c) {
+      return {
+        kid: `oa-ed25519-${i.toString(16).padStart(16, "0")}`,
+        x: `${i.toString(16).padStart(16, "0")}${"A".repeat(27)}`,
+        created_at: c.time(),
       };
     },
   },
