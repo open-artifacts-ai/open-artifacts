@@ -1,4 +1,5 @@
 import {
+  type Comment,
   type CommentAuthor,
   type DecisionEntry,
   INBOX_FACETS_LIMIT,
@@ -22,10 +23,11 @@ import {
   resolveInboxDateValue,
   viewerPath,
 } from "@oa/shared";
-import { capOfCaller } from "../auth/authz.js";
-import { capsReads, isGuestRole } from "../auth/policy.js";
+import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
+import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import {
+  authorizePage,
   type FolderRefs,
   type InboxSearchUpdateRow,
   type RequestCaller,
@@ -34,14 +36,143 @@ import {
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentsBusyOn } from "./bus.js";
-import { askerFaces, type CommentViewer } from "./comments.js";
+import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisions } from "./decisions.js";
+import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
+import { itemExcerpt } from "./inbox-items.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
-type SearchOpts = { excludeMemory?: boolean };
+type SearchOpts = { excludeMemory?: boolean; foldersEnabled?: boolean };
 
 const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
+const OUTSIDER_COMMENT_CONCURRENCY = 4;
+
+/**
+ * Matches standalone `@mention` tokens (using the same boundary lookbehind as
+ * `maskBody` in `comment-provenance.ts` so emails and URLs stay untouched).
+ * Used as a fail-closed fallback for guest/outsider viewers when a stored inbox
+ * excerpt has no corresponding DO comment to project through `listThread`.
+ */
+const MENTION_TOKEN_RE =
+  /(?<![\p{L}\p{N}_.+\-/])@[\p{L}\p{N}][\p{L}\p{N}._-]*/gu;
+
+const redactMentionsFallback = (s: string): string =>
+  s.replace(MENTION_TOKEN_RE, "@agent");
+
+const isOutsiderViewer = (caller: MeCaller): boolean =>
+  isGuestRole(caller.user.role) || capsReads(capOfCaller(caller));
+
+async function runBounded<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (next < items.length) {
+        const idx = next++;
+        const item = items[idx];
+        if (item !== undefined) await fn(item);
+      }
+    },
+  );
+  await Promise.all(workers);
+}
+
+type OutsiderCommentRef = {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+};
+
+/**
+ * Loads comment projections via `listThread` with `guest: true` for guest /
+ * read-capped viewers so another user's `@agent` mentions (including multi-word
+ * bus names) are masked identically to the comment view before returning or
+ * free-text matching. Never runs for uncapped full members.
+ */
+async function loadOutsiderComments(
+  env: Env,
+  caller: MeCaller,
+  refs: readonly OutsiderCommentRef[],
+): Promise<Map<string, Comment>> {
+  const out = new Map<string, Comment>();
+  if (refs.length === 0) return out;
+
+  const byArtifact = new Map<string, Map<string, Set<string>>>();
+  for (const ref of refs) {
+    let byThread = byArtifact.get(ref.artifactId);
+    if (!byThread) {
+      byThread = new Map();
+      byArtifact.set(ref.artifactId, byThread);
+    }
+    let commentIds = byThread.get(ref.threadId);
+    if (!commentIds) {
+      commentIds = new Set();
+      byThread.set(ref.threadId, commentIds);
+    }
+    commentIds.add(ref.commentId);
+  }
+
+  await runBounded(
+    [...byArtifact.entries()],
+    OUTSIDER_COMMENT_CONCURRENCY,
+    async ([artifactId, byThread]) => {
+      const auth = await authorizePage(
+        env,
+        caller,
+        artifactId,
+        "comments.read",
+      ).catch(() => null);
+      if (
+        !auth ||
+        auth.artifact.deletedAt != null ||
+        auth.artifact.comments !== 1
+      ) {
+        return;
+      }
+      const viewer: CommentViewer = {
+        userId: caller.user.id,
+        short: null,
+        guest: true,
+        capped: capsReads(capOfCaller(caller)),
+        moderator: can(
+          auth.level,
+          "comments.moderate",
+          canCtx(caller, auth.artifact),
+        ),
+        owner: meetsLevel(auth.level, "owner"),
+        caller,
+      };
+      for (const [threadId, commentIds] of byThread) {
+        const singleCommentId =
+          commentIds.size === 1 ? [...commentIds][0] : undefined;
+        try {
+          const list = await listThread(
+            env,
+            artifactId,
+            viewer,
+            threadId,
+            singleCommentId,
+          );
+          const thread = list.threads[0];
+          if (!thread) continue;
+          for (const comment of thread.comments) {
+            if (commentIds.has(comment.id)) {
+              out.set(`${artifactId}:${comment.id}`, comment);
+            }
+          }
+        } catch {
+          // Transient DO failure: caller falls back to fail-closed regex redaction.
+        }
+      }
+    },
+  );
+  return out;
+}
 
 const iso = (s: string | number): string => {
   const t = typeof s === "number" ? s : Date.parse(s);
@@ -50,20 +181,25 @@ const iso = (s: string | number): string => {
     : new Date(t).toISOString();
 };
 
-const updateTextOf = (r: InboxSearchUpdateRow, name: string): string => {
+const updateTextOf = (
+  r: InboxSearchUpdateRow,
+  name: string,
+  excerpt: string,
+  agentName: string | null,
+): string => {
   switch (r.kind) {
     case "mention":
-      return r.agentName === null
+      return agentName === null
         ? `${name} mentioned you on ${r.title}`
-        : `${name} mentioned ${r.agentName} on ${r.title}`;
+        : `${name} mentioned ${agentName} on ${r.title}`;
     case "reply":
-      return `${name} replied: ${r.excerpt}`;
+      return `${name} replied: ${excerpt}`;
     case "comment":
-      return `${name} commented: ${r.excerpt}`;
+      return `${name} commented: ${excerpt}`;
     case "share":
-      return `${name} shared "${r.excerpt}" with you`;
+      return `${name} shared "${excerpt}" with you`;
     default:
-      return `${name} decided: ${r.excerpt}`;
+      return `${name} decided: ${excerpt}`;
   }
 };
 
@@ -93,6 +229,8 @@ async function updateItemsFromRows(
   env: Env,
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
+  outsider: boolean,
+  outsiderComments: Map<string, Comment>,
 ): Promise<InboxItem[]> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
@@ -112,6 +250,26 @@ async function updateItemsFromRows(
     const stored = actors[i];
     const face = faces[i] as CommentAuthor;
     const idn = stored?.agent?.identity?.identityId;
+    let excerpt = r.excerpt;
+    let agentName = r.agentName;
+    if (outsider && r.kind !== "share") {
+      const projected =
+        r.commentId !== null
+          ? outsiderComments.get(`${r.artifactId}:${r.commentId}`)
+          : undefined;
+      if (projected) {
+        if (r.kind === "decision" && projected.ask?.question) {
+          excerpt = itemExcerpt(projected.ask.question);
+        } else {
+          excerpt = itemExcerpt(projected.body);
+        }
+      } else {
+        excerpt = redactMentionsFallback(r.excerpt);
+      }
+      if (r.kind === "mention" && agentName !== null) {
+        agentName = "an agent";
+      }
+    }
     return {
       id: r.id,
       level: "update",
@@ -121,9 +279,9 @@ async function updateItemsFromRows(
       ...(face.kind === "agent" && idn && stored?.ref === caller.user.id
         ? { agentKey: idn }
         : {}),
-      text: updateTextOf(r, face.name),
+      text: updateTextOf(r, face.name, excerpt, agentName),
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
-        ? { excerpt: r.excerpt }
+        ? { excerpt }
         : {}),
       href: r.threadId
         ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
@@ -242,35 +400,109 @@ async function gatherInboxCandidates(
   scope: InboxSearchScope,
   opts: SearchOpts,
   nowMs: number,
+  foldersEnabled: boolean,
 ): Promise<CandidateItem[]> {
   const needInbox =
     scope === "needs_you" || scope === "decisions" || scope === "all";
   const needUpdates = scope === "updates" || scope === "all";
   const needDecisions = scope === "decisions" || scope === "all";
 
+  // Load inboxOf AT MOST ONCE per request and share the in-flight promise with
+  // listMyDecisions so scope=all / scope=decisions never double-read inbox_later.
+  const inboxPromise: Promise<Inbox | null> = needInbox
+    ? inboxOf(env, caller, undefined, opts)
+    : Promise.resolve(null);
+
   const [inbox, updateRows, decisions] = await Promise.all([
-    needInbox
-      ? inboxOf(env, caller, undefined, opts)
-      : Promise.resolve<Inbox | null>(null),
+    inboxPromise,
     needUpdates
       ? readInboxUpdateRows(env, caller, opts)
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needDecisions
-      ? listMyDecisions(env, caller, opts)
+      ? listMyDecisions(env, caller, {
+          ...opts,
+          inbox: inboxPromise as Promise<Inbox>,
+        })
       : Promise.resolve<{ items: DecisionEntry[] } | null>(null),
   ]);
+
+  const outsider = isOutsiderViewer(caller);
+  let outsiderComments = new Map<string, Comment>();
+  if (outsider) {
+    const refs: OutsiderCommentRef[] = [];
+    for (const r of updateRows) {
+      if (r.kind !== "share" && r.threadId && r.commentId) {
+        refs.push({
+          artifactId: r.artifactId,
+          threadId: r.threadId,
+          commentId: r.commentId,
+        });
+      }
+    }
+    if (inbox) {
+      for (const item of [...inbox.needsYou, ...inbox.later]) {
+        if (item.kind === "ask" && item.artifact) {
+          const threadId = threadParam(item.href);
+          const commentId = item.id.startsWith("ask:")
+            ? item.id.slice(4)
+            : item.id;
+          if (threadId && commentId) {
+            refs.push({
+              artifactId: item.artifact.id,
+              threadId,
+              commentId,
+            });
+          }
+        }
+      }
+    }
+    outsiderComments = await loadOutsiderComments(env, caller, refs);
+  }
+
+  const maskOpenInboxItem = (item: InboxItem): InboxItem => {
+    if (!outsider) return item;
+    if (item.kind === "ask" && item.artifact) {
+      const commentId = item.id.startsWith("ask:") ? item.id.slice(4) : item.id;
+      const projected = outsiderComments.get(
+        `${item.artifact.id}:${commentId}`,
+      );
+      const rawQuestion = stripAskPrefix(item.text, item.actor);
+      const maskedQuestion = projected?.ask?.question
+        ? projected.ask.question
+        : redactMentionsFallback(rawQuestion);
+      return {
+        ...item,
+        text: item.actor
+          ? `${item.actor.name} asks: ${maskedQuestion}`
+          : maskedQuestion,
+      };
+    }
+    if (item.kind === "mention") {
+      return {
+        ...item,
+        text: redactMentionsFallback(item.text),
+        ...(item.excerpt !== undefined
+          ? { excerpt: redactMentionsFallback(item.excerpt) }
+          : {}),
+      };
+    }
+    return item;
+  };
 
   const raw: RawCandidate[] = [];
   const openInboxMap = new Map<string, { item: InboxItem; snoozed: boolean }>();
 
   if (inbox) {
     for (const item of inbox.needsYou) {
-      openInboxMap.set(item.id, { item, snoozed: false });
+      openInboxMap.set(item.id, {
+        item: maskOpenInboxItem(item),
+        snoozed: false,
+      });
     }
     for (const item of inbox.later) {
       const snoozed =
         item.later !== undefined && Date.parse(item.later.until) > nowMs;
-      openInboxMap.set(item.id, { item, snoozed });
+      openInboxMap.set(item.id, { item: maskOpenInboxItem(item), snoozed });
     }
   }
 
@@ -304,7 +536,13 @@ async function gatherInboxCandidates(
   }
 
   if (needUpdates && updateRows.length > 0) {
-    const updateItems = await updateItemsFromRows(env, caller, updateRows);
+    const updateItems = await updateItemsFromRows(
+      env,
+      caller,
+      updateRows,
+      outsider,
+      outsiderComments,
+    );
     for (const item of updateItems) {
       raw.push({
         base: item,
@@ -327,14 +565,15 @@ async function gatherInboxCandidates(
     }
   }
 
-  // Batch ACL-checked visible folder resolution and caller-own live-agent lookup.
+  // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
+  // and caller-own live-agent lookup.
   const artifactIds: string[] = [];
   const identities = new Set<string>();
   const roles = new Set<string>();
   const names = new Set<string>();
 
   for (const r of raw) {
-    if (r.base.artifact) artifactIds.push(r.base.artifact.id);
+    if (foldersEnabled && r.base.artifact) artifactIds.push(r.base.artifact.id);
     if (r.base.agentKey) identities.add(r.base.agentKey);
     const actor = r.base.actor;
     if (actor?.kind === "agent" && actor.id === caller.user.id) {
@@ -344,7 +583,9 @@ async function gatherInboxCandidates(
   }
 
   const [folderMap, busy] = await Promise.all([
-    readVisibleFoldersForPages(env, caller, artifactIds, opts),
+    foldersEnabled && artifactIds.length > 0
+      ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
+      : Promise.resolve(new Map<string, FolderRefs>()),
     identities.size > 0 || roles.size > 0 || names.size > 0
       ? agentsBusyOn(env, caller.user.id, {
           identities: [...identities],
@@ -639,12 +880,15 @@ export async function searchInbox(
   nowMs = Date.now(),
 ): Promise<InboxSearchResponse> {
   const parsed = parseInboxQuery(query.q);
+  const foldersEnabled =
+    opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const candidates = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
     opts,
     nowMs,
+    foldersEnabled,
   );
 
   let matched = candidates
@@ -690,9 +934,18 @@ export async function searchInbox(
 
   if (query.group === "page") {
     // Preserve highest-priority/newest group order while keeping items of the same page adjacent.
+    // When splitLiveAway is active, partition live/recent page groups strictly before
+    // away/stale page groups so an away ask on one page can never push another page's
+    // live ask off page 1.
+    const splitActive = splitMeta?.enabled === true;
+    const groupKeyOf = (item: InboxSearchItem): string => {
+      const base = item.artifact?.id ?? "general";
+      return splitActive ? `${item.liveBucket ?? "live"}:${base}` : base;
+    };
+
     const byKey = new Map<string, InboxSearchItem[]>();
     for (const item of matched) {
-      const key = item.artifact?.id ?? "general";
+      const key = groupKeyOf(item);
       const list = byKey.get(key);
       if (list) list.push(item);
       else byKey.set(key, [item]);
@@ -702,7 +955,7 @@ export async function searchInbox(
 
     const pageGroups = new Map<string, InboxSearchItem[]>();
     for (const item of pageItems) {
-      const key = item.artifact?.id ?? "general";
+      const key = groupKeyOf(item);
       const list = pageGroups.get(key);
       if (list) list.push(item);
       else pageGroups.set(key, [item]);
@@ -756,12 +1009,22 @@ export async function inboxFacets(
   opts: SearchOpts = {},
   nowMs = Date.now(),
 ): Promise<InboxFacetsResponse> {
+  const foldersEnabled =
+    opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
+  if (query.kind === "folder" && !foldersEnabled) {
+    return {
+      kind: query.kind,
+      q: query.q,
+      facets: [],
+    };
+  }
   const candidates = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
     opts,
     nowMs,
+    foldersEnabled,
   );
   const needle = query.q.trim().toLowerCase();
   const counts = new Map<string, InboxFacetItem>();

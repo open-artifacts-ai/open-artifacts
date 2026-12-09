@@ -191,6 +191,73 @@ describe("parseInboxQuery (#4145)", () => {
     expect(beforeVal.startMs).toBe(Date.parse("2026-12-05T00:00:00.000Z"));
   });
 
+  it("evaluates relative duration comparisons (<7d, <=7d, >7d, >=7d) and ranges consistently around the cutoff", () => {
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const cutoff7d = Date.parse("2026-12-02T12:00:00.000Z");
+    const older = cutoff7d - 1;
+    const newer = cutoff7d + 1;
+    const today = nowMs - 60_000;
+
+    const resolve = (q: string) => {
+      const f = parseInboxQuery(q).filters.updated[0];
+      if (!f) throw new Error(`missing filter for ${q}`);
+      return resolveInboxDateFilter(f, nowMs);
+    };
+
+    const lt7d = resolve("updated:<7d");
+    expect(matchesDateBounds(older, lt7d)).toBe(true);
+    expect(matchesDateBounds(cutoff7d, lt7d)).toBe(false);
+    expect(matchesDateBounds(newer, lt7d)).toBe(false);
+    expect(matchesDateBounds(today, lt7d)).toBe(false);
+
+    const lte7d = resolve("updated:<=7d");
+    expect(matchesDateBounds(older, lte7d)).toBe(true);
+    expect(matchesDateBounds(cutoff7d, lte7d)).toBe(true);
+    expect(matchesDateBounds(newer, lte7d)).toBe(false);
+    expect(matchesDateBounds(today, lte7d)).toBe(false);
+
+    const gt7d = resolve("updated:>7d");
+    expect(matchesDateBounds(older, gt7d)).toBe(false);
+    expect(matchesDateBounds(cutoff7d, gt7d)).toBe(false);
+    expect(matchesDateBounds(newer, gt7d)).toBe(true);
+    expect(matchesDateBounds(today, gt7d)).toBe(true);
+
+    const gte7d = resolve("updated:>=7d");
+    expect(matchesDateBounds(older, gte7d)).toBe(false);
+    expect(matchesDateBounds(cutoff7d, gte7d)).toBe(true);
+    expect(matchesDateBounds(newer, gte7d)).toBe(true);
+    expect(matchesDateBounds(today, gte7d)).toBe(true);
+
+    // Open-ended and bounded relative ranges use the cutoff (not nowMs) as upper bound.
+    const upto7d = resolve("updated:*..7d");
+    expect(matchesDateBounds(older, upto7d)).toBe(true);
+    expect(matchesDateBounds(cutoff7d, upto7d)).toBe(true);
+    expect(matchesDateBounds(today, upto7d)).toBe(false);
+
+    const window14to7 = resolve("updated:14d..7d");
+    const cutoff14d = Date.parse("2026-11-25T12:00:00.000Z");
+    expect(matchesDateBounds(cutoff14d - 1, window14to7)).toBe(false);
+    expect(matchesDateBounds(cutoff14d, window14to7)).toBe(true);
+    expect(matchesDateBounds(cutoff7d, window14to7)).toBe(true);
+    expect(matchesDateBounds(today, window14to7)).toBe(false);
+
+    // Calendar day relative keywords (yesterday) keep full-day boundaries for <= and >.
+    const lteYesterday = resolve("updated:<=yesterday");
+    const gtYesterday = resolve("updated:>yesterday");
+    expect(
+      matchesDateBounds(Date.parse("2026-12-08T23:59:59.999Z"), lteYesterday),
+    ).toBe(true);
+    expect(
+      matchesDateBounds(Date.parse("2026-12-09T00:00:00.000Z"), lteYesterday),
+    ).toBe(false);
+    expect(
+      matchesDateBounds(Date.parse("2026-12-08T23:59:59.999Z"), gtYesterday),
+    ).toBe(false);
+    expect(
+      matchesDateBounds(Date.parse("2026-12-09T00:00:00.000Z"), gtYesterday),
+    ).toBe(true);
+  });
+
   it("returns typed warnings on malformed inputs and never throws", () => {
     const cases = [
       {

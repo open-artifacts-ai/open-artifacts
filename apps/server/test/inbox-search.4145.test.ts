@@ -23,6 +23,7 @@ import {
   makeFolder,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import { agentRoster } from "../src/services/comment-agents.js";
 import { addThread, type CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
@@ -911,5 +912,425 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(
       hugeBody.parsed.warnings.some((w) => w.code === "query_too_long"),
     ).toBe(true);
+  });
+
+  it("masks another user's @agent mentions in excerpts for downgraded guests and blocks oracle search (#4145 finding 1)", async () => {
+    const carol = await mk("carol-downgrade");
+    const sharedPageId = await mkPage(alice, "Agent Masking Doc");
+    await putShare(E_ON, alice.member, sharedPageId, {
+      email: carol.email,
+      role: "commenter",
+    });
+
+    // Carol (currently a full member) starts a thread on the shared page.
+    const thread = await addThread(
+      E_ON,
+      { id: sharedPageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: carol.userId, typed: true },
+      { userId: carol.userId, short: null },
+      { anchor: { kind: "note" }, body: "Can we review the launch plan?" },
+    );
+
+    // Alice replies mentioning her own live bus agent ("Scout Live") via the real HTTP route
+    // so both the DO comment (with mentions metadata) and Carol's inbox_items row are written.
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      sharedPageId,
+      alice.userId,
+      true,
+      true,
+    );
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    const replyRes = await api(
+      app,
+      R.commentReplies(sharedPageId, thread.id),
+      alice.cookie,
+      {
+        method: "POST",
+        body: {
+          body: "Looping in @Scout Live to double-check the launch checklist",
+          mentions: [{ key: scoutKey }],
+        },
+      },
+      scoutBusEnv,
+    );
+    expect(replyRes.status).toBe(201);
+    const reply = (await replyRes.json()) as { id: string };
+
+    // Also seed a synthetic reply row (no DO comment) with an @mention to verify fallback redaction.
+    await writeInboxItems(E_ON, [
+      {
+        userId: carol.userId,
+        kind: "reply",
+        key: `reply:synthetic-mask-${tag}`,
+        artifactId: sharedPageId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice Owner" },
+        excerpt: "Also ask @HiddenFalcon about the billing migration",
+        at: Date.now() - 5_000,
+      },
+    ]);
+
+    // Sanity check: while Carol is a member, the reply item exists in her inbox_items.
+    const storedReply = await E.DB.prepare(
+      "select excerpt from inbox_items where user_id = ?1 and comment_id = ?2",
+    )
+      .bind(carol.userId, reply.id)
+      .first<{ excerpt: string }>();
+    expect(storedReply?.excerpt).toContain("@Scout Live");
+
+    // Downgrade Carol to guest while keeping her direct share on sharedPageId.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(carol.userId)
+      .run();
+
+    // Guest Carol sees masked excerpts with zero exposure of "Scout Live" or "HiddenFalcon".
+    const allRes = await searchApi(carol.cookie, { scope: "all" });
+    expect(allRes.status).toBe(200);
+    const allBody = InboxSearchResponseSchema.parse(await allRes.json());
+    expect(allBody.items.length).toBeGreaterThanOrEqual(2);
+    const serialized = JSON.stringify(allBody);
+    expect(serialized).not.toContain("Scout Live");
+    expect(serialized).not.toContain("HiddenFalcon");
+    expect(serialized).toContain("launch checklist");
+    expect(serialized).toContain("billing migration");
+
+    // Oracle-searching for the hidden agent names returns ZERO matches.
+    const probeScout = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { q: "Scout", scope: "all" })
+      ).json(),
+    );
+    expect(probeScout.items).toEqual([]);
+
+    const probeFalcon = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { q: "HiddenFalcon", scope: "all" })
+      ).json(),
+    );
+    expect(probeFalcon.items).toEqual([]);
+
+    // Non-masked text in the same reply remains searchable.
+    const okSearch = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { q: "checklist", scope: "all" })
+      ).json(),
+    );
+    expect(okSearch.items).toHaveLength(1);
+    expect(JSON.stringify(okSearch.items[0])).not.toContain("Scout Live");
+  });
+
+  it("skips folder enrichment and hides all folder names/IDs when folders.enabled is false (#4145 finding 2)", async () => {
+    const E_NO_FOLDERS = {
+      ...E,
+      FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=false",
+    } as Env;
+
+    const res = await searchApi(
+      alice.cookie,
+      { scope: "all", group: "page" },
+      E_NO_FOLDERS,
+    );
+    expect(res.status).toBe(200);
+    const body = InboxSearchResponseSchema.parse(await res.json());
+    expect(body.items.length).toBeGreaterThan(0);
+    expect(body.items.every((i) => i.folder === null)).toBe(true);
+    expect((body.groups ?? []).every((g) => g.folder === null)).toBe(true);
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain("Product Specs");
+    expect(serialized).not.toContain(productFolderId);
+    expect(serialized).not.toContain("Secret Merger Folder");
+    expect(serialized).not.toContain(secretFolderId);
+
+    // Named folder filter returns empty; folder:none still matches.
+    const namedFolder = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(
+          alice.cookie,
+          { q: 'folder:"Product Specs"', scope: "all" },
+          E_NO_FOLDERS,
+        )
+      ).json(),
+    );
+    expect(namedFolder.items).toEqual([]);
+
+    const noneFolder = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(
+          alice.cookie,
+          { q: "folder:none", scope: "needs_you" },
+          E_NO_FOLDERS,
+        )
+      ).json(),
+    );
+    expect(noneFolder.items.length).toBeGreaterThan(0);
+
+    // /facets?kind=folder returns empty [] when folders.enabled is false.
+    const facetsRes = await facetsApi(
+      alice.cookie,
+      { kind: "folder" },
+      E_NO_FOLDERS,
+    );
+    expect(facetsRes.status).toBe(200);
+    const facetsBody = InboxFacetsResponseSchema.parse(await facetsRes.json());
+    expect(facetsBody.facets).toEqual([]);
+  });
+
+  it("loads inboxOf / inbox_later at most once on scope=all and batches folder enrichment without N+1 queries (#4145 findings 3 & 4)", async () => {
+    const dave = await mk("dave-batch");
+    const parentFolder = await makeFolder(E_ON, dave.member, {
+      spaceId: dave.userId,
+      name: "Engineering Root",
+    });
+    const folderIds: string[] = [parentFolder.id];
+    for (let idx = 0; idx < 4; idx++) {
+      const f = await makeFolder(E_ON, dave.member, {
+        spaceId: dave.userId,
+        name: `Team Folder ${idx}`,
+        parentId: idx === 0 ? parentFolder.id : undefined,
+      });
+      folderIds.push(f.id);
+    }
+
+    const now = Date.now();
+    const newItems = [];
+    for (let idx = 0; idx < folderIds.length; idx++) {
+      const pid = await mkPage(dave, `Dave Doc ${idx}`, folderIds[idx]);
+      newItems.push({
+        userId: dave.userId,
+        kind: "comment" as const,
+        key: `comment:dave-${idx}-${tag}`,
+        artifactId: pid,
+        actor: { kind: "user" as const, ref: alice.userId, name: "Alice" },
+        excerpt: `Update on doc ${idx}`,
+        at: now - idx * 1000,
+      });
+    }
+    await writeInboxItems(E_ON, newItems);
+
+    let inboxLaterQueries = 0;
+    let folderEnrichQueries = 0;
+    const rawDb = E_ON.DB;
+    const countingDb = new Proxy(rawDb, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sqlText: string) => {
+            const lower = sqlText.toLowerCase();
+            if (lower.includes("from inbox_later")) inboxLaterQueries += 1;
+            if (lower.includes('from "folders" left join "spaces"')) {
+              folderEnrichQueries += 1;
+            }
+            return target.prepare(sqlText);
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+
+    const countingEnv = { ...E_ON, DB: countingDb } as Env;
+    const resultRes = await searchApi(
+      dave.cookie,
+      { scope: "all", group: "date", page: "1", limit: "25" },
+      countingEnv,
+    );
+    expect(resultRes.status).toBe(200);
+    const result = InboxSearchResponseSchema.parse(await resultRes.json());
+
+    expect(result.items).toHaveLength(5);
+    expect(result.items.every((i) => i.folder !== null)).toBe(true);
+    // Finding 3: scope=all reads inbox_later AT MOST once (not twice via listMyDecisions).
+    expect(inboxLaterQueries).toBe(1);
+    // Finding 4: 5 distinct folders enriched in ONE batched D1 query (never N+1).
+    expect(folderEnrichQueries).toBe(1);
+
+    // Ancestor trail from batched folder enrichment still matches parent folder name.
+    const ancestorRes = await searchApi(dave.cookie, {
+      q: 'folder:"Engineering Root"',
+      scope: "updates",
+      group: "date",
+      page: "1",
+      limit: "25",
+    });
+    expect(ancestorRes.status).toBe(200);
+    const ancestorMatch = InboxSearchResponseSchema.parse(
+      await ancestorRes.json(),
+    );
+    // Matches both the page directly in Engineering Root and the page in its child Team Folder 0.
+    expect(ancestorMatch.items).toHaveLength(2);
+  });
+
+  it("partitions live page groups before away page groups when group=page and splitLiveAway=true (#4145 finding 6)", async () => {
+    const erin = await mk("erin-split");
+    const pageA = await mkPage(erin, "Page Alpha");
+    const pageB = await mkPage(erin, "Page Beta");
+
+    const now = Date.now();
+    const erinLiveId = `id-erin-live-${tag}`;
+    const erinAwayId = `id-erin-away-${tag}`;
+    await seedBusAgent(erin, erinLiveId, "Erin Live Agent", "claude-code", {
+      live: true,
+      waiting: true,
+      at: now - 30_000,
+    });
+    await seedBusAgent(erin, erinAwayId, "Erin Away Agent", "codex", {
+      live: false,
+      waiting: false,
+      at: now - 3600_000,
+    });
+
+    const erinLiveWho: CommentWho = {
+      kind: "user",
+      id: erin.userId,
+      agent: {
+        name: "Erin Live Agent",
+        version: null,
+        identity: {
+          identityId: erinLiveId,
+          namespace: "ns",
+          kind: "claude-code",
+          name: "Erin Live Agent",
+        },
+      },
+    };
+    const erinAwayWho: CommentWho = {
+      kind: "user",
+      id: erin.userId,
+      agent: {
+        name: "Erin Away Agent",
+        version: null,
+        identity: {
+          identityId: erinAwayId,
+          namespace: "ns",
+          kind: "codex",
+          name: "Erin Away Agent",
+        },
+      },
+    };
+
+    // Page A: 1 live ask + 1 away ask
+    const aLive = await addThread(
+      E_ON,
+      { id: pageA, format: "html", currentVersion: 1 } as never,
+      erinLiveWho,
+      { userId: erin.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Alpha live?",
+        ask: {
+          question: "Alpha live decision?",
+          options: OPTS,
+          to: [{ key: erin.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const aAway = await addThread(
+      E_ON,
+      { id: pageA, format: "html", currentVersion: 1 } as never,
+      erinAwayWho,
+      { userId: erin.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Alpha away?",
+        ask: {
+          question: "Alpha away decision?",
+          options: OPTS,
+          to: [{ key: erin.userId }],
+        },
+      },
+      { moderator: true },
+    );
+
+    // Page B: 1 live ask
+    const bLive = await addThread(
+      E_ON,
+      { id: pageB, format: "html", currentVersion: 1 } as never,
+      erinLiveWho,
+      { userId: erin.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Beta live?",
+        ask: {
+          question: "Beta live decision?",
+          options: OPTS,
+          to: [{ key: erin.userId }],
+        },
+      },
+      { moderator: true },
+    );
+
+    const aLiveId = `ask:${aLive.comments[0]?.id ?? ""}`;
+    const aAwayId = `ask:${aAway.comments[0]?.id ?? ""}`;
+    const bLiveId = `ask:${bLive.comments[0]?.id ?? ""}`;
+
+    // Page 1 with limit=2 MUST contain BOTH live asks (Page A live + Page B live),
+    // never letting Page A's away ask push Page B's live ask onto page 2!
+    const p1Res = await searchApi(erin.cookie, {
+      scope: "needs_you",
+      group: "page",
+      splitLiveAway: "true",
+      limit: "2",
+      page: "1",
+    });
+    expect(p1Res.status).toBe(200);
+    const p1 = InboxSearchResponseSchema.parse(await p1Res.json());
+    expect(p1.total).toBe(3);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.items).toHaveLength(2);
+    expect(p1.items.every((i) => i.liveBucket === "live")).toBe(true);
+    expect(new Set(p1.items.map((i) => i.id))).toEqual(
+      new Set([aLiveId, bLiveId]),
+    );
+
+    // Page 2 holds Page A's away ask.
+    const p2Res = await searchApi(erin.cookie, {
+      scope: "needs_you",
+      group: "page",
+      splitLiveAway: "true",
+      limit: "2",
+      page: "2",
+    });
+    expect(p2Res.status).toBe(200);
+    const p2 = InboxSearchResponseSchema.parse(await p2Res.json());
+    expect(p2.hasMore).toBe(false);
+    expect(p2.items.map((i) => i.id)).toEqual([aAwayId]);
+    expect(p2.items[0]?.liveBucket).toBe("away");
   });
 });

@@ -382,6 +382,13 @@ export function resolveInboxDateValue(
   return { startMs, endMs: nowMs, pointMs: startMs };
 }
 
+function isRelativeDuration(v: InboxDateValue): boolean {
+  return (
+    v.kind === "relative" &&
+    (v.unit === "h" || v.unit === "d" || v.unit === "w")
+  );
+}
+
 /** Resolve an `updated:` filter into concrete millisecond bounds at `nowMs`. */
 export function resolveInboxDateFilter(
   f: InboxDateFilter,
@@ -410,16 +417,21 @@ export function resolveInboxDateFilter(
   }
   if (f.kind === "compare") {
     const r = resolveInboxDateValue(f.value, nowMs);
+    const pointOnly =
+      isRelativeDuration(f.value) || f.value.kind === "datetime";
     switch (f.op) {
       case ">=":
         return { startMs: r.startMs, startInclusive: true };
       case ">":
         return {
-          startMs: f.value.kind === "date" ? r.endMs : r.pointMs,
+          startMs: pointOnly ? r.pointMs : r.endMs,
           startInclusive: false,
         };
       case "<=":
-        return { endMs: r.endMs, endInclusive: true };
+        return {
+          endMs: isRelativeDuration(f.value) ? r.pointMs : r.endMs,
+          endInclusive: true,
+        };
       case "<":
         return { endMs: r.startMs, endInclusive: false };
     }
@@ -431,7 +443,8 @@ export function resolveInboxDateFilter(
     bounds.startInclusive = true;
   }
   if (f.to) {
-    bounds.endMs = resolveInboxDateValue(f.to, nowMs).endMs;
+    const rTo = resolveInboxDateValue(f.to, nowMs);
+    bounds.endMs = isRelativeDuration(f.to) ? rTo.pointMs : rTo.endMs;
     bounds.endInclusive = true;
   }
   return bounds;

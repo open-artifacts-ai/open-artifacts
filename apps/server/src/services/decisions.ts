@@ -3,6 +3,7 @@ import {
   type CommentThread,
   type DecisionEntry,
   type DecisionsList,
+  type Inbox,
   viewerPath,
 } from "@oa/shared";
 import { canCtx, capOfCaller, meetsLevel } from "../auth/authz.js";
@@ -92,7 +93,7 @@ function answerTextOf(
 export async function listMyDecisions(
   env: Env,
   caller: MeCaller,
-  opts?: { excludeMemory?: boolean },
+  opts?: { excludeMemory?: boolean; inbox?: Inbox | Promise<Inbox> },
 ): Promise<DecisionsList> {
   const [words, inbox, profile] = await Promise.all([
     listUserDecisions(
@@ -105,7 +106,9 @@ export async function listMyDecisions(
       },
       opts,
     ),
-    inboxOf(env, caller, undefined, opts),
+    opts?.inbox !== undefined
+      ? Promise.resolve(opts.inbox)
+      : inboxOf(env, caller, undefined, opts),
     getProfile(env, caller.user.id),
   ]);
 

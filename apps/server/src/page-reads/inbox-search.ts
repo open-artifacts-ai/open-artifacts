@@ -1,11 +1,11 @@
 import { SHOWN_INBOX_KINDS } from "@oa/shared";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { artifacts, inboxItems, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
-import { type FolderRefs, folderRefs } from "./folders.js";
+import { type FolderRefs, folderRefsBatch } from "./folders.js";
 import { callerShareOn, readableSql } from "./guard.js";
 import { notSealedPageSql } from "./sealed.js";
 
@@ -91,64 +91,46 @@ export async function readVisibleFoldersForPages(
   const unique = [...new Set(artifactIds)];
   if (unique.length === 0) return out;
 
+  const db = pageDb(env);
+  const rows = await db
+    .select({
+      id: artifacts.id,
+      folderId: artifacts.folderId,
+      spaceId: artifacts.spaceId,
+    })
+    .from(artifacts)
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        sql`${artifacts.id} in (select value from json_each(${JSON.stringify(unique)}))`,
+        isNotNull(artifacts.folderId),
+        readableSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        isNull(artifacts.deletedAt),
+      ),
+    );
+
   const pageFolderKeys: {
     artifactId: string;
     folderId: string;
     spaceId: string;
   }[] = [];
-  const db = pageDb(env);
-
-  for (let i = 0; i < unique.length; i += 50) {
-    const chunk = unique.slice(i, i + 50);
-    const rows = await db
-      .select({
-        id: artifacts.id,
-        folderId: artifacts.folderId,
-        spaceId: artifacts.spaceId,
-      })
-      .from(artifacts)
-      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-      .leftJoin(shares, callerShareOn(who))
-      .where(
-        and(
-          inArray(artifacts.id, chunk),
-          readableSql(who),
-          opts?.excludeMemory ? notSealedPageSql() : undefined,
-          isNull(artifacts.deletedAt),
-        ),
-      );
-    for (const r of rows) {
-      if (r.folderId && r.spaceId) {
-        pageFolderKeys.push({
-          artifactId: r.id,
-          folderId: r.folderId,
-          spaceId: r.spaceId,
-        });
-      }
+  const uniqueFolderIds = new Set<string>();
+  for (const r of rows) {
+    if (r.folderId && r.spaceId) {
+      pageFolderKeys.push({
+        artifactId: r.id,
+        folderId: r.folderId,
+        spaceId: r.spaceId,
+      });
+      uniqueFolderIds.add(r.folderId);
     }
   }
 
   if (pageFolderKeys.length === 0) return out;
 
-  const uniqueFolders = new Map<
-    string,
-    { folderId: string; spaceId: string }
-  >();
-  for (const pf of pageFolderKeys) {
-    const key = `${pf.spaceId}:${pf.folderId}`;
-    if (!uniqueFolders.has(key)) {
-      uniqueFolders.set(key, { folderId: pf.folderId, spaceId: pf.spaceId });
-    }
-  }
-
-  const resolved = new Map<string, FolderRefs | null>();
-  await Promise.all(
-    [...uniqueFolders.entries()].map(async ([key, { folderId, spaceId }]) => {
-      const refs = await folderRefs(env, who, folderId, spaceId);
-      resolved.set(key, refs);
-    }),
-  );
-
+  const resolved = await folderRefsBatch(env, who, [...uniqueFolderIds]);
   for (const pf of pageFolderKeys) {
     const refs = resolved.get(`${pf.spaceId}:${pf.folderId}`);
     if (refs) out.set(pf.artifactId, refs);

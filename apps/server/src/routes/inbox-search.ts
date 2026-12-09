@@ -34,6 +34,7 @@ export function mountInboxSearch(app: AppType): void {
     return c.json(
       await searchInbox(c.env, who, parsed.data, {
         excludeMemory: !interactiveSession(c),
+        foldersEnabled: flags["folders.enabled"],
       }),
     );
   });
@@ -56,6 +57,7 @@ export function mountInboxSearch(app: AppType): void {
     return c.json(
       await inboxFacets(c.env, who, parsed.data, {
         excludeMemory: !interactiveSession(c),
+        foldersEnabled: flags["folders.enabled"],
       }),
     );
   });
