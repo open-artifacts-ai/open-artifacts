@@ -37,7 +37,7 @@ import {
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
-import type { StoredActor } from "../runtime/comments-store.js";
+import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
 import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
@@ -115,15 +115,17 @@ type OutsiderTarget =
 
 /**
  * Per-request shared comment cache for batched bounded-parallel `listThread`
- * DO reads. Authorizes each artifact at most once, groups requested comments by
- * `(artifactId, threadId)` so at most ONE `commentsGet` DO read runs per thread
- * per batch, passes `commentIds` so only requested comments are projected
- * (discarding unrelated replies before `threadViews`), caches ONLY the
- * requested `Comment` objects, and never calls `listComments`.
+ * DO reads. Authorizes each artifact at most once, caches the single raw
+ * `commentsGet` thread fetch per `(artifactId, threadId)` across phases in the
+ * same request, passes `commentIds` + `skipBusy: true` so only requested
+ * comments are projected (omitting unrelated replies before `threadViews` and
+ * skipping BusHub `withBusy` lookups), caches ONLY the requested `Comment`
+ * objects, and never calls `listComments`.
  */
 class RequestThreadLoader {
   private readonly viewerCache = new Map<string, CommentViewer | null>();
   private readonly commentCache = new Map<string, CommentFetchResult>();
+  private readonly rawThreadCache = new Map<string, StoredThread | null>();
 
   constructor(
     private readonly env: Env,
@@ -244,18 +246,37 @@ class RequestThreadLoader {
       tasks,
       OUTSIDER_COMMENT_CONCURRENCY,
       async ({ artifactId, threadId, commentIds, viewer }) => {
+        const threadKey = `${artifactId}:${threadId}`;
         try {
+          const cachedRaw = this.rawThreadCache.get(threadKey);
+          if (cachedRaw === null) {
+            for (const commentId of commentIds) {
+              this.commentCache.set(
+                this.cacheKey(artifactId, threadId, commentId),
+                { status: "error" },
+              );
+            }
+            return;
+          }
           // Batch all requested comments for `(artifactId, threadId)` into ONE
-          // `commentsGet` DO read; `listThread` slices to ONLY `commentIds`
-          // BEFORE `threadViews` (discarding unrelated replies immediately) and
-          // we retain ONLY the requested `Comment` objects in cache.
+          // `commentsGet` DO read per request; subsequent phases reuse the
+          // cached raw thread while `listThread` slices to ONLY `commentIds`
+          // BEFORE `threadViews` (with `skipBusy: true`) and we retain ONLY the
+          // requested `Comment` objects in `commentCache`.
           const list = await listThread(
             this.env,
             artifactId,
             viewer,
             threadId,
             undefined,
-            { commentIds },
+            {
+              commentIds,
+              skipBusy: true,
+              ...(cachedRaw ? { rawThread: cachedRaw } : {}),
+              onRawThread: (raw) => {
+                this.rawThreadCache.set(threadKey, raw);
+              },
+            },
           );
           const comments = list.threads[0]?.comments;
           if (comments) {
@@ -275,8 +296,12 @@ class RequestThreadLoader {
             }
           }
         } catch {
-          // Transient DO failure or deleted thread: callers handle
+          // Transient DO failure or deleted thread: record miss for this
+          // request so later phases don't re-fetch, and callers handle
           // fail-closed / fallback.
+          if (!this.rawThreadCache.has(threadKey)) {
+            this.rawThreadCache.set(threadKey, null);
+          }
           for (const commentId of commentIds) {
             this.commentCache.set(
               this.cacheKey(artifactId, threadId, commentId),
@@ -543,7 +568,8 @@ async function hydrateDecidedDecisions(
         }
       } else {
         // Pending sign-off (or multi-voter ask without a finalized answer):
-        // preserve the viewer's own typed human pick from ask.picks.
+        // preserve the viewer's own typed human pick from ask.picks; if no
+        // live typed caller pick exists, drop the stale D1 decision row.
         const myPick = ask.picks?.find(
           (p) =>
             p.typed &&
@@ -551,31 +577,32 @@ async function hydrateDecidedDecisions(
             (p.by.me === true ||
               (p.by.id !== undefined && p.by.id === caller.user.id)),
         );
-        if (myPick) {
-          const opt = ask.options.find((o) => o.id === myPick.optionId);
-          if (myPick.ownWords?.text !== undefined) {
-            answer = myPick.ownWords.text;
-            ownWords = true;
-          } else if (ask.shape === "signoff") {
-            if (myPick.optionId === "ready") {
-              answer = opt?.label ?? "Ready";
-            } else {
-              const base = opt?.label ?? "Not yet";
-              answer = myPick.reason ? `${base} — ${myPick.reason}` : base;
-            }
-            ownWords = false;
-          } else if (opt?.label !== undefined) {
-            answer = myPick.reason
-              ? `${opt.label} — ${myPick.reason}`
-              : opt.label;
-            ownWords = false;
-          } else {
-            answer = myPick.optionId ?? myPick.reason ?? "Decided";
-            ownWords = false;
-          }
-          actor = myPick.by;
-          decidedByMe = true;
+        if (!myPick) {
+          continue;
         }
+        const opt = ask.options.find((o) => o.id === myPick.optionId);
+        if (myPick.ownWords?.text !== undefined) {
+          answer = myPick.ownWords.text;
+          ownWords = true;
+        } else if (ask.shape === "signoff") {
+          if (myPick.optionId === "ready") {
+            answer = opt?.label ?? "Ready";
+          } else {
+            const base = opt?.label ?? "Not yet";
+            answer = myPick.reason ? `${base} — ${myPick.reason}` : base;
+          }
+          ownWords = false;
+        } else if (opt?.label !== undefined) {
+          answer = myPick.reason
+            ? `${opt.label} — ${myPick.reason}`
+            : opt.label;
+          ownWords = false;
+        } else {
+          answer = myPick.optionId ?? myPick.reason ?? "Decided";
+          ownWords = false;
+        }
+        actor = myPick.by;
+        decidedByMe = true;
       }
 
       let was: NonNullable<InboxSearchItem["decision"]>["was"];

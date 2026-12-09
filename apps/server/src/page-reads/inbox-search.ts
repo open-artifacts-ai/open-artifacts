@@ -262,6 +262,8 @@ export async function readInboxDecisionActors(
       left join shares on ${callerShareOn(who)}
       left join users u on u.id = a.addressee
       where a.comment_id in (select value from json_each(${idsJson}))
+        and a.addressee not like 'agent:%'
+        and a.addressee not like 'role:%'
         and artifacts.deleted_at is null
         and artifacts.comments = 1
         and ${readableSql(who)}

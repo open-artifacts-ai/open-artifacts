@@ -2885,4 +2885,511 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(serialized).toContain("Batchable update #2");
     expect(serialized).toContain("Batchable update #3");
   });
+
+  it("member /facets skips withBusy/agentsBusyOn when a decided ask has a queued agent mention (#4145 v7 finding 1)", async () => {
+    const milo = await mk("milo-skip-busy");
+    await E.DB.prepare("update users set name = ?1 where id = ?2")
+      .bind("Milo Patel", milo.userId)
+      .run();
+    const pageId = await mkPage(milo, "Queued Mention Facets Doc");
+
+    const askThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: milo.userId, typed: true },
+      { userId: milo.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Decide with @QueuedBot",
+        ask: {
+          question: "Ship with queued mention?",
+          options: OPTS,
+          to: [{ key: milo.userId }],
+          decider: { key: milo.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const askCommentId = askThread.comments[0]?.id ?? "";
+    expect(askCommentId).toBeTruthy();
+
+    // Answer the ask as Milo in the browser so it is a decided decision.
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, askThread.id, askCommentId),
+          milo.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Attach a queued mention target owned by Milo on that exact comment so
+    // `withBusy` WOULD call `agentsBusyOn` -> `BUS_HUB.busyOf` unless skipped.
+    await runInDurableObject(
+      E_ON.ARTIFACT_RUNTIME.get(E_ON.ARTIFACT_RUNTIME.idFromName(pageId)),
+      (_i, st) => {
+        st.storage.sql.exec(
+          `insert or replace into comment_targets
+             (comment_id, thread_id, kind, key, name, state, owner, identity)
+           values (?, ?, 'mention', 'agent:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'QueuedBot', 'queued', ?, null)`,
+          askCommentId,
+          askThread.id,
+          milo.userId,
+        );
+      },
+    );
+
+    let commentsGetCalls = 0;
+    let busBusyOfCalls = 0;
+    let busHubAnyCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () =>
+          new Proxy(
+            {},
+            {
+              get(_t, prop) {
+                return async () => {
+                  busHubAnyCalls += 1;
+                  if (prop === "busyOf") busBusyOfCalls += 1;
+                  return { identities: [], roles: [], names: [] };
+                };
+              },
+            },
+          ),
+      },
+    } as unknown as Env;
+
+    const res = await facetsApi(
+      milo.cookie,
+      { kind: "from", scope: "decisions", q: "milo" },
+      countingEnv,
+    );
+    expect(res.status).toBe(200);
+    const body = InboxFacetsResponseSchema.parse(await res.json());
+    expect(body.facets).toHaveLength(1);
+    expect(body.facets[0]?.label).toBe("Milo Patel");
+    expect(commentsGetCalls).toBe(1);
+    expect(busBusyOfCalls).toBe(0);
+    expect(busHubAnyCalls).toBe(0);
+  });
+
+  it("kind=from&q=member does not retain agent: or role: addressed decisions for hydration (#4145 v7 finding 2)", async () => {
+    const nadia = await mk("nadia-agent-addr");
+    await E.DB.prepare("update users set name = ?1 where id = ?2")
+      .bind("Nadia Chen", nadia.userId)
+      .run();
+    const pageId = await mkPage(nadia, "Agent Role Addressee Doc");
+
+    const askThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: nadia.userId, typed: true },
+      { userId: nadia.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Deploy API?",
+        ask: {
+          question: "Deploy API v2?",
+          options: OPTS,
+          to: [{ key: nadia.userId }],
+          decider: { key: nadia.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const askCommentId = askThread.comments[0]?.id ?? "";
+    expect(askCommentId).toBeTruthy();
+
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, askThread.id, askCommentId),
+          nadia.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Seed agent: and role: addressee rows in artifact_asks for this decision
+    // that do not match any row in `users`.
+    await E.DB.batch([
+      E.DB.prepare(
+        "insert or replace into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm) values (?1, ?2, ?3, ?4, 0, 1, 'Deploy API v2?', ?5, ?6, 0)",
+      ).bind(
+        pageId,
+        askThread.id,
+        askCommentId,
+        "agent:0123456789abcdef0123456789abcdef",
+        JSON.stringify({ kind: "user", ref: nadia.userId }),
+        new Date().toISOString(),
+      ),
+      E.DB.prepare(
+        "insert or replace into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at, confirm) values (?1, ?2, ?3, ?4, 0, 1, 'Deploy API v2?', ?5, ?6, 0)",
+      ).bind(
+        pageId,
+        askThread.id,
+        askCommentId,
+        "role:1234567890ABCDEF:0123456789abcdef0123456789abcdef",
+        JSON.stringify({ kind: "user", ref: nadia.userId }),
+        new Date().toISOString(),
+      ),
+    ]);
+
+    let commentsGetCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    const memberRes = await facetsApi(
+      nadia.cookie,
+      { kind: "from", scope: "decisions", q: "member" },
+      countingEnv,
+    );
+    expect(memberRes.status).toBe(200);
+    expect(
+      InboxFacetsResponseSchema.parse(await memberRes.json()).facets,
+    ).toEqual([]);
+    expect(commentsGetCalls).toBe(0);
+
+    // Confirm legitimate human match still works.
+    const nadiaRes = await facetsApi(
+      nadia.cookie,
+      { kind: "from", scope: "decisions", q: "nadia" },
+      countingEnv,
+    );
+    expect(nadiaRes.status).toBe(200);
+    const nadiaBody = InboxFacetsResponseSchema.parse(await nadiaRes.json());
+    expect(nadiaBody.facets).toHaveLength(1);
+    expect(nadiaBody.facets[0]?.label).toBe("Nadia Chen");
+  });
+
+  it("drops stale unfinalized sign-off user_words row when live DO ask has no typed caller pick (#4145 v7 finding 3)", async () => {
+    const owen = await mk("owen-stale-signoff");
+    const priya = await mk("priya-stale-signoff");
+    const pageId = await mkPage(owen, "Stale Signoff Doc");
+    await putShare(E_ON, owen.member, pageId, {
+      email: priya.email,
+      role: "editor",
+    });
+
+    const signoffThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: owen.userId, typed: true },
+      { userId: owen.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Need sign-off from Owen and Priya",
+        ask: {
+          shape: "signoff",
+          question: "Approve Q4 budget sign-off?",
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          to: [{ key: owen.userId }, { key: priya.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const signoffCommentId = signoffThread.comments[0]?.id ?? "";
+    expect(signoffCommentId).toBeTruthy();
+
+    // Owen signs off (creating a signoff_vote user_words row while ask.answer
+    // stays null because Priya hasn't voted yet).
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, signoffThread.id, signoffCommentId),
+          owen.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Simulate stale D1 user_words: remove Owen's typed pick in the live DO so
+    // the unfinalized sign-off has NO typed pick for Owen.
+    await runInDurableObject(
+      E_ON.ARTIFACT_RUNTIME.get(E_ON.ARTIFACT_RUNTIME.idFromName(pageId)),
+      (_i, st) => {
+        st.storage.sql.exec(
+          "delete from comment_ask_picks where comment_id = ? and user_id = ?",
+          signoffCommentId,
+          owen.userId,
+        );
+      },
+    );
+
+    const searchRes = await searchApi(owen.cookie, { scope: "decisions" });
+    expect(searchRes.status).toBe(200);
+    const searchBody = InboxSearchResponseSchema.parse(await searchRes.json());
+    expect(
+      searchBody.items.some((i) => i.decision?.commentId === signoffCommentId),
+    ).toBe(false);
+
+    const facetsRes = await facetsApi(owen.cookie, {
+      kind: "from",
+      scope: "decisions",
+    });
+    expect(facetsRes.status).toBe(200);
+    expect(
+      InboxFacetsResponseSchema.parse(await facetsRes.json()).facets,
+    ).toEqual([]);
+  });
+
+  it("outsider scope=all search with decided ask AND another reply in the SAME thread issues exactly 1 commentsGet total (#4145 v7 finding 4)", async () => {
+    const quinn = await mk("quinn-shared-thread");
+    const pageId = await mkPage(alice, "Shared Thread Phase Reuse Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: quinn.email,
+      role: "editor",
+    });
+
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      pageId,
+      alice.userId,
+      true,
+      true,
+    );
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    // 1. Root ask in ONE thread, mentioning @Scout Live and decided by Quinn.
+    const thread = await addThread(
+      scoutBusEnv,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Ask with @Scout Live context",
+        mentions: scoutKey ? [{ key: scoutKey }] : [],
+        ask: {
+          question: "Approve rollout with @Scout Live?",
+          options: OPTS,
+          to: [{ key: quinn.userId }],
+          decider: { key: quinn.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const askCommentId = thread.comments[0]?.id ?? "";
+    expect(askCommentId).toBeTruthy();
+
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, thread.id, askCommentId),
+          quinn.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Reply by Alice in the SAME thread (mentioning @Scout Live) so Quinn
+    //    gets an updates reply item on a DIFFERENT commentId in the same thread.
+    const replyRes = await api(
+      app,
+      R.commentReplies(pageId, thread.id),
+      alice.cookie,
+      {
+        method: "POST",
+        body: {
+          body: "Follow-up reply with @Scout Live checkpoint",
+          mentions: scoutKey ? [{ key: scoutKey }] : [],
+        },
+      },
+      scoutBusEnv,
+    );
+    expect(replyRes.status).toBe(201);
+    const replyCommentId = ((await replyRes.json()) as { id: string }).id;
+    expect(replyCommentId).toBeTruthy();
+
+    // 3. Unrelated reply in the SAME thread with no inbox item for Quinn.
+    const extraRes = await api(
+      app,
+      R.commentReplies(pageId, thread.id),
+      quinn.cookie,
+      { method: "POST", body: { body: "Unrelated internal whisper" } },
+      E_ON,
+    );
+    expect(extraRes.status).toBe(201);
+
+    // Ensure Quinn has a reply inbox_items row for `replyCommentId`.
+    const existing = await E.DB.prepare(
+      "select id from inbox_items where user_id = ?1 and artifact_id = ?2 and comment_id = ?3",
+    )
+      .bind(quinn.userId, pageId, replyCommentId)
+      .first<{ id: string }>();
+    if (!existing) {
+      await writeInboxItems(E_ON, [
+        {
+          userId: quinn.userId,
+          kind: "reply",
+          key: `reply:shared-${replyCommentId}`,
+          artifactId: pageId,
+          threadId: thread.id,
+          commentId: replyCommentId,
+          actor: { kind: "user", ref: alice.userId, name: "Alice" },
+          excerpt: "Follow-up reply with @Scout Live checkpoint",
+          at: Date.now(),
+        },
+      ]);
+    }
+
+    // Downgrade Quinn to guest so scope=all hydrates phase 1 (decision_decided)
+    // AND phase 2 (outsider reply update) in the same request.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(quinn.userId)
+      .run();
+
+    let commentsGetCalls = 0;
+    let commentsListCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              if (prop === "commentsList") {
+                return (...args: unknown[]) => {
+                  commentsListCalls += 1;
+                  return (target.commentsList as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    const res = await searchApi(
+      quinn.cookie,
+      { scope: "all", limit: "25" },
+      countingEnv,
+    );
+    expect(res.status).toBe(200);
+    const body = InboxSearchResponseSchema.parse(await res.json());
+    expect(body.items.some((i) => i.decision?.commentId === askCommentId)).toBe(
+      true,
+    );
+    expect(body.items.some((i) => i.kind === "reply")).toBe(true);
+    expect(commentsGetCalls).toBe(1);
+    expect(commentsListCalls).toBe(0);
+
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain("Scout");
+    expect(serialized).not.toContain("Live");
+    expect(serialized).not.toContain("Unrelated internal whisper");
+    expect(serialized).toContain("Follow-up reply");
+    expect(serialized).toContain("Approve rollout");
+  });
 });
