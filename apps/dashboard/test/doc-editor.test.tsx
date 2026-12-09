@@ -1832,4 +1832,34 @@ describe("DocState (the title bar's doc state)", () => {
     expect(s).toHaveAttribute("title", "Saved as v5");
     expect(s.querySelector("svg")).toBeNull();
   });
+
+  it("shows Offline (and other non-normal states) immediately even while a version note is active", () => {
+    const { rerender } = render(<DocState label={null} note="Saved as v5" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Saved as v5");
+
+    // Disconnecting right after saving a version must immediately show Offline + icon.
+    rerender(<DocState label="offline" note="Saved as v5" />);
+    const offline = screen.getByRole("status");
+    expect(offline).toHaveTextContent("Offline");
+    expect(offline).toHaveAttribute("title", "Offline");
+    expect(offline).toHaveAttribute("data-state", "offline");
+    expect(offline).toHaveAttribute("data-icon", "");
+    expect(offline.querySelector("svg.oa-docstate-icon")).not.toBeNull();
+
+    // Other active non-normal states also take precedence over a transient version note.
+    for (const [label, text, hasIcon] of [
+      ["reconnecting", "Reconnecting…", true],
+      ["connecting", "Connecting…", true],
+      ["view", "View only", false],
+    ] as const) {
+      rerender(<DocState label={label} note="Saved as v5" />);
+      const s = screen.getByRole("status");
+      expect(s, label).toHaveTextContent(text);
+      expect(s, label).toHaveAttribute("title", text);
+      expect(s, label).toHaveAttribute("data-state", label);
+      expect(Boolean(s.querySelector("svg.oa-docstate-icon")), label).toBe(
+        hasIcon,
+      );
+    }
+  });
 });

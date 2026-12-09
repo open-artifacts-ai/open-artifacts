@@ -69,12 +69,12 @@ export function DocState({
   note,
 }: {
   label?: DocLabel | null;
-  /** A version note shown in its place for a few seconds. */
+  /** A transient version note shown only when no non-normal state is active. */
   note?: string | null;
 }) {
-  const text = note ?? (label ? STATUS_TEXT[label] : null);
+  const text = label ? STATUS_TEXT[label] : (note ?? null);
   if (!text) return null;
-  const glyph = !note && label ? STATUS_ICON[label] : undefined;
+  const glyph = label ? STATUS_ICON[label] : undefined;
   const Icon = glyph?.icon;
   return (
     <span
