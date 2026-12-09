@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.389.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.388.0...v0.389.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** grouped in-doc @-mentions & smart chips behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 3) ([#4167](https://github.com/open-artifacts-ai/open-artifacts/issues/4167)) ([b2908e1](https://github.com/open-artifacts-ai/open-artifacts/commit/b2908e1cf40724f5487188c5540a1aa21804bd7b))
+
 ## [0.388.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.387.0...v0.388.0) (2026-12-09)
 
 
