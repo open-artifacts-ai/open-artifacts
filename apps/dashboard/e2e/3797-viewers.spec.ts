@@ -165,7 +165,6 @@ for (const w of [1280, 720, 390]) {
           });
       };
       await card.locator("[data-option]").first().click();
-      await card.getByRole("button", { name: "Decide: A" }).click();
       await expect(card.locator("[data-ask-from]")).toContainText("asked");
       await expect(card.locator("[data-decided-tag]")).toHaveCount(1);
       if (OUT && w === 1280 && theme === "light")
@@ -276,7 +275,6 @@ test.describe("decided card per viewer", () => {
   }) => {
     const c = await card(page, U, "Which hero image goes on the launch post?");
     await c.locator("[data-option]").first().click();
-    await c.getByRole("button", { name: "Decide: A" }).click();
     const foot = c.locator("[data-ask-decided-foot]");
     await expect(foot).toBeVisible();
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
