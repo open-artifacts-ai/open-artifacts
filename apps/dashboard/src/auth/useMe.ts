@@ -28,6 +28,10 @@ export function useMe(): MeState {
     queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
     staleTime: 60_000,
     enabled: !embed,
+    // Mounting another useMe() consumer (e.g. NotFound's SignedInAs or
+    // useDocumentTitle) must not retry an already-errored /me and flip
+    // callers back to "loading" in an unmount/remount loop (#4189).
+    retryOnMount: false,
   });
   if (embed) return { status: "anonymous" };
   if (q.error instanceof ApiClientError && q.error.status === 401) {

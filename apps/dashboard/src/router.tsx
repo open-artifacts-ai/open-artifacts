@@ -20,7 +20,7 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
-import { useFlag } from "./api/useFlag";
+import { useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -129,7 +129,7 @@ function FullRoute() {
 }
 
 function PresenterRoute() {
-  const on = useFlag("slides.enabled");
+  const on = useFlagState("slides.enabled");
   const { id, v } = useParams({ strict: false }) as { id: string; v: string };
   // A fragment keeps the random session token out of server logs and Referer.
   const session = new URLSearchParams(location.hash.replace(/^#/, "")).get(
@@ -137,13 +137,14 @@ function PresenterRoute() {
   );
   const version = Number(v);
   if (
-    !on ||
     !Number.isSafeInteger(version) ||
     version < 1 ||
     !session ||
     !/^[A-Za-z0-9_-]{22,128}$/.test(session)
   )
     return <NotFound />;
+  if (on === null) return null;
+  if (!on) return <NotFound />;
   return <PresenterConsole id={id} version={version} session={session} />;
 }
 
@@ -188,8 +189,9 @@ function DiffRoute() {
 
 /** #1499: folder view, strictly gated behind Quonfig `folders.enabled` (fail closed when off). */
 function FolderRoute() {
-  const on = useFlag("folders.enabled");
+  const on = useFlagState("folders.enabled");
   const { folderId } = useParams({ strict: false }) as { folderId: string };
+  if (on === null) return null;
   if (!on) return <NotFound />;
   return <FolderView key={folderId} folderId={folderId} />;
 }
@@ -234,7 +236,8 @@ const decisions = createRoute({
   getParentRoute: () => root,
   path: "/decisions",
   component: function DecisionsRoute() {
-    const on = useFlag("asks.phase2");
+    const on = useFlagState("asks.phase2");
+    if (on === null) return null;
     if (!on) return <NotFound />;
     return <DecisionsPage />;
   },
@@ -314,12 +317,12 @@ const agentsSubTab = (
     }),
     component: function AgentsSubTabRoute() {
       const ok = useCanUseBus();
-      const on = useFlag("agents.consolidated_view");
+      const on = useFlagState("agents.consolidated_view");
       const q = useSearch({ strict: false }) as {
         ns?: string;
         proposal?: string;
       };
-      if (ok === null) return null;
+      if (ok === null || on === null) return null;
       if (!ok) return <NotFound />;
       if (!on)
         return (
@@ -355,8 +358,9 @@ const agents = createRoute({
     ...(str(s.in) && { in: str(s.in) }),
   }),
   component: function AgentsRoute() {
-    const on = useFlag("agents.consolidated_view");
+    const on = useFlagState("agents.consolidated_view");
     const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
     return (
       <BusRoute>
         {on ? (
@@ -377,8 +381,9 @@ const sessions = createRoute({
     ...(str(s.in) && { in: str(s.in) }),
   }),
   component: function AgentsSessionsRoute() {
-    const on = useFlag("agents.consolidated_view");
+    const on = useFlagState("agents.consolidated_view");
     const q = useSearch({ strict: false }) as { in?: string };
+    if (on === null) return null;
     return (
       <BusRoute>
         {on ? (
@@ -399,7 +404,8 @@ const sessions = createRoute({
  */
 function AgentsSettingsRoute() {
   const q = useSearch({ strict: false }) as { ns?: string; proposal?: string };
-  const on = useFlag("agents.consolidated_view");
+  const on = useFlagState("agents.consolidated_view");
+  if (on === null) return null;
   return (
     <BusRoute>
       {on ? (
