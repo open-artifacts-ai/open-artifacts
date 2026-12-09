@@ -20,14 +20,14 @@ import {
   type AccessChangePersonGain,
   type AccessChangePersonLoss,
   type AccessChangePersonRoleShift,
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
   discardConfirmTokenEffect,
   findFolderMoveConfirmByCard,
   folderLocationLabel,
-  markFolderMoveConfirmStatus,
+  type MovePreviewSnapshot,
   moveArtifactFolder,
-  moveArtifactMeta,
   moveFolder,
-  moveFolderMeta,
   type RequestCaller,
   type ResolvedAccessChanges,
   recordFolderMoveConfirm,
@@ -439,12 +439,18 @@ export async function requestArtifactFolderMove(
   caller: RequestCaller,
   ctx?: Ctx,
 ): Promise<MovePreviewResult | MoveArtifactNoOpResult> {
+  let snapshot: MovePreviewSnapshot | undefined;
   const step1 = await moveArtifactFolder(
     env,
     user,
     input.id,
     { folderId: input.folderId },
-    { interactive: false },
+    {
+      interactive: false,
+      onSnapshot: (s) => {
+        snapshot = s;
+      },
+    },
     ctx,
   );
   if (!("preview" in step1)) {
@@ -457,14 +463,21 @@ export async function requestArtifactFolderMove(
   }
   const confirmToken = step1.confirmToken;
   if (!confirmToken) throw new Error("Missing confirm token on move preview");
+  if (!snapshot) throw new Error("Missing move preview snapshot");
 
   try {
-    const meta = await moveArtifactMeta(env, input.id);
-    if (!meta) throw new ApiError("not_found", "Not found");
     const [accessChanges, fromLabel, toLabel] = await Promise.all([
       resolveConfirmTokenPeople(env, confirmToken),
-      folderLocationLabel(env, meta.spaceId, meta.folderId),
-      folderLocationLabel(env, meta.spaceId, input.folderId),
+      snapshot.sourceId === null
+        ? folderLocationLabel(env, snapshot.spaceId, null)
+        : Promise.resolve(
+            decodeFolderPathLabel(snapshot.sourcePath, snapshot.sourceId),
+          ),
+      snapshot.destId === null
+        ? folderLocationLabel(env, snapshot.spaceId, null)
+        : Promise.resolve(
+            decodeFolderPathLabel(snapshot.destPath, snapshot.destId),
+          ),
     ]);
     const askArtifactId = input.askArtifactId ?? input.id;
     const card = await attachConfirmCard({
@@ -474,11 +487,11 @@ export async function requestArtifactFolderMove(
       caller,
       askArtifactId,
       explicitAskArtifact: input.askArtifactId !== undefined,
-      itemSpaceId: meta.spaceId,
+      itemSpaceId: snapshot.spaceId,
       action: "artifact.move_folder",
       itemId: input.id,
       destinationId: input.folderId,
-      itemLabel: meta.title,
+      itemLabel: snapshot.itemLabel,
       fromLabel,
       toLabel,
       preview: step1,
@@ -492,7 +505,7 @@ export async function requestArtifactFolderMove(
       item: {
         kind: "artifact",
         id: input.id,
-        label: meta.title,
+        label: snapshot.itemLabel,
         from: fromLabel,
         to: toLabel,
       },
@@ -520,12 +533,18 @@ export async function requestFolderMove(
   caller: RequestCaller,
   ctx?: Ctx,
 ): Promise<MovePreviewResult | MoveFolderNoOpResult> {
+  let snapshot: MovePreviewSnapshot | undefined;
   const step1 = await moveFolder(
     env,
     user,
     input.id,
     { parentId: input.parentId },
-    { interactive: false },
+    {
+      interactive: false,
+      onSnapshot: (s) => {
+        snapshot = s;
+      },
+    },
     ctx,
   );
   if (!("preview" in step1)) {
@@ -538,14 +557,21 @@ export async function requestFolderMove(
   }
   const confirmToken = step1.confirmToken;
   if (!confirmToken) throw new Error("Missing confirm token on move preview");
+  if (!snapshot) throw new Error("Missing move preview snapshot");
 
   try {
-    const meta = await moveFolderMeta(env, input.id);
-    if (!meta) throw new ApiError("not_found", "Not found");
     const [accessChanges, fromLabel, toLabel] = await Promise.all([
       resolveConfirmTokenPeople(env, confirmToken),
-      folderLocationLabel(env, meta.spaceId, meta.parentId),
-      folderLocationLabel(env, meta.spaceId, input.parentId),
+      snapshot.sourceId === null
+        ? folderLocationLabel(env, snapshot.spaceId, null)
+        : Promise.resolve(
+            decodeFolderPathLabel(snapshot.sourcePath, snapshot.sourceId),
+          ),
+      snapshot.destId === null
+        ? folderLocationLabel(env, snapshot.spaceId, null)
+        : Promise.resolve(
+            decodeFolderPathLabel(snapshot.destPath, snapshot.destId),
+          ),
     ]);
 
     if (!input.askArtifactId) {
@@ -557,7 +583,7 @@ export async function requestFolderMove(
         item: {
           kind: "folder",
           id: input.id,
-          label: meta.name,
+          label: snapshot.itemLabel,
           from: fromLabel,
           to: toLabel,
         },
@@ -574,11 +600,11 @@ export async function requestFolderMove(
       caller,
       askArtifactId: input.askArtifactId,
       explicitAskArtifact: true,
-      itemSpaceId: meta.spaceId,
+      itemSpaceId: snapshot.spaceId,
       action: "folder.move",
       itemId: input.id,
       destinationId: input.parentId,
-      itemLabel: meta.name,
+      itemLabel: snapshot.itemLabel,
       fromLabel,
       toLabel,
       preview: step1,
@@ -592,7 +618,7 @@ export async function requestFolderMove(
       item: {
         kind: "folder",
         id: input.id,
-        label: meta.name,
+        label: snapshot.itemLabel,
         from: fromLabel,
         to: toLabel,
       },
@@ -655,8 +681,17 @@ export async function folderMoveDecision(
     return {
       mode: "cancel",
       run: async () => {
-        await markFolderMoveConfirmStatus(env, row.id, "cancelled");
-        await discardConfirmTokenEffect(env, row.confirmToken).catch(() => {});
+        const cancelled = await cancelFolderMoveConfirm(
+          env,
+          row.id,
+          row.confirmToken,
+        );
+        if (!cancelled) {
+          throw new ApiError(
+            "conflict",
+            "This move confirmation is no longer pending.",
+          );
+        }
         return { cancelled: true };
       },
     };
@@ -721,14 +756,33 @@ export async function folderMoveDecision(
   return {
     mode: "confirm",
     run: async () => {
-      if (row.action === "artifact.move_folder") {
+      try {
+        if (row.action === "artifact.move_folder") {
+          const moved = await withAccessCache(() =>
+            moveArtifactFolder(
+              env,
+              user,
+              row.itemId,
+              { folderId: row.destinationId, confirmToken: row.confirmToken },
+              { interactive, confirmBindingId: row.id },
+              ctx,
+            ),
+          );
+          if ("preview" in moved) {
+            throw new ApiError(
+              "preview_stale",
+              "Access changed since the preview. Review the updated preview and try again.",
+            );
+          }
+          return { kind: "artifact", artifact: moved };
+        }
         const moved = await withAccessCache(() =>
-          moveArtifactFolder(
+          moveFolder(
             env,
             user,
             row.itemId,
-            { folderId: row.destinationId, confirmToken: row.confirmToken },
-            { interactive },
+            { parentId: row.destinationId, confirmToken: row.confirmToken },
+            { interactive, confirmBindingId: row.id },
             ctx,
           ),
         );
@@ -738,27 +792,27 @@ export async function folderMoveDecision(
             "Access changed since the preview. Review the updated preview and try again.",
           );
         }
-        await markFolderMoveConfirmStatus(env, row.id, "confirmed");
-        return { kind: "artifact", artifact: moved };
+        return { kind: "folder", folder: toFolder(moved) };
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "preview_stale") {
+          const latest = await findFolderMoveConfirmByCard(
+            env,
+            artifactId,
+            threadId,
+            commentId,
+            row.id,
+          );
+          if (latest && latest.status !== "pending") {
+            throw new ApiError(
+              "conflict",
+              latest.status === "confirmed"
+                ? "This move has already been completed."
+                : "This move confirmation is no longer pending.",
+            );
+          }
+        }
+        throw err;
       }
-      const moved = await withAccessCache(() =>
-        moveFolder(
-          env,
-          user,
-          row.itemId,
-          { parentId: row.destinationId, confirmToken: row.confirmToken },
-          { interactive },
-          ctx,
-        ),
-      );
-      if ("preview" in moved) {
-        throw new ApiError(
-          "preview_stale",
-          "Access changed since the preview. Review the updated preview and try again.",
-        );
-      }
-      await markFolderMoveConfirmStatus(env, row.id, "confirmed");
-      return { kind: "folder", folder: toFolder(moved) };
     },
   };
 }

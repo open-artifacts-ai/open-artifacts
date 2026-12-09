@@ -122,6 +122,43 @@ export async function setCommentReactionInStore<T>(
 }
 
 /**
+ * Atomically validates and locks an ask comment in the artifact's DO (consuming
+ * its minute rate-limit slot and checking open/unedited state), runs
+ * `beforeCommit`, and releases the lock if `beforeCommit` throws. Returns the
+ * acquired `lockId` so the subsequent `commentsAnswer` commits under it.
+ */
+export async function reserveAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    optionId: string;
+    rate: string;
+    canDecide: boolean;
+    requireUnedited: boolean;
+  },
+  beforeCommit: () => Promise<void>,
+): Promise<string> {
+  const { lockId } = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsAnswerReserve(a),
+  );
+  let committed = false;
+  try {
+    await beforeCommit();
+    committed = true;
+    return lockId;
+  } finally {
+    if (!committed) {
+      await runtimeStub(env, artifactId)
+        .commentsAnswerRelease({ commentId: a.commentId, lockId })
+        .catch(() => {});
+    }
+  }
+}
+
+/**
  * Loads ask option labels for audit events, skipping sealed pages (Memory, #1218)
  * so a sealed page's thread is never fetched and no option label is ever emitted.
  */

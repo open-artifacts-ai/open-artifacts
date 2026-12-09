@@ -53,6 +53,7 @@ import {
   readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  reserveAskAnswerLock,
   setThreadStatus,
   storeCall,
 } from "../page-reads/index.js";
@@ -1008,8 +1009,10 @@ const FOLDER_MOVE_CONFIRM_PREFIX = "confirm_folder_move_";
 
 /**
  * #1499: hydrates private recipient & folder-path preview text on bound folder
- * move Ask cards strictly for the requesting actor. Other readers, guests, and
- * edited cards never receive recipient PII or destination paths.
+ * move Ask cards strictly for the requesting actor's interactive browser
+ * session (`viewer.interactive === true && viewer.agent === undefined`).
+ * MCP callers, PAT/OAuth token callers, other readers, guests, and edited
+ * cards never receive recipient PII or destination paths.
  */
 async function withFolderMovePreview(
   env: Env,
@@ -1017,7 +1020,13 @@ async function withFolderMovePreview(
   stored: StoredComment[],
   views: Comment[],
 ): Promise<void> {
-  if (viewer.userId === null || viewer.guest === true) return;
+  if (
+    viewer.userId === null ||
+    viewer.interactive !== true ||
+    viewer.agent !== undefined ||
+    viewer.guest === true
+  )
+    return;
   const ids: string[] = [];
   for (let i = 0; i < stored.length; i++) {
     const c = stored[i];
@@ -4004,22 +4013,21 @@ export async function answerAsk(
   reason?: string,
   /**
    * Optional hook for server-action Ask cards (e.g., folder move confirmation):
-   * runs after verifying the card is open, active, decider-owned, and valid for
-   * `pick`, and BEFORE persisting or announcing the answer in the DO.
+   * reserves an exclusive DO lock + consumes the minute rate limit + checks
+   * unedited/open state BEFORE running `run`, then records the answer in the DO
+   * under that lock (releasing the lock if `run` fails).
    */
-  beforeCommit?: (info: { editedAt: string | null }) => Promise<void>,
+  beforeCommit?: {
+    requireUnedited: boolean;
+    run: () => Promise<void>;
+  },
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, status, author, held, editedAt } = await storedAsk(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-  );
+  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
   // #2577: an ask held for this person's agents is not theirs to answer blind:
   // their agent or token reads a placeholder, so it cannot pick on it.
   if (
@@ -4037,25 +4045,31 @@ export async function answerAsk(
       "A newer ask replaced this one: pick on that",
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
+  let lockId: string | undefined;
+  let expectedEditedAt: string | null | undefined;
   if (beforeCommit) {
-    if (status === "resolved")
-      throw new ApiError("conflict", "This ask is closed");
     if (ownWords !== undefined || !ask.options.some((o) => o.id === optionId))
       throw new ApiError("bad_request", "Unknown option");
-    const decider = deciderOf(ask, author);
-    if (who.kind !== "user" || who.id !== decider)
-      throw new ApiError("forbidden", "Only the people asked can answer");
-    if (!caps.canDecide)
-      throw new ApiError(
-        "not_decider",
-        "You can no longer decide this: you cannot edit the page",
-      );
-    if (who.typed !== true || who.agent)
+    if (who.kind !== "user" || who.typed !== true || who.agent)
       throw new ApiError(
         "conflict",
         "The original move confirmation card requires your direct approval.",
       );
-    await beforeCommit({ editedAt: editedAt ?? null });
+    lockId = await reserveAskAnswerLock(
+      env,
+      artifactId,
+      {
+        threadId,
+        commentId,
+        by: actorOf(who),
+        optionId,
+        rate: rateKeyOf(who),
+        canDecide: caps.canDecide,
+        requireUnedited: beforeCommit.requireUnedited,
+      },
+      beforeCommit.run,
+    );
+    expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
   }
   const {
     comment: c,
@@ -4072,6 +4086,8 @@ export async function answerAsk(
         : {}),
       ...(ownWords !== undefined ? { ownWords } : {}),
       rate: rateKeyOf(who),
+      ...(lockId ? { counted: true, lockId } : {}),
+      ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
       ...(reason ? { reason } : {}),
       canDecide: caps.canDecide,
       guest: caps.guest,

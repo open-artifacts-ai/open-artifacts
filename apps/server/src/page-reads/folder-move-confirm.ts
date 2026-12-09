@@ -237,6 +237,33 @@ export async function resolveConfirmTokenPeople(
   return { gained, roleChanges, lost };
 }
 
+const pathDecoder = new TextDecoder();
+
+/**
+ * Decodes a bound `folderPathFingerprint` (`id:parent_id:hex(name)/...`) into
+ * a human-readable `"Parent / Child"` breadcrumb directly from the exact
+ * snapshot hashed into `confirmToken`, eliminating post-token rename TOCTOU.
+ */
+export function decodeFolderPathLabel(
+  fingerprint: string,
+  fallbackId: string,
+): string {
+  if (!fingerprint) return fallbackId;
+  const names: string[] = [];
+  for (const seg of fingerprint.split("/")) {
+    const lastColon = seg.lastIndexOf(":");
+    if (lastColon < 0) return fallbackId;
+    const hex = seg.slice(lastColon + 1);
+    if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return fallbackId;
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    names.push(pathDecoder.decode(bytes));
+  }
+  return names.length ? names.join(" / ") : fallbackId;
+}
+
 /**
  * Resolves a human-readable location label for an already-authorized folder
  * (or space root when `folderId` is null).
@@ -268,58 +295,6 @@ export async function folderLocationLabel(
     .all<{ name: string }>();
   if (!results.length) return folderId;
   return results.map((r) => r.name).join(" / ");
-}
-
-/**
- * Reads the already-authorized artifact's title, spaceId, and current folderId
- * for building the move confirmation card.
- */
-export async function moveArtifactMeta(
-  env: Env,
-  artifactId: string,
-): Promise<{
-  id: string;
-  title: string;
-  spaceId: string;
-  folderId: string | null;
-} | null> {
-  // page-read-ok: metadata of an artifact already authorized by Step 1 move preview
-  return env.DB.prepare(
-    "select id, title, space_id as spaceId, folder_id as folderId from artifacts where id = ?",
-  )
-    .bind(artifactId)
-    .first<{
-      id: string;
-      title: string;
-      spaceId: string;
-      folderId: string | null;
-    }>();
-}
-
-/**
- * Reads the already-authorized folder's name, spaceId, and current parentId
- * for building the move confirmation card.
- */
-export async function moveFolderMeta(
-  env: Env,
-  folderId: string,
-): Promise<{
-  id: string;
-  name: string;
-  spaceId: string;
-  parentId: string | null;
-} | null> {
-  // page-read-ok: metadata of a folder already authorized by Step 1 move preview
-  return env.DB.prepare(
-    "select id, name, space_id as spaceId, parent_id as parentId from folders where id = ?",
-  )
-    .bind(folderId)
-    .first<{
-      id: string;
-      name: string;
-      spaceId: string;
-      parentId: string | null;
-    }>();
 }
 
 /** Discards stored `confirm_effects` rows for `confirmToken` (no-op if invalid). */
@@ -412,12 +387,44 @@ export async function markFolderMoveConfirmStatus(
   env: Env,
   id: string,
   status: "confirmed" | "cancelled",
-): Promise<void> {
-  await env.DB.prepare(
+): Promise<boolean> {
+  const res = await env.DB.prepare(
     "update folder_move_confirms set status = ? where id = ? and status = 'pending'",
   )
     .bind(status, id)
     .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * Atomically transitions a `pending` folder move confirmation binding to
+ * `cancelled` and discards its `confirm_effects` rows in the same D1 batch so
+ * a concurrent Confirm can neither execute nor race with a late Cancel.
+ * Returns `true` iff this call performed the `pending -> cancelled` transition.
+ */
+export async function cancelFolderMoveConfirm(
+  env: Env,
+  id: string,
+  confirmToken: string,
+): Promise<boolean> {
+  const parsed = await parseConfirmTokenId(env, confirmToken);
+  if (!parsed) return markFolderMoveConfirmStatus(env, id, "cancelled");
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "update folder_move_confirms set status = 'cancelled' where id = ? and status = 'pending'",
+    ).bind(id),
+    env.DB.prepare(
+      `delete from confirm_effects
+       where token_id = ?
+         and exists (select 1 from folder_move_confirms where id = ? and status = 'cancelled')`,
+    ).bind(parsed.tokenId, id),
+    env.DB.prepare(
+      `delete from confirm_effect_members
+       where token_id = ?
+         and exists (select 1 from folder_move_confirms where id = ? and status = 'cancelled')`,
+    ).bind(parsed.tokenId, id),
+  ]);
+  return (results[0]?.meta?.changes ?? 0) > 0;
 }
 
 /**

@@ -972,13 +972,11 @@ export function mountComments(app: AppType): void {
         { interactive: interactiveSession(c), assertion: raw.data.assertion },
         caps,
         raw.data.reason,
-        async ({ editedAt }) => {
-          if (commitFolderMove.mode === "confirm" && editedAt)
-            throw new ApiError(
-              "conflict",
-              "The original move confirmation card requires your direct approval.",
-            );
-          move = await commitFolderMove.run();
+        {
+          requireUnedited: commitFolderMove.mode === "confirm",
+          run: async () => {
+            move = await commitFolderMove.run();
+          },
         },
       );
       return c.json({ ...out, move });

@@ -16,6 +16,12 @@ import { getDb } from "../src/db/client.js";
 import { spaceMembers, spaces } from "../src/db/schema.js";
 import type { Env } from "../src/env.js";
 import {
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
+  markFolderMoveConfirmStatus,
+} from "../src/page-reads/index.js";
+import { runtimeStub } from "../src/runtime/do.js";
+import {
   formatMovePreviewBody,
   type MovePreviewResult,
 } from "../src/services/folder-move-confirm.js";
@@ -145,6 +151,33 @@ async function readAskCard(
   const comment = (
     listed.structuredContent as CommentList
   ).threads[0]?.comments.find((c) => c.id === commentId);
+  if (!comment?.ask) throw new Error("Missing ask card comment");
+  const confirmOpt = comment.ask.options.find(
+    (o) => o.label === "Confirm move",
+  );
+  const cancelOpt = comment.ask.options.find((o) => o.label === "Cancel move");
+  if (!confirmOpt || !cancelOpt) throw new Error("Missing move ask options");
+  return {
+    comment,
+    confirmOptionId: confirmOpt.id,
+    confirmAction: confirmOpt.action,
+    cancelOptionId: cancelOpt.id,
+    answerPath: R.commentAnswer(artifactId, threadId, commentId),
+  };
+}
+
+async function readAskCardBrowser(
+  cookie: string,
+  ref: MovePreviewResult["card"],
+) {
+  if (!ref) throw new Error("Expected confirmation ask card");
+  const { artifactId, threadId, commentId } = ref;
+  const res = await api(app, R.comments(artifactId), cookie, {}, ON);
+  expect(res.status).toBe(200);
+  const list = (await res.json()) as CommentList;
+  const comment = list.threads
+    .find((t) => t.id === threadId)
+    ?.comments.find((c) => c.id === commentId);
   if (!comment?.ask) throw new Error("Missing ask card comment");
   const confirmOpt = comment.ask.options.find(
     (o) => o.label === "Confirm move",
@@ -292,9 +325,15 @@ describe("MCP move_artifact_folder into an unshared folder", () => {
     // Raw confirmToken is never leaked into tool output.
     expect(JSON.stringify(res)).not.toContain("confirmToken");
 
-    const card = await readAskCard(c, res.card);
+    const card = await readAskCardBrowser(owner.cookie, res.card);
     expect(card.comment.body).toContain("No new people will gain access.");
     expect(card.confirmAction).toBeUndefined();
+    // MCP list_comments under the requester's own account sees ONLY the redacted placeholder!
+    const mcpCard = await readAskCard(c, res.card);
+    expect(mcpCard.comment.body).toContain(
+      "visible only to the requesting user",
+    );
+    expect(mcpCard.comment.body).not.toContain(dest.name);
 
     // Artifact has NOT moved before confirmation.
     expect(
@@ -519,7 +558,7 @@ describe("MCP move_artifact_folder into a shared folder and stale preview protec
       },
     ]);
 
-    const card = await readAskCard(c, res.card);
+    const card = await readAskCardBrowser(owner.cookie, res.card);
     expect(card.confirmAction).toBe("share");
     expect(card.comment.body).toContain("New people gaining access (2):");
     expect(card.comment.body).toContain(
@@ -565,7 +604,7 @@ describe("MCP move_artifact_folder into a shared folder and stale preview protec
     expect(prev2.isError, textOf(prev2)).toBeFalsy();
     const res2 = prev2.structuredContent as MovePreviewResult;
     expect(res2.accessChanges.gained.map((g) => g.email)).toContain(bob.email);
-    const card2 = await readAskCard(c, res2.card);
+    const card2 = await readAskCardBrowser(owner.cookie, res2.card);
     expect(card2.comment.body).toContain(bob.email);
 
     const okConfirm = await answerCard(
@@ -599,7 +638,7 @@ describe("MCP move_artifact_folder into a shared folder and stale preview protec
     expect(outRes.accessChanges.lost.map((l) => l.email).sort()).toEqual(
       [alice.email, bob.email, pendingEmail].sort(),
     );
-    const outCard = await readAskCard(c, outRes.card);
+    const outCard = await readAskCardBrowser(owner.cookie, outRes.card);
     expect(outCard.comment.body).toContain("No new people will gain access.");
     expect(outCard.comment.body).toContain("People losing access (3):");
     expect(outCard.comment.body).toContain(alice.email);
@@ -658,7 +697,7 @@ describe("MCP move_folder symmetry and comments-off askArtifactId handling", () 
     const withCardRes = withCard.structuredContent as MovePreviewResult;
     expect(withCardRes.card?.artifactId).toBe(statusPage.id);
 
-    const card = await readAskCard(c, withCardRes.card);
+    const card = await readAskCardBrowser(owner.cookie, withCardRes.card);
     expect(card.comment.body).toContain(
       `Alice Lovelace (${alice.email}) — viewer`,
     );
@@ -1044,14 +1083,33 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(res.card).toBeTruthy();
     if (!res.card) throw new Error("Missing card");
 
-    // Requesting actor sees full recipient names/emails/roles & destination path on the Ask card.
+    // Requesting actor's MCP agent (same account) NEVER sees preview_body / preview_question PII or paths!
     const ownerCard = await readAskCard(cOwner, res.card);
-    expect(ownerCard.comment.body).toContain(alice.email);
-    expect(ownerCard.comment.body).toContain(externalEmail);
-    expect(ownerCard.comment.body).toContain(secretFolder.name);
-    expect(ownerCard.comment.ask?.question).toContain(secretFolder.name);
+    expect(ownerCard.comment.body).toContain(
+      "visible only to the requesting user",
+    );
+    expect(ownerCard.comment.body).not.toContain(alice.email);
+    expect(ownerCard.comment.body).not.toContain("Alice Lovelace");
+    expect(ownerCard.comment.body).not.toContain(externalEmail);
+    expect(ownerCard.comment.body).not.toContain(secretFolder.name);
+    expect(ownerCard.comment.ask?.question).toBe("Confirm this folder move?");
 
-    // Requesting actor's interactive browser REST read also sees the full preview.
+    // Requesting actor's PAT REST read ALSO sees only the redacted placeholder (non-interactive)!
+    const ownerPatRest = await api(
+      app,
+      R.comments(sharedPage.id),
+      ownerPat,
+      {},
+      ON,
+    );
+    expect(ownerPatRest.status).toBe(200);
+    const ownerPatRestText = await ownerPatRest.text();
+    expect(ownerPatRestText).not.toContain(alice.email);
+    expect(ownerPatRestText).not.toContain(externalEmail);
+    expect(ownerPatRestText).not.toContain(secretFolder.name);
+    expect(ownerPatRestText).toContain("visible only to the requesting user");
+
+    // Requesting actor's interactive browser REST read DOES see the full preview.
     const ownerRest = await api(
       app,
       R.comments(sharedPage.id),
@@ -1067,6 +1125,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(ownerRestComment?.body).toContain(alice.email);
     expect(ownerRestComment?.body).toContain(externalEmail);
     expect(ownerRestComment?.body).toContain(secretFolder.name);
+    expect(ownerRestComment?.ask?.question).toContain(secretFolder.name);
 
     // Another reader (editor) reading via REST or MCP BEFORE confirmation sees ZERO PII or paths!
     const editorRest = await api(
@@ -1392,5 +1451,344 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(row1).toBeNull();
     expect(row2).toBeTruthy();
     expect(row3).toBeTruthy();
+  });
+
+  it("binds full sourcePath so renaming a source-only ancestor invalidates confirmation for both move_artifact_folder and move_folder", async () => {
+    const srcGrand = await makeFolderApi(owner.cookie, {
+      name: `SrcGrand-${tag}`,
+    });
+    const srcParent = await makeFolderApi(owner.cookie, {
+      name: `SrcParent-${tag}`,
+      parentId: srcGrand.id,
+    });
+    const destSpecial = await makeFolderApi(owner.cookie, {
+      name: `Dest — Café 🚀 ${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `SourceAncPage-${tag}`,
+      folderId: srcParent.id,
+    });
+    const childFolder = await makeFolderApi(owner.cookie, {
+      name: `SourceAncFolder-${tag}`,
+      parentId: srcParent.id,
+    });
+    const hostPage = await makePageApi(owner.cookie, {
+      title: `SourceAncHost-${tag}`,
+    });
+
+    const c = await connectClient(ownerPat);
+
+    // 1. Artifact move: card displays exact bound source & special-char destination path.
+    const artPrev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: destSpecial.id,
+    });
+    expect(artPrev.isError, textOf(artPrev)).toBeFalsy();
+    const artRes = artPrev.structuredContent as MovePreviewResult;
+    expect(artRes.item.from).toBe(`${srcGrand.name} / ${srcParent.name}`);
+    expect(artRes.item.to).toBe(destSpecial.name);
+    const artCard = await readAskCardBrowser(owner.cookie, artRes.card);
+    expect(artCard.comment.body).toContain(
+      `${srcGrand.name} / ${srcParent.name}`,
+    );
+    expect(artCard.comment.body).toContain(destSpecial.name);
+
+    // 2. Folder move: card displays exact bound source & destination path.
+    const fldPrev = await tool(c, "move_folder", {
+      id: childFolder.id,
+      parentId: destSpecial.id,
+      askArtifactId: hostPage.id,
+    });
+    expect(fldPrev.isError, textOf(fldPrev)).toBeFalsy();
+    const fldRes = fldPrev.structuredContent as MovePreviewResult;
+    expect(fldRes.item.from).toBe(`${srcGrand.name} / ${srcParent.name}`);
+    expect(fldRes.item.to).toBe(destSpecial.name);
+    const fldCard = await readAskCardBrowser(owner.cookie, fldRes.card);
+    expect(fldCard.comment.body).toContain(
+      `${srcGrand.name} / ${srcParent.name}`,
+    );
+
+    // Rename ONLY the source grandparent (IDs and access are completely unchanged!).
+    const ren = await api(
+      app,
+      R.folder(srcGrand.id),
+      owner.cookie,
+      { method: "PATCH", body: { name: `SrcGrandRenamed-${tag}` } },
+      ON,
+    );
+    expect(ren.status).toBe(200);
+
+    // Confirming the artifact move MUST fail with 409 preview_stale and leave no answer.
+    const staleArt = await answerCard(
+      artCard.answerPath,
+      artCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleArt.status).toBe(409);
+    expect((await errOf(staleArt)).code).toBe("preview_stale");
+    expect(
+      (await readAskCardBrowser(owner.cookie, artRes.card)).comment.ask?.answer,
+    ).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBe(srcParent.id);
+
+    // Confirming the folder move MUST ALSO fail with 409 preview_stale and leave no answer.
+    const staleFld = await answerCard(
+      fldCard.answerPath,
+      fldCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleFld.status).toBe(409);
+    expect((await errOf(staleFld)).code).toBe("preview_stale");
+    expect(
+      (await readAskCardBrowser(owner.cookie, fldRes.card)).comment.ask?.answer,
+    ).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select parent_id from folders where id = ?")
+          .bind(childFolder.id)
+          .first<{ parent_id: string | null }>()
+      )?.parent_id,
+    ).toBe(srcParent.id);
+
+    // Unit check: decodeFolderPathLabel decodes slash/unicode hex names losslessly.
+    const encoded = new TextEncoder().encode("Q1 / Café 🚀");
+    const hex = [...encoded]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+    expect(decodeFolderPathLabel(`id1::412F42/id2:id1:${hex}`, "fb")).toBe(
+      "A/B / Q1 / Café 🚀",
+    );
+  });
+
+  it("fails closed on CAS status update so a late Cancel after Confirm never succeeds or records Cancel move", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `RaceDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `RacePage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    if (!res.card) throw new Error("Missing card");
+    const card = await readAskCardBrowser(owner.cookie, res.card);
+
+    // Fire Confirm and Cancel concurrently.
+    const [rConfirm, rCancel] = await Promise.all([
+      answerCard(card.answerPath, card.confirmOptionId, owner.cookie),
+      answerCard(card.answerPath, card.cancelOptionId, owner.cookie),
+    ]);
+
+    // Exactly one wins (200) and the loser fails closed (409 conflict).
+    const statuses = [rConfirm.status, rCancel.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const finalCard = await readAskCardBrowser(owner.cookie, res.card);
+    const dbRow = await env.DB.prepare(
+      "select id, status, confirm_token as confirmToken from folder_move_confirms where comment_id = ?",
+    )
+      .bind(res.card.commentId)
+      .first<{ id: string; status: string; confirmToken: string }>();
+    expect(dbRow).toBeTruthy();
+    if (!dbRow) throw new Error("Missing binding row");
+
+    if (rConfirm.status === 200) {
+      expect(dbRow.status).toBe("confirmed");
+      expect(finalCard.comment.ask?.answer?.optionId).toBe(
+        card.confirmOptionId,
+      );
+      expect(
+        (
+          await env.DB.prepare("select folder_id from artifacts where id = ?")
+            .bind(page.id)
+            .first<{ folder_id: string | null }>()
+        )?.folder_id,
+      ).toBe(dest.id);
+    } else {
+      expect(dbRow.status).toBe("cancelled");
+      expect(finalCard.comment.ask?.answer?.optionId).toBe(card.cancelOptionId);
+      expect(
+        (
+          await env.DB.prepare("select folder_id from artifacts where id = ?")
+            .bind(page.id)
+            .first<{ folder_id: string | null }>()
+        )?.folder_id,
+      ).toBeNull();
+    }
+
+    // Direct CAS verification: late status transitions on an already-resolved row return false.
+    expect(await markFolderMoveConfirmStatus(env, dbRow.id, "cancelled")).toBe(
+      false,
+    );
+    expect(
+      await cancelFolderMoveConfirm(env, dbRow.id, dbRow.confirmToken),
+    ).toBe(false);
+
+    // Even a sequential late Cancel after a completed Confirm returns 409 and preserves Confirm move!
+    const page2 = await makePageApi(owner.cookie, {
+      title: `RacePage2-${tag}`,
+    });
+    const prev2 = await tool(c, "move_artifact_folder", {
+      id: page2.id,
+      folderId: dest.id,
+    });
+    expect(prev2.isError, textOf(prev2)).toBeFalsy();
+    const res2 = prev2.structuredContent as MovePreviewResult;
+    if (!res2.card) throw new Error("Missing card 2");
+    const card2 = await readAskCardBrowser(owner.cookie, res2.card);
+
+    const okConfirm = await answerCard(
+      card2.answerPath,
+      card2.confirmOptionId,
+      owner.cookie,
+    );
+    expect(okConfirm.status).toBe(200);
+
+    const lateCancel = await answerCard(
+      card2.answerPath,
+      card2.cancelOptionId,
+      owner.cookie,
+    );
+    expect(lateCancel.status).toBe(409);
+    expect((await errOf(lateCancel)).code).toBe("conflict");
+
+    const card2After = await readAskCardBrowser(owner.cookie, res2.card);
+    expect(card2After.comment.ask?.answer?.optionId).toBe(
+      card2.confirmOptionId,
+    );
+  });
+
+  it("checks rate limit and acquires exclusive DO lock BEFORE committing move, blocking mid-commit edits and withdrawals", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `LockDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `LockPage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    if (!res.card) throw new Error("Missing card");
+    const card = await readAskCardBrowser(owner.cookie, res.card);
+
+    // 1. While the DO reservation lock is held, concurrent edit_comment, withdraw_ask,
+    //    and resolve_comment MUST all be rejected with 409 conflict!
+    const doStub = runtimeStub(env, page.id);
+    const { lockId } = await doStub.commentsAnswerReserve({
+      threadId: res.card.threadId,
+      commentId: res.card.commentId,
+      by: { kind: "user", ref: owner.userId, typed: true },
+      optionId: card.confirmOptionId,
+      rate: `u:${owner.userId}`,
+      canDecide: true,
+      requireUnedited: true,
+    });
+    try {
+      const editWhileLocked = await tool(c, "edit_comment", {
+        id: page.id,
+        threadId: res.card.threadId,
+        commentId: res.card.commentId,
+        body: "Attempted mid-commit edit",
+      });
+      expect(editWhileLocked.isError).toBe(true);
+      expect(textOf(editWhileLocked)).toMatch(/conflict|being confirmed/i);
+
+      const withdrawWhileLocked = await api(
+        app,
+        R.commentWithdraw(page.id, res.card.threadId, res.card.commentId),
+        owner.cookie,
+        { method: "POST", body: {} },
+        ON,
+      );
+      expect(withdrawWhileLocked.status).toBe(409);
+
+      const resolveWhileLocked = await api(
+        app,
+        R.commentThread(page.id, res.card.threadId),
+        owner.cookie,
+        { method: "PATCH", body: { status: "resolved" } },
+        ON,
+      );
+      expect(resolveWhileLocked.status).toBe(409);
+
+      const concurrentConfirm = await answerCard(
+        card.answerPath,
+        card.confirmOptionId,
+        owner.cookie,
+      );
+      expect(concurrentConfirm.status).toBe(409);
+    } finally {
+      await doStub.commentsAnswerRelease({
+        commentId: res.card.commentId,
+        lockId,
+      });
+    }
+
+    // 2. Exhaust per-minute comment rate limit BEFORE confirming -> MUST reject 429
+    //    BEFORE moving the artifact or marking folder_move_confirms confirmed!
+    const ratePage = await makePageApi(owner.cookie, {
+      title: `RatePage-${tag}`,
+    });
+    const ratePrev = await tool(c, "move_artifact_folder", {
+      id: ratePage.id,
+      folderId: dest.id,
+    });
+    expect(ratePrev.isError, textOf(ratePrev)).toBeFalsy();
+    const rateRes = ratePrev.structuredContent as MovePreviewResult;
+    if (!rateRes.card) throw new Error("Missing rate card");
+    const rateCard = await readAskCardBrowser(owner.cookie, rateRes.card);
+
+    // Consume all remaining per-minute slots on ratePage's DO (COMMENTS_PER_MIN = 30).
+    const rateStub = runtimeStub(env, ratePage.id);
+    for (let i = 0; i < 29; i++) {
+      await rateStub.commentsTake(`u:${owner.userId}`);
+    }
+
+    const rateLimited = await answerCard(
+      rateCard.answerPath,
+      rateCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(rateLimited.status).toBe(429);
+    expect((await errOf(rateLimited)).code).toBe("rate_limited");
+
+    // Artifact did NOT move, binding is STILL pending, and card has NO recorded answer.
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(ratePage.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(rateRes.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("pending");
+    expect(
+      (await readAskCardBrowser(owner.cookie, rateRes.card)).comment.ask
+        ?.answer,
+    ).toBeUndefined();
   });
 });

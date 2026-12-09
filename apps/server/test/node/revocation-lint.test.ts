@@ -255,6 +255,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
   "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
     "updates folder move confirmation card status, not access",
+  "page-reads/folder-move-confirm.ts:cancelFolderMoveConfirm":
+    "updates folder move confirmation card status on cancel, not access",
 };
 
 /** Exempt from the scan: the primitives themselves. */

@@ -66,6 +66,7 @@ import {
   type ThumbResult,
 } from "../services/thumbs.js";
 import {
+  acquireAnswerLock,
   addHeld,
   addParticipants,
   addPick,
@@ -94,6 +95,8 @@ import {
   insertComment,
   insertExtras,
   insertThread,
+  isAnswerLocked,
+  isThreadAnswerLocked,
   type LatestActivity,
   latestActivity,
   listThreads,
@@ -110,6 +113,7 @@ import {
   refundEmail,
   refundThreadReply,
   refundThreadReplyCount,
+  releaseAnswerLock,
   releaseHeld,
   releaseHeldTargets,
   replyCount,
@@ -2704,6 +2708,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.checkBody(a.body, a.allowEmpty);
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate);
+      if (
+        a.extras?.ask?.replaces &&
+        isAnswerLocked(this.sql, a.extras.ask.replaces, this.now())
+      )
+        fail("conflict", "This card is currently being confirmed.");
       const t = insertThread(this.sql, this.iso(), a);
       if (a.participants) addParticipants(this.sql, t.id, a.participants);
       return t;
@@ -2736,6 +2745,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "conflict",
           "This thread is resolved, so an ask on it could not be answered. Reopen it with resolve_comment { resolved: false }, or ask in a new thread.",
         );
+      if (
+        a.extras?.ask?.replaces &&
+        isAnswerLocked(this.sql, a.extras.ask.replaces, this.now())
+      )
+        fail("conflict", "This card is currently being confirmed.");
       this.countComment(a.rate);
       const now = this.iso();
       let extras = a.extras;
@@ -2776,6 +2790,67 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /**
+   * Atomically validates an ask card for a server-action confirmation, consumes
+   * the caller's minute rate-limit slot, and acquires a durable exclusive lock
+   * in DO SQLite so concurrent edits, withdrawals, resolves, deletes, or
+   * conflicting answers cannot race with the external D1 commit.
+   */
+  commentsAnswerReserve(a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    optionId: string;
+    rate: string;
+    canDecide: boolean;
+    requireUnedited: boolean;
+  }): { lockId: string; editedAt: string | null } {
+    this.ensureSchema();
+    return this.ctx.storage.transactionSync(() => {
+      this.countComment(a.rate, false);
+      const r = askRow(this.sql, a.threadId, a.commentId);
+      if (!r) fail("not_found", "Not found");
+      const decider = r.ask.decider ?? r.author;
+      const isDecider = a.by.kind === "user" && a.by.ref === decider;
+      if (!isDecider) fail("forbidden", "Only the people asked can answer");
+      if (r.status === "resolved") fail("conflict", "This ask is closed");
+      if (r.ask.replacedBy)
+        fail("replaced", "A newer ask replaced this one: pick on that");
+      if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (r.ask.shape === "signoff")
+        fail("bad_request", "Signoff asks do not support server actions");
+      if (!r.ask.options.some((o) => o.id === a.optionId))
+        fail("bad_request", "Unknown option");
+      if (!a.canDecide)
+        fail(
+          "not_decider",
+          "You can no longer decide this: you cannot edit the page",
+        );
+      if (a.requireUnedited && r.editedAt !== null)
+        fail(
+          "conflict",
+          "The original move confirmation card requires your direct approval.",
+        );
+      const lockId = acquireAnswerLock(
+        this.sql,
+        a.threadId,
+        a.commentId,
+        this.now(),
+      );
+      if (!lockId)
+        fail("conflict", "This confirmation is already in progress.");
+      return { lockId, editedAt: r.editedAt };
+    });
+  }
+
+  /** Releases a confirmation reservation lock when the pre-commit action fails. */
+  commentsAnswerRelease(a: { commentId: string; lockId: string }): void {
+    this.ensureSchema();
+    this.ctx.storage.transactionSync(() => {
+      releaseAnswerLock(this.sql, a.commentId, a.lockId);
+    });
+  }
+
+  /**
    * Answers an ask (#1535). Not found without one; forbidden unless the caller
    * is an addressee (the person, or the member whose agent was asked); conflict
    * once the thread is resolved (the ask is closed); bad_request for an
@@ -2792,6 +2867,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     reason?: string;
     addToAnswer?: string;
     rate: string;
+    /** True when `commentsAnswerReserve` already counted this call's minute limit. */
+    counted?: boolean;
+    /** Reservation lock token returned by `commentsAnswerReserve`. */
+    lockId?: string;
+    /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
+    expectedEditedAt?: string | null;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
     /** #2381: the caller may edit the page (a decider must still). */
@@ -2804,9 +2885,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
     decided: boolean;
   }> {
     const out = await this.wordMutation(() => {
-      this.countComment(a.rate, false);
+      if (!a.counted) this.countComment(a.rate, false);
+      if (isAnswerLocked(this.sql, a.commentId, this.now(), a.lockId))
+        fail("conflict", "This confirmation is already in progress.");
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
+      if (a.expectedEditedAt !== undefined && r.editedAt !== a.expectedEditedAt)
+        fail(
+          "conflict",
+          "The original move confirmation card requires your direct approval.",
+        );
       const author = r.author;
       const decider = r.ask.decider ?? author;
       const isDecider = a.by.kind === "user" && a.by.ref === decider;
@@ -2989,6 +3077,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           });
       }
       if (!unchanged) touchThread(this.sql, a.threadId, now);
+      if (a.lockId) releaseAnswerLock(this.sql, a.commentId, a.lockId);
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,
@@ -3009,6 +3098,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
   ): Promise<StoredComment> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
+      if (isAnswerLocked(this.sql, a.commentId, this.now()))
+        fail("conflict", "This card is currently being confirmed.");
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
       const ask = r.ask;
@@ -3075,6 +3166,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }): Promise<StoredComment> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
+      if (isAnswerLocked(this.sql, a.commentId, this.now()))
+        fail("conflict", "This card is currently being confirmed.");
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
       if (a.by.kind !== "user" || a.by.ref !== r.author)
@@ -3119,6 +3212,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
+      if (isAnswerLocked(this.sql, a.commentId, this.now()))
+        fail("conflict", "This card is currently being confirmed.");
       let changed: boolean;
       try {
         changed = withdrawAsk(
@@ -3574,6 +3669,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const t = getThread(this.sql, a.threadId);
       if (!t) fail("not_found", "Not found");
       if (t.status === a.status) return t;
+      if (
+        a.status === "resolved" &&
+        isThreadAnswerLocked(this.sql, a.threadId, this.now())
+      )
+        fail("conflict", "This card is currently being confirmed.");
       changed = true;
       const now = this.iso();
       if (a.status === "resolved")
@@ -3615,6 +3715,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.checkBody(a.body);
     const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
+      if (isAnswerLocked(this.sql, a.commentId, this.now()))
+        fail("conflict", "This card is currently being confirmed.");
       const row = this.sql
         .exec<{
           author: string;
@@ -3721,6 +3823,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (!mine && !a.moderator)
         fail("forbidden", "Only the author or an editor can delete a comment");
       const root = rootId(this.sql, a.threadId) === a.commentId;
+      if (
+        root
+          ? isThreadAnswerLocked(this.sql, a.threadId, this.now())
+          : isAnswerLocked(this.sql, a.commentId, this.now())
+      )
+        fail("conflict", "This card is currently being confirmed.");
       if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
         const now = this.iso();
         this.sql.exec(
@@ -3935,6 +4043,8 @@ type RpcMethods =
   | "commentsAdd"
   | "commentsReply"
   | "commentsAnswer"
+  | "commentsAnswerReserve"
+  | "commentsAnswerRelease"
   | "commentsPass"
   | "commentsTakeBack"
   | "commentsWithdraw"

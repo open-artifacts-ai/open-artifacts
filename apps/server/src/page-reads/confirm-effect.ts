@@ -114,6 +114,7 @@ export type ConfirmOp =
       sourceId: string;
       destinationId: string;
       itemName: string;
+      sourcePath: string;
       destPath: string;
     }
   | {
@@ -131,6 +132,7 @@ export type ConfirmOp =
       destinationId: string;
       itemVersion: number;
       itemTitle: string;
+      sourcePath: string;
       destPath: string;
     };
 
@@ -182,6 +184,7 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.sourceId,
       op.destinationId,
       op.itemName,
+      op.sourcePath,
       op.destPath,
     ]);
   }
@@ -194,6 +197,7 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.destinationId,
       op.itemVersion,
       op.itemTitle,
+      op.sourcePath,
       op.destPath,
     ]);
   }
@@ -551,7 +555,6 @@ const WRAP_FOLDER_VECTORS = (
   ctePrefix: Frag,
   innerSql: string,
   planCtx: PlanSqlCtx,
-  extraUnionSql?: string,
 ): Frag =>
   q`${ctePrefix},
   fr1 as materialized (${raw(innerSql)}),
@@ -568,7 +571,7 @@ const WRAP_FOLDER_VECTORS = (
     json_object('d',d,'sr',sr,'r',r_b,'c',c_b,'lvl',lvl_b,'ulvl',ulvl_b,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'pm',${planCtx.planMode},'sus',${planCtx.suspended ? 1 : 0},'u',u) as before,
     json_object('d',d,'sr',sr,'r',r_a,'c',c_a,'lvl',lvl_a,'ulvl',ulvl_a,'tlvl',tlvl,'cap',cap,'sealed',sl,'pl',pl,'pm',${planCtx.planMode},'sus',${planCtx.suspended ? 1 : 0},'u',u) as after
     from fr3)
-  select principal, resource_kind, resource_id, before, after from fe where before <> after${extraUnionSql ? raw(` union all ${extraUnionSql}`) : raw("")}`;
+  select principal, resource_kind, resource_id, before, after from fe where before <> after`;
 
 /**
  * Compile-time exhaustive map of every `PolicyAction` (from `auth/policy.ts`).
@@ -733,7 +736,6 @@ const WRAP_PAGE_VECTORS = (
   ctePrefix: Frag,
   innerSql: string,
   planCtx: PlanSqlCtx,
-  extraUnionSql?: string,
 ): Frag =>
   q`${ctePrefix},
   ar1 as materialized (${raw(innerSql)}),
@@ -751,7 +753,7 @@ const WRAP_PAGE_VECTORS = (
     ${raw(PAGE_JSON_SIDE("r_b", "c_b", "lvl_b", "ulvl_b", planCtx))} as before,
     ${raw(PAGE_JSON_SIDE("r_a", "c_a", "lvl_a", "ulvl_a", planCtx))} as after
     from ar3)
-  select principal, resource_kind, resource_id, before, after from ae where before <> after${extraUnionSql ? raw(` union all ${extraUnionSql}`) : raw("")}`;
+  select principal, resource_kind, resource_id, before, after from ae where before <> after`;
 
 const SENDER_INSIDE_EXPR = (su: string, domainsJson: string) =>
   domainsJson === "[]"
@@ -1061,29 +1063,31 @@ export function folderMoveEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
-  const folderStateUnion = `select '__state' as principal, 'folder' as resource_kind, f.id as resource_id,
+  // Snapshot every folder and page inside the moved subtree under `account`
+  // (`principal = '__state'`) so any concurrent subfolder/page edit, rename,
+  // trash, restore, or addition between preview and commit invalidates the
+  // token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${folderId} as folder_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
     json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
     '1' as after
-    from cfg
-    join folder_paths fp on fp.ancestor_id = cfg.folder_id
-    join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id`;
-
-  const pageStateUnion = `select '__state' as principal, 'artifact' as resource_kind, a.id as resource_id,
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
     json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
     '1' as after
-    from cfg
-    join folder_paths fp on fp.ancestor_id = cfg.folder_id
-    join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
 
   return [
-    {
-      kind: "folder",
-      frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx, folderStateUnion),
-    },
-    {
-      kind: "artifact",
-      frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx, pageStateUnion),
-    },
+    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -1264,29 +1268,9 @@ export function folderMergeEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
-  const folderStateUnion = `select '__state' as principal, 'folder' as resource_kind, f.id as resource_id,
-    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
-    '1' as after
-    from cfg
-    join folder_paths fp on fp.ancestor_id = cfg.folder_id
-    join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id`;
-
-  const pageStateUnion = `select '__state' as principal, 'artifact' as resource_kind, a.id as resource_id,
-    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
-    '1' as after
-    from cfg
-    join folder_paths fp on fp.ancestor_id = cfg.folder_id
-    join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
-
   return [
-    {
-      kind: "folder",
-      frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx, folderStateUnion),
-    },
-    {
-      kind: "artifact",
-      frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx, pageStateUnion),
-    },
+    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }

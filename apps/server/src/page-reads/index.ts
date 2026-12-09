@@ -122,6 +122,7 @@ export { storeCall } from "./store-call.js";
 export {
   loadAuditAskThreads,
   readCommentThreads,
+  reserveAskAnswerLock,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,
@@ -170,19 +171,24 @@ export {
   type UndoMergeServiceResult,
   undoMergeFolder,
 } from "./folder-merge.js";
-export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  type MoveOpts,
+  type MovePreviewSnapshot,
+  moveArtifactFolder,
+  moveFolder,
+} from "./folder-move.js";
 export {
   type AccessChangePersonGain,
   type AccessChangePersonLoss,
   type AccessChangePersonRoleShift,
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
   discardConfirmTokenEffect,
   type FolderMoveAction,
   type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
   folderLocationLabel,
   markFolderMoveConfirmStatus,
-  moveArtifactMeta,
-  moveFolderMeta,
   type ResolvedAccessChanges,
   readActorMovePreviews,
   recordFolderMoveConfirm,
