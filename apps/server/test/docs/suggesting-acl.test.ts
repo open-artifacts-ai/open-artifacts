@@ -285,11 +285,20 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     expect((await sGuestViewer.hello).role).toBe("read");
     sGuestViewer.ws.close();
 
-    // Anonymous and embed callers are always read-only even on public docs.
+    // Anonymous, embed, and signed-in Viewers stay read-only even on public/team docs.
     const pub = await mkDoc({ visibility: "public" });
     const sAnon = await openSock(pub, null);
     expect((await sAnon.hello).role).toBe("read");
     sAnon.ws.close();
+
+    const sPubViewer = await openSock(pub, viewer.cookie);
+    expect((await sPubViewer.hello).role).toBe("read");
+    sPubViewer.ws.close();
+
+    const teamDoc = await mkDoc({ visibility: "team" });
+    const sTeamViewer = await openSock(teamDoc, viewer.cookie);
+    expect((await sTeamViewer.hello).role).toBe("read");
+    sTeamViewer.ws.close();
 
     const sEmbed = await openSock(pub, commenter.cookie, { "x-oa-embed": "1" });
     expect((await sEmbed.hello).role).toBe("read");

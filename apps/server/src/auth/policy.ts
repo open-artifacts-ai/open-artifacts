@@ -339,6 +339,24 @@ export const commenterPathOf = (
   ctx: Pick<CanCtx, "shareRole" | "commenterPath">,
 ): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
 
+/**
+ * #4142: Whether a signed-in non-guest caller holds an explicit Commenter grant
+ * (direct or folder `role: "commenter"`, never inherited public/team/space
+ * viewer comment access) that may submit tracked doc suggestions when comments
+ * are enabled on the doc and the suggesting flag is ON.
+ * `canCommentWrite` must be the result of `can(level, "comments.write", ctx)`.
+ */
+export function canSuggestAsCommenter(
+  user: Pick<Member, "role">,
+  ctx: Pick<CanCtx, "plan" | "shareRole" | "commenterPath">,
+  canCommentWrite: boolean,
+): boolean {
+  if (isGuestRole(user.role)) return false;
+  if (!canCommentWrite) return false;
+  if (ctx.plan === "viewOnly") return false;
+  return commenterPathOf(ctx);
+}
+
 /** A share role that adds comments for a guest (a "commenter" share). */
 export const isCommenterRole = (role: string): boolean => role === "commenter";
 

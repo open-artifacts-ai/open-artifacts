@@ -21,7 +21,12 @@ import {
   planRefusal,
   suspendedMember,
 } from "../auth/authz.js";
-import { can, capsReads, isGuestRole } from "../auth/policy.js";
+import {
+  can,
+  canSuggestAsCommenter,
+  capsReads,
+  isGuestRole,
+} from "../auth/policy.js";
 import { isViewOnly, planError } from "../billing/plan.js";
 import type { Contributor } from "../docs/versions.js";
 import type { Env } from "../env.js";
@@ -29,7 +34,12 @@ import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
-import { addThread, type CommentViewer, type CommentWho } from "./comments.js";
+import {
+  addThread,
+  type CommentViewer,
+  type CommentWho,
+  deleteComment,
+} from "./comments.js";
 import { docsNeedPaid, docsUnavailable } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
@@ -103,13 +113,14 @@ async function refusePlanLocked(
 /**
  * Authorizes `editDoc`:
  * - `suggest: true`: gated by Quonfig `docs.suggesting_and_ask_bar`, allows
- *   Owner, Editor, and non-guest Commenter (when comments are enabled).
- *   Viewers, capped guests, and commenters with comments disabled get 403.
+ *   Owner, Editor, and explicit non-guest Commenter (`role: "commenter"`,
+ *   never inherited public/team/space viewer comment access) when comments are
+ *   enabled. Viewers, capped guests, and commenters with comments disabled get 403.
  * - `suggest: false` / omitted: requires `publish` (Owner / Editor). When
- *   `docs.suggesting_and_ask_bar` is ON, Commenters get 403 telling them to
- *   pass `suggest: true`; Viewers and flag-off callers keep 404 unchanged.
+ *   `docs.suggesting_and_ask_bar` is ON, explicit Commenters get 403 telling
+ *   them to pass `suggest: true`; Viewers and flag-off callers keep 404 unchanged.
  */
-async function authorizeDocEdit(
+export async function authorizeDocEdit(
   env: Env,
   who: Caller,
   user: Member,
@@ -120,8 +131,11 @@ async function authorizeDocEdit(
   const access = await authorize(env, who, id, "view");
   const ctx = accessCtx(who, access);
   const canEdit = can(access.level, "publish", ctx);
-  const hasCommentWrite =
-    !isGuestRole(user.role) && can(access.level, "comments.write", ctx);
+  const isExplicitCommenter = canSuggestAsCommenter(
+    user,
+    ctx,
+    can(access.level, "comments.write", ctx),
+  );
 
   if (suggestMode) {
     const flags = await runtimeFlags(env, flagUserOf(who), exec, {
@@ -135,9 +149,9 @@ async function authorizeDocEdit(
       );
     }
     if (canEdit) return access;
-    if (hasCommentWrite && access.artifact.comments === 1) return access;
+    if (isExplicitCommenter && access.artifact.comments === 1) return access;
     await refusePlanLocked(env, who, user, id, access);
-    if (hasCommentWrite && access.artifact.comments !== 1) {
+    if (isExplicitCommenter && access.artifact.comments !== 1) {
       throw new ApiError(
         "forbidden",
         "Comments are off for this doc. Suggesting requires edit access or comments enabled.",
@@ -151,7 +165,7 @@ async function authorizeDocEdit(
 
   if (canEdit) return access;
   await refusePlanLocked(env, who, user, id, access);
-  if (hasCommentWrite && access.artifact.comments === 1) {
+  if (isExplicitCommenter && access.artifact.comments === 1) {
     const flags = await runtimeFlags(env, flagUserOf(who), exec, {
       allowStale: false,
     });
@@ -168,9 +182,9 @@ async function authorizeDocEdit(
 /**
  * Applies `body.ops` to doc `id`. Direct edits need publish access (Owner /
  * Editor); `suggest: true` (behind `docs.suggesting_and_ask_bar`) also allows
- * Commenters and writes tracked suggestion marks plus paired Comments sidebar
- * threads. Refused, nothing applied: not a doc, stale expectedVersion, flag
- * off, or any doc-ops error.
+ * explicit Commenters and writes tracked suggestion marks plus paired Comments
+ * sidebar threads. Refused, nothing applied: not a doc, stale expectedVersion,
+ * flag off, or any doc-ops error.
  */
 export async function editDoc(
   env: Env,
@@ -179,10 +193,13 @@ export async function editDoc(
   id: string,
   body: EditDocBody,
   exec?: Pick<ExecutionContext, "waitUntil">,
+  preauthorized?: Access,
 ): Promise<EditDocResult> {
   const who = callerOf(user);
   const suggestMode = body.suggest === true;
-  const access = await authorizeDocEdit(env, who, user, id, suggestMode, exec);
+  const access =
+    preauthorized ??
+    (await authorizeDocEdit(env, who, user, id, suggestMode, exec));
   const { artifact } = access;
   if (artifact.doc !== 1)
     throw new ApiError(
@@ -201,12 +218,10 @@ export async function editDoc(
       `Version ${artifact.currentVersion} is current. Read it with get_artifact and apply your change to it.`,
       { currentVersion: artifact.currentVersion },
     );
-  const rooms = env.DOC_ROOM;
-  if (!rooms)
-    throw new ApiError("storage_unavailable", "Doc rooms are unavailable");
+  const room = await docRoom(env, user, id, access);
   const by = contributorFor(user, agent);
   const authorName = agent?.name || user.name || user.email || undefined;
-  const r = await rooms.get(rooms.idFromName(id)).applyOps({
+  const r = await room.applyOps({
     ops: body.ops,
     by,
     ...(suggestMode
@@ -258,8 +273,9 @@ export async function editDoc(
       capped: capsReads(capOfCaller(who)),
       moderator: can(access.level, "comments.moderate", ctx),
     };
-    for (const s of r.suggestions) {
-      try {
+    const createdThreads: { threadId: string; commentId: string }[] = [];
+    try {
+      for (const s of r.suggestions) {
         const thread = await addThread(
           env,
           artifact,
@@ -279,12 +295,49 @@ export async function editDoc(
           },
         );
         threadIds.push(thread.id);
-      } catch (e) {
-        logError("doc_suggest_comment_failed", e, {
-          artifactId: id,
-          suggestionId: s.suggestionId,
-        });
+        const rootCommentId = thread.comments[0]?.id;
+        if (rootCommentId) {
+          createdThreads.push({
+            threadId: thread.id,
+            commentId: rootCommentId,
+          });
+        }
       }
+    } catch (e) {
+      const createdSuggestionIds = r.suggestionIds ?? [];
+      logError("doc_suggest_comment_failed", e, {
+        artifactId: id,
+        suggestionIds: createdSuggestionIds.join(","),
+      });
+      if (createdSuggestionIds.length > 0) {
+        try {
+          await room.rollbackSuggestions(createdSuggestionIds);
+        } catch (rollbackErr) {
+          logError("doc_suggest_rollback_failed", rollbackErr, {
+            artifactId: id,
+            suggestionIds: createdSuggestionIds.join(","),
+          });
+        }
+      }
+      for (const created of createdThreads) {
+        await deleteComment(
+          env,
+          id,
+          created.threadId,
+          created.commentId,
+          commentWho,
+          true,
+        ).catch((cleanupErr) =>
+          logError("doc_suggest_thread_rollback_failed", cleanupErr, {
+            artifactId: id,
+            threadId: created.threadId,
+          }),
+        );
+      }
+      throw new ApiError(
+        "internal",
+        "Failed to create paired suggestion thread; suggested changes were rolled back.",
+      );
     }
   }
   return {
@@ -301,8 +354,14 @@ export async function editDoc(
 }
 
 /** The doc `id` the caller may edit, with its room; refuses the rest like editDoc. */
-async function docRoom(env: Env, user: Member, id: string) {
-  const { artifact } = await authorize(env, callerOf(user), id, "publish");
+async function docRoom(
+  env: Env,
+  user: Member,
+  id: string,
+  preauthorized?: Access,
+) {
+  const { artifact } =
+    preauthorized ?? (await authorize(env, callerOf(user), id, "publish"));
   if (artifact.doc !== 1)
     throw new ApiError("bad_request", "This artifact is not a doc.", {
       path: "id",

@@ -36,7 +36,7 @@ import { editDoc } from "../../src/services/doc-edit.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
-import { api, errOf, login } from "../helpers.js";
+import { api, errOf, fetchAndWait, login } from "../helpers.js";
 import { connect as mcpConnect, textOf, tool } from "../mcp-helpers.js";
 
 const app = createApp();
@@ -99,7 +99,11 @@ afterAll(() => {
 });
 
 async function mkDoc(
-  opts: { content?: string; comments?: boolean } = {},
+  opts: {
+    content?: string;
+    comments?: boolean;
+    visibility?: "private" | "team" | "public";
+  } = {},
 ): Promise<{ id: string; stub: DurableObjectStub<DocRoom> }> {
   const r = await api(app, R.artifacts, owner.cookie, {
     method: "POST",
@@ -107,6 +111,7 @@ async function mkDoc(
       title: "Launch Plan",
       format: "doc",
       content: opts.content ?? "# Plan\n\nShip it on Friday.\n",
+      ...(opts.visibility ? { visibility: opts.visibility } : {}),
       ...(opts.comments === false ? { comments: false } : {}),
     },
   });
@@ -322,6 +327,30 @@ describe("flag OFF (docs.suggesting_and_ask_bar = false): fail closed", () => {
     expect((await postOps(id, { ops: REPLACE_OP }, commenter.pat)).status).toBe(
       404,
     );
+
+    // Flag-off compatibility: malformed bodies from non-editors get 404 (NOT 400),
+    // matching the pre-Slice-4 publish gate.
+    for (const auth of [viewer.pat, viewer.cookie, commenter.pat]) {
+      const badSchema = await postOps(id, { ops: "invalid" }, auth);
+      expect(badSchema.status).toBe(404);
+      const badHeaders: Record<string, string> = {
+        "x-oa-request": "1",
+        "content-type": "application/json",
+      };
+      if (auth.startsWith("oa_pat_"))
+        badHeaders.authorization = `Bearer ${auth}`;
+      else badHeaders.cookie = auth;
+      const badJson = await fetchAndWait(
+        app,
+        new Request(`http://app.localhost${R.docOps(id)}`, {
+          method: "POST",
+          headers: badHeaders,
+          body: "{not-json",
+        }),
+        env,
+      );
+      expect(badJson.status).toBe(404);
+    }
   });
 });
 
@@ -662,6 +691,157 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
     );
     expect(rNoComments.status).toBe(403);
     expect((await errOf(rNoComments)).code).toBe("forbidden");
+
+    // Viewer sending malformed bodies with flag ON still gets 404 (direct) / 403 (suggest), NOT 400.
+    expect((await postOps(id, { ops: "invalid" }, viewer.pat)).status).toBe(
+      404,
+    );
+    expect(
+      (await postOps(id, { ops: "invalid", suggest: true }, viewer.pat)).status,
+    ).toBe(403);
+  });
+
+  it("rejects signed-in Viewers (including inherited comment access) on team and public docs with comments enabled", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    for (const visibility of ["team", "public"] as const) {
+      const { id } = await mkDoc({
+        visibility,
+        comments: true,
+        content: "# Public Plan\n\nShip it on Friday.\n",
+      });
+
+      // Signed-in Viewer (explicit viewer share) AND signed-in member with no
+      // share (stranger with inherited team/public comment access) MUST get 403
+      // on suggest: true, and 404 on direct edit.
+      for (const auth of [
+        viewer.cookie,
+        viewer.pat,
+        stranger.cookie,
+        stranger.pat,
+      ]) {
+        const sug = await postOps(id, { suggest: true, ops: REPLACE_OP }, auth);
+        expect(sug.status, `${visibility} viewer suggest`).toBe(403);
+        expect((await errOf(sug)).code).toBe("forbidden");
+
+        const direct = await postOps(id, { ops: REPLACE_OP }, auth);
+        expect(direct.status, `${visibility} viewer direct`).toBe(404);
+      }
+
+      // Explicit Commenter, Editor, and Owner are allowed on the same team/public doc.
+      const rCommenter = await postOps(
+        id,
+        { suggest: true, ops: REPLACE_OP },
+        commenter.pat,
+      );
+      expect(rCommenter.status).toBe(200);
+    }
+  });
+});
+
+describe("compensating rollback when paired thread creation fails", () => {
+  it("rolls back DocRoom suggestions (and partial threads) and fails cleanly with 500 instead of returning ok: true", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const original = "# Plan\n\nShip it on Friday.\n\nKeep this note.\n";
+    const { id, stub } = await mkDoc({ content: original });
+
+    const realRuntime = env.ARTIFACT_RUNTIME;
+    if (!realRuntime) throw new Error("ARTIFACT_RUNTIME unbound");
+
+    // Case 1: first addThread fails immediately -> single suggestion rolled back.
+    const failingEnv1 = {
+      ...env,
+      ARTIFACT_RUNTIME: {
+        idFromName: (name: string) => realRuntime.idFromName(name),
+        get: (doId: DurableObjectId) => {
+          const realStub = realRuntime.get(doId);
+          return new Proxy(realStub, {
+            get(target, prop) {
+              if (prop === "commentsAdd") {
+                return () =>
+                  Promise.reject(new Error("simulated thread store outage"));
+              }
+              return (...args: unknown[]) =>
+                (
+                  target as unknown as Record<
+                    string,
+                    (...a: unknown[]) => unknown
+                  >
+                )[prop as string](...args);
+            },
+          });
+        },
+      },
+    } as typeof env;
+
+    await expect(
+      editDoc(failingEnv1, owner.member, null, id, {
+        suggest: true,
+        ops: [{ op: "replace", quote: "Friday", with: "Monday" }],
+      }),
+    ).rejects.toMatchObject({ code: "internal" });
+
+    const pmAfter1 = await loadRoomPM(stub);
+    expect(extractSuggestions(pmAfter1)).toHaveLength(0);
+    expect(docToMarkdown(pmAfter1)).toBe(original);
+    const threadsAfter1 = (await (
+      await api(app, R.comments(id), owner.cookie)
+    ).json()) as CommentList;
+    expect(threadsAfter1.threads).toHaveLength(0);
+
+    // Case 2: 2-op suggestion where 1st addThread succeeds and 2nd fails ->
+    // BOTH suggestions rolled back in DocRoom AND the 1st thread is deleted.
+    let addCalls = 0;
+    const failingEnv2 = {
+      ...env,
+      ARTIFACT_RUNTIME: {
+        idFromName: (name: string) => realRuntime.idFromName(name),
+        get: (doId: DurableObjectId) => {
+          const realStub = realRuntime.get(doId);
+          return new Proxy(realStub, {
+            get(target, prop) {
+              if (prop === "commentsAdd") {
+                return (...args: unknown[]) => {
+                  addCalls++;
+                  if (addCalls >= 2) {
+                    return Promise.reject(
+                      new Error("simulated second thread failure"),
+                    );
+                  }
+                  return (target.commentsAdd as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return (...args: unknown[]) =>
+                (
+                  target as unknown as Record<
+                    string,
+                    (...a: unknown[]) => unknown
+                  >
+                )[prop as string](...args);
+            },
+          });
+        },
+      },
+    } as typeof env;
+
+    await expect(
+      editDoc(failingEnv2, owner.member, null, id, {
+        suggest: true,
+        ops: [
+          { op: "replace", quote: "Friday", with: "Tuesday" },
+          { op: "delete", quote: "Keep this note." },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "internal" });
+
+    const pmAfter2 = await loadRoomPM(stub);
+    expect(extractSuggestions(pmAfter2)).toHaveLength(0);
+    expect(docToMarkdown(pmAfter2)).toBe(original);
+    const threadsAfter2 = (await (
+      await api(app, R.comments(id), owner.cookie)
+    ).json()) as CommentList;
+    expect(threadsAfter2.threads).toHaveLength(0);
   });
 });
 
@@ -679,6 +859,7 @@ describe("MCP edit_doc({ suggest: true }) end-to-end", () => {
       const editTool = tools.find((t) => t.name === "edit_doc");
       expect(editTool).toBeDefined();
       expect(editTool?.description).toContain("suggest: true");
+      expect(editTool?.description).toMatch(/format.*not supported.*suggest/i);
       expect(
         (editTool?.inputSchema as { properties?: Record<string, unknown> })
           ?.properties,

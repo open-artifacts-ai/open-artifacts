@@ -563,6 +563,66 @@ function markRangeDelete(
   for (const c of chips) tr.setNodeMarkup(c.pos, null, c.attrs);
 }
 
+function hasMarkableContent(fragment: Fragment): boolean {
+  let found = false;
+  fragment.forEach((node) => {
+    if (
+      (node.isText && (node.text?.length ?? 0) > 0) ||
+      node.type.name === SMART_CHIP_NODE
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function assertInlineSuggestable(inline: Fragment): void {
+  if (!hasMarkableContent(inline)) {
+    throw invalid("Tracked suggestions cannot insert empty content.");
+  }
+  if (
+    inline.firstChild?.type === nodes.hardBreak ||
+    inline.lastChild?.type === nodes.hardBreak
+  ) {
+    throw invalid(
+      "Tracked inline suggestions cannot start or end with a bare line break. Include text on both sides of the line break, or insert a new paragraph instead.",
+    );
+  }
+}
+
+function assertMarkedBlocksNonEmpty(fragment: Fragment): void {
+  if (fragment.childCount === 0) {
+    throw invalid("Tracked suggestions cannot insert empty blocks.");
+  }
+  let sawTextblock = false;
+  fragment.forEach((node) => {
+    if (node.isTextblock) {
+      sawTextblock = true;
+      if (!hasMarkableContent(node.content)) {
+        throw invalid(
+          "Tracked suggestions cannot insert empty blocks (such as empty headings, paragraphs, or list items).",
+        );
+      }
+      return;
+    }
+    node.descendants((desc) => {
+      if (desc.isTextblock) {
+        sawTextblock = true;
+        if (!hasMarkableContent(desc.content)) {
+          throw invalid(
+            "Tracked suggestions cannot insert empty blocks (such as empty headings, paragraphs, or list items).",
+          );
+        }
+        return false;
+      }
+      return true;
+    });
+  });
+  if (!sawTextblock) {
+    throw invalid("Tracked suggestions cannot insert empty blocks.");
+  }
+}
+
 function markFragmentInsert(
   fragment: Fragment,
   insMark: Mark,
@@ -627,6 +687,7 @@ function suggestReplace(
       return;
     }
     checkBreaks($to.parent, inline);
+    assertInlineSuggestable(inline);
     const marked = markFragmentInsert(
       withMarks(inline, inherited),
       insMark,
@@ -638,6 +699,7 @@ function suggestReplace(
     return;
   }
 
+  assertMarkedBlocksNonEmpty(parsed.content);
   const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
   markRangeDelete(tr, from, to, delMark, attrs);
   insertBlocks(tr, tr.doc.resolve(to), "after", markedBlocks);
@@ -664,6 +726,7 @@ function suggestInsert(
   const { attrs, insMark } = makeSuggestionMarks(suggest);
   if ("at" in op) {
     const parsed = md(op.markdown);
+    assertMarkedBlocksNonEmpty(parsed.content);
     const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
     const doc = tr.doc;
     const blank =
@@ -690,6 +753,7 @@ function suggestInsert(
     $at.parentOffset > 0 && $at.parentOffset < $at.parent.content.size;
   if (mid && inline !== null) {
     checkBreaks($at.parent, inline);
+    assertInlineSuggestable(inline);
     const inherited = ($at.marks() ?? []).filter((m) => !isSuggestionMark(m));
     const marked = markFragmentInsert(
       withMarks(inline, inherited),
@@ -700,6 +764,7 @@ function suggestInsert(
     suggestionIds.push(attrs.suggestionId);
     return;
   }
+  assertMarkedBlocksNonEmpty(parsed.content);
   const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
   if (mid) insertBlocks(tr, $at, after ? "after" : "before", markedBlocks);
   else placeBlocks(tr, at, markedBlocks);

@@ -17,6 +17,7 @@ import {
   type DocOpError,
   type OpImportChange,
   readDoc,
+  rejectSuggestionOnYDoc,
 } from "@oa/doc-ops";
 import {
   docFragment,
@@ -2657,6 +2658,46 @@ export class DocRoom extends DurableObject<Env> {
             }
           : {}),
       };
+    });
+  }
+
+  /**
+   * Compensating rollback (#4142): rejects suggestion IDs just written by
+   * `applyOps({ suggest: true })` when paired thread creation fails, so no
+   * orphaned/unpaired suggestion marks remain in the live Yjs doc.
+   */
+  async rollbackSuggestions(
+    suggestionIds: string[],
+  ): Promise<{ rolledBack: number }> {
+    if (!Array.isArray(suggestionIds) || suggestionIds.length === 0) {
+      return { rolledBack: 0 };
+    }
+    return this.serial(async () => {
+      await this.ensureSeeded();
+      const doc = this.serverDoc();
+      let update: Uint8Array;
+      let rolledBack = 0;
+      try {
+        const before = Y.encodeStateVector(doc);
+        for (const sid of suggestionIds) {
+          if (rejectSuggestionOnYDoc(doc, sid)) rolledBack++;
+        }
+        update = Y.encodeStateAsUpdate(doc, before);
+        this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+      } finally {
+        doc.destroy();
+      }
+      if (update.byteLength > 0) {
+        this.buffer.push(update);
+        this.bufferBytes += update.byteLength;
+        const out = encoding.createEncoder();
+        encoding.writeVarUint(out, MSG_SYNC);
+        encoding.writeVarUint(out, SYNC_UPDATE);
+        encoding.writeVarUint8Array(out, update);
+        this.broadcast(encoding.toUint8Array(out), null);
+        this.flush();
+      }
+      return { rolledBack };
     });
   }
 

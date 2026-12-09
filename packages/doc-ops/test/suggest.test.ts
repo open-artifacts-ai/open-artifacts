@@ -239,4 +239,106 @@ describe("doc-ops suggesting mode (#4142 Slice 4)", () => {
       extractSuggestions(yXmlFragmentToDoc(docFragment(ydoc))),
     ).toHaveLength(0);
   });
+
+  it("rejecting an inline multiline insertion restores the original paragraph with zero hardBreak residue", () => {
+    const original = "# Plan\n\nShip it on Friday.\n";
+
+    // Inline insert containing a hardBreak (`\\\n`) in the middle of a paragraph.
+    const yInsert = makeYDoc(original);
+    const rIns = applyDocOps(
+      yInsert,
+      [{ op: "insert", after: "Ship", markdown: " line one\\\nline two" }],
+      { suggest: mkSuggest() },
+    );
+    expect(rIns.ok).toBe(true);
+    if (!rIns.ok) return;
+    expect(rIns.suggestionIds).toEqual(["sug_1"]);
+
+    // Reject via Yjs helper leaves zero hardBreak nodes and restores original verbatim.
+    const yInsertReject = new Y.Doc();
+    Y.applyUpdate(yInsertReject, Y.encodeStateAsUpdate(yInsert));
+    const rejectTr = new Transform(
+      yXmlFragmentToDoc(docFragment(yInsertReject)),
+    );
+    expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
+    expect(extractSuggestions(rejectTr.doc)).toHaveLength(0);
+    let hardBreaks = 0;
+    rejectTr.doc.descendants((n) => {
+      if (n.type.name === "hardBreak") hardBreaks++;
+    });
+    expect(hardBreaks).toBe(0);
+    expect(docToMarkdown(rejectTr.doc)).toBe(original);
+
+    // Accept keeps the multiline hardBreak cleanly.
+    const acceptTr = new Transform(yXmlFragmentToDoc(docFragment(yInsert)));
+    expect(applyAcceptSuggestion(acceptTr, "sug_1")).toBe(true);
+    expect(docToMarkdown(acceptTr.doc)).toBe(
+      "# Plan\n\nShip line one\\\nline two it on Friday.\n",
+    );
+
+    // Inline replace with a hardBreak also rejects cleanly with zero residue.
+    const yReplace = makeYDoc(original);
+    const rRep = applyDocOps(
+      yReplace,
+      [{ op: "replace", quote: "Friday", with: "Monday\\\nor Tuesday" }],
+      { suggest: mkSuggest() },
+    );
+    expect(rRep.ok).toBe(true);
+    if (!rRep.ok) return;
+    const repRejectTr = new Transform(yXmlFragmentToDoc(docFragment(yReplace)));
+    expect(applyRejectSuggestion(repRejectTr, "sug_1")).toBe(true);
+    expect(docToMarkdown(repRejectTr.doc)).toBe(original);
+    expect(extractSuggestions(repRejectTr.doc)).toHaveLength(0);
+
+    // Bare leading hardBreak inline insertion is refused cleanly (cannot be cleanly attributed).
+    const bareLead = applyDocOps(
+      makeYDoc(original),
+      [{ op: "insert", after: "Ship", markdown: "\\\nsecond line" }],
+      { suggest: mkSuggest() },
+    );
+    expect(bareLead.ok).toBe(false);
+    if (!bareLead.ok) expect(bareLead.error.code).toBe("invalid_op");
+  });
+
+  it("refuses empty block insertions (empty headings, empty list items, empty paragraphs) cleanly and restores blank docs on reject", () => {
+    const original = "# Plan\n\nShip it on Friday.\n";
+    for (const markdown of [
+      "## ",
+      "# ",
+      "- ",
+      "> ",
+      "",
+      "   ",
+      "# Valid\n\n## ",
+    ]) {
+      const ydoc = makeYDoc(original);
+      const r = applyDocOps(ydoc, [{ op: "insert", at: "end", markdown }], {
+        suggest: mkSuggest(),
+      });
+      expect(r.ok, `expected invalid_op for ${JSON.stringify(markdown)}`).toBe(
+        false,
+      );
+      if (!r.ok) expect(r.error.code).toBe("invalid_op");
+      expect(readDoc(ydoc)).toBe(original);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ydoc))),
+      ).toHaveLength(0);
+    }
+
+    // Inserting a non-empty heading on a blank doc rejects back to an empty paragraph (no empty heading residue).
+    const blank = makeYDoc("");
+    const rBlank = applyDocOps(
+      blank,
+      [{ op: "insert", at: "end", markdown: "# Draft Title" }],
+      { suggest: mkSuggest() },
+    );
+    expect(rBlank.ok).toBe(true);
+    if (!rBlank.ok) return;
+    const blankReject = new Transform(yXmlFragmentToDoc(docFragment(blank)));
+    expect(applyRejectSuggestion(blankReject, "sug_1")).toBe(true);
+    expect(blankReject.doc.childCount).toBe(1);
+    expect(blankReject.doc.firstChild?.type.name).toBe("paragraph");
+    expect(blankReject.doc.firstChild?.content.size).toBe(0);
+    expect(extractSuggestions(blankReject.doc)).toHaveLength(0);
+  });
 });

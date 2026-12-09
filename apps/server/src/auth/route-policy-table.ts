@@ -467,9 +467,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
-  // #1100, #4142: edit_doc over REST; floor is view+signedIn so Commenters can
-  // reach suggest: true (behind docs.suggesting_and_ask_bar) while editDoc
-  // enforces publish for direct edits and publish/comments.write for suggest.
+  // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
+  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
+  // publish for direct edits and publish or explicit Commenter for suggest.
   [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
   // #1100: save a named doc version and restore one, through the room.
   [`POST ${ARTS}/doc/versions`]: art("publish", signedIn),
