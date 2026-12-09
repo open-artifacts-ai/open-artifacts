@@ -1526,11 +1526,70 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(input).toHaveValue("bogus:foo");
   });
 
-  it("renders v3 page-group header subtitle with agent summary, latest age, and collapsed/expanded state", async () => {
+  it("commits completed qualifiers on blur even when focus moves to controls inside the filter bar, and Clear still clears everything", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+
+    // Type agent:live, press Escape to close autocomplete, then tab to Clear and Save filter.
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "agent:live" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    const clearBtn = document.querySelector(
+      "[data-inbox-search-clear]",
+    ) as HTMLButtonElement | null;
+    const saveBtn = document.querySelector(
+      "[data-inbox-save-query]",
+    ) as HTMLButtonElement | null;
+    expect(clearBtn).not.toBeNull();
+    expect(saveBtn).not.toBeNull();
+
+    fireEvent.blur(input, { relatedTarget: clearBtn });
+    expect(
+      document.querySelector(
+        '.oa-ib-filter-bar [data-inbox-token="agent:live"]',
+      ),
+    ).not.toBeNull();
+    expect(input).toHaveValue("");
+
+    // Tabbing onward to Save filter keeps the committed chip intact.
+    saveBtn?.focus();
+    expect(
+      document.querySelector(
+        '.oa-ib-filter-bar [data-inbox-token="agent:live"]',
+      ),
+    ).not.toBeNull();
+
+    // Clicking Clear clears all chips and input cleanly (even when a new qualifier was typed right before clicking Clear).
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "type:ask" } });
+    const clearBtnNow = document.querySelector(
+      "[data-inbox-search-clear]",
+    ) as HTMLButtonElement;
+    fireEvent.blur(input, { relatedTarget: clearBtnNow });
+    expect(
+      document.querySelector('.oa-ib-filter-bar [data-inbox-token="type:ask"]'),
+    ).not.toBeNull();
+    fireEvent.click(clearBtnNow);
+    expect(document.querySelectorAll("[data-inbox-token]")).toHaveLength(0);
+    expect(input).toHaveValue("");
+    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
+  });
+
+  it("renders v3 page-group header subtitle 1:1 with mock: first item agent + harness, first item age, and collapsed/expanded state", async () => {
+    const liveAsk1a: InboxSearchItem = {
+      ...LIVE_ASK_1,
+      createdAt: new Date(Date.now() - 8 * 3_600_000).toISOString(),
+    };
     const liveAsk1b: InboxSearchItem = {
       ...LIVE_ASK_1,
       id: "ask:c_live_1b",
       actor: LIVE_ASK_2.actor,
+      agentHarness: "claude-code",
+      createdAt: new Date(Date.now() - 5 * 60_000).toISOString(),
       text: "Design asks: Confirm staging visual diff?",
       href: "/a/a_rel?thread=t_rel_2",
       decision: LIVE_ASK_1.decision
@@ -1547,7 +1606,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       onSearch: (url) =>
         HttpResponse.json(
           makeSearchResponse(url, [
-            LIVE_ASK_1,
+            liveAsk1a,
             liveAsk1b,
             AWAY_ASK_1,
             AWAY_ASK_2,
@@ -1563,9 +1622,9 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       '[data-inbox-group-subtitle="live:a_rel"]',
     );
     expect(subtitle).not.toBeNull();
-    // Shows primary actor + count of additional actors, relative age, and collapsed hint.
-    expect(subtitle?.textContent).toMatch(
-      /^Manager for Leo \+1 · .+ · collapsed$/,
+    // Matches mock 1:1: first item full agent label with harness (no +N suffix) · first item age · collapsed/expanded.
+    expect(subtitle?.textContent).toBe(
+      "Manager for Leo (Antigravity) · 8 h ago · collapsed",
     );
 
     // Expanding updates subtitle hint to expanded; collapsing switches back to collapsed.
@@ -1573,13 +1632,13 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       name: "Release Checklist v0.42",
     });
     fireEvent.click(toggleBtn);
-    expect(subtitle?.textContent).toMatch(
-      /^Manager for Leo \+1 · .+ · expanded$/,
+    expect(subtitle?.textContent).toBe(
+      "Manager for Leo (Antigravity) · 8 h ago · expanded",
     );
 
     fireEvent.click(toggleBtn);
-    expect(subtitle?.textContent).toMatch(
-      /^Manager for Leo \+1 · .+ · collapsed$/,
+    expect(subtitle?.textContent).toBe(
+      "Manager for Leo (Antigravity) · 8 h ago · collapsed",
     );
   });
 });

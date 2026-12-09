@@ -2149,20 +2149,19 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         snoozeTarget?.kind === "group" && snoozeTarget.groupKey === grp.key;
       const grpSnoozeMenuId = `${snoozeMenuId}-grp-${grp.key}`;
       const grpItemIds = grp.items.map((it) => it.id);
-      const actorNames: string[] = [];
-      for (const it of grp.items) {
-        const name = it.actor ? askerLabel(it.actor) : null;
-        if (name && !actorNames.includes(name)) actorNames.push(name);
-      }
-      const actorSummary =
-        actorNames.length === 0
-          ? null
-          : actorNames.length === 1
-            ? actorNames[0]
-            : `${actorNames[0]} +${actorNames.length - 1}`;
-      const latestAge = agoText(grp.latestAt);
+      const firstItem = grp.items[0];
+      const firstActorName = firstItem?.actor
+        ? askerLabel(firstItem.actor)
+        : null;
+      const firstHarnessLabel = firstItem?.agentHarness
+        ? harnessDisplayName(firstItem.agentHarness)
+        : null;
+      const firstAgentLabel = firstActorName
+        ? `${firstActorName}${firstHarnessLabel ? ` (${firstHarnessLabel})` : ""}`
+        : null;
+      const firstAge = agoText(firstItem?.createdAt ?? grp.latestAt);
       const stateHint = expanded ? "expanded" : "collapsed";
-      const groupSubtitle = [actorSummary, latestAge, stateHint]
+      const groupSubtitle = [firstAgentLabel, firstAge, stateHint]
         .filter(Boolean)
         .join(" · ");
       const partialActionTitle = isPartialGroup
@@ -2847,32 +2846,28 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 !e.relatedTarget ||
                 !(e.relatedTarget instanceof Node) ||
                 !searchWrapRef.current?.contains(e.relatedTarget);
-              const focusingSaveBtn =
-                e.relatedTarget === saveQueryBtnRef.current;
               if (leavingWrap) {
                 setAcOpen(false);
               }
-              if (leavingWrap || focusingSaveBtn) {
-                const promoted = promoteCompletedQualifiers(
-                  queryChipsRef.current,
-                  inputTextRef.current,
-                  "all",
+              const promoted = promoteCompletedQualifiers(
+                queryChipsRef.current,
+                inputTextRef.current,
+                "all",
+              );
+              if (
+                promoted.promoted ||
+                promoted.freeText !== inputTextRef.current
+              ) {
+                const nextFull = composeInboxQuery(
+                  promoted.chips,
+                  promoted.freeText,
                 );
-                if (
-                  promoted.promoted ||
-                  promoted.freeText !== inputTextRef.current
-                ) {
-                  const nextFull = composeInboxQuery(
-                    promoted.chips,
-                    promoted.freeText,
-                  );
-                  queryChipsRef.current = promoted.chips;
-                  inputTextRef.current = promoted.freeText;
-                  fullQueryRef.current = nextFull;
-                  setQueryChips(promoted.chips);
-                  setInputText(promoted.freeText);
-                  setCursorPos(promoted.freeText.length);
-                }
+                queryChipsRef.current = promoted.chips;
+                inputTextRef.current = promoted.freeText;
+                fullQueryRef.current = nextFull;
+                setQueryChips(promoted.chips);
+                setInputText(promoted.freeText);
+                setCursorPos(promoted.freeText.length);
               }
             }}
             onChange={(e) => {
