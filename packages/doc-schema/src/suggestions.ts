@@ -11,6 +11,8 @@ import {
   isAllowedAuthorName,
   isAllowedCreatedAt,
   isAllowedSuggestionId,
+  SMART_CHIP_NODE,
+  smartChipText,
 } from "./schema.ts";
 
 /** Minimal ProseMirror Transform/Transaction shape for accept/reject helpers. */
@@ -18,6 +20,11 @@ export interface SuggestionTransformLike {
   readonly doc: PMNode;
   removeMark(from: number, to: number, mark: Mark): unknown;
   delete(from: number, to: number): unknown;
+  setNodeMarkup?(
+    pos: number,
+    type?: null,
+    attrs?: Record<string, unknown>,
+  ): unknown;
 }
 
 export const SUGGESTION_INSERT_MARK = "suggestionInsert" as const;
@@ -83,6 +90,49 @@ export function suggestionAttrsOf(mark: Mark): SuggestionAttrs | null {
   };
 }
 
+function chipSuggestionOf(
+  node: PMNode,
+): { type: "insert" | "delete"; attrs: SuggestionAttrs } | null {
+  if (node.type.name !== SMART_CHIP_NODE) return null;
+  const a = node.attrs as Record<string, unknown>;
+  if (a.suggestionType !== "insert" && a.suggestionType !== "delete") {
+    return null;
+  }
+  if (
+    !isAllowedSuggestionId(a.suggestionId) ||
+    !isAllowedAuthorId(a.authorId) ||
+    !isAllowedAuthorName(a.authorName ?? "") ||
+    !isAllowedAuthorKind(a.authorKind ?? "user") ||
+    !isAllowedCreatedAt(a.createdAt ?? "")
+  ) {
+    return null;
+  }
+  return {
+    type: a.suggestionType,
+    attrs: {
+      suggestionId: a.suggestionId,
+      authorId: a.authorId,
+      authorName: (a.authorName as string) ?? "",
+      authorKind: (a.authorKind as SuggestionAuthorKind) ?? "user",
+      createdAt: (a.createdAt as string) ?? "",
+    },
+  };
+}
+
+function clearChipSuggestionAttrs(
+  attrs: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...attrs,
+    suggestionType: null,
+    suggestionId: null,
+    authorId: null,
+    authorName: "",
+    authorKind: "user",
+    createdAt: "",
+  };
+}
+
 /**
  * Scan a ProseMirror doc in document order and group all `suggestionInsert` and
  * `suggestionDelete` ranges by `(suggestionId, authorId)`.
@@ -99,15 +149,14 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
     }
   >();
 
-  doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return true;
-    const ins = node.marks.find((m) => m.type.name === SUGGESTION_INSERT_MARK);
-    const del = node.marks.find((m) => m.type.name === SUGGESTION_DELETE_MARK);
-    const mark = ins ?? del;
-    if (!mark) return true;
-    const attrs = suggestionAttrsOf(mark);
-    if (!attrs) return true;
-    const end = pos + node.nodeSize;
+  const record = (
+    kind: "insert" | "delete",
+    attrs: SuggestionAttrs,
+    text: string,
+    pos: number,
+    end: number,
+  ) => {
+    if (!text) return;
     const key = suggestionKey(attrs.suggestionId, attrs.authorId);
     let entry = byKey.get(key);
     if (!entry) {
@@ -129,8 +178,38 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
         entry.attrs = { ...entry.attrs, createdAt: attrs.createdAt };
       }
     }
-    if (ins) entry.insertedParts.push(node.text);
-    if (del) entry.deletedParts.push(node.text);
+    if (kind === "insert") entry.insertedParts.push(text);
+    else entry.deletedParts.push(text);
+  };
+
+  doc.descendants((node, pos) => {
+    if (node.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(node);
+      if (chipSug) {
+        record(
+          chipSug.type,
+          chipSug.attrs,
+          smartChipText(node.attrs),
+          pos,
+          pos + node.nodeSize,
+        );
+      }
+      return true;
+    }
+    if (!node.isText || !node.text) return true;
+    const ins = node.marks.find((m) => m.type.name === SUGGESTION_INSERT_MARK);
+    const del = node.marks.find((m) => m.type.name === SUGGESTION_DELETE_MARK);
+    const mark = ins ?? del;
+    if (!mark) return true;
+    const attrs = suggestionAttrsOf(mark);
+    if (!attrs) return true;
+    record(
+      ins ? "insert" : "delete",
+      attrs,
+      node.text,
+      pos,
+      pos + node.nodeSize,
+    );
     return true;
   });
 
@@ -180,9 +259,25 @@ export function applyAcceptSuggestion(
   if (!insType || !delType) return false;
 
   const insRanges: { from: number; to: number; mark: Mark }[] = [];
+  const insChips: { pos: number; attrs: Record<string, unknown> }[] = [];
   const delRanges: { from: number; to: number }[] = [];
 
   tr.doc.descendants((node, pos) => {
+    if (node.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(node);
+      if (
+        chipSug &&
+        chipSug.attrs.suggestionId === suggestionId &&
+        (authorId === undefined || chipSug.attrs.authorId === authorId)
+      ) {
+        if (chipSug.type === "insert") {
+          insChips.push({ pos, attrs: clearChipSuggestionAttrs(node.attrs) });
+        } else {
+          delRanges.push({ from: pos, to: pos + node.nodeSize });
+        }
+      }
+      return true;
+    }
     if (!node.isText) return true;
     const end = pos + node.nodeSize;
     for (const m of node.marks) {
@@ -194,11 +289,20 @@ export function applyAcceptSuggestion(
     return true;
   });
 
-  if (insRanges.length === 0 && delRanges.length === 0) return false;
+  if (
+    insRanges.length === 0 &&
+    insChips.length === 0 &&
+    delRanges.length === 0
+  ) {
+    return false;
+  }
 
   // Step 1: unwrap insertions (preserves positions for step 2).
   for (const r of insRanges) {
     tr.removeMark(r.from, r.to, r.mark);
+  }
+  for (const c of insChips) {
+    tr.setNodeMarkup?.(c.pos, null, c.attrs);
   }
   // Step 2: delete marked deletions in reverse document order.
   for (let i = delRanges.length - 1; i >= 0; i--) {
@@ -225,9 +329,25 @@ export function applyRejectSuggestion(
   if (!insType || !delType) return false;
 
   const delRanges: { from: number; to: number; mark: Mark }[] = [];
+  const delChips: { pos: number; attrs: Record<string, unknown> }[] = [];
   const insRanges: { from: number; to: number }[] = [];
 
   tr.doc.descendants((node, pos) => {
+    if (node.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(node);
+      if (
+        chipSug &&
+        chipSug.attrs.suggestionId === suggestionId &&
+        (authorId === undefined || chipSug.attrs.authorId === authorId)
+      ) {
+        if (chipSug.type === "delete") {
+          delChips.push({ pos, attrs: clearChipSuggestionAttrs(node.attrs) });
+        } else {
+          insRanges.push({ from: pos, to: pos + node.nodeSize });
+        }
+      }
+      return true;
+    }
     if (!node.isText) return true;
     const end = pos + node.nodeSize;
     for (const m of node.marks) {
@@ -239,11 +359,20 @@ export function applyRejectSuggestion(
     return true;
   });
 
-  if (delRanges.length === 0 && insRanges.length === 0) return false;
+  if (
+    delRanges.length === 0 &&
+    delChips.length === 0 &&
+    insRanges.length === 0
+  ) {
+    return false;
+  }
 
   // Step 1: unwrap deletions (preserves positions for step 2).
   for (const r of delRanges) {
     tr.removeMark(r.from, r.to, r.mark);
+  }
+  for (const c of delChips) {
+    tr.setNodeMarkup?.(c.pos, null, c.attrs);
   }
   // Step 2: delete marked insertions in reverse document order.
   for (let i = insRanges.length - 1; i >= 0; i--) {
@@ -266,6 +395,14 @@ export function applyRejectSuggestion(
  */
 export function projectDocWithoutAuthor(doc: PMNode, authorId: string): PMNode {
   const stripNode = (node: PMNode): PMNode | null => {
+    if (node.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(node);
+      if (chipSug && chipSug.attrs.authorId === authorId) {
+        if (chipSug.type === "insert") return null;
+        return node.type.create(clearChipSuggestionAttrs(node.attrs));
+      }
+      return node;
+    }
     if (node.isText) {
       const hasOwnInsert = node.marks.some(
         (m) =>
@@ -349,6 +486,17 @@ export function validateCommenterDocChange(
   const otherAuthorSuggestionIds = new Set<string>();
   const recordOther = (doc: PMNode) => {
     doc.descendants((node) => {
+      if (node.type.name === SMART_CHIP_NODE) {
+        const chipSug = chipSuggestionOf(node);
+        if (
+          chipSug &&
+          (chipSug.attrs.authorId !== allowedAuthorId ||
+            chipSug.attrs.authorKind !== allowedAuthorKind)
+        ) {
+          otherAuthorSuggestionIds.add(chipSug.attrs.suggestionId);
+        }
+        return true;
+      }
       if (!node.isText) return true;
       for (const m of node.marks) {
         if (!isSuggestionMark(m)) continue;
@@ -367,10 +515,32 @@ export function validateCommenterDocChange(
   recordOther(beforeDoc);
   recordOther(afterDoc);
 
-  // 2. Validate every suggestion mark in afterDoc.
+  // 2. Validate every suggestion mark (and smartChip suggestion attrs) in afterDoc.
   let markError: string | null = null;
   afterDoc.descendants((node) => {
-    if (markError || !node.isText) return !markError;
+    if (markError) return false;
+    if (node.type.name === SMART_CHIP_NODE) {
+      const a = node.attrs as Record<string, unknown>;
+      if (a.suggestionType !== null && a.suggestionType !== undefined) {
+        const chipSug = chipSuggestionOf(node);
+        if (!chipSug) {
+          markError = "invalid_suggestion_attrs";
+          return false;
+        }
+        if (chipSug.attrs.authorId === allowedAuthorId) {
+          if (chipSug.attrs.authorKind !== allowedAuthorKind) {
+            markError = "author_kind_mismatch";
+            return false;
+          }
+          if (otherAuthorSuggestionIds.has(chipSug.attrs.suggestionId)) {
+            markError = "suggestion_id_collision";
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (!node.isText) return true;
     const sugMarks = node.marks.filter(isSuggestionMark);
     if (sugMarks.length > 1) {
       markError = "overlapping_suggestion_marks";

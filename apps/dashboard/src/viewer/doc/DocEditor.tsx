@@ -1,3 +1,4 @@
+import type { ArtifactAgent } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
@@ -8,9 +9,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
+import { useArtifactAgents } from "../../api/comments";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
+import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
   collabExtensions,
@@ -19,6 +22,7 @@ import {
 } from "./extensions";
 import { clearFresh, NEW_DOC_TOAST } from "./fresh";
 import { SelectionComment } from "./SelectionComment";
+import { SmartChipContext, type SmartChipContextValue } from "./smartChips";
 import {
   acceptSuggestion,
   type DocMode,
@@ -45,6 +49,8 @@ import {
   useDocRoom,
   type VersionEvent,
 } from "./useDocRoom";
+
+const EMPTY_AGENTS: readonly ArtifactAgent[] = [];
 
 /** The title bar's doc state: non-normal states only (normal saving/saved is quiet). */
 export type DocLabel =
@@ -163,6 +169,8 @@ export interface DocEditorProps {
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
   makeProvider?: (artifactId: string, ydoc: Y.Doc) => RoomProvider;
+  /** Optional navigation handler for artifact smart chips (also used as a test seam). */
+  onOpenArtifact?: (href: string, artifactId: string) => void;
 }
 
 export function DocEditor(props: DocEditorProps) {
@@ -270,6 +278,7 @@ function Loaded({
   fullActions,
   fresh = false,
   onCommentSelection,
+  onOpenArtifact,
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
@@ -332,6 +341,16 @@ function Loaded({
     },
   };
   const getSuggestingState = useCallback(() => suggestingStateRef.current, []);
+  const mentionKeyHandlerRef = useRef<
+    ((event: KeyboardEvent) => boolean) | null
+  >(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [hasAgentChip, setHasAgentChip] = useState(false);
+  const agentsQ = useArtifactAgents(
+    artifactId,
+    suggestingEnabled && canMention && (mentionOpen || hasAgentChip),
+  );
+  const liveAgents = agentsQ.data ?? EMPTY_AGENTS;
   const extensions = useMemo(
     () => [
       ...contentExtensions({ suggestingEnabled }),
@@ -341,7 +360,12 @@ function Loaded({
         user,
         outsider,
         root: () => page.current,
-        ...(suggestingEnabled ? { suggesting: getSuggestingState } : {}),
+        ...(suggestingEnabled
+          ? {
+              suggesting: getSuggestingState,
+              mentionKeyHandlerRef,
+            }
+          : {}),
       }),
     ],
     [room, user, outsider, suggestingEnabled, getSuggestingState],
@@ -392,6 +416,15 @@ function Loaded({
       return;
     }
     const emit = () => {
+      let foundAgentChip = false;
+      editor.state.doc.descendants((n) => {
+        if (n.type.name === "smartChip" && n.attrs.kind === "agent") {
+          foundAgentChip = true;
+          return false;
+        }
+        return !foundAgentChip;
+      });
+      setHasAgentChip(foundAgentChip);
       const items = extractSuggestions(editor.state.doc);
       const key = JSON.stringify(items);
       if (key === lastSugKey.current) return;
@@ -459,6 +492,38 @@ function Loaded({
       clearFresh(artifactId);
     } else editor.commands.focus("start");
   }, [editor, editable, status, fresh, artifactId, title]);
+  const smartChipCtx = useMemo<SmartChipContextValue>(
+    () => ({
+      artifactId,
+      version,
+      canComment,
+      canMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      agents: liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    }),
+    [
+      artifactId,
+      version,
+      canComment,
+      canMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    ],
+  );
   const [askOpen, setAskOpen] = useState(false);
   const showBottomBar =
     suggestingEnabled &&
@@ -558,7 +623,21 @@ function Loaded({
             }}
             inputRef={titleInput}
           />
-          <EditorContent editor={editor} />
+          <SmartChipContext.Provider value={smartChipCtx}>
+            <EditorContent editor={editor} />
+          </SmartChipContext.Provider>
+          {suggestingEnabled && editable && editor && (
+            <DocMentionMenu
+              editor={editor}
+              artifactId={artifactId}
+              enabled={suggestingEnabled && editable}
+              canMention={canMention}
+              agents={liveAgents}
+              getSuggestingState={getSuggestingState}
+              keyHandlerRef={mentionKeyHandlerRef}
+              onOpenChange={setMentionOpen}
+            />
+          )}
         </div>
       </div>
       {showBottomBar && editor && (

@@ -7,15 +7,28 @@ export {
   markdownToDoc,
 } from "./markdown.ts";
 export {
+  cleanChipMentionName,
   docSchema,
+  formatSmartChipDate,
+  isAllowedArtifactId,
   isAllowedAuthorId,
   isAllowedAuthorKind,
   isAllowedAuthorName,
+  isAllowedChipFormat,
+  isAllowedChipKind,
+  isAllowedChipLabel,
+  isAllowedChipMeta,
+  isAllowedChipToken,
   isAllowedCreatedAt,
   isAllowedHref,
+  isAllowedIsoDate,
   isAllowedLanguage,
   isAllowedSuggestionId,
   isAllowedTitle,
+  SMART_CHIP_NODE,
+  type SmartChipAttrs,
+  type SmartChipKind,
+  smartChipText,
 } from "./schema.ts";
 export {
   applyAcceptSuggestion,

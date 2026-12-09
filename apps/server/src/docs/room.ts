@@ -27,6 +27,7 @@ import {
   isAllowedAuthorId,
   isAllowedSuggestionId,
   markdownToDoc,
+  SMART_CHIP_NODE,
   SUGGESTION_DELETE_MARK,
   SUGGESTION_INSERT_MARK,
   validateCommenterDocChange,
@@ -1693,6 +1694,10 @@ export class DocRoom extends DurableObject<Env> {
     // holes, map/attribute entries, block/shared types, embeds, or unknown
     // format attributes.
     const xmlTextStructs: Y.Item[] = [];
+    const smartChipStructs: Y.Item[] = [];
+    const smartChipAttrKeys = new Set(
+      Object.keys(docSchema.nodes[SMART_CHIP_NODE]?.spec.attrs ?? {}),
+    );
     const candidateSuggestionIds: string[] = [];
     for (const st of decoded.structs) {
       if (st instanceof Y.GC) continue;
@@ -1700,13 +1705,39 @@ export class DocRoom extends DurableObject<Env> {
         return { ok: false, reason: "disallowed_struct_kind" };
       }
       if (st.parentSub !== null) {
-        return { ok: false, reason: "disallowed_parent_sub" };
+        // Map entries are only permitted as known attributes on a smartChip element
+        // (verified against the integrated parent below).
+        if (
+          !smartChipAttrKeys.has(st.parentSub) ||
+          !(
+            st.content instanceof Y.ContentAny ||
+            st.content instanceof Y.ContentJSON ||
+            st.content instanceof Y.ContentDeleted
+          )
+        ) {
+          return { ok: false, reason: "disallowed_parent_sub" };
+        }
+        if (
+          st.parentSub === "suggestionId" &&
+          st.content instanceof Y.ContentAny &&
+          st.content.arr.length === 1 &&
+          isAllowedSuggestionId(st.content.arr[0])
+        ) {
+          candidateSuggestionIds.push(st.content.arr[0]);
+        }
+        continue;
       }
       if (
         st.content instanceof Y.ContentType &&
         st.content.type instanceof Y.XmlText
       ) {
         xmlTextStructs.push(st);
+      } else if (
+        st.content instanceof Y.ContentType &&
+        st.content.type instanceof Y.XmlElement &&
+        st.content.type.nodeName === SMART_CHIP_NODE
+      ) {
+        smartChipStructs.push(st);
       } else if (
         !(
           st.content instanceof Y.ContentString ||
@@ -1819,9 +1850,8 @@ export class DocRoom extends DurableObject<Env> {
           return { ok: false, reason: "new_root_created" };
         }
       }
-      // Reject any integrated Y.Item that inherited a non-null parentSub
-      // (map/attribute key) during Yjs integration even if parentSub was null
-      // on the wire (origin/rightOrigin pointing to an existing map item).
+      // Reject any integrated Y.Item that has a non-null parentSub unless it is
+      // a valid attribute entry on a non-deleted `smartChip` Y.XmlElement.
       for (const st of decoded.structs) {
         if (!(st instanceof Y.Item)) continue;
         const structs = doc.store.clients.get(st.id.client);
@@ -1835,8 +1865,51 @@ export class DocRoom extends DurableObject<Env> {
           const s = structs[i] as Y.Item | Y.GC;
           if (s.id.clock >= stEnd) break;
           if (s instanceof Y.Item && s.parentSub !== null) {
-            return { ok: false, reason: "disallowed_parent_sub" };
+            const isChipAttr =
+              s.parent instanceof Y.XmlElement &&
+              s.parent.nodeName === SMART_CHIP_NODE &&
+              !s.parent._item?.deleted &&
+              smartChipAttrKeys.has(s.parentSub);
+            if (!isChipAttr) {
+              return { ok: false, reason: "disallowed_parent_sub" };
+            }
           }
+        }
+      }
+      // Every newly created `smartChip` Y.XmlElement must be a direct, non-map
+      // child of an existing non-code textblock that permits `smartChip`.
+      const chipType = docSchema.nodes[SMART_CHIP_NODE];
+      for (const st of smartChipStructs) {
+        const structs = doc.store.clients.get(st.id.client);
+        const idx = structs ? findStructIndexByClock(structs, st.id.clock) : -1;
+        const candidate =
+          structs && idx >= 0 && idx < structs.length
+            ? structs[idx]
+            : undefined;
+        const found =
+          candidate instanceof Y.Item &&
+          candidate.id.clock <= st.id.clock &&
+          st.id.clock < candidate.id.clock + candidate.length
+            ? candidate
+            : undefined;
+        const parentType =
+          found?.parent instanceof Y.XmlElement
+            ? docSchema.nodes[found.parent.nodeName]
+            : undefined;
+        if (
+          !found ||
+          found.parentSub !== null ||
+          !(found.content instanceof Y.ContentType) ||
+          !(found.content.type instanceof Y.XmlElement) ||
+          found.content.type.nodeName !== SMART_CHIP_NODE ||
+          !(found.parent instanceof Y.XmlElement) ||
+          found.parent._item?.deleted ||
+          !parentType?.isTextblock ||
+          parentType.spec.code ||
+          !chipType ||
+          !parentType.contentMatch.matchType(chipType)
+        ) {
+          return { ok: false, reason: "disallowed_smart_chip_parent" };
         }
       }
       // Every newly created Y.XmlText must be a direct, non-map child of an
@@ -2417,6 +2490,17 @@ export class DocRoom extends DurableObject<Env> {
     const doc = this.loadDoc();
     try {
       return readDoc(doc);
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /** The doc as ProseMirror JSON right now, unsaved edits included (get_artifact path: "doc.json"). */
+  async json(): Promise<string> {
+    await this.ensureSeeded();
+    const doc = this.loadDoc();
+    try {
+      return JSON.stringify(yXmlFragmentToDoc(docFragment(doc)).toJSON());
     } finally {
       doc.destroy();
     }

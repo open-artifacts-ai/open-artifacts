@@ -234,11 +234,19 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         // A doc's room holds edits newer than its last saved version.
         if (artifact.format === "doc" && v === artifact.currentVersion) {
           const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
-              .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
+          if (rooms && docsAvailable(env)) {
+            if (path === DOC_ENTRY) {
+              raw = await rooms
+                .get(rooms.idFromName(input.id))
+                .markdown()
+                .catch(() => raw);
+            } else if (path === "doc.json") {
+              raw = await rooms
+                .get(rooms.idFromName(input.id))
+                .json()
+                .catch(() => raw);
+            }
+          }
         }
         const html = isHtmlType(file.contentType);
         // #3165: optional text view, block find, or unified diff from sinceVersion.
