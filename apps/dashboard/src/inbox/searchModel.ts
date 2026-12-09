@@ -2,6 +2,7 @@ import {
   formatInboxQuery,
   INBOX_SEARCH_MAX_PAGE,
   type InboxFacetKind,
+  type InboxSavedFilter,
   type InboxSearchGroup,
   InboxSearchGroupSchema,
   type InboxSearchScope,
@@ -505,6 +506,40 @@ const HARNESS_DISPLAY: Readonly<Record<string, string>> = {
   openclaw: "OpenClaw",
   cyberstrike: "Cyberstrike",
 };
+
+export type BulkSnoozePreset = "1h" | "4h" | "tomorrow" | "next_week";
+
+export const SNOOZE_PRESET_OPTIONS: readonly {
+  value: BulkSnoozePreset;
+  label: string;
+  detail: string;
+}[] = [
+  { value: "1h", label: "In 1 hour", detail: "1h" },
+  { value: "4h", label: "In 4 hours", detail: "4h" },
+  { value: "tomorrow", label: "Tomorrow", detail: "8:00 AM" },
+  { value: "next_week", label: "Next week", detail: "Mon 8:00 AM" },
+] as const;
+
+export function findActiveSavedFilter(
+  q: string,
+  filters: readonly InboxSavedFilter[],
+  preferredId?: string | null,
+): InboxSavedFilter | null {
+  const canonical = parseInboxQuery(q).canonical;
+  if (!canonical) return null;
+  if (preferredId) {
+    const preferred = filters.find((f) => f.id === preferredId);
+    if (preferred && parseInboxQuery(preferred.query).canonical === canonical) {
+      return preferred;
+    }
+  }
+  for (const f of filters) {
+    if (parseInboxQuery(f.query).canonical === canonical) {
+      return f;
+    }
+  }
+  return null;
+}
 
 export function harnessDisplayName(slug: string): string {
   return HARNESS_DISPLAY[slug.toLowerCase()] ?? slug;

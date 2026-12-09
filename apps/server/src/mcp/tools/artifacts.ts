@@ -650,14 +650,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }),
   );
 
-  // #1100: offered only where docs are (as publish_artifact's doc format is).
+  // #1100, #4142: offered only where docs are (as publish_artifact's doc format is).
   if (docsAvailable(env))
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;
-        const r = await editDoc(env, user, t.agentNow(), id, body);
+        const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
         return ok(
-          `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
+          r.suggested
+            ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
+            : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
           r as unknown as Record<string, unknown>,
         );
       }),

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.392.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.391.0...v0.392.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** agent edit_doc({ suggest: true }) server & MCP support behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 4) ([#4175](https://github.com/open-artifacts-ai/open-artifacts/issues/4175)) ([fad69c8](https://github.com/open-artifacts-ai/open-artifacts/commit/fad69c8927024d0554976e0e4ab52213610bddbd))
+
+## [0.391.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.390.0...v0.391.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** Saved Filters management, Bulk Triage UI & keyboard shortcuts ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3B) ([#4173](https://github.com/open-artifacts-ai/open-artifacts/issues/4173)) ([439efed](https://github.com/open-artifacts-ai/open-artifacts/commit/439efed9ea943c545f134357aa6886b7a768e56a))
+
+## [0.390.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.389.0...v0.390.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** direct in-place HTML & Markdown editing behind artifacts.inline_edit ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 2) ([#4170](https://github.com/open-artifacts-ai/open-artifacts/issues/4170)) ([b9f69d0](https://github.com/open-artifacts-ai/open-artifacts/commit/b9f69d0aa050aea99dc7da744af0589ed9bdd70f))
+
 ## [0.389.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.388.0...v0.389.0) (2026-12-09)
 
 

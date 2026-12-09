@@ -2305,6 +2305,12 @@ export type RestoreVersionInput = z.infer<typeof RestoreVersionInputSchema>;
 export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
+  /**
+   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
+   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
+   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   */
+  suggest: z.boolean().optional(),
 });
 export type EditDocBody = z.infer<typeof EditDocBodySchema>;
 
@@ -2313,6 +2319,7 @@ export type EditDocInput = z.infer<typeof EditDocInputSchema>;
 
 /** edit_doc's result: the version the edit sits on, the doc's stored bytes, and what each operation changed. */
 export interface EditDocResult {
+  ok?: true;
   id: string;
   /** The artifact's current version. Edits show in the next saved version. */
   version: number;
@@ -2321,6 +2328,12 @@ export interface EditDocResult {
   /** A version saved first, because people had unsaved edits. */
   savedVersion?: number;
   changes: unknown[];
+  /** True when applied as tracked suggestions (`suggest: true`, #4142). */
+  suggested?: boolean;
+  /** Suggestion IDs created when `suggest: true` (#4142). */
+  suggestionIds?: string[];
+  /** Paired Comments sidebar thread IDs created when `suggest: true` (#4142). */
+  threadIds?: string[];
 }
 
 export const ShareArtifactInputSchema = ShareInputSchema.extend({

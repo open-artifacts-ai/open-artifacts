@@ -30,6 +30,7 @@ import {
 } from "../auth/authz.js";
 import {
   can,
+  canSuggestAsCommenter,
   capsOf,
   dataWriteCreates,
   isGuestRole,
@@ -649,9 +650,12 @@ export function mountRuntime(app: AppType): void {
       if (can(r.level, "publish", ctx)) {
         role = "edit";
       } else if (
-        !isGuestRole(who.user.role) &&
         r.artifact.comments === 1 &&
-        can(r.level, "comments.write", ctx) &&
+        canSuggestAsCommenter(
+          who.user,
+          ctx,
+          can(r.level, "comments.write", ctx),
+        ) &&
         (
           await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
             allowStale: false,

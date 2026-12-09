@@ -50,7 +50,7 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
-import type { RuntimeFlags } from "../flags.js";
+import { INBOX_SEARCH_V2_FLAG, type RuntimeFlags } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import type { SignInMethod } from "../hosted/auth.js";
@@ -60,6 +60,14 @@ import {
   spaceNameReserved,
 } from "../hosted/spaces.js";
 import { newId, newPat } from "../ids.js";
+import {
+  INBOX_SAVED_FILTER_POSITION_MAX,
+  INBOX_SAVED_FILTERS_MAX,
+  InboxBulkBodySchema,
+  type InboxSavedFilter,
+  InboxSavedFilterCreateBodySchema,
+  InboxSavedFilterPatchBodySchema,
+} from "../inbox-triage.js";
 import {
   INLINE_TOO_LARGE_MESSAGE,
   LIMITS,
@@ -564,6 +572,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (esigningFlagOn) {
     (me.flags as Record<string, boolean>)["artifacts.esigning"] = true;
   }
+  const inboxSearchV2On = () =>
+    Boolean(
+      (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
+    );
+  let inboxSavedFilters: InboxSavedFilter[] = [];
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
   const chatMessages = new Map<string, ChatMessage[]>();
@@ -1271,6 +1284,87 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
+    http.get(`*${R.inboxFilters}`, () => {
+      if (!inboxSearchV2On()) return notFound();
+      const sorted = [...inboxSavedFilters].sort((a, b) =>
+        a.position !== b.position
+          ? a.position - b.position
+          : a.createdAt !== b.createdAt
+            ? a.createdAt < b.createdAt
+              ? -1
+              : 1
+            : a.id.localeCompare(b.id),
+      );
+      return HttpResponse.json({ filters: sorted });
+    }),
+    http.post(`*${R.inboxFilters}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxSavedFilterCreateBodySchema);
+      if (r.error) return r.error;
+      if (inboxSavedFilters.length >= INBOX_SAVED_FILTERS_MAX) {
+        return err(
+          "conflict",
+          `Maximum of ${INBOX_SAVED_FILTERS_MAX} saved filters reached`,
+          { reason: "filter_limit", limit: INBOX_SAVED_FILTERS_MAX },
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const maxPos = inboxSavedFilters.reduce(
+        (m, f) => Math.max(m, f.position),
+        -1,
+      );
+      const created: InboxSavedFilter = {
+        id: newId(),
+        name: r.data.name,
+        query: r.data.query,
+        position:
+          r.data.position ??
+          Math.min(maxPos + 1, INBOX_SAVED_FILTER_POSITION_MAX),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      inboxSavedFilters.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+    http.patch("*/api/v1/me/inbox/filters/:id", async ({ params, request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const idx = inboxSavedFilters.findIndex((f) => f.id === id);
+      if (idx === -1) return notFound();
+      const r = await body(request, InboxSavedFilterPatchBodySchema);
+      if (r.error) return r.error;
+      const cur = inboxSavedFilters[idx] as InboxSavedFilter;
+      const updated: InboxSavedFilter = {
+        ...cur,
+        ...(r.data.name !== undefined ? { name: r.data.name } : {}),
+        ...(r.data.query !== undefined ? { query: r.data.query } : {}),
+        ...(r.data.position !== undefined ? { position: r.data.position } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      inboxSavedFilters[idx] = updated;
+      return HttpResponse.json(updated);
+    }),
+    http.delete("*/api/v1/me/inbox/filters/:id", ({ params }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const id = String(params.id);
+      const prevLen = inboxSavedFilters.length;
+      inboxSavedFilters = inboxSavedFilters.filter((f) => f.id !== id);
+      if (inboxSavedFilters.length === prevLen) return notFound();
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post(`*${R.inboxBulk}`, async ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const r = await body(request, InboxBulkBodySchema);
+      if (r.error) return r.error;
+      const count = r.data.itemIds?.length ?? 1;
+      return HttpResponse.json({
+        ok: true,
+        action: r.data.action,
+        updated: count,
+        skipped: 0,
+      });
+    }),
     // #3087 slice 7: the caller's own sign-in methods.
     http.get(`*${R.meSignInMethods}`, () =>
       HttpResponse.json({ methods: signInMethods }),

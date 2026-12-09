@@ -25,6 +25,7 @@ export interface SuggestionTransformLike {
     type?: null,
     attrs?: Record<string, unknown>,
   ): unknown;
+  replaceWith?(from: number, to: number, content: PMNode | Fragment): unknown;
 }
 
 export const SUGGESTION_INSERT_MARK = "suggestionInsert" as const;
@@ -242,10 +243,140 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
   return out;
 }
 
+function isFullyMarkedSubtree(
+  node: PMNode,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): boolean {
+  const targetMark =
+    kind === "insert" ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
+  let matched = false;
+  let allMatch = true;
+  node.descendants((child) => {
+    if (!allMatch) return false;
+    if (child.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(child);
+      if (
+        chipSug &&
+        chipSug.type === kind &&
+        chipSug.attrs.suggestionId === suggestionId &&
+        (authorId === undefined || chipSug.attrs.authorId === authorId)
+      ) {
+        matched = true;
+        return true;
+      }
+      allMatch = false;
+      return false;
+    }
+    if (child.isText) {
+      const hasMark = child.marks.some(
+        (m) =>
+          m.type.name === targetMark &&
+          m.attrs.suggestionId === suggestionId &&
+          (authorId === undefined || m.attrs.authorId === authorId),
+      );
+      if (hasMark) {
+        matched = true;
+        return true;
+      }
+      allMatch = false;
+      return false;
+    }
+    if ((child.isBlock && child.isLeaf) || child.type.spec.code) {
+      allMatch = false;
+      return false;
+    }
+    return true;
+  });
+  return matched && allMatch;
+}
+
+const LIST_NODE_NAMES = new Set(["bulletList", "orderedList", "taskList"]);
+
+function childMatchesSuggestion(
+  child: PMNode,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): boolean {
+  if (child.type.name === SMART_CHIP_NODE) {
+    const chipSug = chipSuggestionOf(child);
+    return (
+      chipSug !== null &&
+      chipSug.type === kind &&
+      chipSug.attrs.suggestionId === suggestionId &&
+      (authorId === undefined || chipSug.attrs.authorId === authorId)
+    );
+  }
+  if (!child.isText) return false;
+  const targetMark =
+    kind === "insert" ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
+  return child.marks.some(
+    (m) =>
+      m.type.name === targetMark &&
+      m.attrs.suggestionId === suggestionId &&
+      (authorId === undefined || m.attrs.authorId === authorId),
+  );
+}
+
+/**
+ * Collect `hardBreak` nodes inside `textblock` strictly bounded on both sides
+ * by children belonging to `(kind, suggestionId, authorId)` so Reject/Accept
+ * leaves zero stray `<hardBreak>` residue.
+ */
+function collectSandwichedHardBreaks(
+  textblock: PMNode,
+  contentStart: number,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  const count = textblock.childCount;
+  if (count < 3) return out;
+  const positions: number[] = [];
+  let offset = contentStart;
+  for (let i = 0; i < count; i++) {
+    positions.push(offset);
+    offset += textblock.child(i).nodeSize;
+  }
+  let i = 0;
+  while (i < count) {
+    if (textblock.child(i).type.name !== "hardBreak") {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < count && textblock.child(j).type.name === "hardBreak") {
+      j++;
+    }
+    if (
+      i > 0 &&
+      j < count &&
+      childMatchesSuggestion(
+        textblock.child(i - 1),
+        kind,
+        suggestionId,
+        authorId,
+      ) &&
+      childMatchesSuggestion(textblock.child(j), kind, suggestionId, authorId)
+    ) {
+      for (let k = i; k < j; k++) {
+        const from = positions[k] as number;
+        out.push({ from, to: from + textblock.child(k).nodeSize });
+      }
+    }
+    i = j;
+  }
+  return out;
+}
+
 /**
  * Accept a suggestion inside ONE ProseMirror transform:
  * - removes `suggestionInsert` marks matching `suggestionId` (commits text)
  * - deletes all `suggestionDelete` ranges matching `suggestionId`
+ *   (and removes whole top-level blocks / list items that become empty)
  * Returns true if any change was made.
  */
 export function applyAcceptSuggestion(
@@ -260,9 +391,55 @@ export function applyAcceptSuggestion(
 
   const insRanges: { from: number; to: number; mark: Mark }[] = [];
   const insChips: { pos: number; attrs: Record<string, unknown> }[] = [];
-  const delRanges: { from: number; to: number }[] = [];
+  const delRanges: { from: number; to: number; replacement?: PMNode }[] = [];
+  let remainingTopBlocks = tr.doc.childCount;
+  const listRemaining = new Map<PMNode, number>();
 
-  tr.doc.descendants((node, pos) => {
+  tr.doc.descendants((node, pos, parent) => {
+    if (
+      parent === tr.doc &&
+      isFullyMarkedSubtree(node, "delete", suggestionId, authorId)
+    ) {
+      if (remainingTopBlocks > 1) {
+        delRanges.push({ from: pos, to: pos + node.nodeSize });
+        remainingTopBlocks--;
+        return false;
+      }
+      if (
+        tr.replaceWith &&
+        schema.nodes.paragraph &&
+        node.type !== schema.nodes.paragraph
+      ) {
+        delRanges.push({
+          from: pos,
+          to: pos + node.nodeSize,
+          replacement: schema.nodes.paragraph.create(),
+        });
+        return false;
+      }
+    }
+    if (parent && LIST_NODE_NAMES.has(parent.type.name)) {
+      const rem = listRemaining.get(parent) ?? parent.childCount;
+      if (
+        rem > 1 &&
+        isFullyMarkedSubtree(node, "delete", suggestionId, authorId)
+      ) {
+        delRanges.push({ from: pos, to: pos + node.nodeSize });
+        listRemaining.set(parent, rem - 1);
+        return false;
+      }
+    }
+    if (node.isTextblock) {
+      for (const hb of collectSandwichedHardBreaks(
+        node,
+        pos + 1,
+        "delete",
+        suggestionId,
+        authorId,
+      )) {
+        delRanges.push(hb);
+      }
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
@@ -305,9 +482,15 @@ export function applyAcceptSuggestion(
     tr.setNodeMarkup?.(c.pos, null, c.attrs);
   }
   // Step 2: delete marked deletions in reverse document order.
+  delRanges.sort((a, b) => a.from - b.from);
   for (let i = delRanges.length - 1; i >= 0; i--) {
     const r = delRanges[i];
-    if (r) tr.delete(r.from, r.to);
+    if (!r) continue;
+    if (r.replacement && tr.replaceWith) {
+      tr.replaceWith(r.from, r.to, r.replacement);
+    } else {
+      tr.delete(r.from, r.to);
+    }
   }
   return true;
 }
@@ -316,6 +499,7 @@ export function applyAcceptSuggestion(
  * Reject (or withdraw) a suggestion inside ONE ProseMirror transform:
  * - removes `suggestionDelete` marks matching `suggestionId` (restores prose)
  * - deletes all `suggestionInsert` ranges matching `suggestionId`
+ *   (and removes whole top-level blocks / list items that become empty)
  * Returns true if any change was made.
  */
 export function applyRejectSuggestion(
@@ -330,9 +514,55 @@ export function applyRejectSuggestion(
 
   const delRanges: { from: number; to: number; mark: Mark }[] = [];
   const delChips: { pos: number; attrs: Record<string, unknown> }[] = [];
-  const insRanges: { from: number; to: number }[] = [];
+  const insRanges: { from: number; to: number; replacement?: PMNode }[] = [];
+  let remainingTopBlocks = tr.doc.childCount;
+  const listRemaining = new Map<PMNode, number>();
 
-  tr.doc.descendants((node, pos) => {
+  tr.doc.descendants((node, pos, parent) => {
+    if (
+      parent === tr.doc &&
+      isFullyMarkedSubtree(node, "insert", suggestionId, authorId)
+    ) {
+      if (remainingTopBlocks > 1) {
+        insRanges.push({ from: pos, to: pos + node.nodeSize });
+        remainingTopBlocks--;
+        return false;
+      }
+      if (
+        tr.replaceWith &&
+        schema.nodes.paragraph &&
+        node.type !== schema.nodes.paragraph
+      ) {
+        insRanges.push({
+          from: pos,
+          to: pos + node.nodeSize,
+          replacement: schema.nodes.paragraph.create(),
+        });
+        return false;
+      }
+    }
+    if (parent && LIST_NODE_NAMES.has(parent.type.name)) {
+      const rem = listRemaining.get(parent) ?? parent.childCount;
+      if (
+        rem > 1 &&
+        isFullyMarkedSubtree(node, "insert", suggestionId, authorId)
+      ) {
+        insRanges.push({ from: pos, to: pos + node.nodeSize });
+        listRemaining.set(parent, rem - 1);
+        return false;
+      }
+    }
+    if (node.isTextblock) {
+      for (const hb of collectSandwichedHardBreaks(
+        node,
+        pos + 1,
+        "insert",
+        suggestionId,
+        authorId,
+      )) {
+        insRanges.push(hb);
+      }
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
@@ -375,9 +605,15 @@ export function applyRejectSuggestion(
     tr.setNodeMarkup?.(c.pos, null, c.attrs);
   }
   // Step 2: delete marked insertions in reverse document order.
+  insRanges.sort((a, b) => a.from - b.from);
   for (let i = insRanges.length - 1; i >= 0; i--) {
     const r = insRanges[i];
-    if (r) tr.delete(r.from, r.to);
+    if (!r) continue;
+    if (r.replacement && tr.replaceWith) {
+      tr.replaceWith(r.from, r.to, r.replacement);
+    } else {
+      tr.delete(r.from, r.to);
+    }
   }
   return true;
 }
