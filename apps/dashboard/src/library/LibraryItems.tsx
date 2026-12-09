@@ -749,7 +749,16 @@ export function LibraryItems({
                 ? sharedSpaceName(movingMany[0].space.name)
                 : "My Artifacts",
           }}
-          onMoved={() => setSelection(null)}
+          onMoved={(_destFolderId, movedIds) => {
+            if (!selected) return;
+            if (!movedIds) {
+              setSelection(null);
+              return;
+            }
+            const next = new Set(selected);
+            for (const id of movedIds) next.delete(id);
+            setSelection(next.size ? next : null);
+          }}
           onClose={() => setMovingMany(null)}
         />
       )}

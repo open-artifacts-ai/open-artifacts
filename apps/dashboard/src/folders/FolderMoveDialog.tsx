@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { z } from "zod";
-import { api } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import {
   fk,
   isAccessChangePreview,
@@ -84,7 +84,7 @@ export function FolderMoveDialog({
 }: {
   target: Target;
   onClose: () => void;
-  onMoved?: (destFolderId: string | null) => void;
+  onMoved?: (destFolderId: string | null, movedIds?: string[]) => void;
 }) {
   const qc = useQueryClient();
   const [trail, setTrail] = useState<Crumb[]>([
@@ -99,6 +99,7 @@ export function FolderMoveDialog({
     destName: string;
     data?: AccessChangePreview;
     batchEntries?: PageAccessPreviewEntry[];
+    alreadyMovedIds?: string[];
   } | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState<{
@@ -223,6 +224,7 @@ export function FolderMoveDialog({
       if (target.kind === "artifacts") {
         setBatchBusy(true);
         const batchEntries: PageAccessPreviewEntry[] = [];
+        const alreadyMovedIds: string[] = [];
         for (const it of target.items) {
           const res = await api.send(
             "POST",
@@ -232,6 +234,8 @@ export function FolderMoveDialog({
           );
           if (isAccessChangePreview(res)) {
             batchEntries.push({ id: it.id, title: it.name, preview: res });
+          } else {
+            alreadyMovedIds.push(it.id);
           }
         }
         if (batchEntries.length > 0) {
@@ -239,15 +243,19 @@ export function FolderMoveDialog({
             destId,
             destName,
             batchEntries,
+            alreadyMovedIds,
           });
         } else {
+          for (const id of alreadyMovedIds) {
+            void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+          }
           void qc.invalidateQueries({ queryKey: fk.all });
           void qc.invalidateQueries({ queryKey: ["artifacts"] });
           void qc.invalidateQueries({
             queryKey: fk.artifactInheritedSharesAll,
           });
           toast({ title: `Moved to ${destName}.`, tone: "success" });
-          onMoved?.(destId);
+          onMoved?.(destId, alreadyMovedIds);
           onClose();
         }
         return;
@@ -260,7 +268,7 @@ export function FolderMoveDialog({
         setPreview({ destId, destName, data: res });
       } else {
         toast({ title: `Moved to ${destName}.`, tone: "success" });
-        onMoved?.(destId);
+        onMoved?.(destId, [target.id]);
         onClose();
       }
     } catch (err) {
@@ -276,27 +284,60 @@ export function FolderMoveDialog({
     setError(null);
     try {
       if (target.kind === "artifacts") {
-        const committable = (preview.batchEntries ?? []).flatMap((entry) =>
-          entry.preview.confirmToken
-            ? [{ entry, confirmToken: entry.preview.confirmToken }]
-            : [],
-        );
-        if (committable.length === 0) return;
+        const batchEntries = preview.batchEntries ?? [];
+        const committable: Array<{
+          entry: PageAccessPreviewEntry;
+          confirmToken: string;
+        }> = [];
+        const failed: Array<{ entry: PageAccessPreviewEntry; error: unknown }> =
+          [];
+        for (const entry of batchEntries) {
+          if (entry.preview.confirmToken) {
+            committable.push({
+              entry,
+              confirmToken: entry.preview.confirmToken,
+            });
+          } else {
+            failed.push({
+              entry,
+              error: new ApiClientError(
+                "preview_stale",
+                "Access changed since this preview was generated. Refresh the preview to continue.",
+                409,
+              ),
+            });
+          }
+        }
+        if (committable.length === 0) {
+          throw (
+            failed[0]?.error ??
+            new ApiClientError(
+              "preview_stale",
+              "Access changed since this preview was generated. Refresh the preview to continue.",
+              409,
+            )
+          );
+        }
         setBatchBusy(true);
         const settled = await Promise.allSettled(
           committable.map(async ({ entry, confirmToken }) => {
-            await api.send(
+            const res = await api.send(
               "POST",
               R.moveArtifactFolder(entry.id),
               { folderId: preview.destId, confirmToken },
               MoveArtifactFolderResponseSchema,
             );
+            if (isAccessChangePreview(res)) {
+              throw new ApiClientError(
+                "preview_stale",
+                "Access changed since this preview was generated. Refresh the preview to continue.",
+                409,
+              );
+            }
             return entry;
           }),
         );
         const succeeded: PageAccessPreviewEntry[] = [];
-        const failed: Array<{ entry: PageAccessPreviewEntry; error: unknown }> =
-          [];
         settled.forEach((outcome, idx) => {
           const item = committable[idx]?.entry;
           if (!item) return;
@@ -306,19 +347,26 @@ export function FolderMoveDialog({
             failed.push({ entry: item, error: outcome.reason });
           }
         });
-        if (succeeded.length === 0) {
-          throw failed[0]?.error ?? new Error("Couldn't move pages.");
+        for (const entry of batchEntries) {
+          void qc.invalidateQueries({ queryKey: qk.artifact(entry.id) });
         }
-        for (const s of succeeded) {
-          void qc.invalidateQueries({ queryKey: qk.artifact(s.id) });
+        for (const id of preview.alreadyMovedIds ?? []) {
+          void qc.invalidateQueries({ queryKey: qk.artifact(id) });
         }
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
         void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+        if (succeeded.length === 0) {
+          throw failed[0]?.error ?? new Error("Couldn't move pages.");
+        }
+        const movedIds = [
+          ...(preview.alreadyMovedIds ?? []),
+          ...succeeded.map((s) => s.id),
+        ];
         if (failed.length > 0) {
           const reason = folderPreviewError(failed[0]?.error).message;
           toast({
-            title: `Moved ${succeeded.length} of ${committable.length} pages; ${failed.length} failed.`,
+            title: `Moved ${succeeded.length} of ${batchEntries.length} pages; ${failed.length} failed.`,
             description: reason,
             tone: "warning",
           });
@@ -328,7 +376,7 @@ export function FolderMoveDialog({
             tone: "success",
           });
         }
-        onMoved?.(preview.destId);
+        onMoved?.(preview.destId, movedIds);
         onClose();
         return;
       }
@@ -348,7 +396,7 @@ export function FolderMoveDialog({
         return;
       }
       toast({ title: `Moved to ${preview.destName}.`, tone: "success" });
-      onMoved?.(preview.destId);
+      onMoved?.(preview.destId, [target.id]);
       onClose();
     } catch (err) {
       const info = folderPreviewError(err);

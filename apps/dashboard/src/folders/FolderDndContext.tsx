@@ -132,24 +132,45 @@ type OptimisticMoveSpec = {
   toFolderName: string;
 };
 
+type RemovedFolderItem = {
+  queryKey: readonly unknown[];
+  pageIndex: number;
+  itemIndex: number;
+  item: ArtifactSummary;
+};
+
+type SavedFolderMeta = {
+  folder: ArtifactSummary["folder"];
+  folderBreadcrumb: ArtifactSummary["folderBreadcrumb"];
+};
+
 /**
  * Optimistically updates cached FolderView children and Library artifact lists,
- * returning a rollback callback that restores every touched query cache on error.
+ * returning an item-scoped rollback callback that reverts ONLY the specified
+ * failed artifact IDs against the latest cache without restoring stale whole-query
+ * snapshots (preserving concurrent edits/moves to unrelated items).
  */
 function applyOptimisticMove(
   qc: QueryClient,
   moves: readonly OptimisticMoveSpec[],
-): () => void {
-  const snapshots: Array<{ queryKey: readonly unknown[]; data: unknown }> = [];
-  const seenKeys = new Set<string>();
-  const snapshot = (queryKey: readonly unknown[]) => {
-    const k = JSON.stringify(queryKey);
-    if (seenKeys.has(k)) return;
-    seenKeys.add(k);
-    snapshots.push({ queryKey, data: qc.getQueryData(queryKey) });
-  };
-
+): (failedIds: readonly string[]) => void {
   const byId = new Map(moves.map((m) => [m.artifact.id, m]));
+  const removedFromFolders = new Map<string, RemovedFolderItem[]>();
+  const addedToFolders = new Map<string, Array<readonly unknown[]>>();
+  const touchedArtifactListKeys: Array<readonly unknown[]> = [];
+  const prevListMeta = new Map<string, Map<string, SavedFolderMeta>>();
+  const prevDetailMeta = new Map<string, SavedFolderMeta>();
+
+  const pushRemoved = (id: string, entry: RemovedFolderItem) => {
+    const list = removedFromFolders.get(id);
+    if (list) list.push(entry);
+    else removedFromFolders.set(id, [entry]);
+  };
+  const pushAdded = (id: string, queryKey: readonly unknown[]) => {
+    const list = addedToFolders.get(id);
+    if (list) list.push(queryKey);
+    else addedToFolders.set(id, [queryKey]);
+  };
 
   // 1. Remove moved artifacts from source folder children caches & add to destination folder children cache.
   const folderChildrenEntries = qc.getQueriesData<InfiniteData<FolderChildren>>(
@@ -172,26 +193,41 @@ function applyOptimisticMove(
     );
     if (leavingIds.size === 0 && arriving.length === 0) continue;
 
-    snapshot(key);
     qc.setQueryData<InfiniteData<FolderChildren>>(key, (old) => {
       if (!old) return old;
-      const pages = old.pages.map((p, idx) => {
-        let items =
-          leavingIds.size > 0
-            ? p.items.filter((it) => !leavingIds.has(it.id))
-            : p.items;
-        if (idx === 0 && arriving.length > 0) {
+      const pages = old.pages.map((p, pageIndex) => {
+        let items = p.items;
+        if (leavingIds.size > 0) {
+          const kept: ArtifactSummary[] = [];
+          p.items.forEach((it, itemIndex) => {
+            if (leavingIds.has(it.id)) {
+              pushRemoved(it.id, {
+                queryKey: key,
+                pageIndex,
+                itemIndex,
+                item: it,
+              });
+            } else {
+              kept.push(it);
+            }
+          });
+          if (kept.length !== p.items.length) items = kept;
+        }
+        if (pageIndex === 0 && arriving.length > 0) {
           const existing = new Set(items.map((it) => it.id));
           const toAdd = arriving
             .filter((m) => !existing.has(m.artifact.id))
-            .map((m) => ({
-              ...m.artifact,
-              folder: {
-                id: folderId,
-                name: m.toFolderName,
-                parentId: null,
-              },
-            }));
+            .map((m) => {
+              pushAdded(m.artifact.id, key);
+              return {
+                ...m.artifact,
+                folder: {
+                  id: folderId,
+                  name: m.toFolderName,
+                  parentId: null,
+                },
+              };
+            });
           if (toAdd.length > 0) items = [...toAdd, ...items];
         }
         return items === p.items ? p : { ...p, items };
@@ -206,33 +242,44 @@ function applyOptimisticMove(
   });
   for (const [key, data] of artifactLists) {
     if (!data || !Array.isArray(data.pages)) continue;
+    const keyMeta = new Map<string, SavedFolderMeta>();
     let touched = false;
-    const nextPages = data.pages.map((p) => {
-      if (!Array.isArray(p.items)) return p;
-      let pageTouched = false;
-      const items = p.items.map((it) => {
-        const mv = byId.get(it.id);
-        if (!mv) return it;
-        pageTouched = true;
-        touched = true;
-        if (mv.toFolderId === null) {
-          const { folder: _f, folderBreadcrumb: _b, ...rest } = it;
-          return rest;
-        }
-        return {
-          ...it,
-          folder: {
-            id: mv.toFolderId,
-            name: mv.toFolderName,
-            parentId: null,
-          },
-        };
+    qc.setQueryData<InfiniteData<Page<ArtifactSummary>>>(key, (old) => {
+      if (!old || !Array.isArray(old.pages)) return old;
+      const nextPages = old.pages.map((p) => {
+        if (!Array.isArray(p.items)) return p;
+        let pageTouched = false;
+        const items = p.items.map((it) => {
+          const mv = byId.get(it.id);
+          if (!mv) return it;
+          pageTouched = true;
+          touched = true;
+          if (!keyMeta.has(it.id)) {
+            keyMeta.set(it.id, {
+              folder: it.folder,
+              folderBreadcrumb: it.folderBreadcrumb,
+            });
+          }
+          if (mv.toFolderId === null) {
+            const { folder: _f, folderBreadcrumb: _b, ...rest } = it;
+            return rest;
+          }
+          return {
+            ...it,
+            folder: {
+              id: mv.toFolderId,
+              name: mv.toFolderName,
+              parentId: null,
+            },
+          };
+        });
+        return pageTouched ? { ...p, items } : p;
       });
-      return pageTouched ? { ...p, items } : p;
+      return touched ? { ...old, pages: nextPages } : old;
     });
     if (touched) {
-      snapshot(key);
-      qc.setQueryData(key, { ...data, pages: nextPages });
+      touchedArtifactListKeys.push(key);
+      prevListMeta.set(JSON.stringify(key), keyMeta);
     }
   }
 
@@ -241,25 +288,140 @@ function applyOptimisticMove(
     const key = qk.artifact(mv.artifact.id);
     const cur = qc.getQueryData<ArtifactSummary>(key);
     if (!cur) continue;
-    snapshot(key);
-    if (mv.toFolderId === null) {
-      const { folder: _f, folderBreadcrumb: _b, ...rest } = cur;
-      qc.setQueryData(key, rest);
-    } else {
-      qc.setQueryData(key, {
-        ...cur,
+    prevDetailMeta.set(mv.artifact.id, {
+      folder: cur.folder,
+      folderBreadcrumb: cur.folderBreadcrumb,
+    });
+    qc.setQueryData<ArtifactSummary>(key, (old) => {
+      if (!old) return old;
+      if (mv.toFolderId === null) {
+        const { folder: _f, folderBreadcrumb: _b, ...rest } = old;
+        return rest;
+      }
+      return {
+        ...old,
         folder: {
           id: mv.toFolderId,
           name: mv.toFolderName,
           parentId: null,
         },
-      });
-    }
+      };
+    });
   }
 
-  return () => {
-    for (const { queryKey, data } of snapshots) {
-      qc.setQueryData(queryKey, data);
+  const restoreMeta = (
+    it: ArtifactSummary,
+    prior: SavedFolderMeta,
+  ): ArtifactSummary => {
+    const { folder: _f, folderBreadcrumb: _b, ...rest } = it;
+    return {
+      ...rest,
+      ...(prior.folder !== undefined ? { folder: prior.folder } : {}),
+      ...(prior.folderBreadcrumb !== undefined
+        ? { folderBreadcrumb: prior.folderBreadcrumb }
+        : {}),
+    };
+  };
+
+  return (failedIds: readonly string[]) => {
+    if (failedIds.length === 0) return;
+    const failedSet = new Set(failedIds);
+
+    // 1a. Remove failed items from destination folder caches where we optimistically added them.
+    const removeByFolderKey = new Map<
+      string,
+      { queryKey: readonly unknown[]; ids: Set<string> }
+    >();
+    for (const id of failedSet) {
+      for (const queryKey of addedToFolders.get(id) ?? []) {
+        const k = JSON.stringify(queryKey);
+        const bucket = removeByFolderKey.get(k);
+        if (bucket) bucket.ids.add(id);
+        else removeByFolderKey.set(k, { queryKey, ids: new Set([id]) });
+      }
+    }
+    for (const { queryKey, ids } of removeByFolderKey.values()) {
+      qc.setQueryData<InfiniteData<FolderChildren>>(queryKey, (old) => {
+        if (!old) return old;
+        const pages = old.pages.map((p) => {
+          const items = p.items.filter((it) => !ids.has(it.id));
+          return items.length === p.items.length ? p : { ...p, items };
+        });
+        return { ...old, pages };
+      });
+    }
+
+    // 1b. Re-insert failed items into source folder caches where we optimistically removed them.
+    const restoreByFolderKey = new Map<
+      string,
+      { queryKey: readonly unknown[]; entries: RemovedFolderItem[] }
+    >();
+    for (const id of failedSet) {
+      for (const entry of removedFromFolders.get(id) ?? []) {
+        const k = JSON.stringify(entry.queryKey);
+        const bucket = restoreByFolderKey.get(k);
+        if (bucket) bucket.entries.push(entry);
+        else
+          restoreByFolderKey.set(k, {
+            queryKey: entry.queryKey,
+            entries: [entry],
+          });
+      }
+    }
+    for (const { queryKey, entries } of restoreByFolderKey.values()) {
+      qc.setQueryData<InfiniteData<FolderChildren>>(queryKey, (old) => {
+        if (!old || old.pages.length === 0) return old;
+        const existingIds = new Set(
+          old.pages.flatMap((p) => p.items.map((it) => it.id)),
+        );
+        const toRestore = entries
+          .filter((e) => !existingIds.has(e.item.id))
+          .sort(
+            (a, b) => a.pageIndex - b.pageIndex || a.itemIndex - b.itemIndex,
+          );
+        if (toRestore.length === 0) return old;
+        const pages = old.pages.map((p) => ({ ...p, items: [...p.items] }));
+        for (const entry of toRestore) {
+          const targetPage = pages[entry.pageIndex] ?? pages[0];
+          if (!targetPage) continue;
+          const idx = Math.min(entry.itemIndex, targetPage.items.length);
+          targetPage.items.splice(idx, 0, entry.item);
+        }
+        return { ...old, pages };
+      });
+    }
+
+    // 2. Revert ONLY failed item IDs in cached Library infinite lists.
+    for (const key of touchedArtifactListKeys) {
+      const keyMeta = prevListMeta.get(JSON.stringify(key));
+      if (!keyMeta) continue;
+      qc.setQueryData<InfiniteData<Page<ArtifactSummary>>>(key, (old) => {
+        if (!old || !Array.isArray(old.pages)) return old;
+        let touched = false;
+        const nextPages = old.pages.map((p) => {
+          if (!Array.isArray(p.items)) return p;
+          let pageTouched = false;
+          const items = p.items.map((it) => {
+            if (!failedSet.has(it.id)) return it;
+            const prior = keyMeta.get(it.id);
+            if (!prior) return it;
+            pageTouched = true;
+            touched = true;
+            return restoreMeta(it, prior);
+          });
+          return pageTouched ? { ...p, items } : p;
+        });
+        return touched ? { ...old, pages: nextPages } : old;
+      });
+    }
+
+    // 3. Revert ONLY failed single-artifact detail queries.
+    for (const id of failedSet) {
+      const prior = prevDetailMeta.get(id);
+      if (!prior) continue;
+      qc.setQueryData<ArtifactSummary>(qk.artifact(id), (old) =>
+        old ? restoreMeta(old, prior) : old,
+      );
     }
   };
 }
@@ -289,12 +451,19 @@ type PendingAccessEntry = {
   preview: AccessChangePreview;
 };
 
+type FailedMoveEntry = {
+  item: DraggedArtifact;
+  error: unknown;
+};
+
 type PendingAccessMove = {
   /** Shared destination folder name, or null when an Undo spans multiple original locations. */
   destName: string | null;
   entries: PendingAccessEntry[];
   onMoved?: (movedIds: string[]) => void;
   isUndo?: boolean;
+  priorSucceeded?: CommitMoveEntry[];
+  priorFailed?: FailedMoveEntry[];
 };
 
 type CommitMoveEntry = {
@@ -445,9 +614,19 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
   const commitMoves = useCallback(
     async (
       entries: CommitMoveEntry[],
-      opts: { onMoved?: (movedIds: string[]) => void; isUndo?: boolean } = {},
+      opts: {
+        onMoved?: (movedIds: string[]) => void;
+        isUndo?: boolean;
+        priorSucceeded?: CommitMoveEntry[];
+        priorFailed?: FailedMoveEntry[];
+      } = {},
     ) => {
-      const { onMoved, isUndo = false } = opts;
+      const {
+        onMoved,
+        isUndo = false,
+        priorSucceeded = [],
+        priorFailed = [],
+      } = opts;
       const toSpec = (entry: CommitMoveEntry): OptimisticMoveSpec => ({
         artifact: entry.item.artifact,
         fromFolderId: entry.fromFolderId,
@@ -455,7 +634,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         toFolderName: entry.toFolderName,
       });
 
-      const rollbackAll = applyOptimisticMove(qc, entries.map(toSpec));
+      const revertFailed = applyOptimisticMove(qc, entries.map(toSpec));
 
       const settled = await Promise.allSettled(
         entries.map(async (entry) => {
@@ -477,49 +656,59 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       );
 
       const succeeded: CommitMoveEntry[] = [];
-      const failed: Array<{ entry: CommitMoveEntry; error: unknown }> = [];
+      const failed: FailedMoveEntry[] = [];
       settled.forEach((outcome, idx) => {
         const entry = entries[idx];
         if (!entry) return;
         if (outcome.status === "fulfilled") {
           succeeded.push(outcome.value);
         } else {
-          failed.push({ entry, error: outcome.reason });
+          failed.push({ item: entry.item, error: outcome.reason });
         }
       });
 
-      if (succeeded.length === 0) {
-        rollbackAll();
-        throw failed[0]?.error ?? new Error("Couldn't move pages.");
-      }
-
-      const succeededIds = succeeded.map((e) => e.item.id);
       if (failed.length > 0) {
-        // Restore failed items locally while keeping succeeded items in their new folder.
-        rollbackAll();
-        applyOptimisticMove(qc, succeeded.map(toSpec));
+        revertFailed(failed.map((f) => f.item.id));
       }
 
-      invalidateMoveQueries(succeededIds);
+      // ALWAYS invalidate affected folder/artifact queries — even when every commit in the
+      // batch rejected — so a lost network response or unknown server outcome reconciles cleanly.
+      const allAffectedIds = [
+        ...entries.map((e) => e.item.id),
+        ...priorSucceeded.map((e) => e.item.id),
+      ];
+      invalidateMoveQueries(allAffectedIds);
+
+      const totalSucceeded = [...priorSucceeded, ...succeeded];
+      const totalFailed = [...priorFailed, ...failed];
+      const totalCount = totalSucceeded.length + totalFailed.length;
+
+      if (totalSucceeded.length === 0) {
+        throw totalFailed[0]?.error ?? new Error("Couldn't move pages.");
+      }
+
+      const succeededIds = totalSucceeded.map((e) => e.item.id);
       onMoved?.(succeededIds);
 
-      const firstDest = succeeded[0]?.toFolderId ?? null;
-      const singleDest = succeeded.every((e) => e.toFolderId === firstDest);
+      const firstDest = totalSucceeded[0]?.toFolderId ?? null;
+      const singleDest = totalSucceeded.every(
+        (e) => e.toFolderId === firstDest,
+      );
       if (singleDest) {
         flashTargetSuccess(firstDest);
       }
 
-      if (failed.length > 0) {
-        const firstFailed = failed[0];
+      if (totalFailed.length > 0) {
+        const firstFailed = totalFailed[0];
         const reason = folderPreviewError(firstFailed?.error).message;
         toast({
           title: isUndo
-            ? `Undid move for ${succeeded.length} of ${entries.length} pages; ${failed.length} failed.`
-            : `Moved ${succeeded.length} of ${entries.length} pages; ${failed.length} failed.`,
+            ? `Undid move for ${totalSucceeded.length} of ${totalCount} pages; ${totalFailed.length} failed.`
+            : `Moved ${totalSucceeded.length} of ${totalCount} pages; ${totalFailed.length} failed.`,
           description:
-            failed.length === 1 && firstFailed
-              ? `Couldn't move "${firstFailed.entry.item.title}": ${reason}`
-              : `${failed.length} pages couldn't be moved. ${reason}`,
+            totalFailed.length === 1 && firstFailed
+              ? `Couldn't move "${firstFailed.item.title}": ${reason}`
+              : `${totalFailed.length} pages couldn't be moved. ${reason}`,
           tone: "warning",
           ...(isUndo
             ? {}
@@ -527,30 +716,30 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
                 action: {
                   label: "Undo",
                   onClick: () => {
-                    void runUndoRef.current(succeeded);
+                    void runUndoRef.current(totalSucceeded);
                   },
                 },
               }),
         });
-        return { succeeded, failed };
+        return { succeeded: totalSucceeded, failed: totalFailed };
       }
 
       if (isUndo) {
         toast({
           title:
-            succeeded.length === 1 && succeeded[0]
-              ? `Undid move for "${succeeded[0].item.title}".`
-              : `Undid move for ${succeeded.length} pages.`,
+            totalSucceeded.length === 1 && totalSucceeded[0]
+              ? `Undid move for "${totalSucceeded[0].item.title}".`
+              : `Undid move for ${totalSucceeded.length} pages.`,
           tone: "success",
         });
-        return { succeeded, failed: [] };
+        return { succeeded: totalSucceeded, failed: [] };
       }
 
-      const destName = succeeded[0]?.toFolderName ?? "folder";
+      const destName = totalSucceeded[0]?.toFolderName ?? "folder";
       const movedLabel =
-        succeeded.length === 1 && succeeded[0]
-          ? `Moved "${succeeded[0].item.title}" to ${destName}`
-          : `Moved ${succeeded.length} pages to ${destName}`;
+        totalSucceeded.length === 1 && totalSucceeded[0]
+          ? `Moved "${totalSucceeded[0].item.title}" to ${destName}`
+          : `Moved ${totalSucceeded.length} pages to ${destName}`;
 
       toast({
         title: movedLabel,
@@ -558,11 +747,11 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         action: {
           label: "Undo",
           onClick: () => {
-            void runUndoRef.current(succeeded);
+            void runUndoRef.current(totalSucceeded);
           },
         },
       });
-      return { succeeded, failed: [] };
+      return { succeeded: totalSucceeded, failed: [] };
     },
     [qc, invalidateMoveQueries, flashTargetSuccess],
   );
@@ -585,18 +774,24 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
 
       const previewEntries: PendingAccessEntry[] = [];
       const alreadyMoved: CommitMoveEntry[] = [];
-      const previewFailed: Array<{ entry: CommitMoveEntry; error: unknown }> =
-        [];
+      const previewFailed: FailedMoveEntry[] = [];
 
       settled.forEach((outcome, idx) => {
         const entry = movedEntries[idx];
         if (!entry) return;
         if (outcome.status === "rejected") {
-          previewFailed.push({ entry, error: outcome.reason });
+          previewFailed.push({ item: entry.item, error: outcome.reason });
           return;
         }
         const { res } = outcome.value;
         if (isAccessChangePreview(res)) {
+          if (!res.confirmToken) {
+            previewFailed.push({
+              item: entry.item,
+              error: new Error("Couldn't confirm undo for this page."),
+            });
+            return;
+          }
           previewEntries.push({
             item: entry.item,
             fromFolderId: entry.toFolderId,
@@ -606,7 +801,13 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
             preview: res,
           });
         } else {
-          alreadyMoved.push(entry);
+          alreadyMoved.push({
+            ...entry,
+            fromFolderId: entry.toFolderId,
+            fromFolderName: entry.toFolderName,
+            toFolderId: entry.fromFolderId,
+            toFolderName: entry.fromFolderName,
+          });
         }
       });
 
@@ -616,13 +817,19 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
 
       if (previewEntries.length === 0) {
         if (previewFailed.length > 0) {
-          const reason = folderPreviewError(previewFailed[0]?.error).message;
+          const firstFailed = previewFailed[0];
+          const reason = folderPreviewError(firstFailed?.error).message;
           toast({
             title:
               alreadyMoved.length > 0
                 ? `Undid move for ${alreadyMoved.length} of ${movedEntries.length} pages; ${previewFailed.length} failed.`
                 : reason,
-            description: alreadyMoved.length > 0 ? reason : undefined,
+            description:
+              alreadyMoved.length > 0
+                ? previewFailed.length === 1 && firstFailed
+                  ? `Couldn't move "${firstFailed.item.title}": ${reason}`
+                  : `${previewFailed.length} pages couldn't be moved. ${reason}`
+                : undefined,
             tone: alreadyMoved.length > 0 ? "warning" : "danger",
           });
         } else if (alreadyMoved.length > 0) {
@@ -661,28 +868,57 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
             : null,
           entries: previewEntries,
           isUndo: true,
+          priorSucceeded: alreadyMoved,
+          priorFailed: previewFailed,
         });
         return;
       }
 
-      const committable: CommitMoveEntry[] = previewEntries.flatMap((entry) =>
-        entry.preview.confirmToken
-          ? [
-              {
-                item: entry.item,
-                fromFolderId: entry.fromFolderId,
-                fromFolderName: entry.fromFolderName,
-                toFolderId: entry.toFolderId,
-                toFolderName: entry.toFolderName,
-                confirmToken: entry.preview.confirmToken,
-              },
-            ]
-          : [],
-      );
-      if (committable.length === 0) return;
+      const committable: CommitMoveEntry[] = [];
+      const allPreviewFailed: FailedMoveEntry[] = [...previewFailed];
+      for (const entry of previewEntries) {
+        if (entry.preview.confirmToken) {
+          committable.push({
+            item: entry.item,
+            fromFolderId: entry.fromFolderId,
+            fromFolderName: entry.fromFolderName,
+            toFolderId: entry.toFolderId,
+            toFolderName: entry.toFolderName,
+            confirmToken: entry.preview.confirmToken,
+          });
+        } else {
+          allPreviewFailed.push({
+            item: entry.item,
+            error: new Error("Couldn't confirm undo for this page."),
+          });
+        }
+      }
+
+      if (committable.length === 0) {
+        const firstFailed = allPreviewFailed[0];
+        const reason = folderPreviewError(firstFailed?.error).message;
+        toast({
+          title:
+            alreadyMoved.length > 0
+              ? `Undid move for ${alreadyMoved.length} of ${movedEntries.length} pages; ${allPreviewFailed.length} failed.`
+              : reason,
+          description:
+            alreadyMoved.length > 0
+              ? allPreviewFailed.length === 1 && firstFailed
+                ? `Couldn't move "${firstFailed.item.title}": ${reason}`
+                : `${allPreviewFailed.length} pages couldn't be moved. ${reason}`
+              : undefined,
+          tone: alreadyMoved.length > 0 ? "warning" : "danger",
+        });
+        return;
+      }
 
       try {
-        await commitMoves(committable, { isUndo: true });
+        await commitMoves(committable, {
+          isUndo: true,
+          priorSucceeded: alreadyMoved,
+          priorFailed: allPreviewFailed,
+        });
       } catch (err) {
         toast({
           title:
@@ -755,23 +991,35 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         }
 
         // No access change: optimistic move + commit + Undo toast.
-        const committable: CommitMoveEntry[] = previewEntries.flatMap(
-          (entry) =>
-            entry.preview.confirmToken
-              ? [
-                  {
-                    item: entry.item,
-                    fromFolderId: entry.fromFolderId,
-                    fromFolderName: entry.fromFolderName,
-                    toFolderId: entry.toFolderId,
-                    toFolderName: entry.toFolderName,
-                    confirmToken: entry.preview.confirmToken,
-                  },
-                ]
-              : [],
-        );
-        if (committable.length === 0) return;
-        await commitMoves(committable, { onMoved });
+        const committable: CommitMoveEntry[] = [];
+        const tokenlessFailed: FailedMoveEntry[] = [];
+        for (const entry of previewEntries) {
+          if (entry.preview.confirmToken) {
+            committable.push({
+              item: entry.item,
+              fromFolderId: entry.fromFolderId,
+              fromFolderName: entry.fromFolderName,
+              toFolderId: entry.toFolderId,
+              toFolderName: entry.toFolderName,
+              confirmToken: entry.preview.confirmToken,
+            });
+          } else {
+            tokenlessFailed.push({
+              item: entry.item,
+              error: new Error("Couldn't confirm move for this page."),
+            });
+          }
+        }
+        if (committable.length === 0) {
+          throw (
+            tokenlessFailed[0]?.error ??
+            new Error("Couldn't confirm move for these pages.")
+          );
+        }
+        await commitMoves(committable, {
+          onMoved,
+          priorFailed: tokenlessFailed,
+        });
       } catch (err) {
         const info = folderPreviewError(err);
         toast({
@@ -844,21 +1092,25 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const committable: CommitMoveEntry[] = pendingAccess.entries.flatMap(
-        (entry) =>
-          entry.preview.confirmToken
-            ? [
-                {
-                  item: entry.item,
-                  fromFolderId: entry.fromFolderId,
-                  fromFolderName: entry.fromFolderName,
-                  toFolderId: entry.toFolderId,
-                  toFolderName: entry.toFolderName,
-                  confirmToken: entry.preview.confirmToken,
-                },
-              ]
-            : [],
-      );
+      const committable: CommitMoveEntry[] = [];
+      const tokenlessFailed: FailedMoveEntry[] = [];
+      for (const entry of pendingAccess.entries) {
+        if (entry.preview.confirmToken) {
+          committable.push({
+            item: entry.item,
+            fromFolderId: entry.fromFolderId,
+            fromFolderName: entry.fromFolderName,
+            toFolderId: entry.toFolderId,
+            toFolderName: entry.toFolderName,
+            confirmToken: entry.preview.confirmToken,
+          });
+        } else {
+          tokenlessFailed.push({
+            item: entry.item,
+            error: new Error("Couldn't confirm move for this page."),
+          });
+        }
+      }
       if (committable.length === 0) {
         setConfirmError({
           stale: true,
@@ -870,6 +1122,8 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       await commitMoves(committable, {
         onMoved: pendingAccess.onMoved,
         isUndo: pendingAccess.isUndo,
+        priorSucceeded: pendingAccess.priorSucceeded,
+        priorFailed: [...(pendingAccess.priorFailed ?? []), ...tokenlessFailed],
       });
       setPendingAccess(null);
     } catch (err) {

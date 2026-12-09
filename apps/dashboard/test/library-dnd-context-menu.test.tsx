@@ -2,9 +2,11 @@ import {
   type ArtifactSummary,
   DEFAULT_RUNTIME_FLAGS,
   type Folder,
+  type FolderChildren,
   R,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
+import type { InfiniteData } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -14,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fk } from "../src/api/folders";
 import { validateDropTarget } from "../src/folders/FolderDndContext";
 import { clampMenuPosition } from "../src/library/ContextMenu";
 import {
@@ -21,6 +24,7 @@ import {
   calls,
   findVisibleToast,
   installHarness,
+  lastClient,
   mount,
   server,
 } from "./harness";
@@ -273,6 +277,322 @@ describe("Library DnD & Context Menu (#4194)", () => {
       expect(
         screen.getByRole("link", { name: arts[0]?.title }),
       ).toBeInTheDocument();
+    });
+
+    it("invalidates queries on all-rejected commits and preserves unrelated concurrent cache edits instead of restoring stale snapshots (#4200 Codex v2)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      let folderChildrenFetches = 0;
+      let releaseCommit!: () => void;
+      const commitGate = new Promise<void>((resolve) => {
+        releaseCommit = resolve;
+      });
+      let commitStartedResolve!: () => void;
+      const commitStarted = new Promise<void>((resolve) => {
+        commitStartedResolve = resolve;
+      });
+      let holdRefetch = false;
+      let releaseRefetch!: () => void;
+      const refetchGate = new Promise<void>((resolve) => {
+        releaseRefetch = resolve;
+      });
+
+      const designSpecsFolder: Folder = {
+        id: "FldDesignSpecs02",
+        spaceId: fixtures.me.user.id,
+        parentId: "FldQ4Launch00001",
+        name: "Design Specs",
+        kind: "normal",
+        depth: 2,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+        deletedAt: null,
+      };
+
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, async () => {
+          folderChildrenFetches++;
+          if (holdRefetch) {
+            await refetchGate;
+          }
+          return HttpResponse.json({
+            folders: [designSpecsFolder],
+            items: [
+              a0,
+              folderChildrenFetches === 1
+                ? a1
+                : { ...a1, title: "Concurrent Server Reconciled Title" },
+            ],
+            nextCursor: null,
+          });
+        }),
+        http.post("*/api/v1/artifacts/:id/folder", async ({ request }) => {
+          const body = (await request.json()) as {
+            folderId: string | null;
+            confirmToken?: string;
+          };
+          if (!body.confirmToken) {
+            return HttpResponse.json({
+              preview: true,
+              confirmToken: "tok-all-reject",
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+              gains: [],
+              losses: { people: 0, pages: 0, folders: 0 },
+              roleChanges: [],
+              trashedOpens: { people: 0, pages: 0, folders: 0 },
+              publicLinksLost: { lost: false, pages: 0 },
+            });
+          }
+          commitStartedResolve();
+          await commitGate;
+          return HttpResponse.json(
+            {
+              error: {
+                code: "internal",
+                message: "All commits rejected",
+              },
+            },
+            { status: 500 },
+          );
+        }),
+      );
+
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await screen.findByRole("link", { name: a0.title });
+
+      const invalidateSpy = vi.spyOn(lastClient, "invalidateQueries");
+      const fetchesBeforeDrop = folderChildrenFetches;
+
+      const card = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const subChip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldDesignSpecs02"]',
+        );
+        if (!el) throw new Error("Waiting for Design Specs chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card, {
+        dataTransfer: dt,
+        clientX: 90,
+        clientY: 160,
+      });
+      fireEvent.dragOver(subChip, { dataTransfer: dt });
+      fireEvent.drop(subChip, { dataTransfer: dt });
+
+      // Wait for optimistic removal & in-flight commit.
+      await commitStarted;
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("link", { name: a0.title }),
+        ).not.toBeInTheDocument();
+      });
+
+      // Simulate a concurrent edit to an unrelated item (a1) in the folder cache while commit is in flight.
+      holdRefetch = true;
+      act(() => {
+        lastClient.setQueryData<InfiniteData<FolderChildren>>(
+          fk.children("FldQ4Launch00001"),
+          (old) => {
+            if (!old) return old;
+            return {
+              ...old,
+              pages: old.pages.map((p) => ({
+                ...p,
+                items: p.items.map((it) =>
+                  it.id === a1.id
+                    ? { ...it, title: "Concurrent Live Cache Edit" }
+                    : it,
+                ),
+              })),
+            };
+          },
+        );
+      });
+      await screen.findByRole("link", { name: "Concurrent Live Cache Edit" });
+
+      // Reject the commit: failed item (a0) must revert, unrelated item (a1) MUST keep its concurrent edit,
+      // AND invalidateQueries must be called even though every commit rejected!
+      releaseCommit();
+      await findVisibleToast(/All commits rejected/i);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("link", { name: a0.title }),
+        ).toBeInTheDocument();
+      });
+      expect(
+        screen.getByRole("link", { name: "Concurrent Live Cache Edit" }),
+      ).toBeInTheDocument();
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: fk.all });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+      await waitFor(() => {
+        expect(folderChildrenFetches).toBeGreaterThan(fetchesBeforeDrop);
+      });
+
+      releaseRefetch();
+      await screen.findByRole("link", {
+        name: "Concurrent Server Reconciled Title",
+      });
+    });
+
+    it("reports mixed Undo preview failures and tokenless previews explicitly instead of reporting pure success (#4200 Codex v2)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      let undoMode: "preview-error" | "tokenless" = "preview-error";
+      const undoCommittedIds: string[] = [];
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? a0;
+
+            // Forward move into Research Notes: both succeed with zero access changes.
+            if (body.folderId === "FldResearch00003") {
+              if (!body.confirmToken) {
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: `tok-fwd-${id}`,
+                  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              return HttpResponse.json(found);
+            }
+
+            // Undo move back to original folder: a0 fails preview (or returns no confirmToken), a1 succeeds.
+            if (!body.confirmToken) {
+              if (id === a0.id) {
+                if (undoMode === "preview-error") {
+                  return HttpResponse.json(
+                    {
+                      error: {
+                        code: "forbidden",
+                        message: "Cannot preview undo for first page",
+                      },
+                    },
+                    { status: 403 },
+                  );
+                }
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: null,
+                  expiresAt: null,
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-undo-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            undoCommittedIds.push(id);
+            return HttpResponse.json(found);
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      // Select two pages and drag both onto Research Notes.
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const chip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldResearch00003"]',
+        );
+        if (!el) throw new Error("Waiting for Research Notes chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card0, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(chip, { dataTransfer: dt });
+      fireEvent.drop(chip, { dataTransfer: dt });
+
+      const movedToastTitle = await findVisibleToast(
+        /Moved 2 pages to Research Notes/i,
+      );
+      const movedToast = movedToastTitle.closest(
+        "[data-sonner-toast]",
+      ) as HTMLElement;
+
+      // Case 1: Mixed Undo preview failure (a0 fails preview 403, a1 succeeds).
+      fireEvent.click(within(movedToast).getByRole("button", { name: "Undo" }));
+      await findVisibleToast(/Undid move for 1 of 2 pages; 1 failed\./i);
+      expect(undoCommittedIds).toEqual([a1.id]);
+
+      // Case 2: Tokenless Undo preview (a0 returns preview: true with confirmToken: null, a1 succeeds).
+      undoMode = "tokenless";
+      undoCommittedIds.length = 0;
+
+      // Repeat drop so we get a fresh Undo button.
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+      const card0Again = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const dt2 = makeDataTransfer();
+      fireEvent.dragStart(card0Again, {
+        dataTransfer: dt2,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(chip, { dataTransfer: dt2 });
+      fireEvent.drop(chip, { dataTransfer: dt2 });
+
+      const movedToast2Title = await findVisibleToast(
+        /Moved 2 pages to Research Notes/i,
+      );
+      const movedToast2 = movedToast2Title.closest(
+        "[data-sonner-toast]",
+      ) as HTMLElement;
+      fireEvent.click(
+        within(movedToast2).getByRole("button", { name: "Undo" }),
+      );
+      await findVisibleToast(/Undid move for 1 of 2 pages; 1 failed\./i);
+      expect(undoCommittedIds).toEqual([a1.id]);
     });
 
     it("shows AccessPreviewBox confirmation modal before moving into a shared folder, and handles preview_stale", async () => {
@@ -1125,6 +1445,135 @@ describe("Library DnD & Context Menu (#4194)", () => {
       // Dismiss on scroll.
       fireEvent.scroll(window);
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    it("bulk Move dialog treats fresh preview responses as stale/failed (never moved) and retains failed page IDs in selection on partial failure (#4200 Codex v2)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      let confirmMode: "fresh-preview" | "partial-failure" = "fresh-preview";
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? a0;
+
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-dlg-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 1, pages: 1, folders: 0 }],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+
+            if (confirmMode === "fresh-preview") {
+              // Server returns a fresh preview instead of moved ArtifactSummary!
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-fresh-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 2, pages: 1, folders: 0 }],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+
+            // Partial failure: a0 moves cleanly, a1 returns a fresh preview (needs re-confirm / failed).
+            if (id === a0.id) {
+              return HttpResponse.json(found);
+            }
+            return HttpResponse.json({
+              preview: true,
+              confirmToken: `tok-retry-${id}`,
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+              gains: [{ role: "viewer", people: 2, pages: 1, folders: 0 }],
+              losses: { people: 0, pages: 0, folders: 0 },
+              roleChanges: [],
+              trashedOpens: { people: 0, pages: 0, folders: 0 },
+              publicLinksLost: { lost: false, pages: 0 },
+            });
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      // Select both pages and open multi-select bulk Move dialog via context menu.
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+      expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      fireEvent.contextMenu(card0, { clientX: 240, clientY: 240 });
+      const multiMenu = await screen.findByRole("menu", {
+        name: "Actions for 2 pages selected",
+      });
+      fireEvent.click(
+        within(multiMenu).getByRole("menuitem", {
+          name: /Move 2 pages to folder…/i,
+        }),
+      );
+
+      const dlg = await screen.findByRole("dialog", { name: "Move 2 pages" });
+      fireEvent.click(
+        await within(dlg).findByRole("button", { name: /Research Notes/i }),
+      );
+      fireEvent.click(within(dlg).getByRole("button", { name: "Move here" }));
+      const confirmBtn = await within(dlg).findByRole("button", {
+        name: "Confirm move",
+      });
+
+      // (a) Server returns fresh preview on confirm -> MUST NOT count as moved; shows Refresh preview & keeps dialog open!
+      fireEvent.click(confirmBtn);
+      const refreshBtn = await within(dlg).findByRole("button", {
+        name: "Refresh preview",
+      });
+      expect(within(dlg).getByRole("alert").textContent).toMatch(
+        /Access changed since this preview was generated/i,
+      );
+      expect(
+        screen.queryByText(/Moved 2 pages to Research Notes/i),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+      // (b) Refresh preview, then confirm with partial failure (a0 moves, a1 returns fresh preview).
+      confirmMode = "partial-failure";
+      fireEvent.click(refreshBtn);
+      const confirmRetryBtn = await within(dlg).findByRole("button", {
+        name: "Confirm move",
+      });
+      fireEvent.click(confirmRetryBtn);
+
+      await findVisibleToast(/Moved 1 of 2 pages; 1 failed\./i);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Move 2 pages" }),
+        ).not.toBeInTheDocument();
+      });
+
+      // Only the succeeded page (a0) is removed from selection; failed page (a1) stays selected for retry!
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+      expect(screen.getByLabelText(`Select ${a0.title}`)).not.toBeChecked();
+      expect(screen.getByLabelText(`Select ${a1.title}`)).toBeChecked();
     });
 
     it("shows minimal single-group Guest menu with zero dividers for read-only guests", async () => {
