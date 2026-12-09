@@ -52,12 +52,12 @@ describe("AgentSetupCard bus", () => {
     expect(screen.getByLabelText("Setup prompt")).toHaveValue(INSTRUCTION());
   });
 
-  it("bus off: the intro is unchanged", async () => {
+  it("bus off: shows the default coding-agent note without the bus intro", async () => {
     server.use(withBus(false));
     mount("/settings/connections");
     expect(
       await screen.findByText(
-        "Paste this into any AI agent. It connects itself and asks you to approve it in your browser.",
+        "Also works in Claude Code, Cursor, Codex, OpenCode, and pi.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(BUS_INTRO)).toBeNull();
@@ -65,17 +65,26 @@ describe("AgentSetupCard bus", () => {
 });
 
 describe("AgentSetupCard", () => {
-  it("shows on Settings › Connections with the origin's llms.txt, and copies it", async () => {
+  it("shows both v3 cards on Settings › Connections with </> callout, /mcp URL, first prompt, and zero Chat Connector jargon", async () => {
     const writeText = clipboard();
     mount("/settings/connections");
     expect(
-      await screen.findByRole("heading", { name: "Set up with an agent" }),
+      await screen.findByRole("heading", {
+        name: "Connect Claude Desktop (</> Code) or Coding Agent",
+      }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Paste this into any AI agent. It connects itself and asks you to approve it in your browser.",
-      ),
+      screen.getByRole("heading", {
+        name: "Connect Claude (Web / Mobile) or ChatGPT",
+      }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Live @replies")).toBeInTheDocument();
+    expect(screen.getByText("No install")).toBeInTheDocument();
+    expect(
+      document.querySelector("[data-cd-strip] [data-cd-toggle]"),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toMatch(/chat connector/i);
+
     const field = screen.getByLabelText("Setup prompt");
     expect(field).toHaveValue(INSTRUCTION());
     expect(field).toHaveAttribute("readonly");
@@ -86,6 +95,28 @@ describe("AgentSetupCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy setup prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(INSTRUCTION()));
     expect(await screen.findByRole("button", { name: /Copied/ })).toBeTruthy();
+
+    const chatUrlField = screen.getByLabelText(
+      "Web and mobile connector address",
+    );
+    expect(chatUrlField).toHaveValue(fixtures.me.instance.mcpUrl);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy web and mobile connector URL" }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(fixtures.me.instance.mcpUrl),
+    );
+
+    const firstPromptField = screen.getByLabelText("First chat prompt");
+    expect(firstPromptField).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Copy first prompt" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+      ),
+    );
   });
 
   it("a denied clipboard toasts the failure", async () => {
@@ -236,7 +267,14 @@ describe("AgentSetupCard", () => {
     await screen.findByRole("heading", { name: "Connected apps" });
     await meLoaded();
     expect(
-      screen.queryByRole("heading", { name: "Set up with an agent" }),
+      screen.queryByRole("heading", {
+        name: "Connect Claude Desktop (</> Code) or Coding Agent",
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("heading", {
+        name: "Connect Claude (Web / Mobile) or ChatGPT",
+      }),
     ).toBeNull();
     expect(screen.queryByRole("heading", { name: "MCP server" })).toBeNull();
     expect(screen.queryByLabelText("MCP server URL")).toBeNull();

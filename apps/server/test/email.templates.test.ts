@@ -67,20 +67,34 @@ describe("email templates", () => {
     expect(m.text).toContain("new@x.com");
   });
 
-  it("a member invite carries the line to paste into an agent; a guest's doesn't (#2632)", () => {
+  it("a member invite carries the v3 </> Code banner, plain web/mobile chat section, and starter prompt; a guest's doesn't (#2632)", () => {
     const line =
       "Set up Open Artifacts for me: follow https://app.example.com/llms.txt";
+    const starterPrompt =
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.";
     const m = inviteEmail({ ...common, guest: false });
     expect(m.text).toContain(
-      "Then connect your agent. Paste this into Claude Code, Codex, Cursor or any other AI agent:",
+      "Option 1 (Recommended): Paste in Claude Desktop's </> Code mode",
+    );
+    expect(m.text).toContain(
+      "Click </> at top-left of Claude Desktop (not Chat), pick any folder like Documents",
     );
     expect(m.text).toContain(line);
     expect(m.html).toContain(line.replace(/\//g, "/<wbr>"));
-    for (const part of [m.text, m.html]) expect(part).not.toContain("setup-->");
+    expect(m.html).toContain(
+      "Option 1 (Recommended): Paste in Claude Desktop's &lt;/&gt; Code mode",
+    );
+    expect(m.html).toContain(
+      "Click &lt;/&gt; at top-left (not Chat) → pick any folder like Documents",
+    );
     for (const part of [m.text, m.html]) {
+      expect(part).not.toContain("setup-->");
+      expect(part).not.toMatch(/chat connector/i);
       expect(part).toContain(
-        "Using Claude or ChatGPT in a chat? Add Open Artifacts as a custom connector with this address: https://app.example.com/mcp. How to add a connector:",
+        "Option 2: Using Claude on the web / mobile or ChatGPT?",
       );
+      expect(part).toContain("https://app.example.com/mcp");
+      expect(part).toContain(starterPrompt);
       expect(part).toContain(
         "https://open-artifacts.com/docs/claude-and-chatgpt/",
       );
@@ -88,8 +102,8 @@ describe("email templates", () => {
     const g = inviteEmail({ ...common, guest: true });
     for (const part of [g.text, g.html]) {
       expect(part).not.toContain("llms.txt");
-      expect(part).not.toContain("connect your agent");
-      expect(part).not.toContain("custom connector");
+      expect(part).not.toContain("Claude Desktop");
+      expect(part).not.toContain("Option 2");
       expect(part).not.toContain("setup-->");
     }
     expect(g.text).toContain("https://app.example.com/sign-in");

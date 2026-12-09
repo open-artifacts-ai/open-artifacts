@@ -2,7 +2,13 @@
 // isn't done), and a guest's note where a member would publish.
 import { type Me, OnboardingSchema } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstName, fiveOf, mySteps } from "../src/api/myOnboarding";
@@ -233,38 +239,97 @@ describe("a member's Library card", () => {
     for (const t of [
       "Name your agent",
       "Your agent will suggest a name. It's what you'll type after @ in comments.",
-      "Your agent publishes one during setup. It's private until you share it.",
+      "Claude Desktop's </> mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.",
       "Open your first page, type @ in a comment and pick your agent. It replies in the thread.",
       "Your first page has a question from your agent. Pick an option.",
     ])
       expect(c.textContent).toContain(t);
     // The sixth step is the Welcome's, never the card's.
     expect(c.textContent).not.toContain("Also try");
+    expect(c.textContent).not.toMatch(/chat connector/i);
   });
 
-  it("step 1 also shows the Claude and ChatGPT connector path, with the instance address", async () => {
+  it("step 1 shows the 4-tab picker with realistic </> strip, Web/Mobile Chat & ChatGPT /mcp URL, copyable first prompt, and zero Chat Connector jargon", async () => {
     mountHosted("/", true, as("member"), [
       onboarding({ agentConnected: false }),
       empty(),
     ]);
     await waitFor(() => expect(card()).not.toBeNull());
     const c = card() as HTMLElement;
-    for (const t of [
-      "Using Claude or ChatGPT in a chat? Add Open Artifacts as a custom connector with this address:",
-      "Log in when it asks. Your chat sees new comments and answers only when you ask it to look.",
-    ])
-      expect(c.textContent).toContain(t);
+    expect(c.querySelector("[data-cd-strip] [data-cd-toggle]")).not.toBeNull();
+    expect(c.textContent).toContain("Click </> (Code) at top-left");
+    expect(c.textContent).not.toMatch(/chat connector/i);
+
+    const tabs = within(
+      screen.getByRole("tablist", { name: "Choose your AI app" }),
+    ).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      "Claude Desktop (</> Code)Rec",
+      "Claude (Web / Mobile Chat)",
+      "ChatGPT",
+      "Claude Code / Cursor",
+    ]);
+
+    // Switch to Claude (Web / Mobile Chat) tab
+    fireEvent.click(tabs[1] as HTMLElement);
     const box = screen.getByRole("textbox", { name: "Connector address" });
     expect((box as HTMLTextAreaElement).value).toMatch(/\/mcp$/);
     expect(
       screen.getByRole("button", { name: "Copy connector address" }),
     ).toBeTruthy();
-    const link = screen.getByRole("link", { name: "How to add a connector" });
+    expect(
+      screen.getByRole("textbox", { name: "First chat prompt" }),
+    ).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Copy first prompt" }),
+    ).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Step-by-step guide" });
     expect(link.getAttribute("href")).toBe(
       "https://open-artifacts.com/docs/claude-and-chatgpt/",
     );
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
+    expect(c.textContent).not.toMatch(/chat connector/i);
+
+    // Switch to ChatGPT tab: also carries copyable first prompt
+    fireEvent.click(tabs[2] as HTMLElement);
+    expect(
+      screen.getByRole("textbox", { name: "First chat prompt" }),
+    ).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+  });
+
+  it("connected via Claude web / ChatGPT (busConnected: false) shows the copyable first prompt in step 2 so members never stall at 1 of 4", async () => {
+    mountHosted("/", true, as("member"), [
+      onboarding({
+        agentConnected: true,
+        busConnected: false,
+        firstArtifact: null,
+        firstComment: null,
+      }),
+      empty(),
+    ]);
+    await waitFor(() => expect(card()).not.toBeNull());
+    const c = card() as HTMLElement;
+    expect(c.textContent).toContain("1 of 4");
+    expect(c.textContent).toContain(
+      "Connected via Claude (web / mobile) or ChatGPT.",
+    );
+    expect(c.textContent).toContain(
+      "Web and mobile chats do not publish automatically when you connect.",
+    );
+    expect(
+      screen.getByRole("textbox", { name: "First chat prompt" }),
+    ).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Copy first prompt" }),
+    ).toBeTruthy();
+    expect(c.textContent).not.toMatch(/chat connector/i);
   });
 
   const LINE =
