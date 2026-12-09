@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.395.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.394.0...v0.395.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** lazy-loaded CodeMirror 6 Edit Source escape hatch & sandboxed preview ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 4) ([#4187](https://github.com/open-artifacts-ai/open-artifacts/issues/4187)) ([9dfa484](https://github.com/open-artifacts-ai/open-artifacts/commit/9dfa4840bc7c468444352b13276e77c5d4a44422))
+
 ## [0.394.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.393.0...v0.394.0) (2026-12-09)
 
 
