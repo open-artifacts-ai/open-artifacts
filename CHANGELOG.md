@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.377.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.377.0...v0.377.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **e2e:** intercept mock iframe host in selection-clears spec to eliminate DNS flake ([#4127](https://github.com/open-artifacts-ai/open-artifacts/issues/4127)) ([5fe4390](https://github.com/open-artifacts-ai/open-artifacts/commit/5fe43906ec1db9143c07f93a0e7d1912749f6ced))
+
 ## [0.377.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.376.0...v0.377.0) (2026-12-09)
 
 
