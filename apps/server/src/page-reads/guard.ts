@@ -8,7 +8,9 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUser } from "../services/users.js";
 import { levelSql } from "./authz-sql.js";
+import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
+import { mergedShareRoleSql } from "./grants.js";
 
 // The access predicate, private to this module. levelSql reads the
 // statement's own `artifacts`, `spaces` and `shares`; it is right only when
@@ -30,12 +32,24 @@ export const callerShareOn = (c: Caller): SQL => {
 };
 
 /**
- * 1 when `c` has a level on the joined `artifacts` row: decide() in SQL. Every
- * read action is allowed at any level (policy.ts READ), so this is
- * authorize(c, row, <any read action>). Use only in a statement that joins
- * `spaces` on the page's space and `shares` on callerShareOn(c).
+ * 1 when `c` has a level on the joined `artifacts` row: decide() in SQL.
+ * Use only in a statement that joins `spaces` on the page's space and `shares`
+ * on callerShareOn(c).
  */
 export const readableSql = (c: Caller): SQL => sql`${levelSql(c)} is not null`;
+
+/**
+ * #4201: 1 when `c` may read comments, asks, and chat on the joined `artifacts`
+ * row (`can(level, "comments.read", ctx)` in SQL). Denies pure Viewer grants
+ * (direct or folder `viewer` share without inherited space/team/public comment
+ * access). Use only in a statement that joins `spaces` on the page's space and
+ * `shares` on callerShareOn(c).
+ */
+export function commentsReadableSql(c: Caller): SQL {
+  const level = levelSql(c);
+  const email = emailOf(c);
+  return sql`(${level} is not null and (${level} <> 'viewer' or coalesce(${mergedShareRoleSql(email)}, '') <> 'viewer' or ${inheritedCommentAccessSql(c)} = 1))`;
+}
 
 /** The tighter of two caps for reads: a cap that narrows reads always wins. */
 const tighter = (
@@ -72,6 +86,7 @@ export async function recheck(
   env: Env,
   page: string,
   was: Caller,
+  action: "view" | "comments.read" = "view",
 ): Promise<void> {
   const who = await callerNow(env, was);
   if (!who) throw notFound();
@@ -80,7 +95,15 @@ export async function recheck(
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(shares, callerShareOn(who))
-    .where(and(eq(artifacts.id, page), readableSql(who), sameUserSql(who)))
+    .where(
+      and(
+        eq(artifacts.id, page),
+        action === "comments.read"
+          ? commentsReadableSql(who)
+          : readableSql(who),
+        sameUserSql(who),
+      ),
+    )
     .limit(1);
   if (!row) throw notFound();
 }

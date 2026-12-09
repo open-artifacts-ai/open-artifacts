@@ -235,6 +235,10 @@ const HELD_QUOTE_MS = 1500;
 export const guestsMayComment = (a: ArtifactSummary) =>
   a.visibility === "public" && a.commenters !== "signed-in";
 
+/** #4201: the server's can.readComments wins when present; older servers and anonymous public viewers default to true. */
+export const canReadComments = (a: ArtifactSummary) =>
+  a.can?.readComments ?? true;
+
 /**
  * The server's can.comment wins when present: it already weighs the caller's
  * cap, and lets a guest with a "Can comment" share comment while the rest of
@@ -245,7 +249,9 @@ export const canComment = (
   a: ArtifactSummary,
   authed: boolean,
   readOnly = false,
-) => a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a)));
+) =>
+  canReadComments(a) &&
+  (a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a))));
 
 /** #2426: an unanswered ask for the viewer, on a quote or a pin (a whole-page ask stays in the list). */
 const isAskForMe = (t: CommentThread) =>
@@ -310,8 +316,11 @@ export function useCommentsController({
   openSurface: () => void;
 }): CommentsApi {
   const id = artifact.id;
+  // #4201: a Viewer without comments.read never fetches comments, chat, or
+  // asks, and receives no comment marks or panel.
+  const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
-  const wanted = artifact.comments === true && !isEmbed();
+  const wanted = artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
   // A 404 or comments_off from the list means comments are unavailable here:
   // no panel, no column, no badge and no error. The query stays enabled, so a
@@ -368,7 +377,7 @@ export function useCommentsController({
       setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
     [setChatDraft],
   );
-  const wantsChat = !isEmbed() && artifact.chat === true;
+  const wantsChat = !isEmbed() && mayRead && artifact.chat === true;
   const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
   const chatEnabled = wantsChat && !chatIsOff(chatState.error);
   const view =

@@ -214,15 +214,18 @@ export function mergedLevelRankSql(
  * branch: the list's trash branch is the caller's own personal space only. No `SCAN share_rows` or `SCAN folder_paths`: the rows come from
  * the grantee index and the closure's ancestor index.
  */
-export function folderSharedIdsSql(email: string): SQL {
+export function folderSharedIdsSql(email: string, commentsOnly = false): SQL {
   // page-read-ok: fragment the folder half of listFilterSql: yields page ids inside the guarded list statement
+  const roleCond = commentsOnly
+    ? sql` and sr.role in ('commenter', 'editor')`
+    : sql``;
   return sql`${ART_ID} in (select pa.id
       from share_rows sr
       cross join folders f on f.id = sr.resource_id and f.deleted_at is null
       cross join folder_paths fp on fp.ancestor_id = sr.resource_id
       cross join folders pf on pf.id = fp.folder_id and pf.deleted_at is null and pf.space_id = f.space_id
       cross join artifacts pa on pa.folder_id = fp.folder_id and pa.space_id = pf.space_id and pa.deleted_at is null
-      where sr.grantee_kind = 'email' and sr.grantee_id = ${email} and sr.resource_kind = 'folder')`;
+      where sr.grantee_kind = 'email' and sr.grantee_id = ${email} and sr.resource_kind = 'folder'${roleCond})`;
 }
 
 // -------------------------------------------------------- holds a live grant

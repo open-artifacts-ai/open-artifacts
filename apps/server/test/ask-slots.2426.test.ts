@@ -145,7 +145,7 @@ describe("ask slots: the read route", () => {
       ).toEqual(empty);
       await api(app, R.shares(home), owner.cookie, {
         method: "PUT",
-        body: { email: viewer.email, role: "viewer" },
+        body: { email: viewer.email, role: "commenter" },
       });
       const allowed = await api(app, path, viewer.cookie, {}, on);
       expect(allowed.headers.get("cache-control")).toContain("no-store");
@@ -341,7 +341,7 @@ describe("ask slots: the read route", () => {
     await slot(shown, "shown", { id: open, ...aOpen });
     await api(app, R.shares(open), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const mine = (await (await slots(shown, owner)).json()) as AskSlot[];
     expect(mine.map((s) => s.key)).toEqual(["hidden", "shown"]);
@@ -445,7 +445,7 @@ describe("ask slots: the read route", () => {
     // first ten still gets the eleventh, which they can read.
     await api(app, R.shares(homes[10] as string), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const theirs = (await (await slots(shown, viewer)).json()) as AskSlot[];
     expect(theirs.map((s) => s.key)).toEqual(["h11"]);
@@ -535,7 +535,7 @@ describe("ask slots: the read route", () => {
     // Viewer can read home1, NOT home2 -> replacement is unreadable, slot is omitted.
     await api(app, R.shares(home1), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const crossViewer = (await (
       await slots(shown, viewer)

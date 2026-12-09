@@ -1580,6 +1580,28 @@ function canComment(
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
 }
 
+/** #4201: the route policy's own check for comments.read (comments, asks, and chat share it). */
+function mayReadComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.read", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
 /** The route policy's own check for comments.write (chat and comments share it). */
 function mayWriteComments(
   caller: Caller,
@@ -1701,6 +1723,15 @@ export function withSpace<T extends ArtifactSummary>(
     commenterPath,
     sealed,
   });
+  out.can.readComments = mayReadComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
+  if (!out.can.readComments) delete out.asksForYou;
   out.can.comment = canComment(
     caller,
     level,
@@ -1779,6 +1810,14 @@ export function withCan<T extends ArtifactSummary>(
     }),
     move: false,
     transfer: false,
+    readComments: mayReadComments(
+      caller,
+      level,
+      out.visibility,
+      shareRole,
+      spaceRank,
+      commenterPath,
+    ),
     comment: canComment(
       caller,
       level,
@@ -1798,6 +1837,7 @@ export function withCan<T extends ArtifactSummary>(
       pageChat,
     ),
   };
+  if (!out.can.readComments) delete out.asksForYou;
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
 }

@@ -223,9 +223,10 @@ export function listWhereConditions(
       eq(artifacts.visibility, "private"),
       sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
     );
-  // #1623: open asks addressed to the caller, from the asks index.
+  // #1623 / #4201: open asks addressed to the caller, only on pages where the caller may read comments.
   if (q.filter === "needs_answer") {
     conds.push(
+      listFilterSql(caller, "all", false, undefined, undefined, true),
       sql`exists (select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
     );
   }

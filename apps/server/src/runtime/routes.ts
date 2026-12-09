@@ -59,6 +59,7 @@ import { type AnonId, resolveAnonId } from "./anon-id.js";
 import {
   ACTOR_HEADER,
   AUTHZ_AT_HEADER,
+  EVENTS_COMMENTS_HEADER,
   EVENTS_NAMED_HEADER,
   EVENTS_VERSION_HEADER,
   publicActor,
@@ -580,6 +581,7 @@ export function mountRuntime(app: AppType): void {
       await anonLimit(c, `ev:ip:${key}`, "connections");
       actor = `ip:${key}`;
     }
+    const canReadComments = can(r.level, "comments.read", accessCtx(who, r));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     return runtimeStub(c.env, artifactId).fetch(
@@ -591,6 +593,7 @@ export function mountRuntime(app: AppType): void {
           [AUTHZ_AT_HEADER]: String(authzAt),
           [EVENTS_VERSION_HEADER]: String(r.artifact.currentVersion),
           [EVENTS_NAMED_HEADER]: named ? "1" : "0",
+          [EVENTS_COMMENTS_HEADER]: canReadComments ? "1" : "0",
         },
       },
     );

@@ -70,6 +70,7 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  canReadComments,
   emptyChatDraft,
   type Held,
   type HeldChatDraft,
@@ -2050,7 +2051,7 @@ function Viewer({
                   store={askSlots}
                   onWheel={scrollAskSlot}
                   setSize={setAskSlotSize}
-                  enabled={authed}
+                  enabled={authed && canReadComments(artifact)}
                 />
                 {slides && !gone && (
                   <SlidesControls

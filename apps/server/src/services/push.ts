@@ -20,8 +20,13 @@ import {
   stripNameControls,
   viewerPath,
 } from "@oa/shared";
-import { accessLevels, callerOf, capOfCaller } from "../auth/authz.js";
-import { capsReads } from "../auth/policy.js";
+import {
+  accessCtx,
+  accessLevels,
+  callerOf,
+  capOfCaller,
+} from "../auth/authz.js";
+import { can, capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import { orgName } from "../email/templates.js";
 import type { Env } from "../env.js";
@@ -714,12 +719,22 @@ async function stillWanted(
   if (!user || capsReads(capOfCaller(callerOf(user)))) return [];
   const caller = callerOf(user);
   const readable = new Set<string>();
+  const commentsReadable = new Set<string>();
   for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
-    if (lvl?.artifact) readable.add(id);
+    if (lvl?.artifact) {
+      readable.add(id);
+      if (can(lvl.level, "comments.read", accessCtx(caller, lvl)))
+        commentsReadable.add(id);
+    }
   }
   const kept = rows.filter(
-    (r) => isPermissionPush(r) || isRolePush(r) || readable.has(r.artifact_id),
+    (r) =>
+      isPermissionPush(r) ||
+      isRolePush(r) ||
+      (r.key.startsWith("share:")
+        ? readable.has(r.artifact_id)
+        : commentsReadable.has(r.artifact_id)),
   );
   // "ask:<comment id>" and "later:ask:<comment id>:<until>" both wait on an open ask.
   const cid = (r: Pending): string =>

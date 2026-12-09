@@ -577,7 +577,7 @@ describe("fetch", () => {
     const other = await pub({ visibility: "team" });
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const { pic } = await upload(owner, id, "image/jpeg");
     const client = await connect(
@@ -750,7 +750,7 @@ describe("fetch", () => {
     const id = await pub({ visibility: "private" });
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const { pic } = await upload(owner, id);
     await thread(owner, id, [{ pictureId: pic.id }]);

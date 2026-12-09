@@ -669,8 +669,10 @@ function pageActionBitExpr(
     case "data.read":
     case "events":
     case "subscribe":
-    case "comments.read":
       rule = "1 = 1";
+      break;
+    case "comments.read":
+      rule = `(${effLvl} <> 'viewer' or ${r} <> 1 or inh = 1)`;
       break;
     case "comments.write":
       rule = `(case when ${effCap} is not null then (${effCap} = 'guest' and ${c} = 1) else (${effLvl} <> 'viewer' or ${r} <> 1 or inh = 1) end)`;
@@ -751,7 +753,7 @@ const WRAP_PAGE_VECTORS = (
     ${raw(UNCAPPED_LEVEL_OVER_COLS("r_b", "v", "tm"))} as ulvl_b,
     ${raw(UNCAPPED_LEVEL_OVER_COLS("r_a", "v", "tm"))} as ulvl_a,
     ${raw(TRASH_LEVEL_OVER_COLS)} as tlvl,
-    case when sr > 0 or v = 'public' or (v = 'team' and tm = 1) then 1 else 0 end as inh
+    case when sr > 0 or v = 'public' or (v = 'team' and tm = 1 and (cap is null or cap = 'plan')) then 1 else 0 end as inh
     from ar1),
   ar3 as materialized (select *,
     ${raw(CAPPED_LEVEL_EXPR("ulvl_b"))} as lvl_b,

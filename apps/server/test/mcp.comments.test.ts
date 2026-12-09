@@ -343,7 +343,7 @@ describe("comment tools over MCP", () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
       email: reader.email,
-      role: "viewer",
+      role: "commenter",
     });
     const handle = `reader-${tag}`;
     await api(app, R.me, reader.cookie, { method: "PATCH", body: { handle } });

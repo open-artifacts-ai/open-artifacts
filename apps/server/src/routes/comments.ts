@@ -534,7 +534,17 @@ export function mountComments(app: AppType): void {
     const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
     const cached =
       !cacheable || bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
-    if (cached !== null) return c.json(cached);
+    if (cached !== null) {
+      if (cached.length === 0) return c.json(cached);
+      // #4201: re-verify live comments.read access on every cached home page so
+      // a share downgrade or revocation takes effect immediately across isolates.
+      const visible = await readableAskHomes(c.env, who, [
+        id,
+        ...new Set(cached.map((s) => s.home.artifactId)),
+      ]);
+      if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+      return c.json(cached.filter((s) => visible.has(s.home.artifactId)));
+    }
     if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {

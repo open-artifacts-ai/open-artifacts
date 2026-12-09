@@ -187,7 +187,12 @@ export async function emailCommentRecipients(
       // Access now, not when the comment was posted.
       const caller = callerOf(user);
       const access = await accessLevel(env, caller, j.artifactId);
-      if (!access?.artifact || access.artifact.comments === 0) continue;
+      if (
+        !access?.artifact ||
+        access.artifact.comments === 0 ||
+        !can(access.level, "comments.read", accessCtx(caller, access))
+      )
+        continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
       const canReply = can(

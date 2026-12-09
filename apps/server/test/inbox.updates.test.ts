@@ -63,7 +63,7 @@ async function mkArtifact(readers: U[] = [me, other, guest]) {
   for (const u of readers)
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   // The shares above wrote their own share items; these tests start clean.
   await E.DB.prepare("delete from inbox_items where artifact_id = ?")

@@ -48,10 +48,10 @@ export const REPAIR_MAX = 10;
 
 type Me = Extract<Caller, { kind: "user" }>;
 
-/** The rows that make an ask "for me": the same conditions as the library's asksForYou, behind the same access filter. */
+/** The rows that make an ask "for me": the same conditions as the library's asksForYou, behind comments-read access. */
 const forMe = (caller: Me, opts?: InboxOpts) =>
   and(
-    listFilterSql(caller, "all"),
+    listFilterSql(caller, "all", false, undefined, undefined, true),
     unsealed(opts),
     eq(artifactAsks.addressee, caller.user.id),
     eq(artifactAsks.open, 1),
@@ -136,7 +136,7 @@ export async function needsYouCount(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        listFilterSql(caller, "all"),
+        listFilterSql(caller, "all", false, undefined, undefined, true),
         unsealed(opts),
         eq(inboxItems.userId, caller.user.id),
         eq(inboxItems.level, "needs_you"),
@@ -203,7 +203,7 @@ const unfilled = (
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
     .where(
       and(
-        listFilterSql(caller, "all"),
+        listFilterSql(caller, "all", false, undefined, undefined, true),
         unsealed(opts),
         eq(artifactAsks.addressee, caller.user.id),
         eq(artifactAsks.open, 1),

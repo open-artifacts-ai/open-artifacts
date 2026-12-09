@@ -42,19 +42,19 @@ const share = (
 const can = async (id: string, cookie: string) =>
   (
     (await (await api(app, R.artifact(id), cookie)).json()) as {
-      can?: { chat?: boolean; comment?: boolean };
+      can?: { chat?: boolean; comment?: boolean; readComments?: boolean };
     }
   ).can;
 
 describe("can.chat (#3825)", () => {
-  it("a member with only a viewer share (private page) reads the chat, cannot send, and is told so", async () => {
+  it("a member with only a viewer share (private page) cannot read or send chat, and is told so (#4201)", async () => {
     const owner = await mk("own");
     const id = await mkPage(owner);
     const viewer = await mk("view");
     expect((await share(id, owner, `view-${tag}@x.com`, "viewer")).status).toBe(
       200,
     );
-    expect((await api(app, R.chat(id), viewer.cookie)).status).toBe(200);
+    expect((await api(app, R.chat(id), viewer.cookie)).status).toBe(404);
     expect(
       (
         await api(app, R.chat(id), viewer.cookie, {
@@ -64,6 +64,7 @@ describe("can.chat (#3825)", () => {
       ).status,
     ).toBe(404);
     const c = await can(id, viewer.cookie);
+    expect(c?.readComments).toBe(false);
     expect(c?.chat).toBe(false);
     expect(c?.comment).toBe(false);
   });

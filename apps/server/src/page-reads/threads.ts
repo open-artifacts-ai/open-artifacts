@@ -15,7 +15,12 @@ import type { CommentStatus } from "../services/comment-rules.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
-import { callerShareOn, readableSql, recheck, sameUserSql } from "./guard.js";
+import {
+  callerShareOn,
+  commentsReadableSql,
+  recheck,
+  sameUserSql,
+} from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
 import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
@@ -43,9 +48,9 @@ async function release<S, T>(
   stored: S,
   present: (stored: S) => Promise<T>,
 ): Promise<T> {
-  await recheck(env, page, proof.caller);
+  await recheck(env, page, proof.caller, "comments.read");
   const out = await present(stored);
-  await recheck(env, page, proof.caller);
+  await recheck(env, page, proof.caller, "comments.read");
   return out;
 }
 
@@ -286,7 +291,7 @@ export async function readInboxAskForSnoozeNotice(
         eq(artifactAsks.open, 1),
         isNull(artifacts.deletedAt),
         eq(artifacts.comments, 1),
-        readableSql(who),
+        commentsReadableSql(who),
         listFilterSql(who, "all"),
         sameUserSql(who),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
@@ -296,11 +301,11 @@ export async function readInboxAskForSnoozeNotice(
   const row = rows[0];
   if (!row) return null;
   try {
-    await recheck(env, row.artifactId, who);
+    await recheck(env, row.artifactId, who, "comments.read");
     const t = await storeCall(() =>
       runtimeStub(env, row.artifactId).commentsGet(row.threadId),
     );
-    await recheck(env, row.artifactId, who);
+    await recheck(env, row.artifactId, who, "comments.read");
     const c = t.comments.find((x) => x.id === ask.commentId);
     if (c?.author.kind !== "user" || !c.author.agent) return null;
     return {
