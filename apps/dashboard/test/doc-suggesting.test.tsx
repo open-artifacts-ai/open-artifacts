@@ -15,6 +15,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { api as apiClient } from "../src/api/client";
+import { useSetThreadStatus } from "../src/api/comments";
 import { CommentsBody } from "../src/viewer/comments/CommentsBody";
 import { SuggestionCard } from "../src/viewer/comments/SuggestionCards";
 import {
@@ -983,6 +984,224 @@ describe("SuggestionCard ACL and rendering", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(
         /later edits changed this text/i,
       );
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("reopens threads that settle with X-OA-Status-Changed: 1 after Undo was clicked while resolve PATCH was in flight", async () => {
+    let releaseChanged!: () => void;
+    const changedGate = new Promise<void>((resolve) => {
+      releaseChanged = resolve;
+    });
+    let releaseNoop!: () => void;
+    const noopGate = new Promise<void>((resolve) => {
+      releaseNoop = resolve;
+    });
+
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, url, body, _s, _sig, extra) => {
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        if (status === "resolved") {
+          if (url.includes("t-pending-changed")) {
+            await changedGate;
+            extra?.onResponse?.(
+              new Response(null, {
+                headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+              }),
+            );
+            return {
+              id: "t-pending-changed",
+              version: 1,
+              anchor: { kind: "note", suggestionId: "s-1" },
+              status: "resolved",
+              resolvedBy: {
+                kind: "user",
+                id: "owner-1",
+                name: "Leo",
+                me: true,
+              },
+              resolvedAt: "2026-12-09T04:00:00.000Z",
+              createdAt: "2026-12-09T03:30:00.000Z",
+              comments: [],
+            } as never;
+          }
+          await noopGate;
+          extra?.onResponse?.(
+            new Response(null, {
+              headers: { [COMMENT_STATUS_CHANGED_HEADER]: "0" },
+            }),
+          );
+          return {
+            id: "t-pending-noop",
+            version: 1,
+            anchor: { kind: "note", suggestionId: "s-1" },
+            status: "resolved",
+            resolvedBy: { kind: "user", id: "other-u", name: "Bob", me: false },
+            resolvedAt: "2026-12-09T03:59:00.000Z",
+            createdAt: "2026-12-09T03:30:00.000Z",
+            comments: [],
+          } as never;
+        }
+        return {
+          id: url.split("/").pop() ?? "t-pending-changed",
+          version: 1,
+          anchor: { kind: "note", suggestionId: "s-1" },
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: "2026-12-09T03:30:00.000Z",
+          comments: [],
+        } as never;
+      });
+    try {
+      const mkOpen = (id: string): CommentThread => ({
+        id,
+        version: 1,
+        anchor: { kind: "note", suggestionId: "s-1" },
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: "2026-12-09T03:30:00.000Z",
+        comments: [],
+      });
+      const threads = [mkOpen("t-pending-changed"), mkOpen("t-pending-noop")];
+      const recordResolvedThread = vi.fn();
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      function RaceHarness() {
+        const [outcome, setOutcome] = useState<"accepted" | undefined>();
+        const [resolvedIds, setResolvedIds] = useState<string[]>([]);
+        const ctx: DocSuggestionsContextValue = {
+          suggestions: outcome ? [] : [sampleSuggestion],
+          resolvedSuggestions: outcome
+            ? [
+                {
+                  suggestion: sampleSuggestion,
+                  outcome,
+                  resolvedThreadIds: resolvedIds,
+                },
+              ]
+            : [],
+          canEdit: true,
+          canComment: true,
+          viewerId: "owner-1",
+          activeSuggestionKey: null,
+          selectSuggestion: vi.fn(),
+          accept: () => {
+            setOutcome("accepted");
+            setResolvedIds([]);
+            return true;
+          },
+          reject: vi.fn(() => true),
+          recordResolvedThread: (sid, aid, tid) => {
+            recordResolvedThread(sid, aid, tid);
+            setResolvedIds((prev) =>
+              prev.includes(tid) ? prev : [...prev, tid],
+            );
+          },
+          undo: () => {
+            setOutcome(undefined);
+            setResolvedIds([]);
+            return true;
+          },
+        };
+        return (
+          <QueryClientProvider client={qc}>
+            <ul>
+              <SuggestionCard
+                suggestion={sampleSuggestion}
+                pairedThreads={threads}
+                resolvedOutcome={outcome}
+                resolvedThreadIds={resolvedIds}
+                api={mkApi(true)}
+                docSuggestions={ctx}
+              />
+            </ul>
+          </QueryClientProvider>
+        );
+      }
+
+      render(<RaceHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2));
+
+      // Click Undo BEFORE either resolve PATCH settles.
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(screen.getByRole("button", { name: "Accept" })).toBeTruthy();
+
+      // Now let both in-flight resolve PATCHes complete.
+      await act(async () => {
+        releaseChanged();
+        releaseNoop();
+      });
+
+      // t-pending-changed settled with X-OA-Status-Changed: 1 after Undo, so it
+      // MUST immediately be reopened; t-pending-noop (0) MUST NOT be reopened.
+      await vi.waitFor(() => {
+        const openCalls = sendSpy.mock.calls.filter(
+          (c) => (c[2] as { status?: string })?.status === "open",
+        );
+        expect(openCalls).toHaveLength(1);
+        expect(openCalls[0]?.[1]).toContain("t-pending-changed");
+      });
+      expect(recordResolvedThread).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("fails closed (changed: false) when X-OA-Status-Changed header is absent even if resolvedBy.me is true", async () => {
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, url, body, _s, _sig, extra) => {
+        // Response omits X-OA-Status-Changed entirely.
+        extra?.onResponse?.(new Response(null));
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        return {
+          id: url.split("/").pop() ?? "t-no-header",
+          version: 1,
+          anchor: { kind: "note", suggestionId: "s-1" },
+          status: status ?? "resolved",
+          resolvedBy: { kind: "user", id: "owner-1", name: "Leo", me: true },
+          resolvedAt: "2026-12-09T04:00:00.000Z",
+          createdAt: "2026-12-09T03:30:00.000Z",
+          comments: [],
+        } as never;
+      });
+    try {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      let result: { changed: boolean } | undefined;
+      function HookProbe() {
+        const setStatus = useSetThreadStatus("doc-1");
+        return (
+          <button
+            type="button"
+            onClick={() => {
+              void setStatus
+                .mutateAsync({ thread: "t-no-header", status: "resolved" })
+                .then((r) => {
+                  result = r;
+                });
+            }}
+          >
+            Resolve
+          </button>
+        );
+      }
+      render(
+        <QueryClientProvider client={qc}>
+          <HookProbe />
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+      await vi.waitFor(() => expect(result).toBeDefined());
+      expect(result?.changed).toBe(false);
     } finally {
       sendSpy.mockRestore();
     }

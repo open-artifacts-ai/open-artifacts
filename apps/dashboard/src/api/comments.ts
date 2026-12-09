@@ -761,11 +761,7 @@ export const useSetThreadStatus = (id: string, guest = false) =>
           },
         },
       );
-      const changed =
-        changedHeader !== null
-          ? changedHeader === "1"
-          : thread.status === v.status &&
-            (v.status !== "resolved" || thread.resolvedBy?.me === true);
+      const changed = changedHeader === "1";
       return { thread, changed };
     },
     {

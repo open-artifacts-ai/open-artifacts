@@ -24,6 +24,7 @@ import * as encoding from "lib0/encoding";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createApp } from "../../src/app.js";
+import { DOC_MAX_BYTES } from "../../src/docs/room.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
@@ -1207,5 +1208,374 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     docToYXmlFragment(doc, docFragment(ydoc));
     const read = yXmlFragmentToDoc(docFragment(ydoc));
     expect(read.eq(doc)).toBe(true);
+  });
+
+  it("keeps pure editor relay zero-doc-load on an unseeded legacy room and lazily seeds on commenter validation", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // 1. Commenter A creates a suggestion, then compact it into `snapshot`.
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Legacy ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-zero-load-sug",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    let ownerDoc!: Y.Doc;
+    await vi.waitFor(async () => {
+      ownerDoc = await syncClientDoc(sOwner);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+
+    // Simulate a pre-upgrade legacy room: snapshot present, suggestion_authors
+    // empty, suggestion_authors_seeded unset, cache cleared, docLoads = 0.
+    await runInDurableObject(roomOf(id), (r) => {
+      r.compact();
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+      };
+      internal.sql.exec("DELETE FROM suggestion_authors");
+      internal.sql.exec(
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+      );
+      internal.suggestionAuthorMap = null;
+      r.docLoads = 0;
+    });
+
+    // 2. Pure editor relay update (even resolving the legacy suggestion!) MUST
+    // NOT load the Y.Doc.
+    const sPeer = await openSock(id, editor.cookie);
+    await sPeer.hello;
+    const peerStartFrames = sPeer.binaryFrames.length;
+    const bResolve = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 7, { [SUGGESTION_INSERT_MARK]: null });
+    });
+    sOwner.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, bResolve)));
+    await vi.waitFor(() => {
+      expect(sPeer.binaryFrames.length).toBeGreaterThan(peerStartFrames);
+    });
+
+    // Assert ZERO doc loads occurred on the editor relay path (keep sockets
+    // open so lastEditorLeft autosave does not load the doc), and legacy
+    // seeding has not run yet.
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as { sql: SqlStorage };
+      expect(r.docLoads).toBe(0);
+      const seeded = internal.sql
+        .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+        .toArray();
+      expect(seeded).toHaveLength(0);
+    });
+
+    // 3. Commenter B tries to reuse "legacy-zero-load-sug" -> triggers lazy
+    // seeding on the commenter validation path (1 docLoad) and blocks reuse!
+    const sB = await openSock(id, commenterB.cookie);
+    await sB.hello;
+    const docB = await syncClientDoc(sB);
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Reused", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-zero-load-sug",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:05:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+    const closed = await sB.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as { sql: SqlStorage };
+      expect(r.docLoads).toBe(1);
+      const row = internal.sql
+        .exec<{ author_id: string }>(
+          "SELECT author_id FROM suggestion_authors WHERE suggestion_id = ?",
+          "legacy-zero-load-sug",
+        )
+        .toArray()[0];
+      expect(row?.author_id).toBe(commenter.userId);
+    });
+    sOwner.ws.close();
+    sPeer.ws.close();
+  });
+
+  it("does not poison suggestionAuthorMap cache when legacy seeding fails, and retries cleanly", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Cache safety.\n" });
+
+    // Create a suggestion and compact it into snapshot.
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Owned ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "seed-retry-sug",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    const sSync = await openSock(id, owner.cookie);
+    await sSync.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sSync);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+    sSync.ws.close();
+
+    // Reset to unseeded legacy state, inject a transient failure during legacy
+    // seeding, and verify the cache remains null and retries cleanly.
+    await runInDurableObject(roomOf(id), (r) => {
+      r.compact();
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+        suggestionAuthors: (opts?: {
+          seedLegacy?: boolean;
+        }) => Map<string, string>;
+        seedLegacySuggestionAuthors: (authors: Map<string, string>) => void;
+      };
+      internal.sql.exec("DELETE FROM suggestion_authors");
+      internal.sql.exec(
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+      );
+      internal.suggestionAuthorMap = null;
+
+      const origSeed = internal.seedLegacySuggestionAuthors.bind(r);
+      internal.seedLegacySuggestionAuthors = () => {
+        throw new Error("transient_seed_failure");
+      };
+      expect(() => internal.suggestionAuthors({ seedLegacy: true })).toThrow(
+        "transient_seed_failure",
+      );
+      // Cache must remain null (never poisoned with an unseeded partial map).
+      expect(internal.suggestionAuthorMap).toBeNull();
+      expect(
+        internal.sql
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .toArray(),
+      ).toHaveLength(0);
+
+      // Restore seeding and retry: must populate both cache and DB completely.
+      internal.seedLegacySuggestionAuthors = origSeed;
+      const map = internal.suggestionAuthors({ seedLegacy: true });
+      expect(map.get("seed-retry-sug")).toBe(commenter.userId);
+      expect(internal.suggestionAuthorMap).toBe(map);
+    });
+  });
+
+  it("validates large multi-struct histories via binary search and rejects inherited parentSub", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "# Heading\n\nBody.\n" });
+
+    // Build a client history with many separate structs on the commenter client.
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const cDoc = await syncClientDoc(sCommenter);
+    const bValid = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(1) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      for (let i = 0; i < 40; i++) {
+        ytext.insert(ytext.length, ` w${i}`, {
+          [SUGGESTION_INSERT_MARK]: {
+            suggestionId: `batch-sug-${i}`,
+            authorId: commenter.userId,
+            authorName: "Commenter",
+            authorKind: "user",
+            createdAt: "2026-12-09T04:00:00.000Z",
+          },
+        });
+      }
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, bValid)));
+
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sCheck);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(40);
+    });
+    sCheck.ws.close();
+
+    // Now send an inherited-parentSub attack at the end of that large struct history.
+    const bAttack = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const heading = docFragment(cDoc).get(0) as Y.XmlElement;
+      heading.setAttribute("level", 2 as unknown as string);
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, bAttack)));
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+  });
+
+  it("does not reserve suggestion_authors when an oversized restore is rejected with doc_too_large", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Small doc.\n" });
+
+    // Store a synthetic version 2 whose doc.json has a suggestion mark AND
+    // exceeds DOC_MAX_BYTES so restore() rejects it with "doc_too_large".
+    const hugeBody = "x".repeat(DOC_MAX_BYTES + 64 * 1024);
+    const oversizedDocJson = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Oversized suggestion",
+              marks: [
+                {
+                  type: SUGGESTION_INSERT_MARK,
+                  attrs: {
+                    suggestionId: "oversized-restore-sug",
+                    authorId: commenter.userId,
+                    authorName: "Commenter A",
+                    authorKind: "user",
+                    createdAt: "2026-12-09T04:00:00.000Z",
+                  },
+                },
+              ],
+            },
+            {
+              type: "text",
+              text: hugeBody,
+            },
+          ],
+        },
+      ],
+    };
+    const key = `files/${id}/oversized-v2.json`;
+    const body = JSON.stringify(oversizedDocJson);
+    await env.FILES.put(key, body, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    const manifest = JSON.stringify([
+      {
+        path: "doc.json",
+        key,
+        size: body.length,
+        contentType: "application/json",
+      },
+    ]);
+    await env.DB.prepare(
+      `INSERT INTO versions (artifact_id, version, entry, manifest, created_by, created_at, format)
+       VALUES (?, 99, 'doc.md', ?, ?, ?, 'markdown')`,
+    )
+      .bind(id, manifest, owner.userId, new Date().toISOString())
+      .run();
+
+    const restoreErr = await runInDurableObject(roomOf(id), async (r) => {
+      try {
+        await r.restore({
+          version: 99,
+          by: { kind: "person", key: owner.userId, userId: owner.userId },
+        });
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    });
+    expect(restoreErr).toBe("doc_too_large");
+
+    // Rejected restore must NOT reserve "oversized-restore-sug" in DB or cache.
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+      };
+      const rows = internal.sql
+        .exec<{ author_id: string }>(
+          "SELECT author_id FROM suggestion_authors WHERE suggestion_id = ?",
+          "oversized-restore-sug",
+        )
+        .toArray();
+      expect(rows).toHaveLength(0);
+      expect(
+        internal.suggestionAuthorMap?.has("oversized-restore-sug"),
+      ).toBeFalsy();
+    });
+
+    // Commenter B can still legitimately claim "oversized-restore-sug".
+    const sB = await openSock(id, commenterB.cookie);
+    await sB.hello;
+    const docB = await syncClientDoc(sB);
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Allowed ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "oversized-restore-sug",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:10:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sCheck);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))).map(
+          (s) => s.suggestionId,
+        ),
+      ).toEqual(["oversized-restore-sug"]);
+    });
+    sB.ws.close();
+    sCheck.ws.close();
+    await Promise.all([sB.closed, sCheck.closed]);
   });
 });

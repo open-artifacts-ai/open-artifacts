@@ -15,6 +15,15 @@ import type { CommentsApi } from "./useComments";
 
 export type RailFilter = "all" | "suggestions" | "comments";
 
+type PendingResolveBatch = {
+  undone: boolean;
+  pending: number;
+  resolvedChanged: Set<string>;
+  reopened: Set<string>;
+};
+
+const pendingResolveBatches = new Map<string, PendingResolveBatch>();
+
 /** Returns the paired suggestionId of a note thread, if any (#4142). */
 export function threadSuggestionId(t: CommentThread): string | null {
   return t.anchor.kind === "note" && t.anchor.suggestionId
@@ -131,21 +140,57 @@ export function SuggestionCard({
           .filter((t) => t.status === "open" && !isSending(t.id))
           .map((t) => t.id);
 
+  const batchKey = `${api.artifactId}\0${cardKey}`;
+
   const resolveThreads = (ids: readonly string[]) => {
-    if (api.outsider || ids.length === 0) return;
+    if (api.outsider) return;
     const sid = suggestion.suggestionId;
     const authorId = suggestion.authorId;
+    const existing = pendingResolveBatches.get(batchKey);
+    const batch: PendingResolveBatch =
+      existing && existing.pending > 0
+        ? existing
+        : {
+            undone: false,
+            pending: 0,
+            resolvedChanged: new Set(),
+            reopened: new Set(),
+          };
+    if (batch.undone) {
+      batch.undone = false;
+      batch.resolvedChanged.clear();
+      batch.reopened.clear();
+    }
+    if (ids.length === 0) return;
+    batch.pending += ids.length;
+    pendingResolveBatches.set(batchKey, batch);
     for (const id of ids) {
       void setStatus
         .mutateAsync({ thread: id, status: "resolved" })
         .then(({ changed }) => {
-          if (changed) {
-            docSuggestions.recordResolvedThread?.(sid, authorId, id);
+          if (!changed) return;
+          if (batch.undone) {
+            if (!batch.reopened.has(id)) {
+              batch.reopened.add(id);
+              setStatus.mutate({ thread: id, status: "open" });
+            }
+            return;
           }
+          batch.resolvedChanged.add(id);
+          docSuggestions.recordResolvedThread?.(sid, authorId, id);
         })
         .catch(() => {
           // Failed write: intentionally do not record in resolvedThreadIds so
           // a later Undo never reopens a thread this action didn't resolve.
+        })
+        .finally(() => {
+          batch.pending--;
+          if (
+            batch.pending === 0 &&
+            pendingResolveBatches.get(batchKey) === batch
+          ) {
+            pendingResolveBatches.delete(batchKey);
+          }
         });
     }
   };
@@ -189,8 +234,19 @@ export function SuggestionCard({
       setUndoError("Can't undo because later edits changed this text.");
       return;
     }
-    if (resolvedThreadIds && resolvedThreadIds.length > 0) {
-      reopenThreads(resolvedThreadIds);
+    const batch = pendingResolveBatches.get(batchKey);
+    const toReopen = new Set<string>(resolvedThreadIds ?? []);
+    if (batch) {
+      batch.undone = true;
+      for (const id of batch.resolvedChanged) {
+        toReopen.add(id);
+      }
+      for (const id of toReopen) {
+        batch.reopened.add(id);
+      }
+    }
+    if (toReopen.size > 0) {
+      reopenThreads([...toReopen]);
     }
   };
 

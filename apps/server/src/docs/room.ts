@@ -338,6 +338,28 @@ function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
   return [...active, ...deleted];
 }
 
+/**
+ * Binary-searches a sorted Yjs StructStore array for the first struct whose
+ * interval `[s.id.clock, s.id.clock + s.length)` ends strictly after `clock`.
+ */
+function findStructIndexByClock(
+  structs: readonly (Y.Item | Y.GC)[],
+  clock: number,
+): number {
+  let lo = 0;
+  let hi = structs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const s = structs[mid] as Y.Item | Y.GC;
+    if (s.id.clock + s.length <= clock) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private buffer: Uint8Array[] = [];
@@ -759,17 +781,35 @@ export class DocRoom extends DurableObject<Env> {
   /** suggestionId -> first owning authorId, loaded from suggestion_authors on first use (#4142). */
   private suggestionAuthorMap: Map<string, string> | null = null;
 
-  private suggestionAuthors(): Map<string, string> {
-    if (!this.suggestionAuthorMap) {
-      this.suggestionAuthorMap = new Map(
-        this.sql
-          .exec<{ suggestion_id: string; author_id: string }>(
-            "SELECT suggestion_id, author_id FROM suggestion_authors",
-          )
-          .toArray()
-          .map((r) => [r.suggestion_id, r.author_id]),
-      );
-      this.seedLegacySuggestionAuthors(this.suggestionAuthorMap);
+  private loadSuggestionAuthorsTable(): Map<string, string> {
+    return new Map(
+      this.sql
+        .exec<{ suggestion_id: string; author_id: string }>(
+          "SELECT suggestion_id, author_id FROM suggestion_authors",
+        )
+        .toArray()
+        .map((r) => [r.suggestion_id, r.author_id]),
+    );
+  }
+
+  /**
+   * Returns the cached `suggestionId -> authorId` ownership map.
+   * When `seedLegacy` is true, also runs one-time legacy seeding from stored
+   * state if not yet seeded. Builds into a local Map and assigns
+   * `this.suggestionAuthorMap` ONLY after both DB loading and legacy seeding
+   * succeed so a seeding error never poisons the cache.
+   */
+  private suggestionAuthors(opts?: {
+    seedLegacy?: boolean;
+  }): Map<string, string> {
+    const needSeed =
+      Boolean(opts?.seedLegacy) && !this.isSuggestionAuthorsSeeded();
+    if (!this.suggestionAuthorMap || needSeed) {
+      const map = this.loadSuggestionAuthorsTable();
+      if (needSeed) {
+        this.seedLegacySuggestionAuthors(map);
+      }
+      this.suggestionAuthorMap = map;
     }
     return this.suggestionAuthorMap;
   }
@@ -783,43 +823,75 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /**
-   * Walks suggestion format items in an already-loaded Y.Doc and durably binds
-   * any unrecorded suggestionId -> authorId (idempotent INSERT OR IGNORE).
+   * Persists `(suggestionId, authorId)` pairs into `suggestion_authors` and
+   * marks the room seeded (caller must hold a SQL transaction). Returns a fresh
+   * Map to assign to `this.suggestionAuthorMap` AFTER commit.
    */
-  private seedSuggestionAuthorsFromDoc(
-    doc: Y.Doc,
-    authors?: Map<string, string>,
-  ): void {
-    const map = authors ?? this.suggestionAuthorMap;
-    for (const [sid, authorId] of extractDocSuggestionAuthors(doc)) {
-      if (map?.has(sid)) continue;
+  private writeSeededSuggestionAuthors(
+    pairs: readonly [string, string][],
+  ): Map<string, string> {
+    const map = this.loadSuggestionAuthorsTable();
+    for (const [sid, authorId] of pairs) {
+      if (map.has(sid)) continue;
       this.sql.exec(
         "INSERT OR IGNORE INTO suggestion_authors (suggestion_id, author_id) VALUES (?, ?)",
         sid,
         authorId,
       );
-      map?.set(sid, authorId);
+      map.set(sid, authorId);
     }
     this.sql.exec(
       "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
       this.now(),
     );
+    return map;
+  }
+
+  /** Atomically persists seeded suggestion authors and updates cache only after commit. */
+  private seedSuggestionAuthorsFromPairs(
+    pairs: readonly [string, string][],
+  ): void {
+    let map!: Map<string, string>;
+    this.ctx.storage.transactionSync(() => {
+      map = this.writeSeededSuggestionAuthors(pairs);
+    });
+    this.suggestionAuthorMap = map;
   }
 
   /**
-   * Once per room: a room with pre-upgrade snapshot/update state may hold
-   * suggestion marks that were written before `suggestion_authors` existed.
-   * Seed their ownership before any edit or resolution can clear those marks.
+   * Once per room (lazily on commenter validation or doc-loading paths, never
+   * on the pure editor relay path): a room with pre-upgrade snapshot/update
+   * state may hold suggestion marks written before `suggestion_authors`
+   * existed. Extracts pairs before Yjs GC clears deleted format items and
+   * populates `authors` only after the SQL transaction commits.
    */
-  private seedLegacySuggestionAuthors(authors: Map<string, string>) {
+  private seedLegacySuggestionAuthors(authors: Map<string, string>): void {
     if (this.isSuggestionAuthorsSeeded()) return;
     if (this.storedBytes() > 0) {
-      const doc = this.loadDoc();
-      try {
-        this.seedSuggestionAuthorsFromDoc(doc, authors);
-      } finally {
-        doc.destroy();
-      }
+      const doc = this.loadDoc({
+        seedLegacyAuthors: false,
+        onBeforeGc: (d) => {
+          const pairs = extractDocSuggestionAuthors(d);
+          this.ctx.storage.transactionSync(() => {
+            for (const [sid, authorId] of pairs) {
+              if (authors.has(sid)) continue;
+              this.sql.exec(
+                "INSERT OR IGNORE INTO suggestion_authors (suggestion_id, author_id) VALUES (?, ?)",
+                sid,
+                authorId,
+              );
+            }
+            this.sql.exec(
+              "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+              this.now(),
+            );
+          });
+          for (const [sid, authorId] of pairs) {
+            if (!authors.has(sid)) authors.set(sid, authorId);
+          }
+        },
+      });
+      doc.destroy();
       return;
     }
     this.sql.exec(
@@ -830,6 +902,7 @@ export class DocRoom extends DurableObject<Env> {
 
   /** Records each newly seen suggestionId -> authorId durably (first owner wins). */
   private claimSuggestionAuthors(pairs: readonly [string, string][]): string[] {
+    if (pairs.length === 0) return [];
     const map = this.suggestionAuthors();
     const added: string[] = [];
     for (const [sid, authorId] of pairs) {
@@ -1008,14 +1081,10 @@ export class DocRoom extends DurableObject<Env> {
       return;
     }
     const fresh = this.checkClients(ws, att, update, structs);
-    // Ensure pre-upgrade snapshot suggestion authors are seeded BEFORE this
-    // update is buffered (an editor's first update might resolve a pre-upgrade
-    // suggestion and clear its mark from the doc).
-    this.suggestionAuthors();
     // Server-side Commenter ACL enforcement (#4142): a "suggest" socket may
     // ONLY add/edit/withdraw its own suggestionInsert / suggestionDelete marks
     // and may never mutate committed prose, formatting, block structure, other
-    // roots, or another author's marks.
+    // roots, or another author's marks. Pure editor updates stay zero-doc-load.
     const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
     const updateSuggestionAuthors = extractUpdateSuggestionAuthors(structs);
     if (effectiveRole === "suggest") {
@@ -1077,7 +1146,7 @@ export class DocRoom extends DurableObject<Env> {
         else this.sv.set(c, was);
       for (const c of fresh) this.owners().delete(c);
       for (const sid of claimedSuggestionIds)
-        this.suggestionAuthors().delete(sid);
+        this.suggestionAuthorMap?.delete(sid);
       const i = this.buffer.lastIndexOf(update);
       if (i >= 0) {
         this.buffer.splice(i, 1);
@@ -1459,6 +1528,7 @@ export class DocRoom extends DurableObject<Env> {
       const rows = this.sql
         .exec<{ data: ArrayBuffer }>("SELECT data FROM updates ORDER BY seq")
         .toArray();
+      let legacyPairs: [string, string][] | null = null;
       doc.transact(() => {
         if (snap) Y.applyUpdate(doc, new Uint8Array(snap.state));
         for (const r of rows) {
@@ -1469,13 +1539,17 @@ export class DocRoom extends DurableObject<Env> {
             logError("doc_room_compact_bad_row", e);
           }
         }
+        if (!this.isSuggestionAuthorsSeeded()) {
+          legacyPairs = extractDocSuggestionAuthors(doc);
+        }
       });
       const state = Y.encodeStateAsUpdate(doc);
       const sv = Y.encodeStateVector(doc);
       this.sv = Y.decodeStateVector(sv);
+      let seededMap: Map<string, string> | null = null;
       this.ctx.storage.transactionSync(() => {
-        if (!this.isSuggestionAuthorsSeeded()) {
-          this.seedSuggestionAuthorsFromDoc(doc);
+        if (legacyPairs !== null) {
+          seededMap = this.writeSeededSuggestionAuthors(legacyPairs);
         }
         this.sql.exec(
           "INSERT OR REPLACE INTO snapshot (id, state, sv, bytes) VALUES (1, ?, ?, ?)",
@@ -1486,6 +1560,9 @@ export class DocRoom extends DurableObject<Env> {
         this.sql.exec("DELETE FROM updates");
         this.putSv();
       });
+      if (seededMap !== null) {
+        this.suggestionAuthorMap = seededMap;
+      }
       this.snapBytes = state.byteLength;
       this.compactPending = false;
       this.rowCount = 0;
@@ -1605,8 +1682,8 @@ export class DocRoom extends DurableObject<Env> {
     // non-code textblock when typing into an empty paragraph), never Skip
     // holes, map/attribute entries, block/shared types, embeds, or unknown
     // format attributes.
-    const knownAuthors = this.suggestionAuthors();
     const xmlTextStructs: Y.Item[] = [];
+    const candidateSuggestionIds: string[] = [];
     for (const st of decoded.structs) {
       if (st instanceof Y.GC) continue;
       if (!(st instanceof Y.Item)) {
@@ -1642,16 +1719,25 @@ export class DocRoom extends DurableObject<Env> {
           const sid = (st.content.value as Record<string, unknown>)
             .suggestionId;
           if (isAllowedSuggestionId(sid)) {
-            const owner = knownAuthors.get(sid);
-            if (owner !== undefined && owner !== expectedAuthorId) {
-              return { ok: false, reason: "suggestion_id_already_owned" };
-            }
+            candidateSuggestionIds.push(sid);
           }
         }
       }
     }
-    const doc = this.loadDoc();
+    let doc: Y.Doc;
     try {
+      doc = this.loadDoc();
+    } catch {
+      return { ok: false, reason: "unreadable_update" };
+    }
+    try {
+      const knownAuthors = this.suggestionAuthors({ seedLegacy: true });
+      for (const sid of candidateSuggestionIds) {
+        const owner = knownAuthors.get(sid);
+        if (owner !== undefined && owner !== expectedAuthorId) {
+          return { ok: false, reason: "suggestion_id_already_owned" };
+        }
+      }
       // Fail closed if the room's own store already holds unresolved state.
       if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) {
         return { ok: false, reason: "pending_state_forbidden" };
@@ -1714,11 +1800,15 @@ export class DocRoom extends DurableObject<Env> {
       for (const st of decoded.structs) {
         if (!(st instanceof Y.Item)) continue;
         const structs = doc.store.clients.get(st.id.client);
-        if (!structs) continue;
+        if (!structs || structs.length === 0) continue;
         const stEnd = st.id.clock + st.length;
-        for (const s of structs) {
+        for (
+          let i = findStructIndexByClock(structs, st.id.clock);
+          i < structs.length;
+          i++
+        ) {
+          const s = structs[i] as Y.Item | Y.GC;
           if (s.id.clock >= stEnd) break;
-          if (s.id.clock + s.length <= st.id.clock) continue;
           if (s instanceof Y.Item && s.parentSub !== null) {
             return { ok: false, reason: "disallowed_parent_sub" };
           }
@@ -1728,12 +1818,17 @@ export class DocRoom extends DurableObject<Env> {
       // existing non-code textblock element (e.g. empty paragraph or heading).
       for (const st of xmlTextStructs) {
         const structs = doc.store.clients.get(st.id.client);
-        const found = structs?.find(
-          (s): s is Y.Item =>
-            s instanceof Y.Item &&
-            s.id.clock <= st.id.clock &&
-            st.id.clock < s.id.clock + s.length,
-        );
+        const idx = structs ? findStructIndexByClock(structs, st.id.clock) : -1;
+        const candidate =
+          structs && idx >= 0 && idx < structs.length
+            ? structs[idx]
+            : undefined;
+        const found =
+          candidate instanceof Y.Item &&
+          candidate.id.clock <= st.id.clock &&
+          st.id.clock < candidate.id.clock + candidate.length
+            ? candidate
+            : undefined;
         if (
           !found ||
           found.parentSub !== null ||
@@ -1794,27 +1889,45 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /** Loads the doc from snapshot + rows (the buffer is written first). */
-  private loadDoc(): Y.Doc {
+  private loadDoc(opts?: {
+    seedLegacyAuthors?: boolean;
+    onBeforeGc?: (doc: Y.Doc) => void;
+  }): Y.Doc {
     this.writeBuffer();
     const doc = new Y.Doc({ gc: true });
     this.docLoads++;
-    const snap = this.sql
-      .exec<{ state: ArrayBuffer }>("SELECT state FROM snapshot WHERE id = 1")
-      .toArray()[0];
-    const rows = this.sql
-      .exec<{ data: ArrayBuffer }>("SELECT data FROM updates ORDER BY seq")
-      .toArray();
-    doc.transact(() => {
-      if (snap) Y.applyUpdate(doc, new Uint8Array(snap.state));
-      for (const r of rows) {
-        try {
-          Y.applyUpdate(doc, new Uint8Array(r.data));
-        } catch (e) {
-          logError("doc_room_load_bad_row", e);
+    try {
+      const snap = this.sql
+        .exec<{ state: ArrayBuffer }>("SELECT state FROM snapshot WHERE id = 1")
+        .toArray()[0];
+      const rows = this.sql
+        .exec<{ data: ArrayBuffer }>("SELECT data FROM updates ORDER BY seq")
+        .toArray();
+      const shouldSeed =
+        (opts?.seedLegacyAuthors ?? true) && !this.isSuggestionAuthorsSeeded();
+      let legacyPairs: [string, string][] | null = null;
+      doc.transact(() => {
+        if (snap) Y.applyUpdate(doc, new Uint8Array(snap.state));
+        for (const r of rows) {
+          try {
+            Y.applyUpdate(doc, new Uint8Array(r.data));
+          } catch (e) {
+            logError("doc_room_load_bad_row", e);
+          }
         }
+        opts?.onBeforeGc?.(doc);
+        if (shouldSeed) {
+          legacyPairs = extractDocSuggestionAuthors(doc);
+        }
+      });
+      if (legacyPairs !== null) {
+        this.seedSuggestionAuthorsFromPairs(legacyPairs);
       }
-    });
-    return doc;
+      return doc;
+    } catch (e) {
+      doc.destroy();
+      throw e;
+    }
   }
 
   /**
@@ -2006,16 +2119,12 @@ export class DocRoom extends DurableObject<Env> {
           : markdownToDoc(md ?? "").doc;
       const doc = this.serverDoc();
       try {
-        if (!this.isSuggestionAuthorsSeeded()) {
-          this.seedSuggestionAuthorsFromDoc(doc);
-        }
         const before = Y.encodeStateVector(doc);
         doc.transact(() => {
           const frag = docFragment(doc);
           frag.delete(0, frag.length);
           docToYXmlFragment(node, frag);
         });
-        this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
         const update = Y.encodeStateAsUpdate(doc, before);
         // Rows and the buffer overcount what a compacted doc holds: squeeze
         // once (this is a serialized call, not a socket message) and recheck,
@@ -2025,6 +2134,7 @@ export class DocRoom extends DurableObject<Env> {
           if (this.storedBytes() + update.byteLength > DOC_MAX_BYTES)
             throw new Error("doc_too_large");
         }
+        this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         this.buffer.push(update);
         this.bufferBytes += update.byteLength;
@@ -2113,9 +2223,6 @@ export class DocRoom extends DurableObject<Env> {
       let applied: number;
       let changes: OpImportChange[];
       try {
-        if (!this.isSuggestionAuthorsSeeded()) {
-          this.seedSuggestionAuthorsFromDoc(doc);
-        }
         const before = Y.encodeStateVector(doc);
         const r = applyDocOps(doc, o.ops, {
           maxBytes: DOC_MAX_BYTES,
@@ -2254,7 +2361,7 @@ export class DocRoom extends DurableObject<Env> {
         doc.clientID = this.serverClientId();
         try {
           docToYXmlFragment(node, docFragment(doc));
-          this.seedSuggestionAuthorsFromDoc(doc);
+          this.seedSuggestionAuthorsFromPairs(extractDocSuggestionAuthors(doc));
           const update = Y.encodeStateAsUpdate(doc);
           this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
           this.buffer.push(update);
