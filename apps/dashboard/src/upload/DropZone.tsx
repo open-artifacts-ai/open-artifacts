@@ -89,29 +89,41 @@ export function DropZone({
   const [dropError, setDropError] = useState<string | null>(null);
   const popoverOpenRef = useRef(false);
   popoverOpenRef.current = popoverOpen;
+  const setPopover = useCallback((next: boolean) => {
+    popoverOpenRef.current = next;
+    setPopoverOpen(next);
+    if (!next) {
+      setPopoverDragOver(false);
+      setDropError(null);
+    }
+  }, []);
   const [batch, setBatch] = useState<{ n: number; files: File[] } | null>(null);
   const busy = useRef(false);
   busy.current = batch !== null || dropReading;
   const nextBatch = useRef(0);
-  const start = useCallback((picked: File[]) => {
-    setPopoverOpen(false);
-    setPopoverDragOver(false);
-    setDropError(null);
-    if (picked.length === 0) return toast({ title: "No files to upload" });
-    // #779: an iPhone photo is converted before the dialog sees it, so its
-    // name, entry and title all read as the JPEG it becomes.
-    void convertHeicPhotos(picked)
-      .then(({ files: next, converted }) => {
-        if (converted.length > 0)
+  const start = useCallback(
+    (picked: File[]) => {
+      setPopover(false);
+      if (picked.length === 0) return toast({ title: "No files to upload" });
+      // #779: an iPhone photo is converted before the dialog sees it, so its
+      // name, entry and title all read as the JPEG it becomes.
+      void convertHeicPhotos(picked)
+        .then(({ files: next, converted }) => {
+          if (converted.length > 0)
+            toast({
+              title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
+            });
+          setBatch({ n: nextBatch.current++, files: next });
+        })
+        .catch(() => {
           toast({
-            title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
+            title: "Could not prepare files for upload",
+            tone: "danger",
           });
-        setBatch({ n: nextBatch.current++, files: next });
-      })
-      .catch(() => {
-        toast({ title: "Could not prepare files for upload", tone: "danger" });
-      });
-  }, []);
+        });
+    },
+    [setPopover],
+  );
   const internalFilePicker = useRef<HTMLInputElement>(null);
   const filePicker = filePickerRef ?? internalFilePicker;
   const folderPicker = useRef<HTMLInputElement>(null);
@@ -210,7 +222,12 @@ export function DropZone({
       const files = await filesFromDrop(e.dataTransfer);
       start(files);
     } catch {
-      setDropError(FOLDER_READ_ERROR);
+      if (popoverOpenRef.current) {
+        setDropError(FOLDER_READ_ERROR);
+      } else {
+        setDropError(null);
+        toast({ title: FOLDER_READ_ERROR, tone: "danger" });
+      }
     } finally {
       setDropReading(false);
     }
@@ -219,16 +236,7 @@ export function DropZone({
     <>
       {button && compact && (
         <span className="up-buttons">
-          <Popover
-            open={popoverOpen}
-            onOpenChange={(next) => {
-              setPopoverOpen(next);
-              if (!next) {
-                setPopoverDragOver(false);
-                setDropError(null);
-              }
-            }}
-          >
+          <Popover open={popoverOpen} onOpenChange={setPopover}>
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -267,7 +275,7 @@ export function DropZone({
                     type="button"
                     className="libv2-btn libv2-btn-ghost libv2-btn-xs"
                     aria-label="Close upload dialog"
-                    onClick={() => setPopoverOpen(false)}
+                    onClick={() => setPopover(false)}
                   >
                     ×
                   </button>

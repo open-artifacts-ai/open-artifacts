@@ -24,6 +24,7 @@ import {
 } from "../src/library/agentCatalog";
 import {
   arts,
+  findVisibleToast,
   installHarness,
   intersect,
   lastClient,
@@ -691,6 +692,87 @@ describe("Library header v2 flag ON (#4163)", () => {
       expect(
         screen.getByRole("button", { name: "Choose folder" }),
       ).toBeVisible();
+      expect(unhandled).toEqual([]);
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+    }
+  });
+
+  it("surfaces folder-read error toast visibly when upload popover is closed before rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: PromiseRejectionEvent) => {
+      e.preventDefault();
+      unhandled.push(e.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+    try {
+      withHeaderV2();
+      mount("/");
+
+      const uploadBtn = await screen.findByRole("button", {
+        name: "Upload files or folder",
+      });
+      fireEvent.click(uploadBtn);
+
+      const dropzone = await screen.findByRole("button", {
+        name: /Drop files or a folder here/,
+      });
+
+      let rejectRead: ((err: unknown) => void) | undefined;
+      const deferredDirEntry = {
+        isFile: false,
+        isDirectory: true,
+        name: "slow-blocked-folder",
+        fullPath: "/slow-blocked-folder",
+        createReader: () => ({
+          readEntries: (
+            _cb: (entries: unknown[]) => void,
+            errCb: (err: unknown) => void,
+          ) => {
+            rejectRead = errCb;
+          },
+        }),
+      };
+
+      fireEvent.drop(dropzone, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [],
+          items: [
+            {
+              kind: "file",
+              webkitGetAsEntry: () => deferredDirEntry,
+              getAsFile: () => null,
+            },
+          ],
+        },
+      });
+
+      await waitFor(() => {
+        expect(dropzone).toHaveAttribute("aria-busy", "true");
+        expect(rejectRead).toBeDefined();
+      });
+
+      // Close the popover while the folder read is still pending.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close upload dialog" }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: /Reading dropped files/ }),
+        ).toBeNull();
+      });
+
+      // Now reject the pending folder read: error must surface visibly via toast.
+      act(() => {
+        rejectRead?.(new DOMException("Permission denied", "NotReadableError"));
+      });
+
+      const toastAlert = await findVisibleToast(
+        "Could not read that folder. Try Choose folder instead.",
+      );
+      expect(toastAlert).toBeVisible();
+      expect(toastAlert.closest("[role='alert']")).not.toBeNull();
       expect(unhandled).toEqual([]);
     } finally {
       window.removeEventListener("unhandledrejection", onUnhandled);

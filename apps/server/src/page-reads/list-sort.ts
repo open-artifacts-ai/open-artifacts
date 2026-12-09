@@ -1,11 +1,24 @@
-import { isId, type ListSort } from "@oa/shared";
-import { asc, desc, type SQL, sql } from "drizzle-orm";
-import { artifacts } from "../db/schema.js";
+import { isId, type ListQuery, type ListSort } from "@oa/shared";
+import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import type { Caller } from "../auth/authz.js";
+import { artifacts, spaces, users } from "../db/schema.js";
+import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { listFilterSql } from "./authz-sql.js";
+import { pageDb } from "./db.js";
+import { inheritedGrantExistsSql } from "./grants.js";
+import { notSealedPageSql } from "./sealed.js";
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MAX_TITLE_CURSOR = 2000;
 const MAX_TITLE_VALUE = 500;
+/** Keep IN (...) hydration chunks well below D1's 100-bind-parameter limit. */
+const TITLE_HYDRATE_CHUNK = 40;
+
+const TITLE_BASE_COLLATOR = new Intl.Collator("en", { sensitivity: "base" });
+const TITLE_VARIANT_COLLATOR = new Intl.Collator("en", {
+  sensitivity: "variant",
+});
 
 const invalidCursor = () =>
   new ApiError("bad_request", "Invalid cursor", { path: "cursor" });
@@ -35,6 +48,47 @@ export type ListCursorRow = {
   title: string;
 };
 
+export type TitleCursorRow = {
+  id: string;
+  title: string;
+};
+
+/**
+ * Deterministic strict total order for `sort=title`: diacritic- and
+ * case-insensitive primary ordering (`alpha` < `Éclair` < `Zeta`), locale
+ * variant tie-break, code-unit tie-break, and `id` tie-break.
+ */
+export function compareTitleCursor(
+  a: TitleCursorRow,
+  b: TitleCursorRow,
+): number {
+  const base = TITLE_BASE_COLLATOR.compare(a.title, b.title);
+  if (base !== 0) return base;
+  const variant = TITLE_VARIANT_COLLATOR.compare(a.title, b.title);
+  if (variant !== 0) return variant;
+  if (a.title !== b.title) return a.title < b.title ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function parseTitleCursor(cursor: string): TitleCursorRow {
+  const v = b64urlDecodeUtf8(cursor, MAX_TITLE_CURSOR);
+  if (
+    !v ||
+    typeof v !== "object" ||
+    Array.isArray(v) ||
+    Object.keys(v).length !== 3 ||
+    (v as { s?: unknown }).s !== "title" ||
+    typeof (v as { t?: unknown }).t !== "string" ||
+    (v as { t: string }).t.length > MAX_TITLE_VALUE ||
+    typeof (v as { i?: unknown }).i !== "string" ||
+    !isId((v as { i: string }).i)
+  ) {
+    throw invalidCursor();
+  }
+  const { t, i } = v as { t: string; i: string };
+  return { title: t, id: i };
+}
+
 /**
  * Encodes a keyset pagination cursor matching the active list sort order.
  * Default `"updated"` keeps the existing `{ u, i }` base64url JSON shape.
@@ -59,12 +113,21 @@ export function encodeListCursor(
 /**
  * Returns the keyset WHERE predicate (when `cursor` is provided) and ORDER BY
  * clauses for GET /api/v1/artifacts. Rejects malformed or mismatched-sort
- * cursors with 400 Invalid cursor.
+ * cursors with 400 Invalid cursor. When `ids` is supplied (title-sort hydration),
+ * narrows to those exact primary keys.
  */
 export function listSortSpec(
   sort: ListSort | undefined,
   cursor: string | undefined,
-): { cursorCond?: SQL; orderBy: [SQL, SQL] } {
+  ids?: readonly string[],
+): { cursorCond?: SQL; orderBy: SQL[] } {
+  if (ids !== undefined) {
+    return {
+      cursorCond: ids.length > 0 ? inArray(artifacts.id, [...ids]) : sql`0`,
+      orderBy: [asc(artifacts.id)],
+    };
+  }
+
   if (sort === "created") {
     let cursorCond: SQL | undefined;
     if (cursor !== undefined) {
@@ -93,22 +156,8 @@ export function listSortSpec(
   if (sort === "title") {
     let cursorCond: SQL | undefined;
     if (cursor !== undefined) {
-      const v = b64urlDecodeUtf8(cursor, MAX_TITLE_CURSOR);
-      if (
-        !v ||
-        typeof v !== "object" ||
-        Array.isArray(v) ||
-        Object.keys(v).length !== 3 ||
-        (v as { s?: unknown }).s !== "title" ||
-        typeof (v as { t?: unknown }).t !== "string" ||
-        (v as { t: string }).t.length > MAX_TITLE_VALUE ||
-        typeof (v as { i?: unknown }).i !== "string" ||
-        !isId((v as { i: string }).i)
-      ) {
-        throw invalidCursor();
-      }
-      const { t, i } = v as { t: string; i: string };
-      cursorCond = sql`(lower(${artifacts.title}) > lower(${t}) or (lower(${artifacts.title}) = lower(${t}) and ${artifacts.id} > ${i}))`;
+      const { title, id } = parseTitleCursor(cursor);
+      cursorCond = sql`(lower(${artifacts.title}) > lower(${title}) or (lower(${artifacts.title}) = lower(${title}) and ${artifacts.id} > ${id}))`;
     }
     return {
       cursorCond,
@@ -138,4 +187,133 @@ export function listSortSpec(
     cursorCond,
     orderBy: [desc(artifacts.updatedAt), desc(artifacts.id)],
   };
+}
+
+/**
+ * Shared list WHERE clauses (visibility, scope, archive, audience, open asks)
+ * used by both `listQuery` and title-sort candidate ID reads.
+ */
+export function listWhereConditions(
+  caller: Caller,
+  q: ListQuery,
+  opts?: { excludeMemory?: boolean },
+): (SQL | undefined)[] {
+  const me = caller.kind === "user" ? caller.user.id : "";
+  const conds: (SQL | undefined)[] = [
+    eq(artifacts.archived, q.archived ? 1 : 0),
+    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
+    // #1218: agents and tokens never list memory items (server-set, not input).
+    opts?.excludeMemory ? notSealedPageSql() : undefined,
+  ];
+  if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
+  // #3292 S4: "Who can see" audience filter chips (disjoint partition).
+  if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
+  else if (q.audience === "public")
+    conds.push(eq(artifacts.visibility, "public"));
+  else if (q.audience === "only_me")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      eq(artifacts.ownerId, me),
+      sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
+      sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
+      sql`not ${inheritedGrantExistsSql()}`,
+    );
+  else if (q.audience === "shared")
+    conds.push(
+      eq(artifacts.visibility, "private"),
+      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
+    );
+  // #1623: open asks addressed to the caller, from the asks index.
+  if (q.filter === "needs_answer") {
+    conds.push(
+      sql`exists (select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
+    );
+  }
+  return conds;
+}
+
+/**
+ * Runs one or more keyset-paginated list batches.
+ *
+ * For `sort === "title"`, SQLite `lower()` is ASCII-only (sorting `Éclair`
+ * after `Zeta`), so we fetch only `(id, title)` under the exact guarded WHERE
+ * predicate, apply `compareTitleCursor` + keyset cursor filtering in JS, and
+ * hydrate only each requested page/batch by primary key in deterministic order.
+ */
+export async function runListBatches<T extends { a: { id: string } }>(
+  env: Env,
+  caller: Caller,
+  q: ListQuery,
+  extraConds: readonly (SQL | undefined)[],
+  runQuery: (batchQ: ListQuery, ids?: readonly string[]) => Promise<T[]>,
+  onBatch: (
+    rows: T[],
+    moreInSql: boolean,
+    round: number,
+  ) => Promise<{ stop: boolean; nextCursor?: string }>,
+  opts?: {
+    excludeMemory?: boolean;
+    maxRounds?: number;
+    batchLimit?: number;
+  },
+): Promise<void> {
+  const maxRounds = opts?.maxRounds ?? 1;
+  const batchLimit = opts?.batchLimit ?? q.limit;
+
+  if (q.sort === "title") {
+    const after =
+      q.cursor !== undefined ? parseTitleCursor(q.cursor) : undefined;
+    const candidates = await pageDb(env)
+      .select({ id: artifacts.id, title: artifacts.title })
+      .from(artifacts)
+      .innerJoin(users, eq(users.id, artifacts.ownerId))
+      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+      .where(and(...listWhereConditions(caller, q, opts), ...extraConds));
+    const filtered = after
+      ? candidates.filter((r) => compareTitleCursor(r, after) > 0)
+      : candidates;
+    filtered.sort(compareTitleCursor);
+    const orderedIds = filtered.map((r) => r.id);
+
+    let offset = 0;
+    for (let round = 0; round < maxRounds; round++) {
+      const slice = orderedIds.slice(offset, offset + batchLimit);
+      offset += slice.length;
+      const moreInSql = offset < orderedIds.length;
+      if (slice.length === 0) {
+        await onBatch([], false, round);
+        break;
+      }
+      const hydrated: T[] = [];
+      for (let i = 0; i < slice.length; i += TITLE_HYDRATE_CHUNK) {
+        const chunk = slice.slice(i, i + TITLE_HYDRATE_CHUNK);
+        const rows = await runQuery(
+          { ...q, cursor: undefined, limit: chunk.length },
+          chunk,
+        );
+        hydrated.push(...rows);
+      }
+      const byId = new Map(hydrated.map((r) => [r.a.id, r]));
+      const ordered = slice
+        .map((id) => byId.get(id))
+        .filter((r): r is T => r !== undefined);
+      const { stop } = await onBatch(ordered, moreInSql, round);
+      if (stop || !moreInSql) break;
+    }
+    return;
+  }
+
+  let scanCursor = q.cursor;
+  for (let round = 0; round < maxRounds; round++) {
+    const raw = await runQuery({
+      ...q,
+      cursor: scanCursor,
+      limit: batchLimit,
+    });
+    const moreInSql = raw.length > batchLimit;
+    const batch = moreInSql ? raw.slice(0, batchLimit) : raw;
+    const { stop, nextCursor } = await onBatch(batch, moreInSql, round);
+    if (stop || !moreInSql) break;
+    scanCursor = nextCursor;
+  }
 }

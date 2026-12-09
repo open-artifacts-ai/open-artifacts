@@ -111,9 +111,13 @@ export {
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
 export {
+  compareTitleCursor,
   encodeListCursor,
   type ListCursorRow,
   listSortSpec,
+  listWhereConditions,
+  runListBatches,
+  type TitleCursorRow,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export {

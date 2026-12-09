@@ -833,15 +833,15 @@ describe("list sort pagination (#4163)", () => {
       "Zeta Report",
     ]);
 
-    // sort=title: case-insensitive ascending title across pages (including UTF-8).
+    // sort=title: case- and diacritic-insensitive ascending title across pages.
     const byTitle = await collectAll("title");
     expect(byTitle.pages).toBe(3);
     expect(byTitle.titles).toEqual([
       "Alpha Brief",
       "alpha Spec",
       "Beta Plan",
-      "Zeta Report",
       "Éclair Notes",
+      "Zeta Report",
     ]);
 
     // Invalid sort value -> 400.
@@ -865,5 +865,27 @@ describe("list sort pagination (#4163)", () => {
       `scope=mine&sort=updated&cursor=${encodeURIComponent(byCreated.firstCursor ?? "")}`,
     );
     expect(mismatch3.status).toBe(400);
+  });
+
+  it("sorts accented titles diacritic-insensitively across paginated pages (alpha -> Éclair -> Zeta)", async () => {
+    const owner = await mk("art-sort-accent");
+    await pub(owner, "Zeta");
+    await pub(owner, "Éclair");
+    await pub(owner, "alpha");
+
+    const page1 = await items(owner, "scope=mine&limit=2&sort=title");
+    expect(page1.items.map((a) => a.title)).toEqual(["alpha", "Éclair"]);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = await items(
+      owner,
+      `scope=mine&limit=2&sort=title&cursor=${encodeURIComponent(page1.nextCursor ?? "")}`,
+    );
+    expect(page2.items.map((a) => a.title)).toEqual(["Zeta"]);
+    expect(page2.nextCursor).toBeNull();
+
+    const combined = [...page1.items, ...page2.items];
+    expect(combined.map((a) => a.title)).toEqual(["alpha", "Éclair", "Zeta"]);
+    expect(new Set(combined.map((a) => a.id)).size).toBe(3);
   });
 });
