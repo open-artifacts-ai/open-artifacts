@@ -81,6 +81,7 @@ const BLOCKED_INPUT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const LEAF_ATTR = "data-oa-inline-leaf";
+const MOBILE_MIN_FONT_ATTR = "data-oa-inline-min-font";
 const REMOTE_FOCUS_ATTR = "data-oa-inline-remote-focus";
 const PROTECTED_ATTR = "data-oa-inline-protected";
 const OVERLAY_ATTR = "data-oa-inline-edit-overlay";
@@ -401,6 +402,7 @@ function pageCss(theme: "light" | "dark"): string {
 [${REMOTE_FOCUS_ATTR}]{outline:1.5px solid var(--oa-remote-color,${collab});outline-offset:2px;background:color-mix(in srgb,var(--oa-remote-color,${collab}) 7%,transparent)}
 [${PROTECTED_ATTR}]{cursor:not-allowed}
 [${PROTECTED_ATTR}]:hover{outline:1px dashed ${borderStrong};outline-offset:2px}
+@media (pointer: coarse), (hover: none), (max-width: 767px){[${LEAF_ATTR}][${MOBILE_MIN_FONT_ATTR}][contenteditable]:not([contenteditable="false"]){font-size:max(16px,1em)!important}}
 @media print{[${LEAF_ATTR}],[${REMOTE_FOCUS_ATTR}],[${PROTECTED_ATTR}]{outline:none!important;box-shadow:none!important;background:transparent!important}}
 `;
 }
@@ -825,10 +827,48 @@ export function createInlineEdit(
     }
   };
 
+  const syncMobileFontGuards = (targets: Iterable<HTMLElement>) => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.getComputedStyle !== "function"
+    ) {
+      return;
+    }
+    const list = Array.from(targets);
+    if (list.length === 0) return;
+    const prevWrite = internalDomWrite;
+    internalDomWrite = true;
+    try {
+      for (const el of list) {
+        if (el.hasAttribute(MOBILE_MIN_FONT_ATTR)) {
+          el.removeAttribute(MOBILE_MIN_FONT_ATTR);
+        }
+      }
+      const needsGuard: HTMLElement[] = [];
+      for (const el of list) {
+        const px = Number.parseFloat(window.getComputedStyle(el).fontSize);
+        if (Number.isFinite(px) && px > 0 && px < 16) {
+          needsGuard.push(el);
+        }
+      }
+      for (const el of needsGuard) {
+        el.setAttribute(MOBILE_MIN_FONT_ATTR, "");
+      }
+    } finally {
+      internalDomWrite = prevWrite;
+    }
+  };
+
   const onViewportChange = () => {
     if (active && remoteFocusEntries.length > 0) {
       renderRemoteFocus();
     }
+  };
+
+  const onResize = () => {
+    if (!active) return;
+    syncMobileFontGuards(leaves.keys());
+    onViewportChange();
   };
 
   const applyRemotePatch = (
@@ -1189,7 +1229,7 @@ export function createInlineEdit(
     remoteFocusEntries = [];
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     window.removeEventListener("scroll", onViewportChange, true);
-    window.removeEventListener("resize", onViewportChange);
+    window.removeEventListener("resize", onResize);
     internalDomWrite = true;
     try {
       clearRemoteFocusDom();
@@ -1203,6 +1243,7 @@ export function createInlineEdit(
         el.removeEventListener("drop", onDrop);
         el.removeEventListener("keydown", onKeyDown);
         el.removeAttribute(LEAF_ATTR);
+        el.removeAttribute(MOBILE_MIN_FONT_ATTR);
         if (prevContentEditable === null) {
           el.removeAttribute("contenteditable");
         } else {
@@ -1241,12 +1282,13 @@ export function createInlineEdit(
     dirtySignaled = false;
     internalDomWrite = true;
     try {
-      applyStyles();
-      ensureOverlay();
       const eligible = collectEditableLeaves(document.body, {
         format,
         scriptMutated,
       });
+      syncMobileFontGuards(eligible);
+      applyStyles();
+      ensureOverlay();
       const seenLeafIds = new Set<string>();
       for (const el of eligible) {
         const beforeText = normalizeNewlines(el.textContent ?? "");
@@ -1309,7 +1351,7 @@ export function createInlineEdit(
         capture: true,
         passive: true,
       });
-      window.addEventListener("resize", onViewportChange, { passive: true });
+      window.addEventListener("resize", onResize, { passive: true });
       if (remoteFocusEntries.length > 0) {
         renderRemoteFocus();
       }

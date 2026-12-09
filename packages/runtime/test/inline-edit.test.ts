@@ -1084,4 +1084,91 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     expect(col0.textContent).toBe("Alpha");
     expect(col1.textContent).toBe("Gamma");
   });
+
+  it("injects mobile/coarse-pointer >=16px guard for sub-16px contenteditable leaves without shrinking headings", async () => {
+    const replacedCss: string[] = [];
+    const origReplaceSync =
+      typeof CSSStyleSheet !== "undefined"
+        ? CSSStyleSheet.prototype.replaceSync
+        : undefined;
+    const replaceSpy = origReplaceSync
+      ? vi
+          .spyOn(CSSStyleSheet.prototype, "replaceSync")
+          .mockImplementation(function (this: CSSStyleSheet, text: string) {
+            replacedCss.push(text);
+            return origReplaceSync.call(this, text);
+          })
+      : null;
+
+    try {
+      document.body.innerHTML = `
+        <style>
+          body { font-size: 14px; }
+          h1 { font-size: 28px; }
+          p.body-copy { font-size: 14px; }
+          p.base-copy { font-size: 16px; }
+        </style>
+        <main>
+          <h1>Executive Summary</h1>
+          <p class="body-copy">Compact paragraph that would auto-zoom on iOS Safari.</p>
+          <p class="base-copy">Already 16px paragraph.</p>
+          <span style="font-size: 12px">Tiny badge label</span>
+        </main>
+      `;
+      await bootRuntime("html");
+      await sendShell({ type: "inlineEdit.mode", active: true });
+
+      const h1 = document.querySelector("h1") as HTMLElement;
+      const smallP = document.querySelector("p.body-copy") as HTMLElement;
+      const baseP = document.querySelector("p.base-copy") as HTMLElement;
+      const tinySpan = document.querySelector("span") as HTMLElement;
+
+      const fallbackCss =
+        document.querySelector("style[data-oa-inline-edit-style]")
+          ?.textContent ?? "";
+      const injectedCss = [...replacedCss, fallbackCss].join("\n");
+
+      expect(injectedCss).toContain(
+        "@media (pointer: coarse), (hover: none), (max-width: 767px)",
+      );
+      expect(injectedCss).toMatch(
+        /\[data-oa-inline-leaf\]\[data-oa-inline-min-font\]\[contenteditable\]:not\(\[contenteditable="false"\]\)\s*\{\s*font-size:\s*max\(16px,\s*1em\)\s*!important/,
+      );
+
+      const guardSelector =
+        '[data-oa-inline-leaf][data-oa-inline-min-font][contenteditable]:not([contenteditable="false"])';
+      expect(smallP.matches(guardSelector)).toBe(true);
+      expect(tinySpan.matches(guardSelector)).toBe(true);
+      // Larger headings and >=16px paragraphs must NOT be forced/shrunk.
+      expect(h1.matches(guardSelector)).toBe(false);
+      expect(h1.hasAttribute("data-oa-inline-min-font")).toBe(false);
+      expect(baseP.matches(guardSelector)).toBe(false);
+      expect(baseP.hasAttribute("data-oa-inline-min-font")).toBe(false);
+
+      // Dynamic font-size changes on resize re-sync the guard attribute cleanly.
+      baseP.style.fontSize = "13px";
+      window.dispatchEvent(new Event("resize"));
+      expect(baseP.matches(guardSelector)).toBe(true);
+      baseP.style.fontSize = "20px";
+      window.dispatchEvent(new Event("resize"));
+      expect(baseP.matches(guardSelector)).toBe(false);
+
+      // Exiting inline-edit mode removes both the guard attribute and injected stylesheet.
+      await sendShell({ type: "inlineEdit.mode", active: false });
+      expect(document.querySelector("[data-oa-inline-min-font]")).toBeNull();
+      expect(
+        document.querySelector("style[data-oa-inline-edit-style]"),
+      ).toBeNull();
+      const remainingInlineEditRules = Array.from(
+        document.adoptedStyleSheets ?? [],
+      ).some((sheet) =>
+        Array.from(sheet.cssRules ?? []).some((r) =>
+          r.cssText.includes("data-oa-inline-leaf"),
+        ),
+      );
+      expect(remainingInlineEditRules).toBe(false);
+    } finally {
+      replaceSpy?.mockRestore();
+    }
+  });
 });

@@ -1,10 +1,86 @@
-// #3438 / #3448 + unlayered component CSS cascade verification:
-// confirms focusable text fields compute >= 16px on mobile / coarse-pointer
-// viewports without zooming or overflowing horizontally at 390px, while
-// leaving desktop fine-pointer sizing completely unchanged.
-import { devices, expect, type Page, test } from "@playwright/test";
+// #3438 / #3448: Chromium verification of the >= 16px computed font-size CSS
+// invariant, non-clipped input geometry, zero horizontal overflow, and
+// pinch-zoom-preserving viewport meta across real mounted screens on phone
+// (390px) and coarse-pointer tablet (810px) viewports, while confirming
+// desktop (>= 768px fine-pointer) input sizes stay unchanged.
+// Note: Playwright Chromium verifies the CSS invariant + viewport meta that
+// prevents iOS Safari auto-zoom; Chromium itself does not emulate iOS Safari's
+// native tap-to-zoom heuristic.
+import {
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 
 const { defaultBrowserType: _bt, ...IPHONE } = devices["iPhone 14"];
+
+interface FieldMetrics {
+  label: string;
+  fontSize: number;
+  height: number;
+  contentHeight: number;
+  right: number;
+  innerWidth: number;
+}
+
+async function measureLocator(locator: Locator): Promise<FieldMetrics> {
+  await expect(locator).toBeVisible();
+  return locator.evaluate((el) => {
+    const htmlEl = el as HTMLElement;
+    const rect = htmlEl.getBoundingClientRect();
+    const cs = getComputedStyle(htmlEl);
+    const fontSize = Number.parseFloat(cs.fontSize);
+    const padY =
+      Number.parseFloat(cs.paddingTop) + Number.parseFloat(cs.paddingBottom);
+    const borderY =
+      Number.parseFloat(cs.borderTopWidth) +
+      Number.parseFloat(cs.borderBottomWidth);
+    return {
+      label:
+        htmlEl.getAttribute("aria-label") ||
+        htmlEl.getAttribute("placeholder") ||
+        htmlEl.id ||
+        htmlEl.tagName.toLowerCase(),
+      fontSize,
+      height: rect.height,
+      contentHeight: rect.height - padY - borderY,
+      right: rect.right,
+      innerWidth: window.innerWidth,
+    };
+  });
+}
+
+async function assertMobileField(locator: Locator, context: string) {
+  const m = await measureLocator(locator);
+  expect(
+    m.fontSize,
+    `${context} (${m.label}) font-size`,
+  ).toBeGreaterThanOrEqual(16);
+  // Ensure the input box is never vertically clipped below its 16px glyph size
+  // and stays within the viewport width.
+  expect(m.height, `${context} (${m.label}) height`).toBeGreaterThanOrEqual(
+    m.fontSize,
+  );
+  expect(
+    m.contentHeight,
+    `${context} (${m.label}) content height`,
+  ).toBeGreaterThanOrEqual(m.fontSize - 1);
+  expect(m.right, `${context} (${m.label}) right edge`).toBeLessThanOrEqual(
+    m.innerWidth + 1,
+  );
+}
+
+async function assertNoHorizontalOverflow(page: Page, context: string) {
+  const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  expect(scrollWidth, `${context} horizontal overflow`).toBeLessThanOrEqual(
+    innerWidth,
+  );
+}
 
 function measureVisibleFields(page: Page) {
   return page.evaluate(() => {
@@ -20,12 +96,7 @@ function measureVisibleFields(page: Page) {
       "color",
       "image",
     ]);
-    const results: {
-      label: string;
-      fontSize: number;
-      scaleBefore: number;
-      scaleAfter: number;
-    }[] = [];
+    const results: FieldMetrics[] = [];
     for (const el of document.querySelectorAll<HTMLElement>(
       'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
     )) {
@@ -50,18 +121,27 @@ function measureVisibleFields(page: Page) {
         cs.display === "none"
       )
         continue;
-      const scaleBefore = window.visualViewport?.scale ?? 1;
       el.focus();
-      const scaleAfter = window.visualViewport?.scale ?? 1;
+      const focusedCs = getComputedStyle(el);
+      const fontSize = Number.parseFloat(focusedCs.fontSize);
+      const padY =
+        Number.parseFloat(focusedCs.paddingTop) +
+        Number.parseFloat(focusedCs.paddingBottom);
+      const borderY =
+        Number.parseFloat(focusedCs.borderTopWidth) +
+        Number.parseFloat(focusedCs.borderBottomWidth);
+      const focusedRect = el.getBoundingClientRect();
       results.push({
         label:
           el.getAttribute("aria-label") ||
           el.getAttribute("placeholder") ||
           el.id ||
           el.tagName.toLowerCase(),
-        fontSize: Number.parseFloat(getComputedStyle(el).fontSize),
-        scaleBefore,
-        scaleAfter,
+        fontSize,
+        height: focusedRect.height,
+        contentHeight: focusedRect.height - padY - borderY,
+        right: focusedRect.right,
+        innerWidth: window.innerWidth,
       });
     }
     return {
@@ -75,7 +155,7 @@ function measureVisibleFields(page: Page) {
 test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
   test.use(IPHONE);
 
-  test("keeps pinch zoom enabled, computes >= 16px on focused text fields, and has no horizontal overflow at 390px", async ({
+  test("keeps pinch zoom enabled and computes >= 16px without clipping or overflow on Settings", async ({
     page,
   }) => {
     await page.goto("/settings/instance");
@@ -97,12 +177,18 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     expect(viewportMeta).not.toMatch(/maximum-scale\s*=/i);
     expect(viewportMeta).not.toMatch(/user-scalable\s*=\s*(no|0)/i);
 
-    // Phone touch viewport (390x844): every visible text field >= 16px, scale stays 1, no horizontal overflow.
+    // Phone touch viewport (390x844): every visible text field >= 16px, non-clipped, no overflow.
     const phone = await measureVisibleFields(page);
     expect(phone.fields.length).toBeGreaterThanOrEqual(2);
     for (const f of phone.fields) {
       expect(f.fontSize, `${f.label} at 390px`).toBeGreaterThanOrEqual(16);
-      expect(f.scaleAfter, `${f.label} viewport scale`).toBe(1);
+      expect(
+        f.contentHeight,
+        `${f.label} content height at 390px`,
+      ).toBeGreaterThanOrEqual(f.fontSize - 1);
+      expect(f.right, `${f.label} right edge at 390px`).toBeLessThanOrEqual(
+        f.innerWidth + 1,
+      );
     }
     expect(phone.scrollWidth).toBeLessThanOrEqual(phone.innerWidth);
 
@@ -114,14 +200,72 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
       expect(f.fontSize, `${f.label} at 810px touch`).toBeGreaterThanOrEqual(
         16,
       );
-      expect(f.scaleAfter, `${f.label} tablet viewport scale`).toBe(1);
+      expect(
+        f.contentHeight,
+        `${f.label} content height at 810px touch`,
+      ).toBeGreaterThanOrEqual(f.fontSize - 1);
     }
   });
 
-  test("unlayered viewer, chat, library, and inbox text-field classes compute >= 16px while larger titles keep their size", async ({
+  test("Library search, filter inputs, and Library v2 agent search compute >= 16px without clipping or overflow at 390px", async ({
     page,
   }) => {
-    // Viewer + Chat route loads viewer.css, chat.css, passAsk.css.
+    // Real Library /search route + Owner & Date range filter inputs (.sf-inp, .sf-dates input).
+    await page.goto("/search");
+    await assertMobileField(page.getByRole("searchbox"), "/search searchbox");
+    await assertNoHorizontalOverflow(page, "/search");
+
+    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: "Add a person" }).click();
+    await assertMobileField(
+      page.getByLabel("Find owners"),
+      "/search Find owners (.sf-inp)",
+    );
+    await assertNoHorizontalOverflow(page, "/search owner filter");
+
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Range…", exact: true }).click();
+    await assertMobileField(
+      page.getByLabel("From"),
+      "/search date From (.sf-dates input)",
+    );
+    await assertMobileField(
+      page.getByLabel("Through"),
+      "/search date Through (.sf-dates input)",
+    );
+    await assertNoHorizontalOverflow(page, "/search date range");
+
+    // Real Library Header v2 route + Agent search input (.libv2-agent-search).
+    await page.goto("/?hosted=plan-team&mock=bus&flags=library.header_v2");
+    await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+    await page.locator("[data-library-filter-trigger]").click();
+    const agentSearch = page
+      .locator("[data-library-filter-popover]")
+      .getByRole("textbox", { name: "Search agents" });
+    await assertMobileField(agentSearch, "Library v2 agent search");
+    await assertNoHorizontalOverflow(page, "Library v2 filter");
+  });
+
+  test("Viewer comment composer, Ask custom input, Chat composer, and Inbox filter inputs compute >= 16px without clipping or overflow at 390px", async ({
+    page,
+  }) => {
+    // Real Viewer Comments + Ask "Something else…" custom input.
+    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
+    await page.getByRole("button", { name: /asks? for you$/ }).click();
+    const commentBox = page.getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    await assertMobileField(commentBox, "Viewer comment composer");
+
+    const mine = page
+      .locator("[data-comment]")
+      .filter({ hasText: "Which hero image goes on the launch post?" });
+    await mine.locator("[data-option]").last().click();
+    const askCustomBox = mine.locator("textarea");
+    await assertMobileField(askCustomBox, "Ask custom textarea");
+    await assertNoHorizontalOverflow(page, "Viewer comments & ask custom");
+
+    // Real Viewer Chat composer (#oa-panel-chat .inp textarea).
     await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
     await page
       .getByRole("button", { name: /^Comments/ })
@@ -129,129 +273,25 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
       .click();
     await page.getByRole("tab", { name: "Chat", exact: true }).click();
     const chatComposer = page.locator("#oa-panel-chat .inp textarea");
-    await expect(chatComposer).toBeVisible();
+    await assertMobileField(chatComposer, "Viewer chat composer");
+    await assertNoHorizontalOverflow(page, "Viewer chat");
 
-    const viewerCheck = await page.evaluate(() => {
-      const host = document.createElement("div");
-      host.style.position = "fixed";
-      host.style.inset = "0 auto auto 0";
-      host.style.visibility = "hidden";
-      host.innerHTML = `
-        <input class="oa-sug-reply-in" type="text" />
-        <input class="oa-ask-input" type="text" />
-        <input class="oa-chip-date-input" type="date" />
-        <input class="pass-reason" type="text" />
-        <input class="oa-doc-title" type="text" />
-        <div class="oa-src-cm-host"><div class="cm-editor"><div class="cm-content" contenteditable="true"></div></div></div>
-      `;
-      document.body.append(host);
-      const px = (sel: string) =>
-        Number.parseFloat(
-          getComputedStyle(host.querySelector(sel) as Element).fontSize,
-        );
-      const cmHost = host.querySelector(".oa-src-cm-host") as Element;
-      const out = {
-        chatTextarea: Number.parseFloat(
-          getComputedStyle(
-            document.querySelector("#oa-panel-chat .inp textarea") as Element,
-          ).fontSize,
-        ),
-        sugReplyIn: px(".oa-sug-reply-in"),
-        askInput: px(".oa-ask-input"),
-        chipDateInput: px(".oa-chip-date-input"),
-        passReason: px(".pass-reason"),
-        docTitle: px(".oa-doc-title"),
-        cmContent: px(".cm-content"),
-        cmVar: getComputedStyle(cmHost)
-          .getPropertyValue("--oa-src-editor-font-size")
-          .trim(),
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      };
-      host.remove();
-      return out;
-    });
+    // Real Searchable Inbox query input + Save filter popover inputs.
+    await page.goto("/inbox?flags=inbox.search_v2");
+    const inboxSearch = page.locator("[data-inbox-search-input]");
+    await assertMobileField(inboxSearch, "Inbox search input");
+    await assertNoHorizontalOverflow(page, "Inbox search");
 
-    expect(viewerCheck.chatTextarea).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.sugReplyIn).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.askInput).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.chipDateInput).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.passReason).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.cmContent).toBeGreaterThanOrEqual(16);
-    expect(viewerCheck.cmVar).not.toBe("");
-    // Intentionally larger field must not be shrunk to 16px.
-    expect(viewerCheck.docTitle).toBeGreaterThanOrEqual(26);
-    expect(viewerCheck.scrollWidth).toBeLessThanOrEqual(viewerCheck.innerWidth);
-
-    // Library route loads searchFilters.css and libraryHeaderV2.css.
-    await page.goto("/");
-    await expect(page.getByRole("searchbox")).toBeVisible();
-    const libraryCheck = await page.evaluate(() => {
-      const host = document.createElement("div");
-      host.style.position = "fixed";
-      host.style.inset = "0 auto auto 0";
-      host.style.visibility = "hidden";
-      host.innerHTML = `
-        <input class="sf-inp" type="text" />
-        <div class="sf-dates"><input type="date" /></div>
-        <input class="libv2-agent-search" type="text" />
-      `;
-      document.body.append(host);
-      const px = (sel: string) =>
-        Number.parseFloat(
-          getComputedStyle(host.querySelector(sel) as Element).fontSize,
-        );
-      const out = {
-        sfInp: px(".sf-inp"),
-        sfDate: px(".sf-dates input"),
-        agentSearch: px(".libv2-agent-search"),
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      };
-      host.remove();
-      return out;
-    });
-
-    expect(libraryCheck.sfInp).toBeGreaterThanOrEqual(16);
-    expect(libraryCheck.sfDate).toBeGreaterThanOrEqual(16);
-    expect(libraryCheck.agentSearch).toBeGreaterThanOrEqual(16);
-    expect(libraryCheck.scrollWidth).toBeLessThanOrEqual(
-      libraryCheck.innerWidth,
+    await page.locator("[data-inbox-save-query]").click();
+    await assertMobileField(
+      page.locator("[data-inbox-save-name]"),
+      "Inbox save filter name",
     );
-
-    // Inbox route loads searchable-inbox.css.
-    await page.goto("/inbox");
-    await expect(page.locator("#oa-main")).toBeVisible();
-    const inboxCheck = await page.evaluate(() => {
-      const host = document.createElement("div");
-      host.style.position = "fixed";
-      host.style.inset = "0 auto auto 0";
-      host.style.visibility = "hidden";
-      host.innerHTML = `
-        <input class="oa-ib-search-input" type="text" />
-        <input class="oa-ib-save-input" type="text" />
-        <input class="oa-ib-save-input mono" type="text" />
-      `;
-      document.body.append(host);
-      const px = (sel: string) =>
-        Number.parseFloat(
-          getComputedStyle(host.querySelector(sel) as Element).fontSize,
-        );
-      const out = {
-        searchInput: px(".oa-ib-search-input"),
-        saveInput: px(".oa-ib-save-input:not(.mono)"),
-        saveMono: px(".oa-ib-save-input.mono"),
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      };
-      host.remove();
-      return out;
-    });
-
-    expect(inboxCheck.searchInput).toBeGreaterThanOrEqual(16);
-    expect(inboxCheck.saveInput).toBeGreaterThanOrEqual(16);
-    expect(inboxCheck.saveMono).toBeGreaterThanOrEqual(16);
-    expect(inboxCheck.scrollWidth).toBeLessThanOrEqual(inboxCheck.innerWidth);
+    await assertMobileField(
+      page.locator("[data-inbox-save-query-input]"),
+      "Inbox save filter query",
+    );
+    await assertNoHorizontalOverflow(page, "Inbox save filter popover");
   });
 });
 
@@ -262,78 +302,80 @@ test.describe("desktop fine-pointer profile (1280x800)", () => {
     isMobile: false,
   });
 
-  test("preserves desktop input font sizes unchanged", async ({ page }) => {
+  test("preserves desktop input font sizes unchanged across real mounted screens", async ({
+    page,
+  }) => {
+    // Settings: global searchbox + Field .control.
     await page.goto("/settings/instance");
-    const search = page.getByRole("searchbox");
-    const instanceName = page.getByLabel("Instance name");
-    await expect(search).toBeVisible();
-    await expect(instanceName).toBeVisible();
+    expect((await measureLocator(page.getByRole("searchbox"))).fontSize).toBe(
+      13,
+    );
+    expect(
+      (await measureLocator(page.getByLabel("Instance name"))).fontSize,
+    ).toBe(14);
 
-    const settingsSizes = await page.evaluate(() => {
-      const searchEl = document.querySelector(
-        'input[type="search"]',
-      ) as Element;
-      const instEl = document.querySelector(
-        'input[id]:not([type="search"])',
-      ) as Element;
-      return {
-        search: Number.parseFloat(getComputedStyle(searchEl).fontSize),
-        instance: Number.parseFloat(getComputedStyle(instEl).fontSize),
-      };
-    });
-    expect(settingsSizes.search).toBe(13);
-    expect(settingsSizes.instance).toBe(14);
+    // Library /search filters: .sf-inp and .sf-dates input.
+    await page.goto("/search");
+    await page.getByRole("button", { name: "Owner", exact: true }).click();
+    expect(
+      (await measureLocator(page.getByLabel("Find owners"))).fontSize,
+    ).toBe(13);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Updated", exact: true }).click();
+    await page.getByText("Pick a date range…", { exact: true }).click();
+    expect((await measureLocator(page.getByLabel("From"))).fontSize).toBe(13);
 
+    // Library Header v2: .libv2-agent-search.
+    await page.goto("/?hosted=plan-team&mock=bus&flags=library.header_v2");
+    await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+    await page.locator("[data-library-filter-trigger]").click();
+    expect(
+      (
+        await measureLocator(
+          page
+            .locator("[data-library-filter-popover]")
+            .getByRole("textbox", { name: "Search agents" }),
+        )
+      ).fontSize,
+    ).toBe(12);
+
+    // Viewer Chat composer (#oa-panel-chat .inp textarea).
     await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
     await page
       .getByRole("button", { name: /^Comments/ })
       .first()
       .click();
     await page.getByRole("tab", { name: "Chat", exact: true }).click();
-    await expect(page.locator("#oa-panel-chat .inp textarea")).toBeVisible();
+    expect(
+      (await measureLocator(page.locator("#oa-panel-chat .inp textarea")))
+        .fontSize,
+    ).toBe(13.5);
 
-    const viewerDesktop = await page.evaluate(() => {
-      const host = document.createElement("div");
-      host.style.position = "fixed";
-      host.style.inset = "0 auto auto 0";
-      host.style.visibility = "hidden";
-      host.innerHTML = `
-        <input class="oa-sug-reply-in" type="text" />
-        <input class="oa-ask-input" type="text" />
-        <input class="oa-chip-date-input" type="date" />
-        <input class="pass-reason" type="text" />
-        <div class="oa-src-cm-host"></div>
-      `;
-      document.body.append(host);
-      const px = (sel: string) =>
-        Number.parseFloat(
-          getComputedStyle(host.querySelector(sel) as Element).fontSize,
-        );
-      const out = {
-        chatTextarea: Number.parseFloat(
-          getComputedStyle(
-            document.querySelector("#oa-panel-chat .inp textarea") as Element,
-          ).fontSize,
-        ),
-        sugReplyIn: px(".oa-sug-reply-in"),
-        askInput: px(".oa-ask-input"),
-        chipDateInput: px(".oa-chip-date-input"),
-        passReason: px(".pass-reason"),
-        cmVar: getComputedStyle(
-          host.querySelector(".oa-src-cm-host") as Element,
-        )
-          .getPropertyValue("--oa-src-editor-font-size")
-          .trim(),
-      };
-      host.remove();
-      return out;
-    });
+    // Viewer Ask custom textarea.
+    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
+    await page
+      .getByRole("button", { name: /asks? for you$/ })
+      .first()
+      .click();
+    const mine = page
+      .locator("[data-comment]")
+      .filter({ hasText: "Which hero image goes on the launch post?" });
+    await mine.locator("[data-option]").last().click();
+    expect((await measureLocator(mine.locator("textarea"))).fontSize).toBe(13);
 
-    expect(viewerDesktop.chatTextarea).toBe(13.5);
-    expect(viewerDesktop.sugReplyIn).toBe(12);
-    expect(viewerDesktop.askInput).toBe(13);
-    expect(viewerDesktop.chipDateInput).toBe(12);
-    expect(viewerDesktop.passReason).toBe(14);
-    expect(viewerDesktop.cmVar).toBe("");
+    // Inbox search + Save filter inputs.
+    await page.goto("/inbox?flags=inbox.search_v2");
+    expect(
+      (await measureLocator(page.locator("[data-inbox-search-input]")))
+        .fontSize,
+    ).toBe(12.5);
+    await page.locator("[data-inbox-save-query]").click();
+    expect(
+      (await measureLocator(page.locator("[data-inbox-save-name]"))).fontSize,
+    ).toBe(12.5);
+    expect(
+      (await measureLocator(page.locator("[data-inbox-save-query-input]")))
+        .fontSize,
+    ).toBe(12);
   });
 });
