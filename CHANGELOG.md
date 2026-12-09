@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.383.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.1...v0.383.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add GitHub-style inbox query parser and ACL-scoped search/facets API behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145)) ([#4152](https://github.com/open-artifacts-ai/open-artifacts/issues/4152)) ([c9536b9](https://github.com/open-artifacts-ai/open-artifacts/commit/c9536b98e3c31dd2d769cc506102446dccb9a47b))
+
 ## [0.382.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.0...v0.382.1) (2026-12-09)
 
 
