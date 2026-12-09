@@ -5,7 +5,7 @@
 import { type SetupStep, setupSteps } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   BUS_LINE,
   COMMENT_STEP,
@@ -23,10 +23,10 @@ import {
 import { useMe } from "../auth/useMe";
 import { setupPrompt } from "../settings/AgentSetupCard";
 import {
+  ClaudeDesktopMiniStrip,
   CONNECTOR_DOCS_URL,
   CopyBox,
   FIRST_CHAT_PROMPT,
-  VisualAppPicker,
 } from "../settings/VisualOnboarding";
 import { Step, Waiting } from "./steps";
 
@@ -59,39 +59,99 @@ export const MEMBER_STEPS = {
 
 export const CONNECTOR_DOCS = CONNECTOR_DOCS_URL;
 
-/** Step 1's web/mobile chat path: the instance's /mcp address plus the copyable first prompt. */
-export function ConnectorBlock({ url }: { url: string }) {
+/** Step 1's web/mobile chat path: Claude (Web / Mobile Chat) + ChatGPT instructions, /mcp URL, and copyable first prompt. */
+export function ConnectorBlock({ id, url }: { id?: string; url: string }) {
   return (
-    <div
-      data-connector=""
-      className="mt-[var(--oa-space-2)] grid min-w-0 gap-[var(--oa-space-2)] text-left"
-    >
-      <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-        {MEMBER_STEPS.connectorIntro}
-      </p>
+    <div id={id} data-connector="" className="vo-app-panel text-left">
+      <ol>
+        <li>
+          In <strong>Claude (Web / Mobile Chat)</strong>, open{" "}
+          <strong>Settings → Connectors → Add custom connector</strong>. In{" "}
+          <strong>ChatGPT</strong>, open{" "}
+          <strong>
+            Settings → Apps &amp; Connectors → Add custom connector
+          </strong>{" "}
+          (OAuth).
+        </li>
+        <li>
+          Name it <strong>Open Artifacts</strong>, paste the address below,
+          click <strong>Connect</strong>, and sign in:
+        </li>
+      </ol>
       <CopyBox
         value={url}
         fieldLabel="Connector address"
         buttonText="Copy URL"
         buttonLabel="Copy connector address"
       />
+      <ol start={3}>
+        <li>
+          Then paste this first message in any chat to create your first page:
+        </li>
+      </ol>
       <CopyBox
         value={FIRST_CHAT_PROMPT}
         fieldLabel="First chat prompt"
         buttonText="Copy prompt"
         buttonLabel="Copy first prompt"
       />
-      <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-        {MEMBER_STEPS.connectorNote}
+      <p className="vo-note-line">
+        {MEMBER_STEPS.connectorNote}{" "}
+        <a
+          href={CONNECTOR_DOCS}
+          target="_blank"
+          rel="noopener"
+          className="text-[var(--oa-accent-fg)] underline"
+        >
+          {MEMBER_STEPS.connectorHelp}
+        </a>
       </p>
-      <a
-        href={CONNECTOR_DOCS}
-        target="_blank"
-        rel="noopener"
-        className="w-fit text-[length:var(--oa-text-xs)] text-primary underline"
-      >
-        {MEMBER_STEPS.connectorHelp}
-      </a>
+    </div>
+  );
+}
+
+/** Surface 2 (mock-member-getstarted): compact dark </> strip with "Using Claude web / ChatGPT?" toggle + copy box. */
+function MemberConnectStep({
+  setupLine,
+  mcpUrl,
+}: {
+  setupLine: string;
+  mcpUrl: string;
+}) {
+  const [showWebChat, setShowWebChat] = useState(false);
+  const panelId = useId();
+  return (
+    <div className="grid min-w-0 gap-2" data-member-connect="">
+      <ClaudeDesktopMiniStrip
+        showTrafficLights={false}
+        text={
+          <>
+            In Claude Desktop, click <strong>&lt;/&gt; (Code)</strong> at
+            top-left, pick any folder, and paste:
+          </>
+        }
+        trailing={
+          <button
+            type="button"
+            className="vo-pill vo-pill-acc vo-pill-btn"
+            aria-expanded={showWebChat}
+            aria-controls={panelId}
+            onClick={() => setShowWebChat((v) => !v)}
+          >
+            Using Claude web / ChatGPT?
+          </button>
+        }
+      />
+      {showWebChat ? (
+        <ConnectorBlock id={panelId} url={mcpUrl} />
+      ) : (
+        <CopyBox
+          value={setupLine}
+          fieldLabel="Setup prompt"
+          buttonText="Copy"
+          buttonLabel="Copy setup prompt"
+        />
+      )}
     </div>
   );
 }
@@ -125,10 +185,9 @@ function CardSlot({ connectorUrl }: { connectorUrl: string }) {
         </div>
         <ol className="m-0 list-none p-0">
           <Step n={1} state="cur" title={MEMBER_STEPS.connect}>
-            <VisualAppPicker
+            <MemberConnectStep
               setupLine={setupPrompt()}
               mcpUrl={connectorUrl}
-              defaultExpandedVisual={false}
             />
             <Waiting>Waiting for your agent…</Waiting>
           </Step>
@@ -264,10 +323,9 @@ export function MemberGetStarted() {
             </p>
           ) : (
             <>
-              <VisualAppPicker
+              <MemberConnectStep
                 setupLine={setupPrompt()}
                 mcpUrl={me.instance.mcpUrl}
-                defaultExpandedVisual={false}
               />
               <Waiting>Waiting for your agent…</Waiting>
             </>

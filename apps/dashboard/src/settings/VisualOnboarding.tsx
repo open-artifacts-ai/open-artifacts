@@ -1,7 +1,7 @@
 // Visual Onboarding Instructions (Design of Record v3: yjckoAdbUV3WXQaU).
 // Shared realistic Claude Desktop </> chrome, 4-tab app picker, and copyable
 // first prompt for Owner GetStarted, MemberGetStarted, and Settings > Connections.
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useFrozen } from "../auth/permissions";
 import { toast } from "../layout/toast";
 import "./visual-onboarding.css";
@@ -329,6 +329,47 @@ export function ClaudeDesktopTwoStep({ prompt }: { prompt: string }) {
   );
 }
 
+/** Fallback clipboard copy using a textarea selection and document.execCommand("copy"). */
+function fallbackCopyText(
+  value: string,
+  el: HTMLTextAreaElement | null,
+): boolean {
+  if (typeof document.execCommand !== "function") return false;
+  if (el) {
+    const prevFocus = document.activeElement as HTMLElement | null;
+    try {
+      el.focus();
+      el.select();
+      el.setSelectionRange(0, value.length);
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      try {
+        el.setSelectionRange(0, 0);
+      } catch {
+        // Ignore if element cannot reset selection.
+      }
+      prevFocus?.focus?.();
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = value;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
 /** Selectable read-only code/URL box with a Copy button that respects the plan lock. */
 export function CopyBox({
   value,
@@ -342,6 +383,7 @@ export function CopyBox({
   buttonLabel: string;
 }) {
   const id = useId();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const frozen = useFrozen();
 
@@ -352,19 +394,35 @@ export function CopyBox({
   }, [copied]);
 
   const copy = () => {
+    const succeeded = () => {
+      setCopied(true);
+      toast({ title: "Copied", tone: "success" });
+    };
     const failed = () =>
       toast({
         title: "Couldn't copy",
         description: "Select it and copy it yourself.",
         tone: "danger",
       });
-    if (!navigator.clipboard) return failed();
-    navigator.clipboard.writeText(value).then(() => setCopied(true), failed);
+    const tryFallback = () => {
+      if (fallbackCopyText(value, textareaRef.current)) succeeded();
+      else failed();
+    };
+    if (navigator.clipboard?.writeText) {
+      try {
+        navigator.clipboard.writeText(value).then(succeeded, tryFallback);
+      } catch {
+        tryFallback();
+      }
+    } else {
+      tryFallback();
+    }
   };
 
   return (
     <div className="vo-copy-box">
       <textarea
+        ref={textareaRef}
         id={id}
         readOnly
         aria-label={fieldLabel}
@@ -430,7 +488,11 @@ export function VisualAppPicker({
         ? (idx + 1) % APP_TABS.length
         : e.key === "ArrowLeft"
           ? (idx - 1 + APP_TABS.length) % APP_TABS.length
-          : -1;
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? APP_TABS.length - 1
+              : -1;
     if (next < 0) return;
     e.preventDefault();
     const target = APP_TABS[next];

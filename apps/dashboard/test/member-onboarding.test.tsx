@@ -2,13 +2,7 @@
 // isn't done), and a guest's note where a member would publish.
 import { type Me, OnboardingSchema } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import {
-  cleanup,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { firstName, fiveOf, mySteps } from "../src/api/myOnboarding";
@@ -249,7 +243,7 @@ describe("a member's Library card", () => {
     expect(c.textContent).not.toMatch(/chat connector/i);
   });
 
-  it("step 1 shows the 4-tab picker with realistic </> strip, Web/Mobile Chat & ChatGPT /mcp URL, copyable first prompt, and zero Chat Connector jargon", async () => {
+  it("step 1 matches Surface 2: compact </> strip, setup prompt copy box, 'Using Claude web / ChatGPT?' toggle to MCP URL + copyable first prompt, and zero Chat Connector jargon", async () => {
     mountHosted("/", true, as("member"), [
       onboarding({ agentConnected: false }),
       empty(),
@@ -257,21 +251,26 @@ describe("a member's Library card", () => {
     await waitFor(() => expect(card()).not.toBeNull());
     const c = card() as HTMLElement;
     expect(c.querySelector("[data-cd-strip] [data-cd-toggle]")).not.toBeNull();
-    expect(c.textContent).toContain("Click </> (Code) at top-left");
+    expect(c.textContent).toContain(
+      "In Claude Desktop, click </> (Code) at top-left, pick any folder, and paste:",
+    );
     expect(c.textContent).not.toMatch(/chat connector/i);
+    // Default before-connect state shows the setup prompt copy box (no 4-tab bar in the card)
+    expect(c.querySelector('[role="tablist"]')).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Setup prompt" })).toHaveValue(
+      `Set up Open Artifacts for me: follow ${location.origin}/llms.txt`,
+    );
+    expect(
+      screen.getByRole("button", { name: "Copy setup prompt" }),
+    ).toBeTruthy();
 
-    const tabs = within(
-      screen.getByRole("tablist", { name: "Choose your AI app" }),
-    ).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual([
-      "Claude Desktop (</> Code)Rec",
-      "Claude (Web / Mobile Chat)",
-      "ChatGPT",
-      "Claude Code / Cursor",
-    ]);
-
-    // Switch to Claude (Web / Mobile Chat) tab
-    fireEvent.click(tabs[1] as HTMLElement);
+    // Toggle "Using Claude web / ChatGPT?" pill button to open web/mobile chat + ChatGPT panel
+    const toggle = screen.getByRole("button", {
+      name: "Using Claude web / ChatGPT?",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     const box = screen.getByRole("textbox", { name: "Connector address" });
     expect((box as HTMLTextAreaElement).value).toMatch(/\/mcp$/);
     expect(
@@ -285,6 +284,8 @@ describe("a member's Library card", () => {
     expect(
       screen.getByRole("button", { name: "Copy first prompt" }),
     ).toBeTruthy();
+    expect(c.textContent).toContain("Claude (Web / Mobile Chat)");
+    expect(c.textContent).toContain("ChatGPT");
     const link = screen.getByRole("link", { name: "Step-by-step guide" });
     expect(link.getAttribute("href")).toBe(
       "https://open-artifacts.com/docs/claude-and-chatgpt/",
@@ -293,12 +294,11 @@ describe("a member's Library card", () => {
     expect(link.getAttribute("rel")).toContain("noopener");
     expect(c.textContent).not.toMatch(/chat connector/i);
 
-    // Switch to ChatGPT tab: also carries copyable first prompt
-    fireEvent.click(tabs[2] as HTMLElement);
-    expect(
-      screen.getByRole("textbox", { name: "First chat prompt" }),
-    ).toHaveValue(
-      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    // Clicking the pill again toggles back to the Desktop setup prompt
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("textbox", { name: "Setup prompt" })).toHaveValue(
+      `Set up Open Artifacts for me: follow ${location.origin}/llms.txt`,
     );
   });
 

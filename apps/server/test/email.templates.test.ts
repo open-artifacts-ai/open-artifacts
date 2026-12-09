@@ -87,6 +87,10 @@ describe("email templates", () => {
     expect(m.html).toContain(
       "Click &lt;/&gt; at top-left (not Chat) → pick any folder like Documents",
     );
+    expect(m.html).toContain(
+      '<span role="img" aria-label="Chat (do not paste here)">&#128172;</span>',
+    );
+    expect(m.html).not.toContain(">Chat<");
     for (const part of [m.text, m.html]) {
       expect(part).not.toContain("setup-->");
       expect(part).not.toMatch(/chat connector/i);

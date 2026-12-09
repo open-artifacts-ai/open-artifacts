@@ -21,6 +21,25 @@ Your instance's address is the one in your browser when you use Open Artifacts, 
 
 Only Claude Desktop's `</>` (Code) mode and coding agents (Claude Code, Cursor, Codex, OpenCode, pi) join the live comment bus. Claude on the web or mobile and ChatGPT see new comments and answers only when you ask them to check, for example: "Check the comments on my page."
 
+<div class="doc-setup-grid">
+  <div class="doc-setup-card doc-setup-card-rec">
+    <div class="doc-setup-card-head">
+      <strong>Claude Desktop, <code>&lt;/&gt;</code> Code mode (Recommended)</strong>
+      <span class="doc-cd-toggle" role="img" aria-label="Claude Desktop mode toggle: click Code icon, not Chat">
+        <span class="doc-cd-btn doc-cd-dim" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M3.2 12.2a4.8 4.8 0 1 1 8.8-2.4c0 .3 0 .6-.1.9M14.8 14.5l-1.4-.5a3.7 3.7 0 1 1 1.6-3.1c0 .9-.3 1.7-.8 2.3l.6 1.3Z"/></svg></span>
+        <span class="doc-cd-btn doc-cd-code" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2 3.2 9l3 2.8M11.8 6.2l3 2.8-3 2.8M10.2 4.6 7.8 13.4"/></svg></span>
+      </span>
+    </div>
+    <p>1. Click the <strong><code>&lt;/&gt;</code></strong> icon in the top-left sidebar bar (not the speech bubbles).<br />2. Click <strong>+ New</strong>, pick any folder (like <strong>Documents</strong>), and paste the setup line.<br />3. Approve once in your browser when asked.</p>
+  </div>
+  <div class="doc-setup-card">
+    <div class="doc-setup-card-head">
+      <strong>Claude (Web / Mobile Chat) &amp; ChatGPT</strong>
+    </div>
+    <p>In <strong>Settings → Connectors</strong>, add <code>https://&lt;your-instance&gt;/mcp</code>, sign in, then send:<br /><em>"Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me."</em></p>
+  </div>
+</div>
+
 ## Claude Desktop, `</>` Code mode (Recommended)
 
 Claude Desktop has a 2-icon toggle in its top-left sidebar bar beside the macOS window controls: a speech-bubble **Chat** icon on the left, and a **`</>` (Code)** icon on the right. Switching to **`</>`** unlocks the 1-line setup and live @comment replies.

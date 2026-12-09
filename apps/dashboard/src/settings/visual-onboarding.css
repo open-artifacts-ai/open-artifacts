@@ -45,6 +45,26 @@
   color: var(--oa-accent-fg);
 }
 
+.vo-pill-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.vo-pill-btn:hover {
+  border-color: var(--oa-accent);
+  filter: brightness(0.96);
+}
+
+.vo-pill-btn[aria-expanded="true"] {
+  border-color: var(--oa-accent);
+}
+
+.vo-pill-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
 .vo-pill-muted {
   background: var(--oa-sunken);
   color: var(--oa-text-2);

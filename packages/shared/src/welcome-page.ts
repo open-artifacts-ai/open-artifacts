@@ -237,10 +237,14 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
   tabs.forEach(function(t, i){
     t.addEventListener("click", function(){ pick(i, false); });
     t.addEventListener("keydown", function(e){
-      var n = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : -1;
-      if (n < 0) return;
+      var next;
+      if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabs.length - 1;
+      else return;
       e.preventDefault();
-      pick((n + tabs.length) % tabs.length, true);
+      pick(next, true);
     });
   });
   function legacy(el){

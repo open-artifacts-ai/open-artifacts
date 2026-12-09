@@ -119,16 +119,58 @@ describe("AgentSetupCard", () => {
     );
   });
 
-  it("a denied clipboard toasts the failure", async () => {
+  it("a denied clipboard toasts the failure when execCommand fallback also fails", async () => {
+    const prevExec = document.execCommand;
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
       configurable: true,
     });
-    mount("/settings/connections");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Copy setup prompt" }),
-    );
-    await screen.findByText(/couldn't copy/i);
+    Object.defineProperty(document, "execCommand", {
+      value: vi.fn().mockReturnValue(false),
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Copy setup prompt" }),
+      );
+      await screen.findByText(/couldn't copy/i);
+      expect(screen.queryByRole("button", { name: /^Copied$/ })).toBeNull();
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
+  });
+
+  it("falls back to textarea + document.execCommand when navigator.clipboard is unavailable or fails", async () => {
+    const prevExec = document.execCommand;
+    const exec = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: exec,
+      configurable: true,
+    });
+    try {
+      mount("/settings/connections");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Copy setup prompt" }),
+      );
+      await waitFor(() => expect(exec).toHaveBeenCalledWith("copy"));
+      expect(
+        await screen.findByRole("button", { name: /^Copied$/ }),
+      ).toBeTruthy();
+      expect(screen.queryByText(/couldn't copy/i)).toBeNull();
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: prevExec,
+        configurable: true,
+      });
+    }
   });
 
   it("shows in the empty Mine library, keeping the Settings link", async () => {

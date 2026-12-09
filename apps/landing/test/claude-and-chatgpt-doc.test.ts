@@ -8,9 +8,12 @@ const src = fileURLToPath(
 const doc = readFileSync(src, "utf8");
 
 describe("claude-and-chatgpt.md (Visual Onboarding v3)", () => {
-  it("explains Claude Desktop </> Code mode, picking Documents, and the 2-icon toggle", () => {
+  it("explains Claude Desktop </> Code mode, picking Documents, paired v3 cards, and the 2-icon toggle", () => {
     expect(doc).toContain("Claude Desktop (`</>` Code)");
     expect(doc).toContain("Claude (Web / Mobile Chat)");
+    expect(doc).toContain('class="doc-setup-grid"');
+    expect(doc).toContain('class="doc-setup-card doc-setup-card-rec"');
+    expect(doc).toContain('class="doc-cd-toggle"');
     expect(doc).toContain(
       "click the **`</>`** icon in the top-left sidebar bar",
     );

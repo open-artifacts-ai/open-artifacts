@@ -286,6 +286,59 @@ describe("Welcome page", () => {
       `Set up Open Artifacts for me: follow ${HOST}/llms.txt`,
     );
   });
+
+  it("supports keyboard navigation across Welcome tabs: ArrowLeft wraps from first to last, ArrowRight wraps from last to first, Home/End jump cleanly", async () => {
+    await load();
+    const tabCode = document.getElementById("tab-code") as HTMLButtonElement;
+    const tabChat = document.getElementById("tab-chat") as HTMLButtonElement;
+    const tabDev = document.getElementById("tab-dev") as HTMLButtonElement;
+    const panelCode = document.getElementById("panel-code") as HTMLElement;
+    const panelChat = document.getElementById("panel-chat") as HTMLElement;
+    const panelDev = document.getElementById("panel-dev") as HTMLElement;
+
+    // Start on first tab -> ArrowLeft wraps to last tab (tab-dev)
+    tabCode.focus();
+    tabCode.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+    expect(tabDev.getAttribute("aria-selected")).toBe("true");
+    expect(tabCode.getAttribute("aria-selected")).toBe("false");
+    expect(panelDev.hidden).toBe(false);
+    expect(panelCode.hidden).toBe(true);
+    expect(document.activeElement).toBe(tabDev);
+
+    // Last tab -> ArrowRight wraps back to first tab (tab-code)
+    tabDev.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(tabCode.getAttribute("aria-selected")).toBe("true");
+    expect(panelCode.hidden).toBe(false);
+    expect(panelDev.hidden).toBe(true);
+    expect(document.activeElement).toBe(tabCode);
+
+    // First tab -> ArrowRight advances to second tab (tab-chat)
+    tabCode.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(tabChat.getAttribute("aria-selected")).toBe("true");
+    expect(panelChat.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabChat);
+
+    // End jumps to last tab; Home jumps to first tab
+    tabChat.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+    );
+    expect(tabDev.getAttribute("aria-selected")).toBe("true");
+    expect(panelDev.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabDev);
+
+    tabDev.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+    expect(tabCode.getAttribute("aria-selected")).toBe("true");
+    expect(panelCode.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabCode);
+  });
 });
 
 // #2632 (Axe): a name is text. "$&" or "$1" in it is never a replace pattern.
