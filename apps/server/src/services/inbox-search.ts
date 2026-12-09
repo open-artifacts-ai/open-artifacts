@@ -29,14 +29,21 @@ import type { Env } from "../env.js";
 import {
   authorizePage,
   type FolderRefs,
+  type InboxMentionRef,
   type InboxSearchUpdateRow,
   type RequestCaller,
+  readInboxMentionRefs,
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentsBusyOn } from "./bus.js";
-import { askerFaces, type CommentViewer, listThread } from "./comments.js";
+import {
+  askerFaces,
+  type CommentViewer,
+  listComments,
+  listThread,
+} from "./comments.js";
 import { listMyDecisions } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
@@ -47,18 +54,6 @@ type SearchOpts = { excludeMemory?: boolean; foldersEnabled?: boolean };
 
 const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
 const OUTSIDER_COMMENT_CONCURRENCY = 4;
-
-/**
- * Matches standalone `@mention` tokens (using the same boundary lookbehind as
- * `maskBody` in `comment-provenance.ts` so emails and URLs stay untouched).
- * Used as a fail-closed fallback for guest/outsider viewers when a stored inbox
- * excerpt has no corresponding DO comment to project through `listThread`.
- */
-const MENTION_TOKEN_RE =
-  /(?<![\p{L}\p{N}_.+\-/])@[\p{L}\p{N}][\p{L}\p{N}._-]*/gu;
-
-const redactMentionsFallback = (s: string): string =>
-  s.replace(MENTION_TOKEN_RE, "@agent");
 
 const isOutsiderViewer = (caller: MeCaller): boolean =>
   isGuestRole(caller.user.role) || capsReads(capOfCaller(caller));
@@ -88,11 +83,47 @@ type OutsiderCommentRef = {
   commentId: string;
 };
 
+type OutsiderTarget =
+  | {
+      mode: "update";
+      kind: "mention" | "reply" | "comment" | "decision";
+      artifactId: string;
+      threadId: string | null;
+      commentId: string | null;
+      hadAgentName: boolean;
+    }
+  | {
+      mode: "needs_you_ask";
+      artifactId: string;
+      threadId: string | null;
+      commentId: string;
+    }
+  | {
+      mode: "needs_you_mention";
+      itemId: string;
+      artifactId: string;
+    }
+  | {
+      mode: "decision_open";
+      artifactId: string;
+      threadId: string | null;
+      commentId: string;
+    }
+  | {
+      mode: "decision_decided";
+      artifactId: string;
+      threadId: string | null;
+      commentId: string;
+    };
+
 /**
- * Loads comment projections via `listThread` with `guest: true` for guest /
- * read-capped viewers so another user's `@agent` mentions (including multi-word
- * bus names) are masked identically to the comment view before returning or
- * free-text matching. Never runs for uncapped full members.
+ * Loads comment projections with `guest: true` for guest / read-capped viewers
+ * so another user's `@agent` mentions (including multi-word bus names) are
+ * masked identically to the comment view before returning or free-text
+ * matching. Groups reads by artifact in bounded parallel: single-thread
+ * artifacts use `listThread` (1 DO RPC); multi-thread artifacts use
+ * `listComments` (1 DO RPC for the artifact, with bounded-parallel `listThread`
+ * fallback only if truncated). Never runs for uncapped full members.
  */
 async function loadOutsiderComments(
   env: Env,
@@ -147,7 +178,10 @@ async function loadOutsiderComments(
         owner: meetsLevel(auth.level, "owner"),
         caller,
       };
-      for (const [threadId, commentIds] of byThread) {
+      if (byThread.size === 1) {
+        const entry = [...byThread.entries()][0];
+        if (!entry) return;
+        const [threadId, commentIds] = entry;
         const singleCommentId =
           commentIds.size === 1 ? [...commentIds][0] : undefined;
         try {
@@ -159,16 +193,78 @@ async function loadOutsiderComments(
             singleCommentId,
           );
           const thread = list.threads[0];
-          if (!thread) continue;
+          if (!thread) return;
           for (const comment of thread.comments) {
             if (commentIds.has(comment.id)) {
               out.set(`${artifactId}:${comment.id}`, comment);
             }
           }
         } catch {
-          // Transient DO failure: caller falls back to fail-closed regex redaction.
+          // Transient DO failure or deleted thread: caller fails closed.
         }
+        return;
       }
+
+      // Multiple threads on the same artifact: read the artifact's threads in
+      // ONE DO RPC via listComments instead of N serial listThread calls.
+      const wantedComments = new Set<string>();
+      for (const ids of byThread.values()) {
+        for (const id of ids) wantedComments.add(id);
+      }
+      let truncated = false;
+      try {
+        const list = await listComments(env, auth, "all", viewer);
+        truncated = list.truncated;
+        for (const thread of list.threads) {
+          for (const comment of thread.comments) {
+            if (wantedComments.has(comment.id)) {
+              out.set(`${artifactId}:${comment.id}`, comment);
+            }
+          }
+        }
+      } catch {
+        // Transient DO failure: caller fails closed with zero raw body words.
+        return;
+      }
+
+      if (!truncated) return;
+
+      // Only if listComments was truncated (>500 threads), fetch any still-missing
+      // threads in bounded parallel.
+      const missingThreads: [string, Set<string>][] = [];
+      for (const [threadId, commentIds] of byThread) {
+        const missing = new Set<string>();
+        for (const id of commentIds) {
+          if (!out.has(`${artifactId}:${id}`)) missing.add(id);
+        }
+        if (missing.size > 0) missingThreads.push([threadId, missing]);
+      }
+      await runBounded(
+        missingThreads,
+        OUTSIDER_COMMENT_CONCURRENCY,
+        async ([threadId, commentIds]) => {
+          const singleCommentId =
+            commentIds.size === 1 ? [...commentIds][0] : undefined;
+          try {
+            const list = await listThread(
+              env,
+              artifactId,
+              viewer,
+              threadId,
+              singleCommentId,
+            );
+            const thread = list.threads[0];
+            if (!thread) return;
+            for (const comment of thread.comments) {
+              if (commentIds.has(comment.id)) {
+                out.set(`${artifactId}:${comment.id}`, comment);
+              }
+            }
+          } catch {
+            // Fail closed on unavailable thread.
+          }
+        },
+      );
     },
   );
   return out;
@@ -223,20 +319,294 @@ type CandidateItem = {
   item: InboxSearchItem;
   folderTrail: string[];
   searchableText: string;
+  outsiderTarget?: OutsiderTarget;
 };
+
+function buildSearchableText(
+  item: InboxSearchItem,
+  folderTrail: readonly string[],
+): string {
+  return [
+    item.text,
+    item.excerpt ?? "",
+    item.artifact?.title ?? "",
+    item.actor?.name ?? "",
+    item.actor?.handle ?? "",
+    item.actor?.role?.name ?? "",
+    item.folder?.name ?? "",
+    ...folderTrail,
+    item.decision?.question ?? "",
+    item.decision?.answer ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
+function applyOutsiderProjection(
+  item: InboxSearchItem,
+  target: OutsiderTarget,
+  outsiderComments: Map<string, Comment>,
+  mentionRefs: Map<string, InboxMentionRef>,
+): InboxSearchItem {
+  const actorName = item.actor?.name ?? "Someone";
+  const title = item.artifact?.title ?? "";
+
+  if (target.mode === "update") {
+    const projected =
+      target.commentId !== null
+        ? outsiderComments.get(`${target.artifactId}:${target.commentId}`)
+        : undefined;
+    switch (target.kind) {
+      case "reply": {
+        if (projected) {
+          const excerpt = itemExcerpt(projected.body);
+          return {
+            ...item,
+            text: `${actorName} replied: ${excerpt}`,
+            excerpt,
+          };
+        }
+        const { excerpt: _drop, ...rest } = item;
+        return {
+          ...rest,
+          text: title
+            ? `${actorName} replied on ${title}`
+            : `${actorName} replied`,
+        };
+      }
+      case "comment": {
+        if (projected) {
+          const excerpt = itemExcerpt(projected.body);
+          return {
+            ...item,
+            text: `${actorName} commented: ${excerpt}`,
+            excerpt,
+          };
+        }
+        const { excerpt: _drop, ...rest } = item;
+        return {
+          ...rest,
+          text: title
+            ? `${actorName} commented on ${title}`
+            : `${actorName} commented`,
+        };
+      }
+      case "mention": {
+        const text = target.hadAgentName
+          ? title
+            ? `${actorName} mentioned an agent on ${title}`
+            : `${actorName} mentioned an agent`
+          : title
+            ? `${actorName} mentioned you on ${title}`
+            : `${actorName} mentioned you`;
+        if (projected) {
+          const excerpt = itemExcerpt(projected.body);
+          return { ...item, text, excerpt };
+        }
+        const { excerpt: _drop, ...rest } = item;
+        return { ...rest, text };
+      }
+      case "decision": {
+        if (projected?.ask?.question) {
+          const excerpt = itemExcerpt(projected.ask.question);
+          return { ...item, text: `${actorName} decided: ${excerpt}` };
+        }
+        return {
+          ...item,
+          text: title
+            ? `${actorName} made a decision on ${title}`
+            : `${actorName} made a decision`,
+        };
+      }
+    }
+  }
+
+  if (target.mode === "needs_you_mention") {
+    const ref = mentionRefs.get(target.itemId);
+    const hadAgentName = ref?.agentName != null;
+    const text = hadAgentName
+      ? title
+        ? `${actorName} mentioned an agent on ${title}`
+        : `${actorName} mentioned an agent`
+      : title
+        ? `${actorName} mentioned you on ${title}`
+        : `${actorName} mentioned you`;
+    const projected =
+      ref?.commentId != null
+        ? outsiderComments.get(`${target.artifactId}:${ref.commentId}`)
+        : undefined;
+    if (projected) {
+      const excerpt = itemExcerpt(projected.body);
+      return { ...item, text, excerpt };
+    }
+    const { excerpt: _drop, ...rest } = item;
+    return { ...rest, text };
+  }
+
+  if (target.mode === "needs_you_ask" || target.mode === "decision_open") {
+    const projected = outsiderComments.get(
+      `${target.artifactId}:${target.commentId}`,
+    );
+    if (projected?.ask?.question) {
+      const question = projected.ask.question;
+      return {
+        ...item,
+        text: item.actor ? `${item.actor.name} asks: ${question}` : question,
+        ...(item.decision ? { decision: { ...item.decision, question } } : {}),
+      };
+    }
+    return {
+      ...item,
+      text: item.actor
+        ? `${item.actor.name} asked a question`
+        : "Open question",
+      ...(item.decision
+        ? { decision: { ...item.decision, question: "" } }
+        : {}),
+    };
+  }
+
+  // target.mode === "decision_decided"
+  const projected = outsiderComments.get(
+    `${target.artifactId}:${target.commentId}`,
+  );
+  if (projected?.ask) {
+    const ask = projected.ask;
+    const question = ask.question;
+    let answer: string | null = null;
+    if (ask.answer) {
+      const opt = ask.options.find((o) => o.id === ask.answer?.optionId);
+      if (ask.answer.ownWords?.text !== undefined) {
+        answer = ask.answer.ownWords.text;
+      } else if (opt?.label !== undefined) {
+        answer = opt.label;
+      } else {
+        answer = ask.answer.optionId ?? "Decided";
+      }
+    }
+    let was: NonNullable<InboxSearchItem["decision"]>["was"];
+    if (ask.answer?.was) {
+      const prevOpt = ask.options.find(
+        (o) => o.id === ask.answer?.was?.optionId,
+      );
+      was = {
+        optionId: ask.answer.was.optionId,
+        label: prevOpt?.label ?? ask.answer.was.optionId,
+        at: ask.answer.was.at,
+      };
+    }
+    const text = answer ? `${question} — ${answer}` : question;
+    if (!item.decision) return { ...item, text };
+    const { was: _prevWas, ...decRest } = item.decision;
+    return {
+      ...item,
+      text,
+      decision: {
+        ...decRest,
+        question,
+        answer,
+        ...(was ? { was } : {}),
+      },
+    };
+  }
+
+  // Fail closed when DO projection is unavailable for a decided item.
+  const text = title ? `Decision on ${title}` : "Decision";
+  if (!item.decision) return { ...item, text };
+  const { was: _prevWas, ...decRest } = item.decision;
+  return {
+    ...item,
+    text,
+    decision: {
+      ...decRest,
+      question: "",
+      answer: null,
+    },
+  };
+}
+
+/**
+ * Hydrates and masks candidate items for guest / read-capped viewers via real
+ * comment-view guest projection (`guest: true`), failing closed with zero raw
+ * body/question/answer words when projection is unavailable or fails. Rebuilds
+ * `searchableText` strictly from the masked output.
+ */
+async function hydrateOutsiderCandidates(
+  env: Env,
+  caller: MeCaller,
+  candidates: readonly CandidateItem[],
+): Promise<CandidateItem[]> {
+  if (candidates.length === 0) return [];
+
+  const mentionIds: string[] = [];
+  for (const c of candidates) {
+    if (c.outsiderTarget?.mode === "needs_you_mention") {
+      mentionIds.push(c.outsiderTarget.itemId);
+    }
+  }
+  const mentionRefs =
+    mentionIds.length > 0
+      ? await readInboxMentionRefs(env, caller, mentionIds).catch(
+          () => new Map<string, InboxMentionRef>(),
+        )
+      : new Map<string, InboxMentionRef>();
+
+  const refs: OutsiderCommentRef[] = [];
+  for (const c of candidates) {
+    const t = c.outsiderTarget;
+    if (!t) continue;
+    if (t.mode === "needs_you_mention") {
+      const ref = mentionRefs.get(t.itemId);
+      if (ref?.threadId && ref.commentId) {
+        refs.push({
+          artifactId: ref.artifactId,
+          threadId: ref.threadId,
+          commentId: ref.commentId,
+        });
+      }
+    } else if (t.threadId && t.commentId) {
+      refs.push({
+        artifactId: t.artifactId,
+        threadId: t.threadId,
+        commentId: t.commentId,
+      });
+    }
+  }
+
+  const outsiderComments = await loadOutsiderComments(env, caller, refs);
+
+  return candidates.map((c): CandidateItem => {
+    if (!c.outsiderTarget) {
+      return {
+        ...c,
+        searchableText: buildSearchableText(c.item, c.folderTrail),
+      };
+    }
+    const maskedItem = applyOutsiderProjection(
+      c.item,
+      c.outsiderTarget,
+      outsiderComments,
+      mentionRefs,
+    );
+    return {
+      ...c,
+      item: maskedItem,
+      searchableText: buildSearchableText(maskedItem, c.folderTrail),
+    };
+  });
+}
 
 async function updateItemsFromRows(
   env: Env,
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
-  outsiderComments: Map<string, Comment>,
-): Promise<InboxItem[]> {
+): Promise<{ item: InboxItem; outsiderTarget?: OutsiderTarget }[]> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
     short: null,
-    guest: isGuestRole(caller.user.role),
+    guest: outsider,
     capped: capsReads(capOfCaller(caller)),
   };
   const actors = rows.map((r) => JSON.parse(r.actor) as StoredActor);
@@ -246,31 +616,16 @@ async function updateItemsFromRows(
     actors,
     rows.map((r) => iso(r.createdAt)),
   );
-  return rows.map((r, i): InboxItem => {
+  return rows.map((r, i) => {
     const stored = actors[i];
     const face = faces[i] as CommentAuthor;
     const idn = stored?.agent?.identity?.identityId;
-    let excerpt = r.excerpt;
-    let agentName = r.agentName;
-    if (outsider && r.kind !== "share") {
-      const projected =
-        r.commentId !== null
-          ? outsiderComments.get(`${r.artifactId}:${r.commentId}`)
-          : undefined;
-      if (projected) {
-        if (r.kind === "decision" && projected.ask?.question) {
-          excerpt = itemExcerpt(projected.ask.question);
-        } else {
-          excerpt = itemExcerpt(projected.body);
-        }
-      } else {
-        excerpt = redactMentionsFallback(r.excerpt);
-      }
-      if (r.kind === "mention" && agentName !== null) {
-        agentName = "an agent";
-      }
-    }
-    return {
+    const excerpt = r.excerpt;
+    const agentName =
+      outsider && r.kind === "mention" && r.agentName !== null
+        ? "an agent"
+        : r.agentName;
+    const item: InboxItem = {
       id: r.id,
       level: "update",
       kind: r.kind,
@@ -289,6 +644,18 @@ async function updateItemsFromRows(
       createdAt: iso(r.createdAt),
       readAt: r.readAt === null ? null : iso(r.readAt),
     };
+    const outsiderTarget: OutsiderTarget | undefined =
+      outsider && r.kind !== "share"
+        ? {
+            mode: "update",
+            kind: r.kind,
+            artifactId: r.artifactId,
+            threadId: r.threadId,
+            commentId: r.commentId,
+            hadAgentName: r.agentName !== null,
+          }
+        : undefined;
+    return { item, ...(outsiderTarget ? { outsiderTarget } : {}) };
   });
 }
 
@@ -303,14 +670,21 @@ function harnessOf(actor: CommentAuthor | null): string | null {
 function decisionEntryToRawItem(
   entry: DecisionEntry,
   openInboxMap: Map<string, { item: InboxItem; snoozed: boolean }>,
-): {
-  base: InboxItem;
-  scope: "decisions";
-  snoozed: boolean;
-  decision: NonNullable<InboxSearchItem["decision"]>;
-} {
+  outsider: boolean,
+): RawCandidate {
   if (entry.status === "open") {
     const existing = openInboxMap.get(entry.id);
+    const threadId =
+      entry.threadId ||
+      (existing ? threadParam(existing.item.href) : threadParam(entry.href));
+    const outsiderTarget: OutsiderTarget | undefined = outsider
+      ? {
+          mode: "decision_open",
+          artifactId: entry.artifact.id,
+          threadId: threadId || null,
+          commentId: entry.commentId,
+        }
+      : undefined;
     if (existing) {
       return {
         base: existing.item,
@@ -325,6 +699,7 @@ function decisionEntryToRawItem(
           decidedByMe: false,
           changed: false,
         },
+        ...(outsiderTarget ? { outsiderTarget } : {}),
       };
     }
     return {
@@ -353,10 +728,19 @@ function decisionEntryToRawItem(
         decidedByMe: false,
         changed: false,
       },
+      ...(outsiderTarget ? { outsiderTarget } : {}),
     };
   }
 
   const atIso = iso(entry.at);
+  const outsiderTarget: OutsiderTarget | undefined = outsider
+    ? {
+        mode: "decision_decided",
+        artifactId: entry.artifact.id,
+        threadId: entry.threadId || null,
+        commentId: entry.commentId,
+      }
+    : undefined;
   return {
     base: {
       id: entry.id,
@@ -384,6 +768,7 @@ function decisionEntryToRawItem(
       changed: entry.was !== undefined,
       ...(entry.was ? { was: entry.was } : {}),
     },
+    ...(outsiderTarget ? { outsiderTarget } : {}),
   };
 }
 
@@ -392,6 +777,7 @@ type RawCandidate = {
   scope: "needs_you" | "updates" | "decisions";
   snoozed: boolean;
   decision?: InboxSearchItem["decision"];
+  outsiderTarget?: OutsiderTarget;
 };
 
 async function gatherInboxCandidates(
@@ -401,6 +787,7 @@ async function gatherInboxCandidates(
   opts: SearchOpts,
   nowMs: number,
   foldersEnabled: boolean,
+  outsider: boolean,
 ): Promise<CandidateItem[]> {
   const needInbox =
     scope === "needs_you" || scope === "decisions" || scope === "all";
@@ -426,83 +813,17 @@ async function gatherInboxCandidates(
       : Promise.resolve<{ items: DecisionEntry[] } | null>(null),
   ]);
 
-  const outsider = isOutsiderViewer(caller);
-  let outsiderComments = new Map<string, Comment>();
-  if (outsider) {
-    const refs: OutsiderCommentRef[] = [];
-    for (const r of updateRows) {
-      if (r.kind !== "share" && r.threadId && r.commentId) {
-        refs.push({
-          artifactId: r.artifactId,
-          threadId: r.threadId,
-          commentId: r.commentId,
-        });
-      }
-    }
-    if (inbox) {
-      for (const item of [...inbox.needsYou, ...inbox.later]) {
-        if (item.kind === "ask" && item.artifact) {
-          const threadId = threadParam(item.href);
-          const commentId = item.id.startsWith("ask:")
-            ? item.id.slice(4)
-            : item.id;
-          if (threadId && commentId) {
-            refs.push({
-              artifactId: item.artifact.id,
-              threadId,
-              commentId,
-            });
-          }
-        }
-      }
-    }
-    outsiderComments = await loadOutsiderComments(env, caller, refs);
-  }
-
-  const maskOpenInboxItem = (item: InboxItem): InboxItem => {
-    if (!outsider) return item;
-    if (item.kind === "ask" && item.artifact) {
-      const commentId = item.id.startsWith("ask:") ? item.id.slice(4) : item.id;
-      const projected = outsiderComments.get(
-        `${item.artifact.id}:${commentId}`,
-      );
-      const rawQuestion = stripAskPrefix(item.text, item.actor);
-      const maskedQuestion = projected?.ask?.question
-        ? projected.ask.question
-        : redactMentionsFallback(rawQuestion);
-      return {
-        ...item,
-        text: item.actor
-          ? `${item.actor.name} asks: ${maskedQuestion}`
-          : maskedQuestion,
-      };
-    }
-    if (item.kind === "mention") {
-      return {
-        ...item,
-        text: redactMentionsFallback(item.text),
-        ...(item.excerpt !== undefined
-          ? { excerpt: redactMentionsFallback(item.excerpt) }
-          : {}),
-      };
-    }
-    return item;
-  };
-
   const raw: RawCandidate[] = [];
   const openInboxMap = new Map<string, { item: InboxItem; snoozed: boolean }>();
 
   if (inbox) {
     for (const item of inbox.needsYou) {
-      openInboxMap.set(item.id, {
-        item: maskOpenInboxItem(item),
-        snoozed: false,
-      });
+      openInboxMap.set(item.id, { item, snoozed: false });
     }
     for (const item of inbox.later) {
       const snoozed =
         item.later !== undefined && Date.parse(item.later.until) > nowMs;
-      openInboxMap.set(item.id, { item: maskOpenInboxItem(item), snoozed });
+      openInboxMap.set(item.id, { item, snoozed });
     }
   }
 
@@ -511,19 +832,35 @@ async function gatherInboxCandidates(
   if ((scope === "needs_you" || scope === "all") && inbox) {
     for (const { item, snoozed } of openInboxMap.values()) {
       let decision: InboxSearchItem["decision"];
+      let outsiderTarget: OutsiderTarget | undefined;
       if (item.kind === "ask" && item.artifact) {
         const commentId = item.id.startsWith("ask:")
           ? item.id.slice(4)
           : item.id;
+        const threadId = threadParam(item.href);
         seenAskIds.add(item.id);
         decision = {
           status: "open",
-          threadId: threadParam(item.href),
+          threadId,
           commentId,
           question: stripAskPrefix(item.text, item.actor),
           answer: null,
           decidedByMe: false,
           changed: false,
+        };
+        if (outsider) {
+          outsiderTarget = {
+            mode: "needs_you_ask",
+            artifactId: item.artifact.id,
+            threadId: threadId || null,
+            commentId,
+          };
+        }
+      } else if (outsider && item.kind === "mention" && item.artifact) {
+        outsiderTarget = {
+          mode: "needs_you_mention",
+          itemId: item.id,
+          artifactId: item.artifact.id,
         };
       }
       raw.push({
@@ -531,6 +868,7 @@ async function gatherInboxCandidates(
         scope: "needs_you",
         snoozed,
         ...(decision ? { decision } : {}),
+        ...(outsiderTarget ? { outsiderTarget } : {}),
       });
     }
   }
@@ -541,13 +879,13 @@ async function gatherInboxCandidates(
       caller,
       updateRows,
       outsider,
-      outsiderComments,
     );
-    for (const item of updateItems) {
+    for (const { item, outsiderTarget } of updateItems) {
       raw.push({
         base: item,
         scope: "updates",
         snoozed: false,
+        ...(outsiderTarget ? { outsiderTarget } : {}),
       });
     }
   }
@@ -561,7 +899,7 @@ async function gatherInboxCandidates(
       ) {
         continue;
       }
-      raw.push(decisionEntryToRawItem(entry, openInboxMap));
+      raw.push(decisionEntryToRawItem(entry, openInboxMap, outsider));
     }
   }
 
@@ -634,22 +972,18 @@ async function gatherInboxCandidates(
       ...(r.decision ? { decision: r.decision } : {}),
     };
 
-    const searchableText = [
-      item.text,
-      item.excerpt ?? "",
-      item.artifact?.title ?? "",
-      item.actor?.name ?? "",
-      item.actor?.handle ?? "",
-      item.actor?.role?.name ?? "",
-      item.folder?.name ?? "",
-      ...folderTrail,
-      item.decision?.question ?? "",
-      item.decision?.answer ?? "",
-    ]
-      .join(" ")
-      .toLowerCase();
+    // For outsider viewers, defer searchableText until AFTER guest comment
+    // projection + fail-closed redaction so unmasked text can never be matched.
+    const searchableText = outsider
+      ? ""
+      : buildSearchableText(item, folderTrail);
 
-    return { item, folderTrail, searchableText };
+    return {
+      item,
+      folderTrail,
+      searchableText,
+      ...(r.outsiderTarget ? { outsiderTarget: r.outsiderTarget } : {}),
+    };
   });
 }
 
@@ -739,7 +1073,7 @@ function matchesAgentToken(item: InboxSearchItem, val: string): boolean {
   return item.agentHarness !== null && item.agentHarness === val;
 }
 
-export function matchesInboxQuery(
+function matchesInboxStructuralFilters(
   c: CandidateItem,
   parsed: ParsedInboxQuery,
   nowMs: number,
@@ -831,15 +1165,32 @@ export function matchesInboxQuery(
     if (Number.isFinite(atMs) && atMs < startMs) return false;
   }
 
-  // Free text terms (positive AND, negative NOR)
+  return true;
+}
+
+function matchesInboxTextFilters(
+  c: CandidateItem,
+  parsed: ParsedInboxQuery,
+): boolean {
+  const { filters } = parsed;
   for (const t of filters.text) {
     if (!c.searchableText.includes(t.toLowerCase())) return false;
   }
   for (const t of filters.notText) {
     if (c.searchableText.includes(t.toLowerCase())) return false;
   }
-
   return true;
+}
+
+export function matchesInboxQuery(
+  c: CandidateItem,
+  parsed: ParsedInboxQuery,
+  nowMs: number,
+): boolean {
+  return (
+    matchesInboxStructuralFilters(c, parsed, nowMs) &&
+    matchesInboxTextFilters(c, parsed)
+  );
 }
 
 // --------------------------------------------------------------- search + facets
@@ -882,6 +1233,7 @@ export async function searchInbox(
   const parsed = parseInboxQuery(query.q);
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
+  const outsider = isOutsiderViewer(caller);
   const candidates = await gatherInboxCandidates(
     env,
     caller,
@@ -889,22 +1241,46 @@ export async function searchInbox(
     opts,
     nowMs,
     foldersEnabled,
+    outsider,
   );
 
-  let matched = candidates
-    .filter((c) => matchesInboxQuery(c, parsed, nowMs))
-    .map((c) => c.item);
+  // Apply all non-text structural filters BEFORE any guest DO projection fetch.
+  const structurallyMatched = candidates.filter((c) =>
+    matchesInboxStructuralFilters(c, parsed, nowMs),
+  );
+
+  const hasTextFilters =
+    parsed.filters.text.length > 0 || parsed.filters.notText.length > 0;
+
+  let matchedCandidates: CandidateItem[];
+  if (outsider && hasTextFilters) {
+    // Hydrate only structurally-filtered candidates before free-text matching.
+    const hydrated = await hydrateOutsiderCandidates(
+      env,
+      caller,
+      structurallyMatched,
+    );
+    matchedCandidates = hydrated.filter((c) =>
+      matchesInboxTextFilters(c, parsed),
+    );
+  } else if (hasTextFilters) {
+    matchedCandidates = structurallyMatched.filter((c) =>
+      matchesInboxTextFilters(c, parsed),
+    );
+  } else {
+    matchedCandidates = structurallyMatched;
+  }
 
   let splitMeta: InboxSearchResponse["splitLiveAway"];
   if (query.scope === "needs_you") {
     const enabled = query.splitLiveAway ?? true;
     let liveCount = 0;
     let awayCount = 0;
-    matched = matched.map((item) => {
-      const liveBucket = classifyLiveBucket(item, nowMs);
+    matchedCandidates = matchedCandidates.map((c) => {
+      const liveBucket = classifyLiveBucket(c.item, nowMs);
       if (liveBucket === "live") liveCount += 1;
       else awayCount += 1;
-      return { ...item, liveBucket };
+      return { ...c, item: { ...c.item, liveBucket } };
     });
     splitMeta = {
       enabled,
@@ -912,24 +1288,24 @@ export async function searchInbox(
       liveCount,
       awayCount,
     };
-    matched.sort((a, b) => {
-      if (enabled && a.liveBucket !== b.liveBucket) {
-        return a.liveBucket === "live" ? -1 : 1;
+    matchedCandidates.sort((a, b) => {
+      if (enabled && a.item.liveBucket !== b.item.liveBucket) {
+        return a.item.liveBucket === "live" ? -1 : 1;
       }
-      const ur = urgencyRank(a.urgency) - urgencyRank(b.urgency);
+      const ur = urgencyRank(a.item.urgency) - urgencyRank(b.item.urgency);
       if (ur !== 0) return ur;
-      return compareDesc(a, b);
+      return compareDesc(a.item, b.item);
     });
   } else {
-    matched.sort(compareDesc);
+    matchedCandidates.sort((a, b) => compareDesc(a.item, b.item));
   }
 
-  const total = matched.length;
+  const total = matchedCandidates.length;
   const page = query.page;
   const pageSize = query.limit;
   const offset = (page - 1) * pageSize;
 
-  let pageItems: InboxSearchItem[];
+  let pageCandidates: CandidateItem[];
   let groups: InboxSearchPageGroup[] | undefined;
 
   if (query.group === "page") {
@@ -943,29 +1319,39 @@ export async function searchInbox(
       return splitActive ? `${item.liveBucket ?? "live"}:${base}` : base;
     };
 
-    const byKey = new Map<string, InboxSearchItem[]>();
-    for (const item of matched) {
-      const key = groupKeyOf(item);
+    const byKey = new Map<string, CandidateItem[]>();
+    for (const c of matchedCandidates) {
+      const key = groupKeyOf(c.item);
       const list = byKey.get(key);
-      if (list) list.push(item);
-      else byKey.set(key, [item]);
+      if (list) list.push(c);
+      else byKey.set(key, [c]);
     }
     const groupedFlat = [...byKey.values()].flat();
-    pageItems = groupedFlat.slice(offset, offset + pageSize);
+    pageCandidates = groupedFlat.slice(offset, offset + pageSize);
+
+    // When no free-text filter was supplied, hydrate ONLY the final paginated
+    // slice of `limit` items for guest / read-capped viewers.
+    if (outsider && !hasTextFilters) {
+      pageCandidates = await hydrateOutsiderCandidates(
+        env,
+        caller,
+        pageCandidates,
+      );
+    }
 
     const pageGroups = new Map<string, InboxSearchItem[]>();
-    for (const item of pageItems) {
-      const key = groupKeyOf(item);
+    for (const c of pageCandidates) {
+      const key = groupKeyOf(c.item);
       const list = pageGroups.get(key);
-      if (list) list.push(item);
-      else pageGroups.set(key, [item]);
+      if (list) list.push(c.item);
+      else pageGroups.set(key, [c.item]);
     }
 
     groups = [...pageGroups.entries()].map(([key, items]) => {
-      const allInGroup = byKey.get(key) ?? items;
+      const allInGroup = byKey.get(key) ?? [];
       const head = items[0] as InboxSearchItem;
       const latestAt = allInGroup.reduce(
-        (max, x) => (x.createdAt > max ? x.createdAt : max),
+        (max, x) => (x.item.createdAt > max ? x.item.createdAt : max),
         head.createdAt,
       );
       return {
@@ -973,14 +1359,23 @@ export async function searchInbox(
         artifact: head.artifact,
         folder: head.folder,
         count: items.length,
-        totalInGroup: allInGroup.length,
+        totalInGroup: allInGroup.length || items.length,
         latestAt,
         items,
       };
     });
   } else {
-    pageItems = matched.slice(offset, offset + pageSize);
+    pageCandidates = matchedCandidates.slice(offset, offset + pageSize);
+    if (outsider && !hasTextFilters) {
+      pageCandidates = await hydrateOutsiderCandidates(
+        env,
+        caller,
+        pageCandidates,
+      );
+    }
   }
+
+  const pageItems = pageCandidates.map((c) => c.item);
 
   return {
     items: pageItems,
@@ -1000,7 +1395,9 @@ export async function searchInbox(
  * ACL-scoped inbox facets autocomplete (#4145 Slice 1).
  * Returns top 10 matches with live item counts, derived strictly from the
  * caller's own ACL-filtered inbox items (never leaking private page, folder,
- * or actor names across users or spaces).
+ * or actor names across users or spaces). Never performs guest DO comment
+ * projections since facets only use page titles, visible folders, and masked
+ * actor faces.
  */
 export async function inboxFacets(
   env: Env,
@@ -1018,6 +1415,7 @@ export async function inboxFacets(
       facets: [],
     };
   }
+  const outsider = isOutsiderViewer(caller);
   const candidates = await gatherInboxCandidates(
     env,
     caller,
@@ -1025,6 +1423,7 @@ export async function inboxFacets(
     opts,
     nowMs,
     foldersEnabled,
+    outsider,
   );
   const needle = query.q.trim().toLowerCase();
   const counts = new Map<string, InboxFacetItem>();

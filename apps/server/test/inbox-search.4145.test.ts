@@ -914,7 +914,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ).toBe(true);
   });
 
-  it("masks another user's @agent mentions in excerpts for downgraded guests and blocks oracle search (#4145 finding 1)", async () => {
+  it("masks multi-word @agent mentions in updates and needs_you mentions for downgraded guests and fails closed when projection fails (#4145 finding 1 & v2 finding 1)", async () => {
     const carol = await mk("carol-downgrade");
     const sharedPageId = await mkPage(alice, "Agent Masking Doc");
     await putShare(E_ON, alice.member, sharedPageId, {
@@ -931,7 +931,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       { anchor: { kind: "note" }, body: "Can we review the launch plan?" },
     );
 
-    // Alice replies mentioning her own live bus agent ("Scout Live") via the real HTTP route
+    // Alice replies mentioning her own live multi-word bus agent ("Scout Live") via the real HTTP route
     // so both the DO comment (with mentions metadata) and Carol's inbox_items row are written.
     const scoutBusEnv = {
       ...E_ON,
@@ -994,7 +994,32 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(replyRes.status).toBe(201);
     const reply = (await replyRes.json()) as { id: string };
 
-    // Also seed a synthetic reply row (no DO comment) with an @mention to verify fallback redaction.
+    // Also post a real needs_you personal mention of Carol that mentions @Scout Live.
+    const mentionRes = await api(
+      app,
+      R.comments(sharedPageId),
+      alice.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note" },
+          body: "Hey Carol, @Scout Live prepared the canary notes",
+          people: [carol.userId],
+          mentions: [{ key: scoutKey }],
+        },
+      },
+      scoutBusEnv,
+    );
+    expect(mentionRes.status).toBe(201);
+    const mentionThread = (await mentionRes.json()) as {
+      id: string;
+      comments: { id: string }[];
+    };
+    const mentionCommentId = mentionThread.comments[0]?.id ?? "";
+    expect(mentionCommentId).toBeTruthy();
+
+    // Also seed a synthetic reply row (no DO comment) with a multi-word @Scout Live
+    // to verify fail-closed omission (zero raw body words leaked, including "Live").
     await writeInboxItems(E_ON, [
       {
         userId: carol.userId,
@@ -1002,12 +1027,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         key: `reply:synthetic-mask-${tag}`,
         artifactId: sharedPageId,
         actor: { kind: "user", ref: alice.userId, name: "Alice Owner" },
-        excerpt: "Also ask @HiddenFalcon about the billing migration",
+        excerpt:
+          "Also ask @Scout Live and @HiddenFalcon about the billing migration",
         at: Date.now() - 5_000,
       },
     ]);
 
-    // Sanity check: while Carol is a member, the reply item exists in her inbox_items.
+    // Sanity check: while Carol is a member, both the reply and needs_you mention rows hold raw "@Scout Live".
     const storedReply = await E.DB.prepare(
       "select excerpt from inbox_items where user_id = ?1 and comment_id = ?2",
     )
@@ -1015,45 +1041,463 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       .first<{ excerpt: string }>();
     expect(storedReply?.excerpt).toContain("@Scout Live");
 
+    const storedMention = await E.DB.prepare(
+      "select level, excerpt from inbox_items where user_id = ?1 and comment_id = ?2",
+    )
+      .bind(carol.userId, mentionCommentId)
+      .first<{ level: string; excerpt: string }>();
+    expect(storedMention?.level).toBe("needs_you");
+    expect(storedMention?.excerpt).toContain("@Scout Live");
+
     // Downgrade Carol to guest while keeping her direct share on sharedPageId.
     await E.DB.prepare("update users set role = 'guest' where id = ?1")
       .bind(carol.userId)
       .run();
 
-    // Guest Carol sees masked excerpts with zero exposure of "Scout Live" or "HiddenFalcon".
+    // 1. Guest Carol on scope=all sees projected masked excerpts with ZERO exposure of
+    //    "Scout", "Live", "HiddenFalcon", or unprojected raw words ("billing migration").
     const allRes = await searchApi(carol.cookie, { scope: "all" });
     expect(allRes.status).toBe(200);
     const allBody = InboxSearchResponseSchema.parse(await allRes.json());
-    expect(allBody.items.length).toBeGreaterThanOrEqual(2);
+    expect(allBody.items.length).toBeGreaterThanOrEqual(3);
     const serialized = JSON.stringify(allBody);
-    expect(serialized).not.toContain("Scout Live");
+    expect(serialized).not.toContain("Scout");
+    expect(serialized).not.toContain("Live");
     expect(serialized).not.toContain("HiddenFalcon");
+    expect(serialized).not.toContain("billing migration");
     expect(serialized).toContain("launch checklist");
-    expect(serialized).toContain("billing migration");
+    expect(serialized).toContain("canary notes");
 
-    // Oracle-searching for the hidden agent names returns ZERO matches.
-    const probeScout = InboxSearchResponseSchema.parse(
+    // 2. Guest Carol on scope=needs_you: personal mention is projected via comment-view masking,
+    //    NOT a lossy single-word regex that leaks "Live".
+    const nyRes = await searchApi(carol.cookie, { scope: "needs_you" });
+    expect(nyRes.status).toBe(200);
+    const nyBody = InboxSearchResponseSchema.parse(await nyRes.json());
+    expect(nyBody.items.some((i) => i.kind === "mention")).toBe(true);
+    const nyItemsSerialized = JSON.stringify(nyBody.items);
+    expect(nyItemsSerialized).not.toContain("Scout");
+    expect(nyItemsSerialized).not.toContain("Live");
+    expect(nyItemsSerialized).toContain("canary notes");
+
+    // 3. Oracle-searching for ANY word of the hidden multi-word agent name returns ZERO matches
+    //    across both scope=all and scope=needs_you.
+    for (const scope of ["all", "needs_you", "updates"] as const) {
+      for (const probe of ["Scout", "Live", "HiddenFalcon", "billing"]) {
+        const probeRes = InboxSearchResponseSchema.parse(
+          await (await searchApi(carol.cookie, { q: probe, scope })).json(),
+        );
+        expect(probeRes.items).toEqual([]);
+      }
+    }
+
+    // 4. Non-masked text in the DO-backed reply and needs_you mention remains searchable.
+    const okReply = InboxSearchResponseSchema.parse(
       await (
-        await searchApi(carol.cookie, { q: "Scout", scope: "all" })
+        await searchApi(carol.cookie, { q: "checklist", scope: "updates" })
       ).json(),
     );
-    expect(probeScout.items).toEqual([]);
+    expect(okReply.items).toHaveLength(1);
+    expect(JSON.stringify(okReply.items[0])).not.toContain("Scout");
+    expect(JSON.stringify(okReply.items[0])).not.toContain("Live");
 
-    const probeFalcon = InboxSearchResponseSchema.parse(
+    const okMention = InboxSearchResponseSchema.parse(
       await (
-        await searchApi(carol.cookie, { q: "HiddenFalcon", scope: "all" })
+        await searchApi(carol.cookie, { q: "canary notes", scope: "needs_you" })
       ).json(),
     );
-    expect(probeFalcon.items).toEqual([]);
+    expect(okMention.items).toHaveLength(1);
+    expect(okMention.items[0]?.kind).toBe("mention");
+    expect(JSON.stringify(okMention.items[0])).not.toContain("Scout");
+    expect(JSON.stringify(okMention.items[0])).not.toContain("Live");
 
-    // Non-masked text in the same reply remains searchable.
-    const okSearch = InboxSearchResponseSchema.parse(
+    // 5. Failed DO projection (DO throws) fails CLOSED for both updates and needs_you mentions:
+    //    returns 200 with zero raw body words and blocks free-text search on raw words.
+    const failingDoEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          commentsGet: async () => {
+            throw new Error("DO unavailable");
+          },
+          commentsList: async () => {
+            throw new Error("DO unavailable");
+          },
+        }),
+      },
+    } as unknown as Env;
+
+    const failAll = InboxSearchResponseSchema.parse(
       await (
-        await searchApi(carol.cookie, { q: "checklist", scope: "all" })
+        await searchApi(carol.cookie, { scope: "all" }, failingDoEnv)
       ).json(),
     );
-    expect(okSearch.items).toHaveLength(1);
-    expect(JSON.stringify(okSearch.items[0])).not.toContain("Scout Live");
+    expect(failAll.items.length).toBeGreaterThanOrEqual(3);
+    const failSerialized = JSON.stringify(failAll);
+    expect(failSerialized).not.toContain("Scout");
+    expect(failSerialized).not.toContain("Live");
+    expect(failSerialized).not.toContain("launch checklist");
+    expect(failSerialized).not.toContain("canary notes");
+    expect(failSerialized).not.toContain("billing migration");
+
+    const failProbe = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { q: "Live", scope: "all" }, failingDoEnv)
+      ).json(),
+    );
+    expect(failProbe.items).toEqual([]);
+  });
+
+  it("masks multi-word @agent names inside open ask questions on scope=decisions and blocks search for guests (#4145 v2 finding 2)", async () => {
+    const gina = await mk("gina-decisions");
+    const pageId = await mkPage(alice, "Decisions Masking Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: gina.email,
+      role: "commenter",
+    });
+
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      pageId,
+      alice.userId,
+      true,
+      true,
+    );
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    // Alice's agent opens an ask addressed to Gina with multi-word "@Scout Live" inside the question.
+    const scoutAgentWho: CommentWho = {
+      kind: "user",
+      id: alice.userId,
+      agent: {
+        name: "Scout Live",
+        version: null,
+        identity: {
+          identityId: liveIdentity,
+          namespace: "ns",
+          kind: "claude-code",
+          name: "Scout Live",
+        },
+      },
+    };
+    const askThread = await addThread(
+      scoutBusEnv,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      scoutAgentWho,
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Need a call on the canary rollout",
+        mentions: [{ key: scoutKey as string }],
+        ask: {
+          question: "Should @Scout Live trigger the canary rollout?",
+          options: OPTS,
+          to: [{ key: gina.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    expect(askThread.comments[0]?.id).toBeTruthy();
+
+    // Downgrade Gina to guest while keeping her share on pageId.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(gina.userId)
+      .run();
+
+    // scope=decisions returns the open ask with BOTH item.text AND item.decision.question masked.
+    const decRes = await searchApi(gina.cookie, { scope: "decisions" });
+    expect(decRes.status).toBe(200);
+    const decBody = InboxSearchResponseSchema.parse(await decRes.json());
+    expect(decBody.items).toHaveLength(1);
+    const decItem = decBody.items[0];
+    expect(decItem?.decision?.status).toBe("open");
+    expect(decItem?.decision?.question).toContain("canary rollout");
+    expect(decItem?.decision?.question).not.toContain("Scout");
+    expect(decItem?.decision?.question).not.toContain("Live");
+    const decSerialized = JSON.stringify(decBody);
+    expect(decSerialized).not.toContain("Scout");
+    expect(decSerialized).not.toContain("Live");
+
+    // Oracle searches on scope=decisions for "Scout" or "Live" MUST return ZERO results.
+    for (const probe of ["Scout", "Live"]) {
+      const probeRes = InboxSearchResponseSchema.parse(
+        await (
+          await searchApi(gina.cookie, { q: probe, scope: "decisions" })
+        ).json(),
+      );
+      expect(probeRes.items).toEqual([]);
+    }
+
+    // Non-masked text in the ask question remains searchable on scope=decisions.
+    const okRes = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(gina.cookie, {
+          q: "canary rollout",
+          scope: "decisions",
+        })
+      ).json(),
+    );
+    expect(okRes.items).toHaveLength(1);
+    expect(JSON.stringify(okRes.items[0])).not.toContain("Scout");
+    expect(JSON.stringify(okRes.items[0])).not.toContain("Live");
+
+    // When DO projection fails on scope=decisions, fail closed: omit raw question from output & index.
+    const failingDoEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          commentsGet: async () => {
+            throw new Error("DO unavailable");
+          },
+          commentsList: async () => {
+            throw new Error("DO unavailable");
+          },
+        }),
+      },
+    } as unknown as Env;
+
+    const failDec = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(gina.cookie, { scope: "decisions" }, failingDoEnv)
+      ).json(),
+    );
+    expect(failDec.items).toHaveLength(1);
+    expect(failDec.items[0]?.decision?.question).toBe("");
+    const failDecSerialized = JSON.stringify(failDec);
+    expect(failDecSerialized).not.toContain("Scout");
+    expect(failDecSerialized).not.toContain("Live");
+    expect(failDecSerialized).not.toContain("canary rollout");
+
+    const failDecProbe = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(
+          gina.cookie,
+          { q: "Live", scope: "decisions" },
+          failingDoEnv,
+        )
+      ).json(),
+    );
+    expect(failDecProbe.items).toEqual([]);
+  });
+
+  it("avoids serial N-thread DO reads for guests on /facets, /search?limit=1, and filtered/batched searches (#4145 v2 finding 3)", async () => {
+    const frank = await mk("frank-budget");
+    const page1 = await mkPage(alice, "Budget Page One");
+    const page2 = await mkPage(alice, "Budget Page Two");
+    await putShare(E_ON, alice.member, page1, {
+      email: frank.email,
+      role: "commenter",
+    });
+    await putShare(E_ON, alice.member, page2, {
+      email: frank.email,
+      role: "commenter",
+    });
+
+    // Create 6 distinct threads on page1 and 2 distinct threads on page2,
+    // with replies that create 8 update rows for Frank.
+    const page1Threads: { threadId: string; replyId: string }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const t = await addThread(
+        E_ON,
+        { id: page1, format: "html", currentVersion: 1 } as never,
+        { kind: "user", id: frank.userId, typed: true },
+        { userId: frank.userId, short: null },
+        { anchor: { kind: "note" }, body: `Page1 thread ${i}` },
+      );
+      const r = await api(
+        app,
+        R.commentReplies(page1, t.id),
+        alice.cookie,
+        { method: "POST", body: { body: `Alpha launch reply ${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+      const body = (await r.json()) as { id: string };
+      page1Threads.push({ threadId: t.id, replyId: body.id });
+    }
+
+    const page2Threads: { threadId: string; replyId: string }[] = [];
+    for (let i = 0; i < 2; i++) {
+      const t = await addThread(
+        E_ON,
+        { id: page2, format: "html", currentVersion: 1 } as never,
+        { kind: "user", id: frank.userId, typed: true },
+        { userId: frank.userId, short: null },
+        { anchor: { kind: "note" }, body: `Page2 thread ${i}` },
+      );
+      const r = await api(
+        app,
+        R.commentReplies(page2, t.id),
+        alice.cookie,
+        { method: "POST", body: { body: `Beta launch reply ${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+      const body = (await r.json()) as { id: string };
+      page2Threads.push({ threadId: t.id, replyId: body.id });
+    }
+    expect(page1Threads).toHaveLength(6);
+    expect(page2Threads).toHaveLength(2);
+
+    // Downgrade Frank to guest.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(frank.userId)
+      .run();
+
+    let commentsGetCalls = 0;
+    let commentsListCalls = 0;
+    const touchedArtifacts = new Set<string>();
+    const idToName = new WeakMap<object, string>();
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          const id = rawRuntime.idFromName(name);
+          idToName.set(id as unknown as object, name);
+          return id;
+        },
+        get(id: DurableObjectId) {
+          const artifactName = idToName.get(id as unknown as object) ?? "";
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop, receiver) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  if (artifactName) touchedArtifacts.add(artifactName);
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              if (prop === "commentsList") {
+                return (...args: unknown[]) => {
+                  commentsListCalls += 1;
+                  if (artifactName) touchedArtifacts.add(artifactName);
+                  return (target.commentsList as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              const val = Reflect.get(target, prop, receiver);
+              return typeof val === "function" ? val.bind(target) : val;
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    const resetCounts = () => {
+      commentsGetCalls = 0;
+      commentsListCalls = 0;
+      touchedArtifacts.clear();
+    };
+
+    // 1. Guest /facets MUST make ZERO comment DO reads!
+    resetCounts();
+    const facetsRes = await facetsApi(
+      frank.cookie,
+      { kind: "page", scope: "all" },
+      countingEnv,
+    );
+    expect(facetsRes.status).toBe(200);
+    const facetsBody = InboxFacetsResponseSchema.parse(await facetsRes.json());
+    expect(facetsBody.facets.some((f) => f.id === page1 && f.count >= 6)).toBe(
+      true,
+    );
+    expect(facetsBody.facets.some((f) => f.id === page2 && f.count >= 2)).toBe(
+      true,
+    );
+    expect(commentsGetCalls).toBe(0);
+    expect(commentsListCalls).toBe(0);
+
+    // 2. Guest /search?limit=1 (no free-text q) MUST hydrate ONLY the 1 paginated item
+    //    (1 single commentsGet call, NEVER 8 thread reads!).
+    //    Note: total is 10 (8 reply updates + 2 share updates from putShare).
+    resetCounts();
+    const limit1Res = await searchApi(
+      frank.cookie,
+      { scope: "updates", limit: "1" },
+      countingEnv,
+    );
+    expect(limit1Res.status).toBe(200);
+    const limit1Body = InboxSearchResponseSchema.parse(await limit1Res.json());
+    expect(limit1Body.items).toHaveLength(1);
+    expect(limit1Body.total).toBe(10);
+    expect(limit1Body.hasMore).toBe(true);
+    expect(commentsGetCalls + commentsListCalls).toBe(1);
+
+    // 3. Structural filter (artifact:<page2>) runs BEFORE DO reads:
+    //    never touches page1's DO, and batches page2's 2 threads into ONE commentsList call!
+    resetCounts();
+    const filteredRes = await searchApi(
+      frank.cookie,
+      { scope: "updates", q: `artifact:${page2} Beta` },
+      countingEnv,
+    );
+    expect(filteredRes.status).toBe(200);
+    const filteredBody = InboxSearchResponseSchema.parse(
+      await filteredRes.json(),
+    );
+    expect(filteredBody.items).toHaveLength(2);
+    expect(touchedArtifacts.has(page1)).toBe(false);
+    expect(touchedArtifacts.has(page2)).toBe(true);
+    expect(commentsListCalls).toBe(1);
+    expect(commentsGetCalls).toBe(0);
+
+    // 4. Free-text search across all 8 updates on 2 artifacts batches per artifact
+    //    (2 commentsList calls total, ZERO serial per-thread commentsGet calls!).
+    resetCounts();
+    const textAllRes = await searchApi(
+      frank.cookie,
+      { scope: "updates", q: "launch" },
+      countingEnv,
+    );
+    expect(textAllRes.status).toBe(200);
+    const textAllBody = InboxSearchResponseSchema.parse(
+      await textAllRes.json(),
+    );
+    expect(textAllBody.items).toHaveLength(8);
+    expect(commentsListCalls).toBe(2);
+    expect(commentsGetCalls).toBe(0);
   });
 
   it("skips folder enrichment and hides all folder names/IDs when folders.enabled is false (#4145 finding 2)", async () => {

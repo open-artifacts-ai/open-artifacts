@@ -172,6 +172,7 @@ const API = [
   "putFolderShare",
   "readActorMovePreviews",
   "readCommentThreads",
+  "readInboxMentionRefs",
   "readInboxUpdateRows",
   "readPresenterNotes",
   "readVisibleFoldersForPages",

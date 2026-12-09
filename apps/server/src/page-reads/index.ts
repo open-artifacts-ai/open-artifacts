@@ -102,7 +102,9 @@ export {
   shareWordOf,
 } from "./grants.js";
 export {
+  type InboxMentionRef,
   type InboxSearchUpdateRow,
+  readInboxMentionRefs,
   readInboxUpdateRows,
   readVisibleFoldersForPages,
 } from "./inbox-search.js";

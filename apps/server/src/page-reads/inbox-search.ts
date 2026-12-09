@@ -74,6 +74,57 @@ export async function readInboxUpdateRows(
   return rows as InboxSearchUpdateRow[];
 }
 
+export type InboxMentionRef = {
+  id: string;
+  artifactId: string;
+  threadId: string | null;
+  commentId: string | null;
+  agentName: string | null;
+};
+
+/**
+ * Looks up `(artifactId, threadId, commentId, agentName)` for specific
+ * `needs_you` mention items owned by `who`, so guest/read-capped inbox search
+ * can project them through the comment view (`guest: true`) instead of falling
+ * back to lossy text redaction.
+ */
+export async function readInboxMentionRefs(
+  env: Env,
+  who: UserCaller,
+  itemIds: readonly string[],
+): Promise<Map<string, InboxMentionRef>> {
+  requestCallerOf(who);
+  const out = new Map<string, InboxMentionRef>();
+  const unique = [...new Set(itemIds)];
+  if (unique.length === 0) return out;
+
+  const rows = await pageDb(env)
+    .select({
+      id: inboxItems.id,
+      artifactId: inboxItems.artifactId,
+      threadId: inboxItems.threadId,
+      commentId: inboxItems.commentId,
+      agentName: inboxItems.agentName,
+    })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        listFilterSql(who, "all"),
+        eq(inboxItems.userId, who.user.id),
+        isNull(artifacts.deletedAt),
+        sql`${inboxItems.id} in (select value from json_each(${JSON.stringify(unique)}))`,
+      ),
+    );
+  for (const r of rows) {
+    out.set(r.id, r as InboxMentionRef);
+  }
+  return out;
+}
+
 /**
  * Resolves the caller-visible folder reference and breadcrumb (Rule 9 & Rule 10)
  * for each readable artifact in `artifactIds`. A page reached only via direct
