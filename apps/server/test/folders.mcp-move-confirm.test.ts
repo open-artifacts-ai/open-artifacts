@@ -2379,4 +2379,167 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
       (await readAskCardBrowser(owner.cookie, fldRes.card)).comment.ask?.answer,
     ).toBeUndefined();
   });
+
+  it("rejects non-interactive PAT ownWords (403) and interactive ownWords/addToAnswer/other options (400) on folder-move confirm cards", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `OwnWordsDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `OwnWordsPage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    if (!res.card) throw new Error("Missing card");
+    const card = await readAskCardBrowser(owner.cookie, res.card);
+
+    // 1. While pending: non-interactive PAT sending ownWords, ownWords+addToAnswer,
+    //    or an arbitrary optionId MUST be rejected with 403 human_session_required.
+    const patOwnWords = await api(
+      app,
+      card.answerPath,
+      ownerPat,
+      { method: "POST", body: { ownWords: { text: "Approved via PAT" } } },
+      ON,
+    );
+    expect(patOwnWords.status).toBe(403);
+    expect((await errOf(patOwnWords)).code).toBe("human_session_required");
+
+    const patAddToAnswer = await api(
+      app,
+      card.answerPath,
+      ownerPat,
+      {
+        method: "POST",
+        body: {
+          ownWords: { text: "Append via PAT" },
+          addToAnswer: new Date().toISOString(),
+        },
+      },
+      ON,
+    );
+    expect(patAddToAnswer.status).toBe(403);
+    expect((await errOf(patAddToAnswer)).code).toBe("human_session_required");
+
+    const patOtherOpt = await answerCard(
+      card.answerPath,
+      "other_option",
+      ownerPat,
+    );
+    expect(patOtherOpt.status).toBe(403);
+    expect((await errOf(patOtherOpt)).code).toBe("human_session_required");
+
+    // 2. While pending: interactive requester sending ownWords, ownWords+addToAnswer,
+    //    or any option other than Confirm/Cancel MUST be rejected with 400 bad_request.
+    const humanOwnWords = await api(
+      app,
+      card.answerPath,
+      owner.cookie,
+      { method: "POST", body: { ownWords: { text: "Looks good to me" } } },
+      ON,
+    );
+    expect(humanOwnWords.status).toBe(400);
+    expect((await errOf(humanOwnWords)).code).toBe("bad_request");
+
+    const humanAddToAnswer = await api(
+      app,
+      card.answerPath,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          ownWords: { text: "Extra note" },
+          addToAnswer: new Date().toISOString(),
+        },
+      },
+      ON,
+    );
+    expect(humanAddToAnswer.status).toBe(400);
+    expect((await errOf(humanAddToAnswer)).code).toBe("bad_request");
+
+    const humanOtherOpt = await answerCard(
+      card.answerPath,
+      "other_option",
+      owner.cookie,
+    );
+    expect(humanOtherOpt.status).toBe(400);
+    expect((await errOf(humanOtherOpt)).code).toBe("bad_request");
+
+    // Card remains unanswered, page did not move, binding is still pending.
+    expect(
+      (await readAskCardBrowser(owner.cookie, res.card)).comment.ask?.answer,
+    ).toBeUndefined();
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(res.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("pending");
+
+    // 3. After D1 already confirmed while card is still unanswered (e.g. lease expired):
+    //    both non-interactive PAT ownWords (403) and interactive ownWords (400) are still
+    //    rejected, leaving the card clean for same-actor Confirm recovery.
+    const bindingRow = await env.DB.prepare(
+      "select id from folder_move_confirms where comment_id = ?",
+    )
+      .bind(res.card.commentId)
+      .first<{ id: string }>();
+    if (!bindingRow) throw new Error("Missing binding row");
+    expect(
+      await markFolderMoveConfirmStatus(env, bindingRow.id, "confirmed"),
+    ).toBe(true);
+
+    const patPostCommitOwnWords = await api(
+      app,
+      card.answerPath,
+      ownerPat,
+      { method: "POST", body: { ownWords: { text: "Hijack after lease" } } },
+      ON,
+    );
+    expect(patPostCommitOwnWords.status).toBe(403);
+    expect((await errOf(patPostCommitOwnWords)).code).toBe(
+      "human_session_required",
+    );
+
+    const humanPostCommitOwnWords = await api(
+      app,
+      card.answerPath,
+      owner.cookie,
+      { method: "POST", body: { ownWords: { text: "Note after lease" } } },
+      ON,
+    );
+    expect(humanPostCommitOwnWords.status).toBe(400);
+    expect((await errOf(humanPostCommitOwnWords)).code).toBe("bad_request");
+
+    expect(
+      (await readAskCardBrowser(owner.cookie, res.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // Interactive requester's Confirm recovery still succeeds cleanly.
+    const recovered = await answerCard(
+      card.answerPath,
+      card.confirmOptionId,
+      owner.cookie,
+    );
+    expect(recovered.status, await recovered.clone().text()).toBe(200);
+    expect(
+      (await readAskCardBrowser(owner.cookie, res.card)).comment.ask?.answer
+        ?.optionId,
+    ).toBe(card.confirmOptionId);
+  });
 });

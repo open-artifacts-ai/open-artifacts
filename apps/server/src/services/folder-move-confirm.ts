@@ -13,6 +13,7 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { authorize, callerOf, withAccessCache } from "../auth/authz.js";
+import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -658,7 +659,7 @@ export async function folderMoveDecision(
   artifactId: string,
   threadId: string,
   commentId: string,
-  pick: string | { ownWords: string },
+  pick: string | { ownWords: string; addToAnswer?: string },
   user: Member | null | undefined,
   interactive: boolean,
   ctx?: Ctx,
@@ -670,23 +671,54 @@ export async function folderMoveDecision(
     }
   | undefined
 > {
-  if (typeof pick !== "string") return undefined;
+  const row = await findFolderMoveConfirmByCard(
+    env,
+    artifactId,
+    threadId,
+    commentId,
+  );
+  if (!row) {
+    if (typeof pick === "string" && pick.startsWith(CONFIRM_PREFIX)) {
+      const confirmId = pick.slice(CONFIRM_PREFIX.length);
+      if (isId(confirmId)) {
+        if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+          throw new ApiError("not_found", "Not found");
+        throw new ApiError(
+          "conflict",
+          "This card has no matching folder move request. Request a fresh move preview before confirming.",
+        );
+      }
+    }
+    return undefined;
+  }
+
+  if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
+    throw new ApiError("not_found", "Not found");
+
+  if (
+    !interactive ||
+    !user ||
+    isGuestRole(user.role) ||
+    row.actorId !== user.id
+  ) {
+    throw new ApiError(
+      "human_session_required",
+      "Only the requesting person's interactive session can respond to this move confirmation.",
+    );
+  }
+
+  const confirmOptionId = `${CONFIRM_PREFIX}${row.id}`;
+  if (
+    typeof pick !== "string" ||
+    (pick !== CANCEL_OPTION_ID && pick !== confirmOptionId)
+  ) {
+    throw new ApiError(
+      "bad_request",
+      "Folder move confirmation cards can only be answered by choosing Confirm move or Cancel move.",
+    );
+  }
 
   if (pick === CANCEL_OPTION_ID) {
-    const row = await findFolderMoveConfirmByCard(
-      env,
-      artifactId,
-      threadId,
-      commentId,
-    );
-    if (!row) return undefined;
-    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-      throw new ApiError("not_found", "Not found");
-    if (!interactive || !user || row.actorId !== user.id)
-      throw new ApiError(
-        "human_session_required",
-        "Only the requesting person's interactive session can respond to this move confirmation.",
-      );
     if (row.status === "cancelled") {
       if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
         return {
@@ -724,32 +756,6 @@ export async function folderMoveDecision(
     };
   }
 
-  if (!pick.startsWith(CONFIRM_PREFIX)) return undefined;
-  const confirmId = pick.slice(CONFIRM_PREFIX.length);
-  if (!isId(confirmId)) return undefined;
-
-  if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-    throw new ApiError("not_found", "Not found");
-
-  const row = await findFolderMoveConfirmByCard(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-    confirmId,
-  );
-  if (!row) {
-    throw new ApiError(
-      "conflict",
-      "This card has no matching folder move request. Request a fresh move preview before confirming.",
-    );
-  }
-  if (!interactive || !user || row.actorId !== user.id) {
-    throw new ApiError(
-      "human_session_required",
-      "Only the requesting person's interactive session can confirm this move.",
-    );
-  }
   if (row.status === "confirmed") {
     if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
       const kind =
