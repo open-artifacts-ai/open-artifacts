@@ -21,7 +21,7 @@ import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
 import type { AskSlotStore } from "./askSlotStore";
-import { isSendingAsk, myPickOf } from "./askState";
+import { isSendingAnswer, isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
@@ -548,6 +548,7 @@ function AskSlotCard({
               {slot.ask.options.map((opt) => {
                 const isPicked =
                   slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
+                const isSendingPick = isPicked && isSendingAnswer(myPick);
                 return (
                   <button
                     key={opt.id}
@@ -558,7 +559,7 @@ function AskSlotCard({
                     onClick={() => pickOption(opt.id)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isPicked
-                        ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground disabled:opacity-100"
+                        ? `border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground${isSendingPick ? " disabled:opacity-100" : ""}`
                         : "border-border bg-[var(--oa-surface)] text-foreground hover:bg-muted"
                     }`}
                   >

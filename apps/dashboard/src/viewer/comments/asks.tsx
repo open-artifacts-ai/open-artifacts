@@ -1322,6 +1322,7 @@ export function AskBlock({
   from = true,
   boxed = true,
   openCard,
+  onAnswerError,
 }: {
   /** The "X asks you" line; off where the card's header already says it (#2486). */
   from?: boolean;
@@ -1342,16 +1343,26 @@ export function AskBlock({
   reply?: () => void;
   /** #2511: jump to and open the thread of the card that replaced this one (a withdrawn card's link). */
   openCard?: (commentId: string) => void;
+  /** Surface an ask-answer refusal to an outer container (e.g. For you) so it survives drawer dismissal. */
+  onAnswerError?: (message: string | null) => void;
 }) {
   const ask = c.ask;
-  const plain = useAnswerAsk(artifactId);
+  const errCtx = useCommentErrorCtx();
+  const errCtxRef = useRef(errCtx);
+  errCtxRef.current = errCtx;
+  const onAnswerErrorRef = useRef(onAnswerError);
+  onAnswerErrorRef.current = onAnswerError;
+  const plain = useAnswerAsk(artifactId, {
+    onError: (e) => {
+      onAnswerErrorRef.current?.(answerError(e, errCtxRef.current));
+    },
+  });
   const takeBack = useTakeBackAsk(artifactId);
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
   // server still marks the ask `confirm: "passkey"`.
   const answer = plain;
   const [err, setErr] = useState<unknown>(null);
-  const errCtx = useCommentErrorCtx();
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
   const [showUnpicked, setShowUnpicked] = useState(false);
@@ -1518,6 +1529,7 @@ export function AskBlock({
                 disabled={myPickOf(ask)?.optionId === "ready"}
                 onClick={() => {
                   setErr(null);
+                  onAnswerError?.(null);
                   setOwnOpen(false);
                   const seq = ++mutSeqRef.current;
                   answer.mutate(
@@ -1552,6 +1564,7 @@ export function AskBlock({
                   const reason = ownText.trim();
                   if (!reason) return;
                   setErr(null);
+                  onAnswerError?.(null);
                   setOwnOpen(false);
                   const seq = ++mutSeqRef.current;
                   answer.mutate(
@@ -1742,6 +1755,7 @@ export function AskBlock({
     const priorPicked = picked;
     rollbackPickedRef.current = undefined;
     setErr(null);
+    onAnswerError?.(null);
     setOwnOpen(false);
     setChanging(false);
     setShowUnpicked(false);
@@ -1770,6 +1784,7 @@ export function AskBlock({
     const priorPicked = picked;
     rollbackPickedRef.current = undefined;
     setErr(null);
+    onAnswerError?.(null);
     setRefocus(null);
     setChanging(false);
     setShowUnpicked(false);
@@ -1945,6 +1960,7 @@ export function AskBlock({
           const saved = addendum;
           const seq = ++mutSeqRef.current;
           setErr(null);
+          onAnswerError?.(null);
           setAddendum(null);
           answer.mutate(
             {

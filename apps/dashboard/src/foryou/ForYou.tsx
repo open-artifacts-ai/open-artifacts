@@ -413,6 +413,25 @@ function ForYouPanel({
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showLater, setShowLater] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const reportAskError = useCallback((msg: string | null) => {
+    if (msg === null) {
+      if (mountedRef.current) setAskError(null);
+      return;
+    }
+    if (mountedRef.current) {
+      setAskError(msg);
+    } else {
+      toast({ title: msg, tone: "danger" });
+    }
+  }, []);
   const readAll = useReadAll();
   const opened = [...data.needsYou, ...data.updates, ...data.later].find(
     (x) => x.id === openId && (askComment(x) || heldRequestId(x)),
@@ -452,6 +471,7 @@ function ForYouPanel({
     next?.focus();
   });
   const openRow = (id: string) => {
+    setAskError(null);
     const rows = [
       ...(root.current?.querySelectorAll("[data-for-you-item]") ?? []),
     ];
@@ -464,6 +484,7 @@ function ForYouPanel({
   };
   /** Back from the card; `gone`: it was answered (or went away), so its row won't be there. */
   const closeCard = (gone: boolean) => {
+    if (!gone) setAskError(null);
     if (restore.current) restore.current.gone = gone;
     setOpenId(null);
   };
@@ -471,7 +492,13 @@ function ForYouPanel({
     return heldRequestId(opened) ? (
       <HeldView item={opened} phone={phone} close={close} back={closeCard} />
     ) : (
-      <AskView item={opened} phone={phone} close={close} back={closeCard} />
+      <AskView
+        item={opened}
+        phone={phone}
+        close={close}
+        back={closeCard}
+        onAnswerError={reportAskError}
+      />
     );
   const { needsYou, later } = data;
   // A read "While you were away" has done its job: the updates are listed.
@@ -484,10 +511,28 @@ function ForYouPanel({
       <SettingsLink close={close} />
     </Header>
   );
+  const askErrorAlert = askError ? (
+    <div
+      role="alert"
+      data-for-you-ask-error=""
+      className="mx-3 my-2 flex items-start gap-2 rounded-[10px] border border-destructive/30 bg-destructive/10 px-3 py-2 text-[13px] text-destructive"
+    >
+      <span className="min-w-0 flex-1">{askError}</span>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => setAskError(null)}
+        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[15px] leading-none text-current opacity-70 hover:opacity-100"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+  ) : null;
   if (needsYou.length + later.length + updates.length === 0)
     return (
       <div data-for-you-panel="" ref={root}>
         {header}
+        {askErrorAlert}
         <div className="px-[18px] py-7 text-center text-[var(--oa-text-2)]">
           <b className="mb-0.5 block text-[15.5px] text-[var(--oa-text)]">
             You're all caught up.
@@ -511,6 +556,7 @@ function ForYouPanel({
   return (
     <div data-for-you-panel="" ref={root}>
       {header}
+      {askErrorAlert}
       {!phone && <PushNudge needsYou={needsYou} />}
       <IosNote needsYou={needsYou} />
       <section aria-labelledby="oa-fy-needs">
@@ -940,12 +986,14 @@ function AskView({
   phone,
   close,
   back,
+  onAnswerError,
 }: {
   item: InboxItem;
   phone: boolean;
   close: () => void;
   /** `gone`: answered here or no longer there. */
   back: (gone: boolean) => void;
+  onAnswerError: (message: string | null) => void;
 }) {
   const page = item.artifact?.id ?? "";
   const cid = askComment(item);
@@ -1020,6 +1068,7 @@ function AskView({
             thread={thread}
             c={c}
             body={<Markdown body={c.body} />}
+            onAnswerError={onAnswerError}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

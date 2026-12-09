@@ -1690,4 +1690,101 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       }),
     ).toBeEnabled();
   });
+
+  it("scopes disabled:opacity-100 strictly to sending state on inline weigh-in slots", async () => {
+    enablePhase2();
+    let resolveWeigh!: (res: Response) => void;
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Ada",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    let settledPick:
+      | {
+          by: typeof me;
+          optionId: string;
+          at: string;
+          typed: boolean;
+        }
+      | undefined;
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([
+          slot("weigh-style", {
+            home: { artifactId: HOME, title: "Opening runbook" },
+            ask: ask({
+              role: "weigh",
+              decider: sam,
+              to: [me, sam],
+              picks: settledPick ? [settledPick] : [],
+            }),
+          }),
+        ]),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-weigh-style", "c-weigh-style")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveWeigh = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["weigh-style"]);
+    await waitFor(() => {
+      expect(card("weigh-style")).not.toBeNull();
+    });
+
+    const yesBtn = () =>
+      within(card("weigh-style") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      });
+    fireEvent.click(yesBtn());
+
+    // While sending: picked option keeps full opacity (`disabled:opacity-100`).
+    await waitFor(() => {
+      expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+      expect(yesBtn()).toBeDisabled();
+    });
+    expect(yesBtn().className).toContain("disabled:opacity-100");
+
+    // Once settled: `disabled:opacity-100` is removed so settled inline weigh-ins keep existing styling.
+    settledPick = {
+      by: me,
+      optionId: "yes",
+      at: "2026-11-05T11:00:00Z",
+      typed: true,
+    };
+    await act(async () => {
+      resolveWeigh(
+        HttpResponse.json({
+          id: "c-weigh-style",
+          body: "Ship it Friday?",
+          author: { kind: "agent", name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: ask({
+            role: "weigh",
+            decider: sam,
+            to: [me, sam],
+            picks: [settledPick],
+          }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        card("weigh-style")?.querySelector("section[data-sending]"),
+      ).toBeNull(),
+    );
+    expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+    expect(yesBtn()).toBeDisabled();
+    expect(yesBtn().className).not.toContain("disabled:opacity-100");
+    expect(yesBtn().className).toContain("disabled:opacity-60");
+  });
 });

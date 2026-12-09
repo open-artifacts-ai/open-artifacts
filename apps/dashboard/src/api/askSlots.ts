@@ -15,6 +15,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useRef } from "react";
+import { overlayPendingAsksOnSlotList } from "./askOptimistic";
 import { ApiClientError, api } from "./client";
 
 export { type AskSlot, AskSlotSchema };
@@ -40,32 +41,41 @@ const isLiveAskInfiniteData = (d: unknown): d is LiveAskInfiniteData =>
   "pages" in d &&
   Array.isArray((d as { pages?: unknown }).pages);
 
-/** Find the first cached AskSlot (standard or live list/reference) matching `match`. */
-export function findAskSlotInCaches(
+const slotEntryId = (
+  queryKey: readonly unknown[],
+  slot: AskSlot,
+  pageIdx?: number,
+): string =>
+  `${JSON.stringify(queryKey)}${pageIdx === undefined ? "" : `::p${pageIdx}`}::${slot.home.artifactId}::${slot.threadId}::${slot.commentId}::${slot.key}`;
+
+/** Visit every cached AskSlot (standard and live ask surfaces) matching `match`, with its per-cache entry id. */
+export function forEachAskSlotInCaches(
   qc: QueryClient,
   match: (slot: AskSlot) => boolean,
-): AskSlot | undefined {
-  for (const [, data] of qc.getQueriesData<unknown>({
+  visit: (slot: AskSlot, entryId: string) => void,
+): void {
+  for (const [queryKey, data] of qc.getQueriesData<unknown>({
     queryKey: ASK_SLOTS_KEY,
   })) {
     if (Array.isArray(data)) {
-      const hit = (data as AskSlot[]).find(match);
-      if (hit) return hit;
-    } else if (isLiveAskInfiniteData(data)) {
-      for (const page of data.pages) {
-        const hit = page.items.find(match);
-        if (hit) return hit;
+      for (const slot of data as AskSlot[]) {
+        if (match(slot)) visit(slot, slotEntryId(queryKey, slot));
       }
+    } else if (isLiveAskInfiniteData(data)) {
+      data.pages.forEach((page, pageIdx) => {
+        for (const slot of page.items) {
+          if (match(slot)) visit(slot, slotEntryId(queryKey, slot, pageIdx));
+        }
+      });
     }
   }
-  return undefined;
 }
 
 /** Surgically patch every cached AskSlot (standard and live ask surfaces) matching `match`. */
 export function mapAskSlotCaches(
   qc: QueryClient,
   match: (slot: AskSlot) => boolean,
-  update: (slot: AskSlot) => AskSlot,
+  update: (slot: AskSlot, entryId: string) => AskSlot,
 ): void {
   for (const [queryKey, data] of qc.getQueriesData<unknown>({
     queryKey: ASK_SLOTS_KEY,
@@ -74,18 +84,18 @@ export function mapAskSlotCaches(
       let changed = false;
       const next = (data as AskSlot[]).map((slot) => {
         if (!match(slot)) return slot;
-        const updated = update(slot);
+        const updated = update(slot, slotEntryId(queryKey, slot));
         if (updated !== slot) changed = true;
         return updated;
       });
       if (changed) qc.setQueryData(queryKey, next);
     } else if (isLiveAskInfiniteData(data)) {
       let changed = false;
-      const pages = data.pages.map((page) => {
+      const pages = data.pages.map((page, pageIdx) => {
         let pageChanged = false;
         const items = page.items.map((slot) => {
           if (!match(slot)) return slot;
-          const updated = update(slot);
+          const updated = update(slot, slotEntryId(queryKey, slot, pageIdx));
           if (updated !== slot) pageChanged = true;
           return updated;
         });
@@ -163,7 +173,7 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
             : undefined,
         );
         recordSeen();
-        return out;
+        return overlayPendingAsksOnSlotList(qc, out);
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) {
           recordSeen();
@@ -182,6 +192,7 @@ export function useLiveAsks(
   requestGroups: number,
   seen: { current: string[] },
 ) {
+  const qc = useQueryClient();
   const list = marker.kind === "list";
   const cutoff = useRef<string | null>(null);
   type Cursor = { older: number | null; newer: number | null; asOf?: string };
@@ -255,7 +266,7 @@ export function useLiveAsks(
           asOf ??= delta.asOf;
         }
         return {
-          items,
+          items: overlayPendingAsksOnSlotList(qc, items),
           olderCount,
           next:
             older !== null || newer !== null
@@ -269,7 +280,11 @@ export function useLiveAsks(
         signal,
         { cache: "no-store" },
       );
-      return { items, olderCount: items.length, next: undefined };
+      return {
+        items: overlayPendingAsksOnSlotList(qc, items),
+        olderCount: items.length,
+        next: undefined,
+      };
     },
     getNextPageParam: (last) => last.next,
     refetchInterval: (q) =>
