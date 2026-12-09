@@ -1,5 +1,6 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import type {
   LatestActivity,
   StoredActor,
@@ -119,6 +120,88 @@ export async function setCommentReactionInStore<T>(
   const out = await storeCall(() => runtimeStub(env, page).setReaction(a));
   const comment = await release(env, page, proof, out.comment, present);
   return { comment, added: out.added, changed: out.changed };
+}
+
+/**
+ * Atomically validates and locks an ask comment in the artifact's DO (consuming
+ * its minute rate-limit slot and checking open/unedited state), runs
+ * `beforeCommit`, and releases the lock if `beforeCommit` throws. Returns the
+ * acquired `lockId` so the subsequent `commentsAnswer` commits under it.
+ */
+export async function reserveAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    optionId: string;
+    ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
+    rate: string;
+    canDecide: boolean;
+    requireUnedited: boolean;
+    requireUnanswered?: boolean;
+  },
+  beforeCommit: () => Promise<void>,
+): Promise<string> {
+  const { lockId, expiresAt } = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsAnswerReserve(a),
+  );
+  let committed = false;
+  try {
+    if (Date.now() >= expiresAt) {
+      throw new ApiError(
+        "conflict",
+        "This confirmation lock expired before commit.",
+      );
+    }
+    await beforeCommit();
+    committed = true;
+    return lockId;
+  } finally {
+    if (!committed) {
+      await runtimeStub(env, artifactId)
+        .commentsAnswerRelease({ commentId: a.commentId, lockId })
+        .catch(() => {});
+    }
+  }
+}
+
+/** Releases a previously acquired ask confirmation lock (best-effort, matching `lockId` only). */
+export async function releaseAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  commentId: string,
+  lockId: string,
+): Promise<void> {
+  await runtimeStub(env, artifactId)
+    .commentsAnswerRelease({ commentId, lockId })
+    .catch(() => {});
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` and has
+ * not yet recorded an answer (used to let a retry finish recording the matching
+ * answer when a D1 folder-move confirm/cancel already committed).
+ */
+export async function isAskUnanswered(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    const c = t.comments.find((x) => x.id === commentId);
+    return Boolean(c?.ask && !c.ask.answer);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
+  }
 }
 
 /**

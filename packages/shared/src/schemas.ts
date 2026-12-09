@@ -2237,6 +2237,24 @@ export const GetFolderInputSchema = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+export const MoveArtifactFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination folder in the same space, or null for the top of the space. */
+  folderId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card (defaults to `id`). */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveArtifactFolderToolInput = z.infer<
+  typeof MoveArtifactFolderToolInputSchema
+>;
+export const MoveFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination parent folder in the same space, or null for the top of the space. */
+  parentId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card. */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveFolderToolInput = z.infer<typeof MoveFolderToolInputSchema>;
 
 export const ListChatInputSchema = IdInputSchema.extend({
   messageId: IdSchema.optional(),

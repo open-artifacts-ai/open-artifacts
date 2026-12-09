@@ -1807,7 +1807,9 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     const grantId = accessToken.split(":")[1] ?? "grant";
 
     // Prove the issued OAuth bearer token is genuinely authenticated against /mcp
-    // and that NO folder share/move MCP tools are listed (docs/design/share-row.md).
+    // and that NO folder-share MCP tool is listed (docs/design/share-row.md).
+    // (move_artifact_folder and move_folder only preview + post an interactive
+    // Ask confirmation card and never commit moves via MCP.)
     const mcpCheck = await callWorker(
       new Request(MCP_URL, {
         method: "POST",
@@ -1832,7 +1834,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     const toolNames = (mcpPayload.result?.tools ?? []).map((t) => t.name);
     expect(toolNames.length).toBeGreaterThan(0);
     for (const name of toolNames) {
-      expect(name).not.toMatch(/folder.*(share|move)|(share|move).*folder/i);
+      expect(name).not.toMatch(/folder.*share|share.*folder/i);
     }
 
     const f = await makeFolderApi(ownerCookie, { name: `oauth-f-${tag}` });

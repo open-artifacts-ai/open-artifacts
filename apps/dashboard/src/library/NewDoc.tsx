@@ -49,10 +49,6 @@ export function FullDocNewDoc({ spaceOf }: { spaceOf: string | undefined }) {
   );
 }
 
-/** The agent line under the tabs (Design, docs mockup step 1). */
-export const AGENT_LINE =
-  'Your agents can make docs too. Ask one: "Create a doc called Launch plan."';
-
 const PlusIcon = () => (
   <svg
     viewBox="0 0 16 16"

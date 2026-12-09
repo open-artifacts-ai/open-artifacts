@@ -1526,7 +1526,7 @@ function Viewer({
                 live={
                   <>
                     {slot}
-                    {isDoc && docStatus && (
+                    {isDoc && (docStatus || versionNote) && (
                       <DocState label={docStatus} note={versionNote} />
                     )}
                   </>

@@ -457,7 +457,7 @@ const toolList =
  * refused, as the write is.
  */
 const folderTool =
-  (name: "rename_folder" | "trash_folder" | "restore_folder") =>
+  (name: "rename_folder" | "trash_folder" | "restore_folder" | "move_folder") =>
   async (base: string, cred: Cred, _id: string, io?: ProbeIO) => {
     if (!cred.token) return "deny" as const;
     const made = await callTool(io, base, cred, "create_folder", {
@@ -475,6 +475,7 @@ const folderTool =
     const o = await callTool(io, base, cred, name, {
       id: fid,
       ...(name === "rename_folder" ? { name: uniqFolderName() } : {}),
+      ...(name === "move_folder" ? { parentId: null } : {}),
     });
     if (DENY_MCP.has(o.http)) return "deny" as const;
     if (o.http === 200 && !o.isError) return "allow" as const;
@@ -1599,6 +1600,18 @@ export const SURFACES: readonly Surface[] = [
   mcp("rename_folder", "folder.write", folderTool("rename_folder"), "data"),
   mcp("trash_folder", "folder.write", folderTool("trash_folder"), "data"),
   mcp("restore_folder", "folder.write", folderTool("restore_folder"), "data"),
+  mcp("move_folder", "folder.write", folderTool("move_folder"), "data"),
+  mcp(
+    "move_artifact_folder",
+    "move",
+    tool(
+      "move_artifact_folder",
+      (id) => ({ id, folderId: null }),
+      (o) => !o.isError,
+      (o) => /^(folder_add_owner_only|move_needs_share_right)\b/.test(o.text),
+    ),
+    "data",
+  ),
   mcp(
     "suggest_folder",
     "reach",

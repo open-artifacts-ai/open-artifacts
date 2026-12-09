@@ -81,6 +81,7 @@ import {
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
+import { folderMoveDecision } from "../services/folder-move-confirm.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -940,6 +941,49 @@ export function mountComments(app: AppType): void {
       c.var.user,
       interactiveSession(c),
     );
+    const commitFolderMove = await folderMoveDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
+    const caps = {
+      canDecide: meetsLevel(level, "editor"),
+      guest: capsReads(capOfCaller(cw)),
+    };
+    if (commitFolderMove) {
+      // Check editedAt and commit the folder/page move inside answerAsk BEFORE
+      // persisting or announcing the answer in the DO, so an edited card or a
+      // stale/concurrent change never leaves a recorded "Confirm move" answer.
+      let move: Awaited<ReturnType<typeof commitFolderMove.run>> | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitFolderMove.mode === "confirm",
+          ...(commitFolderMove.requireUnanswered
+            ? { requireUnanswered: true }
+            : {}),
+          run: async () => {
+            move = await commitFolderMove.run();
+          },
+        },
+      );
+      return c.json({ ...out, move });
+    }
     const out = await answerAsk(
       c.env,
       id,
@@ -952,10 +996,7 @@ export function mountComments(app: AppType): void {
       // #2263: only a browser session can carry a passkey assertion.
       { interactive: interactiveSession(c), assertion: raw.data.assertion },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
-      {
-        canDecide: meetsLevel(level, "editor"),
-        guest: capsReads(capOfCaller(cw)),
-      },
+      caps,
       raw.data.reason,
     );
     if (sendInvites) {

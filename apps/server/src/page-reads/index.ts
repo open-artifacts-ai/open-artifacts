@@ -120,8 +120,11 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  releaseAskAnswerLock,
+  reserveAskAnswerLock,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,
@@ -179,7 +182,29 @@ export {
   type UndoMergeServiceResult,
   undoMergeFolder,
 } from "./folder-merge.js";
-export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  type MoveOpts,
+  type MovePreviewSnapshot,
+  moveArtifactFolder,
+  moveFolder,
+} from "./folder-move.js";
+export {
+  type AccessChangePersonGain,
+  type AccessChangePersonLoss,
+  type AccessChangePersonRoleShift,
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
+  discardConfirmTokenEffect,
+  type FolderMoveAction,
+  type FolderMoveConfirmRow,
+  findFolderMoveConfirmByCard,
+  markFolderMoveConfirmStatus,
+  type ResolvedAccessChanges,
+  readActorMovePreviews,
+  recordFolderMoveConfirm,
+  resolveConfirmTokenPeople,
+  verifyMovePreviewFresh,
+} from "./folder-move-confirm.js";
 export {
   deleteFolderShare,
   listFolderInheritedShares,

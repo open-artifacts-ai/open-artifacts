@@ -2,7 +2,6 @@ import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import { AGENT_LINE } from "../src/library/NewDoc";
 import { isFresh } from "../src/viewer/doc/fresh";
 import { calls, events, installHarness, mount, server } from "./harness";
 
@@ -16,7 +15,6 @@ describe("New doc (#1100)", () => {
     mount("/");
     await screen.findByRole("link", { name: "Landing page" });
     expect(screen.queryByRole("button", { name: "New doc" })).toBeNull();
-    expect(screen.queryByText(AGENT_LINE)).toBeNull();
   });
 
   it("is not offered to a guest", async () => {
@@ -39,11 +37,10 @@ describe("New doc (#1100)", () => {
     useDocs("on");
     const router = mount("/");
     const posts = calls("POST");
-    expect(await screen.findByText(AGENT_LINE)).toBeVisible();
-    expect(screen.getByRole("button", { name: "New doc" })).not.toHaveAttribute(
-      "aria-disabled",
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "New doc" }));
+    const button = await screen.findByRole("button", { name: "New doc" });
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByText(/Your agents can make docs too/)).toBeNull();
+    fireEvent.click(button);
     await waitFor(() =>
       expect(router.state.location.pathname).toMatch(/^\/a\/.+/),
     );
@@ -70,7 +67,6 @@ describe("New doc (#1100)", () => {
     const note = await screen.findByRole("region", {
       name: "Docs need Cloudflare's Workers Paid plan",
     });
-    expect(screen.queryByText(AGENT_LINE)).toBeNull();
     expect(
       screen.getByRole("link", { name: "How to turn on Workers Paid" }),
     ).toHaveAttribute(
