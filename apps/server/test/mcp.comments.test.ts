@@ -2013,7 +2013,7 @@ describe("the comment notice", () => {
     const id = await pub();
     await putShare(E, owner.member, id, {
       email: reader.email,
-      role: "viewer",
+      role: "commenter",
     });
     await follow(E, reader.userId, { namespace: "ns/a", name: "r1" }, id);
     await follow(E, reader.userId, { namespace: "ns/a", name: "r2" }, id);
