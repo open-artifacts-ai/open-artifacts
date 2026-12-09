@@ -10,7 +10,7 @@ import {
 } from "../signin.ts";
 import type { State } from "../state.ts";
 import { type Ctx, NeedInput, type Step } from "../step.ts";
-import { resolveVars, TUNABLES } from "../tunables.ts";
+import { OAUTH_STORE_RANK, resolveVars, TUNABLES } from "../tunables.ts";
 import { repoVersion } from "../version-guard.ts";
 import { currentVersion, deployedVars, workerBindings } from "../worker.ts";
 import {
@@ -133,13 +133,86 @@ async function readVersion(ctx: Ctx, state: State) {
   }
 }
 
+type LiveOauthStore =
+  | { kind: "secret" }
+  | { kind: "plain"; value: string; rank: number }
+  | { kind: "none"; rank: 0 };
+
+/** Reads the live OAUTH_STORE binding (secret_text or validated plain_text). */
+function liveOauthStore(bindings: Binding[]): LiveOauthStore {
+  if (
+    bindings.some((b) => b.type === "secret_text" && b.name === "OAUTH_STORE")
+  )
+    return { kind: "secret" };
+  const plain = bindings
+    .find((b) => b.type === "plain_text" && b.name === "OAUTH_STORE")
+    ?.text?.trim()
+    .toLowerCase();
+  if (plain && !TUNABLES.OAUTH_STORE?.check(plain))
+    return { kind: "plain", value: plain, rank: OAUTH_STORE_RANK[plain] ?? 0 };
+  return { kind: "none", rank: 0 };
+}
+
+/**
+ * Re-checks live OAUTH_STORE right before `wrangler deploy` when no explicit
+ * --var OAUTH_STORE=... was passed, so a concurrent cutover (e.g. kv->dual,
+ * dual->d1, or secret_text) during build/migrations can never be overwritten.
+ */
+async function checkOauthStoreRace(
+  ctx: Ctx,
+  accountId: string,
+  initialLive: Live,
+  plannedOauthStore: string | undefined,
+): Promise<void> {
+  if (ctx.opts.varFlags.OAUTH_STORE !== undefined) return;
+  let fresh: Binding[] | undefined;
+  try {
+    fresh = await workerBindings(ctx, accountId);
+  } catch (e) {
+    if (initialLive === "unreadable" || initialLive === undefined) return;
+    throw new Error(
+      `refusing to deploy: could not re-read live Worker bindings before deploy to verify OAUTH_STORE (${(e as Error).message}); rerun setup to deploy safely`,
+    );
+  }
+  if (
+    fresh?.length === 0 &&
+    Array.isArray(initialLive) &&
+    initialLive.length > 0
+  )
+    throw new Error(
+      "refusing to deploy: live Worker bindings came back empty before deploy while verifying OAUTH_STORE; rerun setup to deploy safely",
+    );
+  const before = liveOauthStore(
+    initialLive === "unreadable" ? [] : (initialLive ?? []),
+  );
+  const now = liveOauthStore(fresh ?? []);
+  const planned = plannedOauthStore ?? "";
+  const plannedRank = OAUTH_STORE_RANK[planned] ?? 0;
+  if (now.kind === "secret") {
+    if (before.kind !== "secret" || planned !== "")
+      throw new Error(
+        `refusing to deploy: live OAUTH_STORE changed to a Worker secret during this run (this build was rendered with ${planned ? `OAUTH_STORE=${planned}` : "no OAUTH_STORE"}); rerun setup so the live secret is preserved`,
+      );
+    return;
+  }
+  if (now.kind === "plain" && now.rank > plannedRank) {
+    const from = planned || "(unset)";
+    throw new Error(
+      `refusing to deploy: live OAUTH_STORE advanced to ${now.value} during this run (this build was rendered with OAUTH_STORE=${from}); rerun setup to deploy with OAUTH_STORE=${now.value}`,
+    );
+  }
+}
+
 /**
  * Settles the tunable vars (flag, saved state, live value) and sets them in the
  * rendered config, so a value set in the dashboard survives the deploy.
  */
 function settleVars(state: State, ctx: Ctx, live: Live) {
   const bindings = live === "unreadable" ? [] : (live ?? []);
-  const { values, kept, ignored, ignoredSaved } = resolveVars({
+  const liveSecrets = new Set(
+    bindings.filter((b) => b.type === "secret_text").map((b) => b.name),
+  );
+  const { values, kept, keptSecrets, ignored, ignoredSaved } = resolveVars({
     flags: ctx.opts.varFlags,
     state: state.vars ?? {},
     live: Object.fromEntries(
@@ -147,9 +220,11 @@ function settleVars(state: State, ctx: Ctx, live: Live) {
         .filter((b) => b.type === "plain_text")
         .map((b) => [b.name, b.text]),
     ),
+    liveSecrets,
   });
   ctx.tunables = values;
   for (const k of kept) ctx.notes.push(`kept live ${k}`);
+  for (const k of keptSecrets) ctx.notes.push(`kept live ${k} secret`);
   for (const k of ignoredSaved) ctx.notes.push(`ignored invalid saved ${k}`);
   for (const k of ignored) ctx.notes.push(`ignored invalid live ${k}`);
   if (live === "unreadable") {
@@ -166,7 +241,11 @@ function settleVars(state: State, ctx: Ctx, live: Live) {
     const file = join(ctx.root, CONFIG);
     const text = ctx.fs.read(file);
     if (text !== null) {
-      const next = applyTunables(text, values);
+      const has = JSON.parse(stripComments(text)).vars ?? {};
+      const touch = Object.fromEntries(
+        Object.entries(values).filter(([k, v]) => v !== "" || k in has),
+      );
+      const next = applyTunables(text, touch);
       if (next !== text) ctx.fs.write(file, next);
     }
   }
@@ -444,6 +523,14 @@ export const deploy: Step = {
     if (guard) return { status: "action_required", message: guard };
     if (refuse) return { status: "action_required", message: refuse };
     const have = await listSecrets(ctx);
+    if (
+      have.has("OAUTH_STORE") &&
+      ctx.opts.varFlags.OAUTH_STORE === undefined &&
+      "OAUTH_STORE" in vars
+    )
+      throw new Error(
+        `refusing to deploy: live Worker has secret OAUTH_STORE that would be deleted by plain-text OAUTH_STORE=${vars.OAUTH_STORE}; rerun setup to keep the live secret, or pass --var OAUTH_STORE=... to replace it explicitly`,
+      );
     const missing = REQUIRED.filter(
       (n) => !have.has(n) && (accessOn || n !== ACCESS_SECRET),
     );
@@ -487,6 +574,12 @@ export const deploy: Step = {
       return undefined;
     }
     await checkNoTestHooks(ctx);
+    await checkOauthStoreRace(
+      ctx,
+      state.accountId ?? "",
+      live,
+      vars.OAUTH_STORE,
+    );
     const out = await ctx.wrangler(["deploy"]);
     state.previousWorkerVersion = replaced;
     state.workerVersion = out.match(/Current Version ID:\s*(\S+)/)?.[1];

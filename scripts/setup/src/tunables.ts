@@ -32,7 +32,7 @@ export function parseVarFlags(
 }
 
 /** Monotonic forward migration rank for OAUTH_STORE: stale saved state never downgrades a live dual/d1 install. */
-const OAUTH_STORE_RANK: Record<string, number> = {
+export const OAUTH_STORE_RANK: Record<string, number> = {
   "": 0,
   kv: 0,
   dual: 1,
@@ -43,25 +43,42 @@ const OAUTH_STORE_RANK: Record<string, number> = {
  * The vars to render: the flag, then saved state, then the live Worker's value,
  * else the template default. An empty flag or saved value clears (except
  * OAUTH_STORE, where a live dual or d1 value is never downgraded or dropped by
- * stale saved state when no --var flag is passed). `kept` lists the values that
- * came from the live Worker; `ignored` / `ignoredSaved` list live / saved values
- * that failed validation and were dropped.
+ * stale saved state, and a live secret_text OAUTH_STORE is kept untouched by
+ * omitting it from rendered plain-text vars, when no --var flag is passed).
+ * `kept` lists plain-text values kept from the live Worker; `keptSecrets` lists
+ * live secret bindings preserved by omitting a plain-text var; `ignored` /
+ * `ignoredSaved` list live / saved values that failed validation and were dropped.
  */
 export function resolveVars(o: {
   flags: Record<string, string>;
   state: Record<string, string>;
   live: Record<string, string | undefined>;
+  liveSecrets?: ReadonlySet<string>;
 }): {
   values: Record<string, string>;
   kept: string[];
+  keptSecrets: string[];
   ignored: string[];
   ignoredSaved: string[];
 } {
   const values: Record<string, string> = {};
   const kept: string[] = [];
+  const keptSecrets: string[] = [];
   const ignored: string[] = [];
   const ignoredSaved: string[] = [];
   for (const name of Object.keys(TUNABLES)) {
+    const flag = o.flags[name];
+    // Never overwrite or delete a live secret_text OAUTH_STORE from saved state
+    // unless the caller explicitly passed --var OAUTH_STORE=...
+    if (
+      name === "OAUTH_STORE" &&
+      flag === undefined &&
+      o.liveSecrets?.has(name)
+    ) {
+      values[name] = "";
+      keptSecrets.push(name);
+      continue;
+    }
     const rawLive = o.live[name]?.trim() || undefined;
     // The server parses OAUTH_STORE case-insensitively; normalize live values
     // before checking so a dashboard-entered "D1" or "DUAL" is preserved rather than dropped.
@@ -76,7 +93,6 @@ export function resolveVars(o: {
       ignoredSaved.push(name);
       saved = undefined;
     }
-    const flag = o.flags[name];
     const liveWins =
       name === "OAUTH_STORE" &&
       flag === undefined &&
@@ -89,5 +105,5 @@ export function resolveVars(o: {
     if (flag === undefined && (liveWins || (saved === undefined && live)))
       kept.push(`${name}=${live}`);
   }
-  return { values, kept, ignored, ignoredSaved };
+  return { values, kept, keptSecrets, ignored, ignoredSaved };
 }
