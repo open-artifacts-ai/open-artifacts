@@ -16,7 +16,10 @@ import shutil
 import socket
 import tempfile
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import support
 from oa_bus import frames, link as link_mod, register
@@ -28,15 +31,58 @@ from oa_bus.roots import Roots
 from oa_bus.sockpath import daemon_socket_path
 
 
+ORIGIN = "https://primary.test"
+DEFAULT = {"open-artifacts": (ORIGIN, False)}
+
+
 def sha(s):
     return hashlib.sha256(s.encode()).hexdigest()
+
+
+class ProofServers(unittest.TestCase):
+    def test_registration_with_empty_or_non_mapping_mcp_servers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            record = [{"file": str(home / "config.yaml"), "path": ["mcp_servers", "oa"],
+                       "installed": {"command": "oa-bus"}}]
+            (home / "hermes-machine-proxy.json").write_text(json.dumps(record))
+            # Hermes loads a bare YAML "mcp_servers:" as None.
+            for servers in (None, []):
+                modules = {
+                    "hermes_cli.config": SimpleNamespace(load_config=lambda: {"mcp_servers": servers}),
+                    "hermes_constants": SimpleNamespace(get_hermes_home=lambda: home),
+                }
+                with patch.dict("sys.modules", modules), patch.dict(os.environ, OA_BUS_HOME=directory):
+                    self.assertEqual(proof_mod.proof_servers(), {})
+                    ctx = support.FakeCtx()
+                    register(ctx)
+                    self.assertTrue(ctx.tools)
+
+    def test_receipts_pin_each_server_to_its_own_instance_and_installed_transport(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            origins = {"custom": ORIGIN, "second": "https://secondary.test"}
+            servers = {name: {"command": "oa-bus", "args": ["mcp-artifacts", "--instance", origin]}
+                       for name, origin in origins.items()}
+            rows = [{"file": str(home / "config.yaml"), "path": ["mcp_servers", name], "installed": entry}
+                    for name, entry in servers.items()]
+            (home / "hermes-machine-proxy.json").write_text(json.dumps(rows))
+            modules = {
+                "hermes_cli.config": SimpleNamespace(load_config=lambda: {"mcp_servers": servers}),
+                "hermes_constants": SimpleNamespace(get_hermes_home=lambda: home),
+            }
+            with patch.dict("sys.modules", modules), patch.dict(os.environ, OA_BUS_HOME=directory):
+                self.assertEqual(proof_mod.proof_servers(), {k: (v, True) for k, v in origins.items()})
+                servers["custom"]["command"] = "changed"
+                self.assertEqual(proof_mod.proof_servers(), {"second": (origins["second"], True)})
 
 
 class FakeDaemon:
     """A daemon on a real unix socket that answers hello, and link_proof as scripted."""
 
-    def __init__(self, home, caps=("link",), answer="bound"):
+    def __init__(self, home, caps=("link", "link_origin"), answer="bound", origin=ORIGIN):
         self.caps = list(caps)
+        self.origin = origin
         self.answer = answer
         self.hellos = []
         self.proofs = []
@@ -82,9 +128,9 @@ class FakeDaemon:
                 elif f["type"] == "link_proof":
                     self.proofs.append((f["agent_ref"] if "agent_ref" in f else None, f))
                     self.proofed.set()
-                    if self.answer == "bound":
+                    if self.answer == "bound" and f.get("origin") == self.origin:
                         self._write(conn, {"id": f["id"], "type": "link_proofed", "bound": True})
-                    elif self.answer == "unbound":
+                    elif self.answer in ("bound", "unbound"):
                         self._write(conn, {"id": f["id"], "type": "link_proofed", "bound": False})
                     elif self.answer == "error":
                         self._write(conn, {"id": f["id"], "type": "error", "code": "bad_frame", "message": "no"})
@@ -98,6 +144,9 @@ class FakeDaemon:
 
 class OverASocket(unittest.TestCase):
     def setUp(self):
+        self.patch_servers = patch.object(link_mod, "proof_servers", return_value=DEFAULT)
+        self.servers = self.patch_servers.start()
+        self.addCleanup(self.patch_servers.stop)
         self.home = tempfile.mkdtemp(prefix="oap-")
         self.addCleanup(shutil.rmtree, self.home, True)
 
@@ -124,12 +173,38 @@ class OverASocket(unittest.TestCase):
         self.assertEqual(len(d.proofs), 1)
         frame = d.proofs[0][1]
         frames.check_adapter_frame(frame)
-        self.assertEqual(set(frame), {"v", "id", "type", "hash"})  # no pid, no agent
+        self.assertEqual(set(frame), {"v", "id", "type", "hash", "origin"})  # no pid, no agent
         self.assertRegex(l.proof, r"^[A-Za-z0-9_-]{43}$")
         self.assertEqual(frame["hash"], sha(l.proof))
         self.assertNotIn(l.proof, json.dumps(frame))
         raw = base64.urlsafe_b64decode(l.proof + "=")
         self.assertEqual(len(raw), 32)
+
+    def test_only_the_daemon_bound_managed_origin_gets_the_session_proof(self):
+        second = "https://second.test"
+        targets = {"open-artifacts": (ORIGIN, True), "other": (second, True)}
+        self.servers.return_value = targets
+        daemon = self.daemon(origin=second)
+        link = self.link()
+        self.assertEqual([frame["origin"] for _, frame in daemon.proofs], [ORIGIN, second])
+        self.assertNotEqual(daemon.proofs[0][1]["hash"], daemon.proofs[1][1]["hash"])
+        bus = Bus(Roots(lambda s: s), spawn=support.inline_spawn, start="t", codex_runtime=lambda: False)
+        bus.state("root-1").link = link
+        _, registry, handlers, *_ = installed(bus=bus, names=targets)
+        registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
+        self.assertEqual(handlers.wire[-1][2], {})
+        registry.dispatch("mcp__other__get_artifact", {}, session_id="root-1")
+        self.assertEqual(handlers.wire[-1][2], {ARG: {"origin": second, "proof": link.proof}})
+
+        # An edited transport of the same name must stop receiving the cached proof.
+        targets["other"] = (ORIGIN, True)
+        registry.dispatch("mcp__other__get_artifact", {}, session_id="root-1")
+        self.assertEqual(handlers.wire[-1][2], {})
+
+    def test_a_daemon_without_origin_checks_cannot_authorize_injection(self):
+        daemon = self.daemon(caps=("link",))
+        self.assertIsNone(self.link().proof)
+        self.assertEqual(daemon.proofs, [])
 
     def test_a_reconnect_makes_a_new_proof(self):
         d = self.daemon()
@@ -252,7 +327,7 @@ class FakeProofBus:
         self.asked.append(session_id)
         if self.raises:
             raise RuntimeError("boom")
-        return self.proof
+        return (ORIGIN, self.proof) if self.proof else None
 
 
 class FakeHandlers:
@@ -298,12 +373,12 @@ SERVED = {
 }
 
 
-def installed(bus=None, names=("open-artifacts",)):
+def installed(bus=None, names=DEFAULT):
     handlers = FakeHandlers()
     registry = FakeRegistry(handlers, SERVED)
     original = registry.dispatch
     bus = bus or FakeProofBus()
-    ok = proof_mod.install(bus, names, registry=registry, handlers=handlers)
+    ok = proof_mod.install(bus, lambda: names.copy(), registry=registry, handlers=handlers)
     return ok, registry, handlers, bus, original
 
 
@@ -340,7 +415,7 @@ class WireInjection(unittest.TestCase):
                 self.assertEqual(handlers.wire[-1][2], {"a": 1})
 
     def test_the_instances_own_server_name_only_when_given(self):
-        _, registry, handlers, *_ = installed(names=("open-artifacts", "other"))
+        _, registry, handlers, *_ = installed(names={**DEFAULT, "other": (ORIGIN, False)})
         registry.dispatch("mcp__other__get_artifact", {}, session_id="root-1")
         self.assertEqual(handlers.wire[-1][2], {ARG: "p" * 43})
         registry.dispatch("mcp__open_artifacts_2__get_artifact", {}, session_id="root-1")
@@ -381,7 +456,7 @@ class WireInjection(unittest.TestCase):
 
         handlers._call_tool_racing_stdio_death = boom
         # install wrapped the old function; wrap again over the failing one
-        proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=registry, handlers=handlers)
+        proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=registry, handlers=handlers)
         with self.assertRaises(ValueError):
             registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
         self.assertEqual(proof_mod._CALLS, {})
@@ -389,7 +464,7 @@ class WireInjection(unittest.TestCase):
     def test_two_sessions_at_once_each_send_their_own_proof(self):
         class Bus:
             def proof_for(self, sid):
-                return {"A": "a" * 43, "B": "b" * 43}[sid]
+                return (ORIGIN, {"A": "a" * 43, "B": "b" * 43}[sid])
 
         _, registry, handlers, *_ = installed(bus=Bus())
         barrier = threading.Barrier(2)
@@ -400,7 +475,7 @@ class WireInjection(unittest.TestCase):
             return await orig(*a, **k)
 
         handlers._call_tool_racing_stdio_death = meet
-        proof_mod.install(Bus(), ("open-artifacts",), registry=registry, handlers=handlers)
+        proof_mod.install(Bus(), lambda: DEFAULT.copy(), registry=registry, handlers=handlers)
         same = {"id": "x"}
         ts = [threading.Thread(target=registry.dispatch, args=("mcp__open_artifacts__get_artifact", same),
                                kwargs={"session_id": sid}) for sid in ("A", "B")]
@@ -410,7 +485,7 @@ class WireInjection(unittest.TestCase):
 
     def test_installing_again_for_the_same_bus_does_not_stack(self):
         ok, registry, handlers, bus, _ = installed()
-        self.assertTrue(proof_mod.install(bus, ("open-artifacts",), registry=registry, handlers=handlers))
+        self.assertTrue(proof_mod.install(bus, lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
         registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
         self.assertEqual(handlers.wire[0][2], {ARG: "p" * 43})
         self.assertEqual(len(registry.above), 1)
@@ -421,7 +496,7 @@ class WireInjection(unittest.TestCase):
         # the first's wrappers. The first keeps its proofs; the second stays unlinked.
         ok, registry, handlers, first, _ = installed()
         second = FakeProofBus(proof="n" * 43)
-        self.assertFalse(proof_mod.install(second, ("open-artifacts",), registry=registry, handlers=handlers))
+        self.assertFalse(proof_mod.install(second, lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
         registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
         self.assertEqual(handlers.wire[0][2], {ARG: "p" * 43})
         self.assertEqual(first.asked, ["root-1"])
@@ -431,7 +506,7 @@ class WireInjection(unittest.TestCase):
         # A plugin reload: the old Bus was shut down.
         ok, registry, handlers, first, _ = installed(bus=FakeProofBus(free=True))
         second = FakeProofBus(proof="n" * 43)
-        self.assertTrue(proof_mod.install(second, ("open-artifacts",), registry=registry, handlers=handlers))
+        self.assertTrue(proof_mod.install(second, lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
         registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
         self.assertEqual(handlers.wire[0][2], {ARG: "n" * 43})
         self.assertEqual(first.asked, [])
@@ -440,7 +515,7 @@ class WireInjection(unittest.TestCase):
     def test_a_new_bus_never_takes_over_while_the_holder_has_an_open_link(self):
         _, registry, handlers, first, _ = installed(bus=FakeProofBus(free=False))
         second = FakeProofBus(proof="n" * 43)
-        self.assertFalse(proof_mod.install(second, ("open-artifacts",), registry=registry, handlers=handlers))
+        self.assertFalse(proof_mod.install(second, lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
         registry.dispatch("mcp__open_artifacts__get_artifact", {}, session_id="root-1")
         self.assertEqual(handlers.wire[0][2], {ARG: "p" * 43})
         self.assertEqual(second.asked, [])
@@ -457,7 +532,7 @@ class WireInjection(unittest.TestCase):
         for holder in (Mute(), Raises()):
             with self.subTest(type(holder).__name__):
                 _, registry, handlers, *_ = installed(bus=holder)
-                self.assertFalse(proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=registry, handlers=handlers))
+                self.assertFalse(proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
 
     def test_a_changed_dispatch_signature_is_not_wrapped(self):
         class Dispatch:
@@ -475,7 +550,7 @@ class WireInjection(unittest.TestCase):
                 registry = Dispatch(fn)
                 handlers = FakeHandlers()
                 wire = handlers._call_tool_racing_stdio_death
-                self.assertFalse(proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=registry, handlers=handlers))
+                self.assertFalse(proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
                 self.assertIs(registry.dispatch, fn)
                 self.assertEqual(handlers._call_tool_racing_stdio_death, wire)
 
@@ -498,16 +573,16 @@ class WireInjection(unittest.TestCase):
                 handlers._call_tool_racing_stdio_death = fn
                 registry = FakeRegistry(FakeHandlers(), SERVED)
                 before = registry.dispatch.__func__
-                self.assertFalse(proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=registry, handlers=handlers))
+                self.assertFalse(proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=registry, handlers=handlers))
                 self.assertIs(handlers._call_tool_racing_stdio_death, fn)
                 self.assertIs(registry.dispatch.__func__, before)
 
     def test_a_hermes_without_the_functions_stays_unlinked_and_untouched(self):
         registry = FakeRegistry(FakeHandlers(), SERVED)
         before = registry.dispatch.__func__
-        self.assertFalse(proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=registry, handlers=object()))
+        self.assertFalse(proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=registry, handlers=object()))
         self.assertIs(registry.dispatch.__func__, before)
-        self.assertFalse(proof_mod.install(FakeProofBus(), ("open-artifacts",), registry=object(), handlers=FakeHandlers()))
+        self.assertFalse(proof_mod.install(FakeProofBus(), lambda: DEFAULT.copy(), registry=object(), handlers=FakeHandlers()))
 
     def test_no_schema_the_model_sees_carries_the_argument(self):
         ctx = support.FakeCtx()
@@ -572,12 +647,13 @@ class ProofForABus(unittest.TestCase):
         self.bus = Bus(self.roots, spawn=support.inline_spawn, start="t",
                        codex_runtime=lambda: False)
         self.link = support.FakeLink(ref="root-1")
+        self.link.proof_origin = ORIGIN
         self.link.proof = "q" * 43
         self.bus.state("root-1").link = self.link
 
     def test_the_open_links_proof(self):
-        self.assertEqual(self.bus.proof_for("root-1"), "q" * 43)
-        self.assertEqual(self.bus.proof_for("rot"), "q" * 43)  # a rotated session of the same root
+        self.assertEqual(self.bus.proof_for("root-1"), (ORIGIN, "q" * 43))
+        self.assertEqual(self.bus.proof_for("rot"), (ORIGIN, "q" * 43))  # a rotated session of the same root
 
     def test_none_for_a_subagent_an_unknown_session_or_no_session(self):
         for sid in ("kid", "nobody", "", None):

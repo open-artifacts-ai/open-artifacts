@@ -42,6 +42,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
+import type { AgentAttr } from "../services/agent-usage.js";
 import {
   decodeCursor,
   encodeCursor,
@@ -750,6 +751,22 @@ const LAPSE_TOKENS = `delete from tokens where user_id in (select users.id from 
 const LAPSE_USERS = `update users set status = 'removed', guest_lapsed = 1, status_changed_at = ?3,
   session_epoch = session_epoch + 1 where ${LAPSING}`;
 
+/**
+ * Guest-lapse statements for a folder soft-trashed at `deletedAt` (used by
+ * `trashFolder` and `mergeFolder` so a guest whose last live grant was on the
+ * trashed/merged folder is lapsed atomically inside the same D1 batch).
+ */
+export function guestLapseStmts(
+  env: Env,
+  folderId: string,
+  deletedAt: number,
+  actorId: string | null,
+): D1PreparedStatement[] {
+  return [LAPSE_CAPTURE, LAPSE_AUDIT, LAPSE_TOKENS, LAPSE_USERS].map((sql) =>
+    env.DB.prepare(sql).bind(folderId, deletedAt, deletedAt, actorId, 0),
+  );
+}
+
 // ---------------------------------------------------------------- restore
 
 /**
@@ -825,7 +842,20 @@ export async function restoreFolder(
     out = await env.DB.batch([
       prep(
         env,
-        q`update artifacts set deleted_at = null, deleted_via = null, updated_at = ${now}
+        q`update artifacts set
+            deleted_at = null,
+            deleted_via = null,
+            updated_at = ${now},
+            slug = case
+              when slug is not null and exists (
+                select 1 from artifacts live
+                where live.owner_id = artifacts.owner_id
+                  and live.slug = artifacts.slug
+                  and live.deleted_at is null
+                  and live.id <> artifacts.id
+              ) then null
+              else slug
+            end
           where deleted_via = ${id} and deleted_at = ${T} and space_id = ${S} and ${eligible}`,
       ),
       prep(
@@ -1076,6 +1106,20 @@ export async function createSealedFolder(
   return (await readFolder(env, id)) as FolderRow;
 }
 
+/** The live sealed root (the one top-level Memory folder of their space), or null. */
+export function sealedRoot(
+  env: Env,
+  spaceId: string,
+): Promise<FolderRow | null> {
+  // page-read-ok: not-page-data one folder row of the owner's own space (the Memory root); names nothing of a page
+  return env.DB.prepare(
+    `select ${COLS} from folders where space_id = ? and ${sealedKindRaw("folders")}
+       and parent_id is null and deleted_at is null`,
+  )
+    .bind(spaceId)
+    .first<FolderRow>();
+}
+
 function findSibling(
   env: Env,
   spaceId: string,
@@ -1102,6 +1146,8 @@ export async function createSealedPage(
   folderId: string,
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
+  /** The agent that makes the page (save_memory), so the version carries it. */
+  opts?: { agent?: AgentAttr | null },
 ): Promise<PublishResult> {
   // A guest has no Memory: the same 404 any non-member gets.
   if (isGuestRole(owner.role)) throw notFound();
@@ -1114,7 +1160,7 @@ export async function createSealedPage(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,
-    null,
+    opts?.agent ?? null,
     ctx,
     "create",
     { noCreator: true, sealedFolderId: folderId },

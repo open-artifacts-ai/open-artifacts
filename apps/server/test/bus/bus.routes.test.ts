@@ -926,9 +926,9 @@ describe("a machine token is bus-only", () => {
     }
   });
 
-  it("is 401 at /mcp", async () => {
+  it("authenticates /mcp while live and is 401 when bus is off (#3995)", async () => {
     const m = await machine("mcp", alice.userId);
-    const r = await workerFetch(
+    const req = () =>
       new Request("http://app.localhost/mcp", {
         method: "POST",
         headers: {
@@ -937,9 +937,11 @@ describe("a machine token is bus-only", () => {
           accept: "application/json, text/event-stream",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-      }),
-    );
-    expect(r.status).toBe(401);
+      });
+    expect((await workerFetch(req())).status).toBe(200);
+    expect(
+      (await workerFetch(req(), { ...env, BUS_HUB: undefined })).status,
+    ).toBe(401);
   });
 });
 

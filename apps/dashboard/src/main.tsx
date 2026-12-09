@@ -1,3 +1,4 @@
+import "./zod-config";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
@@ -968,6 +969,12 @@ async function startMocks() {
       params.get("mock") === "deciders" ||
       params.get("matrix") === "1" ||
       params.get("deciders") === "1",
+    commentPass:
+      params.get("mock") === "pass-on"
+        ? params.has("overflow")
+          ? "overflow"
+          : "short"
+        : undefined,
     commentMatrix: params.get("matrix") === "1",
     commentBarsAs: params.get("barsas") ?? undefined,
     // &signoff=waiting (#3798): also the "everyone signs off: waiting" card.
@@ -1215,7 +1222,7 @@ async function startMocks() {
   if (params.get("viewers") === "1")
     extra.unshift(
       ...(await import("./mockViewers")).viewersHandlers([
-        ...pics,
+        ...extra,
         ...mainHandlers,
       ]),
     );

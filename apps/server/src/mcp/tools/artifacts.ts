@@ -7,6 +7,7 @@ import {
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
+import { capOfCaller } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -38,6 +39,7 @@ import {
   makeFolder,
   renameFolder,
   restoreFolder,
+  suggestFolders,
   trashFolder,
 } from "../../services/folders.js";
 import {
@@ -45,6 +47,10 @@ import {
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+} from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -80,6 +86,13 @@ const foldersOffResult = (): CallToolResult => ({
   isError: true,
   content: [
     { type: "text", text: "Folders are not enabled on this instance." },
+  ],
+});
+/** #3996: what download_pdf answers while the install has artifacts.pdf_export off. */
+const pdfExportOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "PDF export is not enabled on this instance." },
   ],
 });
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
@@ -148,7 +161,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     (input) =>
       guard(async () => {
         if (
-          input.folderId !== undefined &&
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
           !(await isFoldersEnabled(t.env, t.caller, t.exec))
         )
           return foldersOffResult();
@@ -272,7 +287,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           artifact,
           v,
           path,
-          contentViewer(env, user.id, t.sessionEpoch),
+          contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
       const what =
@@ -304,9 +319,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           return foldersOffResult();
         const explicit = input.limit !== undefined;
         const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
-        const opts = explicit
-          ? undefined
-          : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES };
+        const opts = {
+          ...(explicit ? {} : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }),
+          excludeMemory: true,
+        };
         // #1499: one folder's direct children, folders then pages.
         if (input.folderId !== undefined) {
           const kids = await listFolderChildren(
@@ -365,7 +381,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          { ...input, maxBytes: explicit ? undefined : searchBudget },
+          {
+            ...input,
+            maxBytes: explicit ? undefined : searchBudget,
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
@@ -398,7 +418,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
         return foldersOffResult();
       // One snapshot answers the folder and its children (read once).
-      const read = await openFolderRead(env, caller, input.id);
+      const read = await openFolderRead(env, caller, input.id, {
+        excludeMemory: true,
+      });
       const detail = folderDetail(read);
       const kids = await listFolderChildren(
         env,
@@ -410,6 +432,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         },
         {
           read,
+          excludeMemory: true,
           ...(input.limit === undefined
             ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
             : {}),
@@ -455,6 +478,24 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           return foldersOffResult();
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
         return ok(`Restored folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool(
+    "suggest_folder",
+    toolConfig("suggest_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await suggestFolders(env, caller, input);
+        const top = r.suggestions[0];
+        const summary = top
+          ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`
+          : r.suggestedNewName
+            ? `No existing folder matched; suggested new folder name: "${r.suggestedNewName}"`
+            : "No folder suggestions found";
+        return ok(summary, r);
       }),
   );
 
@@ -611,5 +652,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),
+  );
+
+  server.registerTool("download_pdf", toolConfig("download_pdf", sp), (input) =>
+    guard(async () => {
+      if (!(await isPdfExportEnabled(env, caller, t.exec)))
+        return pdfExportOffResult();
+      const r = await mintPdfExport(env, caller, input, t.sessionEpoch);
+      return ok(
+        `PDF export link for ${r.artifactId} v${r.version} (${r.format}${r.landscape ? ", landscape" : ""}), valid until ${r.expiresAt}: ${r.url}`,
+        r,
+      );
+    }),
   );
 }

@@ -1,6 +1,4 @@
 /// <reference types="node" />
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { R } from "@oa/shared";
 import type { Locator, Page } from "@playwright/test";
@@ -87,63 +85,25 @@ async function openLibrary(page: Page, path: string) {
   await expect(page.locator("[data-member-slot]")).toHaveCount(0);
 }
 
-/**
- * Holds the member's onboarding BODY until `release()`, after the browser has
- * seen the status and headers: the request goes to a tiny local server that
- * asks the real one, writes status and headers at once (flushed), and ends the
- * body only when the test lets it. `reached` resolves once the headers are out.
- * (route.fulfill sends headers and body together, so it cannot do this.)
- */
+/** Let the browser receive the real same-origin response, but hold the SPA's
+ * JSON read until the test releases it. A different-port proxy violates CSP. */
 async function holdOnboarding(page: Page) {
-  let release: () => void = () => {};
-  const gate = new Promise<void>((r) => {
-    release = r;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  let reached: () => void = () => {};
-  const headersSent = new Promise<void>((r) => {
-    reached = r;
-  });
-  const server = createServer(async (req, res) => {
-    const forwarded: Record<string, string> = {};
-    for (const k of ["x-oa-request", "accept"])
-      if (typeof req.headers[k] === "string")
-        forwarded[k] = req.headers[k] as string;
-    // The browser sends no cookie to another host: the route carried it here.
-    const cookie = req.headers["x-forward-cookie"];
-    if (typeof cookie === "string") forwarded.cookie = cookie;
-    const up = await fetch(`${APP}${R.onboarding}`, { headers: forwarded });
-    const body = await up.text();
-    res.writeHead(up.status, {
-      "content-type": up.headers.get("content-type") ?? "application/json",
-      "cache-control": "no-store",
-      "access-control-allow-origin": APP,
-      "access-control-allow-credentials": "true",
-    });
-    res.flushHeaders();
-    reached();
-    await gate;
-    res.end(body);
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address() as AddressInfo;
-  await page.route(
-    (u) => u.pathname === R.onboarding,
-    async (route) => {
-      // The cookie jar, not the request's headers: WebKit's route omits it.
-      const cookie = (await page.context().cookies(APP))
-        .map((c) => `${c.name}=${c.value}`)
-        .join("; ");
-      await route.continue({
-        url: `http://127.0.0.1:${port}${R.onboarding}`,
-        headers: { ...route.request().headers(), "x-forward-cookie": cookie },
-      });
-    },
-  );
-  return {
-    release,
-    reached: headersSent,
-    close: () => new Promise<void>((r) => server.close(() => r())),
-  };
+  await page.exposeFunction("waitForOnboardingBody", () => gate);
+  await page.addInitScript((path) => {
+    const readJson = Response.prototype.json;
+    Response.prototype.json = async function () {
+      if (this.url && new URL(this.url).pathname === path)
+        await (
+          window as unknown as { waitForOnboardingBody(): Promise<void> }
+        ).waitForOnboardingBody();
+      return readJson.call(this);
+    };
+  }, R.onboarding);
+  return release;
 }
 
 /**
@@ -216,7 +176,7 @@ test("a thumbnail click after a late onboarding answer still opens the detail", 
   await page.addInitScript((id) => {
     localStorage.setItem(`oa.onboarding.no-card.${id}`, "1");
   }, me.user.id);
-  const held = await holdOnboarding(page);
+  const release = await holdOnboarding(page);
   try {
     const headersSeen = page.waitForResponse(
       (r) =>
@@ -241,12 +201,11 @@ test("a thumbnail click after a late onboarding answer still opens the detail", 
     // still waiting: the page is not settled there.
     await expect(page.locator("section[data-member]")).toHaveCount(0);
     expect(resolved).toBe(false);
-    held.release();
+    release();
     await opened;
   } finally {
-    // On a failure too: let the body go and close the proxy.
-    held.release();
-    await held.close();
+    // Release a pending read even if an assertion fails.
+    release();
   }
   const thumb = page
     .locator("article.lib-card")

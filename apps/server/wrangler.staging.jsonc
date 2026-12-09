@@ -47,7 +47,9 @@
           // #1315: bound one release after its v4 tag (0.109.0); /bus serves.
           { "name": "BUS_HUB", "class_name": "BusHub" },
           // #1100: bound one release after the class shipped unbound (tag v5).
-          { "name": "DOC_ROOM", "class_name": "DocRoom" }
+          { "name": "DOC_ROOM", "class_name": "DocRoom" },
+          // #3998: live telemetry streams DO, gated behind Quonfig artifacts.streams (tag v6).
+          { "name": "STREAM_HUB", "class_name": "StreamHub" }
         ]
       },
       "migrations": [
@@ -59,7 +61,9 @@
         // #1291: the class shipped unbound (0.109.0) one release before #1315 bound BUS_HUB.
         { "tag": "v4", "new_sqlite_classes": ["BusHub"] },
         // #1100: the class ships unbound one release before the doc route binds DOC_ROOM.
-        { "tag": "v5", "new_sqlite_classes": ["DocRoom"] }
+        { "tag": "v5", "new_sqlite_classes": ["DocRoom"] },
+        // #1315: v0.372.3 shipped StreamHub unbound before STREAM_HUB was restored.
+        { "tag": "v6", "new_sqlite_classes": ["StreamHub"] }
       ],
       // Browser Run (server-side thumbnails). Workers edit suffices to deploy.
       "browser": { "binding": "BROWSER" },
@@ -67,6 +71,16 @@
       // Email Sending (team invites) from the onboarded mail.open-artifacts.com;
       // EMAIL_FROM below must stay on that domain.
       "send_email": [{ "name": "EMAIL" }],
+      // Recall by meaning (#3885): Workers AI embeddings and the staging
+      // recall index (256 dimensions, cosine, six filter fields). The index
+      // must exist before a deploy binds it.
+      "ai": { "binding": "AI" },
+      "vectorize": [
+        {
+          "binding": "RECALL_INDEX",
+          "index_name": "open-artifacts-staging-recall-eg2-256"
+        }
+      ],
       "assets": {
         "binding": "ASSETS",
         "directory": "./dist-assets",

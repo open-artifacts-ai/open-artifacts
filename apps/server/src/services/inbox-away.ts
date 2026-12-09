@@ -5,7 +5,7 @@
 // set-up lines; its read state is one settings row (awayReadKey).
 import type { InboxItem } from "@oa/shared";
 import type { Env } from "../env.js";
-import { awayCount, awayReadKey } from "./inbox-items.js";
+import { awayCount, awayReadKey, type InboxOpts } from "./inbox-items.js";
 import { getPrefs } from "./notification-prefs.js";
 import { instantAt, wall } from "./zone-time.js";
 
@@ -65,6 +65,7 @@ export async function awayItem(
   env: Env,
   caller: Me,
   now = Date.now(),
+  opts?: InboxOpts,
 ): Promise<InboxItem | null> {
   const prefs = await getPrefs(env, caller.user.id);
   const win = awayWindow(prefs.quietHours, prefs.timeZone, now);
@@ -73,7 +74,13 @@ export async function awayItem(
     .bind(awayReadKey(caller.user.id))
     .first<{ value: string }>();
   if (read && Number(read.value) >= win.start) return null;
-  const { count, pages } = await awayCount(env, caller, win.start, win.end);
+  const { count, pages } = await awayCount(
+    env,
+    caller,
+    win.start,
+    win.end,
+    opts,
+  );
   if (count === 0) return null;
   return {
     id: `away:${new Date(win.start).toISOString()}`,

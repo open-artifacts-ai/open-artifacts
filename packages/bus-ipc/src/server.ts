@@ -11,10 +11,12 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
 import {
   AdapterFrame,
+  CancelLaunchRequest,
   type DaemonFrame,
   Habits,
   type HabitsRequest,
   type Hello,
+  type LaunchCanceledReply,
   type LaunchRegisteredReply,
   LinkProofRequest,
   MAX_BODY_BYTES,
@@ -97,6 +99,12 @@ export type ServeOptions = {
   ) =>
     | Omit<LaunchRegisteredReply, "v" | "id" | "type">
     | Promise<Omit<LaunchRegisteredReply, "v" | "id" | "type">>;
+  /** #4110: answers a local `cancel_launch` request without hello. */
+  onCancelLaunch?: (
+    req: CancelLaunchRequest,
+  ) =>
+    | Omit<LaunchCanceledReply, "v" | "id" | "type">
+    | Promise<Omit<LaunchCanceledReply, "v" | "id" | "type">>;
 };
 
 export type ServedDaemon = { close: () => Promise<void>; mode: number };
@@ -378,6 +386,46 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "launch_registered", id, ...r });
+              sock.end();
+            },
+            (e: unknown) =>
+              fail(id, e instanceof Error ? e.message : String(e)),
+          );
+        return;
+      }
+      if (
+        !hello &&
+        opts.onCancelLaunch &&
+        typeof raw === "object" &&
+        raw !== null &&
+        (raw as { type?: unknown }).type === "cancel_launch"
+      ) {
+        answered = true;
+        sock.pause();
+        const parsedCancel = CancelLaunchRequest.safeParse(raw);
+        if (!parsedCancel.success) {
+          const id =
+            typeof (raw as { id?: unknown }).id === "string" &&
+            (raw as { id: string }).id
+              ? (raw as { id: string }).id.slice(0, 64)
+              : "0";
+          send({
+            type: "error",
+            id,
+            code: "bad_frame",
+            message:
+              parsedCancel.error.issues[0]?.message ??
+              "invalid cancel_launch request",
+          });
+          sock.end();
+          return;
+        }
+        const { id } = parsedCancel.data;
+        Promise.resolve()
+          .then(() => opts.onCancelLaunch?.(parsedCancel.data))
+          .then(
+            (r) => {
+              if (r) send({ type: "launch_canceled", id, ...r });
               sock.end();
             },
             (e: unknown) =>

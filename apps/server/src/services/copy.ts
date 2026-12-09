@@ -53,6 +53,7 @@ import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { seedSearchStmt } from "./search.js";
 import { MAX_SHARES } from "./shares.js";
 import { isSlidesEnabled } from "./slides.js";
+import { assignArtifactSlug, isSlugUrlsEnabled } from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
 import { thumbnailType } from "./thumbs.js";
 
@@ -91,6 +92,29 @@ type PictureRow = {
   alt: string | null;
   comment_id: string;
 };
+
+/**
+ * #3998: Streams are scoped to the artifact owner's StreamHub namespace.
+ * Copying an artifact (including shared/public templates) must never bind the
+ * new copy to the copier's own streams.
+ */
+function stripStreamCapabilities(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      "streams" in parsed
+    ) {
+      const { streams: _dropped, ...rest } = parsed;
+      return JSON.stringify(rest);
+    }
+  } catch {
+    // Keep original JSON if malformed.
+  }
+  return raw;
+}
 
 /**
  * Copies `id` into a brand-new artifact owned by `user` as v1.
@@ -375,7 +399,7 @@ export async function copyArtifact(
         visibility,
         asDoc
           ? '{"db":false,"viewer":false,"storage":false}'
-          : orig.capabilities,
+          : stripStreamCapabilities(orig.capabilities),
         orig.dataWriters,
         orig.allowAnonymousWrites,
         orig.comments,
@@ -481,6 +505,10 @@ export async function copyArtifact(
         "conflict",
         "The space changed while copying. Please try again.",
       );
+    }
+
+    if (await isSlugUrlsEnabled(env, who, ctx)) {
+      await assignArtifactSlug(env, user.id, newArtifactId, title);
     }
 
     // Copy comments if requested AND comments are on for the original artifact.

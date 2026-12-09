@@ -177,6 +177,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
   "code",
 ]);
 
+export const isInteractiveAuthMethod = (method: string) =>
+  INTERACTIVE.has(method);
+
 /**
  * Whether the request is a signed-in person in a browser: an interactive
  * cookie session and no Authorization header, so never a PAT, an MCP grant
@@ -186,7 +189,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
 export function interactiveSession(c: Context<AppEnv>): boolean {
   const m = c.get("authMethod");
   return (
-    !!m && INTERACTIVE.has(m) && c.req.header("authorization") === undefined
+    !!m &&
+    isInteractiveAuthMethod(m) &&
+    c.req.header("authorization") === undefined
   );
 }
 
@@ -229,6 +234,7 @@ export type Access = {
   /** The page's folder is sealed (memory): see CanCtx.sealed. */
   sealed: boolean;
   spaceRank: number;
+  allMembersRole: SpaceRole | null;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
 const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
@@ -242,6 +248,18 @@ const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
  */
 export function withAccessCache<T>(fn: () => Promise<T>): Promise<T> {
   return prefetched.run(new Map(), fn);
+}
+
+/**
+ * Whether the policy gate already resolved `artifactId` for this user in this
+ * request, and if so whether its folder is sealed (a sealed page only
+ * resolves for its personal owner). undefined: not resolved, ask D1.
+ */
+export function resolvedSealed(
+  userId: string,
+  artifactId: string,
+): boolean | undefined {
+  return prefetched.getStore()?.get(`seen|${userId}|${artifactId}`)?.sealed;
 }
 
 async function loadAccess(
@@ -283,6 +301,7 @@ export function accessOf(
         commenterPath: row.commenterPath === 1,
         sealed: !!row.sealed,
         spaceRank: row.spaceRank,
+        allMembersRole: (row.allMembersRole as SpaceRole | null) ?? null,
       }
     : null;
 }
@@ -482,6 +501,13 @@ export function firstThumbnailEligible(
 export const capOfCaller = (c: Caller): CapReason | null =>
   c.kind === "user" ? (c.cap ?? null) : null;
 
+/** Internal agent names are visible only to uncapped team members (#1822). */
+export function canReadAgentNames(c: Caller): boolean {
+  return (
+    c.kind === "user" && isTeamRole(c.user.role) && !capsReads(capOfCaller(c))
+  );
+}
+
 /**
  * Whether `actor` may act on an org owner or admin: members.manageAdmins
  * under the actor's cap (the uncapped owner only, #475). A member without a
@@ -632,7 +658,11 @@ export async function authorize(
   let r: Access | null;
   if (opts.prefetch) {
     r = await loadAccess(env, c, artifactId, opts);
-    prefetched.getStore()?.set(accessKey(c, artifactId, opts), r);
+    const store = prefetched.getStore();
+    store?.set(accessKey(c, artifactId, opts), r);
+    // Never consumed: the memory guard (#1218) reads it after enforce.
+    if (r && c.kind === "user")
+      store?.set(`seen|${c.user.id}|${artifactId}`, r);
   } else r = await accessLevel(env, c, artifactId, opts);
   if (!r) throw new ApiError("not_found", "Not found");
   assertAction(c, r, action, opts.ctx);

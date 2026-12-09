@@ -12,13 +12,13 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   writeFileSync(
     join(root, "wrangler.json"),
     JSON.stringify({
-      name: "slides-0075-rehearsal",
+      name: "slides-0083-rehearsal",
       compatibility_date: "2026-01-01",
       d1_databases: [
         {
           binding: "DB",
           database_name: "rehearsal",
-          database_id: "00000000-0000-0000-0000-000000000075",
+          database_id: "00000000-0000-0000-0000-000000000083",
         },
       ],
     }),
@@ -38,7 +38,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
   };
   try {
     const names = readdirSync(migrations)
-      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0075_slides_format.sql")
+      .filter((n) => /^\d{4}_.*\.sql$/.test(n) && n < "0083_slides_format.sql")
       .sort();
     for (const name of names.filter((n) => n.endsWith(".sql")))
       await apply(readFileSync(join(migrations, name), "utf8"));
@@ -107,7 +107,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
     for (const table of ["artifacts", "versions"])
       for (const row of before[table] ?? []) row.slides = 0;
     await apply(
-      readFileSync(join(migrations, "0075_slides_format.sql"), "utf8"),
+      readFileSync(join(migrations, "0083_slides_format.sql"), "utf8"),
     );
     assert.deepEqual(await snapshot(), before);
     const afterSchema = await query(
@@ -154,7 +154,7 @@ it("preserves the populated latest schema and every FK descendant when adding Sl
       /CHECK constraint/,
     );
     await apply(
-      readFileSync(join(migrations, "0076_presenter_notes.sql"), "utf8"),
+      readFileSync(join(migrations, "0084_presenter_notes.sql"), "utf8"),
     );
     assert.deepEqual(
       await query(
@@ -212,7 +212,7 @@ it("applies the complete clean migration chain and rejects duplicate raw ALTERs"
           return c.name === "presenter_notes" && c.notnull === 0;
         }),
     );
-    for (const name of ["0075_slides_format.sql", "0076_presenter_notes.sql"])
+    for (const name of ["0083_slides_format.sql", "0084_presenter_notes.sql"])
       assert.throws(
         () => db.exec(readFileSync(join(migrations, name), "utf8")),
         /duplicate column name/,

@@ -531,6 +531,40 @@ export const dismissNudge = (now = Date.now()) => {
 };
 
 /**
+ * Extract the artifact id from a same-origin viewer path that renders the
+ * comments UI (`/a/<id>` or `/a/<id>/v/<n>`, never `/full` or `/diff/...`).
+ * Requires a leading `/` and matches `sw.js` strictly.
+ */
+export function artifactIdFromPath(path: string): string | null {
+  if (typeof path !== "string" || path.length > 2048) return null;
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\"))
+    return null;
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) return null;
+  }
+  const clean = safePath(path);
+  if (!clean) return null;
+  const m = /^\/a\/([^/?#]+)(?:\/v\/\d+)?\/?(?:[?#]|$)/.exec(clean);
+  return m ? m[1] : null;
+}
+
+/**
+ * #3999: true when the user is actively viewing `artifactId` in a visible,
+ * focused tab (used to suppress duplicate notification/sound pings).
+ */
+export function isViewingArtifactInFocusedTab(
+  artifactId: string,
+  doc: Pick<Document, "visibilityState" | "hasFocus"> = document,
+  loc: Pick<Location, "pathname"> = window.location,
+): boolean {
+  if (!artifactId) return false;
+  if (doc.visibilityState !== "visible") return false;
+  if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return false;
+  return artifactIdFromPath(loc.pathname) === artifactId;
+}
+
+/**
  * A notification click in another window posts its item's path here; the app
  * opens it if it is a same-origin path (checked again, never trusted).
  */
@@ -540,6 +574,10 @@ export function useNotificationOpen(go: (path: string) => void) {
     if (!pushSupported()) return;
     const on = (e: MessageEvent) => {
       const d = e.data as { oa?: string; href?: unknown } | null;
+      if (d?.oa === "push-suppressed") {
+        void qc.invalidateQueries({ queryKey: ["inbox"] });
+        return;
+      }
       if (d?.oa !== "notification-open") return;
       const path = safePath(typeof d.href === "string" ? d.href : "");
       if (!path) return;

@@ -3,6 +3,7 @@ import { z } from "zod";
 export const ERROR_CODES = [
   "bad_request",
   "unauthorized",
+  "insufficient_scope",
   "csrf",
   "not_found",
   "conflict",
@@ -122,6 +123,11 @@ export const ERROR_CODES = [
   "similar_exists",
   "project_unbound",
   "memory_full",
+  // Server-side PDF export (#3996).
+  "not_configured",
+  // E-signing (#4005).
+  "human_session_required",
+  "esigning_unavailable",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -137,6 +143,8 @@ export type ApiError = z.infer<typeof ApiErrorSchema>;
 export const STATUS_FOR: Record<ErrorCode, number> = {
   bad_request: 400,
   unauthorized: 401,
+  /** A scoped API key (e.g. read-only PAT) attempted an operation outside its allowed scope (#3997). */
+  insufficient_scope: 403,
   csrf: 403,
   not_found: 404,
   conflict: 409,
@@ -317,6 +325,12 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   project_unbound: 400,
   /** Memory (#1218): the scope is at its size cap; merge or forget the items named. */
   memory_full: 409,
+  /** Server-side PDF export (#3996): headless browser rendering is not configured on this instance. */
+  not_configured: 503,
+  /** E-signing (#4005): signing or declining requires an interactive human browser session, never a PAT, OAuth token, or agent. */
+  human_session_required: 403,
+  /** E-signing (#4005): signing keys are not configured for this environment. */
+  esigning_unavailable: 503,
 };
 
 /**

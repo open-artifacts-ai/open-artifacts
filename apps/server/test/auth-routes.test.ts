@@ -241,7 +241,7 @@ describe("direct-mode login routes", () => {
     const set = r.headers
       .getSetCookie()
       .find((c) => c.startsWith(`${SESSION}=`));
-    expect(set).toContain("Max-Age=604800");
+    expect(set).toContain("Max-Age=2592000");
     expect(await readSession(e, cookieVal(r, SESSION))).toMatchObject({
       p: "google",
       t: "a.com",

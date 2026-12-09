@@ -11,7 +11,7 @@ import {
   ROUTE_POLICY,
 } from "./auth/route-policy.js";
 import { readSession, sessionCookieName } from "./auth/session.js";
-import { authProviders } from "./auth/sign-in.js";
+import { authProvidersLive } from "./auth/sign-in.js";
 import { withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeatsAfter, SEAT_ROUTES } from "./billing/seats.js";
@@ -116,6 +116,8 @@ const SESSION_PATHS = [
   // #1346 the reach confirm page, the same.
   "/bus/reach/confirm",
   "/bus/reach/confirm/*",
+  // #3997 Slice 2: slugged artifact URLs authorize before serving or 308.
+  "/:atHandle{@[^/]+}/:slug",
 ] as const;
 
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
@@ -224,11 +226,11 @@ export function createApp(
   app.get(SKILL_PART_PATH, serveSkillPart);
   app.get(UPGRADE_PATH, serveUpgrade);
   app.get(LLMS_PATH, serveLlms);
-  // Public sign-in offering (#359 AuthProviders): config only, before the
-  // /auth/* session middleware, so it never touches D1.
-  app.get(AUTH.providers, (c) => {
+  // Public sign-in offering (#359 AuthProviders): config only when no
+  // link-only provider is configured; otherwise reads per-instance settings.
+  app.get(AUTH.providers, async (c) => {
     c.header("cache-control", "no-store");
-    return c.json(authProviders(c.env));
+    return c.json(await authProvidersLive(c.env));
   });
   // Ordering: GET (and HEAD, which Hono routes to GET handlers) match above
   // first; app.all only catches the remaining methods.
@@ -263,7 +265,7 @@ export function createApp(
     const text = TEXT_FILE.test(path);
     if (text && !bundle) return textNotFound();
     // PUBLIC_HOME: a signed-out visitor at exactly "/" goes to a public
-    // artifact. Signed in = a valid session cookie (HMAC only, no D1).
+    // artifact. Signed in = a valid session cookie (including the revocation check).
     if (
       c.env.PUBLIC_HOME &&
       new URL(c.req.url).pathname === "/" &&

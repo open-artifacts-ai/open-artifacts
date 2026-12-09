@@ -5,6 +5,7 @@ import { withBrokerProps } from "./auth/broker-transport.js";
 import { withCred } from "./auth/cred.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
+import { touchMachine, verifyMachineToken } from "./bus/machine-auth.js";
 import { RELEASE_LAG_HUB, releaseOf } from "./bus/updates.js";
 import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
@@ -18,6 +19,7 @@ import {
   createServer,
   mcpHandler,
   mcpUnauthorized,
+  refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
@@ -34,6 +36,7 @@ export type { Env } from "./env.js";
 export { validateHostedEnv } from "./hosted-env.js";
 export { ArtifactRuntime } from "./runtime/do.js";
 export { UserPresence } from "./runtime/presence.js";
+export { StreamHub } from "./streams/hub.js";
 
 // #1317: server notices go to the member's BusHub (a member without a bus drops them).
 installDelivery(hubNoticeDelivery);
@@ -92,6 +95,7 @@ export function isSiteHost(env: Env, hostname: string): boolean {
 }
 
 const PAT_BEARER = /^\s*Bearer\s+(oa_pat_\S*)\s*$/i;
+const MACHINE_BEARER = /^\s*Bearer\s+(oa_machine_\S*)\s*$/i;
 
 /** /mcp with `Authorization: Bearer oa_pat_…`: the token's user, attributed to its label. */
 function mcpWithPat(
@@ -119,6 +123,12 @@ async function mcpWithPatUnguarded(
     return mcpUnauthorized(env, "Only members can connect agents");
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
+  // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
+  // 403 insufficient_scope (enforced unconditionally, even when the flag is off).
+  if (pat.scope === "read") {
+    const refused = await refuseReadOnlyMcpCall(capped);
+    if (refused) return refused;
+  }
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
   const verdict = await reportLink(env, user.id, `token:${pat.tokenId}`, link);
   const agent: AgentAttr = {
@@ -134,11 +144,90 @@ async function mcpWithPatUnguarded(
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+      createServer({
+        env,
+        user,
+        sessionEpoch,
+        agent,
+        exec: ctx,
+        tokenScope: pat.scope,
+      }),
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
-      authInfo: { token: "", clientId: `pat:${pat.tokenId}`, scopes: [] },
+      authInfo: {
+        token: "",
+        clientId: `pat:${pat.tokenId}`,
+        scopes: [pat.scope],
+      },
+    }),
+  );
+}
+
+/**
+ * /mcp with `Authorization: Bearer oa_machine_…` (#3995): the machine's user,
+ * attributed to its machine label. Revoking the machine in Settings > Machines
+ * immediately invalidates this token on the very next request.
+ */
+function mcpWithMachine(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  token: string,
+): Promise<Response> {
+  return guardMcpEntry(req, () =>
+    mcpWithMachineUnguarded(req, env, ctx, token),
+  );
+}
+
+async function mcpWithMachineUnguarded(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  token: string,
+): Promise<Response> {
+  if (!busOn(env)) return mcpUnauthorized(env);
+  const machine = await verifyMachineToken(env, token);
+  const row = machine ? await getUserWithEpoch(env, machine.userId) : null;
+  if (!machine || !row) return mcpUnauthorized(env);
+  const { user, sessionEpoch } = row;
+  if (!canConnect(user))
+    return mcpUnauthorized(env, "Only members can connect agents");
+  if (!(await touchMachine(env, machine, ctx))) return mcpUnauthorized(env);
+  const capped = await capMcpBody(req, env);
+  if (capped instanceof Response) return capped;
+  const link = await linkOrUnlinked(env, user.id, capped, ctx);
+  // #3995: scope must-link per (machine, harness kind) so one linked interactive
+  // harness enforces linking across daemon restarts without locking out
+  // separate unlinked harnesses or headless callers sharing `oa_machine_...`.
+  // Any explicitly presented proof that fails verification always fails closed
+  // on writes (even on a never-linked machine).
+  const harnessKind = link.identity?.kind ?? link.linkKind;
+  const verdict = harnessKind
+    ? await reportLink(
+        env,
+        user.id,
+        `machine:${machine.id}:${harnessKind}`,
+        link,
+      )
+    : "never";
+  const forgedOrInvalidProof =
+    link.proofAttempted === true && link.identity === undefined;
+  const agent: AgentAttr = {
+    name: machine.label,
+    version: null,
+    via: { kind: "machine", id: machine.id },
+    ...(link.late ? { [lateVersion]: link.late } : {}),
+    ...(link.identity ? { identity: link.identity } : {}),
+    ...(!link.identity && link.why ? { unlinked: link.why } : {}),
+    ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
+    ...(verdict === "unknown" ? { linkUnknown: true } : {}),
+  };
+  return withCred({ kind: "machine", id: machine.id }, () =>
+    mcpHandler(env, () =>
+      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+    ).fetch(link.req, {
+      authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
   );
 }
@@ -208,14 +297,16 @@ async function serve(
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
   observeRunningRelease(env, ctx);
-  const pat =
-    url.pathname === MCP_PATH
-      ? PAT_BEARER.exec(req.headers.get("authorization") ?? "")
-      : null;
-  // PATs at /mcp; everything else through the OAuth provider: OAuth bearer
-  // at /mcp, its token/register/metadata endpoints, then the app.
+  const authHeader = req.headers.get("authorization") ?? "";
+  const pat = url.pathname === MCP_PATH ? PAT_BEARER.exec(authHeader) : null;
+  const machine =
+    !pat && url.pathname === MCP_PATH ? MACHINE_BEARER.exec(authHeader) : null;
+  // PATs and machine tokens at /mcp; everything else through the OAuth provider:
+  // OAuth bearer at /mcp, its token/register/metadata endpoints, then the app.
   const res = pat?.[1]
     ? await mcpWithPat(req, env, ctx, pat[1])
-    : await serveAppHost(req, env, ctx, app);
+    : machine?.[1]
+      ? await mcpWithMachine(req, env, ctx, machine[1])
+      : await serveAppHost(req, env, ctx, app);
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

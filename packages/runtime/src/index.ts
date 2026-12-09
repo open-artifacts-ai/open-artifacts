@@ -7,6 +7,7 @@ import {
   onPrintShortcut,
   type Page,
   type ShellToArtifact,
+  type StreamFrame,
 } from "@oa/shared";
 import {
   type Bridge,
@@ -23,7 +24,8 @@ export { RuntimeError, type RuntimeErrorCode } from "./bridge.js";
 
 export type Theme = "light" | "dark";
 export type Viewer = { email: string; name: string | null };
-export type { OnboardingProgress };
+export type { OnboardingProgress, StreamFrame };
+export type StreamStatus = "connected" | "offline";
 /**
  * A subscribe() delivery. `resync: true` (with empty docs/deleted) means the
  * live connection was re-established and changes may have been missed:
@@ -85,6 +87,23 @@ export interface OpenArtifacts {
   };
   theme: Theme;
   onTheme(cb: (t: Theme) => void): () => void;
+  /**
+   * Subscribe to a live telemetry stream declared in `capabilities.streams` (#3998).
+   * Host-mediated over the viewer bridge; inherits artifact viewer auth.
+   */
+  stream(
+    name: string,
+    onFrame: (frame: StreamFrame) => void,
+    opts?: { onStatus?: (status: StreamStatus) => void; onReady?: () => void },
+  ): () => void;
+  /**
+   * Send an allowlisted action ID back to the connected stream producer (#3998).
+   * Server-verified editors/owners only (never viewers or anonymous).
+   */
+  streamAction(
+    name: string,
+    payload: { action: string },
+  ): Promise<{ ok: true }>;
 }
 
 declare global {
@@ -253,6 +272,14 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   /** One subscription ack per collection; every subscriber chains on it. */
   const ackReady = new Map<string, Promise<unknown>>();
   const queues = new Map<string, Promise<void>>();
+  const streamSubs = new Map<
+    string,
+    Set<{
+      onFrame: (frame: StreamFrame) => void;
+      onStatus?: (status: StreamStatus) => void;
+    }>
+  >();
+  const streamAckReady = new Map<string, Promise<unknown>>();
   let welcomed: () => void = () => {};
   const ready = new Promise<void>((r) => {
     welcomed = r;
@@ -394,6 +421,26 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     else if (m.type === "thumb.request") {
       if (kind === "html") void snapshot();
     } else if (m.type === "event") {
+      if (m.event === "stream.frame") {
+        for (const sub of [...(streamSubs.get(m.name) ?? [])]) {
+          try {
+            sub.onFrame(m.frame);
+          } catch (err) {
+            console.error(err);
+          }
+        }
+        return;
+      }
+      if (m.event === "stream.status") {
+        for (const sub of [...(streamSubs.get(m.name) ?? [])]) {
+          try {
+            sub.onStatus?.(m.status);
+          } catch (err) {
+            console.error(err);
+          }
+        }
+        return;
+      }
       if (!subs.has(m.collection)) return;
       const prev = queues.get(m.collection) ?? Promise.resolve();
       // Queued behind pending deliveries so a resync is never overtaken by older changes.
@@ -547,6 +594,47 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
         themeCbs.delete(cb);
       };
     },
+    stream(name, onFrame, streamOpts) {
+      let set = streamSubs.get(name);
+      if (!set) {
+        set = new Set();
+        streamSubs.set(name, set);
+        const mine = set;
+        const ack = bridge.call("stream.subscribe", { name });
+        streamAckReady.set(name, ack);
+        void ack.catch((e) => {
+          if (streamSubs.get(name) === mine) streamSubs.delete(name);
+          if (streamAckReady.get(name) === ack) streamAckReady.delete(name);
+          ignore(e);
+        });
+      }
+      const entry = { onFrame, onStatus: streamOpts?.onStatus };
+      set.add(entry);
+      const own = set;
+      let live = true;
+      void streamAckReady.get(name)?.then(
+        () => {
+          if (!live) return;
+          try {
+            streamOpts?.onReady?.();
+          } catch (e) {
+            ignore(e);
+          }
+        },
+        () => {},
+      );
+      return () => {
+        live = false;
+        if (!own.delete(entry) || own.size > 0 || streamSubs.get(name) !== own)
+          return;
+        streamSubs.delete(name);
+        streamAckReady.delete(name);
+        bridge.call("stream.unsubscribe", { name }).catch(ignore);
+      };
+    },
+    streamAction(name, payload) {
+      return bridge.call("stream.action", { name, action: payload.action });
+    },
   };
 
   if (!bridge.raw) document.addEventListener("click", onClick, true);
@@ -612,7 +700,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       )
       .catch(() => {});
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
-  if (!bridge.raw && kind === "html")
+  if (!bridge.raw && (kind === "html" || kind === "markdown"))
     void loadSchemas()
       .then((s) => s.createAskSlots?.(bridge, opts.signal))
       .catch(() => {});

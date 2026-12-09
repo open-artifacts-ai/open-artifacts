@@ -356,7 +356,7 @@ class Bus:
         link = root.link if root is not None and not root.stopped else None
         if link is None or link.closed:
             return None
-        return link.proof
+        return (link.proof_origin, link.proof) if link.proof else None
 
     # --- Delivery.
 

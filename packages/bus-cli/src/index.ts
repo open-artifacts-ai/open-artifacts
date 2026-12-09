@@ -1,7 +1,15 @@
 import { parseArgs } from "node:util";
 import { BUS_CMD } from "@oa/bus-protocol";
+import { parseSshTargets } from "./commands/ssh-install.ts";
 
-export type Harness = "claude" | "opencode" | "codex" | "pi" | "antigravity";
+export type Harness =
+  | "claude"
+  | "opencode"
+  | "codex"
+  | "pi"
+  | "antigravity"
+  | "freehand"
+  | "t3code";
 export type Command = (
   | {
       cmd: "install";
@@ -13,6 +21,7 @@ export type Command = (
       alongside: boolean;
       habits?: "yes" | "no" | "show";
       menubar?: boolean;
+      ssh?: string[];
       json?: boolean;
     }
   | { cmd: "login"; hub?: string; noOpen: boolean }
@@ -27,10 +36,12 @@ export type Command = (
     }
   | { cmd: "daemon"; hub?: string; home?: string }
   | { cmd: "mcp"; harness: Harness }
+  | { cmd: "mcp-artifacts"; hub?: string }
   | { cmd: "rules"; sub: "codex-hook" }
   | { cmd: "mcp-proof"; tokenFile?: string; instance?: string }
   | { cmd: "agy-call" }
   | { cmd: "agy-hello" }
+  | { cmd: "freehand-hello" }
   | { cmd: "agy-watch" }
   | { cmd: "waiting-hook" }
   | {
@@ -96,10 +107,12 @@ const COMMANDS = new Set([
   "skill",
   "daemon",
   "mcp",
+  "mcp-artifacts",
   "rules",
   "mcp-proof",
   "agy-call",
   "agy-hello",
+  "freehand-hello",
   "agy-watch",
   "waiting-hook",
   "mcp-proxy",
@@ -120,7 +133,15 @@ const COMMANDS = new Set([
   "menubar",
   "version",
 ]);
-const HARNESSES = ["claude", "opencode", "codex", "pi", "antigravity"];
+const HARNESSES = [
+  "claude",
+  "opencode",
+  "codex",
+  "pi",
+  "antigravity",
+  "freehand",
+  "t3code",
+];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
 const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> <dir>, or link list`;
 const LEADS_USAGE = `usage: ${BUS_CMD} leads check [name]`;
@@ -144,6 +165,7 @@ const FLAGS: Record<string, string[]> = {
     "show-habits",
     "menubar",
     "no-menubar",
+    "ssh",
     "json",
   ],
   login: ["instance", "no-open"],
@@ -153,6 +175,8 @@ const FLAGS: Record<string, string[]> = {
   status: ["agents", "messages", "instances", "links", "json"],
   daemon: ["instance"],
   uninstall: ["purge"],
+  mcp: ["instance"],
+  "mcp-artifacts": ["instance"],
   "mcp-proof": ["token-file", "instance"],
   "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
@@ -182,6 +206,7 @@ export function parse(argv: string[]): Command {
       app: { type: "string" },
       dir: { type: "string" },
       message: { type: "string" },
+      ssh: { type: "string" },
       home: { type: "string" },
       "token-file": { type: "string" },
       "token-env": { type: "string" },
@@ -227,7 +252,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -300,6 +325,7 @@ export function parse(argv: string[]): Command {
     "app",
     "dir",
     "message",
+    "ssh",
   ] as const)
     if (values[name] === "") throw new Error(`--${name} needs a value`);
   // A flag the command ignores would run it on something the user did not mean.
@@ -367,6 +393,7 @@ type Values = {
   app?: string;
   dir?: string;
   message?: string;
+  ssh?: string;
   home?: string;
   "token-file"?: string;
   "no-open": boolean;
@@ -419,14 +446,28 @@ function route(cmd: string, values: Values, positionals: string[]) {
       return { cmd, hub: values.instance };
     case "agy-call":
     case "agy-hello":
+    case "freehand-hello":
     case "agy-watch":
     case "waiting-hook":
       return { cmd };
+    case "mcp-artifacts":
+      return {
+        cmd,
+        ...(values.instance ? { hub: values.instance } : {}),
+      };
     case "mcp": {
       const harness = positionals[0] ?? "";
+      if (harness === "open-artifacts") {
+        return {
+          cmd: "mcp-artifacts" as const,
+          ...(values.instance ? { hub: values.instance } : {}),
+        };
+      }
+      if (values.instance !== undefined)
+        throw new Error("--instance only applies to oa-bus mcp open-artifacts");
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
         );
       return { cmd, harness: harness as Harness };
     }
@@ -489,6 +530,9 @@ function route(cmd: string, values: Values, positionals: string[]) {
         alongside: values.alongside,
         ...habitsMode(values),
         ...menubarFlag(values),
+        ...(values.ssh !== undefined
+          ? { ssh: parseSshTargets(values.ssh) }
+          : {}),
         ...(values.json ? { json: true } : {}),
       };
     case "status":

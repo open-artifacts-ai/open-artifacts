@@ -1,7 +1,10 @@
 import {
   ANON_ID_HEADER,
   type ArtifactSummary,
+  ASK_SLOT_WHEEL_MAX,
   LIMITS,
+  PROTOCOL_ASK_SLOT_WHEEL,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_VERSION,
   R,
   ShellToArtifactSchema,
@@ -194,7 +197,7 @@ describe("hello / welcome", () => {
     send({ oa: 1, type: "hello", protocol: PROTOCOL_VERSION, kind: "html" });
     const types = post.mock.calls.map((c) => c[0].type);
     expect(types.slice(0, 2)).toEqual(["welcome", "shell.protocol"]);
-    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_VERSION);
+    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_BLOCK_ANCHORS);
   });
 
   it("does not announce to a runtime older than the announcement (#2408)", () => {
@@ -647,6 +650,62 @@ describe("comments (#682)", () => {
     );
   });
 
+  it("strips `blockId` from thread anchors and draft for runtimes older than PROTOCOL_BLOCK_ANCHORS (#3999)", () => {
+    const b = mk();
+    const anchorWithBlockId = {
+      kind: "text" as const,
+      version: 1,
+      exact: "a",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const draftWithBlockId = {
+      kind: "text" as const,
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const threads = [{ id: "t1", anchor: anchorWithBlockId }];
+
+    // Before hello: frameProtocol is 0 -> strip blockId (and omit draft since < 3).
+    b.setComments(threads, undefined, draftWithBlockId);
+    const beforeHello = post.mock.calls.at(-1)?.[0];
+    expect(beforeHello.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(beforeHello).not.toHaveProperty("draft");
+
+    // Older runtime (protocol 11): keeps draft, strips blockId from both thread anchor and draft.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS - 1,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const oldRuntime = post.mock.calls.at(-1)?.[0];
+    expect(oldRuntime.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(oldRuntime.draft).toEqual({
+      kind: "text",
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+    });
+    expect(oldRuntime.draft).not.toHaveProperty("blockId");
+
+    // Current runtime (PROTOCOL_BLOCK_ANCHORS): preserves blockId on both.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const newRuntime = post.mock.calls.at(-1)?.[0];
+    expect(newRuntime.threads[0].anchor.blockId).toBe("oa-b-pricing-p-1");
+    expect(newRuntime.draft.blockId).toBe("oa-b-pricing-p-1");
+  });
+
   it("hands a mark click to the shell, dropping the old rect key (#3048)", () => {
     const o = withCb();
     // An older runtime still sends the mark's box (#2426 A): the shell no
@@ -661,7 +720,7 @@ describe("comments (#682)", () => {
   describe("ask slots (#2426 B, protocol 8)", () => {
     const rect = { x: 1, y: 2, width: 300, height: 40 };
     const slots = [{ key: "launch-day", rect }];
-    const withSlots = () => {
+    const withSlots = (liveAsks = false) => {
       const onAskSlots = vi.fn();
       const b = createBridge({
         iframe,
@@ -672,12 +731,33 @@ describe("comments (#682)", () => {
         theme: "light",
         onPdfText: vi.fn(),
         onThumb: vi.fn(),
+        liveAsks,
         onAskSlots,
       });
       live.push(b);
       return { b, onAskSlots };
     };
 
+    it.each([false, true])(
+      "negotiates live marker reports with phase2=%s",
+      (enabled) => {
+        const { onAskSlots } = withSlots(enabled);
+        const ref = { ...slots[0], kind: "reference", instance: 1 };
+        send({
+          oa: 1,
+          type: "hello",
+          protocol: PROTOCOL_VERSION,
+          kind: "html",
+        });
+        expect(post.mock.calls[1]?.[0].protocol).toBe(
+          enabled ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+        );
+        send({ oa: 1, type: "ask.slots", slots: [ref, ...slots] });
+        expect(onAskSlots).toHaveBeenCalledWith(
+          enabled ? [ref, ...slots] : slots,
+        );
+      },
+    );
     it("takes ask.slots only from a frame that said protocol 8", () => {
       const { onAskSlots } = withSlots();
       send({ oa: 1, type: "hello", protocol: 7, kind: "html" });
@@ -701,6 +781,58 @@ describe("comments (#682)", () => {
         { oa: 1, type: "ask.slotSize", key: "launch-day", h: 120 },
         "*",
       );
+    });
+
+    it("sends only marker identity and bounded wheel input to a supporting runtime", () => {
+      const { b } = withSlots(true);
+      const marker = {
+        key: "gate",
+        kind: "reference" as const,
+        instance: 7,
+        rect,
+      };
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL - 1,
+        kind: "html",
+      });
+      post.mockClear();
+      expect(b.scrollAskSlot(marker, 1, 2, 0)).toBe(false);
+      expect(post).not.toHaveBeenCalled();
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL,
+        kind: "html",
+      });
+      post.mockClear();
+      for (const [x, y, mode] of [
+        [Infinity, 2, 0],
+        [1, NaN, 0],
+        [1, -Infinity, 0],
+        [0, 1, 0.5],
+        [0, 1, 3],
+        [0, 1, NaN],
+      ] as const) {
+        expect(b.scrollAskSlot(marker, x, y, mode)).toBe(false);
+      }
+      expect(post).not.toHaveBeenCalled();
+      for (const deltaMode of [0, 1, 2]) {
+        expect(b.scrollAskSlot(marker, -1e20, 1e20, deltaMode)).toBe(true);
+        expect(post).toHaveBeenLastCalledWith(
+          {
+            oa: 1,
+            type: "ask.slotWheel",
+            key: marker.key,
+            instance: 7,
+            deltaX: -ASK_SLOT_WHEEL_MAX,
+            deltaY: ASK_SLOT_WHEEL_MAX,
+            deltaMode,
+          },
+          "*",
+        );
+      }
     });
 
     it("drops a malformed ask.slots whole: bad key, bad rect, too many, extra field", () => {
@@ -1563,6 +1695,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "print",
         "requestThumbnail",
         "scrollTo",
+        "scrollAskSlot",
         "setAskSlotSize",
         "setArtifact",
         "setComments",

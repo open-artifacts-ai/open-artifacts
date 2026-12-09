@@ -58,9 +58,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
-      "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 1,
-      "TOOL_POLICY [639c459c29de] export const TOOL_POLICY: Readonly<Record<string, Pol...": 7,
-      "ROUTE_POLICY [e83c7772afee] export const ROUTE_POLICY: Readonly<Record<string, Po...": 18,
+      "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
+      "ROUTE_POLICY [6086a5e72e04] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "TOOL_POLICY [4303eadcff1e] export const TOOL_POLICY: Readonly<Record<string, Pol...": 10,
     },
   },
   "billing/caps.ts": {
@@ -222,7 +222,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [c742506c6625] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [b24bd08421d3] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -277,7 +277,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [bad92c74acb6] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [83280ac29d0e] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [1adaacf87d87] for (const t of entry.targets) { let v: unknown; if (...": 1,
       "memoryTargets [30f200b8c094] if (!entry) throw new Error(`memory guard: unclassifi...": 1,
@@ -302,7 +302,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       createServer: 5,
-      enforceToolPolicy: 19,
+      enforceToolPolicy: 18,
       notLinkedRefusal: 2,
       ownReservation: 1,
       withUnlinkedNote: 3,
@@ -318,18 +318,18 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [df5669aa5e18] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [e8ba9a5cc724] return `${header("Import artifacts from past chats")}...': 4,
-      'renderSkillTemplate [8d719a412b70] return `--- name: ${T("name")} description: "Open Art...': 4,
-      "renderSkillTemplate [affc3e695698] export function renderSkillTemplate(spaces = true): s...": 1,
+      'renderSkillTemplate [7696fb638d96] return `--- name: ${T("name")} description: "Open Art...': 3,
+      "renderSkillTemplate [658ad74197ba] export function renderSkillTemplate(spaces = true): s...": 1,
     },
   },
   "mcp/skill.generated.ts": {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [ebb57f218915] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [f5dbf7285f11] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [942397285c54] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [768e9129c6aa] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [2dc969e73da9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [2f4156f9f951] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
@@ -389,11 +389,11 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [b34629480291] for (const r of NO_SPACES_TEXT[name] ?? []) d = d.rep...": 1,
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
-      "NO_SPACES_TEXT [d7c8428c8d92] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
+      "NO_SPACES_TEXT [bbb4dbfbd7db] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
-      'TOOL_DEFS [a946364da52a] export const TOOL_DEFS = [ { name: "publish_artifact"...': 13,
+      'TOOL_DEFS [763e918dac99] export const TOOL_DEFS = [ { name: "publish_artifact"...': 14,
     },
   },
   "mcp/tools/artifacts.ts": {
@@ -1068,13 +1068,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     units: {
       "<imports>": 1,
       backfillUserWords: 4,
-      keywordScore: 2,
-      listUserDecisions: 3,
-      meaningHits: 6,
-      rankedHits: 9,
-      recentKeywordHits: 5,
-      selectHits: 13,
-      wordScope: 6,
     },
   },
   "site/app.ts": {

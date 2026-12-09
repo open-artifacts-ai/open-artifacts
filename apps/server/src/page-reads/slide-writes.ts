@@ -154,7 +154,7 @@ export function allocateVersion(
       ),
     ...(a.versionAudit ? [a.versionAudit] : []),
     clearPreviousSlidesBodyStmt(db, a.id),
-    ...(via ? [countVersionStmt(db, via, a.userId, a.id, a.now)] : []),
+    ...countVersionStmt(db, via, a.userId, a.id, a.now),
   ];
 }
 

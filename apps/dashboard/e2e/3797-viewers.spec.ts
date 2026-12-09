@@ -250,11 +250,11 @@ test.describe("decided card per viewer", () => {
     );
   });
 
-  test("a weigher keeps the who-decides line on a decided card", async ({
+  test("a weigher sees a clean decided card without present-tense who-decides bar", async ({
     page,
   }) => {
     const c = await card(page, U, "Which plan card is shown first?");
-    await expect(c.locator("[data-ask-decider]")).toContainText("decides");
+    await expect(c.locator("[data-ask-decider]")).toHaveCount(0);
     await expect(c.locator("[data-ask-decided-foot]")).toBeVisible();
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
   });
@@ -270,7 +270,7 @@ test.describe("decided card per viewer", () => {
     );
   });
 
-  test("the decider's live pick puts Change in the footer row", async ({
+  test("the decider's live pick puts Change inline in the footer row", async ({
     page,
   }) => {
     const c = await card(page, U, "Which hero image goes on the launch post?");
@@ -280,16 +280,8 @@ test.describe("decided card per viewer", () => {
     await expect(c.locator("[data-ask-answer]")).toHaveCount(0);
     const row = foot.locator("xpath=..");
     await expect(row.getByRole("button", { name: "Change" })).toHaveCount(1);
-    // Change reads as a blue underlined link on its own line under the footer, not plain text.
     const change = row.getByRole("button", { name: "Change" });
     await expect(change).toHaveCSS("text-decoration-line", "underline");
-    const [bar, link] = await Promise.all([
-      foot.boundingBox(),
-      change.boundingBox(),
-    ]);
-    expect(link?.y ?? 0).toBeGreaterThan(
-      (bar?.y ?? 0) + (bar?.height ?? 0) - 1,
-    );
     expect(await change.evaluate((e) => getComputedStyle(e).color)).not.toBe(
       await foot.evaluate((e) => getComputedStyle(e).color),
     );

@@ -37,7 +37,7 @@ function fakeLink(answers: { bound: boolean }) {
       bus_name: "cs-1",
       namespace: "ns",
       global: false,
-      caps: [ADAPTER_CAPS.link],
+      caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
     },
     get state() {
       return state;
@@ -195,6 +195,18 @@ describe("#3593 v1 proof durability", () => {
     expect(s.links[0]?.hashes).toEqual([sha(first as string)]);
     expect(s.links[1]?.hashes).toEqual([sha(first as string)]);
     expect(await s.call()).toBe(first);
+    s.bus().closeAll();
+  });
+
+  it("withholds the previous remote proof when a new connection refuses its origin", async () => {
+    const answers = { bound: true };
+    const s = await setup(answers);
+    await s.bus().ensure(s.root);
+    expect(await s.call()).toBeDefined();
+    answers.bound = false;
+    s.links[0]?.drop();
+    await s.bus().ensure(s.root);
+    expect(await s.call()).toBeUndefined();
     s.bus().closeAll();
   });
 

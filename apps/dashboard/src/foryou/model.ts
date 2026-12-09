@@ -36,6 +36,15 @@ export const canLater = (x: InboxItem) =>
 export const unread = (x: InboxItem) =>
   x.level === "update" && x.readAt === null;
 
+/** Extracts the question body from an ask item's server-formatted text (`"{name} asks: {question}"`). */
+export function askQuestion(x: InboxItem): string {
+  if (x.actor) {
+    const prefix = `${x.actor.name} asks: `;
+    if (x.text.startsWith(prefix)) return x.text.slice(prefix.length);
+  }
+  return x.text;
+}
+
 /** The comment an ask item is about ("ask:<commentId>"). */
 export const askComment = (x: InboxItem) =>
   x.kind === "ask" && x.id.startsWith("ask:") ? x.id.slice(4) : null;

@@ -363,8 +363,9 @@ module and the callback goes.
 Immutable content (a version's files, a picture's bytes) needs no recheck when
 its row is selected under the guard in the same statement.
 
-Known bounds that stay as decided elsewhere: signed content URLs (600 s,
-#3818), the ask-slots cache (5 s, #2536), open sockets (the revoke outbox).
+Signed content URLs recheck viewer access on each private fetch (#3818). The
+ask-slots cache (5 s, #2536) and open sockets (the revoke outbox) retain their
+own bounds.
 
 ## 6. Migration order
 

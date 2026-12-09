@@ -9,6 +9,8 @@ import {
   ListQuerySchema,
   MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
+  PdfExportInputSchema,
+  PdfPageFormatSchema,
   type PublishInput,
   PublishInputSchema,
   R,
@@ -20,6 +22,7 @@ import {
   authorize,
   caller,
   callerOf,
+  capOfCaller,
   interactiveSession,
   requireUser,
 } from "../auth/authz.js";
@@ -33,6 +36,7 @@ import { jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { readPresenterNotes } from "../page-reads/index.js";
+import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -58,6 +62,11 @@ import {
 import { listFolderChildren } from "../services/folder-read.js";
 import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+  renderPdfExport,
+} from "../services/pdf-export.js";
 import { putExtractedText } from "../services/search.js";
 import {
   moveArtifact,
@@ -173,6 +182,7 @@ export function mountArtifacts(app: AppType): void {
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
+    const excludeMemory = !interactiveSession(c);
     // #1499: a folder's direct children, folders then pages. Off (the
     // runtime flag) it is the same 404 as a folder the caller cannot open.
     if (q.data.folderId !== undefined) {
@@ -184,10 +194,11 @@ export function mountArtifacts(app: AppType): void {
           callerOf(user),
           q.data.folderId,
           q.data,
+          { excludeMemory },
         ),
       );
     }
-    return c.json(await list(c.env, callerOf(user), q.data));
+    return c.json(await list(c.env, callerOf(user), q.data, { excludeMemory }));
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -196,7 +207,11 @@ export function mountArtifacts(app: AppType): void {
     const q = TrashQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    return c.json(await listTrash(c.env, callerOf(user), q.data, execCtx(c)));
+    return c.json(
+      await listTrash(c.env, callerOf(user), q.data, execCtx(c), {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
   });
 
   app.get(ARTIFACT, async (c) => {
@@ -305,9 +320,10 @@ export function mountArtifacts(app: AppType): void {
   // with the artifact keeps its version consistent across a publish.
   app.get(`${ARTIFACT}/content-url`, async (c) => {
     const id = idParam(c);
+    const who = caller(c);
     const { artifact: a, sealed } = await authorize(
       c.env,
-      caller(c),
+      who,
       id,
       "content.mint",
     );
@@ -336,8 +352,7 @@ export function mountArtifacts(app: AppType): void {
         expiresAt: null,
         version: v,
       });
-    // Bound to the viewer (every install): the content host re-checks
-    // their status and epoch on every file (P3 T11).
+    // Bind the minting session's read cap as well as the viewer and epoch.
     const { prefix, exp } = await signContent(
       c.env,
       id,
@@ -345,12 +360,103 @@ export function mountArtifacts(app: AppType): void {
       Date.now(),
       LIMITS.signedUrlTtlSec,
       "frame",
-      contentViewer(c.env, c.var.user?.id, c.var.sessionEpoch),
+      contentViewer(
+        c.env,
+        c.var.user?.id,
+        c.var.sessionEpoch,
+        capOfCaller(who),
+      ),
     );
     return c.json({
       url: `${origin}${prefix}__view`,
       expiresAt: new Date(exp * 1000).toISOString(),
       version: v,
+    });
+  });
+
+  // #3996: mint a short-lived (2h) capability-scoped PDF download URL.
+  // Gated behind Quonfig flag `artifacts.pdf_export` (404 when off).
+  app.post(`${ARTIFACT}/pdf`, async (c) => {
+    const who = caller(c);
+    if (!(await isPdfExportEnabled(c.env, who, execCtx(c)))) throw notFound();
+    const id = idParam(c);
+    const buf = await readCapped(c, MAX_PATCH);
+    let raw: unknown = {};
+    if (buf.byteLength > 0) {
+      const text = utf8Decoder.decode(buf).trim();
+      if (text.length > 0) {
+        try {
+          raw = JSON.parse(text);
+        } catch {
+          throw new ApiError("bad_request", "Invalid JSON body");
+        }
+      }
+    }
+    const parsed = PdfExportInputSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    return c.json(
+      await mintPdfExport(
+        c.env,
+        who,
+        { id, ...parsed.data },
+        c.var.sessionEpoch,
+      ),
+    );
+  });
+
+  // #3996: capability-scoped PDF download (no session cookies needed; token
+  // binds id, version, format, landscape, exp, and optional viewer).
+  app.get(`${ARTIFACT}/pdf/download`, async (c) => {
+    const id = idParam(c);
+    const rl = c.env.RL_ANON;
+    if (!rl) {
+      if (c.env.ENVIRONMENT !== "dev")
+        throw new ApiError("storage_unavailable", "Rate limiter unavailable");
+    } else {
+      const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+      const [byIp, byArt] = await Promise.all([
+        rl.limit({ key: `pdf:ip:${ip}` }),
+        rl.limit({ key: `pdf:art:${id}` }),
+      ]);
+      if (!byIp.success || !byArt.success)
+        throw new ApiError(
+          "rate_limited",
+          "Too many PDF exports; try again in a minute",
+        );
+    }
+    const token = c.req.query("token") ?? "";
+    const vRaw = c.req.query("v") ?? "";
+    const formatRaw = c.req.query("format") ?? "Letter";
+    const landscapeRaw = c.req.query("landscape") ?? "0";
+    if (!token || !VERSION_NUM.test(vRaw)) throw notFound();
+    const formatParsed = PdfPageFormatSchema.safeParse(formatRaw);
+    if (!formatParsed.success) throw notFound();
+    if (landscapeRaw !== "0" && landscapeRaw !== "1") throw notFound();
+    const { bytes, filename } = await renderPdfExport(
+      c.env,
+      {
+        id,
+        version: Number(vRaw),
+        format: formatParsed.data,
+        landscape: landscapeRaw === "1",
+        token,
+      },
+      execCtx(c),
+    );
+    const ascii = filename.replace(/[^\x20-\x7e]|["\\%;]/g, "_");
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(bytes.byteLength),
+        "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(filename)}`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
     });
   });
 

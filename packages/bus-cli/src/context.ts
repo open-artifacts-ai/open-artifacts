@@ -12,9 +12,10 @@ import {
   socketDirProblem,
   unsafeSocketDir,
 } from "@oa/bus-adapter-claude-code";
-import { CODEX_APP } from "@oa/bus-daemon";
+import { CODEX_APP, type WatchFn } from "@oa/bus-daemon";
 import {
   DaemonSilentError,
+  type daemonCancelLaunch,
   type daemonRegisterLaunch,
   type daemonRestoreState,
   daemonStatus,
@@ -135,8 +136,11 @@ export type Ctx = Deps & {
   /** #3530: injectable seams for `oa-bus restore` and `oa-bus start`. */
   restoreState?: typeof daemonRestoreState;
   registerLaunch?: typeof daemonRegisterLaunch;
+  cancelLaunch?: typeof daemonCancelLaunch;
   checkSessionAvailable?: (session: SavedSessionInfo) => boolean;
   launchTab?: (spec: TabLaunchSpec) => Promise<TerminalTarget>;
+  /** #3880: injectable fs.watch implementation for `oa-bus doctor` probe tests. */
+  fsWatch?: WatchFn;
 };
 
 /** The package's version, set by the bundler (scripts/bundle.mjs). */

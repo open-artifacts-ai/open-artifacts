@@ -20,15 +20,11 @@ import {
   setAgyEntryText,
 } from "@oa/bus-adapter-mcp-json";
 import { setAgyPageGrants } from "./agy-rule.ts";
+import { isProxy, proxyCommand } from "./machine-proxy.ts";
 
-/**
- * #3393: Antigravity sessions now link directly on the server via
- * `_meta["antigravity.google/conversation_id"]`, so no local proxy is needed.
- * Install adds a direct `{ serverUrl: "<origin>/mcp" }` entry when Antigravity
- * has none for an instance, leaves existing direct HTTP entries (OAuth or PAT)
- * intact, and unwraps any legacy `mcp-proxy --for antigravity` entry left by an
- * earlier bus version back to its direct HTTP entry.
- */
+/** Antigravity supplies the conversation identity in MCP metadata. The
+ * signed-in hub uses the local machine proxy for authentication. Older
+ * installations without a machine credential keep their native HTTP path. */
 
 /** The env variable the removed agy proxy read the entry's token from (kept for upgrade unwrap/restore). */
 export const AGY_TOKEN_ENV = "OA_PAGES_TOKEN";
@@ -38,7 +34,7 @@ const TOKEN_MARK = "{{oa-bus:pages-token}}";
 /** A bearer token as one JSON string holds it without escapes. */
 const PLAIN_TOKEN = /^[A-Za-z0-9._~+/=-]{8,4096}$/;
 
-export type AgyTarget = { origin: string; name?: string };
+export type AgyTarget = { origin: string; name?: string; create?: boolean };
 
 export type AgyEntryIo = {
   /** agy's mcp_config.json. */
@@ -50,6 +46,7 @@ export type AgyEntryIo = {
   writeMoved: (data: string) => void;
   /** OA_BUS_HOME when the bus lives elsewhere. */
   busHome?: string;
+  machine?: { origin: string; busBin: string[] };
 };
 
 type Moved = {
@@ -61,6 +58,7 @@ type Moved = {
   /** Digest of an installer-created entry, to preserve later user edits. */
   createdDigest?: string;
   native?: boolean;
+  proxy?: boolean;
 };
 
 const isRecord = (v: unknown): v is Doc =>
@@ -379,12 +377,7 @@ function planLegacyMigration(
   };
 }
 
-/**
- * Ensures Antigravity has a direct HTTP entry (`serverUrl`) for each target
- * instance: leaves existing direct entries untouched (OAuth or PAT), unwraps
- * any legacy `mcp-proxy --for antigravity` entry of this bus back to direct
- * HTTP, and adds a direct native entry when none exists.
- */
+/** Install the signed-in hub's proxy and retain the original entry for uninstall. */
 export function installAgyEntries(
   io: AgyEntryIo,
   targets: AgyTarget[],
@@ -400,10 +393,94 @@ export function installAgyEntries(
     const doc = parseAgyMcp(text, io.file);
     const entries = servers(doc);
     let hasInstance = false;
+    const machine = io.machine?.origin === t.origin ? io.machine : undefined;
 
     for (const [name, e] of Object.entries(entries)) {
       if (!isRecord(e)) continue;
       const ours = ourAgyEntry(e, t.origin);
+      if (isProxy(e, t.origin)) {
+        hasInstance = true;
+        continue;
+      }
+      if (machine && (ours || isAgyInstanceEntry(e, t.origin))) {
+        hasInstance = true;
+        if (e.disabled === true || (ours && ours.owner !== io.busHome))
+          continue;
+        const prior = keep.find(
+          (m) => m.name === name && m.origin === t.origin,
+        );
+        const current = entryDigest(text, name);
+        if (
+          !ours &&
+          current &&
+          nativeClaim(io, name, current)
+            .owners()
+            .some((owner) => owner !== nativeClaim(io, name, current).mine)
+        )
+          continue;
+        let original = agyEntryText(text, name) ?? null;
+        if (ours) {
+          const args = e.args as unknown[];
+          if (
+            !prior &&
+            !isDeepStrictEqual(
+              [e.command, ...args.slice(0, args.lastIndexOf(PROXY_CMD))],
+              machine.busBin,
+            )
+          )
+            continue;
+          const plan = planLegacyMigration(
+            io,
+            name,
+            e,
+            ours,
+            t,
+            prior,
+            current,
+          );
+          if (plan.kind === "left") {
+            out.notes.push(plan.note);
+            continue;
+          }
+          if (prior)
+            original = plan.keepNative
+              ? null
+              : (plan.raw ?? render(text, name, plan.want));
+        } else if (prior?.native && prior.createdDigest === current)
+          original = null;
+        const want = {
+          ...Object.fromEntries(
+            Object.entries(e).filter(
+              ([k]) =>
+                ![
+                  "type",
+                  "transport",
+                  "oauth",
+                  "serverUrl",
+                  "url",
+                  "headers",
+                  "command",
+                  "args",
+                  "env",
+                ].includes(k),
+            ),
+          ),
+          ...proxyCommand(machine.busBin, t.origin, io.busHome),
+        };
+        const raw = render(text, name, want);
+        text = setAgyEntryText(text, name, raw, want);
+        keep = keep.filter((m) => m.name !== name);
+        keep.push({
+          name,
+          origin: t.origin,
+          original,
+          proxy: true,
+          createdDigest: digest(raw),
+        });
+        if (prior?.native && current) nativeClaim(io, name, current).release();
+        out.changed.push(name);
+        continue;
+      }
       if (ours) {
         hasInstance = true;
         const prior = keep.find(
@@ -469,7 +546,7 @@ export function installAgyEntries(
       }
     }
 
-    if (!hasInstance) {
+    if (!hasInstance && t.create !== false) {
       let url: URL;
       try {
         url = mcpUrl(t.origin);
@@ -483,7 +560,9 @@ export function installAgyEntries(
       let name = base;
       for (let suffix = 2; Object.hasOwn(entries, name); suffix++)
         name = `${base}-${suffix}`;
-      const want = { serverUrl: url.href };
+      const want = machine
+        ? proxyCommand(machine.busBin, t.origin, io.busHome)
+        : { serverUrl: url.href };
       text = insertAgyEntry(text, name, want);
       const body = agyEntryText(text, name) as string;
       keep = keep.filter((m) => m.name !== name);
@@ -493,7 +572,7 @@ export function installAgyEntries(
         ...(t.name ? { instance: t.name } : {}),
         original: null,
         createdDigest: digest(body),
-        native: true,
+        ...(machine ? { proxy: true } : { native: true }),
       });
       out.changed.push(name);
     }
@@ -517,6 +596,7 @@ export function installAgyEntries(
     for (const r of releasedGrants)
       setAgyPageGrants(io.settings, r.name, io.moved, "release", r.digest);
     for (const m of keep) {
+      if (m.proxy && m.original !== null) continue;
       const current = entryDigest(text, m.name);
       setAgyPageGrants(
         io.settings,
@@ -552,6 +632,25 @@ export function restoreAgyEntries(io: AgyEntryIo): {
     const doc = text.trim() === "" ? {} : parseAgyMcp(text, io.file);
     const cur = servers(doc)[m.name];
     const ours = isRecord(cur) ? ourAgyEntry(cur, m.origin) : undefined;
+    if (m.proxy) {
+      if (
+        isRecord(cur) &&
+        isProxy(cur, m.origin) &&
+        entryDigest(text, m.name) === m.createdDigest
+      ) {
+        text =
+          m.original === null
+            ? removeAgyMcp(text, m.name)
+            : setAgyEntryText(
+                text,
+                m.name,
+                m.original,
+                parseAgyMcp(`{"x":${m.original}}`, "kept entry").x,
+              );
+        res.restored.push(m.name);
+      }
+      continue;
+    }
     if (!ours) {
       if (
         m.native &&
@@ -643,6 +742,19 @@ export function agyPagesState(
   for (const t of targets) {
     for (const [name, e] of Object.entries(servers(doc))) {
       if (!isRecord(e)) continue;
+      if (isProxy(e, t.origin)) {
+        if (
+          e.disabled === true ||
+          (isRecord(e.env) ? e.env.OA_BUS_HOME : undefined) !== io.busHome
+        )
+          out.push({
+            state: "left",
+            name,
+            note: `the ${name} proxy is disabled or configured for a different bus home.`,
+          });
+        else out.push({ state: "linked", name, origin: t.origin });
+        continue;
+      }
       const ours = ourAgyEntry(e, t.origin);
       if (ours) {
         const prior = moved.find(
@@ -666,7 +778,7 @@ export function agyPagesState(
       }
       if (!isAgyInstanceEntry(e, t.origin) || e.disabled === true) continue;
       out.push({
-        state: "linked",
+        state: io.machine?.origin === t.origin ? "pending" : "linked",
         name,
         origin: t.origin,
         ...(t.name === undefined ? {} : { instance: t.name }),

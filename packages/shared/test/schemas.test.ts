@@ -408,6 +408,12 @@ describe("fix round 3", () => {
         "comments.ask_cards_v2": false,
         "agents.consolidated_view": false,
         "slides.enabled": false,
+        "auth.readonly_tokens": false,
+        "artifacts.pdf_export": false,
+        "artifacts.streams": false,
+        "asks.phase2": false,
+        "artifacts.slug_urls": false,
+        "artifacts.esigning": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

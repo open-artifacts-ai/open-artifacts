@@ -2,6 +2,8 @@ import {
   type Anchor,
   type AskOption,
   COMMENT_BODY_MAX,
+  COMMENT_REACTION_EMOJIS,
+  type CommentReactionEmoji,
   newId,
 } from "@oa/shared";
 import {
@@ -68,6 +70,12 @@ create table if not exists comment_reply_notices (
 create table if not exists comment_limits (
   id integer primary key check (id = 1), day integer not null, n integer not null
 );
+create table if not exists comment_reactions (
+  comment_id text not null, thread_id text not null, actor_key text not null,
+  actor_name text not null, emoji text not null, created_at text not null,
+  primary key (comment_id, actor_key, emoji)
+);
+create index if not exists comment_reactions_thread_comment on comment_reactions (thread_id, comment_id);
 `;
 
 /**
@@ -96,6 +104,8 @@ export type StoredActor = {
   /** Set only on a directly inserted browser comment; old imports preserved typed. */
   typedHere?: true;
   origin?: "copy";
+  /** #3882: mirror reply written by answerAsk for an own-words decision; already indexed as own_words_answer. */
+  ownWordsMirror?: true;
 };
 
 /**
@@ -197,6 +207,13 @@ export type StoredTarget = {
   away?: true;
 };
 
+export type StoredReactionRow = {
+  actorKey: string;
+  actorName: string;
+  emoji: CommentReactionEmoji;
+  createdAt: string;
+};
+
 export type StoredComment = {
   id: string;
   body: string;
@@ -219,6 +236,8 @@ export type StoredComment = {
   held?: { key: string; owner: string; state: string; way: string }[];
   /** #2577: the request this reply answers, as verified when it was written (comment_targets kind "askedby"): `commentId` the asking comment in the same thread, `userId` its author. */
   askedBy?: { commentId: string; userId: string };
+  /** #3999: emoji reactions on this comment; absent when empty. */
+  reactions?: StoredReactionRow[];
 };
 
 /** #2577: an agent of another person, as a held delivery needs it: its roster key, name, owner and bus namespace. */
@@ -235,6 +254,8 @@ export type HeldAgent = {
 export type StoredAgent = Extract<StoredParty, { kind: "agent" }>;
 export type NewExtras = {
   reaskSplit?: boolean;
+  /** #3973: verified by the service that the caller is the current live holder of the role that owns `ask.replaces`. */
+  replacesByRole?: boolean;
   ask?: Omit<
     StoredAsk,
     "answer" | "closed" | "history" | "replacedBy" | "withdrawn" | "handoffs"
@@ -705,6 +726,33 @@ function attachExtras(
   for (const c of comments)
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
       if (m.state === "queued" && away.has(`${c.id}\n${m.key}`)) m.away = true;
+  // #3999: attach reactions ordered by creation time.
+  const allowedEmojis: ReadonlySet<string> = new Set(COMMENT_REACTION_EMOJIS);
+  for (const r of sql.exec<{
+    comment_id: string;
+    actor_key: string;
+    actor_name: string;
+    emoji: string;
+    created_at: string;
+  }>(
+    `select comment_id, actor_key, actor_name, emoji, created_at
+     from comment_reactions
+     where thread_id in (select value from json_each(?))
+     order by created_at asc, actor_key asc`,
+    ids,
+  )) {
+    const c = byId.get(r.comment_id);
+    if (!c || !allowedEmojis.has(r.emoji)) continue;
+    c.reactions = [
+      ...(c.reactions ?? []),
+      {
+        actorKey: r.actor_key,
+        actorName: r.actor_name,
+        emoji: r.emoji as CommentReactionEmoji,
+        createdAt: r.created_at,
+      },
+    ];
+  }
 }
 
 /** `c` with its ask and mentions read back. */
@@ -744,6 +792,7 @@ function checkReplaces(
   commentId: string,
   old: string,
   reaskSplit = false,
+  replacesByRole = false,
 ): void {
   const refuse = (code: string, why: string): never => {
     throw new Error(`oa:${code}:${why}`);
@@ -773,7 +822,14 @@ function checkReplaces(
     !next.agent &&
     original.kind === "user" &&
     original.ref === next.ref;
-  if (!next || (!same(original, next) && !askerReasking))
+  const roleSuccessor =
+    replacesByRole &&
+    next?.kind === "user" &&
+    original.kind === "user" &&
+    original.ref === next.ref &&
+    !!original.agent &&
+    !!next.agent;
+  if (!next || (!same(original, next) && !askerReasking && !roleSuccessor))
     refuse("bad_request", "`replaces` must be an ask you posted yourself");
   const taken = sql
     .exec<{ n: number }>(
@@ -874,7 +930,13 @@ export function insertExtras(
       )
         throw new Error("oa:conflict:Only an open split can be re-asked");
     }
-    checkReplaces(sql, commentId, x.ask.replaces, x.reaskSplit);
+    checkReplaces(
+      sql,
+      commentId,
+      x.ask.replaces,
+      x.reaskSplit,
+      x.replacesByRole,
+    );
   }
   if (x.ask)
     sql.exec(
@@ -1798,6 +1860,7 @@ export function deleteExtras(
   );
   sql.exec(`delete from comment_asks where ${col} = ?`, v);
   sql.exec(`delete from comment_targets where ${col} = ?`, v);
+  sql.exec(`delete from comment_reactions where ${col} = ?`, v);
 }
 
 /** Written answers can be extended even on action asks. A fixed risky pick stays fixed. */
@@ -1919,6 +1982,24 @@ export function askRow(
     status: r.status,
     author,
     legacy: rows.length === 0 && ask.history.length > 0,
+  };
+}
+
+/** #3973: author and creation time of one ask comment on this artifact, or null. */
+export function askCommentMeta(
+  sql: SqlStorage,
+  commentId: string,
+): { author: StoredActor; createdAt: string } | null {
+  const row = sql
+    .exec<{ author: string; created_at: string }>(
+      "select c.author as author, c.created_at as created_at from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  return {
+    author: JSON.parse(row.author) as StoredActor,
+    createdAt: row.created_at,
   };
 }
 
@@ -2104,7 +2185,12 @@ export function importThreads(
       t.activityAt,
     );
     for (const c of t.comments) {
-      const { typed: _typed, typedHere: _typedHere, ...attribution } = c.author;
+      const {
+        typed: _typed,
+        typedHere: _typedHere,
+        ownWordsMirror: _ownWordsMirror,
+        ...attribution
+      } = c.author;
       sql.exec(
         `insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at)
          values (?, ?, ?, ?, ?, null, ?)`,

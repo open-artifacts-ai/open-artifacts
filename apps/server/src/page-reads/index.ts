@@ -27,6 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export { listAskCandidates, readableAskHomes } from "./ask-list.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
@@ -53,6 +54,7 @@ export {
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "./chat.js";
+export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
@@ -120,9 +122,16 @@ export { storeCall } from "./store-call.js";
 export {
   loadAuditAskThreads,
   readCommentThreads,
+  setCommentReactionInStore,
   setThreadStatus,
+  toggleCommentReactionInStore,
 } from "./threads.js";
-export { readableTitles } from "./titles.js";
+export {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+  readableTitles,
+} from "./titles.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,
@@ -142,6 +151,7 @@ export {
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
@@ -161,6 +171,14 @@ export {
   WIDEN_MAX_PAGES,
   widenBounds,
 } from "./confirm-effect.js";
+export {
+  MERGE_UNDO_MAX_ITEMS,
+  MERGE_UNDO_TTL_MS,
+  type MergeFolderServiceResult,
+  mergeFolder,
+  type UndoMergeServiceResult,
+  undoMergeFolder,
+} from "./folder-merge.js";
 export { moveArtifactFolder, moveFolder } from "./folder-move.js";
 export {
   deleteFolderShare,
@@ -168,3 +186,46 @@ export {
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  AUTO_FILE_MIN_SCORE,
+  deriveSuggestedFolderName,
+  resolveFolderPath,
+  suggestFolders,
+} from "./folder-suggest.js";
+export {
+  CLOSE_MATCHES,
+  ensureMemoryRoot,
+  ensureProjectFolder,
+  forgetMemory,
+  loadMemory,
+  MEMORY_FILE,
+  MEMORY_ROOT_NAME,
+  projectFolder,
+  projectFolderNames,
+  SAVE_MESSAGE,
+  saveMemory,
+} from "./memory.js";
+export {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
+export { dedupLegacyUserWords } from "./user-words.js";
+export {
+  memoryPredicate,
+  refuseMemoryWrite,
+  withMemoryShapeGuard,
+} from "./memory-guard-check.js";
+export {
+  assignArtifactSlug,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
+  ownerHandleOf,
+  pickRestoreSlug,
+  type PublicPageOg,
+  publicOgForPage,
+  type ResolvedSlugTarget,
+  resolveSlugTarget,
+} from "./slugs.js";

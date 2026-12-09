@@ -10,6 +10,7 @@ import {
   getPicture,
   previewForAgent,
 } from "../../services/comment-pictures.js";
+import { setCommentReaction } from "../../services/comment-reactions.js";
 import {
   addReply,
   addThread,
@@ -270,7 +271,9 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_user_decisions"),
     (i) =>
       guard(async () => {
-        const result = await listUserDecisions(env, caller, t.agentNow(), i);
+        const result = await listUserDecisions(env, caller, t.agentNow(), i, {
+          excludeMemory: true,
+        });
         return ok(`Found ${result.entries.length} entries.`, result);
       }),
   );
@@ -544,6 +547,41 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         threadId: i.threadId,
         comment,
       });
+    }),
+  );
+
+  server.registerTool("react_to_comment", toolConfig("react_to_comment"), (i) =>
+    guard(async () => {
+      const { viewer, who, proof } = await open(i.id, "comments.write");
+      if (who.kind !== "user")
+        throw new ApiError("unauthorized", "Log in to react to comments");
+      if (viewer.guest)
+        throw new ApiError("forbidden", "Guests cannot react to comments");
+      const active = i.remove !== true;
+      const result = await threadOf(
+        setCommentReaction(
+          env,
+          proof,
+          i.threadId,
+          i.commentId,
+          who,
+          viewer,
+          i.emoji,
+          active,
+        ),
+      );
+      return ok(
+        result.reacted
+          ? `Reacted with ${i.emoji} to comment ${i.commentId} on ${i.id}.`
+          : `Removed ${i.emoji} reaction from comment ${i.commentId} on ${i.id}.`,
+        {
+          threadId: i.threadId,
+          commentId: i.commentId,
+          emoji: i.emoji,
+          reacted: result.reacted,
+          ...(result.reactions ? { reactions: result.reactions } : {}),
+        },
+      );
     }),
   );
 

@@ -128,6 +128,12 @@ export const BusRoleSchema = z.object({
   name: BusAddressSchema.shape.name,
   agentId: z.string().nullable(),
   holderName: z.string().nullable(),
+  sessionName: z.string().optional(),
+  machineLabel: z.string().optional(),
+  product: z.string().optional(),
+  kind: z.string().optional(),
+  /** Whether the role's current holder is linked to an Open Artifacts identity (#3861). */
+  holderLinked: z.boolean().optional(),
   /** True when auto-created from a session's person-chosen name (#3252, #3389). */
   autoName: z.literal(true).optional(),
   /** The holder uses an internal routing alias after a takeover. */

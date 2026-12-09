@@ -37,6 +37,7 @@ export const SHAPE = {
   frozen_edits: 500,
   identities: 100_000,
   artifacts: 300_000,
+  artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -58,6 +59,9 @@ export const SHAPE = {
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
   share_rows: 10_000, // email rows on folders
+  memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
+  memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
+  memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -77,6 +81,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   login_codes: 2_000,
+  revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
   counters: 5_000,
   creator_months: 5_000, // hosted only: one per creator and UTC month
@@ -96,6 +101,10 @@ export const SHAPE = {
   github_events: 5_000,
   github_app_config: 1,
   github_read_cache: 1_000,
+  signature_requests: 1_000,
+  signature_parties: 2_000,
+  signature_events: 5_000,
+  signing_public_keys: 5,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -122,6 +131,10 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  /** Signature request ids already written (signature_parties/events point at them). */
+  signatureRequests: string[];
+  /** Signature party ids already written (signature_events may point at them). */
+  signatureParties: { id: string; requestId: string }[];
 }
 
 export interface Rule {
@@ -849,7 +862,8 @@ export const RULES: Record<string, Rule> = {
         space_id: u.id,
         parent_id: depth > 1 ? `fld-${i - 1}` : null,
         name: `folder ${i}`,
-        kind: "normal",
+        // The depth-2 folder of each chain is sealed, as memory_projects binds only those (#1218).
+        kind: depth === 2 ? "sealed" : "normal",
         depth,
         created_by: u.id,
         created_at: at,
@@ -869,6 +883,46 @@ export const RULES: Record<string, Rule> = {
         folder_id: `fld-${f}`,
         ancestor_id: `fld-${f - k}`,
         distance: k,
+      };
+    },
+  },
+  // #1218: a project key per sealed folder (the depth-2 folder of each chain),
+  // bound to the folder's own owner.
+  memory_projects: {
+    rows: (c) =>
+      Math.min(c.count("memory_projects"), Math.floor(c.count("folders") / 4)),
+    row(i, c) {
+      const f = i * 4 + 1;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1218: the byte total of each bound folder, under the cap.
+  memory_scopes: {
+    rows: (c) => Math.min(c.count("memory_scopes"), c.count("memory_projects")),
+    row(i, c) {
+      const f = i * 4 + 1;
+      if (f >= c.count("folders")) return null;
+      return { folder_id: `fld-${f}`, bytes: (i * 97) % 25_600 };
+    },
+  },
+  // #1218: a forget reason per member; the artifact id has no foreign key.
+  memory_forgets: {
+    rows: (c) => c.count("memory_forgets"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        artifact_id: `forgot-${i}`,
+        user_id: u.id,
+        reason: `seed reason ${i}`,
+        at: c.time(),
       };
     },
   },
@@ -1435,6 +1489,110 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  artifact_slug_redirects: {
+    rows: (c) =>
+      Math.min(c.count("artifact_slug_redirects"), c.artifacts.length),
+    row: (i, c) => {
+      const a = c.artifacts[i] ?? c.pick(c.artifacts);
+      return {
+        owner_id: a.owner,
+        old_slug: `old-slug-${i}`,
+        artifact_id: a.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  signature_requests: {
+    rows: (c) => c.count("signature_requests"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      const id = c.id("sr");
+      const t = c.time();
+      c.signatureRequests.push(id);
+      return {
+        id,
+        artifact_id: a.id,
+        owner_id: a.owner,
+        version: 1,
+        content_hash: i.toString(16).padStart(64, "0"),
+        status: "pending",
+        supersedes_id: null,
+        title: `Agreement ${i}`,
+        message: null,
+        consent_text_version: "2026-12-06-v1",
+        certificate_json: null,
+        certificate_sig: null,
+        certificate_kid: null,
+        created_at: t,
+        completed_at: null,
+        updated_at: t,
+      };
+    },
+  },
+  signature_parties: {
+    rows: (c) => c.count("signature_parties"),
+    row(i, c) {
+      const reqId = c.signatureRequests[i % c.signatureRequests.length];
+      if (!reqId) return null;
+      const id = c.id("sp");
+      c.signatureParties.push({ id, requestId: reqId });
+      return {
+        id,
+        request_id: reqId,
+        name: `Signer ${i}`,
+        email: `signer${i}@example.com`,
+        role: "signer",
+        org: null,
+        status: "pending",
+        signed_at: null,
+        signed_user_id: null,
+        auth_method: null,
+        typed_legal_name: null,
+        consent_accepted_at: null,
+        consent_ip_hash: null,
+        user_agent_hash: null,
+        created_at: c.time(),
+      };
+    },
+  },
+  signature_events: {
+    rows: (c) => c.count("signature_events"),
+    row(i, c) {
+      const party = c.signatureParties[i % c.signatureParties.length];
+      if (!party) return null;
+      const u = c.users[i % c.users.length];
+      return {
+        id: c.id("se"),
+        request_id: party.requestId,
+        party_id: party.id,
+        event_type: "request.created",
+        actor_id: u?.id ?? null,
+        actor_kind: "user",
+        metadata_json: null,
+        created_at: c.time(),
+      };
+    },
+  },
+  revoked_sessions: {
+    rows: (c) => c.count("revoked_sessions"),
+    row(i, c) {
+      return {
+        sid: `${c.id("sid")}_${i}`,
+        expires_at: c.time() + 30 * 86_400_000,
+      };
+    },
+  },
+  signing_public_keys: {
+    rows: (c) => c.count("signing_public_keys"),
+    row(i, c) {
+      return {
+        kid: `oa-ed25519-${i.toString(16).padStart(16, "0")}`,
+        x: `${i.toString(16).padStart(16, "0")}${"A".repeat(27)}`,
+        created_at: c.time(),
+      };
+    },
+  },
 };
 
 /** Tables with independent seed data. SQLite, D1 and triggers populate the rest. */
@@ -1513,6 +1671,8 @@ function context(scale: number): Ctx {
     artifacts: [],
     groups: [],
     busMachines: [],
+    signatureRequests: [],
+    signatureParties: [],
   };
 }
 

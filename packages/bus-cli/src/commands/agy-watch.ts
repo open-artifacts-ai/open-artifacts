@@ -499,10 +499,15 @@ const backoff = (n: number) =>
   BACKOFF_MS[Math.min(n, BACKOFF_MS.length - 1)] as number;
 
 /**
- * The agy binary to call: the agy process's own when ps names its path, else
- * `agy` on the PATH agy passed down.
+ * The Antigravity binary to call for `agentapi`: the host process's own path
+ * when ps names it (CLI `agy` or Desktop `language_server`), else
+ * `ANTIGRAVITY_AGENTAPI_EXE` when Antigravity passed an absolute one, else
+ * `agy` on PATH.
  */
 function agyBinary(agy: number, deps: AgyWatchDeps): string {
   const name = deps.proc(agy)?.name;
-  return name?.startsWith("/") && isAgy(name) ? name : "agy";
+  if (name?.startsWith("/") && isAgy(name)) return name;
+  const exe = deps.env.ANTIGRAVITY_AGENTAPI_EXE;
+  if (exe?.startsWith("/") && isAgy(exe)) return exe;
+  return "agy";
 }

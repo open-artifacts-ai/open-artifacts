@@ -624,12 +624,13 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Hub reachable at bus.example.com
 [[success]]✓[[/success]]  Claude Code wired
 [[success]]✓[[/success]]  Claude Code accepts messages from other machines
-No Claude Code entry for bus.example.com.
-   Agents using a connector or another client aren't checked.
+Claude Code: the open-artifacts entry (user scope) uses the machine MCP proxy.
+opencode: local machine MCP proxy configured.
 [[success]]✓[[/success]]  OpenCode 2.0.32 wired
+pi: local machine MCP proxy configured.
 [[success]]✓[[/success]]  Pi wired
 
-[[muted]]All 8 checks passed.[[/muted]]
+[[muted]]All 11 checks passed.[[/muted]]
 ```
 
 A run with problems:
@@ -644,14 +645,13 @@ oa-bus 0.1.0
 [[danger]]×[[/danger]]  Hub not reachable at bus.example.com  [[muted]]ECONNREFUSED[[/muted]]
    Check your network, then run npx @open-artifacts/bus doctor again.
 [[success]]✓[[/success]]  Claude Code wired
-No Claude Code entry for bus.example.com.
-   Agents using a connector or another client aren't checked.
+Claude Code: the open-artifacts entry (user scope) uses the machine MCP proxy.
 [[warning]]![[/warning]]  OpenCode 0.9.2 is too old for the plugin (needs 1.0.0 or newer)
    Run opencode upgrade, then npx @open-artifacts/bus install again.
 [[danger]]×[[/danger]]  Pi is not wired
    Run npx @open-artifacts/bus to wire it.
 
-[[muted]]3 failed, 1 warning, 3 passed.[[/muted]]
+[[muted]]3 failed, 1 warning, 4 passed.[[/muted]]
 ```
 
 Check lines and their failures:

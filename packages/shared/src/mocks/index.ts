@@ -4,6 +4,11 @@
 
 export { MOCK_HELD_ID } from "./agent-asks.js";
 export { FOR_YOU_ASK } from "./comments.js";
+export type {
+  EsigningMockOptions,
+  MockSignatureParty,
+  MockSignatureRequest,
+} from "./esigning.js";
 export * from "./events.js";
 export * from "./fixtures.js";
 export type { ForYouVariant } from "./for-you.js";

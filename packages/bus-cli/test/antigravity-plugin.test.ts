@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
   busHome,
@@ -483,6 +484,25 @@ describe("install, doctor and uninstall --purge with the plugin (agy S2)", () =>
     expect(await doctorOutput()).toContain("Antigravity wired");
     expect(ctx.service.ensure).not.toHaveBeenCalled();
   });
+  it("doctor recognizes the HTTPS proxy for a WebSocket machine hub", async () => {
+    const ctx = make();
+    await install({ label: LABEL, hub: HUB, noService: true }, ctx);
+    const machine = join(ctx.home, "machine.json");
+    writeFileSync(
+      machine,
+      JSON.stringify({
+        ...JSON.parse(read(machine)),
+        hub: `${HUB.replace("https:", "wss:")}/api/bus/ws`,
+      }),
+    );
+    const start = ctx.all().length;
+    await doctor(ctx);
+    const output = ctx.all().slice(start).join("\n");
+    expect(output).toContain(
+      "Antigravity: open-artifacts uses the local machine MCP proxy.",
+    );
+    expect(output).not.toContain("the machine MCP proxy entry is missing");
+  });
   it.each([false, true])(
     "doctor shows Antigravity habits without a shell flag (opt-out %s)",
     async (optedOut) => {
@@ -720,6 +740,57 @@ describe("oa-bus agy-hello (agy S2)", () => {
       name: "agy link demo",
       nameChosen: true,
     });
+  });
+
+  it("joins under Antigravity Desktop language_server and reads title from ANTIGRAVITY_APP_DATA_DIR", async () => {
+    const agyData = mkdtempSync(join(tmpdir(), "ob-agy-desktop-"));
+    try {
+      const db = new DatabaseSync(join(agyData, "conversation_summaries.db"));
+      db.exec(
+        "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL)",
+      );
+      db.prepare(
+        "INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)",
+      ).run(REF, "Talk To The Manager");
+      db.close();
+      const ctx = fakeCtx();
+      ctx.env.ANTIGRAVITY_APP_DATA_DIR = agyData;
+      const desktopTable: Record<number, { ppid: number; name: string }> = {
+        100: {
+          ppid: 1,
+          name: "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        },
+        200: {
+          ppid: 100,
+          name: "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+        },
+        300: { ppid: 200, name: "/bin/sh" },
+      };
+      let seen: { pid?: number; proposed_name?: string } | undefined;
+      expect(
+        await agyHello(ctx, {
+          stdin: async () => payload,
+          proc: (pid) => desktopTable[pid] ?? null,
+          procStart: () => "t0",
+          hello: async (h) => {
+            seen = h;
+            return { name: h.proposed_name ?? "agy" };
+          },
+          ppid: 300,
+        }),
+      ).toBe(0);
+      expect(seen).toMatchObject({
+        pid: 200,
+        proposed_name: "talk-to-the-manager",
+      });
+      expect(readAgyConversation(ctx.home, 200)).toMatchObject({
+        pid: 200,
+        conversationId: REF,
+        name: "talk-to-the-manager",
+      });
+    } finally {
+      rmSync(agyData, { recursive: true, force: true });
+    }
   });
 
   it("never says hello without an agy above it; still prints {} and exits 0", async () => {

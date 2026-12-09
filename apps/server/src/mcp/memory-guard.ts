@@ -5,10 +5,11 @@
 // call into the artifact ids it names. No imports (like write-tools.ts), so
 // Node can load it.
 //
-// Not wired. The runtime check (a refusal in enforceToolPolicy and
-// enforcePolicy) comes with folders slice 1 (sealed folders), because memory
-// lives only in a sealed folder. Until then there is no memory marker of any
-// kind: no tag, column, table, title prefix, KV key or reserved space.
+// Wired in src/page-reads/memory-guard-check.ts (memoryPredicate, refuseMemoryWrite),
+// called from enforceToolPolicy (src/mcp/server.ts) and enforcePolicy
+// (src/auth/route-policy.ts). Memory lives only in a sealed folder, and that
+// folder's kind is the one marker: no tag, column, table, title prefix, KV key
+// or reserved space stands in for it.
 //
 // Read tools are classified once, by READ_TOOLS in write-tools.ts, and GET
 // and HEAD routes by their method; neither appears here.
@@ -17,9 +18,10 @@
 // also refuses them for every caller (a sealed folder and everything in it is
 // never shared, never public or team, never moved out). This table is the
 // memory-specific layer on top: it names every write, whoever the caller is.
-// A person in the dashboard may still view, delete, restore a version of and
-// undelete a memory item; the runtime check, not this table, carries that
-// carve-out.
+// A person in the dashboard (interactive session) may make every session
+// write to a memory item: new versions, comments, data, storage, ask-slots,
+// doc ops, thumbnails, delete, undelete and restore version (open question
+// 5). The runtime check, not this table, carries that carve-out.
 
 /** A call names these artifact ids, or can never write a memory item. */
 export type MemoryGuardEntry =
@@ -27,9 +29,8 @@ export type MemoryGuardEntry =
   | { readonly exempt: string };
 
 /**
- * The implementation comes with folders slice 1 (sealed folders) and must not
- * exist before: it may not read a tag, column, title prefix, KV key or
- * reserved space as a stand-in for the folder.
+ * Implemented in src/page-reads/memory-guard-check.ts. It reads only the folder's
+ * kind: never a tag, column, title prefix, KV key or reserved space.
  */
 export type MemoryPredicate = {
   isMemoryArtifact(env: unknown, id: string): Promise<boolean>;
@@ -41,6 +42,8 @@ export type MemoryPredicate = {
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
   publish_artifact: { targets: ["id"] },
+  request_signatures: { targets: ["id"] },
+  withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
   restore_version: { targets: ["id"] },
   edit_doc: { targets: ["id"] },
@@ -67,6 +70,7 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // reference is persisted on the withdrawn card, so it is a target too.
   withdraw_ask: { targets: ["id", "replacedBy.artifactId"] },
   edit_comment: { targets: ["id"] },
+  react_to_comment: { targets: ["id"] },
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
   remove_ask_slot: { targets: ["id"] },
@@ -147,6 +151,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/uploads": { targets: ["body.artifactId"] },
   "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
   "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
+  "POST /api/v1/artifacts/:id/pdf": { exempt: READ_SHAPED },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
@@ -156,6 +161,10 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/doc/versions/:v/restore": { targets: ID },
   "PUT /api/v1/artifacts/:id/storage/:key": { targets: ID },
   "DELETE /api/v1/artifacts/:id/storage/:key": { targets: ID },
+  "POST /api/v1/artifacts/:id/streams/:name/action": {
+    exempt:
+      "forwards an allowlisted action to a live telemetry stream producer; writes nothing to any artifact",
+  },
   // `param.id` is the page that shows the slot, `body.homeArtifactId` the page
   // of the ask: the same two ids as MCP place_ask.
   "PUT /api/v1/artifacts/:id/ask-slots/:key": {
@@ -169,6 +178,11 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     exempt: SIGNED_PUT,
   },
   "POST /api/v1/artifacts/:id/chat": { targets: ID },
+  // #4005: Legal E-Signing on Open Artifacts.
+  "POST /api/v1/artifacts/:id/signatures": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/sign": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/decline": { targets: ID },
+  "POST /api/v1/artifacts/:id/signatures/:requestId/withdraw": { targets: ID },
   "PATCH /api/v1/artifacts/:id/comments/:threadId": { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/replies": { targets: ID },
   "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
@@ -186,6 +200,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
     { targets: ["param.id", "body.replacedBy.artifactId"] },
+  "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions": {
+    targets: ID,
+  },
   "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
   "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
     targets: ID,

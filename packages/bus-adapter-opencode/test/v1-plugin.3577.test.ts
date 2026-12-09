@@ -22,6 +22,7 @@ import {
   OPENCODE_V1_ORIGIN_FILE,
   OPENCODE_V1_PLUGIN,
   readV1Origin,
+  readV1Origins,
   V1_TOOL_ARGS,
   V1_TOOL_NAMES,
   type V1Bus,
@@ -70,6 +71,7 @@ function makeFakeClient(
         ADAPTER_CAPS.follow,
         ADAPTER_CAPS.reach,
         ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
       ],
     },
     get state() {
@@ -558,6 +560,7 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
     expect(fake.requests).toContainEqual({
       type: "link_proof",
       hash: expectedHash,
+      origin: "https://artifacts.example.com",
     });
 
     // OA MCP tool gets proof injected IN PLACE on the args object.
@@ -593,6 +596,102 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
     expect(otherArgs[LINK_PROOF_ARG]).toBeUndefined();
     busRef?.closeAll();
   });
+
+  it.each(["opencode", "cyberstrike"] as const)(
+    "binds %s plugin proofs only for the installed proxy pinned to its origin",
+    async (kind) => {
+      const dir = mkdtempSync(join(tmpdir(), "oa-v1-proxy-"));
+      temps.push(dir);
+      const origin = "https://artifacts.example.com";
+      const main = "https://main.example";
+      writeFileSync(
+        join(dir, OPENCODE_V1_ORIGIN_FILE),
+        JSON.stringify({ origin: main, origins: [main, origin] }),
+      );
+      expect(readV1Origins(dir)).toEqual([main, origin]);
+      const command = [
+        join(dir, "bin", "node"),
+        join(dir, "bin", "dist", "index.js"),
+        "mcp-artifacts",
+        "--instance",
+        origin,
+      ];
+      const config: Record<string, unknown> = {
+        main: { type: "local", command: [...command.slice(0, -1), main] },
+        oa: { type: "local", command },
+      };
+      const { sdk } = makeFakeSdk(
+        { ses: { id: "ses", directory: "/repo" } },
+        { mcpConfig: config },
+      );
+      const fake = makeFakeClient({
+        onRequest: async (frame) =>
+          frame.type === "link_proof"
+            ? {
+                v: 1,
+                id: "1",
+                type: "link_proofed",
+                bound: frame.origin === origin,
+              }
+            : { v: 1, id: "1", type: "habits", rules: null },
+        caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
+      });
+      let bus: V1Bus | undefined;
+      const plugin = createOaBusPlugin({
+        kind,
+        connect: async () => fake.client,
+        busDeps: { busHome: dir, mcpOrigin: () => readV1Origins(dir) },
+        onBus: (b) => {
+          bus = b;
+        },
+      });
+      const hooks = await plugin({ client: sdk, directory: "/repo" });
+      try {
+        await hooks.event({
+          event: {
+            type: "session.created",
+            properties: { info: { id: "ses", directory: "/repo" } },
+          },
+        });
+        await vi.waitFor(() =>
+          expect(bus?.box("ses")?.proof?.origin).toBe(origin),
+        );
+        const call = async (server = "oa") => {
+          const args: Record<string, unknown> = {};
+          await hooks["tool.execute.before"](
+            {
+              tool: `${server}_list_artifacts`,
+              sessionID: "ses",
+              callID: "call",
+            },
+            { args },
+          );
+          return args[LINK_PROOF_ARG];
+        };
+        expect(
+          fake.requests
+            .filter((f) => f.type === "link_proof")
+            .map((f) => f.origin),
+        ).toEqual([main, origin]);
+        expect(await call()).toEqual({ origin, proof: expect.any(String) });
+        expect(await call("main")).toBeUndefined();
+        config.oa = { type: "local", command, environment: { PATH: "/other" } };
+        expect(await call()).toBeUndefined();
+        config.oa = {
+          type: "local",
+          command: [...command.slice(0, -1), "https://another.example"],
+        };
+        expect(await call()).toBeUndefined();
+        config.oa = { type: "local", command: ["oa-bus", ...command.slice(2)] };
+        expect(await call()).toBeUndefined();
+        config.oa = { type: "local", command };
+        config.oa_list = { type: "remote", url: "https://another.example/mcp" };
+        expect(await call()).toBeUndefined();
+      } finally {
+        bus?.closeAll();
+      }
+    },
+  );
 
   it("built single-file ESM bundle exports exactly one plugin function and works with a prepended OA_BUS_HOME line", async () => {
     const dir = mkdtempSync(join(tmpdir(), "oa-v1-bundle-"));

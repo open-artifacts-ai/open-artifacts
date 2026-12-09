@@ -15,16 +15,38 @@ import { z } from "zod";
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
+ * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
+ * `artifacts.streams`: live telemetry streams (M4, #3998).
+ * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
+ * cards and the dedicated Decisions sidebar view (#2456).
+ * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
+ * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
+ * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  */
+export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
+/** Runtime flag key for server-side PDF export (#3996). */
+export const ESIGNING_FLAG = "artifacts.esigning" as const;
+export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
+
 export const RUNTIME_FLAGS = [
   "slides.enabled",
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
+  "auth.readonly_tokens",
+  PDF_EXPORT_FLAG,
+  "artifacts.streams",
+  "asks.phase2",
+  FLAG_SLUG_URLS,
+  ESIGNING_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/** Live telemetry streams runtime flag key (#3998). */
+export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
 
 /** The full evaluated flag set, one boolean per runtime flag. */
 export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
@@ -36,6 +58,12 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
   "agents.consolidated_view": false,
+  "auth.readonly_tokens": false,
+  "artifacts.pdf_export": false,
+  "artifacts.streams": false,
+  "asks.phase2": false,
+  "artifacts.slug_urls": false,
+  [ESIGNING_FLAG]: false,
 };
 
 /**
@@ -49,6 +77,12 @@ export const RuntimeFlagsSchema = z.object({
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
+  "auth.readonly_tokens": z.boolean(),
+  "artifacts.pdf_export": z.boolean(),
+  "artifacts.streams": z.boolean(),
+  "asks.phase2": z.boolean(),
+  "artifacts.slug_urls": z.boolean(),
+  [ESIGNING_FLAG]: z.boolean(),
 });
 
 /** `key` names a runtime flag. */

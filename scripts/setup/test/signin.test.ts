@@ -409,6 +409,12 @@ describe("rules match the server", () => {
       signinProblems({ ...empty, AUTH_PROVIDERS: "google" }).join(";"),
     ).toMatch(/GOOGLE_CLIENT_ID.*AUTH_DOMAINS/);
     expect(signinProblems({ ...empty, ...LIVE })).toEqual([]);
+    expect(
+      signinProblems({
+        ...empty,
+        AUTH_PROVIDERS: "access,microsoft,github,apple,email",
+      }),
+    ).toEqual([]);
   });
 
   it("resolveSignin: the flag, then the live value as is", () => {

@@ -92,6 +92,8 @@ describe("checkAdapters", () => {
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
     });
     expect(checkAdapters({ home: h, which: () => false })).toEqual({
       claude: "absent",
@@ -103,6 +105,8 @@ describe("checkAdapters", () => {
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
     });
     writeFileSync(join(h, ".claude.json"), "{ not json");
     expect(checkAdapters({ home: h, which: all }).claude).toBe("missing");
@@ -131,6 +135,8 @@ describe("checkAdapters", () => {
       hermes: "absent",
       openclaw: "absent",
       antigravity: "absent",
+      freehand: "absent",
+      t3code: "absent",
     });
   });
 });

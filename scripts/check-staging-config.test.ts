@@ -343,6 +343,40 @@ describe("DocRoom (#1100 tag v5, ships unbound; the doc route binds DOC_ROOM lat
   }
 });
 
+describe("StreamHub (#1315 tag v6, shipped unbound in 0.372.3)", () => {
+  const read = (f: string) =>
+    JSON.parse(strip(readFileSync(join(root, "apps/server", f), "utf8")));
+  for (const [name, c] of [
+    ["staging", env],
+    ["template", read("wrangler.template.jsonc")],
+    ["test", read("wrangler.test.jsonc")],
+  ] as const) {
+    it(`${name}: tag v6 adds StreamHub after v5, and STREAM_HUB binds it`, () => {
+      const tags = c.migrations.map((m: { tag: string }) => m.tag);
+      expect(tags.slice(0, 6)).toEqual(["v1", "v2", "v3", "v4", "v5", "v6"]);
+      expect(c.migrations[5]).toEqual({
+        tag: "v6",
+        new_sqlite_classes: ["StreamHub"],
+      });
+      expect(c.durable_objects.bindings).toContainEqual({
+        name: "STREAM_HUB",
+        class_name: "StreamHub",
+      });
+    });
+    it(`${name}: no migration deletes, renames or transfers StreamHub`, () => {
+      for (const m of c.migrations as Record<string, unknown>[])
+        for (const k of [
+          "deleted_classes",
+          "renamed_classes",
+          "transferred_classes",
+        ])
+          expect(JSON.stringify(m[k] ?? []), `${m.tag} ${k}`).not.toContain(
+            "StreamHub",
+          );
+    });
+  }
+});
+
 describe("DOCS_PREVIEW is an unsupported preview", () => {
   // A plain runtime var that opens doc creation (docCreationOpen), also in a
   // release bundle. This repo's public configs and setup steps must not set it

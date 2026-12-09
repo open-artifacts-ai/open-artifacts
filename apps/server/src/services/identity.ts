@@ -16,7 +16,11 @@ import {
   isAdminRow,
   managesAdmins,
 } from "../auth/authz.js";
-import type { AuthConfig, IdentityProvider } from "../auth/config.js";
+import {
+  type AuthConfig,
+  codesAvailable,
+  type IdentityProvider,
+} from "../auth/config.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
 import {
@@ -40,14 +44,19 @@ import {
   seatLimitAllows,
   seatLimitRefused,
 } from "./seat-limit.js";
-import { identityLinkStmts, inviteLoginName, toMember } from "./users.js";
+import {
+  getUserWithEpoch,
+  identityLinkStmts,
+  inviteLoginName,
+  toMember,
+} from "./users.js";
 
 // Admission and account linking for direct sign-in (P2). identities
 // (provider, subject) is the only link; email links an existing ACTIVE row at
 // most once, never a removed or suspended one.
 
 export type AdmitResult =
-  | { ok: true; user: Member }
+  | { ok: true; user: Member; sessionEpoch?: number }
   | {
       ok: false;
       reason:
@@ -76,7 +85,7 @@ type UserRow = {
 const USER_COLS =
   "u.id, u.email, u.name, u.display_name as displayName, u.role, u.last_seen_at as lastSeenAt, u.status";
 
-const BY_SUBJECT = `select ${USER_COLS} from identities i join users u on u.id = i.user_id
+const BY_SUBJECT = `select ${USER_COLS}, u.session_epoch as sessionEpoch from identities i join users u on u.id = i.user_id
   where i.provider = ?1 and i.subject = ?2 limit 1`;
 // subject: the row's link for THIS provider (?2), so another provider's link
 // is never an identity_conflict.
@@ -98,19 +107,22 @@ const logDrift = () => logAuth({ evt: "email_drift", outcome: "kept" });
 const linkOnly = (p: IdentityProvider): boolean =>
   p !== "google" && p !== "access";
 
+/** Synced user denied by customer_mismatch: link-only logins cannot break-glass. */
+const MISMATCH_BOUND_SQL = `(exists (select 1 from directory_state where key = 'sync.state' and value = 'customer_mismatch')
+  and exists (select 1 from identities i where i.user_id = users.id and i.provider = 'google' and i.directory_bound = 1))`;
+
 /** Name, last-seen and owner role on sign-in; never a guest's role (#2590). */
 async function touch(
   env: Env,
   row: UserRow,
   id: VerifiedIdentity,
   now: number,
+  opts?: { expectedEpoch?: number },
 ): Promise<Member | null> {
+  const isLink = linkOnly(id.provider);
   // An email-bound identity never becomes the owner (#2520).
   // Nor does a link-only provider's.
-  const owner =
-    id.bound || linkOnly(id.provider)
-      ? ""
-      : normalizeEmail(env.OWNER_EMAIL ?? "");
+  const owner = id.bound || isLink ? "" : normalizeEmail(env.OWNER_EMAIL ?? "");
   // The role is kept from the row's CURRENT role, in SQL, never written back
   // from the read above: an admin demotion racing this sign-in sticks (P3 T6).
   // No login path changes a guest's role (#2590): only an admin's invite makes
@@ -129,6 +141,8 @@ async function touch(
          role = case when ?4 = 1 and not exists (select 1 from users where role = 'owner') then 'owner'
                      else role end
        where id = ?3 and status = 'active'
+         and (?6 is null or session_epoch = ?6)
+         and (?7 = 0 or not ${MISMATCH_BOUND_SQL})
        returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, status`,
     ).bind(
       now,
@@ -136,6 +150,8 @@ async function touch(
       row.id,
       owner && row.email === owner ? 1 : 0,
       inviteLoginName(id.name, row.email),
+      opts?.expectedEpoch ?? null,
+      isLink ? 1 : 0,
     ),
     signInAudit(env, row.id, id.provider, id.tenant, {
       sql: "changes() > 0",
@@ -351,15 +367,28 @@ async function admitLinkOnly(
       (await outsiderLoginOff(env, r.id, r.email)));
   const linked = await stmt(env.DB, BY_SUBJECT)
     .bind(id.provider, id.subject)
-    .first<UserRow>();
+    .first<UserRow & { sessionEpoch: number }>();
   if (linked) {
     if (linked.status !== "active") return { ok: false, reason: "removed" };
+    // Refuse customer_mismatch (including a protected owner, since link-only
+    // sessions cannot break-glass) and epoch drift before touching last_seen_at
+    // or writing an auth.signin audit row.
+    const current = await getUserWithEpoch(env, linked.id);
+    if (!current || current.sessionEpoch !== linked.sessionEpoch)
+      return { ok: false, reason: "no_access" };
     if (
-      !(await directoryAllowsLinkedSignIn(env, member(linked))) ||
+      !(await directoryAllowsLinkedSignIn(env, current.user)) ||
       (await blocked(linked))
     )
       return { ok: false, reason: "no_access" };
-    return admitted(await touch(env, linked, { ...id, name: null }, now));
+    const user = await touch(env, linked, { ...id, name: null }, now, {
+      expectedEpoch: linked.sessionEpoch,
+    });
+    // Keep the epoch observed with the subject. A racing admin reset or
+    // customer_mismatch must never touch the row or issue a session.
+    return user
+      ? { ok: true, user, sessionEpoch: linked.sessionEpoch }
+      : { ok: false, reason: "removed" };
   }
   return { ok: false, reason: "needs_code" };
 }
@@ -710,11 +739,14 @@ export async function resetIdentity(
 
 /**
  * Link-only providers with a sign-in entry point (a start route and a
- * callback). None yet: each provider slice adds its own here with its
- * callback. Until then such a link cannot sign anyone in, so it is never a
- * usable method, whatever its generation says.
+ * callback). Each is usable only when both configured in env and enabled
+ * (generation set in settings or env default).
  */
-const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [];
+const LINK_ONLY_SIGN_IN: readonly LinkOnlyProvider[] = [
+  "microsoft",
+  "github",
+  "apple",
+];
 
 /** Evidence of an Access sign-in counts this long (auth.signin audit rows). */
 export const ACCESS_EVIDENCE_MS = 30 * 86_400_000;
@@ -737,12 +769,6 @@ export type MethodsSession = {
   generation?: string | null;
 };
 
-/** Whether this install can send a sign-in code at all (the code request's own rule). */
-export function codesAvailable(env: Env, cfg: AuthConfig): boolean {
-  if (!cfg.emailCodes) return false;
-  return !(env.HOSTED === "1" && !cfg.turnstile);
-}
-
 /**
  * Whether a link to `provider` can sign in now (see the table above).
  * Link-only providers read their generation from `gens`.
@@ -757,17 +783,21 @@ function linkUsable(
   return (
     isLinkOnlyProvider(provider) &&
     LINK_ONLY_SIGN_IN.includes(provider) &&
+    cfg[provider] !== null &&
     Boolean(gens.get(provider))
   );
 }
 
-/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: google/access usable, JSON). */
+/** The SQL twin of linkUsable for another link of user ?1 than provider ?2 (?3: always-on usable providers, ?9: configured link-only providers, ?10: env-default link-only providers, JSON). */
 const USABLE_OTHER_LINK = `exists (select 1 from identities i2
   where i2.user_id = ?1 and i2.provider <> ?2
     and (i2.provider in (select value from json_each(?3))
-      or (i2.provider in (${LINK_ONLY_SIGN_IN.map((p) => `'${p}'`).join(", ") || "null"})
-        and coalesce((select value from settings
-          where key = 'auth.provider-generation.' || i2.provider), '') <> '')))`;
+      or (i2.provider in (select value from json_each(?9))
+        and (coalesce((select value from settings
+            where key = 'auth.provider-generation.' || i2.provider), '') <> ''
+          or (i2.provider in (select value from json_each(?10))
+            and not exists (select 1 from settings
+              where key = 'auth.provider-generation.' || i2.provider))))))`;
 
 /** Email-code eligibility of `user` now (codeEligibility), or as if their links were gone. */
 async function emailUsable(
@@ -961,6 +991,14 @@ export async function removeSignInMethod(
       ...(cfg.providers.has("access") ? ["access"] : []),
     ].filter((p) => p !== provider),
   );
+  const configuredLinkOnly = JSON.stringify(
+    LINK_ONLY_SIGN_IN.filter((p) => p !== provider && cfg[p] !== null),
+  );
+  const envDefaultLinkOnly = JSON.stringify(
+    LINK_ONLY_SIGN_IN.filter(
+      (p) => p !== provider && cfg[p] !== null && cfg.providers.has(p),
+    ),
+  );
   const sessionGen =
     isLinkOnlyProvider(session.method ?? "") && session.generation
       ? session.generation
@@ -973,8 +1011,11 @@ export async function removeSignInMethod(
        where user_id = ?1 and provider = ?2 and directory_bound = 0
          and exists (select 1 from users u where u.id = ?1 and u.status = 'active'
            and u.session_epoch = ?5 and u.email = ?6)
-         and (?7 is null or coalesce((select value from settings
-           where key = 'auth.provider-generation.' || ?8), '') = ?7)
+         and (?7 is null
+           or (?7 = 'env' and not exists (select 1 from settings
+             where key = 'auth.provider-generation.' || ?8))
+           or coalesce((select value from settings
+             where key = 'auth.provider-generation.' || ?8), '') = ?7)
          and (?4 = 1 or ${USABLE_OTHER_LINK})
        returning 1`,
     ).bind(
@@ -986,6 +1027,8 @@ export async function removeSignInMethod(
       user.email,
       sessionGen,
       session.method,
+      configuredLinkOnly,
+      envDefaultLinkOnly,
     ),
     // There is no per-provider session epoch; bumping users.session_epoch ends
     // all of the user's browser sessions (including the caller's own).

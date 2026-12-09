@@ -97,3 +97,9 @@ A builder's PR for UI names the design of record for what it changes and lists e
   ship tests covering both flag-off and flag-on behavior. Staging/dev flag
   toggles are autonomous; production flag flips require Leo's explicit pick on
   an ask card (Leo's directive of 2026-12-05).
+- **Clean up git worktrees when done.** Every agent that creates a git worktree
+  (feature, review, proof, or overlay) must remove it as soon as the work is
+  finished: right after the PR merges or closes, or the review/proof/overlay is
+  no longer needed (`git worktree remove <path>`, `git branch -D <branch>` for
+  merged/closed branches, and `git worktree prune`). Put this in every worker
+  brief and check `git worktree list` before wrapping up.

@@ -3,9 +3,10 @@ import { AUTH, type Member, SIGN_IN_PAGE } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
 import { interactiveSession } from "../auth/authz.js";
+import { freshReauth, REAUTH_FRESH_MS, reauthUrl } from "../auth/reauth.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { appOrigin } from "../http/errors.js";
-import { type AppEnv, BREAK_GLASS_MS } from "../http/middleware.js";
+import type { AppEnv } from "../http/middleware.js";
 import {
   checkFormCsrf,
   formCsrf,
@@ -229,38 +230,7 @@ export type Who = { user: Member } | { response: Response };
  * How recent the forced sign-in must be to load or post the form: the
  * break-glass window (10 minutes).
  */
-export const ROLE_CONFIRM_FRESH_MS = BREAK_GLASS_MS;
-
-/**
- * Whether this cookie session is a forced sign-in recent enough (see
- * ROLE_CONFIRM_FRESH_MS). One marker for every provider, the session's
- * re-auth time (`a`, set only by a forced flow): Google's auth_time after
- * max_age=0, an Access sign-in asked for with prompt=login (?reauth=1), or
- * an email code sign-in (every code is new and typed by the person). A
- * plain sign-in, such as silent Access or Google SSO, has none, so a fresh
- * iat alone never passes.
- */
-function freshSignIn(c: Context<AppEnv>, now: number): boolean {
-  const recent = (t: number | null) =>
-    t !== null && t >= now - ROLE_CONFIRM_FRESH_MS && t <= now + 60_000;
-  return (
-    recent(c.var.sessionIat ?? null) && recent(c.var.sessionAuthAt ?? null)
-  );
-}
-
-/**
- * The forced sign-in that brings the member back to this link: Google with
- * max_age=0 (?reauth=1), Access with prompt=login and max_age=0, an email
- * code through the sign-in page (every code sign-in is a new code).
- */
-function reauthUrl(c: Context<AppEnv>, path: string): string {
-  const next = encodeURIComponent(path);
-  if (c.var.authMethod === "google")
-    return `${AUTH.loginGoogle}?reauth=1&next=${next}`;
-  if (c.var.authMethod === "access")
-    return `${AUTH.login}?via=access&reauth=1&next=${next}`;
-  return `${SIGN_IN_PAGE}?next=${next}`;
-}
+export const ROLE_CONFIRM_FRESH_MS = REAUTH_FRESH_MS;
 
 /**
  * The caller, or the page that refuses them: bus off, embed, any
@@ -339,14 +309,16 @@ export function confirmCaller(
   // minutes of a real sign-in, so a cookie lifted from the browser can't
   // confirm long after. Role confirmations (#3933) skip this window; link
   // and reach confirmations keep it.
-  if (opts.requireFresh !== false && !freshSignIn(c, Date.now())) {
+  if (opts.requireFresh !== false && !freshReauth(c)) {
+    const stepUpUrl =
+      reauthUrl(c, path) ?? `${SIGN_IN_PAGE}?next=${encodeURIComponent(path)}`;
     if (post)
       return {
         response: cardResponse(
           renderSignInCard({
             title: "Log in again",
             message: `To confirm ${what}, log in again first. Your last login is more than 10 minutes old.`,
-            href: reauthUrl(c, path),
+            href: stepUpUrl,
             label: "Log in again",
           }),
           403,
@@ -359,7 +331,7 @@ export function confirmCaller(
         renderRoleReauth({
           instanceHost: c.env.APP_HOST,
           userEmail: user.email,
-          reauthUrl: reauthUrl(c, path),
+          reauthUrl: stepUpUrl,
           what,
           stash: { base: path, nonce },
         }),

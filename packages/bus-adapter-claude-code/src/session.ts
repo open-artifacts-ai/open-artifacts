@@ -210,14 +210,31 @@ export function hasClaudeAncestor(
 export const NOT_UNDER_CLAUDE =
   "This MCP server is for Claude Code; use this harness's own bus tools.";
 
-export function ancestorChain(pid: number): number[] {
+export function ancestorChain(
+  pid: number,
+  platform = process.platform,
+): number[] {
   const out: number[] = [];
   let cur = pid;
   for (let i = 0; i < 12 && cur > 1; i += 1) {
     out.push(cur);
     let ppid: number;
     try {
-      ppid = Number(psField("ppid", cur));
+      // Linux exposes the parent in stat field 4. Avoid a chain of ps
+      // subprocesses inside the MCP request's attestation deadline.
+      let linuxParent: number | undefined;
+      if (platform === "linux") {
+        try {
+          const stat = readFileSync(`/proc/${cur}/stat`, "utf8");
+          linuxParent = Number(
+            stat
+              .slice(stat.lastIndexOf(")") + 1)
+              .trim()
+              .split(/\s+/)[1],
+          );
+        } catch {}
+      }
+      ppid = linuxParent ?? Number(psField("ppid", cur));
     } catch {
       break; // ps timed out: a shorter chain, not a thrown call
     }
@@ -270,6 +287,12 @@ export function sessionHello(
   session: ClaudeSession,
   pid: number,
   cwd: string,
+  caps: string[] = [
+    ADAPTER_CAPS.mailbox,
+    ADAPTER_CAPS.pending,
+    ADAPTER_CAPS.follow,
+    ADAPTER_CAPS.reach,
+  ],
 ): Hello {
   return Hello.parse({
     v: 1,
@@ -281,12 +304,7 @@ export function sessionHello(
     pid,
     cwd,
     proposed_name: fitName(session.name, 64) || undefined,
-    caps: [
-      ADAPTER_CAPS.mailbox,
-      ADAPTER_CAPS.pending,
-      ADAPTER_CAPS.follow,
-      ADAPTER_CAPS.reach,
-    ],
+    caps,
     attest: {
       session_id: session.sessionId,
       socket_path: session.socketPath ?? undefined,
