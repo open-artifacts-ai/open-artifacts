@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.379.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.0...v0.379.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dashboard:** align Ask cards v2 with one-click commit and clean option borders ([#4132](https://github.com/open-artifacts-ai/open-artifacts/issues/4132)) ([82cdbbf](https://github.com/open-artifacts-ai/open-artifacts/commit/82cdbbfbf1be0829a3c69740d34fda684f6fa1aa))
+
 ## [0.379.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.378.0...v0.379.0) (2026-12-09)
 
 
