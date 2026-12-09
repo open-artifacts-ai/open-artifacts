@@ -2262,7 +2262,7 @@ export function AskBlock({
                     setOwnOpen((v) => !v);
                     return;
                   }
-                  setOwnOpen(false);
+                  if (askCardsV2) setOwnOpen(false);
                   submitOption(o.id);
                 };
                 const optionDisabled = askCardsV2

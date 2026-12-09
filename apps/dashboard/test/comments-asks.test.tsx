@@ -1222,6 +1222,64 @@ describe("#2381 deciders on the card", () => {
     );
   });
 
+  it("keeps 'Something else' open on failed preset submit with ask_cards_v2 off, and closes it on 1-click preset submit with ask_cards_v2 on", async () => {
+    // Flag off: failing preset submit leaves the open own-words editor and its draft visible.
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    let c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    const draftOff = within(c).getByPlaceholderText(
+      "Say what you'd like instead",
+    );
+    fireEvent.change(draftOff, { target: { value: "Keep this draft" } });
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    expect(await within(c).findByRole("alert")).toBeInTheDocument();
+    expect(c.querySelector("[data-own-words-box]")).not.toBeNull();
+    expect(
+      within(c).getByPlaceholderText("Say what you'd like instead"),
+    ).toHaveValue("Keep this draft");
+    cleanup();
+
+    // Flag on: 1-click preset submit closes the own-words editor immediately.
+    let sent: unknown = null;
+    enableAskCardsV2();
+    serveThreads(() => [
+      askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json({});
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    expect(c.querySelector("[data-own-words-box]")).not.toBeNull();
+    fireEvent.change(
+      within(c).getByPlaceholderText("Say what you'd like instead"),
+      { target: { value: "Draft discarded by 1-click preset" } },
+    );
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    expect(c.querySelector("[data-own-words-box]")).toBeNull();
+    await waitFor(() => expect(sent).toEqual({ optionId: "a" }));
+  });
+
   it("#3795: behind comments.ask_cards_v2, a person weighing in commits in one click with no standalone Weigh in button and never sees the decision action", async () => {
     enableAskCardsV2();
     let picks = [pick(priya, "b")];
