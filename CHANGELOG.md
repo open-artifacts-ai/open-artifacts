@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.398.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.1...v0.398.0) (2026-12-09)
+
+
+### Features
+
+* **library:** drag-and-drop artifacts onto folders + custom right-click context menu ([#4194](https://github.com/open-artifacts-ai/open-artifacts/issues/4194)) ([#4200](https://github.com/open-artifacts-ai/open-artifacts/issues/4200)) ([77201c2](https://github.com/open-artifacts-ai/open-artifacts/commit/77201c2df3f09e24920e1c8891bce7bdc03735f0))
+
 ## [0.397.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.0...v0.397.1) (2026-12-09)
 
 
