@@ -14,13 +14,22 @@ const ESIGNING_HKDF_INFO = "oa:esigning:ed25519:v1";
 
 const enc = new TextEncoder();
 
-/** Isolate-local guard of `kid\0x` pairs already persisted to D1 `signing_public_keys`. */
-const persistedPublicKeys = new Set<string>();
+/** Per-D1-binding isolate-local map of verified `kid -> x` persisted in `signing_public_keys`. */
+let persistedPublicKeysByDb = new WeakMap<D1Database, Map<string, string>>();
 const MAX_PERSISTED_CACHE_SIZE = 1024;
 
+/** Legacy pre-0082 deterministic dev signing key ID kept verifiable in dev JWKS. */
+const LEGACY_DEV_SIGNING_KID = "dev-ed25519-1";
+const SIGNING_KEY_CONFLICT_MESSAGE =
+  "Signing key kid conflicts with previously persisted public key";
+
 /** Reset isolate-local persisted public-key cache (for tests that truncate D1). */
-export function resetPersistedSigningKeyCache(): void {
-  persistedPublicKeys.clear();
+export function resetPersistedSigningKeyCache(db?: D1Database): void {
+  if (db) {
+    persistedPublicKeysByDb.delete(db);
+  } else {
+    persistedPublicKeysByDb = new WeakMap<D1Database, Map<string, string>>();
+  }
 }
 
 /** Public-only Ed25519 JWK published at /.well-known/oa-signing.json. */
@@ -382,18 +391,102 @@ async function deriveSigningKeyset(
   }
 }
 
+/**
+ * Derive the public-only JWK for the pre-0082 deterministic dev signing key
+ * (`dev-ed25519-1`) so certificates signed before migration 0082 remain
+ * verifiable against /.well-known/oa-signing.json in dev environments.
+ */
+async function deriveLegacyDevPublicJwk(
+  env: SigningKeyEnv,
+): Promise<PublicSigningJwk> {
+  const material = `oa:esigning:dev-key:v1:${env.SESSION_SECRET || "dev"}`;
+  let seed: Uint8Array<ArrayBuffer> | undefined;
+  let der: Uint8Array<ArrayBuffer> | undefined;
+  try {
+    seed = new Uint8Array(
+      await wrapCrypto(
+        () => crypto.subtle.digest("SHA-256", enc.encode(material)),
+        "Failed to derive legacy dev e-signing public key",
+      ),
+    );
+    const pkcs8 = wrapRawSeedAsPkcs8(seed);
+    der = pkcs8;
+    const probeKey = await wrapCrypto(
+      () =>
+        crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, [
+          "sign",
+        ]),
+      "Failed to import legacy dev e-signing key",
+    );
+    const publicX = await derivePublicXFromPrivateKey(
+      probeKey,
+      LEGACY_DEV_SIGNING_KID,
+    );
+    return toPublicSigningJwk(LEGACY_DEV_SIGNING_KID, publicX);
+  } finally {
+    seed?.fill(0);
+    der?.fill(0);
+  }
+}
+
+async function verifyPersistedPublicKeysMatch(
+  db: D1Database,
+  keysToCheck: readonly PublicSigningJwk[],
+): Promise<void> {
+  if (keysToCheck.length === 0) return;
+  if (keysToCheck.length === 1) {
+    const only = keysToCheck[0];
+    if (!only) return;
+    const existing = await db
+      .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+      .bind(only.kid)
+      .first<{ x: string }>();
+    if (!existing || existing.x !== only.x) {
+      throw new ApiError("esigning_unavailable", SIGNING_KEY_CONFLICT_MESSAGE);
+    }
+    return;
+  }
+  const existingResults = await db.batch<{ x: string }>(
+    keysToCheck.map((jwk) =>
+      db
+        .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+        .bind(jwk.kid),
+    ),
+  );
+  for (let i = 0; i < keysToCheck.length; i++) {
+    const jwk = keysToCheck[i];
+    const existing = existingResults[i]?.results?.[0];
+    if (!jwk || !existing || existing.x !== jwk.x) {
+      throw new ApiError("esigning_unavailable", SIGNING_KEY_CONFLICT_MESSAGE);
+    }
+  }
+}
+
 async function persistPublicSigningKeys(
   db: D1Database | undefined,
   publicKeys: readonly PublicSigningJwk[],
 ): Promise<void> {
   if (!db || publicKeys.length === 0) return;
 
-  const pending: { cacheKey: string; jwk: PublicSigningJwk }[] = [];
+  let dbCache = persistedPublicKeysByDb.get(db);
+  if (!dbCache) {
+    dbCache = new Map<string, string>();
+    persistedPublicKeysByDb.set(db, dbCache);
+  }
+
+  const pending: PublicSigningJwk[] = [];
   for (const jwk of publicKeys) {
-    const cacheKey = `${jwk.kid}\0${jwk.x}`;
-    if (!persistedPublicKeys.has(cacheKey)) {
-      pending.push({ cacheKey, jwk });
+    const cachedX = dbCache.get(jwk.kid);
+    if (cachedX !== undefined) {
+      if (cachedX !== jwk.x) {
+        throw new ApiError(
+          "esigning_unavailable",
+          SIGNING_KEY_CONFLICT_MESSAGE,
+        );
+      }
+      continue;
     }
+    pending.push(jwk);
   }
   if (pending.length === 0) return;
 
@@ -402,30 +495,68 @@ async function persistPublicSigningKeys(
     if (pending.length === 1) {
       const only = pending[0];
       if (!only) return;
-      await db
+      const res = await db
         .prepare(
           "INSERT OR IGNORE INTO signing_public_keys (kid, x, created_at) VALUES (?1, ?2, ?3)",
         )
-        .bind(only.jwk.kid, only.jwk.x, now)
+        .bind(only.kid, only.x, now)
         .run();
+      if ((res?.meta?.changes ?? 0) === 0) {
+        await verifyPersistedPublicKeysMatch(db, [only]);
+      }
     } else {
-      await db.batch(
-        pending.map(({ jwk }) =>
+      const existingResults = await db.batch<{ x: string }>(
+        pending.map((jwk) =>
           db
-            .prepare(
-              "INSERT OR IGNORE INTO signing_public_keys (kid, x, created_at) VALUES (?1, ?2, ?3)",
-            )
-            .bind(jwk.kid, jwk.x, now),
+            .prepare("SELECT x FROM signing_public_keys WHERE kid = ?1")
+            .bind(jwk.kid),
         ),
       );
+      const toInsert: PublicSigningJwk[] = [];
+      for (let i = 0; i < pending.length; i++) {
+        const jwk = pending[i];
+        if (!jwk) continue;
+        const existing = existingResults[i]?.results?.[0];
+        if (existing) {
+          if (existing.x !== jwk.x) {
+            throw new ApiError(
+              "esigning_unavailable",
+              SIGNING_KEY_CONFLICT_MESSAGE,
+            );
+          }
+        } else {
+          toInsert.push(jwk);
+        }
+      }
+      if (toInsert.length > 0) {
+        const results = await db.batch(
+          toInsert.map((jwk) =>
+            db
+              .prepare(
+                "INSERT OR IGNORE INTO signing_public_keys (kid, x, created_at) VALUES (?1, ?2, ?3)",
+              )
+              .bind(jwk.kid, jwk.x, now),
+          ),
+        );
+        const raced: PublicSigningJwk[] = [];
+        for (let i = 0; i < toInsert.length; i++) {
+          const jwk = toInsert[i];
+          if (jwk && (results[i]?.meta?.changes ?? 0) === 0) {
+            raced.push(jwk);
+          }
+        }
+        if (raced.length > 0) {
+          await verifyPersistedPublicKeysMatch(db, raced);
+        }
+      }
     }
   }, "Failed to persist e-signing public key");
 
-  if (persistedPublicKeys.size + pending.length > MAX_PERSISTED_CACHE_SIZE) {
-    persistedPublicKeys.clear();
+  if (dbCache.size + pending.length > MAX_PERSISTED_CACHE_SIZE) {
+    dbCache.clear();
   }
-  for (const { cacheKey } of pending) {
-    persistedPublicKeys.add(cacheKey);
+  for (const jwk of pending) {
+    dbCache.set(jwk.kid, jwk.x);
   }
 }
 
@@ -521,11 +652,13 @@ export async function publicSigningJwks(
 ): Promise<{ keys: PublicSigningJwk[] }> {
   const { publicKeys } = await loadSigningKeyset(env);
   const seenKids = new Set<string>();
+  const activeXByKid = new Map<string, string>();
   const keys: PublicSigningJwk[] = [];
 
   for (const k of publicKeys) {
     if (seenKids.has(k.kid)) continue;
     seenKids.add(k.kid);
+    activeXByKid.set(k.kid, k.x);
     keys.push(toPublicSigningJwk(k.kid, k.x));
   }
 
@@ -545,11 +678,28 @@ export async function publicSigningJwks(
     for (const row of rows ?? []) {
       const kid = typeof row.kid === "string" ? row.kid.trim() : "";
       const x = typeof row.x === "string" ? row.x.trim() : "";
-      if (!kid || !x || seenKids.has(kid)) continue;
+      if (!kid || !x) continue;
+      const activeX = activeXByKid.get(kid);
+      if (activeX !== undefined) {
+        if (activeX !== x) {
+          throw new ApiError(
+            "esigning_unavailable",
+            SIGNING_KEY_CONFLICT_MESSAGE,
+          );
+        }
+        continue;
+      }
+      if (seenKids.has(kid)) continue;
       if (b64urlDecode(x)?.byteLength !== 32) continue;
       seenKids.add(kid);
       keys.push(toPublicSigningJwk(kid, x));
     }
+  }
+
+  if (env.ENVIRONMENT === "dev" && !seenKids.has(LEGACY_DEV_SIGNING_KID)) {
+    const legacyDevJwk = await deriveLegacyDevPublicJwk(env);
+    seenKids.add(legacyDevJwk.kid);
+    keys.push(legacyDevJwk);
   }
 
   return { keys };

@@ -1529,6 +1529,226 @@ describe("legal e-signing (#4005 slice 1)", () => {
     expect(serializedRows).toContain(overrideKid);
   });
 
+  it("fails closed with 503 when a configured kid conflicts with a previously persisted public key x", async () => {
+    const kp1 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const kp2 = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const kpSibling = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const jwk1 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp1.privateKey,
+    )) as JsonWebKey;
+    const jwk2 = (await crypto.subtle.exportKey(
+      "jwk",
+      kp2.privateKey,
+    )) as JsonWebKey;
+    const jwkSibling = (await crypto.subtle.exportKey(
+      "jwk",
+      kpSibling.privateKey,
+    )) as JsonWebKey;
+    const reusedKid = `conflict-kid-${tag}`;
+    const siblingKid = `conflict-sibling-${tag}`;
+
+    const envFirst: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: reusedKid,
+        keys: [{ kid: reusedKid, x: jwk1.x, d: jwk1.d }],
+      }),
+    };
+    const okRes = await reqWithEnv(envFirst, "/.well-known/oa-signing.json");
+    expect(okRes.status).toBe(200);
+
+    // Reusing the same kid with a DIFFERENT key material fails closed with 503 (warm cache path).
+    const envConflicting: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: reusedKid,
+        keys: [{ kid: reusedKid, x: jwk2.x, d: jwk2.d }],
+      }),
+    };
+    const warmConflictRes = await reqWithEnv(
+      envConflicting,
+      "/.well-known/oa-signing.json",
+    );
+    expect(warmConflictRes.status).toBe(503);
+    expect(
+      ((await warmConflictRes.json()) as { error: { code: string } }).error
+        .code,
+    ).toBe("esigning_unavailable");
+
+    // Simulate cold isolate restart: D1 check (INSERT OR IGNORE -> changes=0 -> SELECT x) still fails closed with 503!
+    resetPersistedSigningKeyCache(env.DB);
+    const coldConflictRes = await reqWithEnv(
+      envConflicting,
+      "/.well-known/oa-signing.json",
+    );
+    expect(coldConflictRes.status).toBe(503);
+    const coldBody = (await coldConflictRes.json()) as {
+      error: { code: string; message: string };
+    };
+    expect(coldBody.error.code).toBe("esigning_unavailable");
+    expect(coldBody.error.message).toContain(
+      "Signing key kid conflicts with previously persisted public key",
+    );
+
+    // Multi-key config containing a conflicting kid also fails closed without inserting sibling keys.
+    resetPersistedSigningKeyCache(env.DB);
+    const envMultiConflict: Env = {
+      ...PROD_ZERO_CONFIG_ENV,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: siblingKid,
+        keys: [
+          { kid: siblingKid, x: jwkSibling.x, d: jwkSibling.d },
+          { kid: reusedKid, x: jwk2.x, d: jwk2.d },
+        ],
+      }),
+    };
+    await expect(loadSigningKeyset(envMultiConflict)).rejects.toMatchObject({
+      code: "esigning_unavailable",
+      message: "Signing key kid conflicts with previously persisted public key",
+    });
+    const siblingRow = await env.DB.prepare(
+      "SELECT kid FROM signing_public_keys WHERE kid = ?1",
+    )
+      .bind(siblingKid)
+      .first<{ kid: string }>();
+    expect(siblingRow).toBeNull();
+
+    // Original persisted x remains intact and matching config still succeeds after cache reset.
+    const stored = await env.DB.prepare(
+      "SELECT x FROM signing_public_keys WHERE kid = ?1",
+    )
+      .bind(reusedKid)
+      .first<{ x: string }>();
+    expect(stored?.x).toBe(jwk1.x);
+    const restoredRes = await reqWithEnv(
+      envFirst,
+      "/.well-known/oa-signing.json",
+    );
+    expect(restoredRes.status).toBe(200);
+  });
+
+  it("preserves verification of pre-0082 dev-ed25519-1 certificates against /.well-known/oa-signing.json in dev", async () => {
+    const devSessionSecret = `legacy-dev-session-${tag}-0123456789abcdef`;
+    const devEnv: Env = {
+      ...ON_ENV,
+      ENVIRONMENT: "dev",
+      SIGNING_KEYS_JSON: undefined,
+      SESSION_SECRET: devSessionSecret,
+    };
+
+    // Reproduce the exact pre-0082 legacy dev-ed25519-1 signing key (SHA-256 of material).
+    const material = `oa:esigning:dev-key:v1:${devSessionSecret}`;
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", enc.encode(material)),
+    );
+    const pkcs8Prefix = new Uint8Array([
+      0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70,
+      0x04, 0x22, 0x04, 0x20,
+    ]);
+    const der = new Uint8Array(pkcs8Prefix.length + digest.length);
+    der.set(pkcs8Prefix, 0);
+    der.set(digest, pkcs8Prefix.length);
+    const legacyPrivateKey = await crypto.subtle.importKey(
+      "pkcs8",
+      der,
+      { name: "Ed25519" },
+      false,
+      ["sign"],
+    );
+
+    const legacyPayload = canonicalJson({
+      artifactId,
+      version: 1,
+      kid: "dev-ed25519-1",
+      signedAt: 1700000000000,
+    });
+    const sigBuf = await crypto.subtle.sign(
+      { name: "Ed25519" },
+      legacyPrivateKey,
+      enc.encode(legacyPayload),
+    );
+    const legacySignature = btoa(String.fromCharCode(...new Uint8Array(sigBuf)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    // /.well-known/oa-signing.json in dev includes BOTH the active derived key and legacy dev-ed25519-1.
+    const jwksRes = await reqWithEnv(devEnv, "/.well-known/oa-signing.json");
+    expect(jwksRes.status).toBe(200);
+    const jwks = (await jwksRes.json()) as { keys: PublicSigningJwk[] };
+    const legacyKey = jwks.keys.find((k) => k.kid === "dev-ed25519-1");
+    expect(legacyKey).toBeDefined();
+    expect(Object.keys(legacyKey as PublicSigningJwk).sort()).toEqual([
+      "alg",
+      "crv",
+      "kid",
+      "kty",
+      "use",
+      "x",
+    ]);
+    expect(
+      await verifyCanonicalPayload(
+        legacyPayload,
+        legacySignature,
+        legacyKey as PublicSigningJwk,
+      ),
+    ).toBe(true);
+    // Deduplicated by kid.
+    expect(jwks.keys.filter((k) => k.kid === "dev-ed25519-1")).toHaveLength(1);
+
+    // Legacy dev-ed25519-1 is NOT emitted in production.
+    const prodJwksRes = await reqWithEnv(
+      { ...PROD_ZERO_CONFIG_ENV, SESSION_SECRET: devSessionSecret },
+      "/.well-known/oa-signing.json",
+    );
+    expect(prodJwksRes.status).toBe(200);
+    const prodJwks = (await prodJwksRes.json()) as { keys: PublicSigningJwk[] };
+    expect(
+      prodJwks.keys.find((k) => k.kid === "dev-ed25519-1"),
+    ).toBeUndefined();
+
+    // Never overwrites an explicitly configured dev-ed25519-1 key in dev.
+    const customKp = (await crypto.subtle.generateKey(
+      { name: "Ed25519" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const customPrivJwk = (await crypto.subtle.exportKey(
+      "jwk",
+      customKp.privateKey,
+    )) as JsonWebKey;
+    const customDevJwks = await publicSigningJwks({
+      ENVIRONMENT: "dev",
+      SESSION_SECRET: devSessionSecret,
+      SIGNING_KEYS_JSON: JSON.stringify({
+        activeKid: "dev-ed25519-1",
+        keys: [
+          {
+            kid: "dev-ed25519-1",
+            x: customPrivJwk.x,
+            d: customPrivJwk.d,
+          },
+        ],
+      }),
+    });
+    const configuredDevKeys = customDevJwks.keys.filter(
+      (k) => k.kid === "dev-ed25519-1",
+    );
+    expect(configuredDevKeys).toHaveLength(1);
+    expect(configuredDevKeys[0]?.x).toBe(customPrivJwk.x);
+  });
+
   it("fails closed with 503 on signing when all secrets are missing without mutating signer state", async () => {
     const prodOwnerCookie = await sessionCookieFor(
       PROD_ZERO_CONFIG_ENV,
@@ -1618,9 +1838,9 @@ describe("e-signing derived keyset unit behavior", () => {
     });
   });
 
-  it("avoids repeated D1 writes on hot paths via the isolate-local persisted kid set", async () => {
+  it("avoids repeated D1 writes on hot paths via the per-DB isolate-local cache", async () => {
     resetPersistedSigningKeyCache();
-    const run = vi.fn(async () => ({ success: true }));
+    const run = vi.fn(async () => ({ success: true, meta: { changes: 1 } }));
     const bind = vi.fn(() => ({ run }));
     const prepare = vi.fn(() => ({ bind }));
     const mockDb = { prepare } as unknown as D1Database;
@@ -1638,7 +1858,68 @@ describe("e-signing derived keyset unit behavior", () => {
     expect(second.activeKid).toBe(third.activeKid);
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledTimes(1);
-    // Reset after mock DB so subsequent tests using real D1 with same secret won't be skipped.
-    resetPersistedSigningKeyCache();
+  });
+
+  it("scopes persisted public-key dedup cache per D1 binding so two distinct DBs both persist the same key", async () => {
+    const makeInMemorySigningDb = () => {
+      const rows = new Map<
+        string,
+        { kid: string; x: string; created_at: number }
+      >();
+      const prepare = vi.fn((sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            if (sql.startsWith("INSERT OR IGNORE INTO signing_public_keys")) {
+              const [kid, x, createdAt] = args as [string, string, number];
+              if (rows.has(kid)) {
+                return { success: true, meta: { changes: 0 } };
+              }
+              rows.set(kid, { kid, x, created_at: createdAt });
+              return { success: true, meta: { changes: 1 } };
+            }
+            throw new Error(`Unexpected run SQL: ${sql}`);
+          },
+          first: async () => {
+            if (sql.startsWith("SELECT x FROM signing_public_keys")) {
+              const [kid] = args as [string];
+              const row = rows.get(kid);
+              return row ? { x: row.x } : null;
+            }
+            throw new Error(`Unexpected first SQL: ${sql}`);
+          },
+        }),
+      }));
+      return {
+        db: { prepare } as unknown as D1Database,
+        rows,
+        prepare,
+      };
+    };
+
+    const dbA = makeInMemorySigningDb();
+    const dbB = makeInMemorySigningDb();
+    const sharedSecret = "multi-db-shared-secret-0123456789abcdef";
+
+    const keyA = await loadSigningKeyset({
+      DB: dbA.db,
+      CONTENT_SIGNING_KEY: sharedSecret,
+    });
+    const keyB = await loadSigningKeyset({
+      DB: dbB.db,
+      CONTENT_SIGNING_KEY: sharedSecret,
+    });
+
+    expect(keyA.activeKid).toBe(keyB.activeKid);
+    // Both distinct D1 instances persisted the key into their own signing_public_keys table!
+    expect(dbA.rows.get(keyA.activeKid)?.x).toBe(keyA.publicKeys[0]?.x);
+    expect(dbB.rows.get(keyB.activeKid)?.x).toBe(keyB.publicKeys[0]?.x);
+    expect(dbA.prepare).toHaveBeenCalledTimes(1);
+    expect(dbB.prepare).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls against each DB still hit their own per-DB cache (no extra writes).
+    await loadSigningKeyset({ DB: dbA.db, CONTENT_SIGNING_KEY: sharedSecret });
+    await loadSigningKeyset({ DB: dbB.db, CONTENT_SIGNING_KEY: sharedSecret });
+    expect(dbA.prepare).toHaveBeenCalledTimes(1);
+    expect(dbB.prepare).toHaveBeenCalledTimes(1);
   });
 });
