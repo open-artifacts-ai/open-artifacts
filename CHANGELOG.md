@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.393.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.1...v0.393.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** default folder view to preview grid and add Grid/List view picker ([#4182](https://github.com/open-artifacts-ai/open-artifacts/issues/4182)) ([c9e37f6](https://github.com/open-artifacts-ai/open-artifacts/commit/c9e37f65d4d71085bb95e05d9aeed63aa54eb624))
+
 ## [0.392.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.0...v0.392.1) (2026-12-09)
 
 
