@@ -246,6 +246,8 @@ describe("folders off: folder MCP tools are disabled", () => {
         ["rename_folder", { id: folderId(), name: "x" }],
         ["trash_folder", { id: folderId() }],
         ["restore_folder", { id: folderId() }],
+        ["move_artifact_folder", { id: page, folderId: folderId() }],
+        ["move_folder", { id: folderId(), parentId: null }],
         [
           "publish_artifact",
           {

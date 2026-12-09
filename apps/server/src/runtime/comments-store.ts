@@ -76,6 +76,11 @@ create table if not exists comment_reactions (
   primary key (comment_id, actor_key, emoji)
 );
 create index if not exists comment_reactions_thread_comment on comment_reactions (thread_id, comment_id);
+create table if not exists comment_answer_locks (
+  comment_id text primary key, thread_id text not null, lock_id text not null,
+  expires_at integer not null
+);
+create index if not exists comment_answer_locks_thread on comment_answer_locks (thread_id);
 `;
 
 /**
@@ -1861,6 +1866,7 @@ export function deleteExtras(
   sql.exec(`delete from comment_asks where ${col} = ?`, v);
   sql.exec(`delete from comment_targets where ${col} = ?`, v);
   sql.exec(`delete from comment_reactions where ${col} = ?`, v);
+  sql.exec(`delete from comment_answer_locks where ${col} = ?`, v);
 }
 
 /** Written answers can be extended even on action asks. A fixed risky pick stays fixed. */
@@ -1949,10 +1955,18 @@ export function askRow(
   sql: SqlStorage,
   threadId: string,
   commentId: string,
-): { ask: StoredAsk; status: string; author: string; legacy: boolean } | null {
+): {
+  ask: StoredAsk;
+  status: string;
+  author: string;
+  legacy: boolean;
+  editedAt: string | null;
+} | null {
   const r = sql
-    .exec<AskRow & { status: string; author: string }>(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author
+    .exec<
+      AskRow & { status: string; author: string; edited_at: string | null }
+    >(
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,
@@ -1982,7 +1996,119 @@ export function askRow(
     status: r.status,
     author,
     legacy: rows.length === 0 && ask.history.length > 0,
+    editedAt: r.edited_at,
   };
+}
+
+/** Default TTL for a durable confirmation reservation lock (5 minutes — exceeds Worker/D1 execution window; released in `finally` on normal exit). */
+export const ANSWER_LOCK_TTL_MS = 5 * 60_000;
+
+/** Acquires a durable exclusive confirmation lock on an ask comment, or returns null if already locked. */
+export function acquireAnswerLock(
+  sql: SqlStorage,
+  threadId: string,
+  commentId: string,
+  nowMs: number,
+  ttlMs = ANSWER_LOCK_TTL_MS,
+): string | null {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const existing = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (existing) return null;
+  const lockId = newId();
+  sql.exec(
+    "insert into comment_answer_locks (comment_id, thread_id, lock_id, expires_at) values (?, ?, ?, ?)",
+    commentId,
+    threadId,
+    lockId,
+    nowMs + ttlMs,
+  );
+  return lockId;
+}
+
+/** Releases a previously acquired confirmation lock if `lockId` matches. */
+export function releaseAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  lockId: string,
+): void {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and lock_id = ?",
+    commentId,
+    lockId,
+  );
+}
+
+/** Whether `lockId` still holds an unexpired confirmation lock on `commentId`. */
+export function holdsAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  lockId: string,
+  nowMs: number,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  return row?.lock_id === lockId;
+}
+
+/** Whether `commentId` has an active confirmation lock (excluding `exceptLockId`). */
+export function isAnswerLocked(
+  sql: SqlStorage,
+  commentId: string,
+  nowMs: number,
+  exceptLockId?: string,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (!row) return false;
+  return exceptLockId === undefined || row.lock_id !== exceptLockId;
+}
+
+/** Whether any comment in `threadId` currently has an active confirmation lock. */
+export function isThreadAnswerLocked(
+  sql: SqlStorage,
+  threadId: string,
+  nowMs: number,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where thread_id = ? and expires_at <= ?",
+    threadId,
+    nowMs,
+  );
+  return (
+    sql
+      .exec<{ x: number }>(
+        "select 1 as x from comment_answer_locks where thread_id = ? limit 1",
+        threadId,
+      )
+      .toArray().length > 0
+  );
 }
 
 /** #3973: author and creation time of one ask comment on this artifact, or null. */

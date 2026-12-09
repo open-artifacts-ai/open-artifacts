@@ -60,7 +60,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
       "ROUTE_POLICY [6086a5e72e04] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [4303eadcff1e] export const TOOL_POLICY: Readonly<Record<string, Pol...": 10,
+      "TOOL_POLICY [87a78578946f] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [2dc969e73da9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [2f4156f9f951] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [e1824ff358e8] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [6baa78090902] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -389,11 +389,11 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [b34629480291] for (const r of NO_SPACES_TEXT[name] ?? []) d = d.rep...": 1,
       "descriptionFor [ece68ebd2690] d = d.replace(r.from, r.to);": 4,
       "descriptionFor [f188b3ebf5fd] return d;": 1,
-      "NO_SPACES_TEXT [bbb4dbfbd7db] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 5,
+      "NO_SPACES_TEXT [d2b38ea01ec2] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
-      'TOOL_DEFS [763e918dac99] export const TOOL_DEFS = [ { name: "publish_artifact"...': 14,
+      'TOOL_DEFS [c7cc24b403b4] export const TOOL_DEFS = [ { name: "publish_artifact"...': 16,
     },
   },
   "mcp/tools/artifacts.ts": {

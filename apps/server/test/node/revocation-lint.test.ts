@@ -252,6 +252,11 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
+  // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
+  "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
+    "updates folder move confirmation card status, not access",
+  "page-reads/folder-move-confirm.ts:cancelFolderMoveConfirm":
+    "updates folder move confirmation card status on cancel, not access",
 };
 
 /** Exempt from the scan: the primitives themselves. */

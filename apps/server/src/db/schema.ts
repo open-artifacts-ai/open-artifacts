@@ -1934,6 +1934,43 @@ export const confirmEffectMembers = sqliteTable(
   ],
 );
 
+/** #1499: server-side binding between an MCP folder/page move Ask card and its signed confirmToken. */
+export const folderMoveConfirms = sqliteTable(
+  "folder_move_confirms",
+  {
+    id: text("id").primaryKey(),
+    commentId: text("comment_id").notNull().unique(),
+    askArtifactId: text("ask_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id),
+    action: text("action").notNull(),
+    itemId: text("item_id").notNull(),
+    destinationId: text("destination_id"),
+    confirmToken: text("confirm_token").notNull(),
+    previewBody: text("preview_body").notNull(),
+    previewQuestion: text("preview_question").notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("folder_move_confirms_expires").on(t.expiresAt),
+    index("folder_move_confirms_actor_artifact").on(t.askArtifactId, t.actorId),
+    check(
+      "folder_move_confirms_action_check",
+      inList("action", ["artifact.move_folder", "folder.move"]),
+    ),
+    check(
+      "folder_move_confirms_status_check",
+      inList("status", ["pending", "confirmed", "cancelled"]),
+    ),
+  ],
+);
+
 /** #3997 Slice 2: permanent 308 redirects from previous artifact slugs on rename. */
 export const artifactSlugRedirects = sqliteTable(
   "artifact_slug_redirects",

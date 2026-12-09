@@ -863,6 +863,12 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   restore_folder: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },
+  move_artifact_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
   suggest_folder: {
     user: "smart non-sealed folder suggestions (the service)",
   },

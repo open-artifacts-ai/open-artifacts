@@ -50,8 +50,11 @@ import {
   type PageProof,
   pageOf,
   type RequestCaller,
+  readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  releaseAskAnswerLock,
+  reserveAskAnswerLock,
   setThreadStatus,
   storeCall,
 } from "../page-reads/index.js";
@@ -999,7 +1002,59 @@ async function threadViews(
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withFolderMovePreview(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
   return out;
+}
+
+const FOLDER_MOVE_CONFIRM_PREFIX = "confirm_folder_move_";
+
+/**
+ * #1499: hydrates private recipient & folder-path preview text on bound folder
+ * move Ask cards strictly for the requesting actor's interactive browser
+ * session (`viewer.interactive === true && viewer.agent === undefined`).
+ * MCP callers, PAT/OAuth token callers, other readers, guests, and edited
+ * cards never receive recipient PII or destination paths.
+ */
+async function withFolderMovePreview(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (
+    viewer.userId === null ||
+    viewer.interactive !== true ||
+    viewer.agent !== undefined ||
+    viewer.guest === true
+  )
+    return;
+  const ids: string[] = [];
+  for (let i = 0; i < stored.length; i++) {
+    const c = stored[i];
+    if (!c || c.deleted || c.editedAt || maskedFor(c, viewer)) continue;
+    if (
+      c.ask?.options.some((o) => o.id.startsWith(FOLDER_MOVE_CONFIRM_PREFIX))
+    ) {
+      ids.push(c.id);
+    }
+  }
+  if (ids.length === 0) return;
+  const previews = await readActorMovePreviews(env, viewer.userId, ids);
+  if (previews.size === 0) return;
+  for (let i = 0; i < stored.length; i++) {
+    const c = stored[i];
+    const v = views[i];
+    if (!c || !v) continue;
+    const p = previews.get(c.id);
+    if (!p) continue;
+    v.body = p.previewBody;
+    if (v.ask) v.ask.question = p.previewQuestion;
+  }
 }
 
 /**
@@ -1859,6 +1914,7 @@ async function commentView(
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
+  await withFolderMovePreview(env, viewer, [c], [out]);
   return out;
 }
 
@@ -3906,7 +3962,13 @@ async function storedAsk(
   const c = t.comments.find((x) => x.id === commentId);
   const ask = c?.ask;
   if (!c || !ask) throw new ApiError("not_found", "Not found");
-  return { ask, status: t.status, author: c.author.ref, held: c.held ?? [] };
+  return {
+    ask,
+    status: t.status,
+    author: c.author.ref,
+    held: c.held ?? [],
+    editedAt: c.editedAt,
+  };
 }
 
 /** #2381: the ask's decider: the person the asker named, else the asker's own user. */
@@ -3955,18 +4017,24 @@ export async function answerAsk(
   /** #2381: the caller may edit the page (the decider must), and is a guest-role member. */
   caps: { canDecide: boolean; guest: boolean },
   reason?: string,
+  /**
+   * Optional hook for server-action Ask cards (e.g., folder move confirmation):
+   * reserves an exclusive DO lock + consumes the minute rate limit + checks
+   * unedited/open state BEFORE running `run`, then records the answer in the DO
+   * under that lock (releasing the lock if `run` fails).
+   */
+  beforeCommit?: {
+    requireUnedited: boolean;
+    requireUnanswered?: boolean;
+    run: () => Promise<void>;
+  },
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, status, author, held } = await storedAsk(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-  );
+  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
   // #2577: an ask held for this person's agents is not theirs to answer blind:
   // their agent or token reads a placeholder, so it cannot pick on it.
   if (
@@ -3984,26 +4052,72 @@ export async function answerAsk(
       "A newer ask replaced this one: pick on that",
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
-  const {
-    comment: c,
-    unchanged,
-    decided,
-  } = await call(() =>
-    stub(env, artifactId).commentsAnswer({
-      threadId,
-      commentId,
-      by: actorOf(who),
-      optionId,
-      ...(typeof pick !== "string" && pick.addToAnswer
-        ? { addToAnswer: pick.addToAnswer }
-        : {}),
-      ...(ownWords !== undefined ? { ownWords } : {}),
-      rate: rateKeyOf(who),
-      ...(reason ? { reason } : {}),
-      canDecide: caps.canDecide,
-      guest: caps.guest,
-    }),
-  );
+  let lockId: string | undefined;
+  let expectedEditedAt: string | null | undefined;
+  if (beforeCommit) {
+    const addToAnswer = typeof pick === "string" ? undefined : pick.addToAnswer;
+    if (
+      ownWords !== undefined ||
+      addToAnswer !== undefined ||
+      !ask.options.some((o) => o.id === optionId)
+    )
+      throw new ApiError("bad_request", "Unknown option");
+    if (who.kind !== "user" || who.typed !== true || who.agent)
+      throw new ApiError(
+        "conflict",
+        "The original move confirmation card requires your direct approval.",
+      );
+    lockId = await reserveAskAnswerLock(
+      env,
+      artifactId,
+      {
+        threadId,
+        commentId,
+        by: actorOf(who),
+        optionId,
+        ...(ownWords !== undefined ? { ownWords } : {}),
+        ...(addToAnswer !== undefined ? { addToAnswer } : {}),
+        ...(reason ? { reason } : {}),
+        rate: rateKeyOf(who),
+        canDecide: caps.canDecide,
+        requireUnedited: beforeCommit.requireUnedited,
+        ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
+      },
+      beforeCommit.run,
+    );
+    expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+  }
+  let answerResult: {
+    comment: StoredComment;
+    unchanged: boolean;
+    decided: boolean;
+  };
+  try {
+    answerResult = await call(() =>
+      stub(env, artifactId).commentsAnswer({
+        threadId,
+        commentId,
+        by: actorOf(who),
+        optionId,
+        ...(typeof pick !== "string" && pick.addToAnswer
+          ? { addToAnswer: pick.addToAnswer }
+          : {}),
+        ...(ownWords !== undefined ? { ownWords } : {}),
+        rate: rateKeyOf(who),
+        ...(lockId ? { counted: true, lockId } : {}),
+        ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+        ...(reason ? { reason } : {}),
+        canDecide: caps.canDecide,
+        guest: caps.guest,
+      }),
+    );
+  } catch (err) {
+    if (lockId) {
+      await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+    }
+    throw err;
+  }
+  const { comment: c, unchanged, decided } = answerResult;
   // #2458: a risky decision (a passkey ask, or any option names an action, so
   // moving to a plain option is logged too) is audited once the DO has it, keyed on the decision itself (its
   // stored time), so a retry or an unchanged repeat inserts nothing twice, and
