@@ -626,15 +626,21 @@ async function namesOf(userId: string, ids: string[]) {
 describe("namesOf (#1889)", () => {
   it("returns the identity, chosen name and holding interval, live or away", async () => {
     const s = await scene();
-    const name = await reg(s.d, "r1", "Lead", s.ns);
+    await reg(s.d, "r1", "Lead", s.ns);
     await bind(s.d, "r1", hashOf("a"));
-    const id = (await identityOf(s.m.userId, s.ns, name))?.identityId as string;
+    // #3933: a session name makes no role; assign one explicitly.
+    const role = "Manager";
+    const hub = await hubOf(s.m.userId);
+    const agentId =
+      (await hub.snapshot()).agents.find((a) => a.name === "Lead")?.id ?? "";
+    expect((await hub.putRole(s.ns, role, agentId)).ok).toBe(true);
+    const id = (await identityOf(s.m.userId, s.ns, role))?.identityId as string;
     const got = await namesOf(s.m.userId, [id, "nope"]);
     expect(got).toMatchObject([
       {
         identityId: id,
-        name,
-        intervals: [{ role: name, since: expect.any(Number), until: null }],
+        name: role,
+        intervals: [{ role, since: expect.any(Number), until: null }],
       },
     ]);
     await close(s.d, s.m.userId, "r1");

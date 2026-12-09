@@ -723,8 +723,13 @@ describe("hooks", () => {
     expect((await mcp(accessToken)).status).toBe(401);
   });
 
-  it("oauth-client: { resource } picks the endpoint; {} and no body give a main token; bad input is refused", async () => {
-    const e = on();
+  it("oauth-client: { resource } picks the endpoint; {} and no body give a main token; bad input and disabled memory are refused", async () => {
+    const off = on();
+    await refused404(
+      await hook(off, TEST_HOOKS.oauthClient, { resource: "/memory/mcp" }),
+      "bad_input",
+    );
+    const e = on({ FLAG_OVERRIDES: "memory.enabled=1" });
     const at = (path: string, t: string) =>
       call(e, path, {
         scheme: "https",
@@ -759,7 +764,10 @@ describe("hooks", () => {
   });
 
   it("oauth-client { resource: /memory/mcp } with OAUTH_STORE=d1 and no OAUTH_KV binding works at /memory/mcp", async () => {
-    const raw = on({ OAUTH_STORE: "d1" }) as unknown as Record<string, unknown>;
+    const raw = on({
+      OAUTH_STORE: "d1",
+      FLAG_OVERRIDES: "memory.enabled=1",
+    }) as unknown as Record<string, unknown>;
     delete raw.OAUTH_KV;
     const e = raw as unknown as Env;
     await env.DB.prepare(

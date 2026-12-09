@@ -9,7 +9,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { expect } from "vitest";
 import worker from "../src/index.js";
-import { oauthApi } from "../src/mcp/oauth-api.js";
+import { isMemoryEnabled, oauthApi } from "../src/mcp/oauth-api.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 export const APP = "https://app.localhost";
@@ -18,6 +18,10 @@ export const MEMORY_URL = `${APP}/memory/mcp`;
 
 export const E = (over: Record<string, unknown> = {}) =>
   ({ ...(env as object), ...over }) as never;
+
+/** Env with Quonfig `memory.enabled` turned on (#1217, #3947). */
+export const MEMORY_ENV = (over: Record<string, unknown> = {}) =>
+  E({ FLAG_OVERRIDES: "memory.enabled=1", ...over });
 
 /**
  * RL_ANON stub: `max` per key (the binding's 30/min) with no clock, so a test
@@ -342,12 +346,15 @@ export async function memoryToken(
   email: string,
   clientName = "Memory Agent",
   existing?: { cookie: string; userId: string },
-  e: unknown = E(),
+  e: unknown = MEMORY_ENV(),
 ) {
   const member = existing ?? (await login(email));
   const clientId = await register(clientName, e);
   const { verifier, challenge } = await pkce();
-  const { redirectTo } = await oauthApi(e as never).completeAuthorization({
+  const { redirectTo } = await oauthApi(
+    e as never,
+    await isMemoryEnabled(e as never),
+  ).completeAuthorization({
     request: {
       responseType: "code",
       clientId,

@@ -3,8 +3,10 @@ import { type Member, newId, type Role, type UserRef } from "@oa/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { withCap, withPlan } from "../auth/authz.js";
-import { authConfig } from "../auth/config.js";
-import { capOf, isGuestRole, planCapsRole } from "../auth/policy.js";
+import { authConfig, type IdentityProvider } from "../auth/config.js";
+import { holdsLiveGrantRaw } from "../auth/grants.js";
+import { capOf, isGuestRole } from "../auth/policy.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
   billingActive,
@@ -13,7 +15,7 @@ import {
   planOfRaw,
 } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
-import { shares, users } from "../db/schema.js";
+import { users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -113,7 +115,7 @@ const defaultName = (email: string) => email.split("@")[0] || email;
 /**
  * The only way the app inserts a user (P2 seam with P3): every path that
  * creates a person (sign-in, invite, codes, dev and test hooks) goes through
- * here or through googleLinkStmts below. P3's AFTER INSERT trigger adds the
+ * here or through identityLinkStmts below. P3's AFTER INSERT trigger adds the
  * personal space. Returns the drizzle insert for the caller's conflict rule.
  */
 export function insertUser(
@@ -131,6 +133,21 @@ export function insertUser(
   return getDb(env)
     .insert(users)
     .values({ id: newId(), ...u });
+}
+
+/** First Google link for an address with a live share. Batched with the identity insert. */
+export function insertSharedGuest(
+  env: Env,
+  id: string,
+  email: string,
+  now: number,
+) {
+  return stmt(
+    env.DB,
+    `insert into users(id, email, name, role, created_at)
+    select ?1, ?2, ?3, 'guest', ?4 where ${holdsLiveGrantRaw("?2")}
+    on conflict(email) do nothing`,
+  ).bind(id, email, defaultName(email), now);
 }
 
 /**
@@ -153,15 +170,20 @@ export function insertJoiningMember(
 }
 
 /**
- * First Google sign-in, race-safe in one batch: create the user (or touch an
- * active one), link (google, sub) only to an ACTIVE row with that email (never
- * a removed or suspended one), then read back the row and its Google link.
- * The caller decides from the read: status not active → removed; another
- * subject → identity_conflict.
+ * First sign-in with a provider identity, race-safe in one batch: create the
+ * user (or touch an active one), link (provider, sub) only to an ACTIVE row
+ * with that email (never a removed or suspended one), then read back the row
+ * and its link for that provider. The caller decides from the read: status
+ * not active → removed; another subject → identity_conflict.
+ * Always four statements, whatever the provider, so callers' result indexes
+ * never shift (the read-back is [2]). Only Google may create a row; any other
+ * provider's first statement only touches an existing active row (#3087). The
+ * fourth consumes google_relink, for a Google link only (a no-op otherwise).
  */
-export function googleLinkStmts(
+export function identityLinkStmts(
   env: Env,
   p: {
+    provider: IdentityProvider;
     email: string;
     name: string | null;
     role: Role;
@@ -178,44 +200,49 @@ export function googleLinkStmts(
   },
 ): D1PreparedStatement[] {
   return [
-    stmt(
-      env.DB,
-      // One owner: an 'owner' insert while an owner row exists becomes a member.
-      `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
+    p.provider === "google"
+      ? stmt(
+          env.DB,
+          // One owner: an 'owner' insert while an owner row exists becomes a member.
+          `insert into users (id, email, name, role, created_at, last_seen_at) select ?1, ?2, ?3,
          case when ?4 = 'owner' and exists (select 1 from users where role = 'owner') then 'member' else ?4 end, ?5, ?5
        where ${p.seatGuard ?? "true"}
        on conflict(email) do update set last_seen_at = excluded.last_seen_at,
          name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then excluded.name else users.name end,
          display_name = case when users.invited_at is not null and users.last_seen_at is null and ?6 is not null then null else users.display_name end
          where users.status = 'active'`,
-    ).bind(
-      newId(),
-      p.email,
-      p.name ?? defaultName(p.email),
-      p.role,
-      p.now,
-      inviteLoginName(p.name, p.email),
-    ),
+        ).bind(
+          newId(),
+          p.email,
+          p.name ?? defaultName(p.email),
+          p.role,
+          p.now,
+          inviteLoginName(p.name, p.email),
+        )
+      : stmt(
+          env.DB,
+          "update users set last_seen_at = ?1 where email = ?2 and status = 'active'",
+        ).bind(p.now, p.email),
     stmt(
       env.DB,
       `insert into identities (provider, subject, tenant, user_id, created_at)
-       select 'google', ?1, ?2, id, ?3 from users where email = ?4 and status = 'active'
+       select ?5, ?1, ?2, id, ?3 from users where email = ?4 and status = 'active'
        on conflict do nothing`,
-    ).bind(p.subject, p.tenant, p.now, p.email),
+    ).bind(p.subject, p.tenant, p.now, p.email, p.provider),
     stmt(
       env.DB,
       `select u.id, u.email, u.name, u.display_name as displayName, u.role, u.last_seen_at as lastSeenAt,
               u.status, i.subject
-       from users u left join identities i on i.user_id = u.id and i.provider = 'google'
+       from users u left join identities i on i.user_id = u.id and i.provider = ?2
        where u.email = ?1`,
-    ).bind(p.email),
-    // A sign-in that linked after an admin's reset consumes google_relink
-    // (directory sync then finds the row by its identity).
+    ).bind(p.email, p.provider),
+    // A Google sign-in that linked after an admin's reset consumes
+    // google_relink (directory sync then finds the row by its identity).
     stmt(
       env.DB,
-      `update users set google_relink = 0 where email = ?1 and google_relink = 1
+      `update users set google_relink = 0 where ?2 = 'google' and email = ?1 and google_relink = 1
        and exists (select 1 from identities i where i.provider = 'google' and i.user_id = users.id)`,
-    ).bind(p.email),
+    ).bind(p.email, p.provider),
   ];
 }
 
@@ -278,8 +305,32 @@ export async function upsertOnLogin(
   // Only the admitting writes below carry it: a refusal writes nothing.
   const auditQ = signIn ? signInAuditByEmail(env, e, signIn.provider) : null;
   const owner = normalizeEmail(env.OWNER_EMAIL ?? "");
-  if (owner && e === owner)
-    return toMember(await upsert(env, e, name, "owner", true, auditQ));
+  if (owner && e === owner) {
+    // Bootstrap once. A departed or demoted founder signs in under the same
+    // rules as any other existing member while another owner is active.
+    const now = Date.now();
+    const bootstrap = stmt(
+      env.DB,
+      `insert into users
+      (id, email, name, role, created_at, last_seen_at)
+      select ?1, ?2, ?3, 'owner', ?4, ?4
+      where not exists (select 1 from users where role = 'owner' and status = 'active')
+      on conflict(email) do update set role = 'owner', last_seen_at = excluded.last_seen_at,
+        name = coalesce(?5, users.name) where users.status = 'active'
+      returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`,
+    ).bind(newId(), e, name ?? defaultName(e), now, name);
+    const statements = [bootstrap];
+    if (auditQ) {
+      const audit = auditQ.toSQL();
+      statements.push(
+        stmt(env.DB, `${audit.sql} and changes() > 0`).bind(...audit.params),
+      );
+    }
+    const [result] =
+      await env.DB.batch<Parameters<typeof toMember>[0]>(statements);
+    const boot = result?.results[0];
+    if (boot) return toMember(boot);
+  }
 
   const db = getDb(env);
   const existing = (
@@ -323,13 +374,15 @@ export async function upsertOnLogin(
     return row ? toMember(row) : null;
   }
 
-  const shared = await db
-    .select({ a: shares.artifactId })
-    .from(shares)
-    .where(eq(shares.email, e))
-    .limit(1);
-  if (shared.length === 0 || (await outsiderLoginOff(env, null, e)))
-    return null;
+  // A grant of either kind lets the address in: a page share (any page, as
+  // before #1499), or an email row on a live folder.
+  const held = await stmt(
+    env.DB,
+    `select ${holdsLiveGrantRaw("?1", { trashedPages: true })} as h`,
+  )
+    .bind(e)
+    .first<{ h: number }>();
+  if (!held?.h || (await outsiderLoginOff(env, null, e))) return null;
   // Concurrent first logins race on the unique email: the loser just refreshes.
   return toMember(await upsert(env, e, name, "guest", false, auditQ));
 }
@@ -377,7 +430,9 @@ const CAP_SINCE = `case when ?2 = 1 and d.st not in ('', 'ok') and ${SYNCED}
  * statements are main's): the cached plan and its read attempts, two settings PK probes in the same
  * statement. withEpoch derives the plan cap from them (billing/plan.ts).
  */
-const PLAN_COLS = `, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
+const planCols = (
+  emailParam: string,
+) => `, case when users.role = 'owner' then users.id is ${contactIdSql(emailParam)} else 0 end as billingContact, (select value from settings where key = '${PLAN_KEY}') as billingPlan,
   (select value from settings where key = '${CHECK_KEY}') as billingCheck`;
 
 const userById = (
@@ -385,14 +440,14 @@ const userById = (
 ) => `select ${USER_COLS}, ${CAP_SINCE}${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and not ${MISMATCH} limit 1`;
 const USER_BY_ID = userById("");
-const USER_BY_ID_HOSTED = userById(PLAN_COLS);
+const USER_BY_ID_HOSTED = userById(planCols("?3"));
 /** The org owner denied by customer_mismatch, for break-glass only (T18). */
 const mismatchOwner = (
   plan: string,
 ) => `select ${USER_COLS}, null as capSince${plan} from ${STATE}, users
   where id = ?1 and status = 'active' and role = 'owner' and ${MISMATCH} limit 1`;
 const MISMATCH_OWNER = mismatchOwner("");
-const MISMATCH_OWNER_HOSTED = mismatchOwner(PLAN_COLS);
+const MISMATCH_OWNER_HOSTED = mismatchOwner(planCols("?2"));
 
 type UserByIdRow = Pick<
   UserRow,
@@ -409,6 +464,7 @@ type UserByIdRow = Pick<
 > & {
   capSince: number | null;
   /** Hosted statements only: the settings rows (billing/plan.ts). */
+  billingContact?: number;
   billingPlan?: string | null;
   billingCheck?: string | null;
 };
@@ -434,11 +490,8 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
   // The same statement read the plan: this invocation keeps it (no second
   // read for its features checks).
   seedPlan(plan);
-  // P2/P3's cap first; then, hosted, the plan cap: a solo or read-only
-  // instance is read-only for everyone but the org owner (writes only). The
-  // unpaid-Solo view-only lock caps non-owners the same way; it also binds
-  // the owner (no cap) for publishing and live-data writes (policy
-  // planRefuses, services/artifacts.ts refuseViewOnly).
+  // Restrictions apply first. A hosted lock also caps co-owners unless
+  // they hold billing; the separate view-only publishing rule still applies.
   const cap =
     capOf(
       {
@@ -448,7 +501,7 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
         restrictedSync: row.restrictedSync !== 0,
       },
       authConfig(env),
-    ) ?? (plan?.lock && planCapsRole(row.role as Role) ? "plan" : null);
+    ) ?? (plan?.lock && !row.billingContact ? "plan" : null);
   return {
     user: withPlan(withCap(toMember(row), cap), plan),
     sessionEpoch: row.sessionEpoch,
@@ -469,10 +522,15 @@ export async function getUserWithEpoch(
   id: string,
   o: { cookie?: boolean } = {},
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(env.DB, billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID)
-      .bind(id, o.cookie ? 1 : 0)
+    await stmt(env.DB, hosted ? USER_BY_ID_HOSTED : USER_BY_ID)
+      .bind(
+        id,
+        o.cookie ? 1 : 0,
+        ...(hosted ? [configuredOwnerEmail(env)] : []),
+      )
       .first<UserByIdRow>(),
   );
 }
@@ -485,13 +543,11 @@ export async function getMismatchOwner(
   env: Env,
   id: string,
 ): Promise<UserWithEpoch | null> {
+  const hosted = billingActive(env);
   return withEpoch(
     env,
-    await stmt(
-      env.DB,
-      billingActive(env) ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER,
-    )
-      .bind(id)
+    await stmt(env.DB, hosted ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER)
+      .bind(id, ...(hosted ? [configuredOwnerEmail(env)] : []))
       .first<UserByIdRow>(),
   );
 }
@@ -505,11 +561,13 @@ export async function getUsers(
   ids: string[],
 ): Promise<Map<string, Member>> {
   const out = new Map<string, Member>();
-  const sql = billingActive(env) ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const hosted = billingActive(env);
+  const sql = hosted ? USER_BY_ID_HOSTED : USER_BY_ID;
+  const contactArgs = hosted ? [configuredOwnerEmail(env)] : [];
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
     const res = await env.DB.batch(
-      chunk.map((id) => stmt(env.DB, sql).bind(id, 0)),
+      chunk.map((id) => stmt(env.DB, sql).bind(id, 0, ...contactArgs)),
     );
     chunk.forEach((id, j) => {
       const row = (res[j]?.results as UserByIdRow[] | undefined)?.[0] ?? null;

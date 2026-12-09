@@ -128,7 +128,12 @@ const UPDATE_PROBE_MS = 1500;
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
 /** What `/healthz` says: the hub's version and, when it has one, a problem. */
-export type Healthz = { version?: string; problem?: string };
+export type Healthz = {
+  version?: string;
+  problem?: string;
+  /** "hybrid" (by meaning and keywords) or "keyword"; absent on an instance that predates recall. */
+  recall?: "hybrid" | "keyword";
+};
 
 /** The fields of a `/healthz` body, reading at most 4 KB; empty when it has none. */
 export const healthzBody = async (res: Response): Promise<Healthz> => {
@@ -146,8 +151,12 @@ export const healthzBody = async (res: Response): Promise<Healthz> => {
     const body = JSON.parse(text.slice(0, 4096)) as {
       version?: unknown;
       problem?: unknown;
+      recall?: unknown;
     };
     return {
+      ...(body.recall === "hybrid" || body.recall === "keyword"
+        ? { recall: body.recall }
+        : {}),
       ...(typeof body.version === "string" ? { version: body.version } : {}),
       ...(typeof body.problem === "string" && body.problem !== ""
         ? { problem: stripTerminalControls(body.problem) }
@@ -330,6 +339,8 @@ const SKILL_HARNESSES: readonly Harness[] = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
+  "t3code",
 ];
 
 function outdatedSkills(

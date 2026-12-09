@@ -25,29 +25,30 @@ const comment = (id: string, over: Partial<Comment> = {}) =>
 
 describe("#2229 the mark inside the chip", () => {
   const states = [
-    ["delivered", "ok"],
-    ["seen", "ok"],
-    ["queued", "wait"],
-    ["gone", "wait"],
+    ["delivered", false],
+    ["seen", false],
+    ["queued", true],
+    ["gone", true],
   ] as const;
-  for (const [d, mark] of states) {
-    it(`${d} shows ${mark === "ok" ? "two ticks" : "a clock"}`, () => {
+  for (const [d, wait] of states) {
+    it(`${d} is ${wait ? "dashed" : "solid"} (#3939)`, () => {
       const { container } = render(
         <MentionedText body="hi @Sirius" mentions={[ag("Sirius", d)]} marks />,
       );
       const chip = container.querySelector("[data-mention-chip]");
-      expect(chip?.querySelector(`[data-mark="${mark}"]`)).not.toBeNull();
       expect(chip?.textContent).toBe("@Sirius");
+      expect(chip?.hasAttribute("data-dashed")).toBe(wait);
+      expect(chip?.querySelector("[data-avatar]")).toBeNull();
     });
   }
   it("no marks without the prop, and none for a guest", () => {
     const m = [ag("Sirius", "delivered")];
     const a = render(<MentionedText body="hi @Sirius" mentions={m} />);
-    expect(a.container.querySelector("[data-mark]")).toBeNull();
+    expect(a.container.querySelector("[data-dashed]")).toBeNull();
     const b = render(
       <MentionedText body="hi @Sirius" mentions={m} guest marks />,
     );
-    expect(b.container.querySelector("[data-mark]")).toBeNull();
+    expect(b.container.querySelector("[data-dashed]")).toBeNull();
     expect(b.container.querySelector("[data-avatar]")).toBeNull();
   });
   it("details open on hover, focus and tap, and close on Escape", () => {
@@ -59,21 +60,15 @@ describe("#2229 the mark inside the chip", () => {
       />,
     );
     const chip = container.querySelector("[data-mention-chip]") as HTMLElement;
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    // #2247: the name is the visible text; the state is the description.
-    expect(chip.hasAttribute("aria-label")).toBe(false);
-    expect(
-      document.getElementById(chip.getAttribute("aria-describedby") ?? "")
-        ?.textContent,
-    ).toBe("Sirius: delivered");
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe("Sirius: delivered");
+    expect(screen.getByRole("dialog").textContent).toContain("Delivered");
     fireEvent.mouseLeave(chip);
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.focus(chip);
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.keyDown(chip, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(chip);
     expect(chip.getAttribute("aria-expanded")).toBe("true");
   });
@@ -88,8 +83,8 @@ describe("#2229 the mark inside the chip", () => {
     fireEvent.mouseEnter(
       container.querySelector("[data-mention-chip]") as Element,
     );
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Sirius: held until it's back",
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Away. Gets this when its machine reconnects",
     );
   });
 });
@@ -229,9 +224,7 @@ describe("#2229 copy and face stack", () => {
     fireEvent.mouseEnter(
       container.querySelector("[data-mention-chip]") as Element,
     );
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Vega: not on the bus",
-    );
+    expect(screen.getByRole("dialog").textContent).toContain("Not on the bus");
   });
 
   it("Escape on an open mark closes it and goes no further", () => {
@@ -255,7 +248,7 @@ describe("#2229 copy and face stack", () => {
     const keep = fireEvent.keyDown(chip, { key: "Escape" });
     expect(keep).toBe(false);
     expect(outer).not.toHaveBeenCalled();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("a second tap closes it, whatever hover or focus the browser fakes", () => {
     const { container } = render(
@@ -273,9 +266,9 @@ describe("#2229 copy and face stack", () => {
       fireEvent.click(chip);
     };
     tap();
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     tap();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("details stay inside the comment's column", () => {
     const rect = (l: number, r: number) =>
@@ -291,7 +284,7 @@ describe("#2229 copy and face stack", () => {
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement) {
         if (this.hasAttribute("data-comment")) return rect(0, 300);
-        if (this.hasAttribute("data-delivery-detail")) {
+        if (this.hasAttribute("data-person-card")) {
           const t = this.style.transform.match(/-?\d+/);
           return rect(260 + Number(t?.[0] ?? 0), 360 + Number(t?.[0] ?? 0));
         }
@@ -311,7 +304,7 @@ describe("#2229 copy and face stack", () => {
         container.querySelector("[data-mention-chip]") as Element,
       );
       expect(
-        (container.querySelector("[data-delivery-detail]") as HTMLElement).style
+        (container.querySelector("[data-person-card]") as HTMLElement).style
           .transform,
       ).toBe("translateX(-60px)");
     } finally {
@@ -424,15 +417,15 @@ describe("a queued notice is sending until the comment is 30s old", () => {
       />,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.querySelector('[data-mark="sending"]')).not.toBeNull();
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe("Vega: sending");
+    expect(screen.getByRole("dialog").textContent).toContain("Sending");
     act(() => {
       vi.advanceTimersByTime(HELD_AFTER_MS);
     });
-    expect(chip.querySelector('[data-mark="wait"]')).not.toBeNull();
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Vega: held until it's back",
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Away. Gets this when its machine reconnects",
     );
   });
   it("the held sentence stays hidden under 30s and appears after", () => {
@@ -497,9 +490,9 @@ describe("#3425 busy live session vs away vs delivered", () => {
       </>,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.hasAttribute("data-delivery-busy")).toBe(true);
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe(
+    expect(screen.getByRole("dialog").textContent).toContain(
       "Will reach OA Agy Link when it finishes its current step (busy for 25 min)",
     );
     expect(
@@ -524,10 +517,8 @@ describe("#3425 busy live session vs away vs delivered", () => {
         <DeliveryFaces mentions={[delivered]} createdAt={at(-2_000)} />
       </>,
     );
-    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "OA Agy Link: delivered",
-    );
+    expect(chip.hasAttribute("data-dashed")).toBe(false);
+    expect(screen.getByRole("dialog").textContent).toContain("Delivered");
     expect(
       container.querySelector('[data-mention="agent:OA Agy Link"]'),
     ).toBeNull();
@@ -549,8 +540,8 @@ describe("#3425 busy live session vs away vs delivered", () => {
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
     fireEvent.mouseEnter(chip);
-    const text = screen.getByRole("tooltip").textContent ?? "";
-    expect(text).toBe(
+    const text = screen.getByRole("dialog").textContent ?? "";
+    expect(text).toContain(
       "Will reach OA Agy Link when it finishes its current step",
     );
     expect(text.toLowerCase()).not.toContain("queued");
@@ -574,10 +565,10 @@ describe("#3425 busy live session vs away vs delivered", () => {
       </>,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.hasAttribute("data-delivery-busy")).toBe(false);
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe(
-      "Sirius: held until it's back",
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Away. Gets this when its machine reconnects",
     );
     expect(
       container.querySelector('[data-mention="agent:Sirius"]')?.textContent,
@@ -625,13 +616,11 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
       </>,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.getAttribute("data-request-fact")).toBe("waiting_owner");
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toContain(
-      "Waiting for Sam",
-    );
-    expect(screen.getByRole("tooltip").textContent).not.toContain(
-      "held until it's back",
+    expect(screen.getByRole("dialog").textContent).toContain("Waiting for Sam");
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "Away. Gets this",
     );
     fireEvent.mouseLeave(chip);
 
@@ -681,9 +670,11 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
       </>,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.getAttribute("data-request-fact")).toBe("lapsed");
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe("Lapsed after 7 days");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Lapsed after 7 days",
+    );
     fireEvent.mouseLeave(chip);
 
     const line = container.querySelector('[data-mention="agent:Web"]');
@@ -731,9 +722,9 @@ describe("#2577 sender-side requestFacts (gap 1)", () => {
       </>,
     );
     const chip = container.querySelector("[data-mention-chip]") as Element;
-    expect(chip.getAttribute("data-request-fact")).toBe("offline");
+    expect(chip.hasAttribute("data-dashed")).toBe(true);
     fireEvent.mouseEnter(chip);
-    expect(screen.getByRole("tooltip").textContent).toBe(
+    expect(screen.getByRole("dialog").textContent).toContain(
       "Sent. Web is offline and gets it when it is back.",
     );
     fireEvent.mouseLeave(chip);

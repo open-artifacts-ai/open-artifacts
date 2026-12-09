@@ -9,7 +9,7 @@ import {
   R,
   TurnstileRequiredDetailsSchema,
 } from "@oa/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { emailKey } from "../src/auth/codes.js";
 import {
@@ -40,7 +40,27 @@ const TURNSTILE_OK = {
 };
 const SESSION = sessionCookieName(env);
 const CODE_COOKIE = "oa_code"; // dev naming in the test env (prod: __Host-oa_code)
-afterEach(() => vi.restoreAllMocks());
+/**
+ * A pinned clock, five minutes into a ten-minute, hour and day bucket. The
+ * throttles count in fixed wall-clock buckets, so a real clock lets a bucket
+ * edge fall between two requests of one case and flip the assertion (#3899).
+ */
+// In the future: the KV mock rejects expirations in the real past.
+const T0 = Date.UTC(2031, 0, 15, 12, 5, 0);
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(T0);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+/** A client IP no other case in this file uses (they share one D1). */
+let ipSeq = 0;
+const freshIp = () => {
+  ipSeq++;
+  return `198.18.${(ipSeq >> 8) & 255}.${ipSeq & 255}`;
+};
 
 type Opts = {
   cookie?: string;
@@ -57,8 +77,7 @@ async function post(e: Env, path: string, body: unknown, o: Opts = {}) {
         "content-type": "application/json",
         "x-oa-request": "1",
         "sec-fetch-site": "same-origin",
-        "cf-connecting-ip":
-          o.ip ?? `198.51.100.${Math.floor(Math.random() * 250)}`,
+        "cf-connecting-ip": o.ip ?? freshIp(),
         ...(o.cookie ? { cookie: o.cookie } : {}),
         ...o.headers,
       },
@@ -172,7 +191,7 @@ describe("POST AUTH.codeRequest", () => {
 
   it("a fourth request from one IP within 10 minutes is 429 scope email, eligible or not", async () => {
     for (const addr of [uniq("g", "x.com"), uniq("nobody", "x.com")]) {
-      const ip = `203.0.113.${Math.floor(Math.random() * 250)}`;
+      const ip = freshIp();
       for (let i = 0; i < 3; i++)
         expect((await request(direct(), addr, { ip })).status).toBe(202);
       const r = await request(direct(), addr, { ip });
@@ -383,7 +402,7 @@ describe("POST AUTH.codeVerify", () => {
       readOnly: false,
       user: { email: member, role: "member" },
     });
-    expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+    expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
     const cookie = cookieOf(r, SESSION);
     const sess = await readSession(s.e, cookie?.split("=")[1]);
     expect(sess).toMatchObject({ p: "code", m: 1 });
@@ -425,7 +444,7 @@ describe("POST AUTH.codeVerify", () => {
         readOnly: false,
         user: { email: addr, role },
       });
-      expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+      expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
       const cookie = cookieOf(r, SESSION);
       const sess = await readSession(s.e, cookie?.split("=")[1]);
       expect(sess).toMatchObject({ p: "code", m: 1 });
@@ -643,7 +662,7 @@ describe("POST AUTH.codeVerify", () => {
       readOnly: false,
       user: { role: "owner" },
     });
-    expect(setCookieLine(r, SESSION)).toContain("Max-Age=604800");
+    expect(setCookieLine(r, SESSION)).toContain("Max-Age=2592000");
     const sess = await readSession(e, cookieOf(r, SESSION)?.split("=")[1]);
     expect(sess).toMatchObject({ p: "code", t: "a.com" });
     // #1372: a code sign-in is itself a forced re-authentication (a fresh
@@ -802,17 +821,13 @@ describe("POST AUTH.codeVerify", () => {
     const fresh = () => start(open(), guest, "/a/x", `198.51.100.${10 + n++}`);
     let s = await fresh();
     let last: Response | undefined;
-    // A frozen clock: a window boundary mid-loop would reset the count.
-    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
-    try {
-      for (let i = 0; i < 31; i++) {
-        if (i % 5 === 0) s = await fresh();
-        last = await verify(s.e, "00000000", s.cookie, { ip });
-        // Every guess under the cap is a plain wrong code.
-        if (i < 30) expect(last.status).toBe(401);
-      }
-    } finally {
-      vi.useRealTimers();
+    // The clock is pinned for the whole file: a window boundary mid-loop
+    // would reset the count.
+    for (let i = 0; i < 31; i++) {
+      if (i % 5 === 0) s = await fresh();
+      last = await verify(s.e, "00000000", s.cookie, { ip });
+      // Every guess under the cap is a plain wrong code.
+      if (i < 30) expect(last.status).toBe(401);
     }
     expect(last?.status).toBe(429);
     expect((await errOf(last as Response)).details).toMatchObject({

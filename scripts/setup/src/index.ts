@@ -19,6 +19,7 @@ import {
   revokeToken,
 } from "./steps/owner-token.ts";
 import { prereqs } from "./steps/prereqs.ts";
+import { recall } from "./steps/recall.ts";
 import { resources } from "./steps/resources.ts";
 import { secrets } from "./steps/secrets.ts";
 import { healthcheck, selftest } from "./steps/selftest.ts";
@@ -30,6 +31,7 @@ import { uninstallCommand } from "./uninstall.ts";
 export const STEPS: Step[] = [
   prereqs,
   resources,
+  recall,
   access,
   secrets,
   email,
@@ -61,8 +63,46 @@ const SECRET_ENV = [
   "CLOUDFLARE_API_TOKEN",
   "OA_ACCESS_TOKEN",
   "ANALYTICS_TOKEN",
+  "QUONFIG_SDK_KEY",
 ] as const;
 const PAT_RE = /oa_pat_[1-9A-HJ-NP-Za-km-z]+/g;
+
+function secretValues(env: Deps["env"]): string[] {
+  const vals: string[] = [];
+  for (const k of SECRET_ENV) {
+    const raw = env[k];
+    const t = raw?.trim();
+    // Short Cloudflare token test stand-ins would shred ordinary words;
+    // QUONFIG_SDK_KEY is scrubbed for any non-empty value (raw and trimmed).
+    if (!t || (k !== "QUONFIG_SDK_KEY" && t.length < 16)) continue;
+    if (raw && raw !== t) vals.push(raw);
+    vals.push(t);
+  }
+  return vals;
+}
+
+function scrubString(text: string, secrets: string[], ci: boolean): string {
+  let out = text;
+  for (const v of secrets) {
+    const escaped = JSON.stringify(v).slice(1, -1);
+    out = out.split(escaped).join("[redacted]").split(v).join("[redacted]");
+  }
+  // --ci: belt and braces, a PAT echoed by a library error never reaches the output.
+  return ci ? out.replace(PAT_RE, "[redacted]") : out;
+}
+
+function scrubJsonValue(val: unknown, secrets: string[], ci: boolean): unknown {
+  if (typeof val === "string") return scrubString(val, secrets, ci);
+  if (Array.isArray(val)) return val.map((v) => scrubJsonValue(v, secrets, ci));
+  if (val !== null && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = scrubJsonValue(v, secrets, ci);
+    }
+    return out;
+  }
+  return val;
+}
 const HOST = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
 const EMAIL = /^[^\s@"\\]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const NAME = /^[a-z0-9-]+$/;
@@ -115,6 +155,8 @@ async function resolve(
       solo: { type: "boolean", default: false },
       team: { type: "boolean", default: false },
       "no-email": { type: "boolean", default: false },
+      recall: { type: "boolean", default: false },
+      "no-recall": { type: "boolean", default: false },
       "email-domain": { type: "string" },
       "yes-email-domain": { type: "boolean", default: false },
       "yes-paid": { type: "boolean", default: false },
@@ -175,6 +217,8 @@ async function resolve(
     throw new Error(
       `invalid --plan: ${JSON.stringify(v.plan)} (expected paid or free)`,
     );
+  if (v.recall && v["no-recall"])
+    throw new Error("--recall and --no-recall conflict; pass one");
   if (v.solo && v.team) throw new Error("--solo and --team conflict; pass one");
   if (v.browser && v["no-browser"])
     throw new Error("--browser and --no-browser conflict; pass one");
@@ -239,6 +283,8 @@ async function resolve(
     emailDomainFlag: v["email-domain"] !== undefined,
     team: false,
     noEmail: v["no-email"],
+    recallFlag: v.recall ? true : v["no-recall"] ? false : undefined,
+    recall: false,
     email: false,
     yesEmailDomain: v["yes-email-domain"],
     yesPaid: v["yes-paid"],
@@ -303,6 +349,7 @@ const REPORTED = [
   "team",
   "email",
   "emailDomain",
+  "recall",
   "workerVersion",
   "previousWorkerVersion",
 ] as const;
@@ -389,6 +436,12 @@ export const HELP = `Usage: pnpm oa:setup [options]
                 on free; on unknown, saved state decides. --browser forces it on
                 (warns on free), --no-browser off. A deploy never drops a live
                 BROWSER without --no-browser. --check/--json report browser.
+  --recall | --no-recall  Recall by meaning: a Vectorize index (<name>-recall-eg2-256) and the
+                AI and RECALL_INDEX bindings. On by default, also with --upgrade (the one
+                resource --upgrade creates). If the token lacks Vectorize permission or
+                creation fails, recall stays off and setup goes on. --no-recall opts out
+                (saved; --recall turns it back on). A deploy never drops a live AI or
+                RECALL_INDEX binding without --no-recall.
   --solo | --team  "Just you, or a team?" Solo sends no email. Required with --json,
                 --yes or --ci when no choice is saved (action_required otherwise).
                 Team turns on the email step: invites via Cloudflare Email Sending
@@ -421,9 +474,9 @@ export const HELP = `Usage: pnpm oa:setup [options]
   --google-client-id <id>  --turnstile-site-key <key>  --email-code-domain on
   --code-emails-per-day <n>
                 Direct sign-in (docs/self-hosting/direct-sign-in.md): the Worker vars
-                AUTH_PROVIDERS (access, google, email), AUTH_DOMAINS, AUTH_DOMAIN_JOIN,
-                GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY, EMAIL_CODE_DOMAIN and
-                CODE_EMAILS_PER_DAY (1-10000). Without a flag a deploy keeps
+                AUTH_PROVIDERS (access, google, microsoft, github, apple, email),
+                AUTH_DOMAINS, AUTH_DOMAIN_JOIN, GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY,
+                EMAIL_CODE_DOMAIN and CODE_EMAILS_PER_DAY (1-10000). Without a flag a deploy keeps
                 the live Worker's value (an --upgrade in CI included); a flag replaces
                 it, and an empty value (--auth-domains "") clears it, so the server
                 default applies. --auth-providers access switches back to Access only.
@@ -481,27 +534,27 @@ export async function run(
   const json = argv.includes("--json") || ci;
   let human: string | undefined;
   const report = (l: Line) => {
+    // Belt and braces: a token echoed by a library or wrangler error never reaches the output.
+    const secrets = secretValues(deps.env);
+    if (json) {
+      const scrubbed: Line = {
+        step: l.step,
+        status: l.status,
+        message: scrubString(l.message, secrets, ci),
+        ...(l.data === undefined
+          ? {}
+          : { data: scrubJsonValue(l.data, secrets, ci) }),
+      };
+      deps.out(JSON.stringify(scrubbed));
+      return;
+    }
     const extra = human
       ? `\n${human}`
       : l.data
         ? ` ${JSON.stringify(l.data)}`
         : "";
-    let text = json
-      ? JSON.stringify(l)
-      : `${ICON[l.status]} ${l.step}: ${l.message}${extra}`;
-    // Belt and braces: a token echoed by a library or wrangler error never reaches the output.
-    for (const k of SECRET_ENV) {
-      const t = deps.env[k]?.trim();
-      // Short values (test stand-ins) would shred ordinary words.
-      if (t && t.length >= 16)
-        text = text
-          .split(JSON.stringify(t).slice(1, -1))
-          .join("[redacted]")
-          .split(t)
-          .join("[redacted]");
-    }
-    // --ci: belt and braces, a PAT echoed by a library error never reaches the output.
-    deps.out(ci ? text.replace(PAT_RE, "[redacted]") : text);
+    const text = `${ICON[l.status]} ${l.step}: ${l.message}${extra}`;
+    deps.out(scrubString(text, secrets, ci));
   };
   const rawFs = deps.fs ?? realFs;
   let fs = rawFs;

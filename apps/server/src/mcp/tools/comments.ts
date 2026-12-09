@@ -1,14 +1,16 @@
 import { Buffer } from "node:buffer";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { CommentThread, Comment as CommentView } from "@oa/shared";
-import { authorize, canCtx, capOfCaller } from "../../auth/authz.js";
+import { canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
+import { authorizePage } from "../../page-reads/index.js";
 import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
   previewForAgent,
 } from "../../services/comment-pictures.js";
+import { setCommentReaction } from "../../services/comment-reactions.js";
 import {
   addReply,
   addThread,
@@ -22,6 +24,7 @@ import {
 } from "../../services/comments.js";
 import { isOutsideMember } from "../../services/mention-guards.js";
 import { mentionedHandles } from "../../services/person-handles.js";
+import { listUserDecisions } from "../../services/user-words.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -112,9 +115,18 @@ function summarizeOversizedThread(thread: ToolThread) {
             question: clipJsonUtf8(c.ask.question, 200),
             closed: c.ask.closed,
             ...(c.ask.shape
-              ? { shape: c.ask.shape, signoffState: c.ask.signoffState }
+              ? {
+                  shape: c.ask.shape,
+                  signoffState: c.ask.signoffState,
+                  ...(c.ask.signoffAction
+                    ? { signoffAction: c.ask.signoffAction }
+                    : {}),
+                }
               : {}),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.answerDelivery
+              ? { answerDelivery: c.ask.answerDelivery }
+              : {}),
             ...(c.ask.withdrawn
               ? { withdrawn: { at: c.ask.withdrawn.at } }
               : {}),
@@ -225,8 +237,13 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
   /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open(id: string, action: "comments.read" | "comments.write") {
-    const { level, artifact } = await authorize(env, caller, id, action);
+  async function open<A extends "comments.read" | "comments.write">(
+    id: string,
+    action: A,
+  ) {
+    // The proof travels to the readers that release page content (page-reads).
+    const proof = await authorizePage(env, caller, id, action);
+    const { level, artifact } = proof;
     if (artifact.comments !== 1)
       throw new ApiError(
         "comments_off",
@@ -246,12 +263,23 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
       id: t.user.id,
       agent: t.agentNow(),
     };
-    return { artifact, viewer, who };
+    return { artifact, viewer, who, proof };
   }
 
+  server.registerTool(
+    "list_user_decisions",
+    toolConfig("list_user_decisions"),
+    (i) =>
+      guard(async () => {
+        const result = await listUserDecisions(env, caller, t.agentNow(), i, {
+          excludeMemory: true,
+        });
+        return ok(`Found ${result.entries.length} entries.`, result);
+      }),
+  );
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
-      const { viewer } = await open(i.id, "comments.read");
+      const { viewer, proof } = await open(i.id, "comments.read");
       if (i.commentId !== undefined && i.threadId === undefined)
         throw new ApiError("bad_request", "commentId needs threadId.");
       if (i.threadId !== undefined) {
@@ -294,7 +322,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             "bad_request",
             "since combines with status only; leave out answeredSince, mentionedSince and compact.",
           );
-        const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+        const out = await listComments(env, proof, i.status ?? "all", viewer, {
           since: i.since,
           withCursor: true,
         });
@@ -317,16 +345,22 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           "compact needs answeredSince or mentionedSince.",
         );
       if (i.answeredSince !== undefined || i.mentionedSince !== undefined) {
-        const found = await listComments(env, i.id, i.status ?? "all", viewer, {
-          ...(i.answeredSince !== undefined
-            ? { answeredSince: i.answeredSince }
-            : {}),
-          ...(i.mentionedSince !== undefined
-            ? { mentionedSince: i.mentionedSince }
-            : {}),
-          ...(i.compact ? { compact: true } : {}),
-          withCursor: true,
-        });
+        const found = await listComments(
+          env,
+          proof,
+          i.status ?? "all",
+          viewer,
+          {
+            ...(i.answeredSince !== undefined
+              ? { answeredSince: i.answeredSince }
+              : {}),
+            ...(i.mentionedSince !== undefined
+              ? { mentionedSince: i.mentionedSince }
+              : {}),
+            ...(i.compact ? { compact: true } : {}),
+            withCursor: true,
+          },
+        );
         if ("threads" in found) {
           return threadListResult(
             `${plural(found.threads.length, "thread")} on ${i.id} since your time (${found.open} open)${
@@ -340,7 +374,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           found,
         );
       }
-      const out = await listComments(env, i.id, i.status ?? "all", viewer, {
+      const out = await listComments(env, proof, i.status ?? "all", viewer, {
         withCursor: true,
       });
       const capped = budgetThreads(threadsForTool(out), i.verbose);
@@ -516,14 +550,49 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     }),
   );
 
+  server.registerTool("react_to_comment", toolConfig("react_to_comment"), (i) =>
+    guard(async () => {
+      const { viewer, who, proof } = await open(i.id, "comments.write");
+      if (who.kind !== "user")
+        throw new ApiError("unauthorized", "Log in to react to comments");
+      if (viewer.guest)
+        throw new ApiError("forbidden", "Guests cannot react to comments");
+      const active = i.remove !== true;
+      const result = await threadOf(
+        setCommentReaction(
+          env,
+          proof,
+          i.threadId,
+          i.commentId,
+          who,
+          viewer,
+          i.emoji,
+          active,
+        ),
+      );
+      return ok(
+        result.reacted
+          ? `Reacted with ${i.emoji} to comment ${i.commentId} on ${i.id}.`
+          : `Removed ${i.emoji} reaction from comment ${i.commentId} on ${i.id}.`,
+        {
+          threadId: i.threadId,
+          commentId: i.commentId,
+          emoji: i.emoji,
+          reacted: result.reacted,
+          ...(result.reactions ? { reactions: result.reactions } : {}),
+        },
+      );
+    }),
+  );
+
   server.registerTool("resolve_comment", toolConfig("resolve_comment"), (i) =>
     guard(async () => {
-      const { viewer, who } = await open(i.id, "comments.write");
+      const { viewer, who, proof } = await open(i.id, "comments.write");
       const resolved = i.resolved ?? true;
       const thread = await threadOf(
         setStatus(
           env,
-          i.id,
+          proof,
           i.threadId,
           who,
           viewer,

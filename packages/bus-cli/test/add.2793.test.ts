@@ -7,9 +7,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readV1Origins } from "@oa/bus-adapter-opencode";
 import { credentialsFor, listInstances } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
 import { add, parseAddress, showAddress } from "../src/commands/add.ts";
+import { doctor } from "../src/commands/doctor.ts";
 import { parse } from "../src/index.ts";
 import { CODE, fakeCtx, TOKEN } from "./fake.ts";
 
@@ -185,6 +187,49 @@ describe("oa-bus add (#2793 S1)", () => {
       "work",
     ]);
   });
+
+  it.each(["0.9.9", "1.5.0", "2.0.32"])(
+    "wires only supported OpenCode and restarts v2 after add (%s)",
+    async (version) => {
+      const main = "https://main.example.com";
+      const work = "https://work.example.com";
+      const ctx = term(approvalServer(work));
+      const config = join(ctx.userHome, ".config/opencode/opencode.json");
+      writeMain(ctx.home, main);
+      ctx.which = (cmd) => cmd === "opencode" || cmd === "pi";
+      const restarts: string[] = [];
+      ctx.exec = async (cmd, args) => {
+        if (cmd === "opencode" && args.join(" ") === "service restart")
+          restarts.push(readFileSync(config, "utf8"));
+        return { code: 0, stdout: version, stderr: "" };
+      };
+      expect(
+        await add({ address: work, name: "work", noOpen: true }, ctx),
+      ).toBe(0);
+      if (version.startsWith("0")) {
+        expect(existsSync(config)).toBe(false);
+        await doctor(ctx);
+        expect(ctx.all().join("\n")).not.toMatch(
+          /(?:opencode|pi) \(https:\/\/work\.example\.com\):/,
+        );
+      } else if (version.startsWith("1")) {
+        expect(
+          JSON.parse(readFileSync(config, "utf8")).mcp[
+            "open-artifacts-work"
+          ].command.at(-1),
+        ).toBe(work);
+        expect(readV1Origins(ctx.home)).toEqual([main, work]);
+      } else {
+        expect(restarts).toHaveLength(1);
+        expect(
+          JSON.parse(restarts[0] as string).mcp.servers[
+            "open-artifacts-work"
+          ].command.at(-1),
+        ).toBe(work);
+      }
+      if (!version.startsWith("2")) expect(restarts).toEqual([]);
+    },
+  );
 
   it("warns that unmapped folders leave main after the next restart, and suggests use main", async () => {
     const ctx = term(approvalServer("https://a.example.com"));
@@ -364,6 +409,10 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
     return readFileSync(file, "utf8");
   };
 
+  const proxy = {
+    command: "oa-bus",
+    args: ["mcp-artifacts", "--instance", "https://a.example.com"],
+  };
   it("does not bind the main origin's slug-only PAT on add", async () => {
     const ctx = fakeCtx(
       {
@@ -390,21 +439,15 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
           "utf8",
         ),
       ).mcpServers["open-artifacts-work"],
-    ).toEqual({ serverUrl: "https://a.example.com/mcp" });
+    ).toEqual(proxy);
     expect(ctx.all().join("\n")).not.toContain(PAT);
   });
-  it("creates a direct native HTTP entry when add finds no agy config, even with a PAT file (#3393)", async () => {
+  it("creates a named machine proxy when add finds no agy config", async () => {
     const config = JSON.parse(await run(true, ""));
-    expect(config.mcpServers["open-artifacts-work"]).toEqual({
-      serverUrl: "https://a.example.com/mcp",
-    });
+    expect(config.mcpServers["open-artifacts-work"]).toEqual(proxy);
   });
-  it("leaves an existing direct HTTP PAT entry intact without swapping to a proxy (#3393)", async () => {
-    const e = JSON.parse(await run(true)).mcpServers["oa-work"];
-    expect(e).toEqual({
-      serverUrl: "https://a.example.com/mcp",
-      headers: { Authorization: `Bearer ${PAT}` },
-    });
+  it("migrates the matching PAT entry without copying its token into the command", async () => {
+    expect(JSON.parse(await run(true)).mcpServers["oa-work"]).toEqual(proxy);
   });
 
   it("leaves the entry alone when agy is absent", async () => {

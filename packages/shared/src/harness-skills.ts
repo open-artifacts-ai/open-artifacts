@@ -14,6 +14,8 @@ export const HARNESSES = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
+  "t3code",
 ] as const;
 export type Harness = (typeof HARNESSES)[number];
 
@@ -73,6 +75,16 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
     skillPath: "~/.gemini/config/skills/open-artifacts/SKILL.md",
     busToolName: (tool) =>
       `call_mcp_tool(ServerName="oa_bus", ToolName="${tool}")`,
+  },
+  // FreeHand: skills live in $FREEHAND_HOME/skills/<name>/SKILL.md (default ~/.freehand).
+  freehand: {
+    skillPath: "~/.freehand/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `freehand mcp call oa_bus ${tool} '<json>'`,
+  },
+  // T3 Code: skills live in $T3CODE_HOME/skills/<name>/SKILL.md (default ~/.t3).
+  t3code: {
+    skillPath: "~/.t3/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp__oa_bus__${tool}`,
   },
 };
 

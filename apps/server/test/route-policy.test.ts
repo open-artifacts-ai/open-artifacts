@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { newId, R } from "@oa/shared";
+import { ESIGNING_FLAG, newId, R } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -13,7 +13,7 @@ import { contentApp } from "../src/content/app.js";
 import manifest from "../src/mcp/tool-manifest.json";
 import { docToolOff } from "../src/services/doc-switch.js";
 import { api, login } from "./helpers.js";
-import { connect, textOf, tool } from "./mcp-helpers.js";
+import { connect, E, textOf, tool } from "./mcp-helpers.js";
 
 // P3 T5: every route and tool has a policy, enforced before its handler.
 
@@ -132,8 +132,11 @@ describe("enforcement", () => {
     ([name, p]) => "artifact" in p && !docToolOff(name),
   );
   it.each(artifactTools)("a non-member's %s → not_found", async (name) => {
-    const c = await connect(strangerPat);
+    const c = await connect(strangerPat, {
+      env: E({ FLAG_OVERRIDES: `${ESIGNING_FLAG}=true` }),
+    });
     const args: Record<string, unknown> = { id };
+    if (name === "withdraw_signature_request") args.requestId = newId();
     if (name === "restore_version") args.version = 1;
     if (name === "share_artifact")
       Object.assign(args, { email: "z@y.com", role: "viewer" });
@@ -148,6 +151,12 @@ describe("enforcement", () => {
         threadId: "AAAAAAAAAAAAAAAA",
         commentId: "AAAAAAAAAAAAAAAA",
         ...(name === "edit_comment" ? { body: "hi" } : {}),
+      });
+    if (name === "react_to_comment")
+      Object.assign(args, {
+        threadId: "AAAAAAAAAAAAAAAA",
+        commentId: "AAAAAAAAAAAAAAAA",
+        emoji: "👍",
       });
     if (name === "place_ask")
       Object.assign(args, {

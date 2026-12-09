@@ -8,6 +8,7 @@ import type { Ctx } from "./step.ts";
 import { zoneOf } from "./steps/prereqs.ts";
 import {
   type LinkedToken,
+  manualSteps,
   type StoreAs,
   tokens,
   withUrls,
@@ -81,7 +82,10 @@ export function renderTokenPage(list: LinkedToken[], template: string): string {
       name: t.name,
       purpose: t.purpose,
       url: t.url,
-      chips: t.permissions.map((p) => `<code>${esc(p.label)}</code>`).join(""),
+      chips: t.permissions
+        .filter((p) => !p.manual)
+        .map((p) => `<code>${esc(p.label)}</code>`)
+        .join(""),
       store: storeLine(t.storeAs),
       storeLead: STORE_LEAD[t.storeAs.kind],
       optional: t.required ? "" : " · optional",
@@ -262,6 +266,7 @@ export async function tokenCommand(
             `${t.name}${t.required ? "" : " (optional)"}: ${t.purpose}`,
             `  permissions: ${t.permissions.map((p) => p.label).join(", ")}`,
             `  create: ${t.url}`,
+            ...manualSteps(t).map((m) => `  by hand: ${m}`),
             ...(t.zoneScope
               ? [
                   `  zones: under Zone Resources pick Specific zone: ${t.zoneScope.zones.join(", ")}`,

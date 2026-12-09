@@ -1818,7 +1818,9 @@ describe("Settings › Agents › Projects (formerly Agents › Namespaces)", ()
       name: "Roles in this project",
     });
     await waitFor(() =>
-      expect(roles).toHaveTextContent("manager points at oa-manager."),
+      expect(roles).toHaveTextContent(
+        "manager points at oa-manager· leo-work.",
+      ),
     );
   });
 
@@ -2177,7 +2179,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
       mount("/settings/agents?mock=bus&handover=after");
       const table = await screen.findByRole(layout, { name: "Roles" });
       expect(
-        await within(table).findByText("Codex on leo-work"),
+        await within(table).findByRole("img", { name: "Codex" }),
       ).toBeInTheDocument();
       expect(table).not.toHaveTextContent("manager-2");
       fireEvent.click(
@@ -2191,7 +2193,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
       );
       const list = await screen.findByRole("listbox");
       expect(list).not.toHaveTextContent(/manager-[23]/);
-      expect(list).toHaveTextContent("Antigravity on home-desktop");
+      expect(list).toHaveTextContent("Antigravity· home-desktop");
     },
   );
 
@@ -2201,7 +2203,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     mount("/settings/agents");
     const t = await screen.findByRole("table", { name: "Roles" });
     const invalidations = vi.spyOn(lastClient, "invalidateQueries");
-    expect(t).toHaveTextContent("manageroa-manageropen-artifacts");
+    expect(t).toHaveTextContent("manageroa-manager· leo-workopen-artifacts");
     expect(t).toHaveTextContent("reviewerVacantopen-bus");
     fireEvent.click(screen.getByRole("button", { name: "Remove reviewer" }));
     const d = await screen.findByRole("alertdialog");
@@ -2282,7 +2284,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     fireEvent.click(dialog.getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
       await screen.findByRole("option", {
-        name: "claude-code-24e2 on leo-work",
+        name: /claude-code-24e2.*leo-work/,
       }),
     );
     expect(dialog.getByRole("button", { name: "Add role" })).toBeDisabled();
@@ -2309,7 +2311,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     });
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+      await screen.findByRole("option", { name: /oa-design.*leo-work/ }),
     );
     fireEvent.click(within(d).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -2347,7 +2349,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     const d = await screen.findByRole("dialog");
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+      await screen.findByRole("option", { name: /oa-design.*leo-work/ }),
     );
     fireEvent.click(within(d).getByRole("button", { name: "Save" }));
     expect(await within(d).findByRole("alert")).toHaveTextContent(
@@ -2371,6 +2373,8 @@ describe("Settings › Agents › Who can reach your agents", () => {
               holderName: target.name,
               autoName: true,
               vacant: false,
+              lastHolderName: null,
+              freedAt: null,
               setAt: fixtures.busRoles[0]!.setAt,
             },
           ],
@@ -2391,7 +2395,7 @@ describe("Settings › Agents › Who can reach your agents", () => {
     );
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+      await screen.findByRole("option", { name: /oa-design.*leo-work/ }),
     );
     fireEvent.click(within(d).getByRole("button", { name: "Add role" }));
     await waitFor(() =>
@@ -2410,6 +2414,16 @@ describe("Settings › Agents › Who can reach your agents", () => {
     withBus();
     const sent = calls("PUT");
     const held = agentNamed("oa-manager");
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: fixtures.busAgents.map((a) =>
+            a.id === held.id ? { ...a, sessionName: "OA Session" } : a,
+          ),
+        }),
+      ),
+    );
     mount("/settings/agents");
     fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
     const d = await screen.findByRole("dialog", { name: "Add a role" });
@@ -2422,12 +2436,15 @@ describe("Settings › Agents › Who can reach your agents", () => {
     );
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "oa-manager on leo-work" }),
+      await screen.findByRole("option", {
+        name: /OA Session.*leo-work.*holds manager/,
+      }),
     );
+    expect(d).toHaveTextContent("manager becomes vacant.");
     fireEvent.click(within(d).getByRole("button", { name: "Add role" }));
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(
-      "Replace manager with backend on this session?",
+      "Replace manager with backend on OA Session?",
     );
     expect(sent).toHaveLength(0);
     fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
@@ -2477,12 +2494,12 @@ describe("Settings › Agents › Who can reach your agents", () => {
     });
     fireEvent.click(within(d).getByRole("combobox", { name: "Held by" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "oa-design on leo-work" }),
+      await screen.findByRole("option", { name: /oa-design.*leo-work/ }),
     );
     fireEvent.click(within(d).getByRole("button", { name: "Save" }));
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(
-      "Replace reviewer with manager on this session?",
+      "Replace reviewer with manager on oa-design?",
     );
     fireEvent.click(within(confirm).getByRole("button", { name: "Replace" }));
     await waitFor(() =>
@@ -2652,6 +2669,8 @@ describe("#1453 polish", () => {
               agentId: "ag_old",
               holderName: "platform",
               vacant: false,
+              lastHolderName: null,
+              freedAt: null,
               setAt: new Date().toISOString(),
             },
           ],
@@ -2666,6 +2685,7 @@ describe("#1453 polish", () => {
               agentName: "platform-2",
               priorAgentId: "ag_old",
               priorHolderName: "platform",
+              freedRole: null,
               targetMachine: "workstation",
               priorMachine: "laptop",
               awaySince: new Date(Date.now() - 600_000).toISOString(),
@@ -2712,6 +2732,8 @@ describe("#1453 polish", () => {
                 agentId: "ag_old1",
                 holderName: "platform",
                 vacant: false,
+                lastHolderName: null,
+                freedAt: null,
                 setAt: new Date(now - 3600_000).toISOString(),
               },
               {
@@ -2721,6 +2743,8 @@ describe("#1453 polish", () => {
                 agentId: "ag_old2",
                 holderName: "docs",
                 vacant: false,
+                lastHolderName: null,
+                freedAt: null,
                 setAt: new Date(now - 3600_000).toISOString(),
               },
             ],
@@ -2735,6 +2759,7 @@ describe("#1453 polish", () => {
                 agentName: "platform-2",
                 priorAgentId: "ag_old1",
                 priorHolderName: "platform",
+                freedRole: null,
                 awaySince: new Date(now - 600_000).toISOString(),
                 transfer: { asks: 1, mentions: 0, pages: 0 },
                 status: "pending",
@@ -2753,6 +2778,7 @@ describe("#1453 polish", () => {
                 agentName: "docs-2",
                 priorAgentId: "ag_old2",
                 priorHolderName: "docs",
+                freedRole: null,
                 awaySince: new Date(now - 600_000).toISOString(),
                 transfer: { asks: 0, mentions: 2, pages: 1 },
                 status: "pending",

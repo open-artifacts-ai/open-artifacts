@@ -6,6 +6,7 @@ import {
   MENTION_CANDIDATES_Q_MAX,
   type MentionCandidate,
   MentionCandidatesSchema,
+  PassCandidatesSchema,
   R,
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -38,7 +39,12 @@ export type MentionEntry = ArtifactAgent & {
   personName?: string;
   canRead?: boolean;
   invited?: boolean;
+  me?: boolean;
 };
+
+/** A role entry in the mention list is keyed apart from sessions and people. */
+export const ROLE_KEY = "role:";
+export const isRoleKey = (k: string) => k.startsWith(ROLE_KEY);
 
 /** A picked person as the entry the @-text matching works on (by name). */
 export const personAsAgent = (p: MentionCandidate): MentionEntry => ({
@@ -47,6 +53,7 @@ export const personAsAgent = (p: MentionCandidate): MentionEntry => ({
   ...(p.handle ? { personName: p.name } : {}),
   ...(p.canRead === false ? { canRead: false } : {}),
   ...(p.invited ? { invited: true } : {}),
+  ...(p.me ? { me: true } : {}),
   online: false,
 });
 
@@ -75,6 +82,7 @@ export function useMentionCandidates(
   enabled: boolean,
   threadId?: string,
   passCommentId?: string,
+  decidersOnly = false,
 ): { items: MentionCandidate[]; settled: boolean } {
   const open = enabled && q !== null;
   const typed = q?.trim() ?? "";
@@ -96,6 +104,7 @@ export function useMentionCandidates(
       id,
       settled,
       scope,
+      ...(decidersOnly ? ["deciders"] : []),
       ...(passCommentId ? [threadId, passCommentId] : []),
     ],
     retry: false,
@@ -106,6 +115,7 @@ export function useMentionCandidates(
         R.artifactMentionCandidates(id),
         {
           q: settled,
+          ...(decidersOnly ? { decidersOnly: true } : {}),
           ...(scope ? { threadId: scope } : {}),
           ...(passCommentId && threadId
             ? { passFor: { threadId, commentId: passCommentId } }
@@ -115,8 +125,33 @@ export function useMentionCandidates(
         signal,
       ),
   });
+  const tooLong = typed.length > MENTION_CANDIDATES_Q_MAX;
   return {
     items: ask && res.data ? res.data.items : [],
-    settled: ask && !res.isFetching && (res.isSuccess || res.isError),
+    settled:
+      (open && tooLong) ||
+      (ask && !res.isFetching && (res.isSuccess || res.isError)),
   };
+}
+
+export function usePassCandidates(
+  id: string,
+  threadId: string,
+  commentId: string,
+  moves: number,
+) {
+  return useQuery({
+    queryKey: ["pass-candidates", id, threadId, commentId, moves],
+    retry: false,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) =>
+      api.send(
+        "POST",
+        R.artifactMentionCandidates(id),
+        { q: "", passFor: { threadId, commentId, rows: true } },
+        PassCandidatesSchema,
+        signal,
+      ),
+  });
 }

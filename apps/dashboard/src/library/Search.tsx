@@ -1,30 +1,90 @@
 import { hasSearchCriteria } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
-import { useSearch as useRouteSearch } from "@tanstack/react-router";
+import {
+  useNavigate,
+  useSearch as useRouteSearch,
+} from "@tanstack/react-router";
+import { Folder as FolderIcon } from "lucide-react";
+import { useFolder } from "../api/folders";
+import { useFlagState } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { NotFound } from "../pages/NotFound";
 import { ArtifactRow } from "./ArtifactRow";
 import { SearchIcon } from "./icons";
+import "./libraryHeaderV2.css";
 import { SearchFilters } from "./SearchFilters";
 import { ALERT, Empty, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type SearchAddress, useSearchQuery } from "./useSearchQuery";
 
 export function SearchPage() {
+  const foldersFlag = useFlagState("folders.enabled");
+  const raw = useRouteSearch({ strict: false }) as SearchAddress;
+  if (raw.folderId) {
+    if (foldersFlag === null) return null;
+    if (!foldersFlag) return <NotFound />;
+  }
+  return <SearchPageBody raw={raw} foldersEnabled={foldersFlag === true} />;
+}
+
+function SearchPageBody({
+  raw,
+  foldersEnabled,
+}: {
+  raw: SearchAddress;
+  foldersEnabled: boolean;
+}) {
   useDocumentTitle("Search");
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
-  const raw = useRouteSearch({ strict: false }) as SearchAddress;
+  const folderId = foldersEnabled ? raw.folderId : undefined;
+  const folderQ = useFolder(folderId, {
+    enabled: foldersEnabled && Boolean(folderId),
+  });
+  const navigate = useNavigate();
+  const set = (search: SearchAddress) =>
+    void navigate({ to: "/search", search } as never);
   const q = (raw.q ?? "").trim();
-  const active = hasSearchCriteria({ ...raw, q, spaceId: raw.space });
-  const r = useSearchQuery(raw);
+  const active = hasSearchCriteria({
+    ...raw,
+    q,
+    spaceId: raw.space,
+  });
+  const r = useSearchQuery(raw, { enabled: !raw.folderId || foldersEnabled });
   const sentinel = useSentinel(r);
   const items = uniqueItems(r.data?.pages);
   return (
     <section className={PAGE}>
       <h1 className={H1}>Search</h1>
+      {foldersEnabled && folderId && (
+        <div className="libv2-chip-strip">
+          <span
+            className="libv2-active-chip libv2-folder-scope-chip"
+            data-folder-scope-chip=""
+          >
+            <FolderIcon
+              className="libv2-folder-scope-chip-ic"
+              aria-hidden="true"
+            />
+            <span className="libv2-active-chip-lbl">
+              in: {folderQ.data?.name ?? "Folder"}
+            </span>
+            <button
+              type="button"
+              className="libv2-active-chip-rm"
+              aria-label="Remove folder scope to search all of Library"
+              onClick={() => set({ ...raw, folderId: undefined })}
+            >
+              ×
+            </button>
+          </span>
+        </div>
+      )}
       <SearchFilters
         value={raw}
+        change={(patch) => set({ ...raw, ...patch })}
+        clear={() => set({ q: raw.q, sort: raw.sort })}
         guest={me.status === "authed" && me.me.user.role === "guest"}
         count={items.length}
         more={r.hasNextPage}
@@ -47,13 +107,45 @@ export function SearchPage() {
           <Skeleton className="h-10" />
         </div>
       )}
-      {r.isSuccess && items.length === 0 && (
-        <Empty
-          icon={<SearchIcon />}
-          title={q ? `No results for “${q}”` : "No results"}
-          description="Try changing your filters or search words."
-        />
-      )}
+      {r.isSuccess &&
+        items.length === 0 &&
+        (hasSearchCriteria({
+          ...raw,
+          q: "",
+          sort: undefined,
+          spaceId: raw.space,
+        }) ? (
+          <div className="sf-empty">
+            <b>{q ? `No results for “${q}”` : "No results"}</b>Nothing matches
+            with these filters.
+            <div>
+              <button type="button" onClick={() => set({ q, sort: raw.sort })}>
+                Clear filters
+              </button>
+              {(raw.updatedSince || raw.updatedBefore) && (
+                <button
+                  type="button"
+                  className="sf-quiet"
+                  onClick={() =>
+                    set({
+                      ...raw,
+                      updatedSince: undefined,
+                      updatedBefore: undefined,
+                    })
+                  }
+                >
+                  Search all time
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <Empty
+            icon={<SearchIcon />}
+            title={q ? `No results for “${q}”` : "No results"}
+            description="Try changing your filters or search words."
+          />
+        ))}
       {r.isSuccess && items.length > 0 && (
         <p
           className="text-[length:var(--oa-text-sm)] text-muted-foreground"

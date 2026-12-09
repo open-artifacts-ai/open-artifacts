@@ -1,7 +1,6 @@
 import { type ArtifactToShell, parseArtifactMessage } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEPT_MS, SELECTION_MS } from "../src/comments.js";
-import { elementPin, resolveEarlierElement } from "../src/element-pin.js";
 import { createRuntime } from "../src/index.js";
 import * as schemas from "../src/schemas.js";
 
@@ -120,6 +119,18 @@ beforeEach(() => {
     roots.push(r);
     return r;
   });
+  // The DOM emulator has no layout. Mirror the browser's bounding box for
+  // the range fragments supplied by each test.
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Range) {
+      const fragments = Array.from(this.getClientRects());
+      const left = Math.min(...fragments.map((r) => r.left));
+      const top = Math.min(...fragments.map((r) => r.top));
+      const right = Math.max(...fragments.map((r) => r.right));
+      const bottom = Math.max(...fragments.map((r) => r.bottom));
+      return new DOMRect(left, top, right - left, bottom - top);
+    },
+  );
   vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([
     rect,
   ] as unknown as DOMRectList);
@@ -386,18 +397,18 @@ describe("selection button", () => {
   it("places the button again when a webfont reflows the page (#1648)", async () => {
     // The button's own width is fixed (closed shadow root, system-ui), so the
     // swap cannot change it; what moves is the selection's rect, as the page
-    // reflows. The first rect puts the button at the 4px margin, the second at 30px.
+    // reflows. The first rect puts the button at the 8px margin, the second at 30px.
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     const f = fonts();
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    expect(button()?.style.left).toBe("4px");
+    expect(button()?.style.left).toBe("8px");
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
       { ...rect, right: 140, bottom: 200 },
     ] as unknown as DOMRectList);
     f.done();
     expect(button()?.style.left).toBe("30px");
-    expect(button()?.style.top).toBe("89px");
+    expect(button()?.style.top).toBe("90px");
   });
 
   it("leaves the button alone when it is gone by the time the fonts finish (#1648)", async () => {
@@ -455,13 +466,13 @@ describe("selection button", () => {
       );
       await start("select");
       select(textOf("a"), 4, textOf("a"), 9);
-      expect(button()?.style.left).toBe("4px");
+      expect(button()?.style.left).toBe("8px");
       vi.mocked(Range.prototype.getClientRects).mockReturnValue([
         { ...rect, right: 140, bottom: 200 },
       ] as unknown as DOMRectList);
       reflow();
       expect(button()?.style.left).toBe("30px");
-      expect(button()?.style.top).toBe("89px");
+      expect(button()?.style.top).toBe("90px");
     });
 
     it("observes <html> once and disconnects on dispose", async () => {
@@ -486,23 +497,38 @@ describe("selection button", () => {
     const b = button();
     expect(b?.querySelector("svg[aria-hidden='true']")).not.toBeNull();
     expect(b?.textContent).toBe("Comment");
-    // Selection spans 300..500: centered is 400 - 50 = 350. Above: 200 - 30 - 6 - 5.
+    // Selection spans 300..500: centered is 400 - 50 = 350. Above: 200 - 30 - 10.
     expect(b?.style.left).toBe("350px");
-    expect(b?.style.top).toBe("159px");
+    expect(b?.style.top).toBe("160px");
     expect(b?.classList.contains("below")).toBe(false);
     // Near the left edge: clamped to the margin.
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
       { ...rect, left: 0, right: 10 },
     ] as unknown as DOMRectList);
     select(textOf("a"), 3, textOf("a"), 9);
-    expect(button()?.style.left).toBe("4px");
+    expect(button()?.style.left).toBe("8px");
     // Near the right edge: clamped to the viewport.
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
       { ...rect, left: vw + 50, right: vw + 150 },
     ] as unknown as DOMRectList);
     select(textOf("a"), 4, textOf("a"), 9);
-    expect(button()?.style.left).toBe(`${vw - 100 - 4}px`);
+    expect(button()?.style.left).toBe(`${vw - 100 - 8}px`);
   });
+
+  it.each([
+    { top: 95, below: true },
+    { top: 96, below: false },
+  ])(
+    "uses the prototype flip threshold at a selection top of $top px",
+    async ({ top, below }) => {
+      vi.mocked(Range.prototype.getClientRects).mockReturnValue([
+        { ...rect, top, bottom: top + 20 },
+      ] as unknown as DOMRectList);
+      await start("select");
+      select(textOf("a"), 4, textOf("a"), 9);
+      expect(button()?.classList.contains("below")).toBe(below);
+    },
+  );
 
   it("hangs under the selection when there is no room above it", async () => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
@@ -514,11 +540,11 @@ describe("selection button", () => {
     select(textOf("a"), 4, textOf("a"), 9);
     const b = button();
     expect(b?.classList.contains("below")).toBe(true);
-    // Under the last line: 30 + 6 + 5.
-    expect(b?.style.top).toBe("41px");
+    // Under the last line: 30 + 10.
+    expect(b?.style.top).toBe("40px");
   });
 
-  it("centers over the selected part of the FIRST line of a wrapped selection, not the bounding box", async () => {
+  it("centers over the bounding box of a wrapped selection", async () => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
@@ -527,9 +553,22 @@ describe("selection button", () => {
     ] as unknown as DOMRectList);
     await start("select");
     select(textOf("a"), 4, textOf("a"), 9);
-    // First line spans 400..600: centered at 500, minus half the width.
-    expect(button()?.style.left).toBe("450px");
-    expect(button()?.style.top).toBe("159px");
+    // Both lines span 100..600: center at 350, minus half the width.
+    expect(button()?.style.left).toBe("300px");
+    expect(button()?.style.top).toBe("160px");
+  });
+
+  it("clears every selected fragment when their visual order differs from DOM order", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(30);
+    vi.mocked(Range.prototype.getClientRects).mockReturnValue([
+      { ...rect, top: 120, bottom: 140 },
+      { ...rect, top: 2, bottom: 22 },
+      { ...rect, top: 80, bottom: 100 },
+    ] as unknown as DOMRectList);
+    await start("select");
+    select(textOf("a"), 4, textOf("a"), 9);
+    expect(button()?.classList.contains("below")).toBe(true);
+    expect(button()?.style.top).toBe("150px");
   });
 
   it("clamps a wrapped selection's pill inside the frame's edges", async () => {
@@ -540,17 +579,17 @@ describe("selection button", () => {
     // The first line is a sliver at the left edge.
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
       { ...rect, top: 200, bottom: 220, left: 0, right: 20 },
-      { ...rect, top: 220, bottom: 240, left: 0, right: 500 },
+      { ...rect, top: 220, bottom: 240, left: 0, right: 32 },
     ] as unknown as DOMRectList);
     select(textOf("a"), 4, textOf("a"), 9);
-    expect(button()?.style.left).toBe("4px");
+    expect(button()?.style.left).toBe("8px");
     // ...and at the right edge.
     vi.mocked(Range.prototype.getClientRects).mockReturnValue([
       { ...rect, top: 200, bottom: 220, left: vw - 20, right: vw + 40 },
-      { ...rect, top: 220, bottom: 240, left: 0, right: 100 },
+      { ...rect, top: 220, bottom: 240, left: vw - 32, right: vw },
     ] as unknown as DOMRectList);
     select(textOf("a"), 3, textOf("a"), 9);
-    expect(button()?.style.left).toBe(`${vw - 100 - 4}px`);
+    expect(button()?.style.left).toBe(`${vw - 100 - 8}px`);
   });
 
   it("the bubble follows the viewer's theme, not the OS's", async () => {
@@ -992,26 +1031,23 @@ describe("the body can change under the frame (N3)", () => {
   });
 });
 
-describe("HTML element pins", () => {
-  it("requests pin mode for plain C in a writable HTML frame, leaving fields and modifiers alone", async () => {
+describe("HTML comments", () => {
+  it("does not enter pin mode on plain C or pin HTML elements on click", async () => {
+    document.body.innerHTML =
+      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
     await start("select");
-    await send({ type: "shell.protocol", protocol: 10 });
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
-    await flush();
-    expect(last("comment.pinMode")).toBeUndefined();
     await send({ type: "shell.protocol", protocol: 11 });
-    const input = document.createElement("input");
-    document.body.append(input);
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "c", bubbles: true }),
-    );
-    document.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "c", ctrlKey: true }),
-    );
-    expect(last("comment.pinMode")).toBeUndefined();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "c" }));
     await flush();
-    expect(last("comment.pinMode")).toBeDefined();
+    expect(last("comment.pinMode")).toBeUndefined();
+    await send({ type: "comments.mode", mode: "pin" });
+    document
+      .querySelector("h2")
+      ?.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
+      );
+    await flush();
+    expect(last("comment.pin")).toBeUndefined();
   });
   it("highlights an HTML quote even when an older shell sends it a pin number", async () => {
     await start("view");
@@ -1024,100 +1060,6 @@ describe("HTML element pins", () => {
     expect(
       highlights.get("oa-comment")?.ranges.map((r) => r.toString()),
     ).toEqual(["quick brown"]);
-  });
-
-  it("keeps a moved element solid, even when hidden, before falling back to its saved heading", () => {
-    document.body.innerHTML =
-      '<section id="report"><h2>Revenue</h2><p>Margin</p></section>';
-    const el = document.querySelector("p");
-    if (!el) throw new Error("Missing paragraph fixture");
-    const pin = elementPin(el, 0.2, 0.4);
-    if (!pin) throw new Error("Missing anchor");
-    expect(pin.heading).toBe("Revenue");
-    const anchor = { ...pin, version: 1 };
-    el.before(document.createElement("p"));
-    el.hidden = true;
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: el,
-      fallback: false,
-    });
-    el.remove();
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: document.querySelector("h2"),
-      fallback: true,
-    });
-    expect(resolveEarlierElement({ ...anchor, heading: undefined })).toEqual({
-      target: document.querySelector("h2"),
-      fallback: true,
-    });
-    document.querySelector("h2")?.remove();
-    expect(resolveEarlierElement(anchor)).toBeUndefined();
-  });
-
-  it("keeps an ID anchor on the same element after a copy edit", () => {
-    document.body.innerHTML = '<p id="sales">Updated figures</p>';
-    const anchor = {
-      kind: "element" as const,
-      path: "#sales",
-      label: "p: Old figures",
-      version: 1,
-      x: 0.5,
-      y: 0.5,
-    };
-    expect(resolveEarlierElement(anchor)).toEqual({
-      target: document.querySelector("p"),
-      fallback: false,
-    });
-  });
-
-  it("uses a unique bounded path for a heading in a deeply nested page", () => {
-    document.body.innerHTML =
-      "<div>".repeat(25) + "<h2>Deep heading</h2>" + "</div>".repeat(25);
-    const heading = document.querySelector("h2");
-    if (!heading) throw new Error("Missing heading fixture");
-    const pin = elementPin(heading, 0.5, 0.5);
-    expect(pin?.path).toBe("h2:nth-of-type(1)");
-  });
-  it("builds an anchor on click only after protocol 9 and measures the saved element", async () => {
-    document.body.innerHTML =
-      '<section id="report"><h2>First</h2><h2>Q4 revenue</h2></section>';
-    const heading = document.querySelectorAll("h2")[1];
-    if (!heading) throw new Error("Missing heading fixture");
-    vi.spyOn(heading, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
-    await start("pin");
-    const click = () =>
-      heading.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, clientX: 35, clientY: 110 }),
-      );
-    await send({ type: "shell.protocol", protocol: 8 });
-    click();
-    await flush();
-    expect(last("comment.pin")).toBeUndefined();
-    await send({ type: "shell.protocol", protocol: 9 });
-    heading.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-    expect(roots.at(-1)?.querySelector('[style*="outline"]')).toBeTruthy();
-    click();
-    await flush();
-    const pin = {
-      kind: "element",
-      path: "#report > h2:nth-of-type(2)",
-      label: "heading: Q4 revenue",
-      heading: "First",
-      x: 0.25,
-      y: 0.5,
-    };
-    expect(last("comment.pin")).toMatchObject({ pin, at: { x: 35, y: 110 } });
-    const threads = [{ id: "p", n: 1, anchor: { ...pin, version: 1 } }];
-    await send({ type: "comments.set", threads });
-    expect(last("comment.positions")).toMatchObject({
-      positions: [{ id: "p", x: 35, y: 110, top: 110 }],
-    });
-    heading.hidden = true;
-    await send({ type: "comments.set", threads });
-    expect(last("comment.positions")).toMatchObject({
-      positions: [{ id: "p", top: null }],
-    });
-    expect(roots.at(-1)?.querySelector(".pin")).toBeNull();
   });
 });
 
@@ -1871,7 +1813,12 @@ describe("pins", () => {
 
 describe("the page is left alone", () => {
   it("adds no node to the page outside one overlay host", async () => {
-    const snap = () => [document.head.outerHTML, document.body.outerHTML];
+    // Strip our deterministic `data-oa-id` block anchor attributes (#3999) when
+    // verifying no elements, styles or other attributes were injected.
+    const snap = () => [
+      document.head.outerHTML,
+      document.body.outerHTML.replace(/ data-oa-id="[^"]*"/g, ""),
+    ];
     const before = snap();
     const htmlKids = Array.from(document.documentElement.childNodes);
     await start("select");

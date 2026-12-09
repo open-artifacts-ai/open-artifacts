@@ -1,6 +1,13 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
-import type { ReactNode } from "react";
+import type {
+  DragEvent,
+  KeyboardEvent,
+  MouseEvent,
+  PointerEvent,
+  ReactNode,
+} from "react";
+import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
@@ -61,6 +68,21 @@ export function ArtifactRow({
   snippet,
   showSpace = false,
   meId,
+  selecting = false,
+  selected = false,
+  onToggleSelect,
+  draggable,
+  dragging = false,
+  contextMenuOpen = false,
+  onDragStart,
+  onDragEnd,
+  onContextMenu,
+  onKeyDown,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onClickCapture,
 }: {
   artifact: ArtifactSummary;
   controls?: ReactNode;
@@ -69,16 +91,67 @@ export function ArtifactRow({
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
   meId?: string;
+  /** When true, clicking the row/title toggles selection instead of navigating. */
+  selecting?: boolean;
+  /** Renders the selected accent outline (Section 5 DoR). */
+  selected?: boolean;
+  /** Called when the row/title is clicked while selecting. */
+  onToggleSelect?: (range: boolean) => void;
+  /** #4194: drag-and-drop & context menu interaction props (only active when library.dnd_context_menu is ON). */
+  draggable?: boolean;
+  dragging?: boolean;
+  contextMenuOpen?: boolean;
+  onDragStart?: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
+  onContextMenu?: (e: MouseEvent<HTMLElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+  onPointerDown?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerMove?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerUp?: () => void;
+  onPointerCancel?: () => void;
+  onClickCapture?: (e: MouseEvent<HTMLElement>) => void;
 }) {
+  const slidesOn = useFlag("slides.enabled");
+  const isSlides = a.format === "slides" && slidesOn;
+  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+  const extraClass =
+    (draggable ? " oa-dnd-draggable" : "") +
+    (dragging ? " oa-dnd-dragging-src" : "") +
+    (contextMenuOpen ? " oa-ctx-target" : "");
   return (
-    <article className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}>
+    <article
+      className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}${extraClass}`}
+      data-artifact-id={a.id}
+      data-selected={selected ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      data-ctx-open={contextMenuOpen ? "true" : undefined}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onClickCapture={onClickCapture}
+    >
       <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
-        <FormatIcon format={a.format} />
+        <FormatIcon format={displayFormat} decorative={isSlides} />
+        {isSlides && <span>Slides</span>}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
             <AppLink
               className={`${TITLE_LINK} min-w-0 truncate`}
               href={`/a/${a.id}`}
+              onClick={
+                selecting
+                  ? (e) => {
+                      e.preventDefault();
+                      onToggleSelect?.(e.shiftKey);
+                    }
+                  : undefined
+              }
             >
               {a.title}
             </AppLink>

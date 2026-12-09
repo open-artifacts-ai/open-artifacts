@@ -53,27 +53,28 @@ for (const w of [1280]) {
     test.describe(`${kind} at ${w}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
+        await page.route("https://content.example.com/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: '<!doctype html><html data-oa-mock="1"><body></body></html>',
+          }),
+        );
         await page.goto(`/a/${id}?mock=agents`);
         const iframe = page.locator("iframe").first();
         await expect(iframe).toBeVisible();
         await expect(iframe).toHaveAttribute("src", /#oa=/);
-        await expect
-          .poll(() => page.frames().some((f) => f !== page.mainFrame()))
-          .toBe(true);
+        // The mock content host is intercepted above so the iframe settles
+        // deterministically without external DNS, and a listener added to it
+        // is not lost to a navigation.
+        await expect(
+          page.frameLocator("iframe").first().locator("html"),
+        ).toHaveAttribute("data-oa-mock", "1");
         // The frame says hello and the shell's welcome reaches it: the shell's
         // bridge is live, so the replayed selection below is taken.
-        // The mock frame's host does not exist, so the iframe settles on
-        // Chromium's error page: only then is its document final, and a
-        // listener added to it is not lost to a navigation.
-        await expect
-          .poll(() =>
-            page
-              .frames()
-              .find((f) => f !== page.mainFrame())
-              ?.url(),
-          )
-          .toMatch(/^chrome-error:/);
-        const frame = page.frames().find((f) => f !== page.mainFrame());
+        const frame = page
+          .frames()
+          .find((f) => f.url().startsWith("https://content.example.com/"));
+        expect(frame).toBeDefined();
         await frame?.evaluate(() =>
           addEventListener("message", (e) => {
             if (e.data?.type === "welcome")

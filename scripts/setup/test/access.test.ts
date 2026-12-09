@@ -21,7 +21,9 @@ const SECRETS = [
 ];
 const CONFIG = `${ROOT}/apps/server/wrangler.jsonc`;
 /** The B16-2 scope: prereqs, resources, access, secrets. */
-const B16_2 = STEPS.slice(0, 4);
+const B16_2 = STEPS.filter((s) =>
+  ["prereqs", "resources", "access", "secrets"].includes(s.name),
+);
 
 /** Every secret value the fake saw must be absent from output, json, state and files. */
 function noLeak(w: W, extra: string[] = []) {
@@ -328,6 +330,139 @@ describe("access + secrets", () => {
     expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
     expect(w.ops).not.toContain("put ANALYTICS_TOKEN");
   });
+
+  const QUONFIG = "qf_sk_env_SECRET_value";
+  it("env QUONFIG_SDK_KEY is put via stdin under --json, no prompt", async () => {
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = QUONFIG;
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    expect(w.prompts).toEqual([]);
+    expect(w.ops).toContain("put QUONFIG_SDK_KEY");
+    expect(w.values).toContain(QUONFIG);
+    expect(w.argv.join("\n")).not.toContain(` ${QUONFIG}`);
+    expect(w.lines.join("\n")).not.toContain(QUONFIG);
+    noLeak(w);
+  });
+
+  it("env QUONFIG_SDK_KEY is put again on --upgrade (rotation) and preserves live secret when unset", async () => {
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = QUONFIG;
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    w.ops.length = 0;
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT, B16_2)).toBe(0);
+    expect(w.ops).toEqual(["put QUONFIG_SDK_KEY"]);
+    // Unset: skips without deleting or rewriting the existing secret.
+    delete w.deps.env.QUONFIG_SDK_KEY;
+    w.ops.length = 0;
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT, B16_2)).toBe(0);
+    expect(w.ops).toEqual([]);
+    // Re-exporting and running --check --strict proves QUONFIG_SDK_KEY is still present.
+    w.deps.env.QUONFIG_SDK_KEY = QUONFIG;
+    expect(
+      await run([...HOSTS, "--check", "--strict"], w.deps, ROOT, B16_2),
+    ).toBe(0);
+    noLeak(w);
+  });
+
+  it("both ANALYTICS_TOKEN and QUONFIG_SDK_KEY are put when both are exported", async () => {
+    const w = world();
+    w.deps.env.ANALYTICS_TOKEN = ANALYTICS;
+    w.deps.env.QUONFIG_SDK_KEY = QUONFIG;
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    expect(w.ops).toContain("put ANALYTICS_TOKEN");
+    expect(w.ops).toContain("put QUONFIG_SDK_KEY");
+    noLeak(w);
+  });
+
+  it("--check --strict is clean when exported QUONFIG_SDK_KEY is set, and todo when absent", async () => {
+    const w = world();
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    // Unset: clean even without QUONFIG_SDK_KEY on the Worker.
+    expect(
+      await run([...HOSTS, "--check", "--strict"], w.deps, ROOT, B16_2),
+    ).toBe(0);
+    // Exported but not yet on the Worker: todo (exit 2).
+    w.deps.env.QUONFIG_SDK_KEY = QUONFIG;
+    w.lines.length = 0;
+    expect(
+      await run([...HOSTS, "--check", "--strict"], w.deps, ROOT, B16_2),
+    ).toBe(2);
+    // Once put on the Worker: clean (exit 0).
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    w.lines.length = 0;
+    expect(
+      await run([...HOSTS, "--check", "--strict"], w.deps, ROOT, B16_2),
+    ).toBe(0);
+    expect(parsed(w).find((j) => j.step === "secrets")?.status).toBe("done");
+  });
+
+  it("an empty env QUONFIG_SDK_KEY counts as unset", async () => {
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = "   ";
+    expect(await run(HOSTS, w.deps, ROOT, B16_2)).toBe(0);
+    expect(w.ops).not.toContain("put QUONFIG_SDK_KEY");
+  });
+
+  it("scrubs short (< 16 chars) QUONFIG_SDK_KEY values from reported errors", async () => {
+    const shortKey = "qf_short9";
+    expect(shortKey.length).toBeLessThan(16);
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = `${shortKey}\n`;
+    const failingStep: Step = {
+      name: "boom",
+      check: async () => "todo",
+      apply: async () => {
+        throw new Error(`leaked ${shortKey} and raw ${shortKey}\n`);
+      },
+    };
+    expect(await run(HOSTS, w.deps, ROOT, [...B16_2, failingStep])).toBe(1);
+    const out = w.lines.join("\n");
+    expect(out).not.toContain(shortKey);
+    expect(out).toContain("[redacted]");
+  });
+
+  it("scrubs JSON string values without corrupting property names when QUONFIG_SDK_KEY=status", async () => {
+    const w = world();
+    w.deps.env.QUONFIG_SDK_KEY = "status";
+    const dataStep: Step = {
+      name: "report-data",
+      check: async () => "todo",
+      apply: async (_s, ctx) => {
+        ctx.data = {
+          status: "status leaked",
+          nested: ["status", { detail: "bad status value" }],
+        };
+        return undefined;
+      },
+    };
+    const failingStep: Step = {
+      name: "boom",
+      check: async () => "todo",
+      apply: async () => {
+        throw new Error("unexpected status failure: status");
+      },
+    };
+    expect(
+      await run(HOSTS, w.deps, ROOT, [...B16_2, dataStep, failingStep]),
+    ).toBe(1);
+    const rows = parsed(w);
+    const okRow = rows.find((r) => r.step === "report-data");
+    expect(okRow).toEqual({
+      step: "report-data",
+      status: "ok",
+      message: "done",
+      data: {
+        status: "[redacted] leaked",
+        nested: ["[redacted]", { detail: "bad [redacted] value" }],
+      },
+    });
+    const errRow = rows.find((r) => r.step === "boom");
+    expect(errRow).toEqual({
+      step: "boom",
+      status: "error",
+      message: "unexpected [redacted] failure: [redacted]",
+    });
+  });
 });
 
 describe("B16-2 review fixes", () => {
@@ -365,20 +500,23 @@ describe("B16-2 review fixes", () => {
     expect(parsed(w).at(-1).message).toContain("--token-links --json");
   });
 
-  it("the wrangler child env drops OA_ACCESS_TOKEN and WRANGLER_LOG*", async () => {
+  it("the wrangler child env drops OA_ACCESS_TOKEN, ANALYTICS_TOKEN, QUONFIG_SDK_KEY and WRANGLER_LOG*", async () => {
     process.env.OA_ACCESS_TOKEN = "oa-secret";
     process.env.WRANGLER_LOG = "debug";
     process.env.ANALYTICS_TOKEN = "an-secret";
+    process.env.QUONFIG_SDK_KEY = "qf-secret";
     try {
       const { stdout } = await realDeps().exec("env", [], { env: { X: "1" } });
       expect(stdout).toContain("X=1");
       expect(stdout).not.toContain("OA_ACCESS_TOKEN");
       expect(stdout).not.toContain("WRANGLER_LOG");
       expect(stdout).not.toContain("ANALYTICS_TOKEN");
+      expect(stdout).not.toContain("QUONFIG_SDK_KEY");
     } finally {
       delete process.env.OA_ACCESS_TOKEN;
       delete process.env.WRANGLER_LOG;
       delete process.env.ANALYTICS_TOKEN;
+      delete process.env.QUONFIG_SDK_KEY;
     }
   });
 

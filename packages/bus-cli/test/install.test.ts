@@ -982,13 +982,18 @@ describe("install and uninstall: the Pi entry notes (#1856)", () => {
     );
   };
 
-  it("install prints a note the adapter step made", async () => {
+  it("installs a stdio Pi entry without the registerMcpServer version dependency", async () => {
     const ctx = fakeCtx({ fetch: hub([approved]), ...withPi("1.4.0") });
     seed(ctx);
     await install({ label: LABEL, hub: HUB }, ctx);
-    expect(ctx.out().join("\n")).toContain(
-      `left the open-artifacts entry in ${mcpFile(ctx)} as it is: Pi needs 1.5.0 or later to show as its own session on pages. Its tools still work.`,
-    );
+    const entry = JSON.parse(readFileSync(mcpFile(ctx), "utf8")).mcpServers[
+      "open-artifacts"
+    ];
+    expect(entry.args.slice(-3)).toEqual([
+      "mcp-artifacts",
+      "--instance",
+      new URL(HUB).origin,
+    ]);
   });
 
   it("install does not repeat a note another line already shows", async () => {
@@ -1005,7 +1010,7 @@ describe("install and uninstall: the Pi entry notes (#1856)", () => {
     seed(ctx);
     await install({ label: LABEL, hub: HUB }, ctx);
     const ext = join(ctx.userHome, ".pi/agent/extensions/oa-bus.ts");
-    const moved = join(ctx.home, "pi-mcp-entry.json");
+    const moved = join(ctx.home, "pi-machine-proxy.json");
     expect(existsSync(ext)).toBe(true);
     expect(existsSync(moved)).toBe(true);
     writeFileSync(mcpFile(ctx), "{ broken");

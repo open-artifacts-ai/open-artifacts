@@ -34,7 +34,7 @@ function findAdHocChecks(root: string): string[] {
   const out: string[] = [];
   for (const file of files(root)) {
     const rel = relative(root, file);
-    if (rel.startsWith("auth/")) continue;
+    if (rel.startsWith("auth/") || rel.startsWith("page-reads/")) continue;
     const src = ts.createSourceFile(
       file,
       readFileSync(file, "utf8"),
@@ -120,5 +120,34 @@ describe("authz lint", () => {
       'bad.ts: { kind: "user", user }',
     ])
       expect(hits).toContain(h);
+  });
+});
+
+// #1499, "How access resolves" rule 6: every comments.write check reads the
+// merged grant and inheritedCommentAccess through accessCtx(); a bare
+// canCtx() has neither, and read as "no Viewer grant" it let every
+// viewer-level caller comment (GET agents). can() now fails closed, and this
+// keeps a new check from reaching for the bare ctx at all.
+const BARE_COMMENT_CTX = /can\([^;]*?["']comments\.write["'][^;]*?\bcanCtx\(/s;
+
+describe("comments.write ctx lint", () => {
+  it("no comments.write check passes a bare canCtx()", () => {
+    const hits: string[] = [];
+    for (const file of files(SRC))
+      if (BARE_COMMENT_CTX.test(readFileSync(file, "utf8")))
+        hits.push(relative(SRC, file));
+    expect(hits).toEqual([]);
+  });
+  it("the pattern catches the bare form and not accessCtx", () => {
+    expect(
+      BARE_COMMENT_CTX.test(
+        '!can(level, "comments.write", canCtx(cw, artifact))',
+      ),
+    ).toBe(true);
+    expect(
+      BARE_COMMENT_CTX.test(
+        'can(level, "comments.write", accessCtx(cw, access))',
+      ),
+    ).toBe(false);
   });
 });

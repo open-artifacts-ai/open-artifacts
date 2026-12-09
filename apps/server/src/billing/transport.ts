@@ -58,14 +58,12 @@ export class BillingUnavailableError extends Error {
   }
 }
 
-const kids = new Map<string, Promise<string>>();
-const kidOf = (signingKey: string) => {
-  let k = kids.get(signingKey);
-  if (!k) {
-    k = publicFromPkcs8(signingKey).then(keyId);
-    k.catch(() => kids.delete(signingKey));
-    kids.set(signingKey, k);
-  }
+const kids = new Map<string, string>();
+const kidOf = async (signingKey: string): Promise<string> => {
+  const hit = kids.get(signingKey);
+  if (hit !== undefined) return hit;
+  const k = await keyId(await publicFromPkcs8(signingKey));
+  kids.set(signingKey, k);
   return k;
 };
 

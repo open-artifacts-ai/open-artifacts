@@ -3,14 +3,24 @@ import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
+import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { type AppEnv, resolveSession } from "../http/middleware.js";
+import { type AppEnv, execCtx, resolveSession } from "../http/middleware.js";
+import {
+  MEMORY_GUARD_ROUTES,
+  MEMORY_GUARD_TOOLS,
+  memoryTargets,
+} from "../mcp/memory-guard.js";
+import { refuseMemoryWrite } from "../page-reads/index.js";
+import { utf8Decoder } from "../util/text.js";
 import {
   accessLevel,
   authorize,
   type Caller,
   caller,
   capOfCaller,
+  interactiveSession,
   planOfMember,
   suspendedMember,
   withAccessCache,
@@ -19,6 +29,7 @@ import { orgCan } from "./policy.js";
 import {
   CONTENT_POLICY,
   type Policy,
+  READONLY_TOKEN_ROUTES,
   ROUTE_POLICY,
   TEAM_ROUTES,
 } from "./route-policy-table.js";
@@ -27,6 +38,7 @@ export {
   CONTENT_POLICY,
   OAUTH_PROVIDER_ROUTES,
   type Policy,
+  READONLY_TOKEN_ROUTES,
   ROUTE_POLICY,
   TOOL_POLICY,
 } from "./route-policy-table.js";
@@ -106,8 +118,19 @@ export async function enforce(
   artifactId: () => string,
   /** The request is a write (not GET/HEAD): hosted billing's plan 403 applies. */
   write = true,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  disabledMessage?: string,
+  flagChecked = false,
 ): Promise<void> {
   if (!p) throw notFound();
+  if (p.runtimeFlag && !flagChecked) {
+    const flags = await runtimeFlags(env, flagUserOf(who), ctx);
+    if (flags[p.runtimeFlag] !== true) {
+      throw disabledMessage
+        ? new ApiError("not_found", disabledMessage)
+        : notFound();
+    }
+  }
   if ("public" in p || "signed" in p) return;
   if ("artifact" in p) {
     if (p.signedIn && who.kind !== "user")
@@ -128,13 +151,17 @@ export async function enforce(
       // The unpaid-Solo view-only lock refuses "publish" for everyone, so on a
       // route that carries sharing the floor is the sharing level (the
       // handler, patch, refuses everything but visibility).
+      const floor =
+        capOfCaller(gate) === "guest"
+          ? (p.guestArtifact ?? p.artifact)
+          : p.artifact;
       const action =
         p.planSharing &&
-        p.artifact === "publish" &&
+        floor === "publish" &&
         planOfMember(who.kind === "user" ? who.user : null)?.lock?.mode ===
           "viewOnly"
           ? "visibility"
-          : p.artifact;
+          : floor;
       await authorize(env, gate, id, action, {
         allowDeleted: p.allowDeleted,
         prefetch: true,
@@ -226,17 +253,38 @@ export const enforcePolicy = (
     const t = targetRoute(c);
     // No answering route: the app's notFound handler answers 404.
     if (!t) return next();
-    const p = table[`${t.method} ${t.path}`];
+    const route = `${t.method} ${t.path}`;
+    const p = table[route];
     if (!p) throw notFound();
     // Registered first, so it reads the session itself when a rule needs a
     // caller (session() later is then a no-op).
     if (!("public" in p || "signed" in p)) await resolveSession(c);
+    const who: Caller =
+      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
+    // Fail closed with 404 when a route's runtime flag is off before checking
+    // read-only token scope, so disabled routes are never exposed as 403 (#4143).
+    const flagChecked = Boolean(p.runtimeFlag);
+    if (p.runtimeFlag) {
+      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c));
+      if (flags[p.runtimeFlag] !== true) throw notFound();
+    }
+    // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
+    // Enforced unconditionally (even when auth.readonly_tokens is off) so an
+    // existing read-only token never escalates to full access.
+    if (
+      !("public" in p || "signed" in p) &&
+      c.var.tokenScope === "read" &&
+      !READONLY_TOKEN_ROUTES.has(route)
+    ) {
+      throw new ApiError(
+        "insufficient_scope",
+        "This API key is read-only and does not allow this operation",
+      );
+    }
     // Hosted billing: this invocation's plan before any features check (a
     // no-op once the user load above seeded it). The SPA and its assets
     // never read it.
     if (t.path !== "/*") await planNow(c.env);
-    const who: Caller =
-      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
     await withAccessCache(async () => {
       await enforce(
         p,
@@ -244,10 +292,88 @@ export const enforcePolicy = (
         c.env,
         () => paramAt(c, t.index, "id"),
         t.method !== "GET" && t.method !== "HEAD",
+        execCtx(c),
+        undefined,
+        flagChecked,
       );
+      // #1218: no token route writes a memory item. A person in the dashboard
+      // (interactive session) keeps every session write: new versions,
+      // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
+      // undelete and restore version (open question 5).
+      const key = `${t.method} ${t.path}`;
+      const entry = Object.hasOwn(MEMORY_GUARD_ROUTES, key)
+        ? MEMORY_GUARD_ROUTES[key]
+        : undefined;
+      if (
+        t.method !== "GET" &&
+        t.method !== "HEAD" &&
+        entry &&
+        "targets" in entry &&
+        !interactiveSession(c)
+      ) {
+        const params = Object.fromEntries(
+          entry.targets
+            .filter((x) => x.startsWith("param."))
+            .map((x) => [x.slice(6), paramAt(c, t.index, x.slice(6))]),
+        );
+        // One bounded read with the handlers' own cap, shared with them
+        // (readCapped answers from it); over the cap or not JSON: no body
+        // targets, and the handler gives its own 413 or 400.
+        let body: Record<string, unknown> | null = null;
+        if (entry.targets.some((x) => x.startsWith("body."))) {
+          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+          if (buf) {
+            try {
+              const j: unknown = JSON.parse(utf8Decoder.decode(buf));
+              body =
+                j && typeof j === "object"
+                  ? (j as Record<string, unknown>)
+                  : null;
+            } catch {
+              // Not JSON: the handler answers its own 400.
+            }
+          }
+        }
+        const ids = memoryTargets("route", key, { params, body });
+        if (ids.length)
+          await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);
+      }
       await next();
     });
   });
+
+/**
+ * MCP tool policy + memory guard (#1218): enforces the tool's policy, then
+ * refuses any general tool write targeting a caller's own memory item.
+ */
+export async function enforceMcpTool(
+  p: Policy | undefined,
+  name: string | undefined,
+  args: unknown,
+  c: Caller,
+  env: AppEnv["Bindings"],
+): Promise<void> {
+  if (!p) throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
+  const id = (args as { id?: unknown } | undefined)?.id;
+  await enforce(
+    p,
+    c,
+    env,
+    () => (typeof id === "string" ? id : ""),
+    true,
+    undefined,
+    p.runtimeFlag && `Feature ${p.runtimeFlag} is disabled on this instance.`,
+  );
+  // #1218: no general tool writes a memory item. After enforce, so an
+  // inaccessible id has already got the uniform 404.
+  if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {
+    const ids = memoryTargets("tool", name, {
+      input: (args ?? {}) as Record<string, unknown>,
+    });
+    if (ids.length)
+      await refuseMemoryWrite(env, c.kind === "user" ? c.user.id : null, ids);
+  }
+}
 
 /**
  * Hosted billing: the org-level team features (TEAM_ROUTES) under a plan

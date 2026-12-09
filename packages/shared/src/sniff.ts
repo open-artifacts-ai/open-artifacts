@@ -96,7 +96,8 @@ export type EntryRefusal = {
    * not_pdf: no %PDF. content_type: uploaded as binary (text formats), or as
    * another type than its image extension's (image). not_image: no image
    * extension, or bytes without that extension's signature. not_svg: an .svg
-   * that isn't UTF-8 text with an <svg> root.
+   * that isn't UTF-8 text with an <svg> root. not_html: a Slides entry without
+   * an .html name or HTML document opening.
    */
   reason:
     | "binary"
@@ -104,7 +105,8 @@ export type EntryRefusal = {
     | "not_pdf"
     | "content_type"
     | "not_image"
-    | "not_svg";
+    | "not_svg"
+    | "not_html";
   message: string;
 };
 
@@ -323,6 +325,7 @@ const TEXT_FORMATS: ReadonlySet<Format> = new Set([
   "markdown",
   "html",
   "doc",
+  "slides",
 ]);
 const NAME: Record<Format, string> = {
   html: "HTML",
@@ -331,7 +334,23 @@ const NAME: Record<Format, string> = {
   code: "code",
   pdf: "a PDF",
   image: "an image",
+  slides: "Slides",
 };
+
+function hasHtmlOpening(head: Uint8Array): boolean {
+  const text = new TextDecoder().decode(head);
+  let i = 0;
+  for (;;) {
+    while (i < text.length && /[\t\n\f\r ]/.test(text[i] as string)) i++;
+    if (!text.startsWith("<!--", i))
+      return /^(?:<!doctype[\t\n\f\r ]+html[\t\n\f\r ]*>|<html[\t\n\f\r >])/i.test(
+        text.slice(i),
+      );
+    const end = text.indexOf("-->", i + 4);
+    if (end === -1) return false;
+    i = end + 3;
+  }
+}
 
 /**
  * Checks an entry's first SNIFF_BYTES (`head`) against its format. A pdf must
@@ -359,7 +378,15 @@ export function checkEntry(
           message: `"${path}" doesn't start with %PDF, so it can't be shown as a PDF. Publish a real PDF, or name the file for its real type.`,
         };
   if (format === "image") return checkImage(path, head, truncated, contentType);
-  if (!TEXT_FORMATS.has(format) || isUtf8Text(head, truncated)) return null;
+  if (!TEXT_FORMATS.has(format)) return null;
+  if (isUtf8Text(head, truncated)) {
+    if (format !== "slides") return null;
+    if (/\.html$/i.test(path) && hasHtmlOpening(head)) return null;
+    return {
+      reason: "not_html",
+      message: `"${path}" must be an exported .html document. Publish the HTML entry and its assets in files.`,
+    };
+  }
   const what = detectBinary(head);
   if (what)
     return {

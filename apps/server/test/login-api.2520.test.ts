@@ -44,6 +44,25 @@ const call = (
   );
 
 const owner = async () => (await login(uniq("own", "x.com"), "owner")).cookie;
+it("an owner's provider toggle invalidates only sessions from the disabled generation", async () => {
+  const e = direct({
+    APPLE_CLIENT_ID: "com.example.oa",
+    APPLE_CLIENT_SECRET: "apple-secret",
+  });
+  const { userId } = await login(uniq("toggle-owner"), "owner");
+  const ownerCookie = await fresh(userId, null);
+  const admin = await login(uniq("toggle-admin"), "admin");
+  const toggle = (cookie: string, enabled: boolean) =>
+    call(e, R.loginSettings, cookie, "PUT", { provider: "apple", enabled });
+  expect((await toggle(admin.cookie, true)).status).toBe(404);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  const cookie = `${sessionCookieName(e)}=${await signSession(e, admin.userId, Date.now(), { provider: "apple", epoch: 0 })}`;
+  expect((await call(e, R.me, cookie)).status).toBe(200);
+  expect((await toggle(ownerCookie, false)).status).toBe(200);
+  expect((await call(e, R.me, cookie)).status).toBe(401);
+  expect((await toggle(ownerCookie, true)).status).toBe(200);
+  expect((await call(e, R.me, cookie)).status).toBe(401);
+});
 const reachOf = (e: Env, cookie: string, email: string) =>
   call(e, `${R.memberReach}?email=${encodeURIComponent(email)}`, cookie);
 
@@ -405,7 +424,12 @@ describe("PUT login settings", () => {
   it("no fresh login: 401 reauth_required", async () => {
     const r = await put(await owner(), ["a.com"]);
     expect(r.status).toBe(401);
-    expect((await errOf(r)).code).toBe("reauth_required");
+    const err = await errOf(r);
+    expect(err.code).toBe("reauth_required");
+    const reauthUrl = (err.details as { reauthUrl?: string } | undefined)
+      ?.reauthUrl;
+    expect(reauthUrl).toContain("next=%2Fsettings%2Flogin");
+    expect(reauthUrl).not.toContain("%2Fapi%2Fv1%2Fsettings%2Flogin");
   });
 
   it("a fresh login whose hd differs: 403 domain_unproven with the domain", async () => {
@@ -491,6 +515,7 @@ describe("guest invites keep their role (#2520)", () => {
     const id = MemberInviteResultSchema.parse(await r.json()).id;
     const login1 = (email: string) => ({
       provider: "google" as const,
+      emailVerified: true,
       subject: `sub-${crypto.randomUUID()}`,
       email,
       name: "M",

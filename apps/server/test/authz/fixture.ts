@@ -1,8 +1,5 @@
 // P3 T16: builds the matrix world described in expect.ts (workerd only).
-import {
-  createExecutionContext,
-  waitOnExecutionContext,
-} from "cloudflare:test";
+import { waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   OPTOUT_CHECK_PATH,
@@ -20,11 +17,16 @@ import { oauthApi } from "../../src/mcp/oauth-api.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
+import {
+  makeFolder,
+  mergeFolder,
+  trashFolder,
+} from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
 import { mailer, seedUser, uniq } from "../auth-helpers.js";
 import { cachePlan, fakeBilling } from "../billing-helpers.js";
 import { directEnv, hostedEnv, hostedProps } from "../directory-helpers.js";
-import { fetchAndWait } from "../helpers.js";
+import { createTrackedExecutionContext, fetchAndWait } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
   ARTIFACTS,
@@ -89,7 +91,7 @@ const STAGING_SETTINGS: Partial<Env> = {
   ENVIRONMENT: "production",
   HOSTED: "1",
   AUTH_DOMAIN_JOIN: "invite",
-  FEATURES: "spaces,sync_google,content_revocation,usage_off",
+  FEATURES: "spaces,sync_google,content_revocation,usage_off,page_chat",
   AUTH_BROKER_URL: "https://auth.h.test",
   OPTOUT_PLATFORM: "on",
   OPTOUT_HASH_KEY: "authz-hosted-test-key",
@@ -103,7 +105,11 @@ const STAGING_SETTINGS: Partial<Env> = {
  */
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
-  FEATURES: "spaces,sync_google,content_revocation",
+  FEATURES: "spaces,sync_google,content_revocation,page_chat",
+  // #1499, #3526, #3996, #4005, #4142, #4143, #4145: runtime-flagged surfaces are off in production;
+  // the authz matrix proves every route's policy with the flags on.
+  FLAG_OVERRIDES:
+    "folders.enabled=true,slides.enabled=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -166,8 +172,7 @@ export const io: ProbeIO = {
       return fetchAndWait(worker as never, new Request(req, { headers: h }), E);
     // Writable, as the platform's are: the MCP route sets ctx.props to the
     // OAuth grant's.
-    const ctx = createExecutionContext();
-    Object.defineProperty(ctx, "props", { value: PROPS, writable: true });
+    const ctx = createTrackedExecutionContext(PROPS, true);
     const r = await worker.fetch(
       new Request(req, { headers: h }) as never,
       E as never,
@@ -239,6 +244,8 @@ export const mismatchHealth = () =>
 
 export type World = {
   ids: Record<ArtifactName, string>;
+  /** Presenter-only route targets; ordinary surfaces keep the HTML fixtures. */
+  slidesIds: Record<ArtifactName, string>;
   creds: Record<CallerName, Cred>;
   users: Partial<Record<CallerName, string>>;
   /** Shared space S, links-off space L, and another member's personal space. */
@@ -539,7 +546,9 @@ export async function buildWorld(): Promise<World> {
         name: string;
       }>()
     ).results.map((r) => r.name);
-  const artCols = (await cols("artifacts")).filter((c) => c !== "id");
+  const artCols = (await cols("artifacts")).filter(
+    (c) => c !== "id" && c !== "slug",
+  );
   const verCols = (await cols("versions")).filter((c) => c !== "artifact_id");
   const shareCols = (await cols("shares")).filter((c) => c !== "artifact_id");
   const clone = async (art: ArtifactName, o: CloneOpts = {}) => {
@@ -598,6 +607,47 @@ export async function buildWorld(): Promise<World> {
   const editorsOnly = {} as Record<ArtifactName, string>;
   for (const a of ARTIFACTS)
     editorsOnly[a] = await clone(a, { editorsOnly: true });
+
+  // Presenter notes are a Slides-only read. Isolate these copies so existing
+  // HTML quote, edit and content probes keep their original behavior. Each
+  // copy retains its original space, visibility, shares and trash state.
+  const slidesIds = {} as Record<ArtifactName, string>;
+  for (const a of ARTIFACTS) {
+    const id = await clone(a);
+    slidesIds[a] = id;
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ? and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!row) throw new Error("presenter fixture version");
+    const manifest = JSON.parse(row.manifest);
+    const content = JSON.stringify({
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: a, text: a, alt: [] }],
+    });
+    const key = `authz-slides/${id}/slides.json`;
+    await E.FILES.put(key, content, {
+      httpMetadata: { contentType: "application/json" },
+    });
+    manifest.push({
+      path: "slides.json",
+      key,
+      size: new TextEncoder().encode(content).length,
+      contentType: "application/json",
+    });
+    await env.DB.batch([
+      env.DB.prepare("update artifacts set slides = 1 where id = ?").bind(id),
+      env.DB.prepare(
+        "update versions set slides = 1, presenter_notes = ?, manifest = ? where artifact_id = ? and version = 1",
+      ).bind(
+        JSON.stringify({ cover: "Private authz presenter note" }),
+        JSON.stringify(manifest),
+        id,
+      ),
+    ]);
+  }
 
   // The refusal-mode space mapping probe re-puts this one at its role.
   await run(
@@ -745,10 +795,101 @@ export async function buildWorld(): Promise<World> {
         );
       return id;
     },
+    inboxFilterId: async (who) => {
+      const id = newId();
+      if (TRAITS[who].session) {
+        const at = new Date().toISOString();
+        await run(
+          "insert into inbox_saved_filters (id, user_id, name, query, position, created_at, updated_at) values (?, ?, 'Fixture', 'is:unread', 0, ?, ?)",
+          id,
+          u(who),
+          at,
+          at,
+        );
+      }
+      return id;
+    },
     email: async () => uniq("mx-invite"),
     successorId: async () => u("otherMember"),
     // #3313: the world's public html artifact, for a site put.
     publicArtifactId: async () => ids.personalPublic,
+    // #1499: a folder of the caller's own in My Artifacts. Callers who cannot
+    // make one (no session, or the cap refuses) hold a placeholder: their
+    // writes stop at the gate or the folder's 404.
+    folderId: (who) => makeOwnFolder(who, false),
+    mergeTargetFolderId: (who) => makeOwnFolder(who, false),
+    mergeUndoToken: async (who) => {
+      if (!TRAITS[who].session) return "a.b";
+      const member = await getUser(E, u(who));
+      if (!member) return "a.b";
+      try {
+        const src = await makeFolder(E, member, { name: uniq("mx-msrc") });
+        const dst = await makeFolder(E, member, { name: uniq("mx-mdst") });
+        const prev = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id },
+          { interactive: true },
+        );
+        if (!("preview" in prev) || !prev.confirmToken) return "a.b";
+        const res = await mergeFolder(
+          E,
+          member,
+          src.id,
+          { targetFolderId: dst.id, confirmToken: prev.confirmToken },
+          { interactive: true },
+        );
+        return "undoToken" in res && res.undoToken ? res.undoToken : "a.b";
+      } catch {
+        return "a.b";
+      }
+    },
+    trashedFolderId: (who) => makeOwnFolder(who, true),
+    sharedFolderId: async (who) => {
+      const id = await makeOwnFolder(who, false);
+      if (id === "AAAAAAAAAAAAAAAA") return id;
+      await E.DB.prepare(
+        `insert into share_rows (id, resource_kind, resource_id, grantee_kind, grantee_id, role, created_by, created_at)
+         values (?, 'folder', ?, 'email', 'probe-share@example.com', 'viewer', ?, ?)`,
+      )
+        .bind(newId(), id, u(who), Date.now())
+        .run();
+      return id;
+    },
+    ownArtifactId: async (who) => {
+      if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";
+      const member = await getUser(E, u(who));
+      if (!member) return "AAAAAAAAAAAAAAAA";
+      try {
+        const res = await publish(
+          E,
+          member,
+          {
+            title: uniq("mx-art"),
+            format: "markdown",
+            content: "# hi",
+            visibility: "private",
+          } as never,
+          null,
+        );
+        return res.id;
+      } catch {
+        return "AAAAAAAAAAAAAAAA";
+      }
+    },
+  };
+  const makeOwnFolder = async (who: CallerName, trashed: boolean) => {
+    if (!TRAITS[who].session) return "AAAAAAAAAAAAAAAA";
+    const member = await getUser(E, u(who));
+    if (!member) return "AAAAAAAAAAAAAAAA";
+    try {
+      const f = await makeFolder(E, member, { name: uniq("mx-folder") });
+      if (trashed) await trashFolder(E, member, f.id);
+      return f.id;
+    } catch {
+      return "AAAAAAAAAAAAAAAA";
+    }
   };
   const orgReal = async (
     who: CallerName,
@@ -775,6 +916,7 @@ export async function buildWorld(): Promise<World> {
 
   return {
     ids,
+    slidesIds,
     editorsOnly,
     artReal: { successorId: u("otherMember"), moveSpaceId: L },
     orgReal,

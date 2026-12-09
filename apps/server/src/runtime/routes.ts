@@ -2,6 +2,7 @@ import {
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
+  DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
   dataResetLimit,
@@ -17,11 +18,11 @@ import {
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
+  accessCtx,
   accessLevel,
   authorize,
   type Caller,
   caller,
-  canCtx,
   dataWriteRefusal,
   planOfMember,
   planRefusal,
@@ -29,6 +30,7 @@ import {
 } from "../auth/authz.js";
 import {
   can,
+  canSuggestAsCommenter,
   capsOf,
   dataWriteCreates,
   isGuestRole,
@@ -40,10 +42,12 @@ import { recordDataCreator } from "../billing/creators.js";
 import { planNow } from "../billing/features.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import {
+  DOC_FLAG_USER_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
   type DocRole,
 } from "../docs/room.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -250,11 +254,7 @@ async function gate(
     who.kind !== "user" && kind === "write" ? await planNow(c.env) : null;
   // Each gate kind is one policy action; checked after the anonymous 401s
   // below so their messages keep their order.
-  const ctx = {
-    ...canCtx(who, a, plan),
-    personal: r.personal,
-    shareRole: r.shareRole,
-  };
+  const ctx = accessCtx(who, r, plan);
   const allowed = () => can(r.level, GATE_ACTION[kind], ctx);
   /**
    * A refused write: plan_required / plan_read_only when only the plan lock
@@ -644,14 +644,27 @@ export function mountRuntime(app: AppType): void {
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
-    const role: DocRole =
-      who.kind === "user" &&
-      can(r.level, "publish", {
-        ...canCtx(who, r.artifact, null),
-        personal: r.personal,
-      })
-        ? "edit"
-        : "read";
+    const ctx = accessCtx(who, r, null);
+    let role: DocRole = "read";
+    if (who.kind === "user") {
+      if (can(r.level, "publish", ctx)) {
+        role = "edit";
+      } else if (
+        r.artifact.comments === 1 &&
+        canSuggestAsCommenter(
+          who.user,
+          ctx,
+          can(r.level, "comments.write", ctx),
+        ) &&
+        (
+          await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+            allowStale: false,
+          })
+        )[DOCS_SUGGESTING_FLAG]
+      ) {
+        role = "suggest";
+      }
+    }
     return rooms
       .get(rooms.idFromName(artifactId))
       .fetch("https://runtime.invalid/doc", {
@@ -661,6 +674,9 @@ export function mountRuntime(app: AppType): void {
           [AUTHZ_AT_HEADER]: String(authzAt),
           [DOC_ROLE_HEADER]: role,
           [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+          ...(role === "suggest" && who.kind === "user"
+            ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+            : {}),
         },
       });
   });

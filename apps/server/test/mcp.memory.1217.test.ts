@@ -22,6 +22,7 @@ import {
   consentPage,
   E,
   MCP_URL,
+  MEMORY_ENV,
   MEMORY_URL,
   memoryToken,
   nextIp,
@@ -35,7 +36,14 @@ import {
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
 
-const rpc = (url: string, auth?: string, extra: Record<string, string> = {}) =>
+const memEnv = () => MEMORY_ENV();
+
+const rpc = (
+  url: string,
+  auth?: string,
+  extra: Record<string, string> = {},
+  e: unknown = memEnv(),
+) =>
   callWorker(
     new Request(url, {
       method: "POST",
@@ -47,12 +55,169 @@ const rpc = (url: string, auth?: string, extra: Record<string, string> = {}) =>
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     }),
+    e,
   );
 
 const META_MAIN = `resource_metadata="${APP}/.well-known/oauth-protected-resource/mcp"`;
 const META_MEMORY = `resource_metadata="${APP}/.well-known/oauth-protected-resource/memory/mcp"`;
 
-describe("the memory connection (#1217): tokens do not cross", () => {
+describe("the memory connection (#1217): Quonfig memory.enabled=false (default in prod) fails closed", () => {
+  it("POST/GET/DELETE /memory/mcp and /memory/mcp/* return 404 with security headers for unauthenticated, PAT, main OAuth and memory OAuth callers", async () => {
+    const u = await login(`mem-off-pat-${tag}@x.com`);
+    const { token: pat } = await createPat(env, u.userId, "off-pat");
+    const main = await oauthToken(`mem-off-main-${tag}@x.com`);
+    // A memory token minted while memory.enabled was on must still 404 once flipped off.
+    const mem = await memoryToken(`mem-off-tok-${tag}@x.com`);
+
+    for (const method of ["POST", "GET", "DELETE"] as const) {
+      for (const path of [
+        MEMORY_MCP_PATH,
+        `${MEMORY_MCP_PATH}/`,
+        `${MEMORY_MCP_PATH}/extra`,
+      ]) {
+        for (const auth of [
+          undefined,
+          `Bearer ${pat}`,
+          `Bearer ${main.accessToken}`,
+          `Bearer ${mem.accessToken}`,
+        ]) {
+          const r = await callWorker(
+            new Request(`${APP}${path}`, {
+              method,
+              headers: {
+                ...(method === "POST"
+                  ? {
+                      "content-type": "application/json",
+                      accept: "application/json, text/event-stream",
+                    }
+                  : {}),
+                ...(auth ? { authorization: auth } : {}),
+              },
+              ...(method === "POST"
+                ? {
+                    body: JSON.stringify({
+                      jsonrpc: "2.0",
+                      id: 1,
+                      method: "tools/list",
+                    }),
+                  }
+                : {}),
+            }),
+            E(),
+          );
+          expect(r.status, `${method} ${path} ${auth ?? "anon"}`).toBe(404);
+          expect(r.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+          expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+          const body = (await r.json()) as { error: { code: string } };
+          expect(body.error.code).toBe("not_found");
+        }
+      }
+    }
+
+    // Existing /mcp PAT and OAuth behavior stays 100% unchanged when memory.enabled is false.
+    expect((await rpc(MCP_URL, `Bearer ${pat}`, {}, E())).status).toBe(200);
+    expect(
+      (await rpc(MCP_URL, `Bearer ${main.accessToken}`, {}, E())).status,
+    ).toBe(200);
+    // A memory token presented at /mcp is still rejected with 401.
+    expect(
+      (await rpc(MCP_URL, `Bearer ${mem.accessToken}`, {}, E())).status,
+    ).toBe(401);
+  });
+
+  it("protected-resource metadata for /memory/mcp returns 404 while /mcp metadata and authorization-server metadata only expose /mcp", async () => {
+    const memMeta = await callWorker(
+      new Request(`${APP}/.well-known/oauth-protected-resource/memory/mcp`),
+      E(),
+    );
+    expect(memMeta.status).toBe(404);
+    expect(memMeta.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(memMeta.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(
+      ((await memMeta.json()) as { error: { code: string } }).error.code,
+    ).toBe("not_found");
+
+    const mainMeta = await callWorker(
+      new Request(`${APP}/.well-known/oauth-protected-resource/mcp`),
+      E(),
+    );
+    expect(mainMeta.status).toBe(200);
+    expect(await mainMeta.json()).toEqual({
+      resource: MCP_URL,
+      authorization_servers: [APP],
+      bearer_methods_supported: ["header"],
+      resource_name: "Open Artifacts",
+    });
+
+    const asMeta = await callWorker(
+      new Request(`${APP}/.well-known/oauth-authorization-server`),
+      E(),
+    );
+    expect(asMeta.status).toBe(200);
+    const as = (await asMeta.json()) as Record<string, unknown>;
+    expect(as.protected_resources).toEqual([MCP_URL]);
+  });
+
+  it("OAuth authorization and token endpoints reject /memory/mcp when memory.enabled is false", async () => {
+    const m = await login(`mem-off-oauth-${tag}@x.com`);
+    const clientId = await register("Off Agent", E());
+    const { challenge } = await pkce();
+    const url = authorizeUrl(clientId, challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    const page = await consentPage(url, m.cookie, E());
+    expect(page.r.status).toBe(302);
+    const loc = new URL(page.r.headers.get("location") ?? "");
+    expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+    expect(loc.searchParams.get("error")).toBe("invalid_target");
+    expect(page.csrf).toBe("");
+
+    // Token refresh naming /memory/mcp on a main grant is rejected as invalid_target.
+    const main = await oauthToken(`mem-off-tok-main-${tag}@x.com`);
+    const badRefresh = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: main.refreshToken,
+        client_id: main.clientId,
+        resource: MEMORY_URL,
+      },
+      E(),
+    );
+    expect(badRefresh.status).toBe(400);
+    expect(((await badRefresh.json()) as { error: string }).error).toBe(
+      "invalid_target",
+    );
+
+    // Refreshing a previously minted memory grant while memory.enabled is false is rejected.
+    const mem = await memoryToken(`mem-off-refresh-${tag}@x.com`);
+    const memRefresh = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: mem.refreshToken,
+        client_id: mem.clientId,
+      },
+      E(),
+    );
+    expect(memRefresh.status).toBe(400);
+    expect(((await memRefresh.json()) as { error: string }).error).toBe(
+      "invalid_grant",
+    );
+
+    // Normal /mcp refresh still works with memory.enabled=false.
+    const okRefresh = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: main.refreshToken,
+        client_id: main.clientId,
+      },
+      E(),
+    );
+    expect(okRefresh.status).toBe(200);
+  });
+});
+
+describe("the memory connection (#1217): tokens do not cross (memory.enabled=true)", () => {
   it("a main token works at /mcp and is a 401 at /memory/mcp, naming the memory metadata", async () => {
     const { accessToken } = await oauthToken(`mem-main-${tag}@x.com`);
     expect((await rpc(MCP_URL, `Bearer ${accessToken}`)).status).toBe(200);
@@ -76,21 +241,27 @@ describe("the memory connection (#1217): tokens do not cross", () => {
 
   it("refresh keeps the resource; naming the other resource is invalid_target", async () => {
     const m = await memoryToken(`mem-refresh-${tag}@x.com`);
-    const other = await tokenRequest({
-      grant_type: "refresh_token",
-      refresh_token: m.refreshToken,
-      client_id: m.clientId,
-      resource: MCP_URL,
-    });
+    const other = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: m.refreshToken,
+        client_id: m.clientId,
+        resource: MCP_URL,
+      },
+      memEnv(),
+    );
     expect(other.status).toBe(400);
     expect(((await other.json()) as { error: string }).error).toBe(
       "invalid_target",
     );
-    const r = await tokenRequest({
-      grant_type: "refresh_token",
-      refresh_token: m.refreshToken,
-      client_id: m.clientId,
-    });
+    const r = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: m.refreshToken,
+        client_id: m.clientId,
+      },
+      memEnv(),
+    );
     expect(r.status).toBe(200);
     const t = (await r.json()) as { access_token: string };
     expect((await rpc(MEMORY_URL, `Bearer ${t.access_token}`)).status).toBe(
@@ -101,12 +272,15 @@ describe("the memory connection (#1217): tokens do not cross", () => {
 
   it("a main grant refreshed naming the memory resource is invalid_target", async () => {
     const m = await oauthToken(`mem-refresh-main-${tag}@x.com`);
-    const r = await tokenRequest({
-      grant_type: "refresh_token",
-      refresh_token: m.refreshToken,
-      client_id: m.clientId,
-      resource: MEMORY_URL,
-    });
+    const r = await tokenRequest(
+      {
+        grant_type: "refresh_token",
+        refresh_token: m.refreshToken,
+        client_id: m.clientId,
+        resource: MEMORY_URL,
+      },
+      memEnv(),
+    );
     expect(r.status).toBe(400);
     expect(((await r.json()) as { error: string }).error).toBe(
       "invalid_target",
@@ -153,7 +327,7 @@ describe("the memory connection (#1217): tokens do not cross", () => {
 describe("the memory connection (#1217): the server", () => {
   it("is open-artifacts-memory, with the preamble, and lists no tools", async () => {
     const { accessToken } = await memoryToken(`mem-srv-${tag}@x.com`);
-    const c = await connect(accessToken, { url: MEMORY_URL });
+    const c = await connect(accessToken, { url: MEMORY_URL, env: memEnv() });
     expect(c.getServerVersion()?.name).toBe("open-artifacts-memory");
     expect(c.getInstructions()).toMatch(
       /^This is your owner's memory connection/,
@@ -161,7 +335,7 @@ describe("the memory connection (#1217): the server", () => {
     expect((await c.listTools()).tools).toEqual([]);
     await close(c);
     const main = await oauthToken(`mem-srv-main-${tag}@x.com`);
-    const m = await connect(main.accessToken);
+    const m = await connect(main.accessToken, { env: memEnv() });
     expect(m.getServerVersion()?.name).toBe("open-artifacts");
     await close(m);
   });
@@ -171,7 +345,7 @@ describe("the memory connection (#1217): the server", () => {
     const { token } = await createPat(env, u.userId, "both");
     expect((await rpc(MCP_URL, `Bearer ${token}`)).status).toBe(200);
     expect((await rpc(MEMORY_URL, `Bearer ${token}`)).status).toBe(200);
-    const c = await connect(token, { url: MEMORY_URL });
+    const c = await connect(token, { url: MEMORY_URL, env: memEnv() });
     expect(c.getServerVersion()?.name).toBe("open-artifacts-memory");
     await close(c);
   });
@@ -290,7 +464,7 @@ describe("the memory connection (#1217): the same access rules as /mcp", () => {
 });
 
 describe("the memory connection (#1217): metadata", () => {
-  const get = (p: string) => callWorker(new Request(`${APP}${p}`));
+  const get = (p: string) => callWorker(new Request(`${APP}${p}`), memEnv());
 
   it("serves the memory resource metadata with the security headers", async () => {
     const r = await get("/.well-known/oauth-protected-resource/memory/mcp");
@@ -318,7 +492,10 @@ describe("the memory connection (#1217): metadata", () => {
 
   it("the endpoints carry the security headers on a 401 too", async () => {
     for (const p of [MCP_PATH, MEMORY_PATH_SLASH]) {
-      const r = await callWorker(new Request(`${APP}${p}`, { method: "POST" }));
+      const r = await callWorker(
+        new Request(`${APP}${p}`, { method: "POST" }),
+        memEnv(),
+      );
       expect(r.headers.get("x-content-type-options"), p).toBe("nosniff");
     }
   });
@@ -339,7 +516,7 @@ describe("the memory connection (#1217): consent is not open yet", () => {
       encodeURIComponent(MEMORY_URL),
     );
     expect(url).toContain(encodeURIComponent(MEMORY_URL));
-    const page = await consentPage(url, m.cookie);
+    const page = await consentPage(url, m.cookie, memEnv());
     expect(page.r.status).toBe(302);
     const loc = new URL(page.r.headers.get("location") ?? "");
     expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
@@ -356,12 +533,12 @@ describe("the memory connection (#1217): consent is not open yet", () => {
     const base = authorizeUrl(clientId, (await pkce()).challenge);
     const none = new URL(base);
     none.searchParams.delete("resource");
-    const ok = await consentPage(none.toString(), m.cookie);
+    const ok = await consentPage(none.toString(), m.cookie, memEnv());
     expect(ok.r.status).toBe(200);
     expect(ok.csrf).not.toBe("");
     const bad = new URL(base);
     bad.searchParams.set("resource", `${APP}/elsewhere`);
-    const r = await consentPage(bad.toString(), m.cookie);
+    const r = await consentPage(bad.toString(), m.cookie, memEnv());
     expect(r.r.status).toBe(302);
     expect(
       new URL(r.r.headers.get("location") ?? "").searchParams.get("error"),
@@ -409,9 +586,10 @@ describe("the memory connection (#1217): bus link, grant use and first-agent mar
 });
 
 describe("the memory connection (#1217): the OAuth servers", () => {
-  it("the authorization server lists both resources", async () => {
+  it("the authorization server lists both resources when memory.enabled is true", async () => {
     const r = await callWorker(
       new Request(`${APP}/.well-known/oauth-authorization-server`),
+      memEnv(),
     );
     const as = (await r.json()) as Record<string, unknown>;
     expect(as.issuer).toBe(APP);
@@ -422,7 +600,12 @@ describe("the memory connection (#1217): the OAuth servers", () => {
 
 describe("dev on a non-loopback host (#1217): the issuer is https, the dev server is http", () => {
   const DEV = "mem1217.app.localhost";
-  const dev = () => E({ ENVIRONMENT: "dev", APP_HOST: DEV });
+  const dev = () =>
+    E({
+      ENVIRONMENT: "dev",
+      APP_HOST: DEV,
+      FLAG_OVERRIDES: "memory.enabled=1",
+    });
   const at = (path: string, init?: RequestInit) =>
     callWorker(new Request(`http://${DEV}${path}`, init), dev());
 

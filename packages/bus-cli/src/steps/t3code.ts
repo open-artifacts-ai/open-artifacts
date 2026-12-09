@@ -1,0 +1,688 @@
+import { createHash, randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import {
+  t3codeHome as daemonT3CodeHome,
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  isLoopbackT3Origin,
+  listT3CodeThreads,
+  removeT3CodeToken,
+  type T3CodeFetch,
+  type T3CodeLivenessDeps,
+  type T3CodeRuntimeInspect,
+  type T3CodeServerRuntime,
+  type T3CodeTokenInspect,
+  verifyT3CodeTokenForRuntime,
+  writeT3CodeToken,
+} from "@oa/bus-daemon";
+import type { Env } from "../term.ts";
+import type { Exec } from "./adapters.ts";
+
+/** Resolves `$T3CODE_HOME` (default `~/.t3`). */
+export const t3codeHome = (home: string, env: Env = {}): string =>
+  daemonT3CodeHome(env, home);
+
+/** True if `t3` CLI is on PATH or `<T3CODE_HOME>` is an existing directory on disk. */
+export function hasT3Code(deps: {
+  home: string;
+  which: (cmd: string) => boolean;
+  env?: Env;
+}): boolean {
+  if (deps.which("t3")) return true;
+  try {
+    return statSync(t3codeHome(deps.home, deps.env ?? {})).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** True when `<busHome>/t3code-token.json` exists with strict mode `0600` and valid schema. */
+export function isT3CodeConfigured(deps: {
+  home: string;
+  busHome?: string;
+}): boolean {
+  const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
+  return inspectT3CodeToken(busDir).state === "ok";
+}
+
+export type T3CodeInstallDeps = Pick<
+  T3CodeLivenessDeps,
+  | "isRunning"
+  | "isListeningOnPort"
+  | "listeningFamilies"
+  | "procStart"
+  | "procUid"
+  | "platform"
+> & {
+  home: string;
+  busHome?: string;
+  env?: Env;
+  which: (cmd: string) => boolean;
+  exec: Exec;
+  fetch?: typeof fetch;
+  /** Opens the loopback OAuth authorization URL in a browser for PKCE auth_code fallback. */
+  openBrowser?: (url: string) => Promise<boolean>;
+  /** Timeout for waiting on the loopback OAuth callback (ms); default 60_000. */
+  oauthTimeoutMs?: number;
+};
+
+export type T3CodeInstallResult = {
+  ok: boolean;
+  changed: boolean;
+  source?: "cli" | "oauth" | "existing";
+  notes: string[];
+};
+
+const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
+  fn
+    ? async (url, init) => {
+        const res = await fn(url, init);
+        return {
+          ok: res.ok,
+          status: res.status,
+          type: res.type,
+          headers: res.headers,
+          text: () => res.text(),
+        };
+      }
+    : undefined;
+
+const parseCliToken = (stdout: string): string | null => {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const candidate = lines.at(-1);
+  if (!candidate || candidate.length > 4096) return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars
+  if (/[\u0000-\u001f\u007f\s]/.test(candidate)) return null;
+  return candidate;
+};
+
+/**
+ * Validates that a discovered OAuth endpoint URL stays strictly on the same
+ * loopback origin as the running T3 Code server (SSRF guard).
+ */
+function safeLoopbackEndpoint(
+  rawUrl: unknown,
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port">,
+): string | null {
+  if (typeof rawUrl !== "string") return null;
+  let u: URL;
+  try {
+    u = new URL(rawUrl, runtime.origin);
+  } catch {
+    return null;
+  }
+  const safeOrigin = isLoopbackT3Origin(u.origin, runtime.port);
+  if (!safeOrigin || safeOrigin !== runtime.origin) return null;
+  return `${safeOrigin}${u.pathname}${u.search}`;
+}
+
+function pinnedFetchUrl(
+  url: string,
+  runtime: Pick<T3CodeServerRuntime, "origin" | "connectOrigin">,
+): string {
+  if (
+    runtime.connectOrigin &&
+    runtime.connectOrigin !== runtime.origin &&
+    url.startsWith(runtime.origin)
+  ) {
+    return `${runtime.connectOrigin}${url.slice(runtime.origin.length)}`;
+  }
+  return url;
+}
+
+type OAuthFallbackOutcome =
+  | { ok: true; token: string }
+  | { ok: false; reason: "headless" | "unsupported" | "failed" };
+
+/**
+ * Fallback MCP OAuth token issuance against `${runtime.origin}/mcp` matching
+ * T3 Code's `mcpOAuthHttp.ts` contract: public OAuth client registration with
+ * `grant_types: ["authorization_code"]` and `token_endpoint_auth_method: "none"`,
+ * followed by a loopback PKCE (`S256`) authorization-code exchange.
+ *
+ * Refuses non-loopback endpoints (SSRF guard), never fakes an incompatible
+ * `client_credentials` grant, and fails cleanly in headless/non-interactive
+ * environments without a browser opener.
+ */
+async function tryMcpOAuthFallback(opts: {
+  runtime: T3CodeServerRuntime;
+  fetchFn: typeof fetch;
+  openBrowser?: (url: string) => Promise<boolean>;
+  oauthTimeoutMs?: number;
+}): Promise<OAuthFallbackOutcome> {
+  const { runtime, fetchFn, openBrowser } = opts;
+  if (!openBrowser) {
+    return { ok: false, reason: "headless" };
+  }
+
+  const metaController = new AbortController();
+  const metaTimer = setTimeout(() => metaController.abort(), 5_000);
+  metaTimer.unref();
+
+  let authorizationEndpoint: string | null = null;
+  let tokenEndpoint: string | null = null;
+  let registrationEndpoint: string | null = null;
+  let supportsAuthCode = true;
+  let supportsS256 = true;
+
+  const inspectMeta = (meta: Record<string, unknown>) => {
+    const ae = safeLoopbackEndpoint(meta.authorization_endpoint, runtime);
+    if (ae) authorizationEndpoint = ae;
+    const te = safeLoopbackEndpoint(meta.token_endpoint, runtime);
+    if (te) tokenEndpoint = te;
+    const re = safeLoopbackEndpoint(meta.registration_endpoint, runtime);
+    if (re) registrationEndpoint = re;
+    if (Array.isArray(meta.grant_types_supported)) {
+      supportsAuthCode =
+        meta.grant_types_supported.includes("authorization_code");
+    }
+    if (Array.isArray(meta.code_challenge_methods_supported)) {
+      supportsS256 = meta.code_challenge_methods_supported.includes("S256");
+    }
+  };
+
+  try {
+    // 1. Discover OAuth metadata from well-known MCP endpoints on the same loopback origin.
+    for (const path of [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+    ]) {
+      const metaRes = await fetchFn(
+        pinnedFetchUrl(`${runtime.origin}${path}`, runtime),
+        {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          redirect: "manual",
+          signal: metaController.signal,
+        },
+      ).catch(() => undefined);
+      if (
+        !metaRes ||
+        !metaRes.ok ||
+        (metaRes.status >= 300 && metaRes.status < 400)
+      ) {
+        continue;
+      }
+      const meta = (await metaRes.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!meta || typeof meta !== "object") continue;
+
+      inspectMeta(meta);
+
+      // Protected resource metadata may point to an authorization_servers entry on loopback.
+      if (
+        (!authorizationEndpoint || !tokenEndpoint) &&
+        Array.isArray(meta.authorization_servers) &&
+        typeof meta.authorization_servers[0] === "string"
+      ) {
+        const authServer = isLoopbackT3Origin(
+          meta.authorization_servers[0],
+          runtime.port,
+        );
+        if (authServer === runtime.origin) {
+          const asRes = await fetchFn(
+            pinnedFetchUrl(
+              `${authServer}/.well-known/oauth-authorization-server`,
+              runtime,
+            ),
+            {
+              method: "GET",
+              headers: { Accept: "application/json" },
+              redirect: "manual",
+              signal: metaController.signal,
+            },
+          ).catch(() => undefined);
+          if (asRes?.ok && !(asRes.status >= 300 && asRes.status < 400)) {
+            const asMeta = (await asRes.json().catch(() => null)) as Record<
+              string,
+              unknown
+            > | null;
+            if (asMeta) inspectMeta(asMeta);
+          }
+        }
+      }
+      if (authorizationEndpoint && tokenEndpoint) break;
+    }
+  } finally {
+    clearTimeout(metaTimer);
+  }
+
+  if (
+    !authorizationEndpoint ||
+    !tokenEndpoint ||
+    !supportsAuthCode ||
+    !supportsS256
+  ) {
+    return { ok: false, reason: "unsupported" };
+  }
+
+  // 2. Bind ephemeral loopback callback server for PKCE authorization_code flow.
+  const state = randomBytes(16).toString("base64url");
+  const codeVerifier = randomBytes(32).toString("base64url");
+  const codeChallenge = createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+
+  let resolveCallback: ((code: string | null) => void) | null = null;
+  const callbackPromise = new Promise<string | null>((resolve) => {
+    resolveCallback = resolve;
+  });
+
+  let settled = false;
+  const cbServer = createServer((req, res) => {
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Bad request");
+      return;
+    }
+    if (reqUrl.pathname !== "/callback") {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Method not allowed");
+      return;
+    }
+    if (settled) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("T3 Code authorization already completed.");
+      return;
+    }
+    const gotState = reqUrl.searchParams.get("state");
+    const code = reqUrl.searchParams.get("code");
+    const err = reqUrl.searchParams.get("error");
+    if (gotState !== state) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Invalid OAuth state.");
+      return;
+    }
+    if (err) {
+      settled = true;
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("T3 Code authorization failed. You can close this tab.");
+      resolveCallback?.(null);
+      return;
+    }
+    if (!code) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Missing authorization code.");
+      return;
+    }
+    settled = true;
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+    res.end("T3 Code authorized for oa-bus. You can close this tab.");
+    resolveCallback?.(code);
+  });
+
+  const timeoutMs = opts.oauthTimeoutMs ?? 60_000;
+  let cbTimer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      cbServer.once("error", reject);
+      cbServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const { port: cbPort } = cbServer.address() as AddressInfo;
+    const redirectUri = `http://127.0.0.1:${cbPort}/callback`;
+
+    // 3. Dynamic public client registration matching T3 Code's mcpOAuthHttp.ts contract.
+    let clientId = "oa-bus";
+    if (registrationEndpoint) {
+      const regController = new AbortController();
+      const regTimer = setTimeout(() => regController.abort(), 5_000);
+      regTimer.unref();
+      try {
+        const regRes = await fetchFn(
+          pinnedFetchUrl(registrationEndpoint, runtime),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              client_name: "oa-bus",
+              redirect_uris: [redirectUri],
+              grant_types: ["authorization_code"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            }),
+            redirect: "manual",
+            signal: regController.signal,
+          },
+        ).catch(() => undefined);
+        if (
+          !regRes ||
+          !regRes.ok ||
+          (regRes.status >= 300 && regRes.status < 400)
+        ) {
+          return { ok: false, reason: "failed" };
+        }
+        const reg = (await regRes.json().catch(() => null)) as Record<
+          string,
+          unknown
+        > | null;
+        if (typeof reg?.client_id !== "string" || !reg.client_id.trim()) {
+          return { ok: false, reason: "failed" };
+        }
+        clientId = reg.client_id.trim();
+      } finally {
+        clearTimeout(regTimer);
+      }
+    }
+
+    // 4. Open verified loopback authorization URL in browser with PKCE S256.
+    const authUrl = new URL(authorizationEndpoint);
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("client_id", clientId);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("code_challenge", codeChallenge);
+    authUrl.searchParams.set("code_challenge_method", "S256");
+    authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("resource", runtime.mcpUrl);
+
+    const opened = await openBrowser(authUrl.toString()).catch(() => false);
+    if (!opened) {
+      return { ok: false, reason: "headless" };
+    }
+
+    // 5. Wait for loopback callback with bounded timeout.
+    const code = await new Promise<string | null>((resolve) => {
+      cbTimer = setTimeout(() => resolve(null), timeoutMs);
+      cbTimer.unref();
+      void callbackPromise.then((c) => {
+        if (cbTimer) clearTimeout(cbTimer);
+        resolve(c);
+      });
+    });
+    if (!code) {
+      return { ok: false, reason: "failed" };
+    }
+
+    // 6. Exchange authorization_code + PKCE code_verifier for scoped access token.
+    const tokController = new AbortController();
+    const tokTimer = setTimeout(() => tokController.abort(), 5_000);
+    tokTimer.unref();
+    try {
+      const form = new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: codeVerifier,
+        resource: runtime.mcpUrl,
+      });
+      const tokRes = await fetchFn(pinnedFetchUrl(tokenEndpoint, runtime), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: form.toString(),
+        redirect: "manual",
+        signal: tokController.signal,
+      }).catch(() => undefined);
+      if (
+        !tokRes ||
+        !tokRes.ok ||
+        (tokRes.status >= 300 && tokRes.status < 400)
+      ) {
+        return { ok: false, reason: "failed" };
+      }
+      const tokBody = (await tokRes.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (typeof tokBody?.access_token === "string") {
+        const parsed = parseCliToken(tokBody.access_token);
+        if (parsed) return { ok: true, token: parsed };
+      }
+      return { ok: false, reason: "failed" };
+    } finally {
+      clearTimeout(tokTimer);
+    }
+  } catch {
+    return { ok: false, reason: "failed" };
+  } finally {
+    if (cbTimer) clearTimeout(cbTimer);
+    await new Promise<void>((resolve) => cbServer.close(() => resolve()));
+  }
+}
+
+/**
+ * Wires T3 Code authentication during `oa-bus install`:
+ * - Keeps an existing valid `0600` token (verifying origin/instance binding and
+ *   liveness against a running server, re-issuing automatically if mismatched or
+ *   revoked with HTTP 401/403).
+ * - Primary issuance: `t3 auth session issue --label oa-bus --token-only`.
+ * - Fallback issuance: interactive loopback PKCE `authorization_code` OAuth
+ *   against `${origin}/mcp` (public client, `token_endpoint_auth_method=none`).
+ * - Stores the token mode `0600` in `<busHome>/t3code-token.json`, never in
+ *   logs or any harness config file.
+ */
+export async function installT3Code(
+  deps: T3CodeInstallDeps,
+): Promise<T3CodeInstallResult> {
+  const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
+  const t3Home = t3codeHome(deps.home, deps.env ?? {});
+  const runtimeDeps: T3CodeLivenessDeps = {
+    ...(deps.isRunning !== undefined ? { isRunning: deps.isRunning } : {}),
+    ...(deps.isListeningOnPort !== undefined
+      ? { isListeningOnPort: deps.isListeningOnPort }
+      : {}),
+    ...(deps.listeningFamilies !== undefined
+      ? { listeningFamilies: deps.listeningFamilies }
+      : {}),
+    ...(deps.procStart !== undefined ? { procStart: deps.procStart } : {}),
+    ...(deps.procUid !== undefined ? { procUid: deps.procUid } : {}),
+    ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+  };
+  const runtime = inspectT3CodeRuntime(t3Home, runtimeDeps);
+  const existing = inspectT3CodeToken(busDir);
+  const t3Fetch = toT3Fetch(deps.fetch);
+
+  if (existing.state === "ok") {
+    if (runtime.state !== "ok") {
+      return { ok: true, changed: false, source: "existing", notes: [] };
+    }
+    const binding = verifyT3CodeTokenForRuntime(
+      existing.record,
+      runtime.runtime,
+      t3Home,
+    );
+    if (binding.ok) {
+      const probe = await listT3CodeThreads({
+        runtime: runtime.runtime,
+        expectedOrigin: existing.record.origin,
+        token: existing.record.token,
+        fetch: t3Fetch,
+      });
+      if (probe.ok || probe.kind !== "unauthorized") {
+        return { ok: true, changed: false, source: "existing", notes: [] };
+      }
+    }
+    // Existing token was unbound, mismatched, or revoked (401/403): fall through to re-issue.
+  }
+
+  // Primary path: issue scoped bearer token via `t3 auth session issue`.
+  if (deps.which("t3")) {
+    try {
+      const res = await deps.exec("t3", [
+        "auth",
+        "session",
+        "issue",
+        "--label",
+        "oa-bus",
+        "--token-only",
+      ]);
+      if (res.code === 0) {
+        const token = parseCliToken(res.stdout);
+        if (token) {
+          writeT3CodeToken(busDir, {
+            token,
+            ...(runtime.state === "ok"
+              ? { origin: runtime.runtime.origin }
+              : {}),
+            t3Home,
+            label: "oa-bus",
+            source: "cli",
+          });
+          return { ok: true, changed: true, source: "cli", notes: [] };
+        }
+      }
+    } catch {
+      // Fall through to OAuth fallback / clear actionable note.
+    }
+  }
+
+  // Fallback path: interactive loopback PKCE authorization_code OAuth against live T3 server.
+  if (runtime.state === "ok") {
+    const oauthRes = await tryMcpOAuthFallback({
+      runtime: runtime.runtime,
+      fetchFn: deps.fetch ?? fetch,
+      openBrowser: deps.openBrowser,
+      oauthTimeoutMs: deps.oauthTimeoutMs,
+    });
+    if (oauthRes.ok) {
+      writeT3CodeToken(busDir, {
+        token: oauthRes.token,
+        origin: runtime.runtime.origin,
+        t3Home,
+        label: "oa-bus",
+        source: "oauth",
+      });
+      return { ok: true, changed: true, source: "oauth", notes: [] };
+    }
+    if (oauthRes.reason === "headless") {
+      return {
+        ok: false,
+        changed: false,
+        notes: [
+          "Could not issue a T3 Code session token: interactive browser OAuth is unavailable and the `t3` CLI did not issue a token. Install or update the `t3` CLI so `t3 auth session issue --label oa-bus --token-only` succeeds, or re-run `oa-bus install` in an interactive session.",
+        ],
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    changed: false,
+    notes: [
+      "Could not issue a T3 Code session token. Make sure T3 Code is running (or install/update the `t3` CLI for `t3 auth session issue --label oa-bus --token-only`) and re-run `oa-bus install`.",
+    ],
+  };
+}
+
+/** Cleanly removes `<busHome>/t3code-token.json` during `oa-bus uninstall`. */
+export function uninstallT3Code(deps: { home: string; busHome?: string }): {
+  changed: boolean;
+  notes: string[];
+} {
+  const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
+  try {
+    const removed = removeT3CodeToken(busDir);
+    return { changed: removed, notes: [] };
+  } catch (e) {
+    return {
+      changed: false,
+      notes: [
+        `Could not remove T3 Code session token: ${e instanceof Error ? e.message : String(e)}`,
+      ],
+    };
+  }
+}
+
+export type T3CodeDoctorReport = {
+  present: boolean;
+  cliFound: boolean;
+  t3Home: string;
+  token: T3CodeTokenInspect;
+  runtime: T3CodeRuntimeInspect;
+  mcpAuth?:
+    | { state: "ok"; threadCount: number }
+    | { state: "unauthorized"; message: string }
+    | { state: "unreachable"; message: string };
+};
+
+/** Inspects T3 Code token, runtime discovery, and live MCP auth for `oa-bus doctor`. */
+export async function inspectT3Code(deps: {
+  home: string;
+  busHome?: string;
+  env?: Env;
+  which: (cmd: string) => boolean;
+  fetch?: typeof fetch;
+  isRunning?: (pid: number) => boolean;
+  isListeningOnPort?: T3CodeLivenessDeps["isListeningOnPort"];
+  listeningFamilies?: T3CodeLivenessDeps["listeningFamilies"];
+  procStart?: (pid: number) => string | null;
+  procUid?: T3CodeLivenessDeps["procUid"];
+  platform?: NodeJS.Platform;
+}): Promise<T3CodeDoctorReport> {
+  const env = deps.env ?? {};
+  const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
+  const t3Home = t3codeHome(deps.home, env);
+  const cliFound = deps.which("t3");
+  const present = hasT3Code(deps);
+  const token = inspectT3CodeToken(busDir);
+  const runtime = inspectT3CodeRuntime(t3Home, {
+    ...(deps.isRunning !== undefined ? { isRunning: deps.isRunning } : {}),
+    ...(deps.isListeningOnPort !== undefined
+      ? { isListeningOnPort: deps.isListeningOnPort }
+      : {}),
+    ...(deps.listeningFamilies !== undefined
+      ? { listeningFamilies: deps.listeningFamilies }
+      : {}),
+    ...(deps.procStart !== undefined ? { procStart: deps.procStart } : {}),
+    ...(deps.procUid !== undefined ? { procUid: deps.procUid } : {}),
+    ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+  });
+
+  let mcpAuth: T3CodeDoctorReport["mcpAuth"];
+  if (runtime.state === "ok" && token.state === "ok") {
+    const binding = verifyT3CodeTokenForRuntime(
+      token.record,
+      runtime.runtime,
+      t3Home,
+    );
+    if (!binding.ok) {
+      mcpAuth = { state: "unauthorized", message: binding.reason };
+    } else {
+      const listed = await listT3CodeThreads({
+        runtime: runtime.runtime,
+        expectedOrigin: token.record.origin,
+        token: token.record.token,
+        fetch: toT3Fetch(deps.fetch),
+      });
+      if (listed.ok) {
+        mcpAuth = { state: "ok", threadCount: listed.threads.length };
+      } else if (listed.kind === "unauthorized") {
+        mcpAuth = { state: "unauthorized", message: listed.message };
+      } else {
+        mcpAuth = { state: "unreachable", message: listed.message };
+      }
+    }
+  }
+
+  return {
+    present,
+    cliFound,
+    t3Home,
+    token,
+    runtime,
+    ...(mcpAuth ? { mcpAuth } : {}),
+  };
+}

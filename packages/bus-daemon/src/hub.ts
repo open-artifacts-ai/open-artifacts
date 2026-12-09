@@ -86,6 +86,7 @@ export const HUB_EXTRA_CAPS = [
   BUS_CAPS.waitingPermission,
   BUS_CAPS.deliveryMeta,
   BUS_CAPS.rosterNameChosen,
+  BUS_CAPS.sessionName,
 ] as const;
 
 /** Full list of capabilities this daemon can negotiate with a modern hub. */

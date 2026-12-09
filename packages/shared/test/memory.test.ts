@@ -1,0 +1,296 @@
+import { describe, expect, it } from "vitest";
+import {
+  checkMemoryCaps,
+  ERROR_CODES,
+  ForgetMemoryInputSchema,
+  LoadMemoryInputSchema,
+  MEMORY_LIMITS,
+  newId,
+  normalizeProjectKey,
+  ProjectKeySchema,
+  SaveMemoryInputSchema,
+  STATUS_FOR,
+} from "../src/index.js";
+
+describe("ProjectKeySchema", () => {
+  const ok = (k: string) => ProjectKeySchema.safeParse(k).success;
+  it("accepts host/owner/repo and up to 5 segments", () => {
+    expect(ok("github.com/acme/widgets")).toBe(true);
+    expect(ok("a/b/c/d/e")).toBe(true);
+    expect(ok("x")).toBe(true);
+  });
+  it("refuses empty, long, 6 segments, upper case, dot segments, bad characters", () => {
+    for (const k of [
+      "",
+      `a/${"b".repeat(200)}`,
+      "a/b/c/d/e/f",
+      "GitHub.com/a/b",
+      "a/./b",
+      "a/../b",
+      "..",
+      ".",
+      "a//b",
+      "/a",
+      "a/",
+      "a/~b",
+      "a b",
+    ])
+      expect(ok(k), k).toBe(false);
+  });
+  it("accepts exactly 200 characters", () => {
+    expect(ok("a".repeat(200))).toBe(true);
+    expect(ok("a".repeat(201))).toBe(false);
+  });
+});
+
+describe("normalizeProjectKey", () => {
+  it("makes the same repo equal across forms, lower-casing the whole key", () => {
+    const forms = [
+      "git@github.com:Acme/Widgets.git",
+      "https://github.com/acme/widgets",
+      "https://github.com/acme/widgets.git",
+      "ssh://git@github.com/acme/widgets.git",
+      "https://user:tok@GitHub.com/acme/widgets/",
+      "ssh://git@github.com:2222/Acme/Widgets.git",
+      "git+ssh://git@github.com/acme/widgets.git",
+      "git@github.com:acme/widgets.git/",
+    ];
+    expect(new Set(forms.map(normalizeProjectKey))).toEqual(
+      new Set(["github.com/acme/widgets"]),
+    );
+  });
+  it("scp and https agree on `.` segments", () => {
+    expect(normalizeProjectKey("git@github.com:acme/./widgets")).toBe(
+      "github.com/acme/widgets",
+    );
+    expect(normalizeProjectKey("https://github.com/acme/./widgets")).toBe(
+      "github.com/acme/widgets",
+    );
+  });
+  it("single-label, IP and localhost hosts normalize", () => {
+    const want: Record<string, string> = {
+      "git@gitserver:team/widgets.git": "gitserver/team/widgets",
+      "ssh://git@10.0.0.5/team/widgets.git": "10.0.0.5/team/widgets",
+      "https://localhost:3000/team/widgets": "localhost/team/widgets",
+    };
+    for (const [r, w] of Object.entries(want))
+      expect(normalizeProjectKey(r), r).toBe(w);
+  });
+  it("returns null for local paths, junk and non-remotes", () => {
+    for (const u of [
+      "/Users/me/repo",
+      "../x",
+      "file:///tmp/x",
+      "",
+      "not a url",
+      "foo:bar",
+      "C:\\Users\\x",
+      "C:/x/y",
+    ])
+      expect(normalizeProjectKey(u), u).toBeNull();
+  });
+  it("strips at most one .git so distinct bare repos stay distinct", () => {
+    const a = normalizeProjectKey("https://h.com/team/widgets.git");
+    const b = normalizeProjectKey("https://h.com/team/widgets.git.git");
+    const c = normalizeProjectKey("git@h.com:team/widgets.git.git");
+    expect(a).toBe("h.com/team/widgets");
+    expect(b).toBe("h.com/team/widgets.git");
+    expect(c).toBe(b);
+    expect(b).not.toBe(a);
+    expect(normalizeProjectKey("https://h.com/team/widgets.GIT")).toBe(a);
+  });
+  it("refuses every protocol outside the allow list, in any case", () => {
+    for (const u of [
+      "FILE://host/team/widgets",
+      "File://host/team/widgets",
+      "file://host/team/widgets",
+      "file:///tmp/x",
+      "FILE:///tmp/x",
+      "FILE:/tmp/x",
+      "ftp://host/team/widgets",
+      "javascript://host/team/widgets",
+      "data://host/team/widgets",
+      "git+file://host/team/widgets",
+    ])
+      expect(normalizeProjectKey(u), u).toBeNull();
+    for (const u of [
+      "HTTPS://h.com/team/widgets",
+      "HTTP://h.com/team/widgets",
+      "SSH://git@h.com/team/widgets",
+      "GIT://h.com/team/widgets",
+      "GIT+SSH://git@h.com/team/widgets",
+    ])
+      expect(normalizeProjectKey(u), u).toBe("h.com/team/widgets");
+  });
+  it("refuses rather than rewrites: .. segments, host only, bad characters", () => {
+    for (const u of [
+      "https://github.com/acme/../widgets",
+      "git@github.com:acme/../widgets",
+      "https://github.com/",
+      "https://github.com/acme/wid gets",
+      "ssh://git@github.com/~alice/widgets.git",
+      "https://github.com/acme/wid%gets",
+      "https://github.com/o/%2e%2e/r",
+      "https://github.com/o/%2E/r",
+      "https://git\nhub.com/o/r",
+      "https://github.com/o/r\tx",
+      "https://github.com/o/re\u0000po",
+    ])
+      expect(normalizeProjectKey(u), u).toBeNull();
+  });
+  it("never truncates: more than 5 segments or over 200 characters is null", () => {
+    expect(normalizeProjectKey("https://h.com/a/b/c/d/e")).toBeNull();
+    expect(
+      normalizeProjectKey(`https://github.com/acme/${"x".repeat(200)}`),
+    ).toBeNull();
+    expect(normalizeProjectKey("https://h.com/a/b/c/d")).toBe("h.com/a/b/c/d");
+  });
+  it("every non-null result passes ProjectKeySchema", () => {
+    const k = normalizeProjectKey("git@GitHub.com:Acme/My_Repo.git");
+    expect(k).toBe("github.com/acme/my_repo");
+    expect(ProjectKeySchema.safeParse(k).success).toBe(true);
+  });
+});
+
+describe("memory tool inputs", () => {
+  it("load takes an optional project key and nothing else", () => {
+    expect(LoadMemoryInputSchema.safeParse({}).success).toBe(true);
+    expect(
+      LoadMemoryInputSchema.safeParse({ project: "github.com/a/b" }).success,
+    ).toBe(true);
+    expect(LoadMemoryInputSchema.safeParse({ project: "A/B" }).success).toBe(
+      false,
+    );
+    expect(LoadMemoryInputSchema.safeParse({ extra: 1 }).success).toBe(false);
+  });
+  it("forget needs an id and an expectedVersion >= 1; reason <= 200", () => {
+    const id = newId();
+    const parse = (v: object) => ForgetMemoryInputSchema.safeParse(v).success;
+    expect(parse({ id: "not an id", expectedVersion: 1 })).toBe(false);
+    expect(parse({ id, expectedVersion: 0 })).toBe(false);
+    expect(parse({ id, expectedVersion: 1.5 })).toBe(false);
+    expect(parse({ id, expectedVersion: 1 })).toBe(true);
+    expect(parse({ id, expectedVersion: 1, reason: "x".repeat(201) })).toBe(
+      false,
+    );
+  });
+});
+
+describe("memory error codes", () => {
+  it("are registered with their statuses", () => {
+    const want = {
+      memory_folder: 403,
+      similar_exists: 409,
+      project_unbound: 400,
+      memory_full: 409,
+    } as const;
+    for (const [c, s] of Object.entries(want)) {
+      expect(ERROR_CODES).toContain(c);
+      expect(STATUS_FOR[c as keyof typeof want]).toBe(s);
+    }
+    expect(ERROR_CODES).not.toContain("shared_folder");
+    expect(ERROR_CODES).not.toContain("name_taken");
+  });
+});
+
+describe("checkMemoryCaps", () => {
+  const item = (id: string, bytes: number) => ({ id, title: id, bytes });
+  const cand = (bytes: number, scope: "project" | "global" = "project") => ({
+    title: "t",
+    bytes,
+    scope,
+  });
+  it("limits are the agreed numbers", () => {
+    expect(MEMORY_LIMITS).toEqual({
+      alwaysOnChars: 1500,
+      itemBytes: 4096,
+      projectBytes: 25600,
+      globalBytes: 25600,
+      titleMax: 80,
+      summaryMax: 200,
+    });
+  });
+  it("ok at the boundaries", () => {
+    expect(checkMemoryCaps([], cand(4096))).toEqual({
+      ok: true,
+      totalBytes: 4096,
+    });
+    expect(checkMemoryCaps([item("a", 25600 - 10)], cand(10)).ok).toBe(true);
+  });
+  it("too_large past one item, even when the scope is empty", () => {
+    expect(checkMemoryCaps([], cand(4097))).toEqual({
+      ok: false,
+      code: "too_large",
+      bytes: 4097,
+      limit: 4096,
+    });
+  });
+  it("memory_full names the largest items, biggest first, and truncates nothing", () => {
+    const existing = [
+      item("a", 4000),
+      item("b", 4096),
+      item("c", 100),
+      item("d", 4000),
+      item("e", 4000),
+      item("f", 4000),
+      item("g", 4000),
+      item("h", 1500),
+    ];
+    const r = checkMemoryCaps(existing, cand(100));
+    expect(r).toMatchObject({
+      ok: false,
+      code: "memory_full",
+      totalBytes: 25796,
+    });
+    if (r.ok || r.code !== "memory_full") throw new Error("expected full");
+    expect(r.largest.map((i) => i.id)).toEqual(["b", "a", "d"]);
+    expect(r.limit).toBe(25600);
+  });
+  it("an update counts the new size in place of the old", () => {
+    const existing = [item("a", 4000), item("b", 4000), item("c", 4000)];
+    const full = [
+      ...existing,
+      item("d", 4000),
+      item("e", 4000),
+      item("f", 4000),
+      item("g", 1600),
+    ];
+    // 25600 in total: replacing "a" with the same size still fits.
+    expect(checkMemoryCaps(full, cand(4000), "a").ok).toBe(true);
+    // A new item does not fit.
+    expect(checkMemoryCaps(full, cand(1)).ok).toBe(false);
+    // Growing "g" by one byte does not fit; shrinking "a" makes room.
+    expect(checkMemoryCaps(full, cand(1601), "g").ok).toBe(false);
+    expect(checkMemoryCaps(full, cand(1), "a").ok).toBe(true);
+    // The replaced item is never named as one to merge.
+    const r = checkMemoryCaps(full, cand(1601), "g");
+    if (r.ok || r.code !== "memory_full") throw new Error("expected full");
+    expect(r.largest.map((i) => i.id)).not.toContain("g");
+  });
+  it("global scope uses the global cap", () => {
+    expect(checkMemoryCaps([item("a", 25600)], cand(1, "global")).ok).toBe(
+      false,
+    );
+  });
+});
+
+describe("SaveMemoryInputSchema", () => {
+  const ok = { title: "t", summary: "s", body: "b" };
+  const id = "a".repeat(16);
+  it("takes a new item and an update with its version", () => {
+    expect(SaveMemoryInputSchema.safeParse(ok).success).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({ ...ok, id, expectedVersion: 1 })
+        .success,
+    ).toBe(true);
+  });
+  it("refuses alwaysOn, an id without a version, a version without an id and a multi-line summary", () => {
+    for (const bad of [
+      { ...ok, alwaysOn: true },
+      { ...ok, id },
+      { ...ok, expectedVersion: 1 },
+      { ...ok, summary: "a\nb" },
+    ])
+      expect(SaveMemoryInputSchema.safeParse(bad).success).toBe(false);
+  });
+});

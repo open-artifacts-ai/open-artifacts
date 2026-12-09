@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { ContentUrlSchema, type Member, newId, R } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import {
@@ -20,6 +20,7 @@ import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import {
   CHUNK_JS,
   contentCall as call,
+  DEFAULT_FILES,
   fakeAssets,
   LAZY_JS,
   ORPHAN_JS,
@@ -29,6 +30,7 @@ import {
   RUNTIME_TAG,
   WORKER_MJS,
 } from "./assets-stub.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -181,7 +183,7 @@ describe("content host serving", () => {
     const v = await call(`${prefix}__view`);
     expect(v.status).toBe(200);
     expect(v.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(v.headers.get("cache-control")).toBe("private, max-age=300");
+    expect(v.headers.get("cache-control")).toBe("private, no-cache");
     expect(await v.text()).toContain('href="style.css"');
     const css = await call(`${prefix}style.css`);
     expect(css.status).toBe(200);
@@ -309,6 +311,29 @@ describe("content host serving", () => {
     expect((await call(`${prefix}__view`)).status).toBe(404);
   });
 
+  it("a sealed page is never served unsigned, even with a stray public visibility (#1499)", async () => {
+    const id = await pubSite({ visibility: "public" });
+    const p = `${publicPrefix(id, 1)}__view`;
+    expect((await call(p)).status).toBe(200);
+    // Inconsistent data: no writer makes a sealed page public.
+    const folder = await insertFolder({
+      spaceId: owner.member.id,
+      createdBy: owner.member.id,
+      kind: "sealed",
+    });
+    await env.DB.prepare("update artifacts set folder_id = ?1 where id = ?2")
+      .bind(folder, id)
+      .run();
+    expect((await call(p)).status).toBe(404);
+    expect((await call(`${publicPrefix(id, 1)}style.css`)).status).toBe(404);
+    // The owner's content URL is signed and expiring, never the public prefix.
+    const r = ContentUrlSchema.parse(
+      await (await api(app, R.contentUrl(id), owner.cookie)).json(),
+    );
+    expect(r.expiresAt).not.toBeNull();
+    expect(r.url).not.toContain("/p/");
+  });
+
   it("/p/ works only while public and not deleted", async () => {
     const id = await pubSite();
     const p = `${publicPrefix(id, 1)}__view`;
@@ -424,7 +449,7 @@ describe("content host serving", () => {
     const r = await call(`${prefix}__view`);
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe("my%20site/index.html");
-    expect(r.headers.get("cache-control")).toBe("private, max-age=300");
+    expect(r.headers.get("cache-control")).toBe("private, no-cache");
     const target = new URL(
       r.headers.get("location") ?? "",
       `http://content.localhost${prefix}__view`,
@@ -759,6 +784,135 @@ describe("content host revocation in D1 (P3 T11)", () => {
     );
   });
 
+  it("revoking a page share fences its frame, sibling and download on the next fetch", async () => {
+    const id = await site(owner.member);
+    await env.DB.prepare(
+      "insert into shares (artifact_id, email, role, created_by, created_at) values (?, ?, 'viewer', ?, 1)",
+    )
+      .bind(id, other.member.email, owner.member.id)
+      .run();
+    const frame = await mint(id, other.cookie);
+    const { path: download } = await signDownload(
+      env,
+      id,
+      1,
+      "a.css",
+      Date.now(),
+      {
+        uid: other.member.id,
+        epoch: 0,
+      },
+    );
+    const paths = [frame, frame.replace("__view", "a.css"), download];
+    for (const path of paths) {
+      const r = await call(path);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("cache-control")).toBe("private, no-cache");
+    }
+    await env.DB.prepare(
+      "delete from shares where artifact_id = ? and email = ?",
+    )
+      .bind(id, other.member.email)
+      .run();
+    for (const path of paths) expect((await call(path)).status).toBe(404);
+    expect((await call(await mint(id, owner.cookie))).status).toBe(200);
+  });
+
+  it("rechecks every inherited grant after unsharing a folder or moving the page", async () => {
+    const id = await site(owner.member);
+    const f = { spaceId: owner.member.id, createdBy: owner.member.id };
+    const parent = await insertFolder(f);
+    const child = await insertFolder({ ...f, parentId: parent });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(child, id)
+      .run();
+    const grant = {
+      granteeId: other.member.email,
+      role: "viewer" as const,
+      createdBy: owner.member.id,
+    };
+    const first = await insertShareRow({ ...grant, resourceId: child });
+    const ancestor = await insertShareRow({ ...grant, resourceId: parent });
+    const frame = await mint(id, other.cookie);
+    await env.DB.prepare("delete from share_rows where id = ?")
+      .bind(first)
+      .run();
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare("delete from share_rows where id = ?")
+      .bind(ancestor)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+    await insertShareRow({ ...grant, resourceId: parent });
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare("update artifacts set folder_id = null where id = ?")
+      .bind(id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
+  it("refuses a first fetch after the viewer loses their shared-space role", async () => {
+    const id = await site(owner.member);
+    const space = newId();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into spaces (id, kind, name, created_at) values (?, 'shared', ?, 1)",
+      ).bind(space, space),
+      env.DB.prepare("update artifacts set space_id = ? where id = ?").bind(
+        space,
+        id,
+      ),
+      env.DB.prepare(
+        "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'viewer', 'manual', 1)",
+      ).bind(space, other.member.id),
+    ]);
+    const frame = await mint(id, other.cookie);
+    await env.DB.prepare(
+      "delete from space_members where space_id = ? and user_id = ?",
+    )
+      .bind(space, other.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
+  it("honors current team visibility, live restrictions and a read cap bound at mint", async () => {
+    const u = await fresh("rev-team");
+    const id = await site(owner.member, "team");
+    const frame = await mint(id, u.cookie);
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare(
+      "insert into shares (artifact_id, email, role, created_by, created_at) values (?, ?, 'viewer', ?, 1)",
+    )
+      .bind(id, u.member.email, owner.member.id)
+      .run();
+    const codeSession = await signSession(env, u.member.id, Date.now(), {
+      provider: "code",
+      epoch: 0,
+    });
+    const capped = await mint(id, `${sessionCookieName(env)}=${codeSession}`);
+    expect((await call(capped)).status).toBe(200);
+    await env.DB.prepare(
+      "delete from shares where artifact_id = ? and email = ?",
+    )
+      .bind(id, u.member.email)
+      .run();
+    expect((await call(capped)).status).toBe(404);
+    expect((await call(capped.replace(".0r.", ".0."))).status).toBe(404);
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(u.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+    await env.DB.prepare("update users set restricted_manual = 0 where id = ?")
+      .bind(u.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare(
+      "update artifacts set visibility = 'private' where id = ?",
+    )
+      .bind(id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
   it("signed token for a user suspended after minting → 404 on the next file", async () => {
     const u = await fresh("rev-susp");
     const id = await site(u.member);
@@ -771,7 +925,7 @@ describe("content host revocation in D1 (P3 T11)", () => {
       "admin_suspend",
       SYSTEM_ACTOR,
     );
-    // The very next request is refused: no cache, no KV, the one statement.
+    // The very next request is refused: no cached access decision.
     expect((await call(view.replace("__view", "a.css"))).status).toBe(404);
     expect((await call(view)).status).toBe(404);
   });
@@ -901,7 +1055,7 @@ describe("content host revocation in D1 (P3 T11)", () => {
     expect(top.status).toBe(200);
   });
 
-  it("content host does one D1 statement per request", async () => {
+  it("only viewer-bound private files need the extra access read", async () => {
     const u = await fresh("rev-one");
     const id = await site(u.member);
     const pub = await site(u.member, "public");
@@ -918,17 +1072,100 @@ describe("content host revocation in D1 (P3 T11)", () => {
         return typeof v === "function" ? v.bind(t) : v;
       },
     });
-    for (const path of [
-      view, // version manifest not cached yet
-      view.replace("__view", "a.css"), // cached manifest
-      `${publicPrefix(pub, 1)}__view`,
-      `${publicPrefix(pub, 1)}a.css`,
-      `${await signContentPrefix(env, id, 1)}a.css`,
-    ]) {
+    for (const [path, expected] of [
+      [view, 2], // version manifest not cached yet
+      [view.replace("__view", "a.css"), 2], // cached manifest
+      [`${publicPrefix(pub, 1)}__view`, 1],
+      [`${publicPrefix(pub, 1)}a.css`, 1],
+      [`${await signContentPrefix(env, id, 1)}a.css`, 1],
+    ] as const) {
       statements = 0;
       const r = await call(path, undefined, fakeAssets().fetcher, { DB });
       expect(r.status, path).toBe(200);
-      expect(statements, path).toBe(1);
+      expect(statements, path).toBe(expected);
     }
+  });
+});
+
+describe("oaCache cross-request resilience", () => {
+  it("a hanging first ASSETS fetch does not poison oaCache for subsequent requests", async () => {
+    const id = await pubSite();
+    const prefix = await signContentPrefix(env, id, 1);
+    const calls: string[] = [];
+    let signalFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirstStarted = resolve;
+    });
+    const fetcher = {
+      fetch(input: Request | string) {
+        const u = new URL(typeof input === "string" ? input : input.url);
+        calls.push(u.pathname);
+        if (calls.length <= 2) {
+          if (calls.length === 2) signalFirstStarted();
+          return new Promise<Response>(() => {});
+        }
+        const f = DEFAULT_FILES[u.pathname] ?? DEFAULT_FILES["/index.html"];
+        if (!f) return Promise.resolve(new Response("nf", { status: 404 }));
+        return Promise.resolve(
+          new Response(f.body, {
+            headers: { "content-type": f.type, etag: '"e1"' },
+          }),
+        );
+      },
+    };
+
+    // Request 1 starts loadOa() and never settles (simulates an aborted Request 0).
+    void call(`${prefix}__view`, undefined, fetcher);
+    await firstStarted;
+    expect(calls).toHaveLength(2);
+
+    // Request 2 with the same env.ASSETS must not share Request 1's dead promise.
+    const res2 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res2.status).toBe(200);
+    expect(await res2.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+
+    // Request 3 hits the resolved oaCache entry with zero extra ASSETS fetches.
+    const res3 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res3.status).toBe(200);
+    expect(await res3.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("a failed ASSETS fetch (500) does not poison oaCache", async () => {
+    const id = await pubSite();
+    const prefix = await signContentPrefix(env, id, 1);
+    const calls: string[] = [];
+    const fetcher = {
+      fetch(input: Request | string) {
+        const u = new URL(typeof input === "string" ? input : input.url);
+        calls.push(u.pathname);
+        if (calls.length <= 2) {
+          return Promise.resolve(new Response("assets down", { status: 500 }));
+        }
+        const f = DEFAULT_FILES[u.pathname] ?? DEFAULT_FILES["/index.html"];
+        if (!f) return Promise.resolve(new Response("nf", { status: 404 }));
+        return Promise.resolve(
+          new Response(f.body, {
+            headers: { "content-type": f.type, etag: '"e1"' },
+          }),
+        );
+      },
+    };
+
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res1 = await call(`${prefix}__view`, undefined, fetcher);
+    err.mockRestore();
+    expect(res1.status).toBe(500);
+    expect(calls).toHaveLength(2);
+
+    const res2 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res2.status).toBe(200);
+    expect(await res2.text()).toContain(RUNTIME_TAG);
+    expect(calls).toHaveLength(4);
+
+    const res3 = await call(`${prefix}__view`, undefined, fetcher);
+    expect(res3.status).toBe(200);
+    expect(calls).toHaveLength(4);
   });
 });

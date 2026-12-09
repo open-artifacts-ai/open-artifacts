@@ -1,0 +1,1087 @@
+import {
+  type ArtifactToShell,
+  InlineEditPatchSchema,
+  PROTOCOL_INLINE_EDIT,
+  parseArtifactMessage,
+} from "@oa/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stampBlockIds } from "../src/block-ids.js";
+import { createRuntime } from "../src/index.js";
+import {
+  buildInlineEditLocator,
+  collectEditableLeaves,
+  computeElementPath,
+  isSafeLeafTextElement,
+} from "../src/inline-edit.js";
+import * as schemas from "../src/schemas.js";
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+};
+
+let parent: { postMessage: ReturnType<typeof vi.fn> };
+let ctl: AbortController;
+const realParent = window.parent;
+
+const APP_ORIGIN = "https://app.example.com";
+
+const inlineMsgs = (): ArtifactToShell[] =>
+  parent.postMessage.mock.calls
+    .map((c) => c[0] as ArtifactToShell)
+    .filter((m) => m.type.startsWith("inlineEdit."));
+
+const fromShell = (
+  data: unknown,
+  source: unknown = parent,
+  origin: string = APP_ORIGIN,
+) =>
+  window.dispatchEvent(
+    new MessageEvent("message", { data, source: source as Window, origin }),
+  );
+
+const sendShell = async (data: object, origin: string = APP_ORIGIN) => {
+  fromShell({ oa: 1, ...data }, parent, origin);
+  await flushMicrotasks();
+};
+
+async function bootRuntime(
+  kind: "html" | "markdown" = "html",
+  appOrigin: string | null = APP_ORIGIN,
+) {
+  document.head.innerHTML =
+    kind === "markdown" ? '<meta name="oa-format" content="markdown">' : "";
+  createRuntime({
+    loadSchemas: () => Promise.resolve(schemas),
+    signal: ctl.signal,
+    ...(appOrigin !== null ? { appOrigin } : {}),
+  });
+  await flushMicrotasks();
+  await sendShell({
+    type: "welcome",
+    capabilities: { db: false, viewer: false, storage: false },
+    viewer: null,
+    theme: "light",
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  parent = { postMessage: vi.fn() };
+  Object.defineProperty(window, "parent", {
+    value: parent,
+    configurable: true,
+  });
+  ctl = new AbortController();
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  for (const n of Array.from(
+    document.documentElement.querySelectorAll("[data-oa-inline-edit-overlay]"),
+  )) {
+    n.remove();
+  }
+});
+
+afterEach(() => {
+  ctl.abort();
+  vi.useRealTimers();
+  Object.defineProperty(window, "parent", {
+    value: realParent,
+    configurable: true,
+  });
+  document.head.innerHTML = "";
+  document.body.innerHTML = "";
+  for (const n of Array.from(
+    document.documentElement.querySelectorAll("[data-oa-inline-edit-overlay]"),
+  )) {
+    n.remove();
+  }
+});
+
+describe("safe leaf-text walker (#4143 Slice 2)", () => {
+  it("selects strictly safe leaf text elements and skips forbidden tags, non-leaves, and handlers", () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="hero-title">Q4 Revenue</h1>
+        <p>Plain summary text</p>
+        <div class="wrapper"><span id="kpi">$1.42M</span></div>
+        <div class="non-leaf">Text with <strong>nested</strong> child</div>
+        <div class="empty-box">   </div>
+        <ul><li>First item</li></ul>
+        <table><tr><th>Metric</th><td>1,284</td></tr></table>
+        <dl><dt>Term</dt><dd>Definition</dd></dl>
+        <blockquote>Quoted note</blockquote>
+        <figure><figcaption>Caption text</figcaption></figure>
+        <script>window.__untouched = 1;</script>
+        <style>.x { color: red; }</style>
+        <svg viewBox="0 0 10 10"><text>Chart</text></svg>
+        <canvas>Fallback</canvas>
+        <button type="button">Export CSV</button>
+        <input value="field" />
+        <textarea>area</textarea>
+        <select><option>Opt 1</option></select>
+        <iframe src="about:blank"></iframe>
+        <video><p>fallback</p></video>
+        <audio><p>fallback</p></audio>
+        <a href="https://example.com"><span>Link text</span></a>
+        <p onclick="evil()">Clickable paragraph</p>
+        <div data-oa-ask="q1"><p>Ask slot text</p></div>
+        <div data-oa-readonly=""><p>Readonly text</p></div>
+        <p data-oa-editable="false">Locked text</p>
+      </main>
+    `;
+
+    const leaves = collectEditableLeaves(document.body, { format: "html" });
+    const texts = leaves.map((el) => el.textContent?.trim());
+
+    expect(texts).toEqual([
+      "Q4 Revenue",
+      "Plain summary text",
+      "$1.42M",
+      "First item",
+      "Metric",
+      "1,284",
+      "Term",
+      "Definition",
+      "Quoted note",
+      "Caption text",
+    ]);
+
+    // Verify every forbidden element is rejected by isSafeLeafTextElement.
+    for (const sel of [
+      "script",
+      "style",
+      "svg",
+      "svg text",
+      "canvas",
+      "button",
+      "input",
+      "textarea",
+      "select",
+      "option",
+      "iframe",
+      ".non-leaf",
+      ".empty-box",
+      "a span",
+      "p[onclick]",
+      "[data-oa-ask] p",
+      "[data-oa-readonly] p",
+      '[data-oa-editable="false"]',
+    ]) {
+      const el = document.querySelector(sel);
+      expect(el, `missing ${sel}`).not.toBeNull();
+      expect(
+        isSafeLeafTextElement(el as Element, { format: "html" }),
+        `expected ${sel} to be non-editable`,
+      ).toBe(false);
+    }
+  });
+
+  it("uses author data-oa-id when genuine and canonical element_path for runtime-stamped data-oa-id", () => {
+    document.body.innerHTML = `
+      <article>
+        <h1 data-oa-id="author-h1">Author Heading</h1>
+        <p>Unmarked paragraph</p>
+      </article>
+    `;
+    // Simulate comments runtime stamping `data-oa-id` onto the unmarked <p>.
+    stampBlockIds(document.body);
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+    expect(p.getAttribute("data-oa-id")).toMatch(/^oa-b-/);
+
+    const leaves = collectEditableLeaves(document.body, { format: "html" });
+    expect(
+      buildInlineEditLocator(h1, "html", leaves, "Author Heading"),
+    ).toEqual({
+      kind: "oa_id",
+      oaId: "author-h1",
+    });
+    expect(
+      buildInlineEditLocator(p, "html", leaves, "Unmarked paragraph"),
+    ).toEqual({
+      kind: "element_path",
+      path: "body > article:nth-of-type(1) > p:nth-of-type(1)",
+    });
+    expect(computeElementPath(p)).toBe(
+      "body > article:nth-of-type(1) > p:nth-of-type(1)",
+    );
+  });
+
+  it("skips dynamically script-mutated nodes", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1>Static Title</h1>
+        <div id="live-counter">0</div>
+      </main>
+    `;
+    await bootRuntime("html");
+
+    // Simulate page script mutating #live-counter and inserting a dynamic <p>.
+    const counter = document.getElementById("live-counter") as HTMLElement;
+    counter.textContent = "42";
+    const dynamicP = document.createElement("p");
+    dynamicP.textContent = "Injected by script";
+    document.body.querySelector("main")?.appendChild(dynamicP);
+    await flushMicrotasks();
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    expect(h1.hasAttribute("contenteditable")).toBe(true);
+    expect(counter.hasAttribute("contenteditable")).toBe(false);
+    expect(dynamicP.hasAttribute("contenteditable")).toBe(false);
+  });
+});
+
+describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2)", () => {
+  it("stays completely inert until shell sends inlineEdit.mode active=true", async () => {
+    document.body.innerHTML = `<h1>Hello</h1><p>World</p>`;
+    await bootRuntime("html");
+
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+  });
+
+  it("emits valid Slice 1 patches on edit/flush and cleanly tears down on exit", async () => {
+    document.body.innerHTML = `
+      <style>.keep { color: blue; }</style>
+      <main>
+        <h1 data-oa-id="title-1">Q4 Snapshot</h1>
+        <p>Original body</p>
+        <button type="button">Run</button>
+      </main>
+      <script>window.__scriptKept = true;</script>
+    `;
+    await bootRuntime("html");
+
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const stateOn = inlineMsgs().find((m) => m.type === "inlineEdit.state");
+    expect(stateOn).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.state",
+      active: true,
+      editableCount: 2,
+    });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+    const btn = document.querySelector("button") as HTMLElement;
+    expect(h1.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(p.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    expect(btn.hasAttribute("data-oa-inline-protected")).toBe(true);
+    expect(btn.hasAttribute("contenteditable")).toBe(false);
+
+    // Edit heading and request immediate flush (Done flow).
+    h1.textContent = "Q4 Final Snapshot";
+    h1.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({ type: "inlineEdit.flush", requestId: "req-1" });
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    expect(parseArtifactMessage(patchMsg)).not.toBeNull();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          leafId: expect.any(String),
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Snapshot",
+          afterText: "Q4 Final Snapshot",
+        },
+      ]);
+      const firstPatch = patchMsg.patches[0];
+      expect(firstPatch).toBeDefined();
+      if (firstPatch) {
+        const { leafId: _leafId, ...wirePatch } = firstPatch;
+        expect(InlineEditPatchSchema.safeParse(wirePatch).success).toBe(true);
+      }
+    }
+    const flushedMsg = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed",
+    );
+    expect(flushedMsg).toMatchObject({
+      type: "inlineEdit.flushed",
+      requestId: "req-1",
+    });
+
+    // Exit edit mode -> clean teardown preserving <style>, <script>, and DOM.
+    await sendShell({ type: "inlineEdit.mode", active: false });
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-protected]")).toBeNull();
+    expect(document.querySelector("style")?.textContent).toBe(
+      ".keep { color: blue; }",
+    );
+    expect(document.querySelector("script")?.textContent).toBe(
+      "window.__scriptKept = true;",
+    );
+    expect(PROTOCOL_INLINE_EDIT).toBeGreaterThanOrEqual(15);
+  });
+
+  it("strips HTML markup on paste so pasted markup can never inject DOM nodes", async () => {
+    document.body.innerHTML = `<p>Start</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.focus();
+    const pasteEvent = new Event("paste", {
+      bubbles: true,
+      cancelable: true,
+    }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? " safe text <img src=x onerror=alert(1)>"
+            : "<b>bold</b><script>alert(1)</script>",
+      },
+    });
+    p.dispatchEvent(pasteEvent);
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    // Zero child elements injected into <p>.
+    expect(p.children.length).toBe(0);
+    expect(p.querySelector("img")).toBeNull();
+    expect(p.querySelector("script")).toBeNull();
+    expect(p.textContent).toContain("safe text <img src=x onerror=alert(1)>");
+  });
+
+  it("edits Markdown blocks with markdown_block locators while protecting frontmatter and code fences", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <p data-oa-editable="false">title: Locked Frontmatter</p>
+        <h1 data-oa-md-line="5" data-oa-md-kind="heading">Release Notes</h1>
+        <p data-oa-md-line="7" data-oa-md-kind="paragraph">Initial summary</p>
+        <div class="oa-codeblock" data-lang="ts" data-oa-editable="false"><pre><code>const x = 1;</code></pre></div>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const fm = document.querySelector(
+      '[data-oa-editable="false"]',
+    ) as HTMLElement;
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector('p[data-oa-md-line="7"]') as HTMLElement;
+    const code = document.querySelector(".oa-codeblock code") as HTMLElement;
+
+    expect(fm.hasAttribute("contenteditable")).toBe(false);
+    expect(code.hasAttribute("contenteditable")).toBe(false);
+    expect(h1.hasAttribute("contenteditable")).toBe(true);
+    expect(p.hasAttribute("contenteditable")).toBe(true);
+
+    p.textContent = "Updated summary";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          leafId: expect.any(String),
+          locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+          beforeText: "Initial summary",
+          afterText: "Updated summary",
+        },
+      ]);
+    }
+  });
+
+  it("ignores inlineEdit commands from untrusted event.origin even when source === window.parent", async () => {
+    document.body.innerHTML = `<h1>Protected Title</h1>`;
+    await bootRuntime("html", APP_ORIGIN);
+
+    // Untrusted embedding parent origin (e.g. EMBED_ORIGINS partner), empty origin, and opaque null.
+    for (const badOrigin of [
+      "https://evil-embedder.example.com",
+      "",
+      "null",
+      "http://app.example.com",
+    ]) {
+      await sendShell({ type: "inlineEdit.mode", active: true }, badOrigin);
+      await sendShell(
+        { type: "inlineEdit.flush", requestId: "forged-flush" },
+        badOrigin,
+      );
+    }
+
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+
+    // Trusted app origin activates edit mode cleanly.
+    await sendShell({ type: "inlineEdit.mode", active: true }, APP_ORIGIN);
+    expect(document.querySelector("h1")?.hasAttribute("contenteditable")).toBe(
+      true,
+    );
+    expect(
+      inlineMsgs().some(
+        (m) => m.type === "inlineEdit.state" && m.active === true,
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed when no trusted appOrigin is configured", async () => {
+    document.body.innerHTML = `<h1>No Origin</h1>`;
+    await bootRuntime("html", null);
+
+    await sendShell({ type: "inlineEdit.mode", active: true }, APP_ORIGIN);
+    await sendShell({ type: "inlineEdit.mode", active: true }, "");
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+  });
+
+  it("assigns distinct leafIds to distinct Markdown table cells on the same row", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Red</td>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Blue</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const cells = Array.from(document.querySelectorAll("td"));
+    expect(cells).toHaveLength(2);
+    const redCell = cells[0] as HTMLElement;
+    const blueCell = cells[1] as HTMLElement;
+
+    redCell.textContent = "Pink";
+    redCell.dispatchEvent(new Event("input", { bubbles: true }));
+    blueCell.textContent = "Navy";
+    blueCell.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    expect(parseArtifactMessage(patchMsg)).not.toBeNull();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toHaveLength(2);
+      expect(patchMsg.patches[0]?.beforeText).toBe("Red");
+      expect(patchMsg.patches[0]?.afterText).toBe("Pink");
+      expect(patchMsg.patches[1]?.beforeText).toBe("Blue");
+      expect(patchMsg.patches[1]?.afterText).toBe("Navy");
+      expect(patchMsg.patches[0]?.leafId).toBeTruthy();
+      expect(patchMsg.patches[1]?.leafId).toBeTruthy();
+      expect(patchMsg.patches[0]?.leafId).not.toBe(patchMsg.patches[1]?.leafId);
+    }
+  });
+
+  it("rejects oversized (>32,768 chars) edits with inlineEdit.error without clearing dirty state or advancing lastSentText", async () => {
+    document.body.innerHTML = `<p data-oa-id="body-p">Original</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.textContent = "x".repeat(32_769);
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Must NOT emit an oversized inlineEdit.patch that would be silently dropped.
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.patch")).toEqual(
+      [],
+    );
+    const errMsg = inlineMsgs().find((m) => m.type === "inlineEdit.error");
+    expect(errMsg).toBeDefined();
+    expect(parseArtifactMessage(errMsg)).not.toBeNull();
+    expect(errMsg).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.error",
+      code: "text_too_long",
+      leafId: expect.any(String),
+    });
+
+    // Flushing while still oversized keeps dirty state and reports hasError: true.
+    await sendShell({ type: "inlineEdit.flush", requestId: "fl-over" });
+    const flushedOver = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed" && m.requestId === "fl-over",
+    );
+    expect(flushedOver).toMatchObject({
+      type: "inlineEdit.flushed",
+      requestId: "fl-over",
+      hasError: true,
+    });
+
+    // Shortening back within the limit emits a valid patch anchored to "Original".
+    p.textContent = "Shortened replacement";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({ type: "inlineEdit.flush", requestId: "fl-ok" });
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          leafId: expect.any(String),
+          locator: { kind: "oa_id", oaId: "body-p" },
+          beforeText: "Original",
+          afterText: "Shortened replacement",
+        },
+      ]);
+    }
+    const flushedOk = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed" && m.requestId === "fl-ok",
+    );
+    expect(flushedOk).toEqual({
+      oa: 1,
+      type: "inlineEdit.flushed",
+      requestId: "fl-ok",
+    });
+  });
+
+  it("supports editing a Markdown leaf to empty text and back to non-empty text cleanly (Hello -> '' -> Replacement)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <p data-oa-md-line="3" data-oa-md-kind="paragraph">Hello</p>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+
+    // Step 1: Hello -> ""
+    p.textContent = "";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Step 2: "" -> "Replacement"
+    p.textContent = "Replacement";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(patchMsgs).toHaveLength(2);
+    expect(patchMsgs[0]?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: { kind: "markdown_block", line: 3, blockKind: "paragraph" },
+        beforeText: "Hello",
+        afterText: "",
+      },
+    ]);
+    expect(patchMsgs[1]?.patches).toEqual([
+      {
+        leafId: patchMsgs[0]?.patches[0]?.leafId,
+        locator: { kind: "markdown_block", line: 3, blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "Replacement",
+      },
+    ]);
+  });
+
+  it("emits immediate zero-debounce inlineEdit.dirty on the very first input keystroke before the 180ms patch timer", async () => {
+    document.body.innerHTML = `<p data-oa-id="body-p">Initial</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.textContent = "Initial!";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushMicrotasks();
+
+    // Zero timer advancement: dirty signal is emitted immediately while patch is still debounced.
+    const dirtyMsgs = inlineMsgs().filter((m) => m.type === "inlineEdit.dirty");
+    expect(dirtyMsgs).toHaveLength(1);
+    expect(dirtyMsgs[0]).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.dirty",
+      dirty: true,
+    });
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.patch")).toEqual(
+      [],
+    );
+
+    // After 180ms, patch arrives with a non-optional leafId.
+    vi.advanceTimersByTime(180);
+    await flushMicrotasks();
+    const patchMsgs = inlineMsgs().filter((m) => m.type === "inlineEdit.patch");
+    expect(patchMsgs).toHaveLength(1);
+    if (patchMsgs[0]?.type === "inlineEdit.patch") {
+      expect(patchMsgs[0].patches[0]?.leafId).toBeTruthy();
+    }
+  });
+
+  it("emits per-leaf inlineEdit.error and inlineEdit.errorCleared when an oversized leaf reverts without blocking other leaves", async () => {
+    document.body.innerHTML = `
+      <p data-oa-id="leaf-a">Alpha</p>
+      <p data-oa-id="leaf-b">Beta</p>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const a = document.querySelector('[data-oa-id="leaf-a"]') as HTMLElement;
+    const b = document.querySelector('[data-oa-id="leaf-b"]') as HTMLElement;
+
+    a.textContent = "x".repeat(32_769);
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const errA = inlineMsgs().find((m) => m.type === "inlineEdit.error");
+    expect(errA?.type).toBe("inlineEdit.error");
+    const leafAId =
+      errA && errA.type === "inlineEdit.error" ? errA.leafId : undefined;
+    expect(leafAId).toBeTruthy();
+
+    // Edit Leaf B while Leaf A is still oversized -> Leaf B emits its patch with a distinct leafId.
+    b.textContent = "Beta updated";
+    b.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const patchB = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchB?.type).toBe("inlineEdit.patch");
+    if (patchB?.type === "inlineEdit.patch") {
+      expect(patchB.patches[0]?.leafId).toBeTruthy();
+      expect(patchB.patches[0]?.leafId).not.toBe(leafAId);
+    }
+
+    // Reverting Leaf A back to its original text clears its per-leaf error cleanly.
+    a.textContent = "Alpha";
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const cleared = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.errorCleared",
+    );
+    expect(cleared).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.errorCleared",
+      leafId: leafAId,
+    });
+  });
+
+  it("refills two empty Markdown table cells on the same row in one batch with sequential occurrences (Codex v3 #5)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="3" data-oa-md-kind="table_cell">Red</td>
+              <td data-oa-md-line="3" data-oa-md-kind="table_cell">Blue</td>
+            </tr>
+            <tr>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">One</td>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">Two</td>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">Three</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const row3Cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="3"]'),
+    ) as HTMLElement[];
+    const [r3c0, r3c1] = row3Cells as [HTMLElement, HTMLElement];
+
+    // Step 1: Empty both cells on line 3 in one batch.
+    r3c0.textContent = "";
+    r3c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r3c1.textContent = "";
+    r3c1.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Step 2: Refill BOTH empty cells on line 3 in ONE batch ("" -> "Alpha", "" -> "Beta").
+    r3c0.textContent = "Alpha";
+    r3c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r3c1.textContent = "Beta";
+    r3c1.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(patchMsgs).toHaveLength(2);
+    expect(patchMsgs[1]?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "Alpha",
+      },
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Beta",
+      },
+    ]);
+    expect(patchMsgs[1]?.patches[0]?.leafId).not.toBe(
+      patchMsgs[1]?.patches[1]?.leafId,
+    );
+
+    // Step 3: On a 3-cell row emptied to | | | |, refilling cell 0 and cell 2
+    // in one batch emits occurrence: 0 (of 3) then occurrence: 1 (of 2 remaining).
+    const row4Cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="4"]'),
+    ) as HTMLElement[];
+    const [r4c0, r4c1, r4c2] = row4Cells as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    for (const c of [r4c0, r4c1, r4c2]) {
+      c.textContent = "";
+      c.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    r4c0.textContent = "First";
+    r4c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r4c2.textContent = "Third";
+    r4c2.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const allPatchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(allPatchMsgs.at(-1)?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 4,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "First",
+      },
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 4,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        beforeText: "",
+        afterText: "Third",
+      },
+    ]);
+  });
+
+  it("emits inlineEdit.focus on leaf focus/blur, applies remotePatch cleanly without clobbering active typing, and renders remoteFocus cues (#4143 slice 3)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Original Heading</h1>
+        <p data-oa-id="p1">Original Paragraph</p>
+      </main>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+
+    // 1. Focus & blur emit lightweight inlineEdit.focus messages.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOn = inlineMsgs().find(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+        m.type === "inlineEdit.focus" && m.leafId !== null,
+    );
+    expect(focusOn).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "h1" },
+    });
+
+    h1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOff = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus",
+      )
+      .at(-1);
+    expect(focusOff).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: null,
+    });
+
+    // 2. Remote patch on unfocused leaf updates text & lastSentText cleanly without emitting a local patch.
+    const patchCountBefore = inlineMsgs().filter(
+      (m) => m.type === "inlineEdit.patch",
+    ).length;
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-1",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Remote Updated Paragraph",
+      editorKey: "ed-alex",
+    });
+    expect(p.textContent).toBe("Remote Updated Paragraph");
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+    expect(
+      inlineMsgs().filter((m) => m.type === "inlineEdit.patch").length,
+    ).toBe(patchCountBefore);
+
+    // Subsequent local edit on p uses "Remote Updated Paragraph" as beforeText!
+    p.textContent = "Remote Updated Paragraph + Local";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.flush",
+      requestId: "req-after-remote",
+    });
+    const afterRemotePatch = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+          m.type === "inlineEdit.patch",
+      )
+      .at(-1);
+    expect(afterRemotePatch?.patches[0]).toMatchObject({
+      beforeText: "Remote Updated Paragraph",
+      afterText: "Remote Updated Paragraph + Local",
+    });
+
+    // 3. Remote patch does NOT clobber actively-focused local typing while dirty.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    h1.textContent = "Typing locally...";
+    h1.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-0",
+      locator: { kind: "oa_id", oaId: "h1" },
+      afterText: "Remote Clobber Attempt",
+      editorKey: "ed-alex",
+    });
+    expect(h1.textContent).toBe("Typing locally...");
+
+    // 4. Remote focus renders collaborator outline attribute & Shadow DOM name pill, and clears on deactivate.
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-alex",
+          displayName: "Alex Rivera",
+          color: "#0d9488",
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p.getAttribute("data-oa-inline-remote-focus")).toBe("ed-alex");
+    const overlay = document.querySelector("[data-oa-inline-edit-overlay]");
+    const tag = overlay?.shadowRoot?.querySelector(".remote-tag");
+    expect(tag?.textContent).toBe("Alex Rivera · editing");
+
+    // Clearing remote focus removes both attribute and pill.
+    await sendShell({ type: "inlineEdit.remoteFocus", editors: [] });
+    expect(p.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+    expect(overlay?.shadowRoot?.querySelector(".remote-tag")).toBeNull();
+
+    // Untrusted origin remotePatch/remoteFocus are ignored.
+    await sendShell(
+      {
+        type: "inlineEdit.remotePatch",
+        leafId: "leaf-1",
+        locator: { kind: "oa_id", oaId: "p1" },
+        afterText: "Evil Untrusted",
+      },
+      "https://evil.example.com",
+    );
+    expect(p.textContent).toBe("Remote Updated Paragraph + Local");
+  });
+
+  it("assigns deterministic canonical leafIds across re-activations and matches remote edits/focus by canonical locator even when leafId is mismatched (Codex v1 #2)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Heading One</h1>
+        <p data-oa-id="p1">Paragraph One</p>
+      </main>
+    `;
+    await bootRuntime("html");
+
+    // Activate -> deactivate -> re-activate (simulating different activation history).
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p1 = document.querySelector("p") as HTMLElement;
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const firstLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(firstLeafId).toBe("oa_id:h1:0");
+
+    await sendShell({ type: "inlineEdit.mode", active: false });
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const secondLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(secondLeafId).toBe(firstLeafId);
+
+    // Send a remote patch whose leafId collides with h1 ("oa_id:h1:0") while
+    // its locator targets p1 -> MUST update p1 and leave h1 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Updated Via Locator",
+      editorKey: "ed-peer",
+    });
+    expect(p1.textContent).toBe("Updated Via Locator");
+    expect(h1.textContent).toBe("Heading One");
+
+    // Send remote focus whose leafId collides with h1 while its locator targets p1 ->
+    // MUST highlight p1 and NOT h1!
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-peer",
+          displayName: "Peer Editor",
+          color: "#0d9488",
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p1.getAttribute("data-oa-inline-remote-focus")).toBe("ed-peer");
+    expect(h1.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+
+    // Unknown locator with a colliding leafId MUST NOT fall back to mutating h1!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "does-not-exist" },
+      afterText: "Should Not Clobber H1",
+      editorKey: "ed-peer",
+    });
+    expect(h1.textContent).toBe("Heading One");
+  });
+
+  it("matches Markdown table_cell remote refills by stable row/column leafId even when occurrence changes (Codex v2 #2)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="5"]'),
+    ) as HTMLElement[];
+    const [col0, col1] = cells as [HTMLElement, HTMLElement];
+
+    // Focus col 0 and col 1 to verify stable occurrence-independent column leafIds.
+    col0.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+
+    const focusLeafIds = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .map((m) => m.leafId);
+    expect(focusLeafIds).toEqual([
+      "markdown_block:5:table_cell:c0",
+      "markdown_block:5:table_cell:c1",
+    ]);
+
+    // Peer empties col 1 ("Alpha" -> "", occurrence: 1) then refills it
+    // ("" -> "Gamma", occurrence omitted -> 0, which matches col 0's locatorKey!).
+    // Runtime MUST update col 1 via its stable row/column leafId and leave col 0 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+        occurrence: 1,
+      },
+      afterText: "",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("");
+
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Gamma",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+
+    // A non-existent column leafId on the same row MUST NOT fall back to mutating col 0!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c9",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Should Not Clobber Col 0",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+  });
+});

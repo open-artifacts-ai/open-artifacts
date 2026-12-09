@@ -21,6 +21,7 @@
 //   {
 //     "callers":   { "<caller>": { "cookie"?, "token"?, "email"? }, ... },
 //     "artifacts": { "<artifact>": "<id>", ... },
+//     "slidesArtifacts"?: { "<artifact>": "<slides-id>", ... },
 //     "org"?:      { "spaceId", "memberId", "departedId",
 //                    "spaceMemberId"?, "groupId"? },
 //     "space"?:    { "spaceId", "personalSpaceId", "memberId", "editorId",
@@ -34,6 +35,8 @@
 // of org.spaceId only through an Every space mapping (a connected directory):
 // without it PUT /spaces/:id/members/:userId is skipped. org.groupId is a
 // group mapped to org.spaceId as viewer.
+// Slides-only reads use slidesArtifacts with the same ACLs; absent targets
+// are skipped instead of treating an unsupported HTML version as an auth deny.
 import {
   ARTIFACTS,
   type ArtifactName,
@@ -60,6 +63,8 @@ export { ORG_SURFACES, SPACE_SURFACES, SURFACES };
 type CredsFile = {
   callers: Partial<Record<CallerName, Cred>>;
   artifacts: Partial<Record<ArtifactName, string>>;
+  /** Optional Slides-only targets with the same ACLs, for private presenter reads. */
+  slidesArtifacts?: Partial<Record<ArtifactName, string>>;
   org?: OrgTarget;
   space?: SpaceTarget;
   contentBase?: string;
@@ -142,6 +147,9 @@ export async function main(
     ...Object.keys(file.artifacts ?? {}).filter(
       (a) => !(ARTIFACTS as readonly string[]).includes(a),
     ),
+    ...Object.keys(file.slidesArtifacts ?? {}).filter(
+      (a) => !(ARTIFACTS as readonly string[]).includes(a),
+    ),
   ];
   if (unknown.length) {
     log(`refusing: unknown names in --creds: ${unknown.join(", ")}`);
@@ -174,6 +182,12 @@ export async function main(
     : null;
   for (const s of SURFACES) {
     if (s.mutates || !only(s.name)) continue;
+    // A non-Slides artifact returns 404 even to an editor. Do not confuse
+    // that format refusal with an authorization verdict.
+    const targets =
+      s.fixture === "slides" ? file.slidesArtifacts : file.artifacts;
+    const surfaceArts = ARTIFACTS.filter((a) => targets?.[a] !== undefined);
+    if (!surfaceArts.length) continue;
     if (s.offeredTool && offered && !offered.has(s.offeredTool)) {
       const hidden = s.offeredTool;
       await Promise.all(
@@ -195,7 +209,7 @@ export async function main(
     if (s.action === "public.link" && !io.contentBase) continue;
     await Promise.all(
       callers.flatMap((who) =>
-        arts.map((art) =>
+        surfaceArts.map((art) =>
           check(
             `${s.name} ${who} ${art}`,
             expected(who, art, s.action, s.via),
@@ -203,7 +217,7 @@ export async function main(
               s.probe(
                 args.base,
                 file.callers[who] as Cred,
-                file.artifacts[art] as string,
+                targets?.[art] as string,
                 io,
               ),
           ),

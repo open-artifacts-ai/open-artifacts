@@ -19,6 +19,10 @@ const KEY_OWNERS = {
   // #2590 G2: the cookie that holds a Google account waiting for its code.
   "oa:glink-cookie": "session",
   "oa:audit-cursor": "session",
+  // #1499: signed confirmation tokens for widening folder shares and moves.
+  "oa:confirm-token": "session",
+  // #1499 Slice 2A: signed bounded undo tokens for folder merges.
+  "oa:folder-merge-undo": "session",
   // #1467 the unsubscribe link in comment emails.
   "oa:comment-unsub": "session",
   // #2632 the "Don't remind me" link in the setup reminder email.
@@ -35,6 +39,8 @@ const KEY_OWNERS = {
   // and an upload signature can never verify as each other.
   "oa:content-url": "content",
   "oa:upload": "content",
+  // #3996: capability-scoped PDF export links (2-hour TTL).
+  "oa:pdf-export": "content",
   // From DIRECTORY_TOKEN_KEY instead (directoryKey below): the AES-GCM key
   // sealing the directory refresh token at rest.
   "oa:directory-token": "directory",
@@ -63,7 +69,7 @@ const OWNER_FN: Readonly<Record<string, string>> = {
 
 const HKDF_SALT = "open-artifacts/hkdf/v1";
 const enc = new TextEncoder();
-const cache = new Map<string, Promise<string>>();
+const cache = new Map<string, string>();
 
 /**
  * The one HKDF-SHA256 call (v1 salt) behind every derived key here: `bytes`
@@ -264,14 +270,12 @@ export function directoryKey(
   return cached(k, "oa:directory-token");
 }
 
-function cached(secret: string, label: KeyLabel): Promise<string> {
+async function cached(secret: string, label: KeyLabel): Promise<string> {
   const id = `${label}\u0000${secret}`;
-  let k = cache.get(id);
-  if (!k) {
-    k = derive(secret, label);
-    k.catch(() => cache.delete(id));
-    cache.set(id, k);
-  }
+  const hit = cache.get(id);
+  if (hit !== undefined) return hit;
+  const k = await derive(secret, label);
+  cache.set(id, k);
   return k;
 }
 

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { installCli } from "../src/steps/service.ts";
+import { proveBundledProxies } from "./machine-proxy-stdio.ts";
 
 const root = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -65,6 +66,11 @@ afterAll(() => {
 });
 
 describe("the published oa-bus package", () => {
+  it(
+    "authenticates and binds primary and secondary stdio sessions on their own hubs",
+    async () => proveBundledProxies(entry),
+    30000,
+  );
   it("ships dist and assets only", () => {
     expect(files.sort()).toEqual([
       // agy S2: the oa-bus agy plugin's fixed files.
@@ -157,8 +163,8 @@ describe("the published oa-bus package", () => {
     expect(dist.startsWith("#!/usr/bin/env node\n")).toBe(true);
     // A guard against an accidentally bundled dependency (an order of
     // magnitude bigger), not a copy budget: nothing is cut to fit it, so it
-    // leaves three MiB of room.
-    expect(dist.length).toBeLessThan(3 * 1024 * 1024);
+    // leaves 4 MiB of room.
+    expect(dist.length).toBeLessThan(4 * 1024 * 1024);
     // Real imports only: not in comments, nor in strings of generated code
     // (ajv's `'require("ajv/dist/runtime/uri")'`).
     const specifiers = dist

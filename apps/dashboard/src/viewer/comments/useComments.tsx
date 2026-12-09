@@ -6,6 +6,8 @@ import type {
 } from "@oa/shared";
 import {
   createContext,
+  type Dispatch,
+  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -19,6 +21,11 @@ import { isEmbed } from "../../embed";
 import type { createBridge } from "../bridge";
 import { asksForMe } from "./asks";
 import { type Decision, decisionsOf } from "./decisionsModel";
+import {
+  clearCommentDraft,
+  loadCommentDraft,
+  saveCommentDraft,
+} from "./draftStorage";
 import { type LiveReplies, useLiveReplies } from "./liveReplies";
 import { lostKey, putLost } from "./lostPosts";
 import {
@@ -43,18 +50,40 @@ export type Lost = {
 };
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type PinPoint = Extract<ArtifactToShell, { type: "comment.pin" }>["pin"];
+export type PinPoint = Exclude<
+  Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
+  { kind: "element" }
+>;
 /** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
+export type PanelView = "comments" | "decisions" | "chat";
+/** A piece of state the shell owns, so it outlives a version swap (#3821). */
+export type Held<T> = [T, (v: T) => void];
+/** #3821: the chat box's unsent words; each edit gets a new id, so a send clears only the draft it sent. */
+export type ChatDraft = { text: string; id: number; sending?: boolean };
+export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
+let draftSeq = 0;
+export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
+
 export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
-/** Images and PDFs use coordinate pins. HTML uses element anchors. */
-export type PinFormat = "image" | "pdf" | "html";
+/** Images and PDFs use coordinate pins. */
+export type PinFormat = "image" | "pdf";
 
 export type CommentsApi = {
   /** Comments are on for this artifact and this viewer isn't an embed. */
   enabled: boolean;
+  /** False while this layer is a hidden live-version preload (`ArtifactShell`). */
+  shown?: boolean;
   chatEnabled?: boolean;
   chatOwner?: boolean;
   chatOwnerName?: string;
+  /** The page owner's user id: only the owner's own messages are bubbles (#3830). */
+  chatOwnerId?: string;
+  /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
+  viewerId?: string | null;
+  /** The signed-in viewer's display name (null when signed out). */
+  viewerName?: string | null;
+  /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
+  chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -130,8 +159,19 @@ export type CommentsApi = {
   showResolved: boolean;
   setShowResolved: (v: boolean) => void;
   /** #2381: the pane shows the comments, or the decided asks. */
-  view: "comments" | "decisions" | "chat";
-  setView: (v: "comments" | "decisions" | "chat") => void;
+  view: PanelView;
+  setView: (v: PanelView) => void;
+  /** The chat box's unsent words; the shell keeps them across a version swap (#3821). */
+  chatText: string;
+  setChatText: (v: string) => void;
+  /** Id of the current draft; a send hands it back to clearChatDraft. */
+  chatDraftId: number;
+  /** Empty the draft only if it is still the one with this id. */
+  clearChatDraft: (id: number) => void;
+  /** The draft with this id has a send in flight (held by the shell, so it outlives a panel swap). */
+  chatSending: boolean;
+  /** Mark or unmark the draft with this id as sending; a newer draft is left alone. */
+  markChatSending: (id: number, sending: boolean) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -224,18 +264,37 @@ export function useCommentsController({
   readOnly = false,
   pinFormat: requestedFormat = null,
   contentHash = null,
+  notesOnly = false,
   getBridge,
   openSurface,
   besideOk = false,
   viewerName = null,
+  viewerId = null,
   outsider = false,
+  shown = true,
+  suspendSelection = false,
+  activeState,
+  viewState,
+  chatTextState,
 }: {
+  /** #4143: suspend text-selection comment triggers while inline editing is active. */
+  suspendSelection?: boolean;
+  /**
+   * #3821: the shell keeps the chosen tab, active thread and chat box's unsent
+   * words, so a new version's layer (a fresh controller) does not reset them.
+   */
+  shown?: boolean;
+  activeState?: Held<string | null>;
+  viewState?: Held<PanelView>;
+  chatTextState?: HeldChatDraft;
   /** #2590: the viewer is a signed-in guest (outside the team). */
   outsider?: boolean;
   /** #2019: the comment box may open beside the flag (not a phone sheet or full screen). */
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
+  /** The signed-in viewer's user id, for telling their own chat messages. */
+  viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
   /** The address names this version (not following Current). */
@@ -245,6 +304,7 @@ export function useCommentsController({
   authed: boolean;
   /** The caller is capped (Me.auth.readOnly): no comment writes. */
   readOnly?: boolean;
+  notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: () => void;
@@ -267,22 +327,18 @@ export function useCommentsController({
   const older = pinned && version !== artifact.currentVersion;
   const threads = useMemo(
     () =>
-      older
-        ? (all ?? []).filter(
-            // A whole-page note isn't tied to a version: it shows on every one.
+      !notesOnly && !older
+        ? (all ?? [])
+        : (all ?? []).filter(
             (t) =>
-              t.version === version ||
-              t.anchor.kind === "note" ||
-              (requestedFormat === "html" &&
-                t.anchor.kind === "element" &&
-                t.anchor.version < version),
-          )
-        : (all ?? []),
-    [all, older, version, requestedFormat],
+              t.anchor.kind === "note" || (!notesOnly && t.version === version),
+          ),
+    [all, notesOnly, older, version],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());
-  const [active, setActive] = useState<string | null>(null);
+  const ownActive = useState<string | null>(null);
+  const [active, setActive] = activeState ?? ownActive;
   const [draft, setDraft] = useState<Draft>(null);
   const [draftSeed, setDraftSeed] = useState<Lost | null>(null);
   const [pinAt, setPinAt] = useState<{ x: number; y: number } | null>(null);
@@ -291,8 +347,26 @@ export function useCommentsController({
   // without a frame in between. Cancel drops it at once.
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
-  const [selectedView, setView] = useState<"comments" | "decisions" | "chat">(
-    "comments",
+  const ownView = useState<PanelView>("comments");
+  const ownChatText = useState(emptyChatDraft);
+  const [selectedView, setView] = viewState ?? ownView;
+  const [chatDraft, setChatDraft] = chatTextState ?? ownChatText;
+  const chatText = chatDraft.text;
+  const chatDraftId = chatDraft.id;
+  const setChatText = useCallback(
+    (text: string) => setChatDraft({ text, id: ++draftSeq }),
+    [setChatDraft],
+  );
+  const chatSending = chatDraft.sending === true;
+  const markChatSending = useCallback(
+    (id: number, sending: boolean) =>
+      setChatDraft((d) => (d.id === id ? { ...d, sending } : d)),
+    [setChatDraft],
+  );
+  const clearChatDraft = useCallback(
+    (sent: number) =>
+      setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
+    [setChatDraft],
   );
   const wantsChat = !isEmbed() && artifact.chat === true;
   const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
@@ -313,12 +387,7 @@ export function useCommentsController({
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
-  const pinFormat =
-    requestedFormat === "html" && !getBridge()?.supportsElementPins?.()
-      ? null
-      : requestedFormat;
-  const formatRef = useRef(pinFormat);
-  formatRef.current = pinFormat;
+  const pinFormat = requestedFormat;
   const pins = wantPin ?? pinFormat === "image";
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
@@ -360,22 +429,22 @@ export function useCommentsController({
     const b = getBridge();
     if (!b) return;
     // `?.`: older test doubles of the bridge have no comment methods.
-    b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
+    b.setCommentsMode?.(
+      enabled ? (mayComment && !suspendSelection ? mode : "view") : "off",
+    );
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
     let pin: Parameters<Bridge["setComments"]>[1];
-    if (draft && "pin" in draft) {
-      const point = draft.pin;
-      if ("kind" in point) {
-        if (pinFormat === "html")
-          pin = { path: point.path, x: point.x, y: point.y };
-      } else if (pinFormat === "image" || pinFormat === "pdf") {
-        pin = {
-          ...point,
-          badge: draftBadge(
-            authed ? (viewerName ?? "") : guestName.trim() || "Guest",
-          ),
-        };
-      }
+    if (
+      draft &&
+      "pin" in draft &&
+      (pinFormat === "image" || pinFormat === "pdf")
+    ) {
+      pin = {
+        ...draft.pin,
+        badge: draftBadge(
+          authed ? (viewerName ?? "") : guestName.trim() || "Guest",
+        ),
+      };
     }
     // #1834: the quote being written about stays highlighted while the
     // composer takes the page's selection away.
@@ -391,7 +460,6 @@ export function useCommentsController({
             ? threadBadge(!authed || readOnly)
             : undefined,
           isAskForMe,
-          pinFormat === "html" ? version : undefined,
         ),
         pin,
         quote,
@@ -399,6 +467,7 @@ export function useCommentsController({
   }, [
     enabled,
     mayComment,
+    suspendSelection,
     mode,
     threads,
     active,
@@ -406,7 +475,6 @@ export function useCommentsController({
     heldQuote,
     contentHash,
     hello,
-    version,
     getBridge,
     pinFormat,
     authed,
@@ -452,10 +520,19 @@ export function useCommentsController({
   const dirty = useRef(false);
   // Typed text outlives the composer's unmount (the list closing): closing keeps such a draft.
   const typed = useRef(false);
-  const draftText = useRef("");
-  const setDraftText = useCallback((t: string) => {
-    draftText.current = t;
-  }, []);
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  const draftText = useRef(loadCommentDraft(id, "__new__", viewerId));
+  useEffect(() => {
+    if (shown) draftText.current = loadCommentDraft(id, "__new__", viewerId);
+  }, [id, viewerId, shown]);
+  const setDraftText = useCallback(
+    (t: string) => {
+      draftText.current = t;
+      if (shownRef.current) saveCommentDraft(id, "__new__", t, viewerId);
+    },
+    [id, viewerId],
+  );
   const mayRef = useRef(mayComment);
   mayRef.current = mayComment;
   const draftRef = useRef<Draft>(null);
@@ -468,7 +545,7 @@ export function useCommentsController({
       setActive(tid);
       if (tid && frame) getBridge()?.focusComment?.(tid);
     },
-    [getBridge],
+    [getBridge, setActive],
   );
   const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
     { id: null, tick: 0 },
@@ -480,50 +557,57 @@ export function useCommentsController({
       select(tid, true);
       setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
     },
-    [select],
+    [select, setView],
   );
-  const onSelect = useCallback((anchor: SelectionAnchor) => {
-    // A pre-filled draft the reader must submit; page code can send this any time.
-    if (!gates.current.select()) return;
-    // A reader who can't comment is in the runtime's "view" mode and sends none; page code could still forge one.
-    if (!mayRef.current) return;
-    if (draftRef.current && (dirty.current || typed.current)) {
-      // Never swap the draft under typed words: show it, so it can be sent or discarded.
+  const onSelect = useCallback(
+    (anchor: SelectionAnchor) => {
+      // A pre-filled draft the reader must submit; page code can send this any time.
+      if (!gates.current.select()) return;
+      // A reader who can't comment is in the runtime's "view" mode and sends none; page code could still forge one.
+      if (!mayRef.current) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ anchor });
       surface.current();
-      return;
-    }
-    dirty.current = false;
-    typed.current = false;
-    draftText.current = "";
-    setView("comments");
-    setDraft({ anchor });
-    surface.current();
-  }, []);
+    },
+    [id, viewerId, setView],
+  );
   const besideRef = useRef(besideOk);
   besideRef.current = besideOk;
-  const onPin = useCallback((pin: PinPoint, at?: { x: number; y: number }) => {
-    // Page code can send this any time: only a click in pin mode counts, and
-    // only for a viewer who can comment.
-    if (modeRef.current !== "pin" || !mayRef.current) return;
-    if ("kind" in pin !== (formatRef.current === "html")) return;
-    if (!gates.current.pin()) return;
-    if (draftRef.current && (dirty.current || typed.current)) {
-      // Never swap the draft under typed words: show it, so it can be sent or discarded.
-      surface.current();
-      return;
-    }
-    dirty.current = false;
-    typed.current = false;
-    draftText.current = "";
-    setView("comments");
-    setDraft({ pin });
-    setPinAt(at ?? null);
-    // #1698: a chosen pin mode holds for the view, so the next pin is one
-    // click away; the default an image opens in falls back to Select.
-    if (!chosenRef.current) setWantPin(false);
-    // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
-    if (!(at && besideRef.current)) surface.current();
-  }, []);
+  const onPin = useCallback(
+    (pin: PinPoint, at?: { x: number; y: number }) => {
+      // Page code can send this any time: only a click in pin mode counts, and
+      // only for a viewer who can comment.
+      if (modeRef.current !== "pin" || !mayRef.current) return;
+      if (!gates.current.pin()) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ pin });
+      setPinAt(at ?? null);
+      // #1698: a chosen pin mode holds for the view, so the next pin is one
+      // click away; the default an image opens in falls back to Select.
+      if (!chosenRef.current) setWantPin(false);
+      // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
+      if (!(at && besideRef.current)) surface.current();
+    },
+    [id, viewerId, setView],
+  );
   const selectedRef = useRef(false);
   selectedRef.current = selected;
   const dropDraft = useCallback(
@@ -532,6 +616,7 @@ export function useCommentsController({
       if (had && !typed.current && !dirty.current) {
         typed.current = false;
         draftText.current = "";
+        if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
         setDraft(null);
       }
       // A typed draft keeps its anchor highlight (the shell paints it); only the live selection goes.
@@ -540,7 +625,7 @@ export function useCommentsController({
         setSelected(false);
       }
     },
-    [getBridge],
+    [getBridge, id, viewerId],
   );
   const onAway = useCallback(() => {
     if (gates.current.away()) {
@@ -610,12 +695,18 @@ export function useCommentsController({
   }, []);
   // #3048: a click on a mark, an amber chip or a pin opens the comments at that
   // thread: part A of #2426 used to float an ask card beside the mark instead.
-  const onOpen = useCallback((tid: string) => {
-    if (!gates.current.open() || !ids.current.has(tid)) return;
-    setView("comments");
-    setActive(tid);
-    surface.current();
-  }, []);
+  // #3999: bump `revealed` so clicking an inline highlight or marker always
+  // scrolls smoothly to the exact thread, even if it was already active.
+  const onOpen = useCallback(
+    (tid: string) => {
+      if (!gates.current.open() || !ids.current.has(tid)) return;
+      setView("comments");
+      setActive(tid);
+      setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
+      surface.current();
+    },
+    [setActive, setView],
+  );
 
   const { ordered, orphans } = useMemo(
     () => arrange(threads, positions),
@@ -625,12 +716,15 @@ export function useCommentsController({
   return useMemo(
     () => ({
       enabled,
+      shown,
       chatEnabled,
       chatOwner: authed && !outsider && artifact.access === "owner",
+      chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
       chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
+      chatOwnerId: artifact.owner.id,
+      viewerId,
+      viewerName,
       canComment: mayComment,
-      // #3376: any signed-in non-guest member who can comment may @-mention
-      // people and their own agents.
       canMention: authed && !readOnly && !outsider && mayComment,
       canShare: Boolean(artifact.can?.share ?? artifact.access === "owner"),
       capped: readOnly,
@@ -667,6 +761,7 @@ export function useCommentsController({
         dirty.current = false;
         typed.current = false;
         draftText.current = "";
+        if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
         if (posted && draft && "anchor" in draft) setHeldQuote(draft.anchor);
         setDraft(null);
         setDraftSeed(null);
@@ -695,6 +790,12 @@ export function useCommentsController({
       setShowResolved,
       view,
       setView,
+      chatText,
+      setChatText,
+      chatDraftId,
+      clearChatDraft,
+      chatSending,
+      markChatSending,
       decisions,
       openDecision,
       setOpenDecision,
@@ -717,13 +818,17 @@ export function useCommentsController({
     }),
     [
       enabled,
+      shown,
       chatEnabled,
+      viewerId,
+      viewerName,
       artifact.owner,
       mayComment,
       readOnly,
       authed,
       outsider,
       artifact.can?.share,
+      artifact.can?.chat,
       artifact.access,
       id,
       version,
@@ -765,6 +870,13 @@ export function useCommentsController({
       dropDraft,
       onAway,
       setDraftText,
+      setView,
+      chatText,
+      setChatText,
+      chatDraftId,
+      clearChatDraft,
+      chatSending,
+      markChatSending,
     ],
   );
 }

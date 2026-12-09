@@ -12,10 +12,6 @@ from .state import RootStore
 from .tools import TOOLS, Tools
 
 
-def _servers():
-    return _proof.proof_servers()
-
-
 def _bound_session_key():
     """The gateway's routing key for the session this hook runs for, or None (not a gateway process,
     an older Hermes, or no session bound to this thread)."""
@@ -64,13 +60,13 @@ def _wake_list(ctx):
 
 
 def register(ctx, roots=None, bus=None, proof_servers=None, install=None, gateway_ready=None):
-    """`proof_servers` (this instance's raw MCP server names) and `install` (what puts the proof
+    """`proof_servers` (this instance's server targets) and `install` (what puts the proof
     argument on the wire, see proof.py) are replaced in tests."""
     roots = roots or Roots()
     bus = bus or Bus(roots, inject=ctx.inject_message, store=RootStore(), session_exists=hermes_session_exists,
                          wake_allow=lambda: _wake_list(ctx))
     tools = Tools(bus)
-    mine = proof_servers if proof_servers is not None else _servers()
+    targets = proof_servers if proof_servers is not None else _proof.proof_servers
     put_on_wire = install or _proof.install
     installed = []
 
@@ -90,7 +86,7 @@ def register(ctx, roots=None, bus=None, proof_servers=None, install=None, gatewa
         if not installed:
             installed.append(True)
             try:
-                put_on_wire(bus, mine)
+                put_on_wire(bus, targets)
             except Exception:
                 pass
         return bus.turn_start(session_id, platform, user_message, conversation_history,

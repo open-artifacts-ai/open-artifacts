@@ -7,36 +7,336 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
-import { artifactPermissions, useHosted } from "../auth/permissions";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useFlag } from "../api/useFlag";
+import {
+  artifactPermissions,
+  type Hosted,
+  useHosted,
+} from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import {
+  type DraggedArtifact,
+  useFolderDnd,
+} from "../folders/FolderDndContext";
+import { FolderMoveDialog } from "../folders/FolderMoveDialog";
+import { sharedSpaceName } from "../spaces/label";
+import { CopyDialog } from "../viewer/CopyDialog";
 import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactRenameDialog } from "./ArtifactRenameDialog";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
+import {
+  anchorFromElement,
+  artifactSheetIcon,
+  buildArtifactMenuGroups,
+  buildMultiArtifactMenuGroups,
+  copyArtifactLink,
+  isEditableOrModalFocus,
+  isPhoneViewport,
+  openInNewTab,
+  shouldAllowNativeContextMenu,
+  useLibraryContextMenu,
+  useLongPress,
+} from "./ContextMenu";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
-import { GRID, LIST } from "./ui";
+import "./libraryHeaderV2.css";
+import { useCanCreate } from "./NewDoc";
+import { relativeTime } from "./time";
+import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
+
+/**
+ * Exact POST /api/v1/artifacts/:id/folder authority (apps/server/src/page-reads/folder-move.ts):
+ * personal owner (including plan-capped) or shared-space Manager (uncapped), never on a sealed page,
+ * and never a row-only Editor.
+ */
+export function canMoveArtifactToFolder(
+  a: ArtifactSummary,
+  hosted: Hosted,
+  meId?: string,
+  folderSealed = false,
+): boolean {
+  if (folderSealed || a.folderSealed) return false;
+  // Sealed pages (and pages the caller cannot manage/share) have `can.share === false`
+  // from server `artifactCan` / `sharingFree`.
+  if (a.can && !a.can.share) return false;
+  if (a.space?.kind === "shared") {
+    return a.access === "manager" && hosted.cap === null;
+  }
+  if (hosted.cap === null) return a.access === "owner";
+  if (hosted.cap === "plan") {
+    // Under a plan lock, decide() lowers the personal owner's `access` to "viewer",
+    // while folder-move still allows the personal owner to file their own non-sealed
+    // pages in My Artifacts (and sharingFree keeps `can.share = true`).
+    return (
+      a.access === "owner" ||
+      a.space?.kind === "personal" ||
+      (Boolean(meId) && a.owner.id === meId)
+    );
+  }
+  return false;
+}
+
+function InteractiveArtifactItem({
+  view,
+  artifact,
+  showSpace,
+  controls,
+  meId,
+  selecting,
+  selected,
+  onToggleSelect,
+  draggable,
+  dragging,
+  contextMenuOpen,
+  onDragStart,
+  onDragEnd,
+  onContextMenu,
+  onKeyDown,
+  onLongPress,
+}: {
+  view: "grid" | "list";
+  artifact: ArtifactSummary;
+  showSpace: boolean;
+  controls: ReactNode;
+  meId?: string;
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (range: boolean) => void;
+  draggable: boolean;
+  dragging: boolean;
+  contextMenuOpen: boolean;
+  onDragStart: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
+  onContextMenu: (e: MouseEvent<HTMLElement>) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
+  onLongPress: (el: HTMLElement, pt: { x: number; y: number }) => void;
+}) {
+  const longPress = useLongPress({
+    enabled: true,
+    onLongPress,
+  });
+  const props = {
+    artifact,
+    showSpace,
+    controls,
+    meId,
+    selecting,
+    selected,
+    onToggleSelect,
+    draggable,
+    dragging,
+    contextMenuOpen,
+    onDragStart,
+    onDragEnd,
+    onContextMenu,
+    onKeyDown,
+    ...longPress,
+  };
+  return view === "grid" ? (
+    <ArtifactCard {...props} />
+  ) : (
+    <ArtifactRow {...props} />
+  );
+}
 
 export function LibraryItems({
   items,
   meId,
   view,
   showSpace,
+  currentFolderId,
+  currentFolderName,
+  folderSealed = false,
+  mobileSingleColumn = false,
+  selecting,
+  onSelectingChange,
+  heading,
 }: {
   items: ArtifactSummary[];
   meId?: string;
   view: "grid" | "list";
   showSpace: boolean;
+  currentFolderId?: string | null;
+  currentFolderName?: string | null;
+  folderSealed?: boolean;
+  mobileSingleColumn?: boolean;
+  /** When provided, selection mode is controlled externally (e.g. FolderView header Select/Done) with zero standalone Select row at rest. */
+  selecting?: boolean;
+  onSelectingChange?: (next: boolean) => void;
+  /** Optional heading rendered below the desktop selection bar and above the items list/grid (FolderView "Pages"). */
+  heading?: ReactNode;
 }) {
+  const me = useMe();
   const hosted = useHosted();
+  const canCreate = useCanCreate();
+  const foldersEnabled = useFlag("folders.enabled");
+  const dndMenuEnabled = useFlag("library.dnd_context_menu");
+  const dnd = useFolderDnd();
+  const ctx = useLibraryContextMenu();
   const archive = useArchive(true);
   const navigate = useNavigate();
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const controlled = selecting !== undefined;
+  const [internalSelected, setInternalSelected] = useState<Map<
+    string,
+    ArtifactSummary
+  > | null>(null);
+  const [prevSelecting, setPrevSelecting] = useState(selecting);
+  if (controlled && selecting !== prevSelecting) {
+    setPrevSelecting(selecting);
+    setInternalSelected(selecting ? new Map() : null);
+  }
   const anchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (controlled && !selecting) {
+      anchor.current = null;
+    }
+  }, [controlled, selecting]);
+  const selected = controlled
+    ? selecting
+      ? (internalSelected ?? new Map<string, ArtifactSummary>())
+      : null
+    : internalSelected;
+  const setSelection = (next: Map<string, ArtifactSummary> | null) => {
+    setInternalSelected(next);
+    if (controlled && next === null) {
+      onSelectingChange?.(false);
+    }
+  };
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
+  const [moving, setMoving] = useState<ArtifactSummary | null>(null);
+  const [movingMany, setMovingMany] = useState<ArtifactSummary[] | null>(null);
+  const [renaming, setRenaming] = useState<ArtifactSummary | null>(null);
+  const [copying, setCopying] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
-  const picked = manageable.filter((a) => selected?.has(a.id));
+  const manageableById = new Map(manageable.map((a) => [a.id, a]));
+  const picked = controlled
+    ? selected
+      ? [...selected.values()].map((a) => manageableById.get(a.id) ?? a)
+      : []
+    : manageable.filter((a) => selected?.has(a.id));
+  const authed = me.status === "authed";
+  const draggedIds = useMemo(
+    () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
+    [dnd.dragging],
+  );
+
+  const toDraggedArtifact = (a: ArtifactSummary): DraggedArtifact => ({
+    id: a.id,
+    title: a.title,
+    format: a.format,
+    spaceId: a.space?.id ?? hosted.personalSpaceId ?? meId ?? null,
+    currentFolderId: a.folder?.id ?? currentFolderId ?? null,
+    currentFolderName: a.folder?.name ?? currentFolderName ?? null,
+    artifact: a,
+  });
+
+  const canMoveBatch = (list: ArtifactSummary[]): boolean => {
+    if (!foldersEnabled || list.length === 0) return false;
+    const allMovable = list.every((it) =>
+      canMoveArtifactToFolder(it, hosted, meId, folderSealed),
+    );
+    if (!allMovable) return false;
+    const firstSpace = list[0]?.space?.id ?? hosted.personalSpaceId ?? meId;
+    return list.every(
+      (it) => (it.space?.id ?? hosted.personalSpaceId ?? meId) === firstSpace,
+    );
+  };
+
+  const openArtifactContextMenu = (
+    a: ArtifactSummary,
+    isSelected: boolean,
+    anchorPt: { x: number; y: number },
+    openerEl: HTMLElement | null,
+    mode?: "menu" | "sheet",
+  ) => {
+    const targetId = `artifact:${a.id}`;
+    if (isSelected && picked.length > 1) {
+      const movableBatch = canMoveBatch(picked);
+      ctx.openMenu({
+        targetId,
+        title: `${picked.length} pages selected`,
+        metaLabel: "Bulk actions",
+        subtitle: "Bulk actions",
+        headerIcon: artifactSheetIcon(a.format),
+        groups: buildMultiArtifactMenuGroups({
+          count: picked.length,
+          canMoveAll: movableBatch,
+          archivePending: archive.isPending,
+          onMoveAll: () => setMovingMany(picked),
+          onArchiveAll: () =>
+            archive.mutate(picked, {
+              onSuccess: (failed) =>
+                setSelection(
+                  failed.length ? new Map(failed.map((x) => [x.id, x])) : null,
+                ),
+            }),
+          onDeleteAll: () => setTargets(picked),
+        }),
+        anchor: anchorPt,
+        mode,
+        returnFocusTo: openerEl,
+      });
+      return;
+    }
+
+    const isSheet = mode === "sheet" || (mode !== "menu" && isPhoneViewport());
+    const can = artifactPermissions(a, hosted);
+    const canMoveFolder =
+      foldersEnabled && canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+    const canDuplicate = authed && canCreate;
+    const built = buildArtifactMenuGroups({
+      artifact: a,
+      can,
+      canMoveFolder,
+      canDuplicate,
+      sheet: isSheet,
+      archivePending: archive.isPending,
+      onOpen: () => void navigate({ to: viewerPath(a.id) as string }),
+      onOpenNewTab: () => openInNewTab(viewerPath(a.id)),
+      onEdit: () => void navigate({ to: viewerPath(a.id) as string }),
+      onRename: () => setRenaming(a),
+      onMove: () => setMoving(a),
+      onShare: () =>
+        void navigate({
+          to: viewerPath(a.id),
+          search: { panel: "open", tab: "share" },
+        } as never),
+      onCopyLink: () => copyArtifactLink(a.id),
+      onDuplicate: canDuplicate ? () => setCopying(a) : undefined,
+      onArchive: () => archive.mutate([a]),
+      onDelete: () => setTargets([a]),
+    });
+    const visLabel =
+      a.visibility === "public"
+        ? "Public"
+        : a.visibility === "team"
+          ? "Team"
+          : "Only me";
+    ctx.openMenu({
+      targetId,
+      title: a.title,
+      metaLabel: built.readOnly ? "Read-only" : "Artifact",
+      subtitle: `${visLabel} · Updated ${relativeTime(a.updatedAt)}`,
+      headerIcon: artifactSheetIcon(a.format),
+      groups: built.groups,
+      anchor: anchorPt,
+      mode,
+      returnFocusTo: openerEl,
+    });
+  };
   function toggle(id: string, range: boolean) {
-    const next = new Set(selected);
+    const next = new Map(selected);
     const start = manageable.findIndex((a) => a.id === anchor.current);
     const end = manageable.findIndex((a) => a.id === id);
     const rows =
@@ -45,151 +345,445 @@ export function LibraryItems({
         : manageable.slice(end, end + 1);
     const checked = !next.has(id);
     for (const row of rows) {
-      if (checked) next.add(row.id);
+      if (checked) next.set(row.id, row);
       else next.delete(row.id);
     }
     anchor.current = id;
-    setSelected(next);
+    setSelection(next);
   }
+  const itemsList = (
+    <div
+      className={
+        (view === "grid"
+          ? mobileSingleColumn
+            ? GRID_MOBILE_SINGLE
+            : GRID
+          : LIST) +
+        (selected
+          ? controlled
+            ? " libv2-folder-sel-pad"
+            : " max-[600px]:pb-20"
+          : "")
+      }
+    >
+      {view === "list" && (
+        <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
+      )}
+      {items.map((a) => {
+        const can = artifactPermissions(a, hosted);
+        const canMoveFolder =
+          foldersEnabled &&
+          canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+        const isSelected = Boolean(
+          selected && can.delete && selected.has(a.id),
+        );
+        const controls = selected ? (
+          <input
+            key={a.id}
+            type="checkbox"
+            className={
+              controlled
+                ? "relative z-[1] size-5 cursor-pointer accent-[var(--oa-accent)]"
+                : "relative z-[1] size-5 accent-primary"
+            }
+            aria-label={`Select ${a.title}`}
+            disabled={!can.delete}
+            checked={isSelected}
+            onChange={(e) =>
+              toggle(
+                a.id,
+                "shiftKey" in e.nativeEvent && e.nativeEvent.shiftKey === true,
+              )
+            }
+            onKeyDown={
+              controlled
+                ? (e) => {
+                    if (e.key === "Enter" && !e.repeat) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (can.delete) toggle(a.id, e.shiftKey);
+                    }
+                  }
+                : undefined
+            }
+          />
+        ) : dndMenuEnabled ? (
+          <Button
+            key={a.id}
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            aria-label={`Actions for ${a.title}`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openArtifactContextMenu(
+                a,
+                isSelected,
+                anchorFromElement(e.currentTarget),
+                e.currentTarget,
+                isPhoneViewport() ? "sheet" : "menu",
+              );
+            }}
+          >
+            •••
+          </Button>
+        ) : (
+          (can.share || can.setVisibility || can.delete || canMoveFolder) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-8"
+                  aria-label={`Actions for ${a.title}`}
+                >
+                  •••
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {(can.share || can.setVisibility) && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({
+                        to: viewerPath(a.id),
+                        search: { panel: "open", tab: "share" },
+                      } as never)
+                    }
+                  >
+                    Share…
+                  </DropdownMenuItem>
+                )}
+                {canMoveFolder && (
+                  <DropdownMenuItem onSelect={() => setMoving(a)}>
+                    Move to folder…
+                  </DropdownMenuItem>
+                )}
+                {can.delete && (
+                  <DropdownMenuItem
+                    disabled={archive.isPending}
+                    onSelect={() => archive.mutate([a])}
+                  >
+                    Archive
+                  </DropdownMenuItem>
+                )}
+                {can.delete && (
+                  <DropdownMenuItem onSelect={() => setTargets([a])}>
+                    Delete
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        );
+        if (dndMenuEnabled) {
+          const canDrag = dnd.enabled && canMoveFolder && !isPhoneViewport();
+          const isCtxOpen = ctx.openTargetId === `artifact:${a.id}`;
+          const isDraggingThis = draggedIds.has(a.id);
+          return (
+            <InteractiveArtifactItem
+              key={a.id}
+              view={view}
+              artifact={a}
+              showSpace={showSpace}
+              controls={controls}
+              meId={meId}
+              selecting={controlled ? Boolean(selected) : undefined}
+              selected={controlled ? isSelected : undefined}
+              onToggleSelect={
+                controlled && can.delete
+                  ? (range: boolean) => toggle(a.id, range)
+                  : undefined
+              }
+              draggable={canDrag}
+              dragging={isDraggingThis}
+              contextMenuOpen={isCtxOpen}
+              onDragStart={(e) => {
+                if (!canDrag) return;
+                const multiSource =
+                  isSelected && picked.length > 1
+                    ? picked.filter((it) =>
+                        canMoveArtifactToFolder(it, hosted, meId, folderSealed),
+                      )
+                    : [a];
+                const dragItems = (
+                  multiSource.length > 0 ? multiSource : [a]
+                ).map(toDraggedArtifact);
+                dnd.startDrag(e, {
+                  items: dragItems,
+                  sourceFolderId: currentFolderId ?? null,
+                  onMoved: (movedIds) => {
+                    if (!selected) return;
+                    const next = new Map(selected);
+                    for (const id of movedIds) next.delete(id);
+                    setSelection(next.size ? next : null);
+                  },
+                });
+              }}
+              onDragEnd={() => dnd.endDrag()}
+              onContextMenu={(e) => {
+                if (shouldAllowNativeContextMenu(e)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                openArtifactContextMenu(
+                  a,
+                  isSelected,
+                  { x: e.clientX, y: e.clientY },
+                  e.currentTarget,
+                  isPhoneViewport() ? "sheet" : "menu",
+                );
+              }}
+              onKeyDown={(e) => {
+                if (isEditableOrModalFocus(e.target)) return;
+                if (
+                  (e.shiftKey && e.key === "F10") ||
+                  e.key === "ContextMenu"
+                ) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openArtifactContextMenu(
+                    a,
+                    isSelected,
+                    anchorFromElement(e.currentTarget),
+                    e.currentTarget,
+                  );
+                  return;
+                }
+                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (e.key === "m" || e.key === "M") {
+                  if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
+                    e.preventDefault();
+                    setMovingMany(picked);
+                  } else if (canMoveFolder) {
+                    e.preventDefault();
+                    setMoving(a);
+                  }
+                } else if (e.key === "F2" && can.edit) {
+                  e.preventDefault();
+                  setRenaming(a);
+                } else if (
+                  (e.key === "s" || e.key === "S") &&
+                  (can.share || can.setVisibility)
+                ) {
+                  e.preventDefault();
+                  void navigate({
+                    to: viewerPath(a.id),
+                    search: { panel: "open", tab: "share" },
+                  } as never);
+                } else if (e.key === "c" || e.key === "C") {
+                  e.preventDefault();
+                  copyArtifactLink(a.id);
+                }
+              }}
+              onLongPress={(el, pt) =>
+                openArtifactContextMenu(a, isSelected, pt, el, "sheet")
+              }
+            />
+          );
+        }
+        const props = {
+          artifact: a,
+          showSpace,
+          controls,
+          meId,
+          ...(controlled
+            ? {
+                selecting: Boolean(selected),
+                selected: isSelected,
+                onToggleSelect: can.delete
+                  ? (range: boolean) => toggle(a.id, range)
+                  : undefined,
+              }
+            : {}),
+        };
+        return view === "grid" ? (
+          <ArtifactCard key={a.id} {...props} />
+        ) : (
+          <ArtifactRow key={a.id} {...props} />
+        );
+      })}
+    </div>
+  );
+
   return (
     <>
-      {manageable.length > 0 &&
+      {(controlled ? Boolean(selected) : manageable.length > 0) &&
         (selected ? (
-          <fieldset
-            aria-label="Selection actions"
-            className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
-          >
-            <span aria-live="polite">{picked.length} selected</span>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!picked.length || archive.isPending}
-              onClick={() =>
-                archive.mutate(picked, {
-                  onSuccess: (failed) =>
-                    setSelected(
-                      failed.length ? new Set(failed.map((a) => a.id)) : null,
-                    ),
-                })
-              }
+          controlled ? (
+            <fieldset
+              aria-label="Selection actions"
+              className="libv2-folder-sel-bar"
             >
-              Archive
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={!picked.length || archive.isPending}
-              onClick={() => setTargets(picked)}
+              <span
+                aria-live="polite"
+                className="font-semibold text-foreground"
+              >
+                {picked.length} selected
+              </span>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs"
+                disabled={!picked.length || archive.isPending}
+                onClick={() =>
+                  archive.mutate(picked, {
+                    onSuccess: (failed) =>
+                      setSelection(
+                        failed.length
+                          ? new Map(failed.map((a) => [a.id, a]))
+                          : null,
+                      ),
+                  })
+                }
+              >
+                Archive
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
+                disabled={!picked.length || archive.isPending}
+                onClick={() => setTargets(picked)}
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
+                onClick={() => setSelection(null)}
+              >
+                Cancel
+              </button>
+            </fieldset>
+          ) : (
+            <fieldset
+              aria-label="Selection actions"
+              className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
             >
-              Delete
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
-              Cancel
-            </Button>
-          </fieldset>
-        ) : (
+              <span aria-live="polite">{picked.length} selected</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!picked.length || archive.isPending}
+                onClick={() =>
+                  archive.mutate(picked, {
+                    onSuccess: (failed) =>
+                      setSelection(
+                        failed.length
+                          ? new Map(failed.map((a) => [a.id, a]))
+                          : null,
+                      ),
+                  })
+                }
+              >
+                Archive
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={!picked.length || archive.isPending}
+                onClick={() => setTargets(picked)}
+              >
+                Delete
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSelection(null)}
+              >
+                Cancel
+              </Button>
+            </fieldset>
+          )
+        ) : !controlled ? (
           <Button
             className="self-end"
             variant="outline"
             size="sm"
             onClick={() => {
               anchor.current = null;
-              setSelected(new Set());
+              setSelection(new Map());
             }}
           >
             Select
           </Button>
+        ) : null)}
+      {items.length > 0 &&
+        (heading ? (
+          <div className="flex flex-col gap-[var(--oa-space-2)]">
+            {heading}
+            {itemsList}
+          </div>
+        ) : (
+          itemsList
         ))}
-      <div
-        className={
-          (view === "grid" ? GRID : LIST) +
-          (selected ? " max-[600px]:pb-20" : "")
-        }
-      >
-        {view === "list" && (
-          <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
-        )}
-        {items.map((a) => {
-          const can = artifactPermissions(a, hosted);
-          const controls = selected ? (
-            <input
-              key={a.id}
-              type="checkbox"
-              className="relative z-[1] size-5 accent-primary"
-              aria-label={`Select ${a.title}`}
-              disabled={!can.delete}
-              checked={can.delete && selected.has(a.id)}
-              onChange={(e) =>
-                toggle(
-                  a.id,
-                  "shiftKey" in e.nativeEvent &&
-                    e.nativeEvent.shiftKey === true,
-                )
-              }
-            />
-          ) : (
-            (can.share || can.setVisibility || can.delete) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    className="size-8"
-                    aria-label={`Actions for ${a.title}`}
-                  >
-                    •••
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {(can.share || can.setVisibility) && (
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        void navigate({
-                          to: viewerPath(a.id),
-                          search: { panel: "open", tab: "share" },
-                        } as never)
-                      }
-                    >
-                      Share…
-                    </DropdownMenuItem>
-                  )}
-                  {can.delete && (
-                    <DropdownMenuItem
-                      disabled={archive.isPending}
-                      onSelect={() => archive.mutate([a])}
-                    >
-                      Archive
-                    </DropdownMenuItem>
-                  )}
-                  {can.delete && (
-                    <DropdownMenuItem onSelect={() => setTargets([a])}>
-                      Delete
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )
-          );
-          const props = { artifact: a, showSpace, controls, meId };
-          return view === "grid" ? (
-            <ArtifactCard key={a.id} {...props} />
-          ) : (
-            <ArtifactRow key={a.id} {...props} />
-          );
-        })}
-      </div>
       {targets.length > 0 && (
         <LibraryDeleteDialog
           artifacts={targets}
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
-            setSelected((current) => {
-              if (!current) return null;
-              const next = new Set(current);
-              for (const id of ids) next.delete(id);
-              return next.size ? next : null;
-            });
+            if (!selected) return;
+            const next = new Map(selected);
+            for (const id of ids) next.delete(id);
+            setSelection(next.size ? next : null);
           }}
+        />
+      )}
+      {foldersEnabled && moving && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifact",
+            id: moving.id,
+            name: moving.title,
+            spaceId: moving.space?.id,
+            spaceLabel:
+              moving.space?.kind === "shared"
+                ? sharedSpaceName(moving.space.name)
+                : "My Artifacts",
+            currentFolderId: moving.folder?.id ?? currentFolderId,
+          }}
+          onClose={() => setMoving(null)}
+        />
+      )}
+      {foldersEnabled && movingMany && movingMany.length > 0 && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifacts",
+            items: movingMany.map((it) => ({
+              id: it.id,
+              name: it.title,
+              currentFolderId: it.folder?.id ?? currentFolderId,
+            })),
+            spaceId: movingMany[0]?.space?.id,
+            spaceLabel:
+              movingMany[0]?.space?.kind === "shared"
+                ? sharedSpaceName(movingMany[0].space.name)
+                : "My Artifacts",
+          }}
+          onMoved={(_destFolderId, movedIds) => {
+            if (!selected) return;
+            if (!movedIds) {
+              setSelection(null);
+              return;
+            }
+            const next = new Map(selected);
+            for (const id of movedIds) next.delete(id);
+            setSelection(next.size ? next : null);
+          }}
+          onClose={() => setMovingMany(null)}
+        />
+      )}
+      {dndMenuEnabled && renaming && (
+        <ArtifactRenameDialog
+          artifact={renaming}
+          onClose={() => setRenaming(null)}
+        />
+      )}
+      {dndMenuEnabled && copying && (
+        <CopyDialog
+          open
+          artifact={copying}
+          version={copying.currentVersion}
+          onClose={() => setCopying(null)}
         />
       )}
     </>

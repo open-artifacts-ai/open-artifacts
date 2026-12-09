@@ -3,6 +3,7 @@ import type { DirectorySync } from "./directory/sync-do.js";
 import type { DocRoom } from "./docs/room.js";
 import type { ArtifactRuntime } from "./runtime/do.js";
 import type { UserPresence } from "./runtime/presence.js";
+import type { StreamHub } from "./streams/hub.js";
 
 export interface Env {
   DB: D1Database;
@@ -82,6 +83,11 @@ export interface Env {
    * route binds and uses it; bound only in the test pool for now.
    */
   DOC_ROOM?: DurableObjectNamespace<DocRoom>;
+  /**
+   * One StreamHub DO per (ownerId, streamName) (streams/hub.ts, #3998).
+   * Optional and gated behind Quonfig `artifacts.streams` (default false).
+   */
+  STREAM_HUB?: DurableObjectNamespace<StreamHub>;
   ASSETS: Fetcher;
   /**
    * Anonymous limiter, 30 per key per minute (wrangler `ratelimits`): anonymous
@@ -131,6 +137,17 @@ export interface Env {
    * it came and the tool serves the original up to its byte limit.
    */
   IMAGES?: ImagesBinding;
+  /**
+   * Embeds recorded words for recall by meaning (services/user-word-recall.ts).
+   * Optional: without this or RECALL_INDEX, list_user_decisions with q matches
+   * by keyword only.
+   */
+  AI?: Ai;
+  /**
+   * The vector index that holds those embeddings (created with
+   * RECALL_METADATA_INDEXES before any vector is written). Optional, as AI.
+   */
+  RECALL_INDEX?: Vectorize;
   /** Optional Email Service send binding; invite/share emails are off without it. */
   EMAIL?: SendEmail;
   /**
@@ -194,8 +211,8 @@ export interface Env {
   CONTENT_HOST: string;
   OWNER_EMAIL: string;
   ENVIRONMENT: "dev" | "production";
-  ACCESS_TEAM_DOMAIN: string;
-  ACCESS_CLIENT_ID: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_CLIENT_ID?: string;
   /**
    * Space-separated https origins allowed to frame /a/:id/full (and the
    * content host beneath it); unset/empty = none. Validated in http/embed.ts.
@@ -217,7 +234,8 @@ export interface Env {
   EMAIL_FROM?: string;
   /**
    * Direct sign-in (auth/config.ts). Comma list of "access", "google",
-   * "email"; unset means "access" (Cloudflare Access, today's behaviour).
+   * "microsoft", "github", "apple", "email"; unset means "access" (Cloudflare
+   * Access, today's behaviour).
    */
   AUTH_PROVIDERS?: string;
   /** Comma list of verified domains: the Google `hd` allow-list and code domains. */
@@ -233,6 +251,16 @@ export interface Env {
   /** "on": domain members may sign in with emailed codes (trial; only while Google is off). */
   EMAIL_CODE_DOMAIN?: string;
   GOOGLE_CLIENT_ID?: string;
+  /** Microsoft Entra ID multi-tenant OIDC client id (#3087). */
+  MICROSOFT_CLIENT_ID?: string;
+  /** GitHub OAuth2 app client id (#3087). */
+  GITHUB_CLIENT_ID?: string;
+  /** Apple Services ID (client_id) for Sign in with Apple (#3087). */
+  APPLE_CLIENT_ID?: string;
+  /** Apple Developer Team ID (iss claim for ES256 client secret JWT; #3087). */
+  APPLE_TEAM_ID?: string;
+  /** Apple Sign-in key ID (kid header for ES256 client secret JWT; #3087). */
+  APPLE_KEY_ID?: string;
   /** Hosted broker origin (https); set, it selects the broker transport. */
   AUTH_BROKER_URL?: string;
   /**
@@ -266,6 +294,25 @@ export interface Env {
    */
   FEATURES?: string;
   /**
+   * Quonfig SDK key (qf_sk_...) (#3947). Unset (self-host default, local dev,
+   * Vitest/Playwright): the runtime-flag evaluator makes zero network calls
+   * and serves compiled defaults + FLAG_OVERRIDES + FEATURES. Set (hosted):
+   * it fetches the /api/v2/configs snapshot and evaluates it. Never logged
+   * or sent to the browser.
+   */
+  QUONFIG_SDK_KEY?: string;
+  /**
+   * Quonfig environment id to evaluate against (a Workspace's environment
+   * block). Unset: only each config's `default` rules apply.
+   */
+  QUONFIG_ENV?: string;
+  /**
+   * Comma list of `key` or `key=value` overriding runtime flags
+   * (@oa/shared parseFlagOverrides). Unset: no overrides. Never the place
+   * to gate billing/entitlements or authz.
+   */
+  FLAG_OVERRIDES?: string;
+  /**
    * Hosted billing tier (trial | team | business; @oa/shared parseTier), set
    * by provisioning, which derives FEATURES from it. Reported only
    * (Me.instance.tier, hosted installs): behaviour always follows FEATURES.
@@ -275,8 +322,18 @@ export interface Env {
   ACCESS_CLIENT_SECRET: string;
   /** Google client secret (direct transport only). */
   GOOGLE_CLIENT_SECRET?: string;
+  /** Microsoft OIDC client secret (direct transport only; #3087). */
+  MICROSOFT_CLIENT_SECRET?: string;
+  /** GitHub OAuth2 client secret (direct transport only; #3087). */
+  GITHUB_CLIENT_SECRET?: string;
+  /** Pre-signed Apple client secret JWT (direct transport; #3087). */
+  APPLE_CLIENT_SECRET?: string;
+  /** Apple ES256 PKCS#8 private key PEM for signing client secret JWTs (#3087). */
+  APPLE_PRIVATE_KEY?: string;
   /** Ed25519 private key, PKCS#8 DER base64url (broker transport). */
   BROKER_SIGNING_KEY?: string;
+  /** Versioned Ed25519 signing keyset JSON for legal e-signing (#4005). Never logged or returned. */
+  SIGNING_KEYS_JSON?: string;
   /**
    * P3 directory sync (directory/transport.ts). The AES-GCM key sealing the
    * Google refresh token at rest (32+ chars; HKDF "oa:directory-token").
@@ -316,7 +373,7 @@ export interface Env {
   POSTHOG_KEY?: string;
   /** PostHog capture host (default https://us.i.posthog.com); a plain var, not secret. */
   POSTHOG_HOST?: string;
-  CF_ACCOUNT_ID: string;
+  CF_ACCOUNT_ID?: string;
   /** This Worker's script name (filters CPU analytics); unset -> no CPU metrics. */
   WORKER_NAME?: string;
   /** OAUTH_KV's namespace id (filters KV analytics); unset -> no kv_writes. */

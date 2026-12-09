@@ -12,6 +12,7 @@ import {
 } from "@oa/shared";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
@@ -22,6 +23,7 @@ import {
 } from "../src/services/bus-delivery.js";
 import { addThread } from "../src/services/comments.js";
 import { follow } from "../src/services/follows.js";
+import { listUserDecisions } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
@@ -262,8 +264,8 @@ describe("typed comes from the credential kind", () => {
     const s = await setup();
     await runInDurableObject(
       runtimeStub(env, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
-      (i) => {
-        i.commentsAdd({
+      async (i) => {
+        await i.commentsAdd({
           actor: { kind: "user", ref: owner.userId },
           rate: "u:old-typed",
           anchor: NOTE as never,
@@ -281,12 +283,22 @@ describe("typed comes from the credential kind", () => {
     const s = await setup();
     const t = (await (await post(s.id, owner.cookie, {})).json()) as Thread;
     const cid = (t.comments[0] as Comment).id;
+    const find = async (q: string) =>
+      (
+        await listUserDecisions(E, callerOf(owner.member), null, {
+          artifactId: s.id,
+          q,
+        })
+      ).entries;
+    expect(await find("hello")).toMatchObject([{ commentId: cid }]);
     const r = await api(app, R.comment(s.id, t.id, cid), ownerPat, {
       method: "PATCH",
       body: { body: "changed by an agent" },
     });
     expect(r.status).toBe(200);
     expect(((await r.json()) as Comment).typed).toBe(false);
+    expect(await find("hello")).toEqual([]);
+    expect(await find("changed")).toEqual([]);
   });
 });
 
@@ -459,7 +471,7 @@ describe("notice tier", () => {
     expect(n).toHaveLength(1);
     expect(n[0]?.text).toBe(
       [
-        "Open Artifacts: a question you asked on an artifact has an answer (version 1).",
+        "Open Artifacts: someone weighed in on your question. The ask still needs a decision (version 1).",
         url(s.id),
         ...idLines(t, s.id),
         OTHERS,

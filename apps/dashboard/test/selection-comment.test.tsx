@@ -136,4 +136,16 @@ describe("SelectionComment", () => {
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
     out.remove();
   });
+
+  it("uses an opaque elevated surface background in both light and dark modes (#4139)", () => {
+    const { select } = setup();
+    select(0, 0);
+    const button = screen.getByRole("button", { name: "Comment" });
+    expect(button.className).toContain("bg-[var(--oa-surface)]");
+    expect(button.className).toContain("dark:bg-[var(--oa-surface)]");
+    expect(button.className).toContain("hover:bg-[var(--oa-surface-2)]");
+    expect(button.className).toContain("dark:hover:bg-[var(--oa-surface-2)]");
+    expect(button.className).not.toContain("dark:bg-input/30");
+    expect(button.className).not.toContain("dark:hover:bg-input/50");
+  });
 });

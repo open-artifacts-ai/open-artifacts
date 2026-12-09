@@ -256,6 +256,40 @@ describe("routes (#475)", () => {
   const code = async (r: Response) =>
     ((await r.json()) as { error: { code: string } }).error.code;
 
+  it("only an owner can make another active member an owner", async () => {
+    const target = await mk("co-owner", "member");
+    const promote = (cookie: string) =>
+      call(R.member(target.userId), cookie, "PATCH", { role: "owner" });
+    expect((await promote(admin.cookie)).status).toBe(403);
+    expect((await rowOf(target.userId))?.role).toBe("member");
+    expect((await promote(owner.cookie)).status).toBe(200);
+    const promoted = await rowOf(target.userId);
+    if (!promoted) throw new Error("Missing promoted member");
+    expect(promoted.role).toBe("owner");
+    expect((await rowOf(owner.userId))?.role).toBe("owner");
+    const freshCookie = `${sessionCookieName(env)}=${await signSession(env, target.userId, Date.now(), { provider: "access", epoch: promoted.e })}`;
+    const managed = await mk("managed", "admin");
+    expect(
+      (
+        await call(R.member(managed.userId), freshCookie, "PATCH", {
+          role: "member",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await call(R.loginSeatLimit, freshCookie, "PUT", { seatLimit: 21 }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await call(R.member(target.userId), owner.cookie, "PATCH", {
+          role: "admin",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await rowOf(target.userId))?.role).toBe("admin");
+  });
+
   it("PATCH and DELETE R.member on an admin: 403 owner_only for an admin, allowed for the owner", async () => {
     const t = await mk("oo-route", "admin");
     const patch = await call(R.member(t.userId), admin.cookie, "PATCH", {

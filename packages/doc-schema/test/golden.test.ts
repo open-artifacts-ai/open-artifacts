@@ -56,9 +56,15 @@ describe("golden round trip", () => {
         return true;
       });
     }
-    const allNodes = Object.keys(docSchema.nodes).filter((n) => n !== "doc");
+    // Smart chips and tracked suggestion marks live in Yjs CRDT, not Markdown source syntax (#4142).
+    const allNodes = Object.keys(docSchema.nodes).filter(
+      (n) => n !== "doc" && n !== "smartChip",
+    );
+    const markdownMarks = Object.keys(docSchema.marks).filter(
+      (m) => m !== "suggestionInsert" && m !== "suggestionDelete",
+    );
     expect([...nodes].sort()).toEqual(allNodes.sort());
-    expect([...marks].sort()).toEqual(Object.keys(docSchema.marks).sort());
+    expect([...marks].sort()).toEqual(markdownMarks.sort());
     expect([...attrs].sort()).toEqual(
       [
         "checked:false",

@@ -23,6 +23,7 @@ import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
+import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
@@ -103,6 +104,7 @@ async function rosterEntry(
       : await agentKey(artifactId, userId, address),
     name: `${role?.name ?? a?.role ?? session}${owner ? ` (${owner})` : ""}`,
     ...(a?.role && !a.privateSessionName ? { session } : {}),
+    ...(role ? { vacant: false } : {}),
     ...sessionFor(a, mine),
     owner,
     userId,
@@ -270,6 +272,15 @@ export async function viewerAgents(
     // session name; once its holder is not live (away, disconnected, or
     // purged), it leaves the @ picker instead of reappearing as Away.
     if (role.autoName && holder?.state !== "live") continue;
+    const isVacant = !holder && role.vacant && !role.awayHolder;
+    const awayProduct =
+      !holder && !isVacant && role.awayKind
+        ? productOf(role.awayKind)
+        : undefined;
+    const awayAppKind =
+      !holder && !isVacant && !awayProduct
+        ? appKindOf(role.awayKind)
+        : undefined;
     unrepresentedRoles.push({
       key: await roleKey(artifactId, viewerId, role.namespace, role.id),
       name: role.name,
@@ -280,8 +291,24 @@ export async function viewerAgents(
         ? {
             ...sessionOf(holder, true),
             ...(holder.privateSessionName ? {} : { session: holder.name }),
+            vacant: false,
           }
-        : { ...UNKNOWN, state: "away" as const }),
+        : isVacant
+          ? { ...UNKNOWN, state: "away" as const, vacant: true }
+          : {
+              ...UNKNOWN,
+              state: "away" as const,
+              vacant: false,
+              ...(role.awaySince ? { lastActiveAt: role.awaySince } : {}),
+              ...(role.awayMachine
+                ? { machine: shortMachine(role.awayMachine) }
+                : {}),
+              ...(awayProduct ? { product: awayProduct } : {}),
+              ...(awayAppKind ? { appKind: awayAppKind } : {}),
+              ...(!role.privateSessionName && role.holderName
+                ? { session: role.holderName }
+                : {}),
+            }),
     });
   }
   return { addresses, sessions, unrepresentedRoles, known: view.read };
@@ -459,16 +486,19 @@ const WHAT: Record<CommentNoticeKind, string> = {
   thread_reply: "someone replied in a comment thread you're in",
 };
 
-/** What a notice text can be about: a comment notice kind, or `answered` (an ask got its answer). */
-export type CommentTextKind = CommentNoticeKind | "answered";
+/** Comment notices and updates on an ask the receiving agent posted. */
+export type CommentTextKind = CommentNoticeKind | "answered" | "weighed_in";
 
 const WHAT_TEXT: Record<CommentTextKind, string> = {
   ...WHAT,
+  weighed_in:
+    "someone weighed in on your question. The ask still needs a decision",
   answered: "a question you asked on an artifact has an answer",
 };
 
 /** What the "your user" tier says it is, per kind (#1797). */
 const WHAT_YOURS: Record<CommentTextKind, string> = {
+  weighed_in: "weighed in on your question. The ask still needs a decision",
   ask: "asked you a question",
   mention: "mentioned you in a comment on an artifact",
   answered: "answered your question",
@@ -648,13 +678,13 @@ export async function notifyAgent(
 export const ANSWER_WINDOW_MS = 10_000;
 
 /**
- * `ask_answered` (#1535): a person answered the ask at (`threadId`,
+ * A decision or weigh-in on the ask at (`threadId`,
  * `commentId`). It goes only to the agent that posted the ask (`asker`, its
  * bus address; #2224), never to followers or the member's other agents. A
  * person-authored ask, or an agent with no bus address, gets nothing. The member is
  * re-checked at send time as the follows fan-out does (a lapsed one loses
  * their follows on the artifact and hears nothing). The coalesce key is one
- * per ask comment (a thread can hold two asks). A notice is sent after
+ * per ask comment (a thread can hold two asks). A decision notice is sent after
  * ANSWER_WINDOW_MS (#1752), so answers changed within it, for a live or an
  * offline agent, leave one waiting notice that the newer answer replaces (and
  * restarts the window). The caller skips an answer whose
@@ -664,7 +694,7 @@ export const ANSWER_WINDOW_MS = 10_000;
  * (commentsAnswer), and the send goes to one address, so it reads no follow
  * rows. Text is fixed, with no question, option or name. Never throws.
  */
-export async function notifyAnswered(
+export async function notifyAskPick(
   env: Env,
   artifactId: string,
   version: number,
@@ -681,25 +711,43 @@ export async function notifyAnswered(
   ownWords?: string,
   workChoice = false,
   pictureSummary?: string,
-  signedOff = false,
+  outcome: "answered" | "signed_off" | "weighed_in" = "answered",
+  /** #3797: when the decision was made (the answer's `at`). With it, a decision notice is recorded and its delivery read back on the ask. */
+  decidedAt?: string,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
   if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
   const scope = newDeliveryScope();
+  const kind = outcome === "weighed_in" ? "weighed_in" : "answered";
   const deadline = Date.now() + budgetMs;
   for (const [i, to] of targets.entries()) {
     if (Date.now() > deadline) {
       logInfo("fanout_out_of_time", {
-        kind: "answered",
+        kind,
         artifactId,
         skipped: targets.length - i,
       });
       break;
     }
+    // #3797: this decision's notice starts queued; the hub's ack settles it.
+    const answerKey =
+      kind === "answered" && decidedAt !== undefined
+        ? `answer@${decidedAt}`
+        : undefined;
+    if (answerKey)
+      try {
+        const current = await runtimeStub(env, artifactId).commentsAnswerNotice(
+          { commentId, threadId, key: answerKey },
+        );
+        // A newer decision exists: this older notice must not replace its waiting one.
+        if (!current) continue;
+      } catch (e) {
+        logInfo("answer_notice_record_failed", { artifactId, err: String(e) });
+      }
     const n: BusNotice = {
       id: newId(),
-      kind: "ask_answered",
+      kind: kind === "answered" ? "ask_answered" : "ask_weighed_in",
       from: NOTICE_SENDER,
       artifactId,
       version,
@@ -713,7 +761,7 @@ export async function notifyAnswered(
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
       text:
         commentNoticeText(
-          "answered",
+          kind,
           version,
           url,
           { threadId, commentId, artifactId },
@@ -723,16 +771,34 @@ export async function notifyAnswered(
           workChoice,
           pictureSummary,
         ) +
-        (signedOff
+        (outcome === "signed_off"
           ? " Everyone is Ready. This sign-off records readiness only."
           : ""),
+      // Replace any held weigh-in with the decision. Agent removal also withdraws this key.
       coalesceKey: `${artifactId}:${commentId}:answered`,
-      notBefore: Date.now() + ANSWER_WINDOW_MS,
+      ...(kind === "answered"
+        ? { notBefore: Date.now() + ANSWER_WINDOW_MS }
+        : {}),
       threadId,
       commentId,
+      ...(answerKey
+        ? { target: { kind: "answer" as const, key: answerKey } }
+        : {}),
     };
     const out = await deliverNotice(env, askerId, n, scope);
-    logInfo("comment_notice", { artifactId, kind: "answered", outcome: out });
+    logInfo("comment_notice", { artifactId, kind, outcome: out });
+    // A notice that found no session never arrives: nothing is claimed.
+    if (answerKey && out === "dropped")
+      try {
+        await runtimeStub(env, artifactId).commentsTargetSettle({
+          commentId,
+          kind: "answer",
+          key: answerKey,
+          state: "gone",
+        });
+      } catch {
+        // the row stays queued, which the view never shows
+      }
   }
 }
 
@@ -785,6 +851,7 @@ export async function notifyAskPassed(
   askerId: string,
   asker: AskerAddress | null,
   userId: string,
+  moveCount: number,
 ) {
   await sendAskUpdate(
     env,
@@ -797,8 +864,8 @@ export async function notifyAskPassed(
     {
       kind: "ask_passed",
       userId,
-      text: `The decider changed. Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
-      coalesceKey: `${artifactId}:${commentId}:passed`,
+      text: `The decider changed (handoff ${moveCount}). Read the current decider with list_comments ${JSON.stringify({ id: artifactId, threadId, commentId })}. The ask still needs a decision.`,
+      coalesceKey: `${artifactId}:${commentId}:passed:${moveCount}`,
     },
   );
 }

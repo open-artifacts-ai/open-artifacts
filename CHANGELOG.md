@@ -1,5 +1,986 @@
 # Changelog
 
+## [0.398.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.0...v0.398.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **inline-edit:** prevent live auto-update reload race on own saves ([#4202](https://github.com/open-artifacts-ai/open-artifacts/issues/4202)) ([#4205](https://github.com/open-artifacts-ai/open-artifacts/issues/4205)) ([69738f9](https://github.com/open-artifacts-ai/open-artifacts/commit/69738f96b6bef814007ada2c2a4368917c45aa66))
+
+## [0.398.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.1...v0.398.0) (2026-12-09)
+
+
+### Features
+
+* **library:** drag-and-drop artifacts onto folders + custom right-click context menu ([#4194](https://github.com/open-artifacts-ai/open-artifacts/issues/4194)) ([#4200](https://github.com/open-artifacts-ai/open-artifacts/issues/4200)) ([77201c2](https://github.com/open-artifacts-ai/open-artifacts/commit/77201c2df3f09e24920e1c8891bce7bdc03735f0))
+
+## [0.397.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.0...v0.397.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **llms:** rewrite top-of-file chat-app guard and plain-language guidance ([#4204](https://github.com/open-artifacts-ai/open-artifacts/issues/4204)) ([5476b29](https://github.com/open-artifacts-ai/open-artifacts/commit/5476b29d7a3e7a237acac92bb1aabc75e7b02930))
+
+## [0.397.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.396.0...v0.397.0) (2026-12-09)
+
+
+### Features
+
+* **dashboard:** instant optimistic updates for Ask card choices ([#4190](https://github.com/open-artifacts-ai/open-artifacts/issues/4190)) ([#4192](https://github.com/open-artifacts-ai/open-artifacts/issues/4192)) ([daab769](https://github.com/open-artifacts-ai/open-artifacts/commit/daab7690f8f8479a77d87b4a93d00ed7cf4171cd))
+
+## [0.396.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.2...v0.396.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** folder-scoped search bar with removable in:&lt;Folder&gt; chip ([#4198](https://github.com/open-artifacts-ai/open-artifacts/issues/4198)) ([#4199](https://github.com/open-artifacts-ai/open-artifacts/issues/4199)) ([26619c1](https://github.com/open-artifacts-ai/open-artifacts/commit/26619c1dc35999beccfd5526300b94666e49fb4d))
+
+## [0.395.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.1...v0.395.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **folders:** match Library compact subfolder chips and fold Select inline in Folder View ([#4195](https://github.com/open-artifacts-ai/open-artifacts/issues/4195)) ([217734d](https://github.com/open-artifacts-ai/open-artifacts/commit/217734de21983ec82ab0d9e84e58be98b691a8d4))
+
+## [0.395.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.0...v0.395.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **router:** prevent 404 flash on /f/:folderId and flag-gated routes while /me loads ([#4191](https://github.com/open-artifacts-ai/open-artifacts/issues/4191)) ([ace2243](https://github.com/open-artifacts-ai/open-artifacts/commit/ace224379b27aa14a4cc697f310044c328d1515d))
+
+## [0.395.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.394.0...v0.395.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** lazy-loaded CodeMirror 6 Edit Source escape hatch & sandboxed preview ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 4) ([#4187](https://github.com/open-artifacts-ai/open-artifacts/issues/4187)) ([9dfa484](https://github.com/open-artifacts-ai/open-artifacts/commit/9dfa4840bc7c468444352b13276e77c5d4a44422))
+
+## [0.394.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.393.0...v0.394.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** real-time multi-editor sync room & live presence behind artifacts.inline_edit ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 3) ([#4178](https://github.com/open-artifacts-ai/open-artifacts/issues/4178)) ([a0cfbfc](https://github.com/open-artifacts-ai/open-artifacts/commit/a0cfbfcd496ed3d6889dfcb3e573003ca43fb504))
+
+## [0.393.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.1...v0.393.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** default folder view to preview grid and add Grid/List view picker ([#4182](https://github.com/open-artifacts-ai/open-artifacts/issues/4182)) ([c9e37f6](https://github.com/open-artifacts-ai/open-artifacts/commit/c9e37f65d4d71085bb95e05d9aeed63aa54eb624))
+
+## [0.392.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.0...v0.392.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **comments:** remove stale in-thread working indicator until harness hooks land ([#4181](https://github.com/open-artifacts-ai/open-artifacts/issues/4181)) ([ba510bc](https://github.com/open-artifacts-ai/open-artifacts/commit/ba510bc76b14c4b824f3177d2545938f65e16402))
+
+## [0.392.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.391.0...v0.392.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** agent edit_doc({ suggest: true }) server & MCP support behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 4) ([#4175](https://github.com/open-artifacts-ai/open-artifacts/issues/4175)) ([fad69c8](https://github.com/open-artifacts-ai/open-artifacts/commit/fad69c8927024d0554976e0e4ab52213610bddbd))
+
+## [0.391.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.390.0...v0.391.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** Saved Filters management, Bulk Triage UI & keyboard shortcuts ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3B) ([#4173](https://github.com/open-artifacts-ai/open-artifacts/issues/4173)) ([439efed](https://github.com/open-artifacts-ai/open-artifacts/commit/439efed9ea943c545f134357aa6886b7a768e56a))
+
+## [0.390.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.389.0...v0.390.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** direct in-place HTML & Markdown editing behind artifacts.inline_edit ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 2) ([#4170](https://github.com/open-artifacts-ai/open-artifacts/issues/4170)) ([b9f69d0](https://github.com/open-artifacts-ai/open-artifacts/commit/b9f69d0aa050aea99dc7da744af0589ed9bdd70f))
+
+## [0.389.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.388.0...v0.389.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** grouped in-doc @-mentions & smart chips behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142) Slice 3) ([#4167](https://github.com/open-artifacts-ai/open-artifacts/issues/4167)) ([b2908e1](https://github.com/open-artifacts-ai/open-artifacts/commit/b2908e1cf40724f5487188c5540a1aa21804bd7b))
+
+## [0.388.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.387.0...v0.388.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add D1 saved filters CRUD and bulk triage API behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 2) ([#4169](https://github.com/open-artifacts-ai/open-artifacts/issues/4169)) ([8471efa](https://github.com/open-artifacts-ai/open-artifacts/commit/8471efa4e32842f72ce4543fce741979e5491363))
+
+## [0.387.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.386.0...v0.387.0) (2026-12-09)
+
+
+### Features
+
+* **library:** simplify header to 1 compact row, single Filter popover, unified Agent picker & Upload dropzone ([#4163](https://github.com/open-artifacts-ai/open-artifacts/issues/4163)) ([#4165](https://github.com/open-artifacts-ai/open-artifacts/issues/4165)) ([5ebc392](https://github.com/open-artifacts-ai/open-artifacts/commit/5ebc392cf84664ade21e4d3249d8212188c6fad5))
+
+## [0.386.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.385.0...v0.386.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add Searchable Inbox UI behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3A) ([#4162](https://github.com/open-artifacts-ai/open-artifacts/issues/4162)) ([05f0628](https://github.com/open-artifacts-ai/open-artifacts/commit/05f06281ef6371ba4ba305100de1438e76682dc2))
+
+## [0.385.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.384.0...v0.385.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** surgical HTML/Markdown patch engine & session-coalesced versioning ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 1) ([#4155](https://github.com/open-artifacts-ai/open-artifacts/issues/4155)) ([1b56487](https://github.com/open-artifacts-ai/open-artifacts/commit/1b56487c5406977848b10cc93674d84aba561a99))
+
+## [0.384.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.1...v0.384.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** add floating bottom bar and comment-backed Ask Agent behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142)) ([#4159](https://github.com/open-artifacts-ai/open-artifacts/issues/4159)) ([f256a8f](https://github.com/open-artifacts-ai/open-artifacts/commit/f256a8faaf6e4199cb9b4b873f302148f0f04d3a))
+
+## [0.383.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.0...v0.383.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **recall:** tune RECALL_MIN_SCORE to 0.65 from staging measurements ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#4158](https://github.com/open-artifacts-ai/open-artifacts/issues/4158)) ([0451d83](https://github.com/open-artifacts-ai/open-artifacts/commit/0451d839bacfba2ec5a83956f352f1a794e594be))
+
+## [0.383.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.1...v0.383.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add GitHub-style inbox query parser and ACL-scoped search/facets API behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145)) ([#4152](https://github.com/open-artifacts-ai/open-artifacts/issues/4152)) ([c9536b9](https://github.com/open-artifacts-ai/open-artifacts/commit/c9536b98e3c31dd2d769cc506102446dccb9a47b))
+
+## [0.382.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.382.0...v0.382.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **staging:** switch staging cron trigger to 2-minute RECOVERY_CRON ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#4154](https://github.com/open-artifacts-ai/open-artifacts/issues/4154)) ([cd09352](https://github.com/open-artifacts-ai/open-artifacts/commit/cd09352cdcb71f6b08a578420a61ab285a0bb9db))
+
+## [0.382.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.381.1...v0.382.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** add Yjs Suggesting mode, suggestion cards, and Commenter ACL behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142)) ([#4150](https://github.com/open-artifacts-ai/open-artifacts/issues/4150)) ([a774fd7](https://github.com/open-artifacts-ai/open-artifacts/commit/a774fd75cef25efb5646ee26a00799d36f172e7c))
+
+## [0.381.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.381.0...v0.381.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **e2e:** eliminate Vite proxy reload race in folders-ui spec ([#4148](https://github.com/open-artifacts-ai/open-artifacts/issues/4148)) ([4e5b2f0](https://github.com/open-artifacts-ai/open-artifacts/commit/4e5b2f0f150276de44a3ef65b5813f663f71a2c7))
+
+## [0.381.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.380.1...v0.381.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** add MCP move_artifact_folder with access preview and Ask-card confirmation ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#4133](https://github.com/open-artifacts-ai/open-artifacts/issues/4133)) ([48392b9](https://github.com/open-artifacts-ai/open-artifacts/commit/48392b9d09747452a4f457a67cac5b52e7eb9da1))
+
+## [0.380.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.380.0...v0.380.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **docs:** make selection Comment pill opaque in dark mode and hide Saving/Saved indicator ([#4139](https://github.com/open-artifacts-ai/open-artifacts/issues/4139)) ([#4140](https://github.com/open-artifacts-ai/open-artifacts/issues/4140)) ([c631658](https://github.com/open-artifacts-ai/open-artifacts/commit/c63165897a9b58d5fb49afcbb16bb644f03ac386))
+* **library:** remove persistent agent docs hint line under Library tabs ([#4144](https://github.com/open-artifacts-ai/open-artifacts/issues/4144)) ([#4146](https://github.com/open-artifacts-ai/open-artifacts/issues/4146)) ([6450fb9](https://github.com/open-artifacts-ai/open-artifacts/commit/6450fb91a205eec116bcd58a40772482c8682482))
+
+## [0.380.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.2...v0.380.0) (2026-12-09)
+
+
+### Features
+
+* **slides:** add native decks and two-window presentation ([#3526](https://github.com/open-artifacts-ai/open-artifacts/issues/3526)) ([ea13ba0](https://github.com/open-artifacts-ai/open-artifacts/commit/ea13ba0ac77d07da44b0e22e6626d754e8b05106))
+
+## [0.379.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.1...v0.379.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dashboard:** keep Ask context text size consistent when toggling More ([#4136](https://github.com/open-artifacts-ai/open-artifacts/issues/4136)) ([d279d08](https://github.com/open-artifacts-ai/open-artifacts/commit/d279d08506e2f6825ddf6fe10cdaa8905165aeb6))
+
+## [0.379.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.379.0...v0.379.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **dashboard:** align Ask cards v2 with one-click commit and clean option borders ([#4132](https://github.com/open-artifacts-ai/open-artifacts/issues/4132)) ([82cdbbf](https://github.com/open-artifacts-ai/open-artifacts/commit/82cdbbfbf1be0829a3c69740d34fda684f6fa1aa))
+
+## [0.379.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.378.0...v0.379.0) (2026-12-09)
+
+
+### Features
+
+* **esigning:** derive Ed25519 key from instance secret with persistent public JWKS ([#4131](https://github.com/open-artifacts-ai/open-artifacts/issues/4131)) ([2052996](https://github.com/open-artifacts-ai/open-artifacts/commit/2052996b2656f3c8a6565da83415d23cae41c75a))
+
+## [0.378.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.377.1...v0.378.0) (2026-12-09)
+
+
+### Features
+
+* **staging:** bind the recall index and Workers AI on staging ([#3885](https://github.com/open-artifacts-ai/open-artifacts/issues/3885)) ([#3886](https://github.com/open-artifacts-ai/open-artifacts/issues/3886)) ([a573689](https://github.com/open-artifacts-ai/open-artifacts/commit/a57368908b61310f8c554ebc7c4ddb4bf6a08d23))
+
+## [0.377.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.377.0...v0.377.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **e2e:** intercept mock iframe host in selection-clears spec to eliminate DNS flake ([#4127](https://github.com/open-artifacts-ai/open-artifacts/issues/4127)) ([5fe4390](https://github.com/open-artifacts-ai/open-artifacts/commit/5fe43906ec1db9143c07f93a0e7d1912749f6ced))
+
+## [0.377.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.376.0...v0.377.0) (2026-12-09)
+
+
+### Features
+
+* **ops:** safe main checkout fast-forward sync and doctor drift check ([#3783](https://github.com/open-artifacts-ai/open-artifacts/issues/3783)) ([#4125](https://github.com/open-artifacts-ai/open-artifacts/issues/4125)) ([15e631e](https://github.com/open-artifacts-ai/open-artifacts/commit/15e631e50acbf90748c255b1645a806d86851b3c))
+
+
+### Bug Fixes
+
+* **auth:** revoke sessions server-side on logout and enable 30-day rolling sessions ([#3874](https://github.com/open-artifacts-ai/open-artifacts/issues/3874), [#3926](https://github.com/open-artifacts-ai/open-artifacts/issues/3926)) ([#4113](https://github.com/open-artifacts-ai/open-artifacts/issues/4113)) ([2ecc7ed](https://github.com/open-artifacts-ai/open-artifacts/commit/2ecc7edac3eaac88ebcf042b4ef4aa2aa830754b))
+
+## [0.376.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.6...v0.376.0) (2026-12-09)
+
+
+### Features
+
+* **bus:** add T3 Code harness support with t3_thread_send wakeup ([#4110](https://github.com/open-artifacts-ai/open-artifacts/issues/4110)) ([#4118](https://github.com/open-artifacts-ai/open-artifacts/issues/4118)) ([1e7d30e](https://github.com/open-artifacts-ai/open-artifacts/commit/1e7d30ef33c4473c6432f42dd426594914e4376c))
+
+## [0.375.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.5...v0.375.6) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chat:** remove unmocked reply quotes, floating button overlap, and blank sender line ([#3833](https://github.com/open-artifacts-ai/open-artifacts/issues/3833)) ([#4123](https://github.com/open-artifacts-ai/open-artifacts/issues/4123)) ([732b351](https://github.com/open-artifacts-ai/open-artifacts/commit/732b351de63a7a198654a718757d09610963efc5))
+
+## [0.375.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.4...v0.375.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* **dashboard:** align Ask cards with approved design of record ([#3794](https://github.com/open-artifacts-ai/open-artifacts/issues/3794)-[#3804](https://github.com/open-artifacts-ai/open-artifacts/issues/3804)) ([#4116](https://github.com/open-artifacts-ai/open-artifacts/issues/4116)) ([3a8bd98](https://github.com/open-artifacts-ai/open-artifacts/commit/3a8bd98296fa987a7317f12e26f12b8ab48cce13))
+
+## [0.375.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.3...v0.375.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **dashboard:** match approved search filters mock for active chips, Sort, and multi-select Type ([#3805](https://github.com/open-artifacts-ai/open-artifacts/issues/3805)) ([#4111](https://github.com/open-artifacts-ai/open-artifacts/issues/4111)) ([b522554](https://github.com/open-artifacts-ai/open-artifacts/commit/b5225548e12f589e312af25289dddbcb118d8b2a))
+
+## [0.375.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.2...v0.375.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **auth:** close multi-provider OAuth linking security gaps ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#4114](https://github.com/open-artifacts-ai/open-artifacts/issues/4114)) ([97547fe](https://github.com/open-artifacts-ai/open-artifacts/commit/97547fee3578457ff6252ab8258d20026611c6fd))
+
+## [0.375.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.1...v0.375.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** trigger flaky-tracker only on reruns and run incremental daily reconcile ([#4115](https://github.com/open-artifacts-ai/open-artifacts/issues/4115)) ([4fff381](https://github.com/open-artifacts-ai/open-artifacts/commit/4fff381287eca2d1021f805869d720220a8bde01))
+
+## [0.375.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.0...v0.375.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **test:** eliminate handover race in role-holder-face e2e ([#4072](https://github.com/open-artifacts-ai/open-artifacts/issues/4072)) ([#4112](https://github.com/open-artifacts-ai/open-artifacts/issues/4112)) ([85dfa0a](https://github.com/open-artifacts-ai/open-artifacts/commit/85dfa0abc9c4689026ccb988f8bac24a97994ccb))
+
+## [0.375.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.374.0...v0.375.0) (2026-12-08)
+
+
+### Features
+
+* **bus:** wire all enrolled instances through oa-bus mcp-artifacts ([#4107](https://github.com/open-artifacts-ai/open-artifacts/issues/4107)) ([#4108](https://github.com/open-artifacts-ai/open-artifacts/issues/4108)) ([4577457](https://github.com/open-artifacts-ai/open-artifacts/commit/45774571313a3ee2ac08e653a7b1415e9f8ced9a))
+
+## [0.374.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.373.0...v0.374.0) (2026-12-08)
+
+
+### Features
+
+* **bus:** wire all supported harnesses onto oa-bus mcp-artifacts proxy ([#4104](https://github.com/open-artifacts-ai/open-artifacts/issues/4104)) ([#4105](https://github.com/open-artifacts-ai/open-artifacts/issues/4105)) ([dce051b](https://github.com/open-artifacts-ai/open-artifacts/commit/dce051bf07ec767e4ea4c63a346f2c4c852afa3f))
+
+## [0.373.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.3...v0.373.0) (2026-12-07)
+
+
+### Features
+
+* **streams:** bind STREAM_HUB after v0.372.3 unbound v6 bridge ([#4016](https://github.com/open-artifacts-ai/open-artifacts/issues/4016)) ([#4102](https://github.com/open-artifacts-ai/open-artifacts/issues/4102)) ([f44d7a0](https://github.com/open-artifacts-ai/open-artifacts/commit/f44d7a035bfba331076fa808994ee802378c045d))
+
+## [0.372.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.2...v0.372.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **streams:** ship StreamHub v6 migration unbound first for [#1315](https://github.com/open-artifacts-ai/open-artifacts/issues/1315) two-step rollout ([#4101](https://github.com/open-artifacts-ai/open-artifacts/issues/4101)) ([6be7505](https://github.com/open-artifacts-ai/open-artifacts/commit/6be750546edb3e277e2f78325edce7bd59db82e8))
+* **viewer:** forward wheel scroll and eliminate lag on placed ask cards ([#4096](https://github.com/open-artifacts-ai/open-artifacts/issues/4096)) ([#4098](https://github.com/open-artifacts-ai/open-artifacts/issues/4098)) ([983b8d1](https://github.com/open-artifacts-ai/open-artifacts/commit/983b8d14e78f81c1ea1a196d8f9633556220c2c5))
+
+## [0.372.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.1...v0.372.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **security:** add CSP and baseline security headers to landing and app shell ([#4094](https://github.com/open-artifacts-ai/open-artifacts/issues/4094)) ([#4095](https://github.com/open-artifacts-ai/open-artifacts/issues/4095)) ([edcd267](https://github.com/open-artifacts-ai/open-artifacts/commit/edcd26714f83a1862c594aa6abbf0139d0b35851))
+
+## [0.372.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.372.0...v0.372.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **github:** fence deferred App verification against newer state ([#3651](https://github.com/open-artifacts-ai/open-artifacts/issues/3651)) ([a88bfd5](https://github.com/open-artifacts-ai/open-artifacts/commit/a88bfd5ebccfa20f6d852250be6a0b4bfad1c8b1))
+
+## [0.372.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.371.0...v0.372.0) (2026-12-07)
+
+
+### Features
+
+* **esigning:** Slice 3 MCP tools, confirm ask-card gate, and completion PDFs (Refs [#4005](https://github.com/open-artifacts-ai/open-artifacts/issues/4005)) ([#4092](https://github.com/open-artifacts-ai/open-artifacts/issues/4092)) ([5eb047c](https://github.com/open-artifacts-ai/open-artifacts/commit/5eb047cfbfa1722ae813cf812e34c7b462f69543))
+
+## [0.371.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.370.0...v0.371.0) (2026-12-07)
+
+
+### Features
+
+* **viewer:** auto-injected clean print CSS + download_pdf MCP tool ([#3996](https://github.com/open-artifacts-ai/open-artifacts/issues/3996)) ([#4011](https://github.com/open-artifacts-ai/open-artifacts/issues/4011)) ([416f4a4](https://github.com/open-artifacts-ai/open-artifacts/commit/416f4a4fabf8b148bbc4ddb68aa5975dda8aa017))
+
+## [0.370.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.369.0...v0.370.0) (2026-12-07)
+
+
+### Features
+
+* **comments:** emoji reactions and react_to_comment MCP tool (Slice 2A) ([#4026](https://github.com/open-artifacts-ai/open-artifacts/issues/4026)) ([f577e7c](https://github.com/open-artifacts-ai/open-artifacts/commit/f577e7ccc5133c91fc9e864c9c89dd2b7d37c60e))
+
+## [0.369.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.5...v0.369.0) (2026-12-07)
+
+
+### Features
+
+* **streams:** StreamHub DO, oa.stream/streamAction SDK, and stream_health MCP tool (Slice 1) ([#4016](https://github.com/open-artifacts-ai/open-artifacts/issues/4016)) ([9faf7e5](https://github.com/open-artifacts-ai/open-artifacts/commit/9faf7e5e7786252d77bcc0ae4fe27071c8747506))
+
+## [0.368.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.4...v0.368.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** show the session behind a role in holder rows and pickers ([#4064](https://github.com/open-artifacts-ai/open-artifacts/issues/4064)) ([75a499e](https://github.com/open-artifacts-ai/open-artifacts/commit/75a499e4f26a07786db2a2488a11d6ea1521e279))
+
+## [0.368.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.3...v0.368.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **decisions:** avoid duplicating own-words answers as typed comments ([#4035](https://github.com/open-artifacts-ai/open-artifacts/issues/4035)) ([61a669b](https://github.com/open-artifacts-ai/open-artifacts/commit/61a669b00d0f6be5e72c9352c293e6698f686942))
+
+## [0.368.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.2...v0.368.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus-adapter-pi:** verify macOS proxy executable via lsof txt for Pi and omp ([#4081](https://github.com/open-artifacts-ai/open-artifacts/issues/4081)) ([8a1af54](https://github.com/open-artifacts-ai/open-artifacts/commit/8a1af54b9a240cf65e76ce39e32e7293054e5c1f))
+
+## [0.368.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.1...v0.368.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus-daemon:** verify macOS FreeHand persistent Unix listeners via lsof PCB + netstat ([#4079](https://github.com/open-artifacts-ai/open-artifacts/issues/4079)) ([b04f0db](https://github.com/open-artifacts-ai/open-artifacts/commit/b04f0db8c0cae53b7284f7bf1219b442151b3c41))
+
+## [0.368.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.368.0...v0.368.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **decisions:** bound Decisions keyword search cost per request ([#3812](https://github.com/open-artifacts-ai/open-artifacts/issues/3812)) ([#4062](https://github.com/open-artifacts-ai/open-artifacts/issues/4062)) ([c8e7ad3](https://github.com/open-artifacts-ai/open-artifacts/commit/c8e7ad30d4f6b406338ae0f7048f3e3469606939))
+
+## [0.368.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.367.1...v0.368.0) (2026-12-07)
+
+
+### Features
+
+* **server:** optional slugged artifact URLs /@handle/slug ([#3997](https://github.com/open-artifacts-ai/open-artifacts/issues/3997) Slice 2) ([#4020](https://github.com/open-artifacts-ai/open-artifacts/issues/4020)) ([f8fc00a](https://github.com/open-artifacts-ai/open-artifacts/commit/f8fc00a380d8bc050c09e86347793fed93471ced))
+
+## [0.367.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.367.0...v0.367.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** keep the bus name when a pane starts a new chat ([#4068](https://github.com/open-artifacts-ai/open-artifacts/issues/4068)) ([a68bf9b](https://github.com/open-artifacts-ai/open-artifacts/commit/a68bf9b2e8e39221a8c578391afe14986251018b))
+
+## [0.367.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.366.0...v0.367.0) (2026-12-07)
+
+
+### Features
+
+* **asks:** live reference chips and ask list blocks (Refs [#2456](https://github.com/open-artifacts-ai/open-artifacts/issues/2456)) ([#4074](https://github.com/open-artifacts-ai/open-artifacts/issues/4074)) ([8a13ee4](https://github.com/open-artifacts-ai/open-artifacts/commit/8a13ee472b3ef65e7637c4bf46cd32ad52644399))
+* **bus:** wire FreeHand, OpenCode, Pi, and omp into local MCP proxy (Refs [#3995](https://github.com/open-artifacts-ai/open-artifacts/issues/3995)) ([#4075](https://github.com/open-artifacts-ai/open-artifacts/issues/4075)) ([0aae64e](https://github.com/open-artifacts-ai/open-artifacts/commit/0aae64e5efffde9b6d909af24bb0ce7616e86ed0))
+
+
+### Bug Fixes
+
+* **dashboard:** name the asker once in For you rows ([#3842](https://github.com/open-artifacts-ai/open-artifacts/issues/3842)) ([#4060](https://github.com/open-artifacts-ai/open-artifacts/issues/4060)) ([ffa3c50](https://github.com/open-artifacts-ai/open-artifacts/commit/ffa3c50ccfa90cb510485d06f399c691a5f386bf))
+
+## [0.366.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.1...v0.366.0) (2026-12-07)
+
+
+### Features
+
+* **folders:** Slice 2A — SpaceSheep Stacks parity behind folders.enabled ([#4015](https://github.com/open-artifacts-ai/open-artifacts/issues/4015)) ([018be2a](https://github.com/open-artifacts-ai/open-artifacts/commit/018be2a50f6ea3d6d8d2c9cda66e4a34daf0e0f2))
+
+
+### Bug Fixes
+
+* **bus-daemon:** attest detached FreeHand persistent MCP daemon children ([#4069](https://github.com/open-artifacts-ai/open-artifacts/issues/4069)) ([c74a161](https://github.com/open-artifacts-ai/open-artifacts/commit/c74a161a00dcbfae6cd192a05568698dfafe335b))
+* **e2e:** eliminate layout and timing flakes in 3800-viewers and ask-card specs ([#4065](https://github.com/open-artifacts-ai/open-artifacts/issues/4065)) ([893ecdf](https://github.com/open-artifacts-ai/open-artifacts/commit/893ecdf6dab3320974de747bf603edc09ccc990d))
+* **server:** recheck viewer access on signed content delivery ([#3818](https://github.com/open-artifacts-ai/open-artifacts/issues/3818)) ([#4070](https://github.com/open-artifacts-ai/open-artifacts/issues/4070)) ([07c9802](https://github.com/open-artifacts-ai/open-artifacts/commit/07c98026b6e29a687fc816914aceb57ac4c88d9b))
+* **server:** recover interrupted Decisions indexing and backfill past failing pages ([#4063](https://github.com/open-artifacts-ai/open-artifacts/issues/4063)) ([ed775d1](https://github.com/open-artifacts-ai/open-artifacts/commit/ed775d1861be86611a6691b81426c3328e7f71b1))
+
+## [0.365.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.365.0...v0.365.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* remove erased users from the Decisions index ([#4061](https://github.com/open-artifacts-ai/open-artifacts/issues/4061)) ([8b755cc](https://github.com/open-artifacts-ai/open-artifacts/commit/8b755cca1a1186241791b196037e67f0bcecbc5b))
+
+## [0.365.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.5...v0.365.0) (2026-12-07)
+
+
+### Features
+
+* **asks:** placed-card answer-in-place & Decisions sidebar view (Refs [#2456](https://github.com/open-artifacts-ai/open-artifacts/issues/2456)) ([#4014](https://github.com/open-artifacts-ai/open-artifacts/issues/4014)) ([ec7af4d](https://github.com/open-artifacts-ai/open-artifacts/commit/ec7af4d6dc65b8e6f0d2604ce06b010fa8574db5))
+* **bus:** per-machine local MCP proxy for open-artifacts + --ssh multi-machine install ([#3995](https://github.com/open-artifacts-ai/open-artifacts/issues/3995)) ([#4009](https://github.com/open-artifacts-ai/open-artifacts/issues/4009)) ([ec957c1](https://github.com/open-artifacts-ai/open-artifacts/commit/ec957c106eda83935246135efc405ab891d0bfff))
+
+
+### Bug Fixes
+
+* **test:** pin distinct second holder identity in role-holder-face e2e ([#3876](https://github.com/open-artifacts-ai/open-artifacts/issues/3876)) ([#4036](https://github.com/open-artifacts-ai/open-artifacts/issues/4036)) ([6b25dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/6b25dc27399fae9805a172c14396f3dcf362c908))
+* **test:** raise server vitest hookTimeout to 30s for 76+ D1 migrations ([#4056](https://github.com/open-artifacts-ai/open-artifacts/issues/4056)) ([797da58](https://github.com/open-artifacts-ai/open-artifacts/commit/797da58bd9c2ac1bedf30fc1f304395afba42fca))
+
+## [0.364.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.4...v0.364.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* **skill:** trim core /skill.md to restore &gt;=300B headroom for all harnesses ([#3877](https://github.com/open-artifacts-ai/open-artifacts/issues/3877)) ([#4045](https://github.com/open-artifacts-ai/open-artifacts/issues/4045)) ([3c62eb4](https://github.com/open-artifacts-ai/open-artifacts/commit/3c62eb4c963e7d6865d7b461a95639b1172e486c))
+
+## [0.364.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.3...v0.364.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **comments:** match Decisions tab open rows, filters, faces, and split row to mock ([#3799](https://github.com/open-artifacts-ai/open-artifacts/issues/3799), [#3802](https://github.com/open-artifacts-ai/open-artifacts/issues/3802)) ([#4047](https://github.com/open-artifacts-ai/open-artifacts/issues/4047)) ([becfb4e](https://github.com/open-artifacts-ai/open-artifacts/commit/becfb4e2992618c6a985d865c84baa07324a535f))
+* **test:** drain tracked ctx.waitUntil promises before authz-matrix teardown ([#4029](https://github.com/open-artifacts-ai/open-artifacts/issues/4029)) ([e6753fb](https://github.com/open-artifacts-ai/open-artifacts/commit/e6753fb7d22820298fb148c307b7920ca0624b7e))
+
+## [0.364.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.2...v0.364.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **comments:** rebuild pass-it-on picker to match approved mock ([#3788](https://github.com/open-artifacts-ai/open-artifacts/issues/3788)) ([#4040](https://github.com/open-artifacts-ai/open-artifacts/issues/4040)) ([f0dd460](https://github.com/open-artifacts-ai/open-artifacts/commit/f0dd460b0b0dfe1980d717c6ce70cf0978aacf9b))
+* **viewer:** keep 'N asks for you' on the desktop toolbar ([#4019](https://github.com/open-artifacts-ai/open-artifacts/issues/4019)) ([#4030](https://github.com/open-artifacts-ai/open-artifacts/issues/4030)) ([ed8ab0c](https://github.com/open-artifacts-ai/open-artifacts/commit/ed8ab0c730d8f4084ae305554b2e2785979b91bf))
+
+## [0.364.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.1...v0.364.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **chat:** prevent picking or saving unlinked role holders in chat agent picker ([#3861](https://github.com/open-artifacts-ai/open-artifacts/issues/3861)) ([#4042](https://github.com/open-artifacts-ai/open-artifacts/issues/4042)) ([465f070](https://github.com/open-artifacts-ai/open-artifacts/commit/465f070cc1617ddf7b08f7e3506190c5226da49f))
+* **comments:** do not show 'No one called' while mention agent list is loading ([#3855](https://github.com/open-artifacts-ai/open-artifacts/issues/3855)) ([#4043](https://github.com/open-artifacts-ai/open-artifacts/issues/4043)) ([f1027f0](https://github.com/open-artifacts-ai/open-artifacts/commit/f1027f014a8da3443fc39cdd59f2a8f686dc0b19))
+
+## [0.364.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.364.0...v0.364.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **bus:** fall back to polling when fs.watch hits EMFILE or ENOSPC ([#4038](https://github.com/open-artifacts-ai/open-artifacts/issues/4038)) ([96a5782](https://github.com/open-artifacts-ai/open-artifacts/commit/96a57820a730b57c5bd1f8c3ea889db7bd798602))
+
+## [0.364.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.1...v0.364.0) (2026-12-07)
+
+
+### Features
+
+* **dashboard:** Sign-in page Microsoft/GitHub/Apple buttons & Settings toggles (Slice 3B) ([#4033](https://github.com/open-artifacts-ai/open-artifacts/issues/4033)) ([9cbc4cf](https://github.com/open-artifacts-ai/open-artifacts/commit/9cbc4cf16d3a48e0c7590356293b488689a49430))
+
+## [0.363.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.363.0...v0.363.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **test:** use non-base64url token fixtures in directory-broker tests ([#4034](https://github.com/open-artifacts-ai/open-artifacts/issues/4034)) ([cd2e0d9](https://github.com/open-artifacts-ai/open-artifacts/commit/cd2e0d9307e7aaaf74d3b060e2d221d3a7d15f04))
+
+## [0.363.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.1...v0.363.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** stable data-oa-id block-level anchor fallback (Slice 2B) ([#4028](https://github.com/open-artifacts-ai/open-artifacts/issues/4028)) ([ea1f89c](https://github.com/open-artifacts-ai/open-artifacts/commit/ea1f89c3b90692b637ec5362087ade1baa17d233))
+
+## [0.362.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.362.0...v0.362.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **chat:** open at latest message and stick to bottom on send/reply ([#4032](https://github.com/open-artifacts-ai/open-artifacts/issues/4032)) ([17bc712](https://github.com/open-artifacts-ai/open-artifacts/commit/17bc712aba296ef5a8801ae3fd6112a90c968896))
+
+## [0.362.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.361.0...v0.362.0) (2026-12-06)
+
+
+### Features
+
+* **chrome-extension:** Open Artifacts Chrome Extension (MV3) ([#4012](https://github.com/open-artifacts-ai/open-artifacts/issues/4012)) ([72edd37](https://github.com/open-artifacts-ai/open-artifacts/commit/72edd37b7b28ffbc2a8bce1400b7fa2cf0c48ff8))
+
+## [0.361.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.360.0...v0.361.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** wire the memory guard: no general tool or token route writes a memory item ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4024](https://github.com/open-artifacts-ai/open-artifacts/issues/4024)) ([0dcbfa3](https://github.com/open-artifacts-ai/open-artifacts/commit/0dcbfa32cf4c3496532329c6deb8df3a1c4ae7f6))
+
+## [0.360.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.359.0...v0.360.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Legal E-Signing host-chrome UI, sign-block parser & Certificate view (Slice 2) ([#4025](https://github.com/open-artifacts-ai/open-artifacts/issues/4025)) ([68b292e](https://github.com/open-artifacts-ai/open-artifacts/commit/68b292eed6f5e139f50552d94b69f4612e65599a))
+
+## [0.359.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.358.0...v0.359.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** agents and tokens never list or search memory items ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4023](https://github.com/open-artifacts-ai/open-artifacts/issues/4023)) ([ecb5607](https://github.com/open-artifacts-ai/open-artifacts/commit/ecb5607fb1626d53058e077267d451d0ec04a389))
+
+## [0.358.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.357.0...v0.358.0) (2026-12-06)
+
+
+### Features
+
+* **comments:** UX parity Slice 1 — live agent activity, active-tab suppression, top-3 mentions, drafts & highlight polish ([#4013](https://github.com/open-artifacts-ai/open-artifacts/issues/4013)) ([37af2ef](https://github.com/open-artifacts-ai/open-artifacts/commit/37af2efffd4228e03b625d2292dd0b9a31a19736))
+
+## [0.357.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.356.0...v0.357.0) (2026-12-06)
+
+
+### Features
+
+* **auth:** Microsoft, GitHub and Apple provider adapters and OAuth/OIDC routes ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 2) ([#4008](https://github.com/open-artifacts-ai/open-artifacts/issues/4008)) ([9938096](https://github.com/open-artifacts-ai/open-artifacts/commit/9938096ae95456d04abf61bc8838942c5c0368e7))
+* **auth:** scoped read-only API keys (Slice 1 of [#3997](https://github.com/open-artifacts-ai/open-artifacts/issues/3997)) ([#4010](https://github.com/open-artifacts-ai/open-artifacts/issues/4010)) ([6dd0040](https://github.com/open-artifacts-ai/open-artifacts/commit/6dd0040cbfa9eca0d82ca25a52d3a930df32de3d))
+
+## [0.356.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.355.0...v0.356.0) (2026-12-06)
+
+
+### Features
+
+* **dashboard:** Me -&gt; Sign-in methods UI (Slice 3A) ([#4018](https://github.com/open-artifacts-ai/open-artifacts/issues/4018)) ([c000b13](https://github.com/open-artifacts-ai/open-artifacts/commit/c000b13b06cc591c50eb06d66c30594dc66da1ab))
+
+## [0.355.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.2...v0.355.0) (2026-12-06)
+
+
+### Features
+
+* **memory:** memory store over sealed folders: load, save, forget ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#4007](https://github.com/open-artifacts-ai/open-artifacts/issues/4007)) ([1a2e189](https://github.com/open-artifacts-ai/open-artifacts/commit/1a2e18950660f46e3625c71aa02313646b64836f))
+
+## [0.354.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.1...v0.354.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **bus:** recognize Antigravity Desktop language_server host process ([#3992](https://github.com/open-artifacts-ai/open-artifacts/issues/3992)) ([e570529](https://github.com/open-artifacts-ai/open-artifacts/commit/e57052946f7ce7b18c2fb9633ede549da160d4b2))
+
+## [0.354.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.354.0...v0.354.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **viewer:** center Updated to vN chip with symmetric horizontal padding ([#4001](https://github.com/open-artifacts-ai/open-artifacts/issues/4001)) ([a519c0d](https://github.com/open-artifacts-ai/open-artifacts/commit/a519c0df182222000cca3142a573077b450c1622))
+
+## [0.354.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.1...v0.354.0) (2026-12-06)
+
+
+### Features
+
+* **bus:** add oa-bus support for FreeHand ([#3966](https://github.com/open-artifacts-ai/open-artifacts/issues/3966)) ([#3990](https://github.com/open-artifacts-ai/open-artifacts/issues/3990)) ([b3a2cfc](https://github.com/open-artifacts-ai/open-artifacts/commit/b3a2cfc4719eba14c193200f301429e8cf4ce421))
+
+## [0.353.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.353.0...v0.353.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **asks:** allow role successor to supersede or withdraw prior holder open asks (Closes [#3973](https://github.com/open-artifacts-ai/open-artifacts/issues/3973)) ([#3987](https://github.com/open-artifacts-ai/open-artifacts/issues/3987)) ([a827442](https://github.com/open-artifacts-ai/open-artifacts/commit/a8274425893ee2dc6e5d493be57d780078157850))
+
+## [0.353.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.5...v0.353.0) (2026-12-06)
+
+
+### Features
+
+* **ci:** wire optional QUONFIG_SDK_KEY secret into staging, prod deploy, and oa:setup ([#3989](https://github.com/open-artifacts-ai/open-artifacts/issues/3989)) ([8b30e67](https://github.com/open-artifacts-ai/open-artifacts/commit/8b30e675989820e9c7fe4c052011a6e88cafe0c0))
+
+## [0.352.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.4...v0.352.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* **comments:** keep Escape dismissal per @-token and render harness logos consistently on role rows ([#3985](https://github.com/open-artifacts-ai/open-artifacts/issues/3985)) ([612183a](https://github.com/open-artifacts-ai/open-artifacts/commit/612183aca9da1c7c11b6857bdbb8f1da91a6da1a))
+
+## [0.352.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.3...v0.352.4) (2026-12-05)
+
+
+### Bug Fixes
+
+* **server:** cache resolved values instead of Promises across requests ([#3978](https://github.com/open-artifacts-ai/open-artifacts/issues/3978)) ([f7034c8](https://github.com/open-artifacts-ai/open-artifacts/commit/f7034c8ffc7aa7667bf20bfefb4ef0450a83be57))
+
+## [0.352.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.2...v0.352.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* **shared:** allow additive fields on API response schemas for deploy skew ([#3981](https://github.com/open-artifacts-ai/open-artifacts/issues/3981)) ([4c481ba](https://github.com/open-artifacts-ai/open-artifacts/commit/4c481baa7e1899deb56fbf84db04a7d684cbe913))
+
+## [0.352.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.1...v0.352.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** ask card after-weigh-in line and own-answer button match the mock ([#3819](https://github.com/open-artifacts-ai/open-artifacts/issues/3819)) ([bcffba2](https://github.com/open-artifacts-ai/open-artifacts/commit/bcffba26981fb6d06d0b95b3086006ad9282dda0))
+* **skill:** tighten terse chat, Open Artifacts page-for-detail, and 140-char background rules ([#3972](https://github.com/open-artifacts-ai/open-artifacts/issues/3972)) ([c004cd7](https://github.com/open-artifacts-ai/open-artifacts/commit/c004cd705a62b288d729183902167e135d72fa13))
+
+## [0.352.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.352.0...v0.352.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** preserve caret and single trailing space after @-mention insertion (Closes [#3974](https://github.com/open-artifacts-ai/open-artifacts/issues/3974)) ([#3976](https://github.com/open-artifacts-ai/open-artifacts/issues/3976)) ([a1fce19](https://github.com/open-artifacts-ai/open-artifacts/commit/a1fce197355a192f5d24f2686145d8b8210e4e37))
+
+## [0.352.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.1...v0.352.0) (2026-12-05)
+
+
+### Features
+
+* **dashboard:** folders slice 1 UI behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 5) ([#3965](https://github.com/open-artifacts-ai/open-artifacts/issues/3965)) ([522dbd8](https://github.com/open-artifacts-ai/open-artifacts/commit/522dbd8de785f7d7d4cde2d3b273bd79138e0bd2))
+
+## [0.351.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.351.0...v0.351.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** sign-off card matches the mock, one row per person ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3820](https://github.com/open-artifacts-ai/open-artifacts/issues/3820)) ([c4712eb](https://github.com/open-artifacts-ai/open-artifacts/commit/c4712eb794f0c80406a7ae06c216dde93ada81be))
+
+## [0.351.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.2...v0.351.0) (2026-12-05)
+
+
+### Features
+
+* **server:** add bindings manifest, minimal-env test, validateHostedEnv, and makeTestIdentity ([#3968](https://github.com/open-artifacts-ai/open-artifacts/issues/3968)) ([dcb8c8f](https://github.com/open-artifacts-ai/open-artifacts/commit/dcb8c8fc0daf17a80d77afa3e50b9de4c68a7fc1))
+
+## [0.350.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.1...v0.350.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** a decided ask stays a card, as the mock ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3839](https://github.com/open-artifacts-ai/open-artifacts/issues/3839)) ([a8d4282](https://github.com/open-artifacts-ai/open-artifacts/commit/a8d4282eb182c8e9f5f407b230627c5245120d5b))
+
+## [0.350.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.350.0...v0.350.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bundle:** unify string-aware stripJsonc and reuse in check-staging-secrets ([#3962](https://github.com/open-artifacts-ai/open-artifacts/issues/3962)) ([f488d04](https://github.com/open-artifacts-ai/open-artifacts/commit/f488d0483792c9a3ed22cff0a3bd14ff2c2ca445))
+
+## [0.350.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.2...v0.350.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder sharing and same-space move with preview/confirm behind folders.enabled ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499) PR 4) ([#3958](https://github.com/open-artifacts-ai/open-artifacts/issues/3958)) ([9d5cebe](https://github.com/open-artifacts-ai/open-artifacts/commit/9d5cebebab8fe176e30be548eed57ce64ef2a6cf))
+
+## [0.349.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.1...v0.349.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** faces of the people who picked each option under its bar ([#3800](https://github.com/open-artifacts-ai/open-artifacts/issues/3800)) ([#3834](https://github.com/open-artifacts-ai/open-artifacts/issues/3834)) ([9379d0e](https://github.com/open-artifacts-ai/open-artifacts/commit/9379d0e3508e262388c626fa5778d3d0eaa566bc))
+
+## [0.349.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.349.0...v0.349.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **comments:** chosen decider card names who chose, one row ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3835](https://github.com/open-artifacts-ai/open-artifacts/issues/3835)) ([983780a](https://github.com/open-artifacts-ai/open-artifacts/commit/983780a140fbf71743caa139ea88db753a7f37a6))
+
+## [0.349.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.348.0...v0.349.0) (2026-12-05)
+
+
+### Features
+
+* **bus:** consolidated Agents view (Sessions, Roles, Projects) behind agents.consolidated_view & @ mention ordering ([#3933](https://github.com/open-artifacts-ai/open-artifacts/issues/3933) PR 2) ([#3953](https://github.com/open-artifacts-ai/open-artifacts/issues/3953)) ([3690458](https://github.com/open-artifacts-ai/open-artifacts/commit/36904583069fd36a34a0dfcc71491bf69b6116b4))
+
+## [0.348.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.347.0...v0.348.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder API and MCP tools, publish, list and search by folder ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3896](https://github.com/open-artifacts-ai/open-artifacts/issues/3896)) ([3352770](https://github.com/open-artifacts-ai/open-artifacts/commit/33527703bd2973aa4fb80e96adc06e2de7027ab3))
+
+## [0.347.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.346.0...v0.347.0) (2026-12-05)
+
+
+### Features
+
+* **bus:** on-purpose roles, one-tap confirm, move frees old role & cleared-roles migration ([#3933](https://github.com/open-artifacts-ai/open-artifacts/issues/3933) PR 1) ([#3946](https://github.com/open-artifacts-ai/open-artifacts/issues/3946)) ([3a41c85](https://github.com/open-artifacts-ai/open-artifacts/commit/3a41c85d70f361c7c0a1b28def712f6a1d9be6a4))
+
+## [0.346.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.345.0...v0.346.0) (2026-12-05)
+
+
+### Features
+
+* **flags:** adopt Quonfig edge-cached feature flags (PR 1: evaluator, /me flags, useFlag, [#3947](https://github.com/open-artifacts-ai/open-artifacts/issues/3947)) ([#3948](https://github.com/open-artifacts-ai/open-artifacts/issues/3948)) ([02880ff](https://github.com/open-artifacts-ai/open-artifacts/commit/02880ffcf876d8f06f900c017152a2591da3e980))
+
+## [0.345.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.344.0...v0.345.0) (2026-12-05)
+
+
+### Features
+
+* **comments:** mentions redesign v10 — quiet tokens, profile card, picker, and Who is notified ([#3939](https://github.com/open-artifacts-ai/open-artifacts/issues/3939)) ([#3942](https://github.com/open-artifacts-ai/open-artifacts/issues/3942)) ([1ddf258](https://github.com/open-artifacts-ai/open-artifacts/commit/1ddf258f148cf1afbed5c5f4e4181b9fe72b9e3d))
+
+## [0.344.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.2...v0.344.0) (2026-12-05)
+
+
+### Features
+
+* **folders:** folder lifecycle, sealed folders and revocation ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3883](https://github.com/open-artifacts-ai/open-artifacts/issues/3883)) ([88fba11](https://github.com/open-artifacts-ai/open-artifacts/commit/88fba111b909dcc5f3180004db78a8c5ca318855))
+
+## [0.343.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.1...v0.343.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bus:** link Claude Code chats started from VS Code ([#3924](https://github.com/open-artifacts-ai/open-artifacts/issues/3924)) ([d53a568](https://github.com/open-artifacts-ai/open-artifacts/commit/d53a568f6e3370d0843f342e45ccb43ba91dc71f))
+
+## [0.343.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.343.0...v0.343.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bus:** prune closed agents and bound sessions frame ([#3938](https://github.com/open-artifacts-ai/open-artifacts/issues/3938)) ([#3940](https://github.com/open-artifacts-ai/open-artifacts/issues/3940)) ([af7ec4c](https://github.com/open-artifacts-ai/open-artifacts/commit/af7ec4c8cd023927923e1caf4642fa9d86d97232))
+* **comments:** remove user-generated Asks; keep asks agent-only ([#3941](https://github.com/open-artifacts-ai/open-artifacts/issues/3941)) ([cec1dae](https://github.com/open-artifacts-ai/open-artifacts/commit/cec1dae68bb23918f2d5817581b84835d306584d))
+
+## [0.343.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.1...v0.343.0) (2026-12-04)
+
+
+### Features
+
+* **folders:** data model and access resolution ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3875](https://github.com/open-artifacts-ai/open-artifacts/issues/3875)) ([41af0e2](https://github.com/open-artifacts-ai/open-artifacts/commit/41af0e258306e3944abc4328011921e273fee79f))
+
+## [0.342.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.342.0...v0.342.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** tell the person when the agent has not read their message ([#3822](https://github.com/open-artifacts-ai/open-artifacts/issues/3822)) ([#3864](https://github.com/open-artifacts-ai/open-artifacts/issues/3864)) ([7b8cddd](https://github.com/open-artifacts-ai/open-artifacts/commit/7b8cdddf4ae25e53d13e74e1baea71d2353a4810))
+
+## [0.342.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.2...v0.342.0) (2026-12-04)
+
+
+### Features
+
+* **authz:** single page-reads module and names-only lint ([#1499](https://github.com/open-artifacts-ai/open-artifacts/issues/1499)) ([#3921](https://github.com/open-artifacts-ai/open-artifacts/issues/3921)) ([60c5af1](https://github.com/open-artifacts-ai/open-artifacts/commit/60c5af1df1595f3f27e5d86cebbfbf50709b38ba))
+
+## [0.341.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.1...v0.341.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** remove Record as a decision and HTML pin comments ([#3931](https://github.com/open-artifacts-ai/open-artifacts/issues/3931)) ([bf292b2](https://github.com/open-artifacts-ai/open-artifacts/commit/bf292b2f021235514f53228648caafee7afdba10))
+
+## [0.341.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.341.0...v0.341.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** chat has its own setting; comments off keeps chat and its history ([#3828](https://github.com/open-artifacts-ai/open-artifacts/issues/3828)) ([#3872](https://github.com/open-artifacts-ai/open-artifacts/issues/3872)) ([55b1178](https://github.com/open-artifacts-ai/open-artifacts/commit/55b117816467032a4c6f9626244f60fe7f567ceb))
+
+## [0.341.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.340.0...v0.341.0) (2026-12-04)
+
+
+### Features
+
+* **chat:** gate page chat behind FEATURES=page_chat ([#3910](https://github.com/open-artifacts-ai/open-artifacts/issues/3910)) ([#3913](https://github.com/open-artifacts-ai/open-artifacts/issues/3913)) ([5626dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5626dc2ad13c797a999ce327cf100f5c24b0610d))
+* **comments:** say why the asker named a decider ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3869](https://github.com/open-artifacts-ai/open-artifacts/issues/3869)) ([6b8f7f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6b8f7f3592531fde6e0b06f3b4e3bc2f9106ff29))
+
+
+### Bug Fixes
+
+* **e2e:** fix 3796-* phone sheet selectors and chat-stopped layout race ([#3916](https://github.com/open-artifacts-ai/open-artifacts/issues/3916), [#3922](https://github.com/open-artifacts-ai/open-artifacts/issues/3922)) ([#3923](https://github.com/open-artifacts-ai/open-artifacts/issues/3923)) ([1a799bd](https://github.com/open-artifacts-ai/open-artifacts/commit/1a799bd046b4def936756b287916045733c500f3))
+
+## [0.340.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.1...v0.340.0) (2026-12-04)
+
+
+### Features
+
+* **auth:** Me sign-in methods API, list and remove ([#3087](https://github.com/open-artifacts-ai/open-artifacts/issues/3087) slice 7) ([#3156](https://github.com/open-artifacts-ai/open-artifacts/issues/3156)) ([daacae1](https://github.com/open-artifacts-ai/open-artifacts/commit/daacae1f3d0fe79bfc1ae1910c9336a56ef4d87e))
+
+## [0.339.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.339.0...v0.339.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **access:** close three page-access leaks (uploads, replaced asks, listens) ([#3907](https://github.com/open-artifacts-ai/open-artifacts/issues/3907)) ([02e6bb7](https://github.com/open-artifacts-ai/open-artifacts/commit/02e6bb75eaf05dded25f716f101d8585be5477a5))
+
+## [0.339.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.4...v0.339.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** signoffAction field on sign-off asks ([#3798](https://github.com/open-artifacts-ai/open-artifacts/issues/3798)) ([#3873](https://github.com/open-artifacts-ai/open-artifacts/issues/3873)) ([0025ff6](https://github.com/open-artifacts-ai/open-artifacts/commit/0025ff60375778a442a3e5824fabc003f56ebc22))
+
+
+### Bug Fixes
+
+* **comments:** record when the asking agent was told of a decision ([#3797](https://github.com/open-artifacts-ai/open-artifacts/issues/3797)) ([#3870](https://github.com/open-artifacts-ai/open-artifacts/issues/3870)) ([0649a10](https://github.com/open-artifacts-ai/open-artifacts/commit/0649a100794e61d4ab42d71715ca363c0a673386))
+
+## [0.338.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.3...v0.338.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** no Something else row for people weighing in ([#3836](https://github.com/open-artifacts-ai/open-artifacts/issues/3836)) ([1ac4159](https://github.com/open-artifacts-ai/open-artifacts/commit/1ac415985bb12bbfd20155cb824e5ad0fafd089b))
+
+## [0.338.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.2...v0.338.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** say the agent is stopped, with its name, when it is known but not running ([#3823](https://github.com/open-artifacts-ai/open-artifacts/issues/3823)) ([#3852](https://github.com/open-artifacts-ai/open-artifacts/issues/3852)) ([aba1111](https://github.com/open-artifacts-ai/open-artifacts/commit/aba11114b3ebc85387f0c564e4471a0fe7566885))
+
+## [0.338.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.1...v0.338.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** weigh-ins sit inside their option box, no dimming ([#3794](https://github.com/open-artifacts-ai/open-artifacts/issues/3794)) ([#3837](https://github.com/open-artifacts-ai/open-artifacts/issues/3837)) ([d19a6cd](https://github.com/open-artifacts-ai/open-artifacts/commit/d19a6cd810f85ed146b1466448d7ec7baf2bfb1f))
+
+## [0.338.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.338.0...v0.338.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** messages are the mock's bubbles, own ones labelled You ([#3830](https://github.com/open-artifacts-ai/open-artifacts/issues/3830)) ([#3865](https://github.com/open-artifacts-ai/open-artifacts/issues/3865)) ([e34f397](https://github.com/open-artifacts-ai/open-artifacts/commit/e34f397706cdd0edf8e9ac9ecaa639836a996f78))
+
+## [0.338.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.337.0...v0.338.0) (2026-12-04)
+
+
+### Features
+
+* **members:** support several instance owners ([#3758](https://github.com/open-artifacts-ai/open-artifacts/issues/3758)) ([ccf34c7](https://github.com/open-artifacts-ai/open-artifacts/commit/ccf34c7a1cb40c6251ae9b14dddfd82f6ef47ce4))
+
+
+### Bug Fixes
+
+* **chat:** tell a guest and a signed-out visitor why there is no message box ([#3862](https://github.com/open-artifacts-ai/open-artifacts/issues/3862)) ([2f97683](https://github.com/open-artifacts-ai/open-artifacts/commit/2f97683b99151da70b5ccb32afd622ee82b863c6))
+* **chat:** the composer is the mock's one-line bar ([#3832](https://github.com/open-artifacts-ai/open-artifacts/issues/3832)) ([#3867](https://github.com/open-artifacts-ai/open-artifacts/issues/3867)) ([f58fdd7](https://github.com/open-artifacts-ai/open-artifacts/commit/f58fdd7d5b91d9f08d49e88aab8f39df976d794e))
+* **comments:** pictured ask options match the mock, decided card names what it folds ([#3838](https://github.com/open-artifacts-ai/open-artifacts/issues/3838)) ([6ea93f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6ea93f3977405e410487a941aa40c92719525962))
+
+## [0.337.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.2...v0.337.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** let people ask and record their own decisions ([#2381](https://github.com/open-artifacts-ai/open-artifacts/issues/2381)) ([#3784](https://github.com/open-artifacts-ai/open-artifacts/issues/3784)) ([2033dd7](https://github.com/open-artifacts-ai/open-artifacts/commit/2033dd7494d1438e1b62d457e13a230d26423c4b))
+
+## [0.336.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.1...v0.336.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** a member who cannot write is not offered the message box ([#3825](https://github.com/open-artifacts-ai/open-artifacts/issues/3825)) ([#3860](https://github.com/open-artifacts-ai/open-artifacts/issues/3860)) ([20623e5](https://github.com/open-artifacts-ai/open-artifacts/commit/20623e54e6321556305edfd88ffc0451ddad9bc1))
+
+## [0.336.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.336.0...v0.336.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** deliver unanswered owner messages when the agent is picked ([#3850](https://github.com/open-artifacts-ai/open-artifacts/issues/3850)) ([f4c589e](https://github.com/open-artifacts-ai/open-artifacts/commit/f4c589eff37a64facb0062e14c2e3dff06c7a778))
+
+## [0.336.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.1...v0.336.0) (2026-12-04)
+
+
+### Features
+
+* **decisions:** recall recorded words by meaning, with a keyword fallback (Part C) ([#3856](https://github.com/open-artifacts-ai/open-artifacts/issues/3856)) ([2062c0a](https://github.com/open-artifacts-ai/open-artifacts/commit/2062c0acf75be51e1875c6ced765faef7bf1d987))
+
+
+### Bug Fixes
+
+* **chat:** keep the open Chat tab and unsent words across a new page version ([#3821](https://github.com/open-artifacts-ai/open-artifacts/issues/3821)) ([#3863](https://github.com/open-artifacts-ai/open-artifacts/issues/3863)) ([229732b](https://github.com/open-artifacts-ai/open-artifacts/commit/229732b26a8830d582e6d41601090926e082dcbf))
+
+## [0.335.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.335.0...v0.335.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chat:** the agent picker lists each live agent once and no gone sessions ([#3851](https://github.com/open-artifacts-ai/open-artifacts/issues/3851)) ([e281098](https://github.com/open-artifacts-ai/open-artifacts/commit/e281098c394cd0f00a2f89a597b49ec2d27cb9e4))
+
+## [0.335.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.334.0...v0.335.0) (2026-12-04)
+
+
+### Features
+
+* **decisions:** search the calling user's recorded words across pages ([#3809](https://github.com/open-artifacts-ai/open-artifacts/issues/3809)) ([f8bfedc](https://github.com/open-artifacts-ai/open-artifacts/commit/f8bfedc0d1e350b9c3d5767351557d07fb66dba0))
+
+## [0.334.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.333.0...v0.334.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** pure contracts for the memory tools; design doc decisions since 11-03 ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3858](https://github.com/open-artifacts-ai/open-artifacts/issues/3858)) ([f6b697f](https://github.com/open-artifacts-ai/open-artifacts/commit/f6b697f4fe239b795f8ba8c27b575dae9a91e481))
+* **server:** expectedVersion and reason on softDelete ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3845](https://github.com/open-artifacts-ai/open-artifacts/issues/3845)) ([3969cff](https://github.com/open-artifacts-ai/open-artifacts/commit/3969cffa8659b29c20a9a00065d7fc2932b50d61))
+* **setup:** optional recall index and bindings, doctor shows recall mode (Part C) ([#3857](https://github.com/open-artifacts-ai/open-artifacts/issues/3857)) ([7abb594](https://github.com/open-artifacts-ai/open-artifacts/commit/7abb5940e7b74f9f9b6325b4d2a4073f97bf19a7))
+
+
+### Bug Fixes
+
+* **chat:** port the mock's chat styles as one stylesheet ([#3810](https://github.com/open-artifacts-ai/open-artifacts/issues/3810)) ([#3841](https://github.com/open-artifacts-ai/open-artifacts/issues/3841)) ([db1a5ae](https://github.com/open-artifacts-ai/open-artifacts/commit/db1a5ae99f63100a28d70742dd2a0b2e179c3915))
+
+## [0.333.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.2...v0.333.0) (2026-12-04)
+
+
+### Features
+
+* **memory:** classify every write tool and route for the memory guard ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218)) ([#3844](https://github.com/open-artifacts-ai/open-artifacts/issues/3844)) ([4fa28b1](https://github.com/open-artifacts-ai/open-artifacts/commit/4fa28b1e38546bc4ae4c3452992075823b575e19))
+
+## [0.332.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.1...v0.332.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **auth:** enforce provider link and session safeguards ([#3765](https://github.com/open-artifacts-ai/open-artifacts/issues/3765)) ([#3774](https://github.com/open-artifacts-ai/open-artifacts/issues/3774)) ([264d8fe](https://github.com/open-artifacts-ai/open-artifacts/commit/264d8fe40bec14cd81f109d914d637cd43957abf))
+
+## [0.332.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.332.0...v0.332.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **comments:** restore the HTML selection bubble ([#3785](https://github.com/open-artifacts-ai/open-artifacts/issues/3785)) ([#3793](https://github.com/open-artifacts-ai/open-artifacts/issues/3793)) ([b2ea86d](https://github.com/open-artifacts-ai/open-artifacts/commit/b2ea86d38c2ac1d0e789233932abff779accae4b))
+
+## [0.332.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.331.0...v0.332.0) (2026-12-04)
+
+
+### Features
+
+* **search:** add multi-owner and date filters to Search ([#3790](https://github.com/open-artifacts-ai/open-artifacts/issues/3790)) ([6f4d30b](https://github.com/open-artifacts-ai/open-artifacts/commit/6f4d30b5550f8797776d7ad382955503919bb4d0))
+
+## [0.331.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.1...v0.331.0) (2026-12-04)
+
+
+### Features
+
+* **comments:** convert HEIC attachments to JPEG (Part of [#2510](https://github.com/open-artifacts-ai/open-artifacts/issues/2510)) ([#3781](https://github.com/open-artifacts-ai/open-artifacts/issues/3781)) ([d026232](https://github.com/open-artifacts-ai/open-artifacts/commit/d026232b6cc1ce24ab04689d470980bc1b42e29f))
+
 ## [0.330.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.330.0...v0.330.1) (2026-12-04)
 
 

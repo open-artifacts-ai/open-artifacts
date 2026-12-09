@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { createPat } from "../../src/auth/pat.js";
 import { BusHub } from "../../src/bus/hub.js";
+import { migrateHub } from "../../src/bus/schema.js";
 import { publish } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
 import { api, errOf, fetchAndWait } from "../helpers.js";
@@ -30,8 +31,10 @@ import {
   machine,
   member,
   ns,
+  ready,
   up,
   waitFor,
+  waitForId,
 } from "./helpers.js";
 
 const app = createApp();
@@ -121,6 +124,173 @@ describe("roles REST (#1296)", () => {
     d.close();
   });
 
+  it("recovers a legacy holder title after its former-name reservation expired", async () => {
+    const namespace = ns("upgrade");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    expect(
+      (await putRole(who.cookie, { namespace, name: "Product", agentId }))
+        .status,
+    ).toBe(200);
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("alter table agents drop column session_name");
+      sql.exec("delete from former_names where agent_id = ?", agentId);
+      sql.exec(
+        "update agents set last_join_name = ?, superseded_name = ? where id = ?",
+        name.toUpperCase(),
+        name.toLowerCase(),
+        agentId,
+      );
+      migrateHub(sql);
+      migrateHub(sql);
+    });
+    expect(await hub.listRoles()).toMatchObject([
+      { name: "Product", sessionName: name.toUpperCase() },
+    ]);
+    d.close();
+  });
+
+  it("backfills auto-name holders and preserves the original title when adopting the first explicit role", async () => {
+    const namespace = ns("auto");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        `insert into roles(id, org_id, namespace, name, lname, agent_id, set_at, auto_name)
+        select ?, org_id, namespace, name, lower(name), id, updated_at, 1 from agents where id = ?`,
+        newId(),
+        agentId,
+      );
+      sql.exec("alter table agents drop column session_name");
+      migrateHub(sql);
+      expect(
+        sql.exec("select session_name from agents where id = ?", agentId).one()
+          .session_name,
+      ).toBe(name);
+      // A hub that already ran the earlier backfill can still have a missing title.
+      sql.exec("update agents set session_name = null where id = ?", agentId);
+    });
+    expect(
+      (await putRole(who.cookie, { namespace, name: "Product", agentId }))
+        .status,
+    ).toBe(200);
+    expect(await hub.listRoles()).toMatchObject([
+      { name: "Product", sessionName: name },
+    ]);
+    d.close();
+  });
+
+  it("preserves the independent title on a normalized, mixed-case address replay without role sync", async () => {
+    const namespace = ns("replay");
+    const { who, d, agentId, name } = await withAgent(namespace);
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        "update agents set session_name = 'Original Title' where id = ?",
+        agentId,
+      );
+    });
+    d.send(up("again", "a", `(${name.toUpperCase()})`, namespace));
+    await waitFor(d, "agent_ok");
+    expect(await hub.snapshot()).toMatchObject({
+      agents: [{ id: agentId, sessionName: "Original Title" }],
+    });
+    d.close();
+  });
+
+  it("refreshes the held session title independently of its routing address and remembers it after Free", async () => {
+    const namespace = ns("sessions");
+    const { who, d, agentId } = await withAgent(namespace);
+    expect(
+      (await putRole(who.cookie, { namespace, name: "Product", agentId }))
+        .status,
+    ).toBe(200);
+    const rejoin = async (sessionName?: string) => {
+      d.send({
+        ...up(uniq("rejoin"), "a", "Product", namespace),
+        kind: "antigravity",
+        name_chosen: true,
+        ...(sessionName ? { session_name: sessionName } : {}),
+      } as ClientFrame);
+      expect((await waitFor(d, "agent_ok")).bus_name).toBe("Product");
+    };
+    const watcher = await ready((await machine("Watcher", who.userId)).token);
+    watcher.send(up("watch", "w", "Observer", namespace));
+    await waitFor(watcher, "agent_ok");
+    // Historical chosen titles can exceed the automatic-title limits.
+    const longTitle = "Original planning session for the release";
+    const hub = await hubOf(who.userId);
+    await runInDurableObject(hub, (_, { storage: { sql } }) => {
+      sql.exec(
+        "update agents set session_name = null, superseded_name = ? where id = ?",
+        longTitle.toLowerCase(),
+        agentId,
+      );
+    });
+    await rejoin(longTitle);
+    expect(await hub.listRoles()).toMatchObject([{ sessionName: longTitle }]);
+    await waitFor(watcher, "roster_changed");
+    await rejoin("Before Update");
+    await waitFor(watcher, "roster_changed");
+    await rejoin("product");
+    await rejoin("a long automatically generated session title");
+    await rejoin("Observer writes reports");
+    expect(await hub.listRoles()).toMatchObject([
+      { sessionName: "Before Update" },
+    ]);
+    const rename = async (title: string) => {
+      const id = uniq("title");
+      d.send({
+        v: 1,
+        id,
+        type: "rename",
+        agent_ref: "a",
+        proposed_name: title,
+      });
+      await waitForId(d, "renamed", id);
+    };
+    await rename("product");
+    expect(await hub.listRoles()).toMatchObject([
+      { sessionName: "Before Update" },
+    ]);
+    await rename("OA Product");
+    expect((await waitFor(watcher, "roster_changed")).namespace).toBe(
+      namespace,
+    );
+    watcher.close();
+    await rejoin();
+    const identity = {
+      sessionName: "OA Product",
+      kind: "antigravity",
+      product: "Antigravity",
+      machineLabel: "MacBook",
+    };
+    const agentList = await (await api(app, R.busAgents, who.cookie)).json();
+    expect(agentList).toMatchObject({
+      agents: expect.arrayContaining([
+        expect.objectContaining({
+          ...identity,
+          name: "Product",
+          role: "Product",
+          id: agentId,
+        }),
+      ]),
+    });
+    expect(await (await api(app, R.busRoles, who.cookie)).json()).toMatchObject(
+      { roles: [{ ...identity, name: "Product", agentId }] },
+    );
+    const free = await putRole(who.cookie, {
+      namespace,
+      name: "Product",
+      agentId: null,
+    });
+    expect(await free.json()).toMatchObject({
+      role: { lastHolderName: "OA Product", vacant: true, agentId: null },
+    });
+    d.close();
+  });
+
   it("the member sets, lists, re-points, vacates and removes a role", async () => {
     const n = ns("rr");
     const { who, d, agentId, name } = await withAgent(n);
@@ -136,13 +306,24 @@ describe("roles REST (#1296)", () => {
       name: "backend-lead",
       agentId,
       holderName: "backend-lead",
+      sessionName: name,
+      kind: "opencode",
+      product: "OpenCode",
+      machineLabel: "MacBook",
       vacant: false,
     });
     expect(Object.keys(role).sort()).toEqual(
       [
         "agentId",
+        "freedAt",
+        "holderLinked",
+        "sessionName",
+        "product",
+        "kind",
+        "machineLabel",
         "holderName",
         "id",
+        "lastHolderName",
         "name",
         "namespace",
         "setAt",
@@ -193,15 +374,20 @@ describe("roles REST (#1296)", () => {
     async (operation) => {
       const n = ns("away");
       const { who, d, agentId, name } = await withAgent(n);
+      const roleName = uniq("Manager");
+      expect(
+        (await putRole(who.cookie, { namespace: n, name: roleName, agentId }))
+          .status,
+      ).toBe(200);
       const announce = (ref: string) =>
         d.send({
-          ...up(uniq("up"), ref, name, n),
+          ...up(uniq("up"), ref, roleName, n),
           name_chosen: true,
         } as ClientFrame);
       announce("next");
       await waitFor(d, "agent_ok");
       const hub = await hubOf(who.userId);
-      const role = (await hub.listRoles()).find((r) => r.name === name)!;
+      const role = (await hub.listRoles()).find((r) => r.name === roleName)!;
       const target = (await hub.snapshot()).agents.find(
         (a) => a.id !== agentId,
       )!;
@@ -219,6 +405,7 @@ describe("roles REST (#1296)", () => {
       ).toMatchObject({
         awayHolder: true,
         awayMachine: "MacBook",
+        awayKind: "opencode",
         awaySince: expect.stringMatching(/^\d{4}-/),
       });
       expect((await act("missing")).status).toBe(409);
@@ -230,93 +417,36 @@ describe("roles REST (#1296)", () => {
         expect((await act(null)).status).toBe(409);
         expect(
           (await hub.snapshot()).agents.find((a) => a.id === target.id)?.role,
-        ).toBe(name);
-        // Free after a handover must release the first holder's old reservation too.
-        d.send({
-          v: 1,
-          id: "away-again",
-          type: "agent_down",
-          agent_ref: "next",
-        });
-        d.send(up("barrier-up", "barrier", uniq("Observer"), n));
-        await waitFor(d, "agent_ok");
-        const freed = await api(app, R.busRoles, who.cookie, {
-          method: "POST",
-          body: { roleId: role.id, holderId: target.id, targetId: null },
-        });
-        expect(freed.status).toBe(204);
-        announce("after-move");
-        expect((await waitFor(d, "agent_ok")).bus_name).toBe(name);
+        ).toBe(roleName);
       } else {
         expect((await act(null)).status).toBe(204);
-        const waiting = (await hub.snapshot()).agents.find(
-          (a) => a.id === target.id,
-        );
-        expect(waiting).toMatchObject({
-          name: target.name,
-          privateSessionName: true,
-          state: "live",
+        // #3933: Free vacates, never deletes: the role stays vacant and
+        // remembers its last holder.
+        expect(
+          (await hub.listRoles()).find((r) => r.id === role.id),
+        ).toMatchObject({
+          vacant: true,
+          lastHolderName: name,
         });
-        expect(waiting?.pendingRole).toBeUndefined();
-        announce("fresh");
-        expect((await waitFor(d, "agent_ok")).bus_name).toBe(name);
-        const doc = await publish(
-          E(),
-          (await getUser(e, who.userId)) as Member,
-          {
-            title: "Free name",
-            format: "html",
-            content: "<p>Notes</p>",
-            comments: "everyone",
-          } as never,
-          null,
-          undefined,
-          "create",
-        );
-        const response = await api(app, R.artifactAgents(doc.id), who.cookie);
-        expect(response.status).toBe(200);
-        const body = (await response.json()) as
-          | ArtifactAgent[]
-          | { agents: ArtifactAgent[] };
-        const mentions = Array.isArray(body) ? body : body.agents;
-        expect(mentions.map((a) => a.name)).toContain(name);
-        expect(mentions.map((a) => a.name)).not.toContain(target.name);
       }
       d.close();
     },
   );
 
-  it("Free prevents an old address-only ask answer from reaching the next session", async () => {
+  it("Free vacates the role so an old address-only ask answer reaches no one", async () => {
     const namespace = ns("free-answer");
-    const { who, d, name, agentId } = await withAgent(namespace);
-    const hub = await hubOf(who.userId);
-    d.send({
-      ...up("collision", "waiting", name, namespace),
-      name_chosen: true,
-    } as ClientFrame);
-    await waitFor(d, "agent_ok");
-    const role = (await hub.listRoles()).find((r) => r.agentId === agentId)!;
-    const answer: BusNotice = {
-      kind: "ask_answered",
-      id: newId(),
-      artifactId: "doc",
-      version: 1,
-      url: "https://app.test/a/doc",
-      from: NOTICE_SENDER,
-      to: { namespace, name },
-      text: "Answer for the original asker",
-      coalesceKey: "ask-answer",
-    };
-    const originAt = Date.parse(role.setAt);
+    const { who, d, agentId, name } = await withAgent(namespace);
+    const roleName = uniq("Manager");
     expect(
-      await hub.deliverNotice({
-        ...answer,
-        originAt,
-        notBefore: Date.now() + 60_000,
-      }),
-    ).toBe("held");
+      (await putRole(who.cookie, { namespace, name: roleName, agentId }))
+        .status,
+    ).toBe(200);
+    const hub = await hubOf(who.userId);
+    const role = (await hub.listRoles()).find((r) => r.agentId === agentId)!;
+    d.send(up("obs", "observer", uniq("Obs"), namespace));
+    await waitFor(d, "agent_ok");
     d.send({ v: 1, id: "close", type: "agent_down", agent_ref: "a" });
-    d.send({ v: 1, id: "barrier", type: "list", from_ref: "waiting" });
+    d.send({ v: 1, id: "barrier", type: "list", from_ref: "observer" });
     await waitFor(d, "roster");
     expect(
       await hub.actOnAwayRole({
@@ -325,29 +455,25 @@ describe("roles REST (#1296)", () => {
         targetId: null,
       }),
     ).toMatchObject({ ok: true });
-    expect(
-      await runInDurableObject(hub, (_, state) =>
-        state.storage.sql
-          .exec("select ckey from notices where ckey = ?", answer.coalesceKey)
-          .toArray(),
-      ),
-    ).toEqual([]);
-    d.send(up("reuse", "unrelated", name, namespace));
-    expect((await waitFor(d, "agent_ok")).bus_name).toBe(name);
-    expect(await hub.deliverNotice({ ...answer, originAt })).toBe("dropped");
+    // Free vacates, never deletes: the role stays, vacant, with its last holder.
+    expect((await hub.listRoles()).find((r) => r.id === role.id)).toMatchObject(
+      {
+        vacant: true,
+        lastHolderName: name,
+      },
+    );
+    const answer: BusNotice = {
+      kind: "ask_answered",
+      id: newId(),
+      artifactId: "doc",
+      version: 1,
+      url: "https://app.test/a/doc",
+      from: NOTICE_SENDER,
+      to: { namespace, name: roleName },
+      text: "Answer for the original asker",
+      coalesceKey: "ask-answer",
+    };
     expect(await hub.deliverNotice(answer)).toBe("dropped");
-    expect(
-      await hub.deliverNotice({
-        ...answer,
-        kind: "comment",
-        text: "New mention",
-      }),
-    ).toBe("delivered");
-    const received = await waitFor(d, "deliver");
-    expect(received).toMatchObject({
-      to_ref: "unrelated",
-      body: "New mention",
-    });
     d.close();
   });
 

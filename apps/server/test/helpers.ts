@@ -7,10 +7,18 @@ import {
 import { env } from "cloudflare:workers";
 import { normalizeEmail } from "@oa/auth-core";
 import { newId, type Role } from "@oa/shared";
+import { type Caller, callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { getDb } from "../src/db/client.js";
 import { users } from "../src/db/schema.js";
+import type { Env } from "../src/env.js";
+import {
+  mintRequestCaller,
+  type RequestCaller,
+} from "../src/page-reads/caller.js";
+import { authorizePage } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
+import { getUser } from "../src/services/users.js";
 
 /** Inserts the user and mints a session cookie for them. */
 export async function login(
@@ -54,6 +62,83 @@ type Fetcher = {
   fetch: (r: Request, e: typeof env, c: never) => Response | Promise<Response>;
 };
 
+const pendingWaitUntil = new Set<Promise<unknown>>();
+
+/**
+ * Creates a real ExecutionContext whose `waitUntil` promises are tracked so
+ * test files can drain background work registered *after* `fetch` returns
+ * (e.g. MCP Streamable HTTP tool handlers that call `ctx.waitUntil` while
+ * streaming SSE responses).
+ */
+export function createTrackedExecutionContext(
+  props?: Record<string, unknown>,
+  writableProps = false,
+): ExecutionContext {
+  const ctx = createExecutionContext();
+  if (props)
+    Object.defineProperty(ctx, "props", {
+      value: props,
+      writable: writableProps,
+    });
+  const orig = ctx.waitUntil.bind(ctx);
+  ctx.waitUntil = (promise: Promise<unknown>) => {
+    const done = () => {
+      pendingWaitUntil.delete(tracked);
+    };
+    const tracked = Promise.resolve(promise).then(done, done);
+    pendingWaitUntil.add(tracked);
+    orig(promise);
+  };
+  return ctx;
+}
+
+/**
+ * Awaits all tracked `ctx.waitUntil` promises until none remain pending,
+ * looping in case a background task enqueues another `waitUntil`.
+ * Fails fast if the round cap or deadline is exceeded, clearing the module-level
+ * set so a stuck promise cannot leak across tests.
+ */
+export async function drainPendingWaitUntil(
+  deadlineMs = 15_000,
+): Promise<void> {
+  if (pendingWaitUntil.size === 0) return;
+
+  const MAX_ROUNDS = 32;
+  await new Promise<void>((resolve, reject) => {
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const pending = pendingWaitUntil.size;
+      pendingWaitUntil.clear();
+      reject(
+        new Error(
+          `drainPendingWaitUntil timed out after ${deadlineMs}ms with ${pending} pending promise(s)`,
+        ),
+      );
+    }, deadlineMs);
+
+    void (async () => {
+      try {
+        let rounds = 0;
+        while (pendingWaitUntil.size > 0) {
+          if (++rounds > MAX_ROUNDS) {
+            throw new Error(
+              `drainPendingWaitUntil exceeded ${MAX_ROUNDS} rounds with ${pendingWaitUntil.size} pending promise(s)`,
+            );
+          }
+          await Promise.all([...pendingWaitUntil]);
+        }
+        resolve();
+      } catch (err) {
+        reject(err);
+      } finally {
+        clearTimeout(timer);
+        if (!timedOut) pendingWaitUntil.clear();
+      }
+    })();
+  });
+}
+
 /**
  * Calls `app` with a real ExecutionContext and awaits its waitUntil work
  * (e.g. search indexing after publish) before returning, so tests never race
@@ -66,8 +151,7 @@ export async function fetchAndWait(
   /** The invocation's ctx.props (the platform's broker capabilities). */
   props?: Record<string, unknown>,
 ): Promise<Response> {
-  const ctx = createExecutionContext();
-  if (props) Object.defineProperty(ctx, "props", { value: props });
+  const ctx = createTrackedExecutionContext(props);
   const r = await app.fetch(req, e as typeof env, ctx as never);
   await waitOnExecutionContext(ctx);
   return r;
@@ -131,3 +215,50 @@ export const doAsPaid = (stub: unknown) =>
   runInDurableObject(stub as DurableObjectStub, (i) => {
     (i as unknown as { env: object }).env = PAID_ENV;
   });
+
+/**
+ * `c` as the request's auth step would mint it (the session middleware or the
+ * MCP session): tests stand in for that step (docs/design/page-reads.md).
+ */
+export const requestCallerFor = (c: Caller): RequestCaller =>
+  mintRequestCaller(c);
+
+/**
+ * A comments proof minted for the page's owner, for tests whose viewer is a
+ * display persona with no access of its own (a guest mask, another member's
+ * faces): the viewer only shapes what is masked, the proof is who may read.
+ */
+export async function ownerProof<A extends "comments.read" | "comments.write">(
+  id: string,
+  action: A,
+) {
+  const E = env as unknown as Env;
+  const row = await E.DB.prepare(
+    "select owner_id as o from artifacts where id = ?",
+  )
+    .bind(id)
+    .first<{ o: string }>();
+  const owner = row ? await getUser(E, row.o) : null;
+  if (!owner) throw new Error(`no owner for ${id}`);
+  return authorizePage(E, mintRequestCaller(callerOf(owner)), id, action);
+}
+
+/**
+ * The comments proof a route would mint for `viewer`'s request: its own
+ * caller, else the user as loaded, else signed out. The service functions take
+ * only a proof (no page-id form), so a test that calls them directly mints it
+ * here, as the route does.
+ */
+export async function viewerProof<A extends "comments.read" | "comments.write">(
+  e: Env,
+  viewer: { userId: string | null; caller?: Caller },
+  id: string,
+  action: A,
+) {
+  const c: Caller =
+    viewer.caller ??
+    (viewer.userId === null
+      ? { kind: "anonymous" }
+      : callerOf(await getUser(e, viewer.userId)));
+  return authorizePage(e, mintRequestCaller(c), id, action);
+}

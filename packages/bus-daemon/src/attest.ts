@@ -1,16 +1,75 @@
 import { execFileSync } from "node:child_process";
-import { basename, isAbsolute } from "node:path";
+import {
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
   claudeSessionsDir,
+  isAgy,
   notASession,
+  parseT3CodeAgentRef,
   procStartOf,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
-import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
-import { type CodexAttestor, codexAttestor } from "./codex-attest.ts";
+import {
+  ADAPTER_CAPS,
+  type Hello,
+  SPAWNED_SOURCES,
+  systemTool,
+} from "@oa/bus-ipc";
+import { cwdOfPid } from "./agy-procs.ts";
+import {
+  CODEX_REFUSALS,
+  type CodexAttestor,
+  codexAttestor,
+  devParts,
+  holdingFiles,
+  holdingLinux,
+  lockHoldersLinux,
+  parseLsofLockedHolders,
+} from "./codex-attest.ts";
+import { home as defaultBusHome } from "./config.ts";
 import { isRunning } from "./liveness/claude.ts";
+import {
+  defaultFreehandProcArgv,
+  defaultFreehandProcUid,
+  type FreeHandPersistentDeps,
+  type FreeHandProcUid,
+  freehandHome,
+  freehandProcStartOf,
+  freehandSessionAlive,
+  freehandSessionLockPath,
+  freehandSessionsDir,
+  freehandUidMatches,
+  linuxProcEnv,
+  parseFreehandMcpDaemonArgv,
+  readFreeHandSession,
+  readFreeHandWebJson,
+  verifyFreehandPersistentDaemon,
+} from "./liveness/freehand.ts";
+import {
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  readT3CodeThread,
+  T3CODE_READ_TIMEOUT_MS,
+  type T3CodeFetch,
+  type T3CodeLivenessDeps,
+  t3codeHome,
+  verifyT3CodeTokenForRuntime,
+} from "./liveness/t3code.ts";
 import {
   type AttachDeps,
   attachedTo,
@@ -40,6 +99,47 @@ export type AttestDeps = {
   comm?: (pid: number) => string | null;
   /** The daemon's codex attestor: it pins state across hellos, so one per daemon. */
   codex?: CodexAttestor;
+  /** Override `$FREEHAND_HOME` for FreeHand attestation (`web.json` fallback). */
+  freehandHome?: string;
+  /** Override `<FREEHAND_HOME>/sessions` for FreeHand attestation. */
+  freehandSessionsDir?: string;
+  /** Seam for checking which ancestor pid holds `<sessionDir>/.state/session.lock`. */
+  freehandLockHolder?: (
+    sessionDir: string,
+    candidates: number[],
+  ) => number | null;
+  /** Seam for finding all PIDs actively holding `<sessionDir>/.state/session.lock` (detached `_daemon` PID-less sessions). */
+  freehandLockHolders?: (sessionDir: string) => number[] | null;
+  /** OS inspection seams for detached `freehand mcp _daemon` verification. */
+  freehandPersistent?: FreeHandPersistentDeps;
+  /** Process liveness seam for tests; defaults to `isRunning`. */
+  isRunning?: (pid: number) => boolean;
+  /** Override `$T3CODE_HOME` for T3 Code attestation. */
+  t3codeHome?: string;
+  /** Override `<OA_BUS_HOME>` for reading `t3code-token.json` during T3 Code attestation. */
+  t3codeBusHome?: string;
+  /** HTTP client seam for `t3_thread_read` attestation. */
+  t3codeFetch?: T3CodeFetch;
+  /** Timeout for `t3_thread_read` attestation (ms). */
+  t3codeReadTimeoutMs?: number;
+  /** Verifies that the T3 Code server PID is listening on its declared host/port. */
+  t3codeIsListeningOnPort?: (
+    pid: number,
+    port: number,
+    host?: string,
+  ) => boolean | null;
+  /** Returns verified loopback IPv4/IPv6 listening families for the T3 Code server PID. */
+  t3codeListeningFamilies?: T3CodeLivenessDeps["listeningFamilies"];
+  /** Reads process start time for T3 Code server PID freshness checks. */
+  t3codeProcStart?: (pid: number) => string | null;
+  /** Reads process UID for T3 Code server PID ownership checks. */
+  t3codeProcUid?: (pid: number) => FreeHandProcUid | null;
+  /** Reads caller process environment (`T3CODE_THREAD_ID`) for thread binding. */
+  t3codeProcEnv?: (pid: number) => Record<string, string> | null;
+  /** Reads caller process working directory for workspace binding. */
+  t3codeProcCwd?: (pid: number) => string | null;
+  /** Platform override for T3 Code attestation tests. */
+  t3codePlatform?: NodeJS.Platform;
 };
 
 /**
@@ -47,7 +147,14 @@ export type AttestDeps = {
  * `pid` is the session's process when it is not the adapter (Claude's MCP server).
  */
 export type Attest =
-  | { ok: true; cwd?: string; pid?: number; linkOnly?: true }
+  | {
+      ok: true;
+      cwd?: string;
+      pid?: number;
+      title?: string;
+      linkOnly?: true;
+      webHosted?: true;
+    }
   | { ok: false; reason: string };
 
 let defaultCodex: CodexAttestor | undefined;
@@ -89,7 +196,956 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
       if (deps.codex) return deps.codex.attestNow(hello);
       defaultCodex ??= codexAttestor();
       return defaultCodex.attestNow(hello);
+    case "freehand":
+      return attestFreeHand(hello, deps);
+    case "t3code":
+      return attestT3CodeSync(hello, deps);
   }
+}
+
+const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
+const T3_PS_TIMEOUT_MS = 1500;
+const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
+
+const DARWIN_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+function unclosedEnvQuote(value: string): '"' | "'" | null {
+  if (value.length === 0) return null;
+  const first = value[0];
+  if (first !== '"' && first !== "'") return null;
+  if (
+    value.length >= 2 &&
+    value.endsWith(first) &&
+    !value.endsWith(`\\${first}`)
+  ) {
+    return null;
+  }
+  return first;
+}
+
+/**
+ * Extracts `T3CODE_THREAD_ID` from macOS `ps eww -p <pid> -o args=` output
+ * by first stripping the exact argv prefix from `ps -ww -p <pid> -o args=`,
+ * then parsing the environment tail along POSIX `^[A-Za-z_][A-Za-z0-9_]*=`
+ * assignment boundaries. Fails closed (`null`) if the argv prefix does not
+ * match, the env tail does not start with a valid assignment, `T3CODE_THREAD_ID`
+ * is ambiguous or immediately adjacent to space-containing continuation text,
+ * or multiple `T3CODE_THREAD_ID=` occurrences appear.
+ *
+ * Note: macOS `ps eww` flattens NUL env separators to spaces (so parsing is
+ * inherently best-effort against adversarial same-UID env values). Within the
+ * same-UID local trust boundary, `attestT3Code` layers server-PID ancestry,
+ * workspace `cwd` binding, explicit `t3_thread_read` thread-ID verification,
+ * and strict `T3CODE_THREAD_ID` matching rather than relying on `ps eww` alone.
+ */
+export function parseDarwinPsEnv(
+  psWithEnv: string,
+  psWithoutEnv: string,
+): Record<string, string> | null {
+  const withEnv = psWithEnv.replace(/\r?\n$/, "");
+  const withoutEnv = psWithoutEnv.replace(/\r?\n$/, "");
+  if (!withoutEnv) return null;
+  if (withEnv === withoutEnv) return {};
+  if (!withEnv.startsWith(`${withoutEnv} `)) return null;
+  const envTail = withEnv.slice(withoutEnv.length + 1);
+  if (!envTail) return null;
+
+  type ParsedEnvEntry = {
+    key: string;
+    value: string;
+    hasSpace: boolean;
+    openQuote: '"' | "'" | null;
+    precededByMultiWord: boolean;
+  };
+
+  const tokens = envTail.split(" ");
+  const entries: ParsedEnvEntry[] = [];
+  for (const token of tokens) {
+    const cur = entries.at(-1);
+    if (cur && cur.openQuote !== null) {
+      cur.value = `${cur.value} ${token}`;
+      cur.hasSpace = true;
+      if (
+        token.endsWith(cur.openQuote) &&
+        !token.endsWith(`\\${cur.openQuote}`)
+      ) {
+        cur.openQuote = null;
+      }
+      continue;
+    }
+    const assign = DARWIN_ENV_ASSIGN_RE.exec(token);
+    if (assign?.[1] !== undefined && assign[2] !== undefined) {
+      entries.push({
+        key: assign[1],
+        value: assign[2],
+        hasSpace: false,
+        openQuote: unclosedEnvQuote(assign[2]),
+        precededByMultiWord: cur?.hasSpace ?? false,
+      });
+      continue;
+    }
+    if (!cur) {
+      // Env tail did not start with a valid POSIX KEY=VALUE assignment
+      // (e.g. argv drift or leading space). Fail closed.
+      return null;
+    }
+    cur.value = `${cur.value} ${token}`;
+    cur.hasSpace = true;
+  }
+
+  const matches = entries.filter((e) => e.key === "T3CODE_THREAD_ID");
+  if (matches.length === 0) return {};
+  if (matches.length > 1) return null;
+  const match = matches[0];
+  if (!match) return {};
+  if (
+    match.hasSpace ||
+    match.precededByMultiWord ||
+    match.openQuote !== null ||
+    /\s/.test(match.value) ||
+    match.value.includes('"') ||
+    match.value.includes("'")
+  ) {
+    return null;
+  }
+  // If another variable's space-containing value also holds a T3CODE_THREAD_ID=
+  // token, fail closed rather than guessing which assignment is real.
+  if (
+    entries.some(
+      (e) =>
+        e !== match && e.hasSpace && /(?:^|\s)T3CODE_THREAD_ID=/.test(e.value),
+    )
+  ) {
+    return null;
+  }
+  return { T3CODE_THREAD_ID: match.value };
+}
+
+/**
+ * Reads an own-UID process's `T3CODE_THREAD_ID` environment variable on macOS
+ * via `ps eww -p <pid> -o args=` (stripped of argv via `ps -ww -p <pid> -o args=`).
+ * Returns `null` on any failure so callers fail closed.
+ */
+export function darwinProcEnv(
+  pid: number,
+  runPs?: (args: string[]) => string | null,
+): Record<string, string> | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const execPs =
+    runPs ??
+    ((args: string[]): string | null => {
+      try {
+        return execFileSync(systemTool("ps"), args, {
+          encoding: "utf8",
+          timeout: T3_PS_TIMEOUT_MS,
+          maxBuffer: T3_PS_MAX_BUFFER,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      } catch {
+        return null;
+      }
+    });
+  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "args="]);
+  if (withoutEnv === null) return null;
+  const withEnv = execPs(["eww", "-p", String(pid), "-o", "args="]);
+  if (withEnv === null) return null;
+  return parseDarwinPsEnv(withEnv, withoutEnv);
+}
+
+function defaultT3CodeProcEnv(
+  pid: number,
+  platform: NodeJS.Platform,
+): Record<string, string> | null {
+  if (platform === "linux") return linuxProcEnv(pid);
+  if (platform === "darwin") return darwinProcEnv(pid);
+  return null;
+}
+
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isSameOrSubdir(candidate: string, root: string): boolean {
+  const canonCandidate = canonicalPath(candidate);
+  const canonRoot = canonicalPath(root);
+  if (canonCandidate === canonRoot) return true;
+  const rel = relative(canonRoot, canonCandidate);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
+  return inspectT3CodeRuntime(t3Home, {
+    isRunning: deps.isRunning ?? isRunning,
+    ...(deps.t3codeIsListeningOnPort !== undefined
+      ? { isListeningOnPort: deps.t3codeIsListeningOnPort }
+      : {}),
+    ...(deps.t3codeListeningFamilies !== undefined
+      ? { listeningFamilies: deps.t3codeListeningFamilies }
+      : {}),
+    ...(deps.t3codeProcStart !== undefined
+      ? { procStart: deps.t3codeProcStart }
+      : deps.procStart !== undefined
+        ? { procStart: deps.procStart }
+        : {}),
+    ...(deps.t3codeProcUid !== undefined
+      ? { procUid: deps.t3codeProcUid }
+      : {}),
+    ...(deps.t3codePlatform !== undefined
+      ? { platform: deps.t3codePlatform }
+      : {}),
+  });
+}
+
+/**
+ * Synchronous pre-check for T3 Code attestation: verifies `agent_ref` shape
+ * (`t3code:<threadId>`), optional metadata consistency, a live verified
+ * `<T3CODE_HOME>/userdata/server-runtime.json`, caller process ancestry under
+ * the T3 Code server PID, and caller `T3CODE_THREAD_ID` env binding.
+ */
+export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+    };
+  }
+  if (
+    hello.t3code?.thread_id !== undefined &&
+    hello.t3code.thread_id !== threadId
+  ) {
+    return { ok: false, reason: "T3 Code hello thread_id mismatch" };
+  }
+  if (
+    hello.attest.session_id !== undefined &&
+    hello.attest.session_id !== threadId &&
+    hello.attest.session_id !== hello.agent_ref
+  ) {
+    return { ok: false, reason: "T3 Code hello session_id mismatch" };
+  }
+  if (hello.t3code?.provider === "codex" && !hello.codex) {
+    return {
+      ok: false,
+      reason: "T3 Code Codex hello is missing Codex identity metadata",
+    };
+  }
+  if (
+    hello.codex?.thread_source &&
+    SPAWNED_SOURCES.has(hello.codex.thread_source)
+  ) {
+    return { ok: false, reason: CODEX_REFUSALS.subagent };
+  }
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
+  if (runtime.state === "none") {
+    return {
+      ok: false,
+      reason: "T3 Code server is not running (missing server-runtime.json)",
+    };
+  }
+  if (runtime.state === "dead_pid") {
+    return {
+      ok: false,
+      reason: `T3 Code server process ${runtime.runtime.pid} is not running`,
+    };
+  }
+  if (runtime.state === "invalid") {
+    return { ok: false, reason: runtime.reason };
+  }
+
+  const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
+  if (!chain.includes(runtime.runtime.pid)) {
+    return {
+      ok: false,
+      reason: "caller is not a descendant of the T3 Code server process",
+    };
+  }
+
+  const platform = deps.t3codePlatform ?? process.platform;
+  const readEnv =
+    deps.t3codeProcEnv ??
+    ((pid: number) => defaultT3CodeProcEnv(pid, platform));
+  const callerEnv = readEnv(hello.pid);
+  if (callerEnv === null) {
+    return {
+      ok: false,
+      reason: "could not verify caller process T3CODE_THREAD_ID environment",
+    };
+  }
+  if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
+    return {
+      ok: false,
+      reason:
+        "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+    };
+  }
+
+  return { ok: true, pid: runtime.runtime.pid };
+}
+
+/**
+ * Full async T3 Code attestation: verifies the live T3 server PID and listening
+ * port from `server-runtime.json`, caller process ancestry and env binding,
+ * origin/instance-bound mode-`0600` bearer token, Codex subagent checks when
+ * running under Codex, and explicit thread match + workspace binding via
+ * `t3_thread_read`. No TTY required.
+ */
+export async function attestT3Code(
+  hello: Hello,
+  deps: AttestDeps = {},
+): Promise<Attest> {
+  const pre = attestT3CodeSync(hello, deps);
+  if (!pre.ok) return pre;
+
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+    };
+  }
+
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
+  if (runtime.state !== "ok") {
+    return {
+      ok: false,
+      reason:
+        runtime.state === "invalid"
+          ? runtime.reason
+          : "T3 Code server is not running",
+    };
+  }
+
+  // Preserve full daemon Codex subagent & call attestation even under T3 Code.
+  if (hello.t3code?.provider === "codex" || hello.codex !== undefined) {
+    if (!hello.codex) {
+      return {
+        ok: false,
+        reason: "T3 Code Codex hello is missing Codex identity metadata",
+      };
+    }
+    let codexCheck = deps.codex;
+    if (!codexCheck) {
+      defaultCodex ??= codexAttestor();
+      codexCheck = defaultCodex;
+    }
+    const cxAttest = await codexCheck.attest({
+      ...hello,
+      kind: "codex",
+      agent_ref: hello.codex.thread_id,
+    });
+    if (!cxAttest.ok) {
+      return { ok: false, reason: cxAttest.reason };
+    }
+  }
+
+  const busHomeDir = deps.t3codeBusHome ?? defaultBusHome();
+  const tokenInfo = inspectT3CodeToken(busHomeDir);
+  if (tokenInfo.state !== "ok") {
+    return {
+      ok: false,
+      reason:
+        tokenInfo.state === "none"
+          ? "T3 Code session token is missing; run 'oa-bus install'"
+          : tokenInfo.reason,
+    };
+  }
+  const binding = verifyT3CodeTokenForRuntime(
+    tokenInfo.record,
+    runtime.runtime,
+    t3Home,
+  );
+  if (!binding.ok) {
+    return { ok: false, reason: binding.reason };
+  }
+
+  const read = await readT3CodeThread({
+    runtime: runtime.runtime,
+    expectedOrigin: tokenInfo.record.origin,
+    token: tokenInfo.record.token,
+    threadId,
+    timeoutMs: deps.t3codeReadTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
+    fetch: deps.t3codeFetch,
+  });
+  if (!read.ok) {
+    if (read.kind === "unauthorized") {
+      return {
+        ok: false,
+        reason: "T3 Code session token was rejected; run 'oa-bus install'",
+      };
+    }
+    if (read.kind === "not_found") {
+      return { ok: false, reason: "T3 Code thread was not found" };
+    }
+    return {
+      ok: false,
+      reason: `could not verify T3 Code thread via t3_thread_read (${read.kind})`,
+    };
+  }
+
+  if (
+    read.thread.status &&
+    CLOSED_T3_STATUSES.has(read.thread.status.toLowerCase())
+  ) {
+    return {
+      ok: false,
+      reason: `T3 Code thread is ${read.thread.status}`,
+    };
+  }
+
+  if (read.thread.cwd) {
+    if (hello.cwd && !isSameOrSubdir(hello.cwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason:
+          "caller working directory does not match T3 Code thread workspace",
+      };
+    }
+    const osCwd = (deps.t3codeProcCwd ?? cwdOfPid)(hello.pid);
+    if (osCwd !== null && !isSameOrSubdir(osCwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason: "caller process cwd does not match T3 Code thread workspace",
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    pid: runtime.runtime.pid,
+    ...(read.thread.cwd ? { cwd: read.thread.cwd } : {}),
+    ...(read.thread.title ? { title: read.thread.title } : {}),
+  };
+}
+
+export type FreeHandSessionLockState =
+  | { state: "held"; pid: number }
+  | { state: "not_held" }
+  | { state: "unknown" };
+
+/**
+ * Checks whether any candidate PID holds an advisory lock on
+ * `<sessionDir>/.state/session.lock` (matching FreeHand's `fcntl.flock` in
+ * `freehand/runtime/agent.py`). Returns `"unknown"` only if the OS lock probe
+ * (`lsof` on macOS) fails transiently, never when the lock file is missing or
+ * unheld.
+ */
+export function freehandSessionLockState(
+  sessionDir: string,
+  candidates: number[],
+): FreeHandSessionLockState {
+  if (candidates.length === 0) return { state: "not_held" };
+  const stateDir = join(sessionDir, ".state");
+  const lockPath = freehandSessionLockPath(sessionDir);
+  try {
+    const dirSt = lstatSync(stateDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+      return { state: "not_held" };
+    }
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { state: "not_held" };
+    }
+  } catch {
+    return { state: "not_held" };
+  }
+  const held = holdingFiles(candidates.map((pid) => ({ pid, file: lockPath })));
+  if (!held) return { state: "unknown" };
+  const idx = held.findIndex(Boolean);
+  if (idx === -1) return { state: "not_held" };
+  const pid = candidates[idx];
+  return pid !== undefined ? { state: "held", pid } : { state: "not_held" };
+}
+
+export function defaultFreehandLockHolder(
+  sessionDir: string,
+  candidates: number[],
+): number | null {
+  const res = freehandSessionLockState(sessionDir, candidates);
+  return res.state === "held" ? res.pid : null;
+}
+
+const FREEHAND_REAL_LOCKS = new Set(["FLOCK", "POSIX", "OFDLCK"]);
+
+/**
+ * Returns all PIDs actively holding an advisory lock on
+ * `<sessionDir>/.state/session.lock`, `[]` when the file is missing/unheld, or
+ * `null` when the OS lock probe fails transiently.
+ * On Linux, checks `/proc/locks` first and verifies direct owners via
+ * `holdingLinux` (avoiding a full `/proc` fd walk in the common case), falling
+ * back to `lockHoldersLinux` only for OFD or inherited locks.
+ */
+export function freehandSessionLockHolders(
+  sessionDir: string,
+  opts: { platform?: NodeJS.Platform; procRoot?: string } = {},
+): number[] | null {
+  const stateDir = join(sessionDir, ".state");
+  const lockPath = freehandSessionLockPath(sessionDir);
+  try {
+    const dirSt = lstatSync(stateDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return [];
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) return [];
+  } catch {
+    return [];
+  }
+
+  const platform = opts.platform ?? process.platform;
+  if (platform === "linux") {
+    const procRoot = opts.procRoot ?? "/proc";
+    let st: { dev: bigint; ino: bigint };
+    try {
+      st = statSync(lockPath, { bigint: true });
+    } catch {
+      return [];
+    }
+    const { major, minor } = devParts(st.dev);
+    const want = `${major}:${minor}:${st.ino}`;
+    let locksText: string;
+    try {
+      locksText = readFileSync(join(procRoot, "locks"), "utf8");
+    } catch {
+      return null;
+    }
+    const directPids = new Set<number>();
+    let matchedAny = false;
+    let needsFullScan = false;
+    for (const line of locksText.split("\n")) {
+      const f = line.trim().split(/\s+/);
+      if (!FREEHAND_REAL_LOCKS.has(f[1] ?? "")) continue;
+      const [maj, min, ino] = (f[5] ?? "").split(":");
+      if (!maj || !min || !ino) continue;
+      if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) continue;
+      if (`${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}` !== want) {
+        continue;
+      }
+      matchedAny = true;
+      const ownerPid = Number(f[4]);
+      if (Number.isSafeInteger(ownerPid) && ownerPid > 1) {
+        directPids.add(ownerPid);
+      } else {
+        needsFullScan = true;
+      }
+    }
+    if (!matchedAny) return [];
+    const pids = [...directPids];
+    const verified = pids.length
+      ? holdingLinux(
+          pids.map((pid) => ({ pid, file: lockPath })),
+          procRoot,
+        )
+      : [];
+    const confirmed: number[] = [];
+    pids.forEach((pid, i) => {
+      if (verified[i]) confirmed.push(pid);
+      else needsFullScan = true;
+    });
+    if (!needsFullScan) return confirmed;
+    const scanned = lockHoldersLinux([lockPath], procRoot);
+    return scanned ? (scanned.get(lockPath) ?? []) : null;
+  }
+
+  let realLock: string;
+  try {
+    realLock = realpathSync(lockPath);
+  } catch {
+    return [];
+  }
+  let out: string;
+  try {
+    out = execFileSync(systemTool("lsof"), ["-F", "pfnl", lockPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    });
+  } catch (e) {
+    const err = e as {
+      status?: number | null;
+      signal?: string | null;
+      stdout?: unknown;
+    };
+    if (err.status !== 1 || err.signal !== null) return null;
+    out = String(err.stdout ?? "");
+  }
+  return [...(parseLsofLockedHolders(out).get(realLock) ?? [])];
+}
+
+/**
+ * Verifies a FreeHand session against `<FREEHAND_HOME>/sessions/<id>/session.json`
+ * within the daemon's same-uid local socket trust model (see `bus-daemon/README.md`,
+ * matching `attestClaude` and `attestOpenCode`):
+ * - Validates `hello.attest.session_id === hello.agent_ref` and that `agent_ref`
+ *   is safely inside `FREEHAND_HOME/sessions` (no traversal or symlink escape).
+ * - When `pid` is recorded in `session.json`: checks `pid` + `proc_start` (with
+ *   strict local-vs-UTC `lstart` matching on macOS) AND either:
+ *   (a) direct ancestry to `rec.pid` (hooks, `persistent: false`, or first call before detach), or
+ *   (b) a verified detached `python -m freehand mcp _daemon <server>` ancestor bound to this
+ *       exact session (same UID, valid persistent `oa-bus` entry in `config.json` pinning
+ *       `FREEHAND_SESSION: "${FREEHAND_SESSION}"`, matching `FREEHAND_SESSION` env on Linux,
+ *       and an active listening mode-`0600` Unix socket matching the session signature).
+ * - When `pid` is absent (older Web/Desktop/CLI builds where `session.lock` is
+ *   released between turns and before the first turn): accepts either direct
+ *   ancestry to a live loopback `web.json` server or `session.lock` holder, OR
+ *   a verified detached `freehand mcp _daemon` ancestor paired with an active
+ *   same-UID `session.lock` holder or live loopback `web.json` server.
+ * - Always returns the live session/server/lock-holder PID (never `_daemon`),
+ *   so exiting sessions are still swept even while `_daemon` idles for 300 s.
+ */
+function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
+  if (hello.attest.session_id !== hello.agent_ref) {
+    return { ok: false, reason: "FreeHand hello session_id mismatch" };
+  }
+  const fhHome =
+    deps.freehandHome ??
+    (deps.freehandSessionsDir !== undefined
+      ? dirname(deps.freehandSessionsDir)
+      : freehandHome());
+  const dir = deps.freehandSessionsDir ?? freehandSessionsDir(fhHome);
+  const read = readFreeHandSession(dir, hello.agent_ref);
+  if (read.state === "none") {
+    return { ok: false, reason: "no FreeHand session for agent_ref" };
+  }
+  if (read.state === "unreadable") {
+    return { ok: false, reason: "FreeHand session file unreadable" };
+  }
+  const { rec } = read;
+  const running = deps.isRunning ?? isRunning;
+  const procStart = deps.procStart ?? freehandProcStartOf;
+  const ancestorsFn = deps.ancestors ?? ancestorChain;
+  const chain = ancestorsFn(hello.pid);
+  const persistentDeps = deps.freehandPersistent ?? {};
+  const procUid =
+    persistentDeps.procUid ??
+    ((pid: number) => defaultFreehandProcUid(pid, persistentDeps));
+  const rawProcArgv =
+    persistentDeps.procArgv ??
+    ((pid: number) => defaultFreehandProcArgv(pid, persistentDeps));
+  const argvCache = new Map<number, string[] | null>();
+  const cachedProcArgv = (pid: number): string[] | null => {
+    if (argvCache.has(pid)) return argvCache.get(pid) ?? null;
+    const argv = rawProcArgv(pid);
+    argvCache.set(pid, argv);
+    return argv;
+  };
+  const effectivePersistentDeps: FreeHandPersistentDeps = {
+    ...persistentDeps,
+    procArgv: cachedProcArgv,
+  };
+  const isDaemonPid = (pid: number): boolean => {
+    if (pid <= 1) return false;
+    const argv = cachedProcArgv(pid);
+    return argv !== null && parseFreehandMcpDaemonArgv(argv) !== null;
+  };
+
+  const checkPersistent = () =>
+    verifyFreehandPersistentDaemon({
+      callerPid: hello.pid,
+      chain,
+      fhHome,
+      sessionsDir: dir,
+      sessionId: rec.id,
+      sessionDir: rec.sessionDir,
+      deps: effectivePersistentDeps,
+    });
+
+  if (rec.pid !== undefined) {
+    const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
+    if (alive === "no") {
+      return {
+        ok: false,
+        reason: "FreeHand session process is not running or start time moved",
+      };
+    }
+    if (alive === "unknown") {
+      return {
+        ok: false,
+        reason: "FreeHand session process start time unknown",
+      };
+    }
+    if (
+      hello.attest.proc_start &&
+      rec.procStart !== null &&
+      hello.attest.proc_start.trim() !== rec.procStart.trim()
+    ) {
+      return { ok: false, reason: "FreeHand proc_start mismatch" };
+    }
+    if (chain.includes(rec.pid)) {
+      if (isDaemonPid(rec.pid)) {
+        return {
+          ok: false,
+          reason: "FreeHand session pid cannot be a persistent MCP daemon",
+        };
+      }
+      const verified = checkPersistent();
+      if (verified.state === "invalid") {
+        return { ok: false, reason: verified.reason };
+      }
+      if (verified.state === "ok") {
+        const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+        if (
+          expectedUid === undefined ||
+          !freehandUidMatches(procUid(rec.pid), expectedUid)
+        ) {
+          return {
+            ok: false,
+            reason: "FreeHand persistent MCP daemon uid mismatch",
+          };
+        }
+        return {
+          ok: true,
+          cwd: rec.cwd,
+          pid: rec.pid,
+          ...(verified.role === "artifacts" ? { linkOnly: true as const } : {}),
+        };
+      }
+      if (chain.some((pid) => isDaemonPid(pid))) {
+        return {
+          ok: false,
+          reason:
+            "FreeHand persistent MCP daemon is not a valid direct ancestor",
+        };
+      }
+      return { ok: true, cwd: rec.cwd, pid: rec.pid };
+    }
+    const verified = checkPersistent();
+    if (verified.state === "not_daemon") {
+      return {
+        ok: false,
+        reason: "caller is not a descendant of the FreeHand session process",
+      };
+    }
+    if (verified.state === "invalid") {
+      return { ok: false, reason: verified.reason };
+    }
+    if (rec.pid === verified.daemonPid || isDaemonPid(rec.pid)) {
+      return {
+        ok: false,
+        reason: "FreeHand session pid cannot be a persistent MCP daemon",
+      };
+    }
+    const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+    if (
+      expectedUid === undefined ||
+      !freehandUidMatches(procUid(rec.pid), expectedUid)
+    ) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon uid mismatch",
+      };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: rec.pid,
+      ...(verified.role === "artifacts" ? { linkOnly: true as const } : {}),
+    };
+  }
+
+  // Older FreeHand without `pid` in session.json:
+  // Check persistent `_daemon` session binding FIRST — before accepting shared
+  // `web.pid` ancestry or ancestral `session.lock` — so Session B's `_daemon`
+  // running under the same `freehand web` server can never pass attestation for
+  // Session A, and so `_daemon`'s PID can never be attributed as liveness PID.
+  const web = readFreeHandWebJson(fhHome, { isRunning: running });
+  const verified = checkPersistent();
+  if (verified.state === "invalid") {
+    return { ok: false, reason: verified.reason };
+  }
+
+  if (verified.state === "not_daemon") {
+    // Reject if the caller itself is `_daemon` or descends from `_daemon` beyond
+    // the max ancestor window, so it cannot bypass session binding via shared
+    // `web.pid` or an ancestral lock holder.
+    if (chain.some((pid) => isDaemonPid(pid))) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon is not a valid direct ancestor",
+      };
+    }
+
+    // 1. Direct non-daemon ancestry to live loopback `web.json` server first so
+    // `freehandWebRefs` marks the session as Web-hosted even if a server child
+    // currently holds `session.lock`.
+    if (web !== null && chain.includes(web.pid) && !isDaemonPid(web.pid)) {
+      return { ok: true, cwd: rec.cwd, pid: web.pid, webHosted: true };
+    }
+
+    // 2. Direct non-daemon ancestry to an active `<sessionDir>/.state/session.lock`
+    // holder, strictly excluding any `freehand mcp _daemon` PID.
+    const lockCandidates = chain.filter((pid) => pid > 1 && !isDaemonPid(pid));
+    const lockHolder =
+      lockCandidates.length > 0
+        ? (deps.freehandLockHolder ?? defaultFreehandLockHolder)(
+            rec.sessionDir,
+            lockCandidates,
+          )
+        : null;
+    if (
+      lockHolder !== null &&
+      lockHolder > 1 &&
+      !isDaemonPid(lockHolder) &&
+      running(lockHolder)
+    ) {
+      return { ok: true, cwd: rec.cwd, pid: lockHolder };
+    }
+
+    return {
+      ok: false,
+      reason:
+        "FreeHand session has no pid and caller neither holds session lock nor descends from live web.json server",
+    };
+  }
+
+  // 3. Verified `freehand mcp _daemon <server>` child (either still under
+  // `web.pid` / session lock holder or reparented after `freehand mcp` exits):
+  // bind liveness to a live same-UID non-daemon `web.json` server or
+  // `session.lock` holder (NEVER `verified.daemonPid` or any `_daemon`).
+  const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+  if (expectedUid === undefined) {
+    return {
+      ok: false,
+      reason: "FreeHand persistent MCP daemon uid mismatch",
+    };
+  }
+  const linkOnly =
+    verified.role === "artifacts" ? { linkOnly: true as const } : {};
+  const webNonDaemon =
+    web !== null && web.pid !== verified.daemonPid && !isDaemonPid(web.pid)
+      ? web
+      : null;
+  const webUidOk =
+    webNonDaemon !== null &&
+    freehandUidMatches(procUid(webNonDaemon.pid), expectedUid);
+
+  if (webNonDaemon !== null && chain.includes(webNonDaemon.pid)) {
+    if (!webUidOk) {
+      return {
+        ok: false,
+        reason: "FreeHand persistent MCP daemon uid mismatch",
+      };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: webNonDaemon.pid,
+      webHosted: true,
+      ...linkOnly,
+    };
+  }
+
+  const nonDaemonAncestors = chain.filter(
+    (pid) =>
+      pid > 1 &&
+      pid !== hello.pid &&
+      pid !== verified.daemonPid &&
+      !isDaemonPid(pid),
+  );
+  if (nonDaemonAncestors.length > 0) {
+    const ancestralHolder = (
+      deps.freehandLockHolder ?? defaultFreehandLockHolder
+    )(rec.sessionDir, nonDaemonAncestors);
+    if (
+      ancestralHolder !== null &&
+      ancestralHolder > 1 &&
+      ancestralHolder !== hello.pid &&
+      ancestralHolder !== verified.daemonPid &&
+      !isDaemonPid(ancestralHolder) &&
+      running(ancestralHolder)
+    ) {
+      if (!freehandUidMatches(procUid(ancestralHolder), expectedUid)) {
+        return {
+          ok: false,
+          reason: "FreeHand persistent MCP daemon uid mismatch",
+        };
+      }
+      if (
+        webNonDaemon !== null &&
+        webUidOk &&
+        (ancestralHolder === webNonDaemon.pid ||
+          ancestorsFn(ancestralHolder).includes(webNonDaemon.pid))
+      ) {
+        return {
+          ok: true,
+          cwd: rec.cwd,
+          pid: webNonDaemon.pid,
+          webHosted: true,
+          ...linkOnly,
+        };
+      }
+      return { ok: true, cwd: rec.cwd, pid: ancestralHolder, ...linkOnly };
+    }
+  }
+
+  const rawHolders = (
+    deps.freehandLockHolders ??
+    ((sd: string) =>
+      freehandSessionLockHolders(sd, {
+        ...(persistentDeps.platform !== undefined
+          ? { platform: persistentDeps.platform }
+          : {}),
+        ...(persistentDeps.procRoot !== undefined
+          ? { procRoot: persistentDeps.procRoot }
+          : {}),
+      }))
+  )(rec.sessionDir);
+  if (rawHolders === null) {
+    return { ok: false, reason: "FreeHand session lock state unknown" };
+  }
+  const liveHolders = rawHolders.filter(
+    (pid) =>
+      pid > 1 &&
+      pid !== hello.pid &&
+      pid !== verified.daemonPid &&
+      !isDaemonPid(pid) &&
+      running(pid) &&
+      freehandUidMatches(procUid(pid), expectedUid),
+  );
+  if (webNonDaemon !== null && webUidOk) {
+    const webHolder = liveHolders.find(
+      (pid) =>
+        pid === webNonDaemon.pid || ancestorsFn(pid).includes(webNonDaemon.pid),
+    );
+    if (webHolder !== undefined) {
+      return {
+        ok: true,
+        cwd: rec.cwd,
+        pid: webNonDaemon.pid,
+        webHosted: true,
+        ...linkOnly,
+      };
+    }
+    const separateHolder = liveHolders[0];
+    if (separateHolder !== undefined) {
+      return { ok: true, cwd: rec.cwd, pid: separateHolder, ...linkOnly };
+    }
+    return {
+      ok: true,
+      cwd: rec.cwd,
+      pid: webNonDaemon.pid,
+      webHosted: true,
+      ...linkOnly,
+    };
+  }
+  const holder = liveHolders[0];
+  if (holder !== undefined) {
+    return { ok: true, cwd: rec.cwd, pid: holder, ...linkOnly };
+  }
+  if (webNonDaemon !== null && !webUidOk) {
+    return {
+      ok: false,
+      reason: "FreeHand persistent MCP daemon uid mismatch",
+    };
+  }
+  return {
+    ok: false,
+    reason:
+      "FreeHand session has no pid and neither has an active session lock holder nor a live web.json server",
+  };
 }
 
 function attestClaude(hello: Hello, deps: AttestDeps): Attest {
@@ -126,13 +1182,14 @@ function attestClaude(hello: Hello, deps: AttestDeps): Attest {
 }
 
 /**
- * The agy CLI is one native binary named `agy` (agy 1.5.13 runs as
- * `~/.local/bin/agy`), so the pid must run it, and its start time must match.
+ * Antigravity runs as either the `agy` CLI binary (`~/.local/bin/agy`) or the
+ * Antigravity Desktop app's `language_server`, so the pid must run one of
+ * those, and its start time must match.
  */
 function attestAntigravity(hello: Hello, deps: AttestDeps): Attest {
   if (!hello.attest.proc_start)
     return { ok: false, reason: "antigravity hello has no proc_start" };
-  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== "agy")
+  if (!isAgy((deps.comm ?? agyCommOf)(hello.pid) ?? ""))
     return { ok: false, reason: "antigravity pid does not run agy" };
   const start = (deps.procStart ?? procStartOf)(hello.pid);
   if (!start)
@@ -160,7 +1217,7 @@ function attestAgyWatcher(hello: Hello, deps: AttestDeps): Attest {
   // The chain starts at the watcher; agy is one of its parents.
   const agy = chain
     .slice(1, 13)
-    .find((pid) => basename((deps.comm ?? commOf)(pid) ?? "") === "agy");
+    .find((pid) => isAgy((deps.comm ?? agyCommOf)(pid) ?? ""));
   if (agy === undefined)
     return { ok: false, reason: "agy watcher does not run under agy" };
   const start = (deps.procStart ?? procStartOf)(agy);
@@ -242,6 +1299,21 @@ export function commOf(pid: number): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Executable path or comm for Antigravity attestation. On macOS `ps -o comm=`
+ * already returns the full path; on Linux it returns only the 15-char comm,
+ * so `/proc/<pid>/exe` is read to identify Desktop `language_server`.
+ */
+export function agyCommOf(pid: number): string | null {
+  const comm = commOf(pid);
+  if (process.platform !== "linux") return comm;
+  try {
+    const exe = readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "");
+    if (isAgy(exe) || !isAgy(comm ?? "")) return exe;
+  } catch {}
+  return comm;
 }
 
 function defaultOpenSessions(

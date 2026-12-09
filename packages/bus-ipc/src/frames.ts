@@ -105,6 +105,8 @@ export const ADAPTER_CAPS = {
    * the frame only to a daemon whose welcome listed it.
    */
   link: "link",
+  /** The daemon enforces the requested origin on a link_proof. */
+  linkOrigin: "link_origin",
   /**
    * `agy_watch` (agy S3): this antigravity connection is the watcher of one
    * agy process, not a conversation. Its hello names the watcher's own pid
@@ -188,6 +190,17 @@ export const Hello = z.object({
       item_id: z.string().min(1).max(256).optional(),
       /** The turn metadata's `turn_id`: a code-mode call must be in it. */
       turn_id: z.string().min(1).max(256).optional(),
+    })
+    .optional(),
+  /**
+   * #4110: T3 Code thread identity when a provider runtime runs inside T3 Code
+   * (`T3CODE_THREAD_ID`). Optional: other kinds never send it.
+   */
+  t3code: z
+    .object({
+      thread_id: AGENT_REF,
+      /** Underlying provider runtime (e.g. "claude-code", "codex", "pi", "antigravity"). */
+      provider: z.string().min(1).max(64).optional(),
     })
     .optional(),
 });
@@ -368,6 +381,14 @@ export type SetWaitingRequest = z.infer<typeof SetWaitingRequest>;
 export const RestorableKindSchema = z.enum(["claude-code", "codex", "pi"]);
 export type RestorableKind = z.infer<typeof RestorableKindSchema>;
 
+/** OpenCode and T3 Code launch names are persisted for reconnect, without offering terminal restore. */
+export const StartableKindSchema = z.enum([
+  ...RestorableKindSchema.options,
+  "opencode",
+  "t3code",
+]);
+export type StartableKind = z.infer<typeof StartableKindSchema>;
+
 /**
  * #3530: local CLI (`oa-bus restore` / `oa-bus start`) asking the daemon for
  * live count, saved restorable sessions, and existing role names. No hello:
@@ -384,17 +405,36 @@ export type RestoreStateRequest = z.infer<typeof RestoreStateRequest>;
  * #3530: local CLI registering a short-lived local launch handover before
  * opening a terminal tab for `"Start replacement"` or `oa-bus start`.
  */
-export const RegisterLaunchRequest = z.strictObject({
+export const RegisterLaunchRequest = z
+  .strictObject({
+    ...base,
+    type: z.literal("register_launch"),
+    mode: z.enum(["replace", "start"]),
+    kind: StartableKindSchema,
+    role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
+    cwd: z.string().min(1).max(4096),
+    /** Required when `mode === "replace"`: the saved session ref to take over. */
+    replaces_ref: AGENT_REF.optional(),
+  })
+  .refine(
+    (r) => r.mode === "start" || (r.kind !== "opencode" && r.kind !== "t3code"),
+  );
+export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
+
+/**
+ * #4110: local CLI releasing a pending launch reservation when the harness
+ * launch fails so an immediate retry with the same role name is not blocked.
+ */
+export const CancelLaunchRequest = z.strictObject({
   ...base,
-  type: z.literal("register_launch"),
+  type: z.literal("cancel_launch"),
   mode: z.enum(["replace", "start"]),
-  kind: RestorableKindSchema,
+  kind: StartableKindSchema,
   role_name: BusNameSchema.refine(isWellFormed, WELL_FORMED),
   cwd: z.string().min(1).max(4096),
-  /** Required when `mode === "replace"`: the saved session ref to take over. */
   replaces_ref: AGENT_REF.optional(),
 });
-export type RegisterLaunchRequest = z.infer<typeof RegisterLaunchRequest>;
+export type CancelLaunchRequest = z.infer<typeof CancelLaunchRequest>;
 
 /**
  * A harness adapter telling the daemon its root's proof hash on its own
@@ -407,6 +447,14 @@ export const AdapterLinkProof = z
     ...base,
     type: z.literal("link_proof"),
     hash: LinkProofHashSchema,
+    /**
+     * #3995: expected Open Artifacts instance origin (`https://host[:port]` or
+     * loopback `http://`). When present, the daemon binds the proof ONLY if the
+     * agent's lane hub origin matches `origin`; otherwise it replies
+     * `bound: false` without binding on the wrong instance.
+     */
+    origin: z.string().min(1).max(256).optional(),
+    instance: LinkProofRequest.shape.instance,
   })
   .strict();
 export type AdapterLinkProof = z.infer<typeof AdapterLinkProof>;
@@ -758,6 +806,16 @@ export const StatusReply = z.object({
       }),
     )
     .optional(),
+  /**
+   * #3880: set when `fs.watch` failed with EMFILE or ENOSPC and the daemon fell
+   * back to polling. Absent from older daemons and when native watching works.
+   */
+  watch_fallback: z
+    .object({
+      code: z.enum(["EMFILE", "ENOSPC"]),
+      path: z.string().optional(),
+    })
+    .optional(),
 });
 export type StatusReply = z.infer<typeof StatusReply>;
 
@@ -829,6 +887,14 @@ export const LaunchRegisteredReply = z.strictObject({
 });
 export type LaunchRegisteredReply = z.infer<typeof LaunchRegisteredReply>;
 
+/** The reply to `cancel_launch` (#4110). */
+export const LaunchCanceledReply = z.strictObject({
+  ...base,
+  type: z.literal("launch_canceled"),
+  removed: z.boolean(),
+});
+export type LaunchCanceledReply = z.infer<typeof LaunchCanceledReply>;
+
 export const DaemonFrame = z.discriminatedUnion("type", [
   LinkProofed,
   WaitingSet,
@@ -850,5 +916,6 @@ export const DaemonFrame = z.discriminatedUnion("type", [
   HabitsReply,
   RestoreStateReply,
   LaunchRegisteredReply,
+  LaunchCanceledReply,
 ]);
 export type DaemonFrame = z.infer<typeof DaemonFrame>;

@@ -5,8 +5,9 @@ import {
   OAuthError,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { MCP_PATH, MEMORY_MCP_PATH } from "@oa/shared";
+import { MCP_PATH, MEMORY_FLAG, MEMORY_MCP_PATH } from "@oa/shared";
 import type { Env } from "../env.js";
+import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 import { oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
@@ -28,20 +29,37 @@ export const ACCESS_TOKEN_TTL_S = 86_400;
 
 type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
+const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
+
+/** True when the Quonfig runtime flag `memory.enabled` is on (#1217, #3947). */
+export async function isMemoryEnabled(
+  env: Env,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  user: FlagUser = ANON_FLAG_USER,
+): Promise<boolean> {
+  return (await runtimeFlags(env, user, ctx))[MEMORY_FLAG] === true;
+}
+
 /**
  * The one authorization server for both MCP endpoints (#1217): each endpoint is
  * its own resource, so a token minted for one is refused at the other. A
  * request with no `resource` (and any grant or token record from before
- * resources) belongs to /mcp.
+ * resources) belongs to /mcp. When `memoryEnabled` is false (default in prod),
+ * only `/mcp` is configured so OAuth rejects `/memory/mcp` cleanly.
  */
-export function authServerOptions(env: Env): AuthServerOptions {
+export function authServerOptions(
+  env: Env,
+  memoryEnabled = false,
+): AuthServerOptions {
   const main = mcpResource(env, MCP_PATH);
   return {
     issuer: issuerOrigin(env),
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
     clientRegistrationEndpoint: OAUTH.register,
-    resources: [main, mcpResource(env, MEMORY_MCP_PATH)],
+    resources: memoryEnabled
+      ? [main, mcpResource(env, MEMORY_MCP_PATH)]
+      : [main],
     defaultResource: main,
     legacyGrantResource: main,
     // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
@@ -76,12 +94,17 @@ export function authServerOptions(env: Env): AuthServerOptions {
 
 const authServers = new Map<string, OAuthAuthorizationServer<Env>>();
 
-/** This install's authorization server, built once per isolate and (APP_HOST, ENVIRONMENT). */
-export function authServer(env: Env): OAuthAuthorizationServer<Env> {
-  const key = `${env.APP_HOST}|${env.ENVIRONMENT}`;
+/** This install's authorization server, built once per isolate, (APP_HOST, ENVIRONMENT) and memory-flag state. */
+export function authServer(
+  env: Env,
+  memoryEnabled = false,
+): OAuthAuthorizationServer<Env> {
+  const key = `${env.APP_HOST}|${env.ENVIRONMENT}|${memoryEnabled ? "1" : "0"}`;
   let s = authServers.get(key);
   if (!s) {
-    s = new OAuthAuthorizationServer<Env>(authServerOptions(env));
+    s = new OAuthAuthorizationServer<Env>(
+      authServerOptions(env, memoryEnabled),
+    );
     authServers.set(key, s);
   }
   return s;
@@ -111,8 +134,8 @@ export function asIssuerRequest(req: Request, env: Env): Request {
  * fetch, on this install's store (oauthEnv). Calls on one helpers object
  * share the store's per-request cache.
  */
-export const oauthApi = (env: Env): OAuthHelpers =>
-  authServer(env).getOAuthApi(oauthEnv(env));
+export const oauthApi = (env: Env, memoryEnabled = false): OAuthHelpers =>
+  authServer(env, memoryEnabled).getOAuthApi(oauthEnv(env));
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;
@@ -156,17 +179,40 @@ export async function lookupUserGrant(
   return g && g.id === grantId && g.userId === userId ? g : null;
 }
 
+/** Runtime batch bounds for `revokeAllGrants`; tests may override and restore in finally. */
+export const revokeGrantBounds = {
+  maxPages: MAX_GRANT_PAGES,
+  pageSize: 100,
+};
+
 /**
- * Revokes every OAuth grant (and its tokens) the user holds. Re-lists from the
- * start each round, since revoked grants drop out of the listing.
+ * Revokes every OAuth grant (and its tokens) the user holds, up to
+ * `revokeGrantBounds.maxPages` batches of `revokeGrantBounds.pageSize`.
+ * Advances via `cursor` across pages so an empty page with a non-empty cursor
+ * (e.g. disappeared/expired values omitted by the provider) never returns
+ * early or loops on the same keys. Returns `{ complete: true }` only when no
+ * cursor remains; `{ complete: false }` when `maxPages` is exhausted with a
+ * cursor still present so callers (such as `revoke_outbox` draining) retain
+ * the entry and retry.
  */
-export async function revokeAllGrants(env: Env, userId: string): Promise<void> {
+export async function revokeAllGrants(
+  env: Env,
+  userId: string,
+): Promise<{ complete: boolean }> {
   // One store for every page: its cache and batched deletes keep a large
   // revocation within D1's per-invocation query limit.
   const oauth = oauthApi(env);
-  for (let page = 0; page < MAX_GRANT_PAGES; page++) {
-    const { items } = await oauth.listUserGrants(userId, { limit: 100 });
-    if (items.length === 0) return;
-    await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
+  let cursor: string | undefined;
+  for (let page = 0; page < revokeGrantBounds.maxPages; page++) {
+    const { items, cursor: nextCursor } = await oauth.listUserGrants(userId, {
+      limit: revokeGrantBounds.pageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (items.length > 0) {
+      await Promise.all(items.map((g) => oauth.revokeGrant(g.id, userId)));
+    }
+    if (!nextCursor) return { complete: true };
+    cursor = nextCursor;
   }
+  return { complete: false };
 }

@@ -22,7 +22,10 @@ import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
+import { runtimeStub } from "../src/runtime/do.js";
+import { purgeNow } from "../src/services/artifacts.js";
 import {
+  claimErase,
   eraseMember,
   placeholder,
   reviveFromSync,
@@ -31,6 +34,7 @@ import {
 } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
 import { direct, uniq } from "./auth-helpers.js";
+import { hookAfterFirstD1 } from "./d1-hook.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 import { oauthToken } from "./mcp-helpers.js";
@@ -502,6 +506,64 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
     },
   );
 
+  it("erases indexed words, skips their old comments on replay, and purges the remaining page keywords", async () => {
+    const u = await login(uniq("er-words"), "member");
+    const page = await art(owner.userId, owner.userId);
+    const stub = runtimeStub(OFF, page);
+    for (const [ref, body] of [
+      [u.userId, "saffron"],
+      [owner.userId, "cobalt"],
+    ] as const) {
+      await stub.commentsAdd({
+        actor: { kind: "user", ref, typed: true },
+        rate: ref,
+        anchor: { kind: "note" },
+        version: 1,
+        body,
+      });
+    }
+    const words = (userId: string) =>
+      count(
+        "select count(*) n from user_words where artifact_id=? and user_id=?",
+        page,
+        userId,
+      );
+    // Read the child table directly so orphan keywords would also fail.
+    const terms = (term: string) =>
+      count("select count(*) n from user_words_search where term=?", term);
+    expect(await words(u.userId)).toBe(1);
+    expect(await terms("saffron")).toBe(2);
+    expect((await remove(u.userId, admin.cookie)).status).toBe(204);
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect(await words(u.userId)).toBe(0);
+    expect(await terms("saffron")).toBe(0);
+
+    expect(await words(owner.userId)).toBe(1);
+    expect(await terms("cobalt")).toBe(2);
+    for (let retry = 0; retry < 2; retry++) {
+      expect(await stub.backfillWords(0)).toBeNull();
+      expect(await words(u.userId)).toBe(0);
+      expect(await terms("saffron")).toBe(0);
+      expect(await words(owner.userId)).toBe(1);
+      expect(await terms("cobalt")).toBe(2);
+    }
+    // A repeat erase also cleans up entries written by a pre-fix installation.
+    await env.DB.prepare(
+      `insert into user_words(artifact_id,thread_id,comment_id,kind,user_id,at,text,guest_text,eligible,keywords,guest_keywords)
+       values(?,'old','old','typed_comment',?,'now','saffron','saffron',0,'["saffron"]','["saffron"]')`,
+    )
+      .bind(page, u.userId)
+      .run();
+    expect(await terms("saffron")).toBe(2);
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect(await terms("saffron")).toBe(0);
+    expect(await words(u.userId)).toBe(0);
+    expect(await terms("cobalt")).toBe(2);
+    expect(await purgeNow(OFF, page)).toBe(true);
+    expect(await words(owner.userId)).toBe(0);
+    expect(await terms("cobalt")).toBe(0);
+  });
+
   it("audited once as user.erased by the admin, with no address or name in the row", async () => {
     const u = await fullyLoaded();
     expect((await erase(u.userId, admin.cookie)).status).toBe(204);
@@ -654,7 +716,11 @@ describe("races: each rule is re-checked inside the batch", () => {
 
   it("a sync revive commits first: 409 member_active, nothing wiped", async () => {
     const u = await syncRemoved();
-    const E = racing(() => reviveFromSync(env, u.userId, u.sub, u.email));
+    // Between erase's read of the row and its claim: the first claim wins
+    // for whoever commits first (a revive after it is refused).
+    const E = hookAfterFirstD1(env, async () => {
+      await reviveFromSync(env, u.userId, u.sub, u.email);
+    });
     await expect(
       eraseMember(E, u.userId, await adminMember()),
     ).rejects.toMatchObject({ code: "member_active" });
@@ -667,6 +733,15 @@ describe("races: each rule is re-checked inside the batch", () => {
     expect(await leftovers(u.userId, u.email)).toEqual(ALL);
     expect(await personalName(u.userId)).toBe(u.email.split("@")[0]);
     expect(await erasedAudits(u.userId)).toEqual([]);
+  });
+
+  it("the claim commits first: a sync revive changes nothing, and erase finishes", async () => {
+    const u = await syncRemoved();
+    expect(await claimErase(env, u.userId, 1, "")).toBe(true);
+    expect(await reviveFromSync(env, u.userId, u.sub, u.email)).toBe(false);
+    expect((await userRow(u.userId))?.status).toBe("removed");
+    expect((await erase(u.userId, admin.cookie)).status).toBe(204);
+    expect((await userRow(u.userId))?.erased_at).toEqual(expect.any(Number));
   });
 
   it("erase commits first: the revive changes nothing, the row stays erased", async () => {

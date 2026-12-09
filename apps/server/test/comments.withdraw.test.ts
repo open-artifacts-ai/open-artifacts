@@ -8,6 +8,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
@@ -22,7 +23,7 @@ import {
 } from "../src/services/comments.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor } from "./helpers.js";
 
 // #2511: withdraw, replace (on this page and across pages) and edit.
 
@@ -77,6 +78,7 @@ const view = (w: CommentWho, u: U): CommentViewer => ({
   short: null,
   moderator: true,
   agent: w.kind === "user" && w.typed !== true ? (w.agent ?? null) : undefined,
+  caller: requestCallerFor(callerOf(u.member)),
 });
 const OPTS = [
   { id: "a", label: "A" },
@@ -290,6 +292,40 @@ describe("replace", () => {
     const bot = asAgent(owner, "Bot");
     const first = await ask(id, bot);
     const second = await ask(id, bot, { replaces: first.c });
+    expect(await rows(id, first.c)).toBe(0);
+    expect(await rows(id, second.c)).toBeGreaterThan(0);
+    await expect(pick(id, first.t.id, first.c)).rejects.toMatchObject({
+      code: "replaced",
+    });
+  });
+
+  it("same-page replace accepts a token without agent identity for its own ask, while blocking other users and agents", async () => {
+    const id = await page();
+    const unattributed = (u: U): CommentWho => ({ kind: "user", id: u.userId });
+    const ownerTok = unattributed(owner);
+    const otherTok = unattributed(other);
+    const bot = asAgent(owner, "Bot");
+
+    const first = await ask(id, ownerTok);
+
+    // Different user without agent attribution is blocked.
+    await expect(
+      ask(id, otherTok, { replaces: first.c }),
+    ).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    // An attributed agent of the same user is blocked from replacing an unattributed ask.
+    await expect(ask(id, bot, { replaces: first.c })).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    // An unattributed token is blocked from replacing an attributed agent's ask.
+    const botAsk = await ask(id, bot);
+    await expect(
+      ask(id, ownerTok, { replaces: botAsk.c }),
+    ).rejects.toMatchObject({ code: "bad_request" });
+
+    // Same user without agent attribution can replace their own open ask on the same page.
+    const second = await ask(id, ownerTok, { replaces: first.c });
     expect(await rows(id, first.c)).toBe(0);
     expect(await rows(id, second.c)).toBeGreaterThan(0);
     await expect(pick(id, first.t.id, first.c)).rejects.toMatchObject({
@@ -620,7 +656,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",
@@ -645,8 +681,9 @@ describe("Axe's checks (#2623)", () => {
     const th = ((await list.json()) as { threads: Thread[] }).threads.find(
       (x) => x.id === old.t.id,
     );
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.title).toBeUndefined();
-    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy?.artifactId).toBe(b);
+    // ...and none of the new page's ids either (#3891): only that it was withdrawn.
+    expect(th?.comments[0]?.ask?.withdrawn?.replacedBy).toBeUndefined();
+    expect(th?.comments[0]?.ask?.withdrawn?.at).toBeTruthy();
   });
 
   it("a token with no agent identity falls back to the DO's author rule for edit_comment", async () => {
@@ -722,6 +759,48 @@ describe("Axe's checks (#2623)", () => {
     expect(await rows(a, old.c)).toBe(0);
   });
 
+  it("withdraw_ask with replacedBy rejects a plainly withdrawn replacement card", async () => {
+    const a = await page();
+    const b = await page();
+    const bot = asAgent(owner, "Bot");
+    const old = await ask(a, bot);
+    const dead = await ask(b, bot);
+    // Plainly withdraw the candidate replacement card so it is dead.
+    await withdrawAsk(E, b, dead.t.id, dead.c, bot, view(bot, owner));
+    await expect(
+      withdrawAsk(E, a, old.t.id, old.c, bot, view(bot, owner), {
+        artifactId: b,
+        threadId: dead.t.id,
+        commentId: dead.c,
+      }),
+    ).rejects.toMatchObject({ code: "withdrawn" });
+    // The original open ask must remain open in the index.
+    expect(await rows(a, old.c)).toBeGreaterThan(0);
+
+    // By contrast, a replacement card that was itself replaced (not plainly withdrawn)
+    // is still accepted in lenient mode.
+    const c = await page();
+    const mid = await ask(b, bot);
+    await ask(c, bot, {
+      replaces: { artifactId: b, threadId: mid.t.id, commentId: mid.c },
+    });
+    const done = await withdrawAsk(
+      E,
+      a,
+      old.t.id,
+      old.c,
+      bot,
+      view(bot, owner),
+      {
+        artifactId: b,
+        threadId: mid.t.id,
+        commentId: mid.c,
+      },
+    );
+    expect(done.ask?.withdrawn?.replacedBy?.commentId).toBe(mid.c);
+    expect(await rows(a, old.c)).toBe(0);
+  });
+
   it("a capped caller who can open the page but can't edit it can't replace across pages", async () => {
     const a = await page("A");
     const b = await page("B");
@@ -734,7 +813,7 @@ describe("Axe's checks (#2623)", () => {
         E,
         art(b),
         bot,
-        { ...view(bot, owner), caller: capped },
+        { ...view(bot, owner), caller: requestCallerFor(capped) },
         {
           anchor: { kind: "note" },
           body: "new",

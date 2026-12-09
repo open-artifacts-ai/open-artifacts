@@ -1,5 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  enrolledProxyTargets,
+  instanceCredentialWarnings,
+} from "@oa/bus-adapter-claude-code";
 import {
   MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
@@ -13,6 +17,7 @@ import {
   globalFile,
   isGlobalDir,
   nearestConfig,
+  probeFsWatch,
   readGlobalDirs,
   readSuggestion,
   remotesFile,
@@ -37,6 +42,7 @@ import {
   checkAdapters,
   codexProxyProblem,
   type Harness,
+  machineProxyStatus,
   opencodeProxyProblem,
   opencodeV1Configured,
   opencodeV2Configured,
@@ -45,6 +51,7 @@ import {
 import { agyPagesState } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
+import { checkCheckoutDrift } from "../steps/checkout-drift.ts";
 import {
   claudePluginsState,
   claudeVersion,
@@ -73,6 +80,7 @@ import {
   readToml,
   sandboxRisk,
 } from "../steps/codex.ts";
+import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
@@ -80,6 +88,7 @@ import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
+import { inspectT3Code } from "../steps/t3code.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
@@ -91,11 +100,8 @@ const HEALTHZ_TIMEOUT_MS = 10_000;
 const INSTANCE_KEY_MIN_VERSION = "0.218.0";
 
 const sameOrigin = (url: string, hub: string) => {
-  try {
-    return url === "" || new URL(url).origin === new URL(hub).origin;
-  } catch {
-    return false;
-  }
+  const origin = hubOrigin(hub);
+  return url === "" || (origin !== undefined && hubOrigin(url) === origin);
 };
 
 const skipDeps = (ctx: Ctx) => ({
@@ -175,12 +181,8 @@ function ago(ms: number): string {
  * `codex_call_linked` for the entry, else that it links on its first call.
  */
 function codexLinkLines(ctx: Ctx, hub: string): void {
-  let origin: string;
-  try {
-    origin = new URL(hub).origin;
-  } catch {
-    return;
-  }
+  const origin = hubOrigin(hub);
+  if (!origin) return;
   const names = codexOaEntries(ctx.home, origin);
   if (names.length === 0) return;
   let tail = "";
@@ -317,6 +319,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ? c.daemonNotResponding()
         : (socketFolderLines(ctx) ?? c.daemonNotRunning()),
     );
+  const watchFallback =
+    probe.state === "up" ? probe.st.watch_fallback : undefined;
+  if (watchFallback) {
+    warn(c.watchFallback(watchFallback.code, true));
+  } else {
+    const probed = probeFsWatch(
+      existsSync(ctx.home) ? ctx.home : ctx.userHome,
+      ctx.fsWatch,
+    );
+    if (probed) warn(c.watchFallback(probed, false));
+  }
   const problems = ctx.service.problems?.() ?? [];
   for (const p of problems)
     if (p.kind === "node-missing") fail(c.serviceNodeMissing(p.node));
@@ -330,12 +343,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
   }
 
   if (hub !== undefined) {
-    const { error, problem } = await health();
+    const { error, problem, recall } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
     else fail(c.hubNotReachable(hostOf(hub), error, "doctor"));
     if (problem !== undefined) fail(c.hubProblem(problem));
+    // An instance without the field predates recall by meaning: keywords only.
+    if (error === undefined && problem === undefined)
+      say(ctx, c.hubRecall(recall === "hybrid"));
   }
 
+  for (const message of instanceCredentialWarnings(ctx.home)) warn([message]);
+  const targets = enrolledProxyTargets(ctx.home);
   const wiring = checkAdapters({
     home: ctx.userHome,
     busHome: ctx.home,
@@ -354,8 +372,69 @@ export async function doctor(ctx: Ctx): Promise<number> {
     "hermes",
     "openclaw",
     "antigravity",
+    "freehand",
+    "t3code",
   ] as Harness[]) {
     if (wiring[h] === "absent") continue;
+    let version: string | undefined;
+    let opencodeIsV1 = false;
+    if (h === "opencode") {
+      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
+      version = await opencodeVersion(ctx.exec);
+      if (version === undefined) {
+        warn(c.opencodeUnknown());
+        continue;
+      }
+      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
+        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
+        continue;
+      }
+      opencodeIsV1 = supportsOpenCodeV1(version);
+    }
+    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+    const configured =
+      h === "opencode"
+        ? opencodeIsV1
+          ? opencodeV1Configured(ocDeps)
+          : opencodeV2Configured(ocDeps)
+        : wiring[h] === "configured";
+    const wired =
+      configured &&
+      (h !== "hermes" ||
+        (await hermesEnabled({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        }))) &&
+      (h !== "openclaw" ||
+        (await openclawVerify({
+          home: ctx.userHome,
+          env: ctx.env,
+          exec: ctx.exec,
+        })) === undefined);
+    for (const target of wired ? targets : []) {
+      const label = target.name ? `${h} (${target.origin})` : h;
+      const proxy = machineProxyStatus(h, {
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.() ?? [],
+        hub: target.origin,
+      });
+      if (proxy === "configured")
+        pass(`${label}: local machine MCP proxy configured.`);
+      if (h === "omp" && proxy === "configured")
+        say(
+          ctx,
+          "omp session linking requires a session-local MCP host (mcp.shared=false).",
+        );
+      if (proxy === "missing")
+        warn([
+          `${label}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,
+        ]);
+      if (proxy === "custom")
+        say(ctx, `${label}: Open Artifacts uses a custom connection.`);
+    }
     if (h === "antigravity") {
       const bad = agyProblem({
         home: ctx.userHome,
@@ -373,7 +452,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
-      if (bad?.problem !== "malformed")
+      if (wired && bad?.problem !== "malformed")
         try {
           const deps = {
             home: ctx.userHome,
@@ -382,11 +461,30 @@ export async function doctor(ctx: Ctx): Promise<number> {
             busBin: ctx.service.argv?.() ?? [],
             ...(hub !== undefined ? { hub } : {}),
           };
-          for (const l of agyPagesState(agyEntryIo(deps), agyTargets(deps)))
-            if (l.state === "linked")
-              pass(c.agyPagesLinked(l.name, hostOf(l.origin), l.instance));
-            else if (l.state === "pending") warn(c.agyPagesPending(l.name));
-            else warn(c.agyPagesLeft(l.note));
+          for (const target of targets.length ? targets : agyTargets(deps)) {
+            const io = agyEntryIo({ ...deps, hub: target.origin });
+            const lines = agyPagesState(io, [target]);
+            if (io.machine && !lines.length)
+              warn([
+                `Antigravity: the machine MCP proxy entry for ${target.origin} is missing.`,
+              ]);
+            for (const l of lines)
+              if (l.state === "linked")
+                pass(
+                  io.machine
+                    ? `Antigravity: ${safeText(l.name)} uses the local machine MCP proxy${target.name ? ` for ${target.origin}` : ""}.`
+                    : c.agyPagesLinked(l.name, hostOf(l.origin), l.instance),
+                );
+              else if (l.state === "pending")
+                warn(
+                  io.machine
+                    ? [
+                        `Antigravity: run ${ctx.busCmd} install to migrate ${safeText(l.name)} to the machine MCP proxy.`,
+                      ]
+                    : c.agyPagesPending(l.name),
+                );
+              else warn(c.agyPagesLeft(l.note));
+          }
         } catch {}
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
@@ -408,45 +506,99 @@ export async function doctor(ctx: Ctx): Promise<number> {
         else warn(c.agyRuleAltered(tilde(ctx, rule.file)));
       }
       continue;
-    }
-    let version: string | undefined;
-    let opencodeIsV1 = false;
-    if (h === "opencode") {
-      // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
-      version = await opencodeVersion(ctx.exec);
-      if (version === undefined) {
-        warn(c.opencodeUnknown());
-        continue;
+    } else if (h === "freehand") {
+      const busBin = ctx.service.argv?.();
+      const fh = await inspectFreehand({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        ...(busBin !== undefined ? { busBin } : {}),
+        env: ctx.env,
+      });
+      if (fh.config === "malformed") {
+        fail([
+          `FreeHand config ${tilde(ctx, fh.configFile)} is not valid JSON.`,
+        ]);
+      } else if (wiring[h] === "configured") {
+        pass(c.wired(h));
+      } else {
+        fail(c.notWired(h));
       }
-      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
-        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
-        continue;
+      if (fh.config === "ok") {
+        if (!fh.hook)
+          warn(["FreeHand hooks.on_session_start is missing freehand-hello."]);
+        if (!fh.mcpOaBus)
+          warn(["FreeHand mcp_servers.oa_bus is missing or unmanaged."]);
+        if (!fh.agentsMdHabits)
+          warn([
+            "FreeHand AGENTS.md is missing the managed oa-bus habits block.",
+          ]);
+        if (fh.inboxSessions > 0) {
+          pass(
+            `FreeHand session inbox reachable (${fh.inboxSessions} session${fh.inboxSessions === 1 ? "" : "s"} with inbox: 1).`,
+          );
+        } else if (fh.webReachable) {
+          pass("FreeHand web.json fallback reachable.");
+        } else {
+          warn([
+            "FreeHand has no active inbox: 1 session and no live web.json (inbound mail will be held until FreeHand runs).",
+          ]);
+        }
       }
-      opencodeIsV1 = supportsOpenCodeV1(version);
+      continue;
+    } else if (h === "t3code") {
+      const t3 = await inspectT3Code({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        which: ctx.which,
+        fetch: ctx.fetch,
+      });
+      if (t3.token.state === "ok") {
+        pass(c.wired(h));
+      } else if (t3.token.state === "open") {
+        fail([
+          `T3 Code token ${tilde(ctx, t3.token.path)} must have mode 0600. Run chmod 600 on it.`,
+        ]);
+      } else if (t3.token.state === "invalid") {
+        fail([
+          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install.`,
+        ]);
+      } else {
+        fail(c.notWired(h));
+      }
+
+      if (t3.runtime.state === "ok") {
+        pass(
+          `T3 Code server reachable at ${t3.runtime.runtime.origin} (PID ${t3.runtime.runtime.pid}).`,
+        );
+      } else if (t3.runtime.state === "dead_pid") {
+        warn([
+          `T3 Code server-runtime.json points to dead PID ${t3.runtime.runtime.pid}. Restart T3 Code to wake threads.`,
+        ]);
+      } else if (t3.runtime.state === "invalid") {
+        fail([
+          `T3 Code runtime ${tilde(ctx, t3.runtime.path)} is invalid: ${t3.runtime.reason}.`,
+        ]);
+      } else {
+        warn([
+          `T3 Code server is not running (no ${tilde(ctx, t3.runtime.path)}). Start T3 Code to wake threads.`,
+        ]);
+      }
+
+      if (t3.mcpAuth?.state === "ok") {
+        pass(
+          `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
+        );
+      } else if (t3.mcpAuth?.state === "unauthorized") {
+        fail([
+          `T3 Code bearer token was rejected by ${t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code"}. Run ${ctx.busCmd} install to re-issue.`,
+        ]);
+      } else if (t3.mcpAuth?.state === "unreachable") {
+        warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
+      }
+      continue;
     }
-    const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
-    const wired =
-      h === "opencode"
-        ? opencodeIsV1
-          ? opencodeV1Configured(ocDeps)
-          : opencodeV2Configured(ocDeps)
-        : wiring[h] === "configured";
-    if (
-      wired &&
-      (h !== "hermes" ||
-        (await hermesEnabled({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        }))) &&
-      (h !== "openclaw" ||
-        (await openclawVerify({
-          home: ctx.userHome,
-          env: ctx.env,
-          exec: ctx.exec,
-        })) === undefined)
-    )
-      pass(c.wired(h, version));
+    if (wired) pass(c.wired(h, version));
     else fail(c.notWired(h));
     if (h === "claude") {
       const settings = join(
@@ -476,10 +628,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
       else if (plugins?.unconfigured) warn(c.pluginsDoctorUnconfigured());
       else if (plugins) pass(c.pluginsDoctor());
       // #2688: each entry for the instance, at every scope, and what the last automatic fix did.
-      if (hub !== undefined) {
+      if (hub !== undefined || targets.length) {
         for (const chk of [
-          ...claudeProofChecks(ctx, hub),
-          ...instanceProofChecks(ctx),
+          ...(hub ? claudeProofChecks(ctx, hub) : []),
+          ...(wired ? instanceProofChecks(ctx) : []),
         ])
           if (chk.level === "pass") pass(chk.lines[0] as string);
           else if (chk.level === "warn") warn(chk.lines);
@@ -575,6 +727,18 @@ export async function doctor(ctx: Ctx): Promise<number> {
 
   // Not a pass or a warning: the habits are the user's choice either way.
   say(ctx, habitsLine(ctx));
+  if (m.state === "ok" && !m.revoked) {
+    if (m.open) {
+      warn([
+        `${machineFile} is readable by other users; run chmod 600 ${machineFile}.`,
+      ]);
+    }
+  }
+  for (const target of targets)
+    say(
+      ctx,
+      `Local MCP proxy: ${ctx.busCmd} mcp-artifacts (ready for ${hostOf(target.origin)})`,
+    );
   if (isMacPlatform(ctx.platform) && readMenubarSetting(ctx.home) !== undefined)
     say(ctx, menubarLine(ctx));
 
@@ -611,6 +775,14 @@ export async function doctor(ctx: Ctx): Promise<number> {
       `This repo's .oa-bus.json has an instance key. This version reads it; oa-bus before ${INSTANCE_KEY_MIN_VERSION} refuses the whole file.`,
     );
   if (asksForGlobal(ctx, list.dirs)) warn(c.globalAsked());
+
+  // #3783: report how far this git checkout is behind local origin/main (read-only).
+  const drift = await checkCheckoutDrift(ctx.cwd, ctx.exec);
+  if (drift) {
+    const branch = drift.branch === undefined ? undefined : plain(drift.branch);
+    if (drift.behind > 0) warn(c.checkoutBehind(drift.behind, branch));
+    else pass(c.checkoutUpToDate(branch, drift.ahead));
+  }
 
   say(ctx, "", c.summary(n.failed, n.warnings, n.passed));
   return n.failed > 0 ? 1 : 0;

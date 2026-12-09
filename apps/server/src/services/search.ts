@@ -6,9 +6,10 @@ import {
   type Page,
   type SearchHit,
   type SearchQuery,
+  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
-import { and, desc, eq, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
   authorize,
@@ -16,16 +17,19 @@ import {
   checkListSpace,
   levelSql,
   listFilterSql,
+  sealedSql,
 } from "../auth/authz.js";
+import { commenterPathSql, mergedShareRoleSql } from "../auth/grants.js";
+import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
-import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
+import { folderRefsBatch, folderSubtreeSql } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -40,7 +44,10 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { isPageChatEnabled } from "./chat.js";
+import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
+import { consumeSlidesManifest, isSlidesEnabled } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -93,6 +100,33 @@ export function sanitizeQuery(q: string): string | null {
   if (!toks.length) return null;
   toks[toks.length - 1] += "*";
   return toks.join(" AND ");
+}
+
+/** Common English words that would match almost every item. */
+const STOP_WORDS = new Set(
+  "a an and are as at be but by for from has have i if in into is it its of on or that the their then there these they this to was we were will with you your".split(
+    " ",
+  ),
+);
+
+/**
+ * Title + summary → FTS5 MATCH expression that finds close matches: the
+ * distinct lower-cased words of both, each a quoted phrase, ORed, at most
+ * MAX_TOKENS, no prefix star. Stop words and unsearchable words are dropped.
+ * Null if nothing is left.
+ */
+export function closeMatchQuery(title: string, summary: string): string | null {
+  const seen = new Set<string>();
+  for (const raw of `${title} ${summary}`.split(/\s+/)) {
+    const t = raw.replace(CONTROLS, "").toLowerCase();
+    if (!t || !WORDY.test(t)) continue;
+    if (STOP_WORDS.has(t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")))
+      continue;
+    seen.add(t);
+    if (seen.size === MAX_TOKENS) break;
+  }
+  if (!seen.size) return null;
+  return [...seen].map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
 }
 
 /** The list `q` filter: artifacts whose FTS row matches. 400 if empty/too long. */
@@ -334,7 +368,7 @@ const CURRENT =
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
  * Until then the FTS row matches on title/description only (seedSearchStmt
  * gives a new or undeleted artifact a row with an empty body; a new version
- * keeps the previous version's body).
+ * keeps the previous version's body except on Slides version changes).
  */
 
 /**
@@ -349,8 +383,9 @@ export async function indexVersionOrThrow(
   artifactId: string,
   version: number,
 ): Promise<void> {
+  // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -360,15 +395,52 @@ export async function indexVersionOrThrow(
   if (!row || row.cv !== version) return;
   let body = "";
   const pdf = row.format === "pdf";
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === row.entry,
-  );
-  if (row.format === "image") {
+  const files = JSON.parse(row.manifest) as ManifestEntry[];
+  const entry = files.find((e) => e.path === row.entry);
+  const textEntry =
+    row.format === "slides"
+      ? files.find((file) => file.path === SLIDES_MANIFEST_PATH)
+      : entry;
+  // System indexing reads only the key from this artifact/version's DB
+  // manifest. Ordinary text is range-bounded; Slides has its own size check.
+  // page-read-ok: system FTS indexing job
+  const obj =
+    !pdf && row.format !== "image" && textEntry
+      ? await env.FILES.get(
+          textEntry.key,
+          row.format !== "slides" && textEntry.size > INDEX_INPUT_BYTES
+            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
+            : undefined,
+        )
+      : null;
+  let missingSlidesManifest = false;
+  if (row.format === "slides") {
+    if (!obj) {
+      console.warn(
+        JSON.stringify({
+          evt: "slides_index_missing_manifest",
+          artifactId,
+          version,
+        }),
+      );
+      // Mark permanently failed below so the daily lost-job sweep does not keep
+      // requeueing a missing manifest and starving later repairs.
+      missingSlidesManifest = true;
+    } else {
+      const deck = await consumeSlidesManifest(obj);
+      body = stripMarks(
+        deck.slides
+          .flatMap(({ title, text, alt }) => [title, text, ...alt])
+          .join("\n"),
+      );
+    }
+  } else if (row.format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
   } else if (pdf) {
     if (row.text_indexed === 1) {
+      // page-read-ok: system FTS indexing job
       const old = await env.DB.prepare(
         "select body from artifact_search where rowid = ?",
       )
@@ -377,34 +449,35 @@ export async function indexVersionOrThrow(
       body = old?.body ?? "";
     }
   } else {
-    // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
-    const obj = entry
-      ? await env.FILES.get(
-          entry.key,
-          entry.size > INDEX_INPUT_BYTES
-            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
-            : undefined,
-        )
-      : null;
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
-    // One FTS write instead of delete + insert (#248: each bills a row), and
-    // none when the row already holds this text and title/description.
-    env.DB.prepare(
-      `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
-       select a.rid, a.id, a.t, a.d, ?1 from (
-         select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
-         from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
-       ) a
-       where not exists (select 1 from artifact_search s
-         where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
-    ).bind(body, ...guard),
+    ...(missingSlidesManifest
+      ? []
+      : [
+          // One FTS write instead of delete + insert (#248: each bills a row), and
+          // none when the row already holds this text and title/description.
+          env.DB.prepare(
+            `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
+             select a.rid, a.id, a.t, a.d, ?1 from (
+               select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
+               from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
+             ) a
+             where not exists (select 1 from artifact_search s
+               where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
+          ).bind(body, ...guard),
+        ]),
     // pdf: text_indexed stays 1 only if its contributed text survived.
     env.DB.prepare(
-      `update versions set text_indexed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
-    ).bind(pdf ? (body ? 1 : 0) : 1, ...guard, ...guard),
+      `update versions set text_indexed = ?, index_failed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
+    ).bind(
+      missingSlidesManifest ? 0 : pdf ? (body ? 1 : 0) : 1,
+      missingSlidesManifest ? 1 : 0,
+      ...guard,
+      ...guard,
+    ),
   ]);
 }
 
@@ -413,6 +486,7 @@ export async function indexVersionOrThrow(
  * empty body (searchable by title before its body is indexed). A no-op when a
  * row exists; joins the publish/undelete batch.
  */
+// page-read-ok: system FTS indexing job
 export const seedSearchStmt = (db: D1Database, id: string) =>
   db
     .prepare(
@@ -424,6 +498,7 @@ export const seedSearchStmt = (db: D1Database, id: string) =>
     .bind(id);
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
+// page-read-ok: system FTS indexing job
 export const syncTitleStmt = (env: Env, id: string) =>
   env.DB.prepare(
     `update artifact_search set
@@ -452,9 +527,11 @@ export async function putExtractedText(
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, LIMITS.searchBodyChars);
+  // page-read-ok: system FTS indexing job
   const ok = `exists (select 1 from versions where artifact_id = ? and version = ? and text_indexed = 0)
     and exists (select 1 from artifacts where id = ? and current_version = ? and format = 'pdf' and deleted_at is null)`;
   const args = [id, v, id, v] as const;
+  // page-read-ok: system FTS indexing job
   await env.DB.batch([
     env.DB.prepare(
       `delete from artifact_search where rowid = (select rowid from artifacts where id = ?) and ${ok}`,
@@ -470,6 +547,35 @@ export async function putExtractedText(
 }
 
 // ------------------------------------------------------------------- search
+
+/** Owner suggestions only exist while at least one live artifact is list-visible. */
+export async function searchOwners(
+  env: Env,
+  who: Caller & { kind: "user" },
+  query = "",
+  selected?: string,
+  opts?: { excludeMemory?: boolean },
+) {
+  const name = sql<string>`coalesce(nullif(${users.displayName}, ''), nullif(${users.name}, ''), ${users.handle}, 'Member')`;
+  const needle = query.replace(/^@/, "").toLowerCase();
+  return getDb(env)
+    .selectDistinct({ id: users.id, name, handle: users.handle })
+    .from(artifacts)
+    .innerJoin(users, eq(users.id, artifacts.ownerId))
+    .where(
+      and(
+        listFilterSql(who, "all"),
+        eq(artifacts.archived, 0),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        selected ? inArray(users.id, selected.split(",")) : undefined,
+        needle
+          ? sql`(instr(lower(${name}), ${needle}) > 0 or instr(lower(${users.handle}), ${needle}) = 1)`
+          : undefined,
+      ),
+    )
+    .orderBy(desc(eq(users.id, who.user.id)), sql`lower(${name})`, users.id)
+    .limit(16);
+}
 
 /** Deepest offset a search cursor may reach (bm25 order isn't keyset-stable). */
 export const MAX_OFFSET = 1000;
@@ -534,12 +640,23 @@ export function searchQuery(
   limit: number,
   spaceId?: string,
   agentVia?: string,
-  filters: Partial<SearchQuery> = {},
+  /**
+   * `folderSpaceId`: the space of `folderId`, set with it. The space check
+   * goes inside the subtree set, not the outer filter, so the set drives the
+   * query (a space equality outside makes the planner read every live page of
+   * the space instead).
+   */
+  filters: Partial<SearchQuery> & {
+    folderSpaceId?: string;
+    excludeMemory?: boolean;
+  } = {},
+  slidesEnabled = true,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
   // bm25 weights follow the FTS column order: artifact_id (unindexed), title,
   // description, body. Title outranks description outranks body (#1554).
+  // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const base = getDb(env)
     .select({
       a: artifacts,
@@ -548,7 +665,9 @@ export function searchQuery(
       ownerName: users.name,
       ownerDisplayName: users.displayName,
       level: levelSql(caller),
-      shareRole: shareRoleSql(),
+      shareRole: mergedShareRoleSql(email),
+      commenterPath: commenterPathSql(email),
+      sealed: sealedSql(),
       shareCount: shareCountSql,
       // The joined space, for `space` and `can` (withSpace).
       space: spaceCols(caller),
@@ -579,7 +698,16 @@ export function searchQuery(
         m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
         listFilterSql(caller, filters.scope ?? "all", false, spaceId),
-        ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        // #1499: the whole subtree, by the closure table (one uncorrelated set).
+        filters.folderId === undefined
+          ? undefined
+          : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
+        ...artifactFilterConditions(
+          caller,
+          { ...filters, agentVia },
+          slidesEnabled,
+        ),
+        filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
     .orderBy(
@@ -608,15 +736,38 @@ export async function search(
   limit = 25,
   spaceId?: string,
   agentVia?: string,
-  opts?: Partial<SearchQuery> & { maxBytes?: number },
+  opts?: Partial<SearchQuery> & {
+    maxBytes?: number;
+    folderSpaceId?: string;
+    excludeMemory?: boolean;
+  },
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (opts?.format === "slides" && !slidesOn)
+    throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
-  if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
+  const { isFoldersEnabled } = await import("./folders.js");
+  const foldersOn = await isFoldersEnabled(env, caller);
+  if (opts?.folderId !== undefined) {
+    // #1499: off (the runtime flag) it is the same 404 as a folder that does
+    // not exist. The search route and MCP tool gate earlier; this is the last line.
+    if (!foldersOn) throw new ApiError("not_found", "Not found");
+    // #1499: the folder level decides (rule 9); 404 for a folder the caller
+    // cannot open. The folder fixes the space, and the search covers its subtree.
+    const access = await openFolder(env, caller, opts.folderId, {
+      excludeMemory: opts.excludeMemory,
+    });
+    await checkFolderSpace(env, caller, access, spaceId);
+    // The folder's space is checked inside the subtree set (searchQuery), not
+    // as a space filter on every page of the space.
+    spaceId = undefined;
+    opts = { ...opts, scope: "all", folderSpaceId: access.folder.spaceId };
+  } else if (spaceId !== undefined) await checkListSpace(env, caller, spaceId);
   if (opts?.scope === "space" && !spaceId)
     throw bad("space scope requires spaceId", "spaceId");
   if (opts?.scope === "mine" && spaceId && spaceId !== caller.user.id)
@@ -634,6 +785,7 @@ export async function search(
     spaceId,
     agentVia,
     opts,
+    slidesOn,
   );
   const page = rows.slice(0, pageSize);
   const next = offset + pageSize;
@@ -642,12 +794,19 @@ export async function search(
     caller,
     page.map((r) => r.lastPub),
   );
+  const folderIds = foldersOn
+    ? page.map((r) => r.a.folderId).filter((id): id is string => id !== null)
+    : [];
+  const folderRefsMap =
+    folderIds.length > 0 ? await folderRefsBatch(env, caller, folderIds) : null;
   const items: SearchHit[] = [];
   const itemOffsets: number[] = [];
   const copiedPairs: {
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
+  // #3947: page chat is a runtime flag; resolve it once for every hit.
+  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -664,6 +823,7 @@ export async function search(
         caller,
       ),
       level,
+      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     if (
@@ -679,8 +839,20 @@ export async function search(
       r.a.spaceId,
       r.space,
       r.shareRole,
+      r.space?.rank ?? 0,
+      r.commenterPath === 1,
+      r.sealed === 1,
+      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
+    if (folderRefsMap && r.a.folderId && r.a.spaceId) {
+      const refs = folderRefsMap.get(`${r.a.spaceId}:${r.a.folderId}`);
+      if (refs) {
+        decorated.folder = refs.ref;
+        decorated.folderBreadcrumb = refs.trail;
+        if (r.sealed === 1) decorated.folderSealed = true;
+      }
+    }
     const hit: SearchHit = {
       ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),

@@ -79,7 +79,7 @@ async function wire(ctx: Fake, which = ALL) {
   await installAdapters({
     home: ctx.userHome,
     busHome: ctx.home,
-    busBin: ["/usr/local/bin/oa-bus"],
+    busBin: [process.execPath],
     assets: { pi: "P", opencodePlugin: "J" },
     which,
     exec: execWith(),
@@ -781,11 +781,12 @@ describe("doctor: transcript state 8", () => {
     );
     const before = readdirSync(ctx.home);
     vi.mocked(ctx.exec).mockClear();
-    expect(await doctor(ctx)).toBe(0);
+    const code = await doctor(ctx);
+    expect(code, ctx.all().join("\n")).toBe(0);
     // The habits line is the user's choice, not a check: habits.test.ts owns it.
-    expect(ctx.all().filter((l) => !l.startsWith("Habits:"))).toEqual(
-      blocks[0],
-    );
+    expect(
+      ctx.all().filter((l) => !/^(Habits|Recall|Local MCP proxy):/.test(l)),
+    ).toEqual(blocks[0]);
     expect(readdirSync(ctx.home)).toEqual(before);
     for (const [cmd, args] of vi.mocked(ctx.exec).mock.calls)
       expect([cmd, ...args]).toEqual(["opencode", "--version"]);
@@ -803,9 +804,9 @@ describe("doctor: transcript state 8", () => {
     approve(ctx);
     await wire(ctx, (c) => c === "claude");
     expect(await doctor(ctx)).toBe(1);
-    expect(ctx.all().filter((l) => !l.startsWith("Habits:"))).toEqual(
-      blocks[1],
-    );
+    expect(
+      ctx.all().filter((l) => !/^(Habits|Local MCP proxy):/.test(l)),
+    ).toEqual(blocks[1]);
   });
 
   it("each check's failure line", async () => {
@@ -1529,5 +1530,35 @@ describe("daemon command", () => {
     expect((ctx as Fake).err()[0]).toBe(
       "[[danger]]×[[/danger]]  not logged in: run `npx @open-artifacts/bus install`",
     );
+  });
+});
+
+describe("doctor: recall from /healthz", () => {
+  const run = async (body: unknown) => {
+    const ctx = fakeCtx({
+      service: launchd(),
+      status: up(),
+      fetch: vi.fn(async () => Response.json(body)) as unknown as typeof fetch,
+      which: () => false,
+      nodeVersion: "v22.11.0",
+    });
+    approve(ctx);
+    const code = await doctor(ctx);
+    return { code, out: ctx.all() };
+  };
+  it("recall hybrid reads by meaning and keywords", async () => {
+    const { code, out } = await run({ recall: "hybrid" });
+    expect(code).toBe(0);
+    expect(out).toContain("Recall: by meaning and keywords");
+  });
+  it("recall keyword, or no field, reads keywords only", async () => {
+    for (const body of [{ recall: "keyword" }, {}, { recall: "other" }]) {
+      const { out } = await run(body);
+      expect(out).toContain("Recall: keywords only");
+    }
+  });
+  it("is not counted as a check", async () => {
+    const { out } = await run({ recall: "hybrid" });
+    expect(out.join("\n")).not.toContain("Recall:  ");
   });
 });

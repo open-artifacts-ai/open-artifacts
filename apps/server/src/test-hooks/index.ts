@@ -1,6 +1,7 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
   MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   newId,
   OAuthClientHookInputSchema,
@@ -37,7 +38,12 @@ import type { Env } from "../env.js";
 import { ApiError, toErrorResponse } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import type { GrantProps } from "../mcp/oauth.js";
-import { authServer, OAUTH, oauthApi } from "../mcp/oauth-api.js";
+import {
+  authServer,
+  isMemoryEnabled,
+  OAUTH,
+  oauthApi,
+} from "../mcp/oauth-api.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
 import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
 import type { AppType } from "../routes/index.js";
@@ -595,7 +601,8 @@ async function oauthClientFor(
 ): Promise<OAuthClientHookResult> {
   // This install's OAuth store (OAUTH_STORE), shared by both calls below.
   const env = oauthEnv(c.env);
-  const helpers = oauthApi(env);
+  const memoryOn = endpoint === MEMORY_MCP_PATH;
+  const helpers = oauthApi(env, memoryOn);
   const client = await helpers.createClient({
     redirectUris: [HOOK_REDIRECT],
     tokenEndpointAuthMethod: "none",
@@ -633,7 +640,7 @@ async function oauthClientFor(
     passThroughOnException() {},
     props: {},
   };
-  const res = await authServer(env).fetch(
+  const res = await authServer(env, memoryOn).fetch(
     new Request(`${issuerOrigin(env)}${OAUTH.token}`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -897,11 +904,15 @@ export function mountTestHooks(app: AppType): void {
       await audit(env, hook, ip, "refused", { email });
       return refused("user_refused");
     }
-    const out = await oauthClientFor(
-      c,
-      user,
-      oauthInput.data.resource ?? MCP_PATH,
-    );
+    const endpoint = oauthInput.data.resource ?? MCP_PATH;
+    if (
+      endpoint === MEMORY_MCP_PATH &&
+      !(await isMemoryEnabled(env, execCtx(c), user))
+    ) {
+      await audit(env, hook, ip, "refused", { email });
+      return refused("bad_input");
+    }
+    const out = await oauthClientFor(c, user, endpoint);
     await audit(env, hook, ip, "ok", { email, userId: user.id });
     return c.json(out);
   });

@@ -230,7 +230,9 @@ export type SurfaceAction =
   /** /p/: served to anyone while public and live, whoever asks. */
   | "public.link"
   /** Not artifact-scoped: any caller who reaches the surface at all. */
-  | "reach";
+  | "reach"
+  /** #1499: a folder write in the caller's own My Artifacts (the owner's right): a session the cap leaves writable. */
+  | "folder.write";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -289,12 +291,17 @@ export function expected(
   if (via === "mcp" && !t.mcp) return "deny";
   if (action === "reach") return "allow";
   const writer = t.session && !t.capped;
+  if (action === "folder.write") return yes(writer);
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
   if (action === "list")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
+  // Private presenter reads require editor access. A billing plan write cap
+  // does not block this read; guest and restricted account caps still do.
+  if (action === "presenter.notes")
+    return yes(t.session && !t.capped && isEditor(level));
   // Data writes: "viewers" lets anyone who can view write (anonymous
   // callers reach a level only on public artifacts); "editors" only uncapped
   // editors and up. Storage is signed-in and uncapped only.
@@ -349,7 +356,9 @@ const ADMIN_ACTIONS = new Set([
  */
 export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
+  "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
+  "POST /api/v1/artifacts/:id/pdf",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",
@@ -361,6 +370,13 @@ export const CAPPED_WRITES: readonly string[] = [
   "DELETE /api/v1/artifacts/:id/data/:col/:doc",
   "POST /api/v1/artifacts/:id/comments",
   "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+];
+
+/** Additional middleware exceptions for a guest cap with per-share authorization. */
+export const GUEST_CAPPED_WRITES = [
+  ...CAPPED_WRITES,
+  "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
 ];
 
 /**

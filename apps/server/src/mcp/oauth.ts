@@ -31,7 +31,7 @@ import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
 import { jsonBody, readCappedRequest } from "../http/body.js";
 import { ApiError, errorJson } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
   checkFormCsrf,
   formCsrf,
@@ -68,6 +68,7 @@ import { createMemoryServer } from "./memory-server.js";
 import {
   asIssuerRequest,
   authServer,
+  isMemoryEnabled,
   listAllUserGrants,
   lookupUserGrant,
   OAUTH,
@@ -270,11 +271,10 @@ export function resourceServer(
       // The store env (oauthEnv) the request came in with: never raw env.
       validateToken: (store) => async (res, token) => {
         try {
-          return await authServer(store).validateToken<GrantProps>(
-            res,
-            token,
+          return await authServer(
             store,
-          );
+            endpoint === MEMORY_MCP_PATH,
+          ).validateToken<GrantProps>(res, token, store);
         } catch (e) {
           validatorFailures.set(store, e);
           throw e;
@@ -292,7 +292,8 @@ export function resourceServer(
 // env, so they stay lazy; these use a placeholder host and are discarded.
 {
   const warm = { APP_HOST: "warmup.invalid", ENVIRONMENT: "production" } as Env;
-  authServer(warm);
+  authServer(warm, false);
+  authServer(warm, true);
   resourceServer(warm, MCP_PATH);
   resourceServer(warm, MEMORY_MCP_PATH);
   resourceServers.clear();
@@ -498,13 +499,29 @@ export async function serveAppHost(
     // The copy route checks them itself (mcp/oauth-copy.ts), so it can say
     // "markers" once its key verifies.
     const path = new URL(req.url).pathname;
+    // #1217, #3947: fail closed with 404 on /memory/mcp and its protected-resource
+    // metadata when Quonfig memory.enabled is off.
+    const memorySurface =
+      mcpEndpointOf(path) === MEMORY_MCP_PATH ||
+      path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}` ||
+      path.startsWith(`${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}/`);
+    if (memorySurface && !(await isMemoryEnabled(env, ctx))) {
+      return errorJson(404, "not_found", "Not found");
+    }
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
     const store: OAuthEnv = oauthEnv(env);
-    if (path === OAUTH.token || path === OAUTH.register) {
-      res = await authServer(env).fetch(asIssuerRequest(req, env), store, ctx);
-    } else if (path.startsWith("/.well-known/oauth-authorization-server")) {
-      res = await authServer(env).fetch(asIssuerRequest(req, env), store, ctx);
+    if (
+      path === OAUTH.token ||
+      path === OAUTH.register ||
+      path.startsWith("/.well-known/oauth-authorization-server")
+    ) {
+      const memoryOn = await isMemoryEnabled(env, ctx);
+      res = await authServer(env, memoryOn).fetch(
+        asIssuerRequest(req, env),
+        store,
+        ctx,
+      );
     } else if (
       mcpEndpointOf(path) !== null ||
       path.startsWith(PROTECTED_RESOURCE_META)
@@ -615,7 +632,8 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
       "Wait a minute, then start connecting again from your agent.",
       429,
     );
-  const oauth = oauthApi(c.env);
+  const memoryOn = await isMemoryEnabled(c.env, execCtx(c), user);
+  const oauth = oauthApi(c.env, memoryOn);
   try {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
@@ -673,7 +691,8 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       403,
     );
   if (!canConnect(user)) return membersOnly();
-  const oauth = oauthApi(c.env);
+  const memoryOn = await isMemoryEnabled(c.env, execCtx(c), user);
+  const oauth = oauthApi(c.env, memoryOn);
   try {
     const raw = asIssuerRequest(c.req.raw, c.env);
     if (form.get("decision") !== "approve") {

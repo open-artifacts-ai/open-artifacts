@@ -37,6 +37,7 @@ export const SHAPE = {
   frozen_edits: 500,
   identities: 100_000,
   artifacts: 300_000,
+  artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -45,6 +46,8 @@ export const SHAPE = {
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
+  user_words: 12_000,
+  user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
@@ -53,6 +56,17 @@ export const SHAPE = {
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
+  folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
+  folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
+  share_rows: 10_000, // email rows on folders
+  memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
+  memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
+  memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
+  revoke_outbox: 100, // drained after each write; a few left by a lost drain
+  confirm_effects: 50, // swept 10 minutes after a preview
+  confirm_effect_members: 50,
+  folder_move_confirms: 50, // #1499: MCP move confirmation Ask card bindings
+  inline_edit_superseded_keys: 200, // #4143: deferred R2 GC keys from coalesced inline edits
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -61,6 +75,7 @@ export const SHAPE = {
   pick_assertions: 1_000,
   passkey_settings: 1_000,
   inbox_mutes: 3_000, // #2512 S4: a few mutes for members who muted
+  inbox_saved_filters: 5_000, // #4145 Slice 2: per-user saved inbox filter queries
   push_subscriptions: 3_000, // #2512 S5: a browser or two per member who turned notifications on
   push_pending: 200, // #2512 S5: items waiting to be pushed
   notification_prefs: 5_000, // #2512 S4: members who changed a notification choice
@@ -69,6 +84,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   login_codes: 2_000,
+  revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
   counters: 5_000,
   creator_months: 5_000, // hosted only: one per creator and UTC month
@@ -88,6 +104,10 @@ export const SHAPE = {
   github_events: 5_000,
   github_app_config: 1,
   github_read_cache: 1_000,
+  signature_requests: 1_000,
+  signature_parties: 2_000,
+  signature_events: 5_000,
+  signing_public_keys: 5,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -114,6 +134,10 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  /** Signature request ids already written (signature_parties/events point at them). */
+  signatureRequests: string[];
+  /** Signature party ids already written (signature_events may point at them). */
+  signatureParties: { id: string; requestId: string }[];
 }
 
 export interface Rule {
@@ -620,6 +644,52 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_words_copy_origins: {
+    rows: (c) => Math.min(1, c.artifacts.length),
+    row(i, c) {
+      const page = c.artifacts[i];
+      return page ? { artifact_id: page.id, imported_through: null } : null;
+    },
+  },
+  user_words: {
+    rows: (c) => c.count("user_words"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const body = words(c, 12);
+      return {
+        artifact_id: a.id,
+        thread_id: c.id("th"),
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        text: body,
+        guest_text: body,
+        keywords: JSON.stringify([...new Set(body.split(" "))]),
+        guest_keywords: JSON.stringify([...new Set(body.split(" "))]),
+        eligible: 0,
+      };
+    },
+  },
+  user_word_vectors: {
+    rows: (c) => c.count("user_word_vectors"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        vector_id: `w:${c.id("vec")}`,
+        artifact_id: a.id,
+        comment_id: c.id("cm"),
+        kind: "typed_comment",
+        user_id: u.id,
+        at: new Date(c.time()).toISOString(),
+        model: "seed",
+      };
+    },
+  },
   artifact_asks: {
     rows: (c) => c.count("artifact_asks"),
     row(i, c) {
@@ -777,6 +847,148 @@ export const RULES: Record<string, Rule> = {
         done: 0,
         suggested_by_page: c.rand() < 0.1 ? 1 : 0,
         created_at: Date.now() - c.int(7 * 86_400_000),
+      };
+    },
+  },
+  // #1499: folders come in chains of 4 (depth 1 to 4), each chain in one
+  // personal space. Ids are derived from i so folder_paths and share_rows
+  // can name them without a lookup.
+  folders: {
+    rows: (c) => c.count("folders"),
+    row(i, c) {
+      const u = c.users[Math.floor(i / 4) % c.users.length];
+      if (!u) return null;
+      const depth = (i % 4) + 1;
+      const at = c.time();
+      return {
+        id: `fld-${i}`,
+        space_id: u.id,
+        parent_id: depth > 1 ? `fld-${i - 1}` : null,
+        name: `folder ${i}`,
+        // The depth-2 folder of each chain is sealed, as memory_projects binds only those (#1218).
+        kind: depth === 2 ? "sealed" : "normal",
+        depth,
+        created_by: u.id,
+        created_at: at,
+        updated_at: at,
+        deleted_at: c.rand() < 0.05 ? at : null,
+        deleted_via: null,
+      };
+    },
+  },
+  folder_paths: {
+    rows: (c) => c.count("folder_paths"),
+    row(i, c) {
+      const f = Math.floor(i / 4);
+      const k = i % 4;
+      if (f >= c.count("folders") || k > f % 4) return null;
+      return {
+        folder_id: `fld-${f}`,
+        ancestor_id: `fld-${f - k}`,
+        distance: k,
+      };
+    },
+  },
+  // #1218: a project key per sealed folder (the depth-2 folder of each chain),
+  // bound to the folder's own owner.
+  memory_projects: {
+    rows: (c) =>
+      Math.min(c.count("memory_projects"), Math.floor(c.count("folders") / 4)),
+    row(i, c) {
+      const f = i * 4 + 1;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1218: the byte total of each bound folder, under the cap.
+  memory_scopes: {
+    rows: (c) => Math.min(c.count("memory_scopes"), c.count("memory_projects")),
+    row(i, c) {
+      const f = i * 4 + 1;
+      if (f >= c.count("folders")) return null;
+      return { folder_id: `fld-${f}`, bytes: (i * 97) % 25_600 };
+    },
+  },
+  // #1218: a forget reason per member; the artifact id has no foreign key.
+  memory_forgets: {
+    rows: (c) => c.count("memory_forgets"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        artifact_id: `forgot-${i}`,
+        user_id: u.id,
+        reason: `seed reason ${i}`,
+        at: c.time(),
+      };
+    },
+  },
+  share_rows: {
+    rows: (c) => c.count("share_rows"),
+    row(i, c) {
+      const u = c.users[(i * 48271) % c.users.length];
+      if (!u || i >= c.count("folders")) return null;
+      const f = c.users[Math.floor(i / 4) % c.users.length];
+      return {
+        id: `shr-${i}`,
+        resource_kind: "folder",
+        resource_id: `fld-${i}`,
+        grantee_kind: "email",
+        grantee_id: u.email.toLowerCase(),
+        role: ["viewer", "commenter", "editor"][i % 3],
+        created_by: f ? f.id : u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effects: {
+    rows: (c) => c.count("confirm_effects"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        principal: u.id,
+        resource_kind: "artifact",
+        resource_id: `art-${i}`,
+        before: "{}",
+        after: '{"view":true}',
+        created_at: c.time(),
+      };
+    },
+  },
+  confirm_effect_members: {
+    rows: (c) => c.count("confirm_effect_members"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        token_id: `tok-${Math.floor(i / 5)}`,
+        class_key: "class:member",
+        user_id: u.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #1499: a few undrained entries, as after a lost drain.
+  revoke_outbox: {
+    rows: (c) => c.count("revoke_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: `rvk-${i}`,
+        kind: "user",
+        target_id: u.id,
+        reason: "folder_unshare",
+        created_at: c.time(),
+        attempts: 0,
       };
     },
   },
@@ -1280,6 +1492,164 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  artifact_slug_redirects: {
+    rows: (c) =>
+      Math.min(c.count("artifact_slug_redirects"), c.artifacts.length),
+    row: (i, c) => {
+      const a = c.artifacts[i] ?? c.pick(c.artifacts);
+      return {
+        owner_id: a.owner,
+        old_slug: `old-slug-${i}`,
+        artifact_id: a.id,
+        created_at: c.time(),
+      };
+    },
+  },
+  signature_requests: {
+    rows: (c) => c.count("signature_requests"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      const id = c.id("sr");
+      const t = c.time();
+      c.signatureRequests.push(id);
+      return {
+        id,
+        artifact_id: a.id,
+        owner_id: a.owner,
+        version: 1,
+        content_hash: i.toString(16).padStart(64, "0"),
+        status: "pending",
+        supersedes_id: null,
+        title: `Agreement ${i}`,
+        message: null,
+        consent_text_version: "2026-12-06-v1",
+        certificate_json: null,
+        certificate_sig: null,
+        certificate_kid: null,
+        created_at: t,
+        completed_at: null,
+        updated_at: t,
+      };
+    },
+  },
+  signature_parties: {
+    rows: (c) => c.count("signature_parties"),
+    row(i, c) {
+      const reqId = c.signatureRequests[i % c.signatureRequests.length];
+      if (!reqId) return null;
+      const id = c.id("sp");
+      c.signatureParties.push({ id, requestId: reqId });
+      return {
+        id,
+        request_id: reqId,
+        name: `Signer ${i}`,
+        email: `signer${i}@example.com`,
+        role: "signer",
+        org: null,
+        status: "pending",
+        signed_at: null,
+        signed_user_id: null,
+        auth_method: null,
+        typed_legal_name: null,
+        consent_accepted_at: null,
+        consent_ip_hash: null,
+        user_agent_hash: null,
+        created_at: c.time(),
+      };
+    },
+  },
+  signature_events: {
+    rows: (c) => c.count("signature_events"),
+    row(i, c) {
+      const party = c.signatureParties[i % c.signatureParties.length];
+      if (!party) return null;
+      const u = c.users[i % c.users.length];
+      return {
+        id: c.id("se"),
+        request_id: party.requestId,
+        party_id: party.id,
+        event_type: "request.created",
+        actor_id: u?.id ?? null,
+        actor_kind: "user",
+        metadata_json: null,
+        created_at: c.time(),
+      };
+    },
+  },
+  revoked_sessions: {
+    rows: (c) => c.count("revoked_sessions"),
+    row(i, c) {
+      return {
+        sid: `${c.id("sid")}_${i}`,
+        expires_at: c.time() + 30 * 86_400_000,
+      };
+    },
+  },
+  signing_public_keys: {
+    rows: (c) => c.count("signing_public_keys"),
+    row(i, c) {
+      return {
+        kid: `oa-ed25519-${i.toString(16).padStart(16, "0")}`,
+        x: `${i.toString(16).padStart(16, "0")}${"A".repeat(27)}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  folder_move_confirms: {
+    rows: (c) => c.count("folder_move_confirms"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const now = c.time();
+      return {
+        id: c.id("fmc"),
+        comment_id: `cm_${c.id("fmc")}_${i}`,
+        ask_artifact_id: a.id,
+        thread_id: `th_${i}`,
+        actor_id: u.id,
+        action: i % 2 === 0 ? "artifact.move_folder" : "folder.move",
+        item_id: a.id,
+        destination_id: null,
+        confirm_token: `tok_${i}.sig`,
+        preview_body: `Move preview ${i}`,
+        preview_question: `Confirm move ${i}?`,
+        status: "pending",
+        created_at: now,
+        expires_at: now + 10 * 60_000,
+      };
+    },
+  },
+  inline_edit_superseded_keys: {
+    rows: (c) => c.count("inline_edit_superseded_keys"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        r2_key: `files/${a.id}/${c.id("ie")}`,
+        artifact_id: a.id,
+        superseded_at: c.time(),
+      };
+    },
+  },
+  inbox_saved_filters: {
+    rows: (c) => c.count("inbox_saved_filters"),
+    row(i, c) {
+      const u = c.users[(i * 4003) % c.users.length];
+      if (!u) return null;
+      const at = new Date(c.time()).toISOString();
+      return {
+        id: c.id("isf"),
+        user_id: u.id,
+        name: `Filter ${i}`,
+        query: i % 2 === 0 ? "is:unread" : "type:ask is:open",
+        position: i % 10,
+        created_at: at,
+        updated_at: at,
+      };
+    },
+  },
 };
 
 /** Tables with independent seed data. SQLite, D1 and triggers populate the rest. */
@@ -1299,6 +1669,9 @@ export function seedableTables(db: DatabaseSync): string[] {
         !n.startsWith("sqlite_") &&
         !n.startsWith("_cf_") &&
         n !== "d1_migrations" &&
+        n !== "user_word_vector_deletes" && // 0071: filled only by the drain, empty at migration time.
+        n !== "user_words_embed_queue" && // 0071 fills the queue from user_words by trigger.
+        n !== "user_words_search" && // 0070 populates the keyword index when seeding user_words.
         n !== "legacy_viewer_comments" && // 0054 populates these when seeding shares.
         !virtual.some((v) => n.startsWith(`${v}_`)),
     );
@@ -1355,6 +1728,8 @@ function context(scale: number): Ctx {
     artifacts: [],
     groups: [],
     busMachines: [],
+    signatureRequests: [],
+    signatureParties: [],
   };
 }
 

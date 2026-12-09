@@ -1,11 +1,13 @@
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
   DOC_ENTRY,
   type GetArtifactResult,
+  type ListQuery,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
+import { capOfCaller } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -26,11 +28,33 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import { toFolder } from "../../services/folder-access.js";
+import {
+  requestArtifactFolderMove,
+  requestFolderMove,
+} from "../../services/folder-move-confirm.js";
+import {
+  folderDetail,
+  listFolderChildren,
+  openFolderRead,
+} from "../../services/folder-read.js";
+import {
+  isFoldersEnabled,
+  makeFolder,
+  renameFolder,
+  restoreFolder,
+  suggestFolders,
+  trashFolder,
+} from "../../services/folders.js";
 import {
   findInText,
   htmlToText,
   unifiedDiff,
 } from "../../services/page-text.js";
+import {
+  isPdfExportEnabled,
+  mintPdfExport,
+} from "../../services/pdf-export.js";
 import { search } from "../../services/search.js";
 import {
   deleteShare,
@@ -60,6 +84,21 @@ const HTML_TYPE = /^text\/html\b/i;
 const isHtmlType = (ct: string) => HTML_TYPE.test(ct);
 
 const notFound = () => new ApiError("not_found", "Not found");
+
+/** #1499: what every folder tool answers while the install has folders off. */
+const foldersOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "Folders are not enabled on this instance." },
+  ],
+});
+/** #3996: what download_pdf answers while the install has artifacts.pdf_export off. */
+const pdfExportOffResult = (): CallToolResult => ({
+  isError: true,
+  content: [
+    { type: "text", text: "PDF export is not enabled on this instance." },
+  ],
+});
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const more = (cursor: string | null) => (cursor ? " (more: pass cursor)" : "");
@@ -125,6 +164,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     ),
     (input) =>
       guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         // An id with neither content nor files: settings only, no version (#681 D).
         if (isSettingsOnly(input)) {
           const r = await publishSettings(env, user, input, t.exec);
@@ -176,25 +222,46 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
-      if (!file) throw notFound();
+      const isLiveDoc =
+        artifact.format === "doc" &&
+        v === artifact.currentVersion &&
+        (path === DOC_ENTRY || path === "doc.json");
+      const virtualLiveDocJson =
+        !file &&
+        isLiveDoc &&
+        path === "doc.json" &&
+        input.includeContent &&
+        docsAvailable(env);
+      if (!file && !virtualLiveDocJson) throw notFound();
       const out: GetArtifactResult = { artifact, version };
       if (
-        input.includeContent &&
-        isTextType(file.contentType) &&
-        file.size <= INLINE_TEXT_BYTES
+        virtualLiveDocJson ||
+        (file &&
+          input.includeContent &&
+          isTextType(file.contentType) &&
+          file.size <= INLINE_TEXT_BYTES)
       ) {
-        const { body } = await readVersionFile(env, caller, input.id, v, path);
-        let raw = await body.text();
-        // A doc's room holds edits newer than its last saved version.
-        if (artifact.format === "doc" && v === artifact.currentVersion) {
+        let raw = file
+          ? await (
+              await readVersionFile(env, caller, input.id, v, path)
+            ).body.text()
+          : "";
+        // A doc's room holds edits newer than its last saved version (and can
+        // materialize live doc.json even when the saved version only has doc.md).
+        if (isLiveDoc) {
           const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
+          if (rooms && docsAvailable(env)) {
+            const live = await rooms
               .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
+              [path === "doc.json" ? "json" : "markdown"]()
+              .catch(() => (file ? raw : null));
+            if (live === null) throw notFound();
+            raw = live;
+          } else if (!file) {
+            throw notFound();
+          }
         }
-        const html = isHtmlType(file.contentType);
+        const html = file ? isHtmlType(file.contentType) : false;
         // #3165: optional text view, block find, or unified diff from sinceVersion.
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
@@ -245,7 +312,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           artifact,
           v,
           path,
-          contentViewer(env, user.id, t.sessionEpoch),
+          contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
       const what =
@@ -270,13 +337,32 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_artifacts", sp, docsAvailable(env)),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
-        const page = await list(
-          env,
-          caller,
-          { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT },
-          explicit ? undefined : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES },
-        );
+        const q = { ...input, limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT };
+        const opts = {
+          ...(explicit ? {} : { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }),
+          excludeMemory: true,
+        };
+        // #1499: one folder's direct children, folders then pages.
+        if (input.folderId !== undefined) {
+          const kids = await listFolderChildren(
+            env,
+            caller,
+            input.folderId,
+            q as ListQuery,
+            opts,
+          );
+          return ok(
+            `${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}: ${appOrigin(env)}/`,
+            kids,
+          );
+        }
+        const page = await list(env, caller, q as ListQuery, opts);
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
         );
@@ -296,6 +382,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     toolConfig("search_artifacts", sp),
     (input) =>
       guard(async () => {
+        if (
+          input.folderId !== undefined &&
+          !(await isFoldersEnabled(t.env, t.caller, t.exec))
+        )
+          return foldersOffResult();
         const explicit = input.limit !== undefined;
         const params = new URLSearchParams();
         for (const [key, value] of Object.entries(input)) {
@@ -315,7 +406,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.limit ?? MCP_DEFAULT_LIST_LIMIT,
           input.spaceId,
           input.agentVia,
-          { ...input, maxBytes: explicit ? undefined : searchBudget },
+          {
+            ...input,
+            maxBytes: explicit ? undefined : searchBudget,
+            excludeMemory: true,
+          },
         );
         const hasOversized = page.items.some(
           (i) => "truncated" in i && i.truncated === true,
@@ -328,6 +423,176 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           }${more(page.nextCursor)}: ${searchUrl}`,
           page,
         );
+      }),
+  );
+
+  server.registerTool(
+    "create_folder",
+    toolConfig("create_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await makeFolder(env, user, input));
+        return ok(`Made folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool("get_folder", toolConfig("get_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      // One snapshot answers the folder and its children (read once).
+      const read = await openFolderRead(env, caller, input.id, {
+        excludeMemory: true,
+      });
+      const detail = folderDetail(read);
+      const kids = await listFolderChildren(
+        env,
+        caller,
+        input.id,
+        {
+          cursor: input.cursor,
+          limit: input.limit ?? MCP_DEFAULT_LIST_LIMIT,
+        },
+        {
+          read,
+          excludeMemory: true,
+          ...(input.limit === undefined
+            ? { maxBytes: MCP_DEFAULT_JSON_BUDGET_BYTES }
+            : {}),
+        },
+      );
+      return ok(
+        `Folder "${detail.name}": ${plural(kids.folders.length, "folder")}, ${plural(kids.items.length, "artifact")}${more(kids.nextCursor)}`,
+        { folder: detail, ...kids },
+      );
+    }),
+  );
+
+  server.registerTool(
+    "rename_folder",
+    toolConfig("rename_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await renameFolder(env, user, input.id, input.name));
+        return ok(`Renamed folder ${f.id} to "${f.name}"`, f);
+      }),
+  );
+
+  server.registerTool("trash_folder", toolConfig("trash_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await trashFolder(env, user, input.id, t.exec);
+      return ok(
+        `Trashed folder ${input.id} with ${plural(r.pages, "artifact")}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "restore_folder",
+    toolConfig("restore_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
+        return ok(`Restored folder "${f.name}" ${f.id}`, f);
+      }),
+  );
+
+  server.registerTool(
+    "move_artifact_folder",
+    toolConfig("move_artifact_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await requestArtifactFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+          t.exec,
+        );
+        if (r.alreadyInFolder) {
+          return ok(
+            `Artifact ${input.id} is already in ${input.folderId ? `folder ${input.folderId}` : "the top level"}.`,
+            r,
+          );
+        }
+        const gained = r.accessChanges.gained.length;
+        const accessNote =
+          gained === 0
+            ? "No new people will gain access."
+            : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+                .slice(0, 5)
+                .map((g) => `${g.email} as ${g.role}`)
+                .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+        return ok(
+          `Preview ready to move "${r.item.label}" to ${r.item.to}. ${accessNote} Confirm on the ask card at ${r.card?.url ?? viewUrl(env, input.id)} to execute the move.`,
+          r,
+        );
+      }),
+  );
+
+  server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await requestFolderMove(
+        env,
+        user,
+        input,
+        t.agentNow(),
+        caller,
+        t.exec,
+      );
+      if (r.alreadyInFolder) {
+        return ok(
+          `Folder "${r.folder.name}" (${r.folder.id}) is already in ${input.parentId ? `folder ${input.parentId}` : "the top level"}.`,
+          r,
+        );
+      }
+      const gained = r.accessChanges.gained.length;
+      const accessNote =
+        gained === 0
+          ? "No new people will gain access."
+          : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+              .slice(0, 5)
+              .map((g) => `${g.email} as ${g.role}`)
+              .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+      const actionNote = r.card
+        ? `Confirm on the ask card at ${r.card.url} to execute the move.`
+        : "Pass askArtifactId (a comment-enabled artifact) to post an ask confirmation card, or confirm the move in the web app.";
+      return ok(
+        `Preview ready to move folder "${r.item.label}" to ${r.item.to}. ${accessNote} ${actionNote}`,
+        r,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "suggest_folder",
+    toolConfig("suggest_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await suggestFolders(env, caller, input);
+        const top = r.suggestions[0];
+        const summary = top
+          ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`
+          : r.suggestedNewName
+            ? `No existing folder matched; suggested new folder name: "${r.suggestedNewName}"`
+            : "No folder suggestions found";
+        return ok(summary, r);
       }),
   );
 
@@ -385,14 +650,16 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }),
   );
 
-  // #1100: offered only where docs are (as publish_artifact's doc format is).
+  // #1100, #4142: offered only where docs are (as publish_artifact's doc format is).
   if (docsAvailable(env))
     server.registerTool("edit_doc", toolConfig("edit_doc", sp), (input) =>
       guard(async () => {
         const { id, ...body } = input;
-        const r = await editDoc(env, user, t.agentNow(), id, body);
+        const r = await editDoc(env, user, t.agentNow(), id, body, t.exec);
         return ok(
-          `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
+          r.suggested
+            ? `Suggested edits on doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, ${r.suggestionIds?.length ?? 0} suggestion${r.suggestionIds?.length === 1 ? "" : "s"}, now ${r.bytes} bytes): ${viewUrl(env, id)}`
+            : `Edited doc ${id} (${r.applied} operation${r.applied === 1 ? "" : "s"}, now ${r.bytes} bytes${r.savedVersion ? `; saved v${r.savedVersion} first` : ""}): ${viewUrl(env, id)}`,
           r as unknown as Record<string, unknown>,
         );
       }),
@@ -484,5 +751,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const a = await undelete(env, user, input.id);
         return ok(`Restored "${a.title}" (${a.id}): ${viewUrl(env, a.id)}`, a);
       }),
+  );
+
+  server.registerTool("download_pdf", toolConfig("download_pdf", sp), (input) =>
+    guard(async () => {
+      if (!(await isPdfExportEnabled(env, caller, t.exec)))
+        return pdfExportOffResult();
+      const r = await mintPdfExport(env, caller, input, t.sessionEpoch);
+      return ok(
+        `PDF export link for ${r.artifactId} v${r.version} (${r.format}${r.landscape ? ", landscape" : ""}), valid until ${r.expiresAt}: ${r.url}`,
+        r,
+      );
+    }),
   );
 }

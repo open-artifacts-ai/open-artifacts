@@ -249,6 +249,8 @@ export type RoleConfirmView = {
   priorHolderGone: boolean;
   /** The new holder's current name (set, repoint). */
   agentName: string | null;
+  /** The role the new holder already holds, which becomes vacant on confirm (null: none). */
+  freedRole: string | null;
   /** #1346: the namespaces the role reaches now (sorted; [] for none or a new role). */
   reach: string[];
   /** Minutes until the link expires (at least 1). */
@@ -295,6 +297,11 @@ export function renderRoleConfirm(v: RoleConfirmView): string {
       <li>${CHECK}<div><b>Role</b><small><span class="wrap">${v.name}</span> in <span class="mono wrap">${v.namespace}</span></small></div></li>
       <li class="no">${CROSS}<div><b>Now</b><small class="wrap">${now}</small></div></li>
       <li>${CHECK}<div><b>After</b><small class="wrap">${after}</small></div></li>
+      ${
+        v.freedRole !== null
+          ? html`<li>${CROSS}<div><b>${v.freedRole} becomes vacant</b><small>The session holding ${v.freedRole} now takes this role instead; its mentions and asks wait for its next holder.</small></div></li>`
+          : ""
+      }
       ${
         v.reach.length === 0
           ? ""

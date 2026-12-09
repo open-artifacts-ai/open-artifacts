@@ -70,8 +70,8 @@ describe("MCP auth: PAT", () => {
     const u = await login(`auth-rev-${tag}@x.com`);
     const { id, token } = await createPat(env, u.userId, "rev");
     const c = await connect(token);
-    // 21 plus the bus's bus_role_propose: the test pool binds BUS_HUB (#1372).
-    expect((await c.listTools()).tools.length).toBe(35);
+    // Spaces are disabled and the test pool binds BUS_HUB (#1372).
+    expect((await c.listTools()).tools).toHaveLength(50);
     await c.close();
     await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
       .bind(Date.now(), id)
@@ -115,6 +115,39 @@ describe("MCP auth: PAT", () => {
     );
     expect(r.status).toBe(403);
     expect(r.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("valid chrome-extension:// Origin is allowed on /mcp; malformed extension Origin is rejected 403", async () => {
+    const u = await login(`auth-ext-origin-${tag}@x.com`);
+    const { token } = await createPat(env, u.userId, "ext");
+    const allowed = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    expect(allowed.status).toBe(200);
+
+    const malformed = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          origin: "chrome-extension://not-a-valid-32-char-id",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      }),
+    );
+    expect(malformed.status).toBe(403);
+    expect(malformed.headers.get("access-control-allow-origin")).toBeNull();
   });
 });
 
@@ -437,7 +470,7 @@ describe("MCP auth: OAuth", () => {
       modern: true,
       clientInfo: { name: "self-reported", version: "4.5.6" },
     });
-    expect((await c.listTools()).tools).toHaveLength(35);
+    expect((await c.listTools()).tools).toHaveLength(50);
     const pub = (
       await tool(c, "publish_artifact", {
         title: "oauth",
@@ -994,8 +1027,11 @@ describe("MCP auth: fix round 1", () => {
     expect(clientNameOf("​‏", "fallback-id")).toBe("fallback-id");
   });
 
-  it("the authorization server is cached per install and each endpoint has its own resource server", () => {
+  it("the authorization server is cached per install and memory-flag state, and each endpoint has its own resource server", () => {
     expect(authServer(env)).toBe(authServer(env));
+    expect(authServer(env, false)).toBe(authServer(env));
+    expect(authServer(env, true)).toBe(authServer(env, true));
+    expect(authServer(env, false)).not.toBe(authServer(env, true));
     expect(authServer(env)).not.toBe(
       authServer(E({ APP_HOST: "other.localhost" }) as typeof env),
     );

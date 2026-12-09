@@ -67,7 +67,7 @@ describe("limits in the docs", () => {
       `within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );
     expect(page("mcp-tools.md")).toContain(
-      `Only the first ${formatBytes(LIMITS.indexTextBytes)} of an artifact's entry file is indexed`,
+      `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
     expect(page("runtime-api.md")).toContain(
       `| Document size (Workers Free) | ${formatBytes(LIMITS.dataDocBytesFree)} |`,
@@ -112,7 +112,7 @@ describe("upload flow in llms.txt", () => {
       `searchable with \`search_artifacts\` within about ${formatSeconds(LIMITS.indexDebounceMs / 1000)} of being published`,
     );
     expect(llms).toContain(
-      `Only the first ${formatBytes(LIMITS.indexTextBytes)} of an artifact's entry file is indexed`,
+      `For other text formats, only the first ${formatBytes(LIMITS.indexTextBytes)} of the entry file is indexed`,
     );
   });
 });

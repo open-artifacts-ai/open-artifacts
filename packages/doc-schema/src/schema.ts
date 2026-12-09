@@ -71,6 +71,33 @@ const nodes: Record<string, NodeSpec> = {
     selectable: false,
     linebreakReplacement: true,
   },
+  // Inline smart chip (#4142 Slice 3): @Agent, @Person, Doc/Artifact link, or Date.
+  // Suggestion tracking lives in node attrs (not marks) because y-prosemirror
+  // only preserves marks on Y.XmlText, never on inline Y.XmlElement atoms.
+  smartChip: {
+    inline: true,
+    group: "inline",
+    atom: true,
+    selectable: true,
+    attrs: {
+      kind: { default: "agent", validate: validateChipKind },
+      label: { default: "", validate: validateChipLabel },
+      agentKey: { default: null, validate: validateChipToken },
+      product: { default: null, validate: validateChipMeta },
+      appKind: { default: null, validate: validateChipMeta },
+      personId: { default: null, validate: validateChipToken },
+      handle: { default: null, validate: validateChipMeta },
+      artifactId: { default: null, validate: validateArtifactId },
+      artifactFormat: { default: null, validate: validateChipFormat },
+      date: { default: null, validate: validateIsoDate },
+      suggestionType: { default: null, validate: validateChipSuggestionType },
+      suggestionId: { default: null, validate: validateNullableSuggestionId },
+      authorId: { default: null, validate: validateNullableAuthorId },
+      authorName: { default: "", validate: validateAuthorName },
+      authorKind: { default: "user", validate: validateAuthorKind },
+      createdAt: { default: "", validate: validateCreatedAt },
+    },
+  },
 };
 
 // Order matters for Markdown output: marks open in this order, so code is
@@ -129,6 +156,278 @@ function validateLanguage(language: unknown): void {
   }
 }
 
+const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const AUTHOR_ID_RE = /^[\x21-\x7e]{1,128}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Valid suggestionId for suggestionInsert / suggestionDelete marks (#4142). */
+export function isAllowedSuggestionId(value: unknown): value is string {
+  return typeof value === "string" && SUGGESTION_ID_RE.test(value);
+}
+
+/** Valid authorId for suggestion marks (#4142). */
+export function isAllowedAuthorId(value: unknown): value is string {
+  return typeof value === "string" && AUTHOR_ID_RE.test(value);
+}
+
+/** Valid authorName for suggestion marks (#4142). */
+export function isAllowedAuthorName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 120 &&
+    !CONTROL_CHARS_RE.test(value)
+  );
+}
+
+/** Valid authorKind for suggestion marks (#4142). */
+export function isAllowedAuthorKind(value: unknown): value is "user" | "agent" {
+  return value === "user" || value === "agent";
+}
+
+/** Valid createdAt ISO timestamp string for suggestion marks (#4142). */
+export function isAllowedCreatedAt(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 40 &&
+    !CONTROL_CHARS_RE.test(value)
+  );
+}
+
+function validateSuggestionId(value: unknown): void {
+  if (!isAllowedSuggestionId(value))
+    throw new RangeError("Invalid suggestionId");
+}
+
+function validateAuthorId(value: unknown): void {
+  if (!isAllowedAuthorId(value)) throw new RangeError("Invalid authorId");
+}
+
+function validateAuthorName(value: unknown): void {
+  if (!isAllowedAuthorName(value)) throw new RangeError("Invalid authorName");
+}
+
+function validateAuthorKind(value: unknown): void {
+  if (!isAllowedAuthorKind(value)) throw new RangeError("Invalid authorKind");
+}
+
+function validateCreatedAt(value: unknown): void {
+  if (!isAllowedCreatedAt(value)) throw new RangeError("Invalid createdAt");
+}
+
+export const SMART_CHIP_NODE = "smartChip" as const;
+
+export type SmartChipKind = "agent" | "person" | "artifact" | "date";
+
+export interface SmartChipAttrs {
+  kind: SmartChipKind;
+  label: string;
+  agentKey?: string | null;
+  product?: string | null;
+  appKind?: string | null;
+  personId?: string | null;
+  handle?: string | null;
+  artifactId?: string | null;
+  artifactFormat?: string | null;
+  date?: string | null;
+  suggestionType?: "insert" | "delete" | null;
+  suggestionId?: string | null;
+  authorId?: string | null;
+  authorName?: string;
+  authorKind?: "user" | "agent";
+  createdAt?: string;
+}
+
+const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CHIP_FORMAT_RE = /^[a-z0-9_-]{1,32}$/;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+const MONTH_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+/** Valid smartChip kind (#4142 Slice 3). */
+export function isAllowedChipKind(value: unknown): value is SmartChipKind {
+  return (
+    value === "agent" ||
+    value === "person" ||
+    value === "artifact" ||
+    value === "date"
+  );
+}
+
+/** Valid smartChip display label (up to 200 chars, no control chars). */
+export function isAllowedChipLabel(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 200 &&
+    !CONTROL_CHARS_RE.test(value)
+  );
+}
+
+/** Valid smartChip token (agentKey / personId): null or printable ASCII up to 128 chars. */
+export function isAllowedChipToken(value: unknown): value is string | null {
+  return (
+    value === null || (typeof value === "string" && AUTHOR_ID_RE.test(value))
+  );
+}
+
+/** Valid smartChip metadata string (product / appKind / handle): null or up to 64 chars without control chars. */
+export function isAllowedChipMeta(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === "string" &&
+      value.length <= 64 &&
+      !CONTROL_CHARS_RE.test(value))
+  );
+}
+
+/** Strictly validated artifact id for safe same-origin `/a/<id>` links. */
+export function isAllowedArtifactId(value: unknown): value is string | null {
+  return (
+    value === null || (typeof value === "string" && ARTIFACT_ID_RE.test(value))
+  );
+}
+
+/** Valid artifact format token on a smartChip (`doc`, `html`, `markdown`, ...). */
+export function isAllowedChipFormat(value: unknown): value is string | null {
+  return (
+    value === null || (typeof value === "string" && CHIP_FORMAT_RE.test(value))
+  );
+}
+
+/** Strictly validated calendar ISO date `YYYY-MM-DD` (or null). */
+export function isAllowedIsoDate(value: unknown): value is string | null {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  const m = ISO_DATE_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+/** Format an ISO `YYYY-MM-DD` date deterministically (UTC) as e.g. `Dec 9, 2026`. */
+export function formatSmartChipDate(iso: string): string {
+  const m = ISO_DATE_RE.exec(iso);
+  if (!m) return iso;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const mon = MONTH_SHORT[month - 1];
+  if (!mon) return iso;
+  return `${mon} ${day}, ${year}`;
+}
+
+/** Strip a leading `@` from a mention label so rendered/serialized chips never double-prefix. */
+export function cleanChipMentionName(raw: string): string {
+  return raw.trim().replace(/^@+/, "");
+}
+
+/** Human-readable inline text for a smartChip node (used in suggestion summaries and plain text). */
+export function smartChipText(attrs: Record<string, unknown>): string {
+  const kind = attrs.kind;
+  const label = typeof attrs.label === "string" ? attrs.label.trim() : "";
+  if (kind === "agent") {
+    const name = cleanChipMentionName(
+      label || (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
+    );
+    return `@${name || "Agent"}`;
+  }
+  if (kind === "person") {
+    const name = cleanChipMentionName(
+      label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
+    );
+    return `@${name || "Person"}`;
+  }
+  if (kind === "date") {
+    if (typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)) {
+      return formatSmartChipDate(attrs.date);
+    }
+    return label;
+  }
+  return (
+    label ||
+    (typeof attrs.artifactId === "string" ? attrs.artifactId : "Artifact")
+  );
+}
+
+function validateChipKind(value: unknown): void {
+  if (!isAllowedChipKind(value)) throw new RangeError("Invalid smartChip kind");
+}
+
+function validateChipLabel(value: unknown): void {
+  if (!isAllowedChipLabel(value))
+    throw new RangeError("Invalid smartChip label");
+}
+
+function validateChipToken(value: unknown): void {
+  if (!isAllowedChipToken(value))
+    throw new RangeError("Invalid smartChip token");
+}
+
+function validateChipMeta(value: unknown): void {
+  if (!isAllowedChipMeta(value)) throw new RangeError("Invalid smartChip meta");
+}
+
+function validateArtifactId(value: unknown): void {
+  if (!isAllowedArtifactId(value))
+    throw new RangeError("Invalid smartChip artifactId");
+}
+
+function validateChipFormat(value: unknown): void {
+  if (!isAllowedChipFormat(value))
+    throw new RangeError("Invalid smartChip artifactFormat");
+}
+
+function validateIsoDate(value: unknown): void {
+  if (!isAllowedIsoDate(value)) throw new RangeError("Invalid smartChip date");
+}
+
+function validateChipSuggestionType(value: unknown): void {
+  if (value !== null && value !== "insert" && value !== "delete") {
+    throw new RangeError("Invalid smartChip suggestionType");
+  }
+}
+
+function validateNullableSuggestionId(value: unknown): void {
+  if (value !== null && !isAllowedSuggestionId(value)) {
+    throw new RangeError("Invalid smartChip suggestionId");
+  }
+}
+
+function validateNullableAuthorId(value: unknown): void {
+  if (value !== null && !isAllowedAuthorId(value)) {
+    throw new RangeError("Invalid smartChip authorId");
+  }
+}
+
+const suggestionMarkAttrs = {
+  suggestionId: { validate: validateSuggestionId },
+  authorId: { validate: validateAuthorId },
+  authorName: { default: "", validate: validateAuthorName },
+  authorKind: { default: "user", validate: validateAuthorKind },
+  createdAt: { default: "", validate: validateCreatedAt },
+};
+
 const marks: Record<string, MarkSpec> = {
   link: {
     attrs: {
@@ -141,6 +440,16 @@ const marks: Record<string, MarkSpec> = {
   italic: {},
   strike: {},
   code: { excludes: "code" },
+  suggestionInsert: {
+    attrs: suggestionMarkAttrs,
+    inclusive: false,
+    excludes: "suggestionInsert suggestionDelete",
+  },
+  suggestionDelete: {
+    attrs: suggestionMarkAttrs,
+    inclusive: false,
+    excludes: "suggestionDelete suggestionInsert",
+  },
 };
 
 export const docSchema = new Schema({ nodes, marks });

@@ -108,6 +108,7 @@ import {
   SettingsPatchSchema,
 } from "../schemas.js";
 import { mockSetup } from "./fixtures.js";
+import { createFolderMock } from "./folders.js";
 
 /** The code the mock accepts (any address). */
 export const HOSTED_MOCK_CODE = "24681357";
@@ -119,8 +120,8 @@ export type HostedMockOptions = {
   mode?: "access" | "direct";
   /** A self-hosted install (AuthProviders.hosted and Me.instance.hosted false); default false (hosted). */
   selfHosted?: boolean;
-  /** Direct-mode providers (default both). */
-  providers?: ("google" | "email")[];
+  /** Direct-mode providers (default google + email). */
+  providers?: ("google" | "microsoft" | "github" | "apple" | "email")[];
   /** Code requests need a Turnstile token (default false). Token "fail" is refused. */
   turnstile?: boolean;
   tier?: Tier | null;
@@ -208,6 +209,13 @@ export type HostedMockOptions = {
   noSharedSpaces?: boolean;
   /** The caller is also an editor in Clients, so Engineering's artifact can move there (#1190). */
   moveTarget?: boolean;
+  /**
+   * #1499: grants that reach an artifact through a folder above it (the
+   * share rows on live folders), by artifact id. The mock has no folder tree:
+   * a caller reads them with the artifact's own shares, merged as the server
+   * does (the highest word wins; a commenter reads as a viewer for the level).
+   */
+  folderShares?: Record<string, Share[]>;
   /** Extra FEATURES flags beyond the defaults (spaces, content_revocation, usage_off, plus the sync flag). guests_read_only is ignored: it is reported from the sign-in config (on for every install). */
   features?: FeatureFlag[];
 };
@@ -919,10 +927,15 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     const capped = cap() !== null;
     const member = me.user.role !== "guest";
     const role = roleIn(s);
+    // The page's own row and the rows on folders above it: the highest word.
+    const mine = (x: { email: string }) =>
+      x.email.toLowerCase() === me.user.email.toLowerCase();
+    const rank: Record<string, number> = { editor: 3, commenter: 2, viewer: 1 };
     const share =
-      c.shares[a.id]?.find(
-        (x) => x.email.toLowerCase() === me.user.email.toLowerCase(),
-      )?.role ?? null;
+      [...(c.shares[a.id] ?? []), ...(o.folderShares?.[a.id] ?? [])]
+        .filter(mine)
+        .map((x) => x.role)
+        .sort((x, y) => (rank[y] ?? 0) - (rank[x] ?? 0))[0] ?? null;
     let l: AccessLevel | null;
     if (role === "manager") l = "manager";
     else {
@@ -1059,6 +1072,30 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
                   },
                 ]
               : []),
+            ...(providerIds.includes("microsoft")
+              ? [
+                  {
+                    id: "microsoft" as const,
+                    start: "/auth/login/microsoft",
+                  },
+                ]
+              : []),
+            ...(providerIds.includes("github")
+              ? [
+                  {
+                    id: "github" as const,
+                    start: "/auth/login/github",
+                  },
+                ]
+              : []),
+            ...(providerIds.includes("apple")
+              ? [
+                  {
+                    id: "apple" as const,
+                    start: "/auth/login/apple",
+                  },
+                ]
+              : []),
             ...(providerIds.includes("email")
               ? [
                   {
@@ -1083,7 +1120,7 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     artifacts
       .filter((a) => a.deletedAt === null)
       .flatMap((a) =>
-        (shares[a.id] ?? [])
+        [...(shares[a.id] ?? []), ...(o.folderShares?.[a.id] ?? [])]
           .filter((s) => {
             if (s.role !== "editor") return false;
             const m = members.find((x) => x.email === s.email);
@@ -1195,7 +1232,10 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         findSpace(a.space?.id) ??
         findSpace(a.owner.id) ??
         (spaces[0] as SpaceRow);
-      a.space = ref(s);
+      // As the server (#1499 rule 11): a personal space is named only to its
+      // owner (a former owner who is an Editor now gets no space reference).
+      a.space =
+        s.kind === "personal" && s.id !== me.user.id ? undefined : ref(s);
       // A shared space's live artifact: the caller's level, decide()'s order
       // (never a stale access); none hides it (404, unlisted).
       if (s.kind === "shared" && a.deletedAt === null) {
@@ -1230,12 +1270,47 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
   const requests = new Map<string, number>();
   const fails = new Map<string, number>();
 
+  // ---- folders (#1499) ------------------------------------------------------
+  const fm = createFolderMock({
+    meId: () => me.user.id,
+    err,
+    body: c.body,
+    isAnon: c.isAnon,
+    cap,
+    spacesOn,
+    space: (id) => {
+      const s = findSpace(id);
+      return s ? { id: s.id, kind: s.kind, name: s.name } : undefined;
+    },
+    roleIn: (id) => {
+      const s = findSpace(id);
+      return s ? roleIn(s) : null;
+    },
+    artifacts,
+    hidden: (id) => hidden.has(id),
+  });
+
   // ---- publish hook (used by POST R.artifacts) -----------------------------
-  /** Checks spaceId; returns a refusal, or the space to place a new artifact in. */
+  /** Checks spaceId and folderId; returns a refusal, or the space (and folder) to place a new artifact in. */
   const checkPublish = (
     input: PublishInput & { spaceId?: string },
     existing: ArtifactSummary | undefined,
-  ): Response | { space: SpaceRow | null } => {
+  ): Response | { space: SpaceRow | null; folderId?: string } => {
+    if (input.folderId !== undefined) {
+      if (existing && input.spaceId !== undefined)
+        return err("use_move", "spaceId is only valid when creating; use move");
+      if (existing)
+        return err(
+          "use_move",
+          "folderId is only valid when creating; use move",
+        );
+      // A capped caller's create is refused before any folder is read.
+      if (cap())
+        return err("space_forbidden", "Read-only accounts can't publish");
+      const t = fm.target(input.folderId, input.spaceId);
+      if (t instanceof Response) return t;
+      return { space: findSpace(t.spaceId) as SpaceRow, folderId: t.folderId };
+    }
     if (input.spaceId === undefined)
       return {
         space: existing
@@ -1950,6 +2025,8 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         return HttpResponse.json(a);
       }),
     ),
+    // -- folders (#1499)
+    ...fm.handlers,
     // -- spaces
     http.get(
       "*/api/v1/spaces",
@@ -3067,11 +3144,17 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
     trashScope,
     /** No level for the signed-in caller: 404 and unlisted (sharedLevel). */
     hidden: (id: string) => hidden.has(id),
+    /** The caller's role in the artifact's shared space, or null (the server's spaceRank > 0). */
+    callerSpaceRole: (a: ArtifactSummary): SpaceRole | null => {
+      const s = findSpace(a.space?.id);
+      return s?.kind === "shared" ? roleIn(s) : null;
+    },
     shareRecipient,
     shareGuest,
     shareViewOnly,
     signInMethods,
     checkPublish,
+    folders: fm,
     placeNew,
     refuseCappedCreate,
     refusePublic,

@@ -206,6 +206,7 @@ export const AuditReasonSchema = z.enum([
   "directory_stale",
   "admin_suspend",
   "admin_remove",
+  "owner_leave",
   "admin_restore",
   "sync_revive",
 ]);
@@ -213,6 +214,7 @@ export type AuditReason = z.infer<typeof AuditReasonSchema>;
 
 export const AuditActionSchema = z.enum([
   "auth.signin",
+  "auth.method_removed",
   "auth.broker_check",
   "space.create",
   "space.update",
@@ -234,6 +236,16 @@ export const AuditActionSchema = z.enum([
   "artifact.delete",
   "artifact.undelete",
   "artifact.purge",
+  "folder.make",
+  "folder.rename",
+  "folder.move",
+  "folder.merge",
+  "folder.merge_undo",
+  "folder.share",
+  "folder.unshare",
+  "folder.trash",
+  "folder.restore",
+  "folder.purge",
   "user.status",
   "user.role",
   "user.sync_managed",
@@ -317,6 +329,7 @@ export const AuditCredKindSchema = z.enum([
   "session",
   "pat",
   "oauth_grant",
+  "machine",
   "system",
   "test_hook",
 ]);
@@ -398,6 +411,7 @@ export const AuditEventSchema = z.object({
     type: z.enum([
       "space",
       "artifact",
+      "folder",
       "user",
       "mapping",
       "group",

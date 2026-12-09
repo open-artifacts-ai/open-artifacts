@@ -50,9 +50,8 @@ test(
         artifactGets++;
     });
     await open(page, info, ["--saved", "5"]);
-    await expect(
-      page.getByRole("status").filter({ hasText: "Saved" }),
-    ).toBeVisible();
+    await expect(page.getByRole("toolbar")).toBeVisible();
+    await expect(page.locator(".oa-docstate")).toHaveCount(0);
     // The page is loaded and in the room: the room says it saved v5.
     tellRoom(room, "saved");
     const before = artifactGets;
@@ -60,9 +59,9 @@ test(
       page.getByRole("status").filter({ hasText: "Saved as v5" }),
     ).toBeVisible();
     await expect.poll(() => artifactGets).toBeGreaterThan(before);
-    // And it goes back to plain Saved.
-    await expect(
-      page.getByRole("status").filter({ hasText: /^Saved$/ }),
-    ).toBeVisible({ timeout: 8000 });
+    // And after the version note clears, the title bar returns to quiet (no "Saved").
+    await expect(page.locator(".oa-docstate")).toHaveCount(0, {
+      timeout: 8000,
+    });
   },
 );

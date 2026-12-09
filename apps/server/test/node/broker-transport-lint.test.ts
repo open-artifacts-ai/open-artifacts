@@ -23,6 +23,16 @@ const FETCHES: Record<string, string> = {
     "the broker over HTTPS: self-host only (after the HOSTED=1 throw)",
   "auth/providers/google.ts: exchange: GOOGLE_TOKEN_URL":
     "Google's token endpoint (direct transport, self-host)",
+  "auth/providers/microsoft.ts: redeem: MICROSOFT_TOKEN_URL":
+    "Microsoft Entra ID v2.0 token endpoint (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_TOKEN_URL":
+    "GitHub OAuth2 token endpoint (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_USER_URL":
+    "GitHub user profile API for numeric subject id (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_EMAILS_URL":
+    "GitHub /user/emails API for primary verified address (direct transport, self-host; #3087)",
+  "auth/providers/apple.ts: redeem: APPLE_TOKEN_URL":
+    "Apple OIDC token endpoint (direct transport, self-host; #3087)",
   "auth/providers/access.ts: redeem: `${issuer}/token`":
     "Cloudflare Access token endpoint",
   "auth/turnstile.ts: verifyTurnstile: SITEVERIFY": "Turnstile siteverify",
@@ -40,15 +50,20 @@ const FETCHES: Record<string, string> = {
     "the default fetcher for the GitHub releases API and latest-release page",
   "services/github-app.ts: githubApiFetch: url.toString()":
     "SSRF-pinned https://api.github.com client (#2619 Step 2); never calls any broker",
+  "flags/index.ts: refresh: alias":
+    "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
+  "flags/index.ts: runtimeFlags: alias":
+    "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
 };
 
 /** Identifiers only the helper (and env.ts, the declaration) may name. */
 const HELPER_ONLY = ["BROKER", "DIRECTORY_BROKER", "AUTH_BROKER"];
-/** The broker URL variables: read only where a transport is resolved. */
+/** The broker URL variables: read only where a transport is resolved or validated (no fetch). */
 const URL_READS = new Set([
   "auth/config.ts",
   "directory/transport.ts",
   "env.ts",
+  "hosted-env.ts",
 ]);
 
 function files(dir: string): string[] {

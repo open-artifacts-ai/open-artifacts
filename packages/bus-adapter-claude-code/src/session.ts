@@ -49,15 +49,20 @@ export const notASession = (rec: Record<string, unknown>): boolean =>
   Boolean(rec.agentBus) ||
   (isHeadlessEntrypoint(rec) && !nameWasChosen(rec));
 
+/** Claude Code entrypoints a user sits in. `kind` cannot tell: `claude -p` writes "interactive" too. */
+const USER_ENTRYPOINTS: ReadonlySet<string> = new Set(["cli", "claude-vscode"]);
+
 /**
  * #2311: a session started by `claude -p` or an SDK (entrypoint `sdk-cli`,
  * `sdk-ts`, ...): a child of some other session or program, never one the
  * user sits in. A file with no entrypoint (an older Claude) still counts.
  * One a user or peer named (nameSource) is an app the user set up and joins
- * (notASession).
+ * (notASession). The VS Code extension's chat (`claude-vscode`) is a session
+ * the user sits in, as `cli` is; its name is derived, and stays derived when
+ * VS Code reopens it, so the name test alone never admits it.
  */
 export const isHeadlessEntrypoint = (rec: Record<string, unknown>): boolean =>
-  typeof rec.entrypoint === "string" && rec.entrypoint !== "cli";
+  typeof rec.entrypoint === "string" && !USER_ENTRYPOINTS.has(rec.entrypoint);
 
 /** #2311: the session file says the user (or a peer) named the session, not Claude's derived title. */
 export const nameWasChosen = (rec: Record<string, unknown>): boolean =>
@@ -205,14 +210,31 @@ export function hasClaudeAncestor(
 export const NOT_UNDER_CLAUDE =
   "This MCP server is for Claude Code; use this harness's own bus tools.";
 
-export function ancestorChain(pid: number): number[] {
+export function ancestorChain(
+  pid: number,
+  platform = process.platform,
+): number[] {
   const out: number[] = [];
   let cur = pid;
   for (let i = 0; i < 12 && cur > 1; i += 1) {
     out.push(cur);
     let ppid: number;
     try {
-      ppid = Number(psField("ppid", cur));
+      // Linux exposes the parent in stat field 4. Avoid a chain of ps
+      // subprocesses inside the MCP request's attestation deadline.
+      let linuxParent: number | undefined;
+      if (platform === "linux") {
+        try {
+          const stat = readFileSync(`/proc/${cur}/stat`, "utf8");
+          linuxParent = Number(
+            stat
+              .slice(stat.lastIndexOf(")") + 1)
+              .trim()
+              .split(/\s+/)[1],
+          );
+        } catch {}
+      }
+      ppid = linuxParent ?? Number(psField("ppid", cur));
     } catch {
       break; // ps timed out: a shorter chain, not a thrown call
     }
@@ -265,6 +287,12 @@ export function sessionHello(
   session: ClaudeSession,
   pid: number,
   cwd: string,
+  caps: string[] = [
+    ADAPTER_CAPS.mailbox,
+    ADAPTER_CAPS.pending,
+    ADAPTER_CAPS.follow,
+    ADAPTER_CAPS.reach,
+  ],
 ): Hello {
   return Hello.parse({
     v: 1,
@@ -276,12 +304,7 @@ export function sessionHello(
     pid,
     cwd,
     proposed_name: fitName(session.name, 64) || undefined,
-    caps: [
-      ADAPTER_CAPS.mailbox,
-      ADAPTER_CAPS.pending,
-      ADAPTER_CAPS.follow,
-      ADAPTER_CAPS.reach,
-    ],
+    caps,
     attest: {
       session_id: session.sessionId,
       socket_path: session.socketPath ?? undefined,

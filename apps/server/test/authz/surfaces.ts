@@ -85,6 +85,8 @@ export type Surface = {
    */
   real?: Surface["probe"];
   realCopy?: "noThumbnail";
+  /** The authz matrix supplies an isolated Slides copy with the same ACLs. */
+  fixture?: "slides";
 };
 
 /** `s` with a real-mode probe (Surface.real). */
@@ -449,6 +451,37 @@ const toolList =
       };
     }, id);
 
+/**
+ * A folder write as the caller: make a folder in their own My Artifacts, then
+ * run `name` on it (restore after a trash). A caller who cannot make one is
+ * refused, as the write is.
+ */
+const folderTool =
+  (name: "rename_folder" | "trash_folder" | "restore_folder" | "move_folder") =>
+  async (base: string, cred: Cred, _id: string, io?: ProbeIO) => {
+    if (!cred.token) return "deny" as const;
+    const made = await callTool(io, base, cred, "create_folder", {
+      name: uniqFolderName(),
+    });
+    if (DENY_MCP.has(made.http)) return "deny" as const;
+    const fid = (made.structured as { id?: string } | undefined)?.id;
+    if (made.isError || !fid) {
+      if (made.http === 200 && /^(not_found|space_forbidden)\b/.test(made.text))
+        return "deny" as const;
+      throw new Unexpected(`${name}: ${made.http} ${made.text.slice(0, 200)}`);
+    }
+    if (name === "restore_folder")
+      await callTool(io, base, cred, "trash_folder", { id: fid });
+    const o = await callTool(io, base, cred, name, {
+      id: fid,
+      ...(name === "rename_folder" ? { name: uniqFolderName() } : {}),
+      ...(name === "move_folder" ? { parentId: null } : {}),
+    });
+    if (DENY_MCP.has(o.http)) return "deny" as const;
+    if (o.http === 200 && !o.isError) return "allow" as const;
+    throw new Unexpected(`${name}: ${o.http} ${o.text.slice(0, 200)}`);
+  };
+
 const data = (name: string, extra: Record<string, unknown> = {}) =>
   tool(`artifact_data_${name}`, (id) => ({ id, collection: "c", ...extra }));
 
@@ -585,6 +618,9 @@ const PUBLISH_BODY = (spaceId: string) => ({
 const EDIT_MISS = "\u0001no-such-text\u0001";
 /** A well-formed id for the use_move probes (never looked up). */
 const SOME_ID = "AAAAAAAAAAAAAAAA";
+/** A folder name no sibling holds (names are unique among siblings). */
+const uniqFolderName = () =>
+  `probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 /** A minimal body that passes the server's WebP check (RIFF....WEBP). */
 const WEBP = "RIFF\u0004\u0000\u0000\u0000WEBP";
 
@@ -663,6 +699,90 @@ export const SURFACES: readonly Surface[] = [
       ),
     ),
   },
+  // #4143: surgical inline text editing (gated behind artifacts.inline_edit).
+  rest(
+    "rest inline-edit",
+    "publish",
+    [`POST ${ARTS}/inline-edit`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/inline-edit`,
+      () => ({ body: {} }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
+  // #4143 Slice 4: raw Edit Source escape hatch (gated behind artifacts.inline_edit).
+  rest(
+    "rest inline-edit source",
+    "publish",
+    [`POST ${ARTS}/inline-edit/source`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/inline-edit/source`,
+      () => ({ body: {} }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
+  // #4143 Slice 3: real-time multi-editor WebSocket room (interactive Owner/Editor only).
+  withReal(
+    rest(
+      "ws inline-edit",
+      "publish",
+      [`GET ${ARTS}/inline-edit/ws`],
+      byCookie(
+        exact(
+          "GET",
+          (id) => `${A(id)}/inline-edit/ws`,
+          () => ({}),
+          status(426),
+          (r) =>
+            r.status === 403 &&
+            (r.code === "forbidden" ||
+              r.code === "human_session_required" ||
+              r.code === "insufficient_scope"),
+        ),
+      ),
+    ),
+    async (base, cred, id, io) => {
+      const headers: Record<string, string> = { upgrade: "websocket" };
+      if (cred.cookie) headers.cookie = cred.cookie;
+      else if (cred.token) headers.authorization = `Bearer ${cred.token}`;
+      const r = await doFetch(
+        io,
+        new Request(`${base}${A(id)}/inline-edit/ws`, { headers }),
+      );
+      const ws = (
+        r as Response & {
+          webSocket?: { accept(): void; close(c: number, why: string): void };
+        }
+      ).webSocket;
+      if (ws) {
+        ws.accept();
+        ws.close(1000, "probe");
+      }
+      const text = r.status === 101 ? "" : await r.text();
+      let code = "";
+      try {
+        code =
+          (JSON.parse(text) as { error?: { code: string } }).error?.code ?? "";
+      } catch {}
+      if (
+        r.status === 403 &&
+        (code === "forbidden" ||
+          code === "human_session_required" ||
+          code === "insufficient_scope")
+      ) {
+        return "deny";
+      }
+      return classify(
+        `${A(id)}/inline-edit/ws`,
+        { status: r.status, code, body: text },
+        status(101),
+      );
+    },
+  ),
   // #1100: edit_doc over REST. The world's artifacts aren't docs, so an
   // allowed caller reaches 400 not_a_doc after the publish check (nothing written).
   rest(
@@ -674,6 +794,24 @@ export const SURFACES: readonly Surface[] = [
       (id) => `${A(id)}/doc/ops`,
       () => ({ body: { ops: [{ op: "delete", quote: "probe" }] } }),
       badRequest,
+    ),
+  ),
+  // #4142: edit_doc({ suggest: true }) over REST (behind docs.suggesting_and_ask_bar).
+  // No matrix caller holds an explicit Commenter share (viewers with inherited
+  // comment access on team/public/space artifacts are refused with 403 forbidden),
+  // so allowed callers match "publish" and reach 400 not_a_doc (nothing written).
+  rest(
+    "rest doc ops suggest",
+    "publish",
+    [`POST ${ARTS}/doc/ops`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/doc/ops`,
+      () => ({
+        body: { ops: [{ op: "delete", quote: "probe" }], suggest: true },
+      }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
   rest(
@@ -725,6 +863,15 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/versions/:v/files/*`],
     read((id) => `${A(id)}/versions/1/files/index.html`, 200),
   ),
+  {
+    ...rest(
+      "rest presenter notes",
+      "presenter.notes",
+      [`GET ${ARTS}/versions/:v/presenter-notes`],
+      read((id) => `${A(id)}/versions/1/presenter-notes`, 200),
+    ),
+    fixture: "slides",
+  },
   rest(
     "rest version text PUT",
     "version.text",
@@ -1093,6 +1240,68 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/chat`],
     read((id) => `${A(id)}/chat`, 200),
   ),
+  // #4005: Legal E-Signing on Open Artifacts.
+  rest(
+    "signatures list",
+    "view",
+    [`GET ${ARTS}/signatures`],
+    read((id) => `${A(id)}/signatures`, 200),
+  ),
+  rest(
+    "signatures create",
+    "publish",
+    [`POST ${ARTS}/signatures`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature certificate",
+    "view",
+    [`GET ${ARTS}/signatures/:requestId/certificate`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/signatures/${BAD}/certificate`,
+      () => ({}),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature sign",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/sign`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/sign`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature decline",
+    "copy",
+    [`POST ${ARTS}/signatures/:requestId/decline`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/decline`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "signature withdraw",
+    "publish",
+    [`POST ${ARTS}/signatures/:requestId/withdraw`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/signatures/${BAD}/withdraw`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   rest(
     "chat post",
     "comments.write",
@@ -1276,6 +1485,18 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  // #3999: toggle a curated emoji reaction on a comment. A malformed id stops at 400.
+  rest(
+    "comments reactions toggle",
+    "comments.write",
+    [`POST ${ARTS}/comments/:threadId/:commentId/reactions`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/comments/${BAD}/${BAD}/reactions`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   rest(
     "artifact mention candidates",
     "comments.write",
@@ -1332,6 +1553,18 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/content-url`],
     read((id) => `${A(id)}/content-url`, 200),
   ),
+  // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
+  rest(
+    "pdf export mint",
+    "view",
+    [`POST ${ARTS}/pdf`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/pdf`,
+      () => ({ body: {} }),
+      (r) => r.status === 200,
+    ),
+  ),
   {
     name: "content /c/ frame",
     action: "content.mint",
@@ -1373,6 +1606,25 @@ export const SURFACES: readonly Surface[] = [
     ),
     socket((id) => `${A(id)}/events`),
   ),
+  // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
+  rest(
+    "ws stream",
+    "subscribe",
+    [`GET ${ARTS}/streams/:name`],
+    read((id) => `${A(id)}/streams/probe`, 400, 403, 426),
+  ),
+  rest(
+    "rest stream action",
+    "publish",
+    [`POST ${ARTS}/streams/:name/action`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/streams/probe/action`,
+      () => ({ body: { action: "probe" } }),
+      (r) => r.status === 403 && r.code === "capability_denied",
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   // #1100: the doc room socket (view to join; edit is a role inside it).
   // The world's artifacts aren't docs: past the access check the route
   // answers 400 not-a-doc, so 400 is the allowed answer (a denial is 404).
@@ -1382,11 +1634,41 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
   ),
-  // MCP (all 19 tools)
+  // MCP (all tools)
   mcp(
     "get_artifact",
     "view",
     tool("get_artifact", (id) => ({ id })),
+  ),
+  mcp(
+    "request_signatures",
+    "publish",
+    tool(
+      "request_signatures",
+      (id) => ({ id }),
+      (o) => o.isError && /Provide parties/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
+    "signing_status",
+    "view",
+    tool("signing_status", (id) => ({ id })),
+  ),
+  mcp(
+    "withdraw_signature_request",
+    "publish",
+    tool(
+      "withdraw_signature_request",
+      (id) => ({ id, requestId: SOME_ID }),
+      (o) => o.isError && /Signature request not found/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
+    "download_pdf",
+    "view",
+    tool("download_pdf", (id) => ({ id })),
   ),
   mcp(
     "list_artifacts",
@@ -1397,6 +1679,45 @@ export const SURFACES: readonly Surface[] = [
     "search_artifacts",
     "list",
     toolList("search_artifacts", (id) => ({ q: id })),
+  ),
+  // #1499: folders. Reads of a folder nobody holds are not_found for every
+  // caller past the gate (reach); the writes make a folder in the caller's
+  // own My Artifacts first and act on it, so the documented owner rights
+  // decide (share-row.md, "Who can do what with folders").
+  mcp(
+    "get_folder",
+    "reach",
+    tool(
+      "get_folder",
+      () => ({ id: SOME_ID }),
+      (o) => !o.isError || /^not_found\b/.test(o.text),
+    ),
+  ),
+  mcp(
+    "create_folder",
+    "folder.write",
+    tool("create_folder", () => ({ name: uniqFolderName() })),
+    "data",
+  ),
+  mcp("rename_folder", "folder.write", folderTool("rename_folder"), "data"),
+  mcp("trash_folder", "folder.write", folderTool("trash_folder"), "data"),
+  mcp("restore_folder", "folder.write", folderTool("restore_folder"), "data"),
+  mcp("move_folder", "folder.write", folderTool("move_folder"), "data"),
+  mcp(
+    "move_artifact_folder",
+    "move",
+    tool(
+      "move_artifact_folder",
+      (id) => ({ id, folderId: null }),
+      (o) => !o.isError,
+      (o) => /^(folder_add_owner_only|move_needs_share_right)\b/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
+    "suggest_folder",
+    "reach",
+    tool("suggest_folder", () => ({ title: "Roadmap" })),
   ),
   mcp(
     "list_versions",
@@ -1427,6 +1748,28 @@ export const SURFACES: readonly Surface[] = [
     undefined,
     "edit_doc",
   ),
+  // #4142: MCP edit_doc({ suggest: true }) (behind docs.suggesting_and_ask_bar).
+  // Viewers (including inherited comment access on team/public/space artifacts)
+  // receive forbidden; allowed publish-level callers reach bad_request not_a_doc.
+  {
+    ...mcp(
+      "edit_doc",
+      "publish",
+      tool(
+        "edit_doc",
+        (id) => ({
+          id,
+          ops: [{ op: "delete", quote: "probe" }],
+          suggest: true,
+        }),
+        (o) => o.isError && NOT_A_DOC.test(o.text),
+        (o) => /^forbidden\b/.test(o.text),
+      ),
+      undefined,
+      "edit_doc",
+    ),
+    name: "mcp edit_doc suggest",
+  },
   withReal(
     mcp(
       "share_artifact",
@@ -1639,6 +1982,15 @@ export const SURFACES: readonly Surface[] = [
       (o) => o.isError && /^not_found: No such thread/.test(o.text),
     ),
   ),
+  mcp(
+    "react_to_comment",
+    "comments.write",
+    tool(
+      "react_to_comment",
+      (id) => ({ id, threadId: SOME_ID, commentId: SOME_ID, emoji: "👍" }),
+      (o) => o.isError && /^not_found: No such thread/.test(o.text),
+    ),
+  ),
   // #2536: place or remove an ask slot over MCP (editor or owner only).
   mcp(
     "place_ask",
@@ -1659,6 +2011,11 @@ export const SURFACES: readonly Surface[] = [
     "remove_ask_slot",
     "publish",
     tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
+  ),
+  mcp(
+    "list_user_decisions",
+    "reach",
+    tool("list_user_decisions", (artifactId) => ({ artifactId })),
   ),
   // Not artifact-scoped (the caller's publishable spaces).
   mcp(
@@ -1731,6 +2088,12 @@ export const SURFACES: readonly Surface[] = [
       () => ({ repo: "open-artifacts-ai/none", prNumber: 1 }),
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
+  ),
+  // #3998: live telemetry stream health (gated behind Quonfig artifacts.streams).
+  mcp(
+    "stream_health",
+    "reach",
+    tool("stream_health", () => ({ stream: "probe" })),
   ),
 ];
 
@@ -1812,12 +2175,26 @@ export type OrgReal = {
   busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
+  /** #4145 Slice 2: a saved inbox filter owned by the caller in the local matrix. */
+  inboxFilterId: string;
   /** An address nobody holds (an invite). */
   email: string;
   /** An active member who may take a departed member's artifacts. */
   successorId: string;
   /** #3313: a public html artifact a site may be pointed at. */
   publicArtifactId: string;
+  /** #1499: a live folder in the caller's My Artifacts (a placeholder if they cannot make one). */
+  folderId: string;
+  /** #1499: a second live folder in the caller's My Artifacts, used as a merge target. */
+  mergeTargetFolderId: string;
+  /** #1499: a signed merge undo token for the caller's My Artifacts. */
+  mergeUndoToken: string;
+  /** #1499: a trashed folder in the caller's My Artifacts. */
+  trashedFolderId: string;
+  /** #1499: a live folder in the caller's My Artifacts with a share row for probe-share@example.com. */
+  sharedFolderId: string;
+  /** #1499: a live page in the caller's My Artifacts (a placeholder if they cannot publish one). */
+  ownArtifactId: string;
 };
 
 /**
@@ -1997,6 +2374,47 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
   },
+  // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
+  "POST /api/v1/me/inbox/filters": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
+  },
+  "PATCH /api/v1/me/inbox/filters/:id": {
+    real: {
+      needs: ["inboxFilterId"],
+      req: (r) => ({
+        path: `/api/v1/me/inbox/filters/${r.inboxFilterId}`,
+        body: { name: "Updated" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/me/inbox/filters/:id": {
+    real: {
+      needs: ["inboxFilterId"],
+      req: (r) => ({
+        path: `/api/v1/me/inbox/filters/${r.inboxFilterId}`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/me/inbox/bulk": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: code("bad_request"),
+    },
+  },
+  // #3087 slice 7 / #3774: the caller's own sign-in methods; removing one requires a fresh sign-in, so the matrix's session stops at reauth_required past the auth guard (writes nothing).
+  "DELETE /api/v1/me/sign-in-methods/:provider": {
+    real: {
+      req: () => ({ path: "/api/v1/me/sign-in-methods/unknown" }),
+      allow: code("reauth_required"),
+    },
+  },
   // #2512 S4: mutes. A body that names nothing is a 400 past the guard; an unmute of nothing is 204.
   "POST /api/v1/me/inbox/mutes": {
     refuse: invalid(),
@@ -2098,13 +2516,8 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
-  // Refuse: the caller themself (the owner can't be removed, 400; an admin
-  // is the owner's to manage, 403 owner_only).
+  // An owner can leave. Exercise deletion only on a per-cell throwaway.
   "DELETE /api/v1/members/:id": {
-    refuse: {
-      req: async (c) => ({ path: `${MEMBERS}/${await c.self()}` }),
-      allow: code("owner_only", "bad_request"),
-    },
     real: {
       needs: ["memberId"],
       req: (r) => ({ path: `${MEMBERS}/${r.memberId}` }),
@@ -2152,7 +2565,7 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   },
   // Refuse would be the caller themself, but the owner's own link is never
   // resettable (404, like no access): real only.
-  "DELETE /api/v1/members/:id/identities/google": {
+  "DELETE /api/v1/members/:id/identities/:provider": {
     real: {
       needs: ["linkedId"],
       req: (r) => ({ path: `${MEMBERS}/${r.linkedId}/identities/google` }),
@@ -2727,6 +3140,112 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #1499: folders. Refusal sends an invalid body (400 after the gate); the
+  // real legs act on the caller's own My Artifacts folder (the matrix's
+  // folderId and trashedFolderId), so the documented owner rights decide:
+  // make, rename, trash and restore are the owner's (share-row.md, "Who can
+  // do what with folders"). A caller who can make none holds a placeholder
+  // id and is refused with the same 404.
+  "POST /api/v1/folders": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { name: uniqFolderName() } }),
+      allow: ok(201),
+    },
+  },
+  "POST /api/v1/folders/suggest": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { title: "Roadmap" } }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/merge/undo": {
+    refuse: invalid(),
+    real: {
+      needs: ["mergeUndoToken"],
+      req: (r) => ({ path: "", body: { undoToken: r.mergeUndoToken } }),
+      allow: ok(200),
+    },
+  },
+  "PATCH /api/v1/folders/:id": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}`,
+        body: { name: uniqFolderName() },
+      }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/trash": {
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({ path: `/api/v1/folders/${r.folderId}/trash` }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/restore": {
+    real: {
+      needs: ["trashedFolderId"],
+      req: (r) => ({ path: `/api/v1/folders/${r.trashedFolderId}/restore` }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/move": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/move`,
+        body: { parentId: null },
+      }),
+      allow: ok(200),
+    },
+  },
+  "POST /api/v1/folders/:id/merge": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId", "mergeTargetFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/merge`,
+        body: { targetFolderId: r.mergeTargetFolderId },
+      }),
+      allow: ok(200),
+    },
+  },
+  "PUT /api/v1/folders/:id/shares": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.folderId}/shares`,
+        body: { email: "preview-check@example.com", role: "viewer" },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/folders/:id/shares/:email": {
+    real: {
+      needs: ["sharedFolderId"],
+      req: (r) => ({
+        path: `/api/v1/folders/${r.sharedFolderId}/shares/probe-share%40example.com`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/artifacts/:id/folder": {
+    refuse: invalid(),
+    real: {
+      needs: ["ownArtifactId"],
+      req: (r) => ({
+        path: `/api/v1/artifacts/${r.ownArtifactId}/folder`,
+        body: { folderId: null },
+      }),
+      allow: ok(200),
+    },
+  },
   // #2552: the owner names the version machines run. Refusal mode sends an
   // invalid body (400 after the owner check); real mode clears it (204).
   // #3313: a site write. Refusal sends an invalid body (400 after the org
@@ -2827,6 +3346,33 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #3933: the roles the migration cleared from session names. Acknowledge
+  // validates its body; dismiss is idempotent (an unknown id answers 204 too).
+  "POST /api/v1/bus/roles/cleared/acknowledge": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { acknowledged: false } }),
+      allow: ok(204),
+    },
+  },
+  // #3933: an allowed caller gets 400 for a bad id before any restore lookup
+  // (a capped caller's 404 is the cap's, so a 404 could not tell them apart).
+  "POST /api/v1/bus/roles/cleared/:id": {
+    refuse: {
+      req: async () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe.invalid" }),
+      allow: code("bad_request"),
+    },
+  },
+  "DELETE /api/v1/bus/roles/cleared/:id": {
+    real: {
+      req: () => ({ path: "/api/v1/bus/roles/cleared/probe-role" }),
+      allow: ok(204),
+    },
+  },
   // #1567: the caller's own links; the conflict while they have no bus.
   "PUT /api/v1/bus/links": {
     refuse: invalid(),
@@ -2882,7 +3428,11 @@ function orgProbe(
   const [method = "GET", path = ""] = route.split(" ");
   return async (base, cred, t, io) => {
     const p =
-      path === "/api/v1/me/handle" ? path + "?handle=sample" : fill(path, t);
+      path === "/api/v1/me/handle"
+        ? `${path}?handle=sample`
+        : path === "/api/v1/inbox/facets"
+          ? `${path}?kind=page`
+          : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
       // A 409 is allowed only as member_active (past the transfer guard).
@@ -2897,6 +3447,8 @@ function orgProbe(
     if (!w) throw new Unexpected(`${route}: no ORG_WRITES entry`);
     if (!cred.cookie && cred.token && !cred.bearerWrites)
       throw new Unexpected("this write probe needs a session cookie");
+    if (!t.real && route === "DELETE /api/v1/members/:id")
+      throw new Unexpected(`${route}: requires a throwaway member`);
     const c: Ctx = { t, self: () => selfId(io, base, cred) };
     let req: Req;
     let allow: (r: Answer) => boolean;
@@ -2934,9 +3486,20 @@ const HOSTED_ONLY = { hostedOnly: true } as const;
 const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
+  ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
+  ["GET /api/v1/me/sign-in-methods", U, [200]],
+  ["DELETE /api/v1/me/sign-in-methods/:provider", U],
   ["GET /api/v1/me/inbox", U, [200]],
+  ["GET /api/v1/inbox/search", U, [200]],
+  ["GET /api/v1/inbox/facets", U, [200]],
+  ["GET /api/v1/me/inbox/filters", U, [200]],
+  ["POST /api/v1/me/inbox/filters", U],
+  ["PATCH /api/v1/me/inbox/filters/:id", U],
+  ["DELETE /api/v1/me/inbox/filters/:id", U],
+  ["POST /api/v1/me/inbox/bulk", U],
+  ["GET /api/v1/me/decisions", U, [200, 404]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],
@@ -2963,7 +3526,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // 409 member_active is past the guard: redline's target is an active member.
   ["GET /api/v1/members/:id/transfer", org("transfer.departed"), [200, 409]],
   ["POST /api/v1/members/:id/transfer", org("transfer.departed")],
-  ["DELETE /api/v1/members/:id/identities/google", org("members.manage")],
+  ["DELETE /api/v1/members/:id/identities/:provider", org("members.manage")],
   ["PUT /api/v1/members/:id/restricted", org("restricted.member")],
   ["DELETE /api/v1/members/:id/restricted", org("restricted.member")],
   ["GET /api/v1/settings", org("settings.read"), [200]],
@@ -2978,6 +3541,25 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/onboarding", org("onboarding.own")],
   ["GET /api/v1/me/teammates", org("teammates.read"), [200]],
   ["POST /api/v1/me/onboarding/listens-asked", org("onboarding.own"), [200]],
+  // #1499: the gate admits any signed-in caller; the folder services decide
+  // with the folder level. A read of a folder nobody holds is 404 for every
+  // caller past the gate, so 404 is the allowed answer there (a caller with
+  // no session is refused 401).
+  ["GET /api/v1/folders", U, [200]],
+  ["POST /api/v1/folders", U],
+  ["POST /api/v1/folders/suggest", U],
+  ["POST /api/v1/folders/merge/undo", U],
+  ["GET /api/v1/folders/:id", U, [404]],
+  ["PATCH /api/v1/folders/:id", U],
+  ["GET /api/v1/folders/:id/children", U, [404]],
+  ["POST /api/v1/folders/:id/trash", U],
+  ["POST /api/v1/folders/:id/restore", U],
+  ["POST /api/v1/folders/:id/move", U],
+  ["POST /api/v1/folders/:id/merge", U],
+  ["GET /api/v1/folders/:id/shares", U, [404]],
+  ["PUT /api/v1/folders/:id/shares", U],
+  ["DELETE /api/v1/folders/:id/shares/:email", U],
+  ["POST /api/v1/artifacts/:id/folder", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],
@@ -3147,6 +3729,12 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/bus/roles", org("mcp.connect")],
   ["DELETE /api/v1/bus/roles/:id", org("mcp.connect")],
   ["POST /api/v1/bus/roles/proposals/:id", org("mcp.connect")],
+  // #3933: the roles the migration cleared from session names; writes also
+  // need a cookie session (the handler's roleWriter gate).
+  ["GET /api/v1/bus/roles/cleared", org("mcp.connect"), [200]],
+  ["POST /api/v1/bus/roles/cleared/acknowledge", org("mcp.connect")],
+  ["POST /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
+  ["DELETE /api/v1/bus/roles/cleared/:id", org("mcp.connect")],
   // #3313: custom-domain sites. Owner or admin; writes also need a cookie
   // session (the handler), so a PAT gets 404 while the org rule allows.
   ["GET /api/v1/sites", org("sites.manage"), [200]],
@@ -3209,6 +3797,12 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /auth/callback",
   "GET /auth/login/google",
   "GET /auth/callback/google",
+  "GET /auth/login/microsoft",
+  "GET /auth/callback/microsoft",
+  "GET /auth/login/github",
+  "GET /auth/callback/github",
+  "GET /auth/login/apple",
+  "POST /auth/callback/apple",
   "POST /auth/code/request",
   "POST /auth/code/verify",
   "GET /auth/code/link",
@@ -3220,9 +3814,12 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "POST /auth/unsubscribe/shares",
   "POST /auth/logout",
   "GET /auth/dev-login",
+  // #4005: Ed25519 public signing keys (JWKS), gated behind artifacts.esigning.
+  "GET /.well-known/oa-signing.json",
   "ALL /__test/*",
   "POST /__oa/oauth-store/copy",
   "PUT /api/v1/uploads/:uploadId",
+  "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
   "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",
@@ -3267,9 +3864,17 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/reach/confirm/:token",
   "POST /bus/reach/confirm/view",
   "POST /bus/reach/confirm",
+  // #3998: live telemetry streams (flag-gated 404 before requireUser 401 in handler;
+  // covered by streams.test.ts).
+  "GET /api/v1/streams/:name/producer",
+  "GET /api/v1/streams/:name/health",
   "GET /a/:id",
   "GET /a/:id/full",
   "GET /a/:id/v/:v",
+  // #3997 Slice 2: flag-gated slugged artifact URLs; handler enforces view authz
+  // before 308 or shell (covered by slug-urls.test.ts).
+  "GET /:atHandle{@[^/]+}/:slug",
+  "GET /api/v1/resolve-slug/:handle/:slug",
   "GET /*",
   "HEAD /*",
 ];

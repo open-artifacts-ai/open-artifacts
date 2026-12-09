@@ -81,7 +81,10 @@ describe("personal access tokens", () => {
       actor_cred_kind: "session",
       target_type: "token",
     });
-    expect(JSON.parse(c?.detail ?? "")).toEqual({ label: "ci box" });
+    expect(JSON.parse(c?.detail ?? "")).toEqual({
+      label: "ci box",
+      scope: "full",
+    });
     clean(c, [t.token, member.cookie]);
 
     const d = await api(app, R.token(t.id), member.cookie, {
@@ -299,6 +302,7 @@ describe("invites", () => {
     const signIn = () =>
       admit(env, authConfig(direct()), {
         provider: "google",
+        emailVerified: true,
         subject: sub,
         email,
         name: "I",
@@ -356,6 +360,7 @@ describe("invites", () => {
     const sub = `sub-${crypto.randomUUID()}`;
     const joined = await admit(env, authConfig(direct()), {
       provider: "google",
+      emailVerified: true,
       subject: sub,
       email: uniq("ev-join"),
       name: "J",
@@ -368,6 +373,7 @@ describe("invites", () => {
       authConfig(direct({ OWNER_EMAIL: ownerEmail })),
       {
         provider: "google",
+        emailVerified: true,
         subject: `sub-${crypto.randomUUID()}`,
         email: ownerEmail,
         name: "O",
@@ -380,6 +386,7 @@ describe("invites", () => {
     const syncedId = await seedUser(synced, "member");
     const s = await admit(env, authConfig(direct()), {
       provider: "google",
+      emailVerified: true,
       subject: `sub-${crypto.randomUUID()}`,
       email: synced,
       name: "S",

@@ -21,6 +21,7 @@ describe("skeleton", () => {
       plan: "free",
       version: VERSION,
       oauthStore: { mode: "kv", backfilled: false, kvWritesOffSince: null },
+      recall: "keyword",
     });
   });
 

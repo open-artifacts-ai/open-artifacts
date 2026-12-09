@@ -28,6 +28,7 @@ import {
 import { sql } from "drizzle-orm";
 import { type Cred, currentCred } from "../auth/cred.js";
 import { deriveKey } from "../auth/keys.js";
+import { hydrateMachineCredLabels } from "../bus/machine-labels.js";
 import { getDb } from "../db/client.js";
 import { auditEvents } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
@@ -35,7 +36,13 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo } from "../log.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
-import { runtimeStub } from "../runtime/do.js";
+import {
+  ABOUT_SEALED_AUDIT_SQL,
+  AUDIT_ARTIFACT_DETAIL_ACTIONS,
+  dropAuditOfPage,
+  loadAuditAskThreads,
+  notSealedSql,
+} from "../page-reads/index.js";
 import { hmacSign, hmacVerify, sha256Hex } from "../util/crypto.js";
 import { memberTag, publicName } from "./agent-display.js";
 
@@ -347,6 +354,7 @@ const ACTIONS: ReadonlySet<string> = new Set(AuditActionSchema.options);
 const TARGETS = new Set([
   "space",
   "artifact",
+  "folder",
   "user",
   "mapping",
   "group",
@@ -368,21 +376,12 @@ const sqlEnumList = (vals: Iterable<string>) =>
  * Only contract rows (matches toEvent() exactly): P2's test-hook rows
  * (actor_kind 'test_hook'), unknown actions/targets, and null target_id rows
  * stay out of pages, counts, and exports alike so counts never diverge from
- * what is written.
+ * what is written. Rows about sealed pages (Memory) are excluded too.
  */
-const VALID_EVENT_SQL = `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null`;
+const validEventSql = () =>
+  `e.actor_kind in ${sqlEnumList(ACTOR_KINDS)} and e.action in ${sqlEnumList(ACTIONS)} and e.target_type in ${sqlEnumList(TARGETS)} and e.target_id is not null and not (${ABOUT_SEALED_AUDIT_SQL})`;
 
-const ARTIFACT_DETAIL_ACTIONS = sqlEnumList([
-  "ask.approve",
-  "ask.withdraw",
-  "ask.replace",
-  "agent_ask.held",
-  "agent_ask.allow",
-  "agent_ask.not_now",
-  "agent_listens.add",
-  "agent_listens.remove",
-  "agent_listens.shorten",
-]);
+export { dropAuditOfPage };
 
 /** Validated server-side audit log filters (#2458). */
 export type AuditFilterQuery = {
@@ -492,7 +491,7 @@ function buildFilterWhere(
   since: number,
   extra?: { cursor?: { k: Cursor; op: "<" | "<=" } | null; excludeId?: string },
 ): { sql: string; args: unknown[] } {
-  const parts: string[] = [VALID_EVENT_SQL];
+  const parts: string[] = [validEventSql()];
   const args: unknown[] = [];
 
   if (extra?.cursor) {
@@ -541,7 +540,7 @@ function buildFilterWhere(
       "(e.actor_cred_kind = 'session' or (e.actor_kind = 'user' and e.actor_cred_kind is null))",
     );
   } else if (query.via === "agent") {
-    parts.push("e.actor_cred_kind = 'oauth_grant'");
+    parts.push("e.actor_cred_kind in ('oauth_grant', 'machine')");
   } else if (query.via === "token") {
     parts.push("e.actor_cred_kind = 'pat'");
   }
@@ -549,7 +548,7 @@ function buildFilterWhere(
   if (query.target) {
     if (query.target.kind === "artifact") {
       parts.push(
-        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
+        `((e.target_type = 'artifact' and e.target_id = ?) or (e.action in ${AUDIT_ARTIFACT_DETAIL_ACTIONS} and json_extract(e.detail, '$.artifactId') = ?))`,
       );
       args.push(query.target.id, query.target.id);
     } else if (query.target.kind === "space") {
@@ -558,6 +557,7 @@ function buildFilterWhere(
       );
       args.push(query.target.id, query.target.id, query.target.id);
     } else {
+      // page-read-ok: oversight the audit reader's target filter: matches a logged share row by id; rows about a sealed page are excluded in VALID_EVENT_SQL
       parts.push(
         "((e.target_type in ('user', 'invite') and e.target_id = ?) or (e.action = 'artifact.transfer' and (json_extract(e.detail, '$.to') = ? or json_extract(e.detail, '$.to.id') = ?)) or (e.action in ('artifact.share', 'artifact.unshare') and json_extract(e.detail, '$.granteeUserId') = ?) or (e.action = 'artifact.share' and exists (select 1 from shares s join users u on u.email = s.email where u.id = ? and s.rowid = json_extract(e.detail, '$.shareRowId') and s.artifact_id = e.target_id and s.share_id is not null and s.share_id = json_extract(e.detail, '$.shareId'))))",
       );
@@ -915,10 +915,13 @@ async function enrichEvents(
     tags.push({ kind: "users", ids });
   }
   for (const ids of chunked([...artifactIds])) {
+    // page-read-ok: oversight admin audit shows titles and ask option labels of private pages by decision #2458
     stmts.push(
       stmt(
         env.DB,
-        `select id, title from artifacts where id in (${placeholders(ids.length)})`,
+        // A sealed page's title (memory, #1218) is its owner's alone: the audit
+        // reader, an admin's, names it like a purged page.
+        `select id, title from artifacts where id in (${placeholders(ids.length)}) and ${notSealedSql()}`,
       ).bind(...ids),
     );
     tags.push({ kind: "artifacts", ids });
@@ -960,6 +963,7 @@ async function enrichEvents(
     tags.push({ kind: "groups", ids });
   }
   for (const ids of chunked([...shareRowIds])) {
+    // page-read-ok: oversight the audit reader names the grantee of a logged share row (email and user); no page words, sealed pages are excluded in VALID_EVENT_SQL
     stmts.push(
       stmt(
         env.DB,
@@ -1093,26 +1097,9 @@ async function enrichEvents(
     }
   }
 
-  // Best-effort ask option label lookup from the artifact's DO (never stored in D1).
-  if (askThreads.size > 0 && env.ARTIFACT_RUNTIME) {
-    await Promise.all(
-      [...askThreads.entries()].map(async ([key, { artifactId, threadId }]) => {
-        try {
-          const t = await runtimeStub(env, artifactId).commentsGet(threadId);
-          const map = new Map<string, string>();
-          for (const c of t?.comments ?? []) {
-            for (const o of c.ask?.options ?? []) {
-              const lbl = stripNameControls(o.label ?? "").trim();
-              if (lbl) map.set(`${c.id}:${o.id}`, lbl);
-            }
-          }
-          cache.askThreads.set(key, map);
-        } catch {
-          cache.askThreads.set(key, null);
-        }
-      }),
-    );
-  }
+  // A sealed page's words (memory, #1218) are its owner's alone, as its title
+  // is: its thread is never fetched, so no option label can be emitted.
+  await loadAuditAskThreads(env, askThreads, cache.askThreads);
 
   // Best-effort bus role name & holder lookup from each owner's BusHub DO.
   if (env.BUS_HUB && roleOwners.size > 0) {
@@ -1147,176 +1134,179 @@ async function enrichEvents(
     );
   }
 
-  return parsed.map(({ row: r, event: e }) => {
-    const display: AuditEventDisplay = {};
-    if (e.actor.kind === "user") {
-      const actorInfo = formatUserLookup({
-        id: r.actorId ?? "",
-        email: r.actorEmail,
-        displayName: r.actorDisplayName,
-        name: r.actorRawName,
-        invitedAt: r.actorInvitedAt,
-        lastSeenAt: r.actorLastSeenAt,
-        status: r.actorStatus,
-        erasedAt: r.actorErasedAt,
-      });
-      display.actorName = actorInfo.name;
-      if (actorInfo.removed) display.actorRemoved = true;
-      if (actorInfo.erased) display.actorErased = true;
-    }
-
-    const cred = e.actor.cred;
-    if (cred?.kind === "pat" && cred.id) {
-      const lbl = cache.tokens.get(cred.id);
-      if (lbl) display.credLabel = lbl;
-    } else if (cred?.kind === "oauth_grant" && cred.id) {
-      const lbl = cache.grantLabels.get(cred.id);
-      if (lbl) display.credLabel = lbl;
-      if (e.actor.id) {
-        const cn = cache.grantClients.get(`${e.actor.id}:${cred.id}`);
-        if (cn) display.credClient = cn;
+  return hydrateMachineCredLabels(
+    env,
+    parsed.map(({ row: r, event: e }) => {
+      const display: AuditEventDisplay = {};
+      if (e.actor.kind === "user") {
+        const actorInfo = formatUserLookup({
+          id: r.actorId ?? "",
+          email: r.actorEmail,
+          displayName: r.actorDisplayName,
+          name: r.actorRawName,
+          invitedAt: r.actorInvitedAt,
+          lastSeenAt: r.actorLastSeenAt,
+          status: r.actorStatus,
+          erasedAt: r.actorErasedAt,
+        });
+        display.actorName = actorInfo.name;
+        if (actorInfo.removed) display.actorRemoved = true;
+        if (actorInfo.erased) display.actorErased = true;
       }
-    }
 
-    if (e.target.type === "artifact") {
-      const t = cache.artifacts.get(e.target.id);
-      if (t) display.targetName = t;
-    } else if (e.target.type === "space") {
-      const s = cache.spaces.get(e.target.id);
-      if (s) display.targetName = s;
-    } else if (e.target.type === "user" || e.target.type === "invite") {
-      const u = cache.users.get(e.target.id);
-      if (u) {
-        display.targetName = u.name;
-        if (u.removed) display.targetRemoved = true;
-        if (u.erased) display.targetErased = true;
+      const cred = e.actor.cred;
+      if (cred?.kind === "pat" && cred.id) {
+        const lbl = cache.tokens.get(cred.id);
+        if (lbl) display.credLabel = lbl;
+      } else if (cred?.kind === "oauth_grant" && cred.id) {
+        const lbl = cache.grantLabels.get(cred.id);
+        if (lbl) display.credLabel = lbl;
+        if (e.actor.id) {
+          const cn = cache.grantClients.get(`${e.actor.id}:${cred.id}`);
+          if (cn) display.credClient = cn;
+        }
       }
-    } else if (e.target.type === "group" || e.target.type === "mapping") {
-      const g = cache.groups.get(e.target.id);
-      if (g) display.targetName = g;
-    } else if (e.target.type === "token") {
-      const t = cache.tokens.get(e.target.id);
-      if (t) display.targetName = t;
-    } else if (e.target.type === "agent_grant") {
-      const g = cache.grantLabels.get(e.target.id);
-      if (g) display.targetName = g;
-    }
 
-    if (e.spaceId) {
-      const sn = cache.spaces.get(e.spaceId);
-      if (sn) display.spaceName = sn;
-    }
+      if (e.target.type === "artifact") {
+        const t = cache.artifacts.get(e.target.id);
+        if (t) display.targetName = t;
+      } else if (e.target.type === "space") {
+        const s = cache.spaces.get(e.target.id);
+        if (s) display.targetName = s;
+      } else if (e.target.type === "user" || e.target.type === "invite") {
+        const u = cache.users.get(e.target.id);
+        if (u) {
+          display.targetName = u.name;
+          if (u.removed) display.targetRemoved = true;
+          if (u.erased) display.targetErased = true;
+        }
+      } else if (e.target.type === "group" || e.target.type === "mapping") {
+        const g = cache.groups.get(e.target.id);
+        if (g) display.targetName = g;
+      } else if (e.target.type === "token") {
+        const t = cache.tokens.get(e.target.id);
+        if (t) display.targetName = t;
+      } else if (e.target.type === "agent_grant") {
+        const g = cache.grantLabels.get(e.target.id);
+        if (g) display.targetName = g;
+      }
 
-    const refs: Record<string, string> = {};
-    const d = e.detail;
-    const dArt = detailStr(d, "artifactId");
-    if (dArt) {
-      const title = cache.artifacts.get(dArt);
-      if (title) refs.artifact = title;
-    }
-    const dSpace = detailStr(d, "spaceId");
-    if (dSpace) {
-      const sn = cache.spaces.get(dSpace);
-      if (sn) refs.space = sn;
-    }
-    const dGroup = detailStr(d, "groupId");
-    if (dGroup) {
-      const gn = cache.groups.get(dGroup);
-      if (gn) refs.group = gn;
-    }
-    if (e.action === "artifact.share" || e.action === "artifact.unshare") {
-      const gid = detailStr(d, "granteeUserId");
-      if (gid) {
-        const u = cache.users.get(gid);
-        const lbl = u ? granteeLabelFromUser(u) : null;
-        if (lbl) refs.grantee = lbl;
-      } else if (
-        typeof d?.shareRowId === "number" &&
-        Number.isInteger(d.shareRowId)
-      ) {
-        const expectedShareId = detailStr(d, "shareId");
-        const sh = expectedShareId ? cache.shares.get(d.shareRowId) : null;
-        if (
-          sh &&
-          sh.artifactId === e.target.id &&
-          sh.shareId !== null &&
-          sh.shareId === expectedShareId
-        ) {
-          const lbl = sh.user
-            ? granteeLabelFromUser(sh.user)
-            : !isReleasedAddress(sh.email)
-              ? sh.email
-              : null;
+      if (e.spaceId) {
+        const sn = cache.spaces.get(e.spaceId);
+        if (sn) display.spaceName = sn;
+      }
+
+      const refs: Record<string, string> = {};
+      const d = e.detail;
+      const dArt = detailStr(d, "artifactId");
+      if (dArt) {
+        const title = cache.artifacts.get(dArt);
+        if (title) refs.artifact = title;
+      }
+      const dSpace = detailStr(d, "spaceId");
+      if (dSpace) {
+        const sn = cache.spaces.get(dSpace);
+        if (sn) refs.space = sn;
+      }
+      const dGroup = detailStr(d, "groupId");
+      if (dGroup) {
+        const gn = cache.groups.get(dGroup);
+        if (gn) refs.group = gn;
+      }
+      if (e.action === "artifact.share" || e.action === "artifact.unshare") {
+        const gid = detailStr(d, "granteeUserId");
+        if (gid) {
+          const u = cache.users.get(gid);
+          const lbl = u ? granteeLabelFromUser(u) : null;
           if (lbl) refs.grantee = lbl;
+        } else if (
+          typeof d?.shareRowId === "number" &&
+          Number.isInteger(d.shareRowId)
+        ) {
+          const expectedShareId = detailStr(d, "shareId");
+          const sh = expectedShareId ? cache.shares.get(d.shareRowId) : null;
+          if (
+            sh &&
+            sh.artifactId === e.target.id &&
+            sh.shareId !== null &&
+            sh.shareId === expectedShareId
+          ) {
+            const lbl = sh.user
+              ? granteeLabelFromUser(sh.user)
+              : !isReleasedAddress(sh.email)
+                ? sh.email
+                : null;
+            if (lbl) refs.grantee = lbl;
+          }
         }
-      }
-    } else if (e.action === "artifact.move") {
-      const to = detailStr(d, "to");
-      if (to) {
-        const sn = cache.spaces.get(to);
-        if (sn) refs.to = sn;
-      }
-    } else if (e.action === "artifact.transfer") {
-      if (typeof d?.to === "string") {
-        const u = cache.users.get(d.to);
-        if (u)
-          refs.to = u.erased
-            ? "an erased person"
-            : u.name
-              ? u.removed
-                ? `${u.name} (removed)`
-                : u.name
-              : "another owner";
-      } else if (d?.to && typeof d.to === "object") {
-        const toObj = d.to as { kind?: unknown; id?: unknown };
-        if (typeof toObj.id === "string") {
-          if (toObj.kind === "space") {
-            const sn = cache.spaces.get(toObj.id);
-            if (sn) refs.to = sn;
-          } else if (toObj.kind === "user") {
-            const u = cache.users.get(toObj.id);
-            if (u)
-              refs.to = u.erased
-                ? "an erased person"
-                : u.name
-                  ? u.removed
-                    ? `${u.name} (removed)`
-                    : u.name
-                  : "another owner";
+      } else if (e.action === "artifact.move") {
+        const to = detailStr(d, "to");
+        if (to) {
+          const sn = cache.spaces.get(to);
+          if (sn) refs.to = sn;
+        }
+      } else if (e.action === "artifact.transfer") {
+        if (typeof d?.to === "string") {
+          const u = cache.users.get(d.to);
+          if (u)
+            refs.to = u.erased
+              ? "an erased person"
+              : u.name
+                ? u.removed
+                  ? `${u.name} (removed)`
+                  : u.name
+                : "another owner";
+        } else if (d?.to && typeof d.to === "object") {
+          const toObj = d.to as { kind?: unknown; id?: unknown };
+          if (typeof toObj.id === "string") {
+            if (toObj.kind === "space") {
+              const sn = cache.spaces.get(toObj.id);
+              if (sn) refs.to = sn;
+            } else if (toObj.kind === "user") {
+              const u = cache.users.get(toObj.id);
+              if (u)
+                refs.to = u.erased
+                  ? "an erased person"
+                  : u.name
+                    ? u.removed
+                      ? `${u.name} (removed)`
+                      : u.name
+                    : "another owner";
+            }
+          }
+        }
+      } else if (e.action === "ask.approve") {
+        const tid = detailStr(d, "threadId");
+        const cid = detailStr(d, "commentId");
+        const oid = detailStr(d, "optionId");
+        if (dArt && tid && cid && oid) {
+          const lbl = cache.askThreads
+            .get(`${dArt}:${tid}`)
+            ?.get(`${cid}:${oid}`);
+          if (lbl) refs.optionLabel = lbl;
+        }
+      } else if (
+        e.action.startsWith("bus.role.") ||
+        e.action.startsWith("bus.reach.")
+      ) {
+        const roleId = detailStr(d, "roleId");
+        const ownerId = e.target.type === "user" ? e.target.id : e.actor.id;
+        if (roleId && ownerId) {
+          const face = cache.roles.get(`${ownerId}:${roleId}`);
+          if (face) {
+            refs.role = face.name;
+            if (face.holder) {
+              refs.agent = face.holder;
+              if (e.action === "bus.role.moved") refs.toAgent = face.holder;
+            }
           }
         }
       }
-    } else if (e.action === "ask.approve") {
-      const tid = detailStr(d, "threadId");
-      const cid = detailStr(d, "commentId");
-      const oid = detailStr(d, "optionId");
-      if (dArt && tid && cid && oid) {
-        const lbl = cache.askThreads
-          .get(`${dArt}:${tid}`)
-          ?.get(`${cid}:${oid}`);
-        if (lbl) refs.optionLabel = lbl;
-      }
-    } else if (
-      e.action.startsWith("bus.role.") ||
-      e.action.startsWith("bus.reach.")
-    ) {
-      const roleId = detailStr(d, "roleId");
-      const ownerId = e.target.type === "user" ? e.target.id : e.actor.id;
-      if (roleId && ownerId) {
-        const face = cache.roles.get(`${ownerId}:${roleId}`);
-        if (face) {
-          refs.role = face.name;
-          if (face.holder) {
-            refs.agent = face.holder;
-            if (e.action === "bus.role.moved") refs.toAgent = face.holder;
-          }
-        }
-      }
-    }
-    if (Object.keys(refs).length > 0) display.refs = refs;
+      if (Object.keys(refs).length > 0) display.refs = refs;
 
-    return Object.keys(display).length > 0 ? { ...e, display } : e;
-  });
+      return Object.keys(display).length > 0 ? { ...e, display } : e;
+    }),
+  );
 }
 
 function toEvent(r: Row): AuditEvent | null {
@@ -1515,7 +1505,7 @@ export async function listAudit(
       ? true
       : (await stmt(
           env.DB,
-          `select 1 as x from audit_events e where ${VALID_EVENT_SQL} and e.at >= ? limit 1`,
+          `select 1 as x from audit_events e where ${validEventSql()} and e.at >= ? limit 1`,
         )
           .bind(since)
           .first<{ x: number }>()) !== null;

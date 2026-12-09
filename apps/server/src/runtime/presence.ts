@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { LIMITS } from "@oa/shared";
+import { LIMITS, STREAM_NAME_RE } from "@oa/shared";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
@@ -7,6 +7,12 @@ import {
   busCloseKind,
   closeUserBus,
 } from "../services/bus.js";
+import {
+  DRAIN_RETRY_MS,
+  drainRevokeOutbox,
+  PENDING_MAX_AGE_MS,
+  REVOKE_DRAINER,
+} from "./revoke-outbox.js";
 
 /** A socket lives at most this long (the ArtifactRuntime TTL, 4408 after it). */
 const SOCKET_TTL_MS = LIMITS.signedUrlTtlSec * 1000;
@@ -70,6 +76,25 @@ export const SECOND_PASS_MS = LATER_PASSES_MS[0];
 export const BUS_INDEX_PREFIX = "bus:";
 /** #1100: a doc room's presence key is this prefix plus the artifact id. */
 export const DOC_PRESENCE_PREFIX = "doc:";
+/** #3998: a live stream hub's presence key is this prefix plus "{ownerId}:{streamName}". */
+export const STREAM_PRESENCE_PREFIX = "stream:";
+const STREAM_PRESENCE_MAX_LEN = 96;
+const STREAM_OWNER_RE = /^[A-Za-z0-9_-]{1,24}$/;
+
+function isValidPresenceKey(artifactId: unknown): artifactId is string {
+  if (typeof artifactId !== "string" || !artifactId) return false;
+  if (artifactId.startsWith(STREAM_PRESENCE_PREFIX)) {
+    if (artifactId.length > STREAM_PRESENCE_MAX_LEN) return false;
+    const rest = artifactId.slice(STREAM_PRESENCE_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0 || sep === rest.length - 1) return false;
+    return (
+      STREAM_OWNER_RE.test(rest.slice(0, sep)) &&
+      STREAM_NAME_RE.test(rest.slice(sep + 1))
+    );
+  }
+  return artifactId.length <= 64;
+}
 /**
  * #1299: a bus hub's daemon sockets are long-lived and hibernate, so its row
  * must outlive INDEX_WINDOW_MS (the hub reports on accept, not on a timer).
@@ -96,6 +121,9 @@ create index if not exists retry_due on retry (due);
 create table if not exists sweep (
   id integer primary key check (id in (1, 2)), reason text not null, due integer not null
 );
+create table if not exists pending (
+  write_id text primary key, at integer not null
+) without rowid;
 `;
 
 /** The artifact DO's close RPCs (runtime/do.ts), as this DO calls them. */
@@ -174,6 +202,17 @@ export class UserPresence extends DurableObject<Env> {
         ? room.closeAllSockets(reason)
         : room.closeActor(actor, reason);
     }
+    if (artifactId.startsWith(STREAM_PRESENCE_PREFIX)) {
+      // #3998: a live stream hub (streams/hub.ts), keyed "stream:{ownerId}:{streamName}".
+      const hubs = env.STREAM_HUB;
+      if (!hubs) return Promise.resolve(0);
+      const hub = hubs.get(
+        hubs.idFromName(artifactId.slice(STREAM_PRESENCE_PREFIX.length)),
+      ) as unknown as ActorCloser;
+      return actor === null
+        ? hub.closeAllSockets(reason)
+        : hub.closeActor(actor, reason);
+    }
     const ns = env.ARTIFACT_RUNTIME;
     const s = ns.get(ns.idFromName(artifactId)) as unknown as ActorCloser;
     return actor === null
@@ -189,6 +228,93 @@ export class UserPresence extends DurableObject<Env> {
     return this.ctx.storage.sql;
   }
 
+  /** True for the revoke outbox drainer (REVOKE_DRAINER, #1499). */
+  private get isDrainer(): boolean {
+    return this.ctx.id.name === REVOKE_DRAINER;
+  }
+
+  private drainerOnly(): void {
+    if (!this.isDrainer) throw new Error("not the revoke drainer");
+  }
+
+  /** Drains one budget of the revoke outbox; overridable in tests. */
+  drainer: (env: Env, now: number) => Promise<{ remaining: boolean }> =
+    drainRevokeOutbox;
+
+  /** Sets the alarm to `due` unless an earlier one is already set. */
+  private async armAtMost(due: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || cur > due) await this.ctx.storage.setAlarm(due);
+  }
+
+  /**
+   * Drainer only: a write that shrinks access is about to send its batch.
+   * Records the marker and sets the alarm DRAIN_RETRY_MS out, both before the
+   * batch exists, so a request that dies after the commit is still drained.
+   */
+  async markPending(writeId: string): Promise<void> {
+    this.drainerOnly();
+    if (typeof writeId !== "string" || !writeId || writeId.length > 64)
+      throw new Error("invalid write id");
+    const now = this.now();
+    this.sql.exec(
+      "insert or replace into pending (write_id, at) values (?, ?)",
+      writeId,
+      now,
+    );
+    await this.armAtMost(now + DRAIN_RETRY_MS);
+  }
+
+  /**
+   * Drainer only: the write's batch has committed or failed. Clears the
+   * marker; when the outbox holds entries, makes sure an alarm is set for
+   * them (the request's own drain may fail or never run).
+   */
+  async clearPending(writeId: string): Promise<void> {
+    this.drainerOnly();
+    this.sql.exec("delete from pending where write_id = ?", writeId);
+    const left = await this.env.DB.prepare(
+      "select 1 from revoke_outbox limit 1",
+    ).first();
+    if (left) await this.armAtMost(this.now() + DRAIN_RETRY_MS);
+  }
+
+  /** The markers still held (tests). */
+  pendingWrites(): { writeId: string; at: number }[] {
+    this.drainerOnly();
+    return this.sql
+      .exec<{ write_id: string; at: number }>(
+        "select write_id, at from pending order by at",
+      )
+      .toArray()
+      .map((r) => ({ writeId: r.write_id, at: r.at }));
+  }
+
+  /**
+   * The drainer's alarm: one budget per run. Keeps going while the outbox
+   * holds entries, and while a marker younger than PENDING_MAX_AGE_MS shows
+   * a write whose batch may not have committed yet. A marker older than that
+   * is cleared after this run's drain (every socket it could affect has ended).
+   */
+  private async drainAlarm(): Promise<void> {
+    const now = this.now();
+    let remaining = true;
+    try {
+      remaining = (await this.drainer(this.env, now)).remaining;
+    } catch (e) {
+      logError("revoke_drain_failed", e);
+    }
+    this.sql.exec("delete from pending where at < ?", now - PENDING_MAX_AGE_MS);
+    const fresh =
+      this.sql.exec<{ n: number }>("select count(*) as n from pending").one()
+        .n > 0;
+    // Never deleteAlarm() here: the alarm that fired is already spent, and a
+    // clearPending that ran while the drain awaited D1 may have armed one for
+    // entries committed since. Not re-arming is how this run ends.
+    if (remaining || fresh)
+      await this.ctx.storage.setAlarm(now + DRAIN_RETRY_MS);
+  }
+
   /** True for the install-wide socket index (INSTALL_INDEX). */
   private get isIndex(): boolean {
     return this.ctx.id.name === INSTALL_INDEX;
@@ -201,7 +327,7 @@ export class UserPresence extends DurableObject<Env> {
   private get target(): string | null {
     const id = this.ctx.id.name;
     if (!id) throw new Error("UserPresence needs a named id");
-    return id === INSTALL_INDEX ? null : `u:${id}`;
+    return id === INSTALL_INDEX || id === REVOKE_DRAINER ? null : `u:${id}`;
   }
 
   /** The user this DO tracks; throws on the install index. */
@@ -229,8 +355,7 @@ export class UserPresence extends DurableObject<Env> {
    */
   touch(artifactId: string, authzAt: number): { ok: boolean } {
     void this.actor;
-    if (typeof artifactId !== "string" || !artifactId || artifactId.length > 64)
-      throw new Error("invalid artifact id");
+    if (!isValidPresenceKey(artifactId)) throw new Error("invalid artifact id");
     if (!Number.isSafeInteger(authzAt)) throw new Error("invalid authzAt");
     const revoked = this.revokedAt();
     if (revoked !== null && authzAt <= revoked + SKEW_MS) return { ok: false };
@@ -314,8 +439,7 @@ export class UserPresence extends DurableObject<Env> {
    */
   seen(artifactId: string): void {
     this.indexOnly();
-    if (typeof artifactId !== "string" || !artifactId || artifactId.length > 64)
-      throw new Error("invalid artifact id");
+    if (!isValidPresenceKey(artifactId)) throw new Error("invalid artifact id");
     const now = this.now();
     this.sql.exec(
       `insert into seen (artifact_id, seen_at) values (?, ?)
@@ -486,6 +610,7 @@ export class UserPresence extends DurableObject<Env> {
    * again. Re-arms for the next due one.
    */
   override async alarm(): Promise<void> {
+    if (this.isDrainer) return this.drainAlarm();
     const now = this.now();
     const sweep = this.sql
       .exec<{ reason: string }>(
@@ -569,6 +694,21 @@ export function presenceStub(
   const ns = env.USER_PRESENCE;
   if (!ns) return null;
   return ns.get(ns.idFromName(userId)) as unknown as PresenceStub;
+}
+
+/** Typed RPC view of the revoke outbox drainer (REVOKE_DRAINER). */
+export type DrainerStub = {
+  markPending(writeId: string): Promise<void>;
+  clearPending(writeId: string): Promise<void>;
+};
+
+/** The revoke outbox drainer, or null without the USER_PRESENCE binding. */
+export function drainerStub(
+  env: Pick<Env, "USER_PRESENCE">,
+): DrainerStub | null {
+  const ns = env.USER_PRESENCE;
+  if (!ns) return null;
+  return ns.get(ns.idFromName(REVOKE_DRAINER)) as unknown as DrainerStub;
 }
 
 /** Typed RPC view of the install-wide socket index (INSTALL_INDEX). */

@@ -399,3 +399,58 @@ it.each([
     await waitFor(() => expect(screen.queryByText("Landing page")).toBeNull());
   },
 );
+
+it("paginates trashed folders via folderCursor / nextFolderCursor when folders.enabled is true", async () => {
+  const gets = calls("GET");
+  const f1 = {
+    id: "FldTrashOne00001",
+    name: "Archived Folder One",
+    spaceId: PERSONAL,
+    parentId: null,
+    deletedAt: "2026-10-24T12:00:00.000Z",
+    purgeAt: "2026-11-23T12:00:00.000Z",
+    space: { id: PERSONAL, name: "Personal", personal: true },
+  };
+  const f2 = {
+    id: "FldTrashTwo00002",
+    name: "Archived Folder Two",
+    spaceId: PERSONAL,
+    parentId: null,
+    deletedAt: "2026-10-23T12:00:00.000Z",
+    purgeAt: "2026-11-22T12:00:00.000Z",
+    space: { id: PERSONAL, name: "Personal", personal: true },
+  };
+  mountHosted(
+    "/trash",
+    true,
+    (m) => ({ ...m, flags: { ...m.flags, "folders.enabled": true } }),
+    [
+      http.get("*/api/v1/trash", ({ request }) => {
+        const fc = new URL(request.url).searchParams.get("folderCursor");
+        if (fc === "fc2") {
+          return HttpResponse.json({
+            items: [],
+            nextCursor: null,
+            folders: [f2],
+            nextFolderCursor: null,
+          });
+        }
+        return HttpResponse.json({
+          items: [],
+          nextCursor: null,
+          folders: [f1],
+          nextFolderCursor: "fc2",
+        });
+      }),
+    ],
+  );
+  await screen.findByText("Archived Folder One");
+  intersect();
+  expect(await screen.findByText("Archived Folder Two")).toBeVisible();
+  expect(
+    gets.some(
+      (c) =>
+        c.path === "/api/v1/trash" && c.search.get("folderCursor") === "fc2",
+    ),
+  ).toBe(true);
+});

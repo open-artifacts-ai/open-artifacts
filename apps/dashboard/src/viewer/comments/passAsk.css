@@ -1,0 +1,193 @@
+/* The Pass it on panel and thread event from the approved #2381 mock, tab 3. */
+.pass-link {
+  align-self: start;
+  color: var(--oa-accent-fg);
+  text-decoration: underline;
+  font-size: 13px;
+  cursor: pointer;
+}
+.pass-box {
+  flex: 0 0 100%;
+  width: 100%;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  margin-top: 8px;
+  min-width: 0;
+  font:
+    14px / 1.5 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  color: var(--oa-text);
+}
+.pass-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-text-2);
+}
+/* The inline label in the mock occupies the panel’s 21px line box. */
+.pass-box > .pass-label:first-child {
+  line-height: 21px;
+  padding-top: 1px;
+}
+.pass-hint {
+  margin: 4px 0 6px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--oa-text-muted);
+}
+.pass-rows {
+  display: grid;
+  gap: 6px;
+  position: relative;
+  overflow-y: auto;
+  margin: 6px 0 10px;
+}
+.pass-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  min-width: 0;
+  text-align: left;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  cursor: pointer;
+}
+.pass-row[aria-pressed="true"] {
+  border-color: var(--oa-accent);
+  box-shadow: inset 0 0 0 1px var(--oa-accent);
+}
+.pass-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* The first six rows size the viewport, including a guest's second line. */
+.pass-extra {
+  position: absolute;
+  inset: 100% 0 auto;
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.pass-row small {
+  display: block;
+  margin-top: 1px;
+  color: var(--oa-text-muted);
+  font-size: 13px;
+}
+.pass-face {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  font:
+    600 10px ui-sans-serif,
+    system-ui;
+  color: white;
+  flex: none;
+}
+.pass-face.small {
+  width: 18px;
+  height: 18px;
+  font-size: 9px;
+}
+.pass-reason {
+  display: block;
+  width: 100%;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--oa-text);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  margin: 4px 0 10px;
+  min-height: 34px;
+}
+.pass-foot,
+.pass-who,
+.pass-event {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pass-foot {
+  flex-wrap: wrap;
+}
+.pass-foot button {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.pass-foot button:disabled {
+  background: var(--oa-chrome);
+  color: var(--oa-text-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+.pass-foot .pass-confirm:enabled {
+  background: var(--oa-accent);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font-weight: 600;
+}
+.pass-error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--oa-danger);
+}
+.pass-who {
+  flex-wrap: wrap;
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--oa-chrome);
+  gap: 6px 10px;
+}
+.pass-who > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.pass-who,
+.pass-event,
+.pass-history {
+  font:
+    13px / 1.5 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  color: var(--oa-text-2);
+}
+.pass-event {
+  padding: 8px 4px;
+}
+.pass-event::before,
+.pass-event::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--oa-divider);
+}
+.pass-history p {
+  text-align: center;
+  overflow-wrap: anywhere;
+}

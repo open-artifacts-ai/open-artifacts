@@ -21,7 +21,9 @@ export type HarnessName =
   | "codex"
   | "hermes"
   | "openclaw"
-  | "antigravity";
+  | "antigravity"
+  | "freehand"
+  | "t3code";
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -32,6 +34,8 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   hermes: "Hermes",
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -44,6 +48,8 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   openclaw: "OpenClaw",
   codex: "Codex",
   antigravity: "Antigravity",
+  freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -407,6 +413,20 @@ export function copy(
       warn("The daemon stops when you log out (systemd lingering is off)."),
       next("Run loginctl enable-linger $USER to keep it running."),
     ],
+    watchFallback: (code: "EMFILE" | "ENOSPC", active: boolean) => {
+      const cause =
+        code === "EMFILE"
+          ? "inotify instances exhausted"
+          : "inotify watch limit reached";
+      return [
+        warn(
+          active
+            ? `File watching fell back to polling (${code}: ${cause}).`
+            : `File watching is unavailable (${code}: ${cause}).`,
+        ),
+        next("Fix: sudo sysctl fs.inotify.max_user_instances=1024"),
+      ];
+    },
     daemonInTheWay: (socket: string, pid: number) => {
       const head = `Another daemon is still running (pid ${pid}) on `;
       return [
@@ -632,7 +652,7 @@ export function copy(
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
-      "  start        --name <role>, --app <claude|codex|pi>, --dir <folder>, --message <text>",
+      "  start        --name <role>, --app <claude|codex|pi|opencode>, --dir <folder>, --message <text>",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
     ],
     skipped: (h: HarnessName, reason: string) => [
@@ -773,6 +793,24 @@ export function copy(
       namespace: string,
       source: "config" | "git" | "dir" | "cwd",
     ) => `Namespace ${namespace} (from ${sourceText(source)})`,
+    /** doctor (#3783): checkout drift against local origin/main. */
+    checkoutBehind: (behind: number, branch?: string) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const commits = `${behind} commit${behind === 1 ? "" : "s"}`;
+      return [
+        warn(`Checkout is ${commits} behind origin/main (${where})`),
+        next(
+          branch === "main"
+            ? "Run git merge --ff-only origin/main on a clean tree to catch up."
+            : "Update or rebase against origin/main when ready.",
+        ),
+      ];
+    },
+    checkoutUpToDate: (branch?: string, ahead = 0) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const extra = ahead > 0 ? `, ${ahead} ahead` : "";
+      return done(`Checkout is up to date with origin/main (${where}${extra})`);
+    },
     /** A refused or noted config file (#1527): the reason, then the exact fix. Paths arrive already shortened. */
     configFile: (f: {
       file: string;
@@ -803,6 +841,9 @@ export function copy(
       fail("Daemon is not responding"),
       next(`Try again in a moment, or run ${bus} to restart it.`),
     ],
+    // Plain info line like the habits one: not a check, so it is never counted.
+    hubRecall: (byMeaning: boolean) =>
+      byMeaning ? "Recall: by meaning and keywords" : "Recall: keywords only",
     hubReachable: (host: string) => done(`Hub reachable at ${clip(host, 20)}`),
     wired: (h: HarnessName, version?: string) =>
       done(
@@ -1484,7 +1525,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), or Pi (3).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

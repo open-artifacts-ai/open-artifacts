@@ -102,6 +102,7 @@ describe("purgeDeleted", () => {
     expect(settled.map((s) => s.status)).toEqual([
       "fulfilled",
       "fulfilled",
+      "fulfilled", // sweepSupersededInlineEditKeys (#4143)
       "fulfilled", // sweepPictures (#2508)
       "fulfilled", // sweepPictures for chat uploads (#3625)
       "fulfilled", // sweepInboxLater (#2762)
@@ -111,6 +112,7 @@ describe("purgeDeleted", () => {
       "fulfilled", // C3: reindexStale
       "fulfilled", // sweepEmailCounters
       "fulfilled", // sweepLoginCodes (P2)
+      "fulfilled", // sweepRevokedSessions (#3874)
       "fulfilled", // checkLatestRelease (B3)
       "fulfilled", // expirePending (P3 T12 directory confirm)
       "fulfilled", // sweepAuditEvents (400-day audit retention)
@@ -122,6 +124,7 @@ describe("purgeDeleted", () => {
       "fulfilled", // reconcileHeld (#2851)
       "fulfilled", // kickSync (P3 T13; a no-op with sync off)
       "fulfilled", // marks the day for RECOVERY_CRON's daily slot (O1)
+      "fulfilled", // sweepConfirmEffects (#1499; purgeFolders and revokeOutboxBackstop run in the first entry, in that order)
     ]);
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),

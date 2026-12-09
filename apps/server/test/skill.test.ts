@@ -114,8 +114,22 @@ function toolSections(md: string): Map<string, string> {
 }
 
 describe("skill.md drift", () => {
-  it("caps output that is not a reply to the human", async () => {
-    expect(await skillPart("agents")).toContain("stays under 140 characters");
+  it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", async () => {
+    const core = await skill();
+    expect(core).toContain("Keep chat terse even in direct replies");
+    expect(core).toContain("publish and link an Open Artifacts page");
+    expect(core).toContain("one line of at most 140 characters");
+    expect(core).not.toContain("under 140");
+
+    const agents = await skillPart("agents");
+    expect(agents).toContain("Keep chat terse.");
+    expect(agents).toContain("1-3 sentences");
+    expect(agents).toContain(
+      "publish an Open Artifacts page and link it in chat",
+    );
+    expect(agents).toContain("one line of at most 140 characters");
+    expect(agents).toContain("No em dashes in copy people read.");
+    expect(agents).not.toMatch(/answer fully/i);
   });
 
   it("tells agents every wait has a timeout", async () => {
@@ -404,9 +418,10 @@ describe("skill.md drift", () => {
       "at least every two hours while you are active",
       "not a data write, so the write budget does not apply",
       "links back to its parent overview page at the top",
-      "one short line or nothing",
+      "Two kinds of chat output:",
       "no narration of reasoning or work in progress",
-      "answer fully only when the human asks or for a status update",
+      "publish an Open Artifacts page and link it in chat instead of writing a long reply in the terminal",
+      "one line of at most 140 characters",
       "the first element inside `<body>` is that link",
       '<p><a href="PARENT_URL" target="_blank" rel="noopener">← PARENT_TITLE</a></p>',
       "PARENT_URL is the parent artifact's /a/<id> view URL and PARENT_TITLE its title",
@@ -1080,7 +1095,9 @@ describe("edit_doc in the skill is per install (#2578)", () => {
 describe("core size, short instructions, and on-demand parts (#3169)", () => {
   const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
 
-  it("core /skill.md is under 10 KB for every harness and both spaces variants", async () => {
+  it("core /skill.md is under 10 KB with >= 300 B headroom for every harness and spaces variant (#3877)", async () => {
+    const CAP = 10 * 1024;
+    const MIN_HEADROOM = 300;
     const harnesses: (Harness | undefined)[] = [
       undefined,
       ...(Object.keys(harnessSkills) as Harness[]),
@@ -1091,33 +1108,40 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
         const r = await get(url, {}, E({ FEATURES }));
         expect(r.status, `${FEATURES}:${h ?? "plain"}`).toBe(200);
         const md = await r.text();
-        expect(bytes(md), `${FEATURES}:${h ?? "plain"}`).toBeLessThan(
-          10 * 1024,
+        expect(bytes(md), `${FEATURES}:${h ?? "plain"}`).toBeLessThanOrEqual(
+          CAP - MIN_HEADROOM,
         );
         expect(md).not.toContain("{{");
       }
     }
     // Realistic staging hostname (38 chars, repeated in URLs) with bus+spaces
-    // also stays under 10 KB for every harness including Pi (#3167, #3169).
+    // (both hosted and self-hosted with upgradeLine) stays under 10 KB with
+    // >= 300 B headroom for every harness including pi and omp (#3167, #3169, #3877).
     const stagingHost = "t-3167-live.open-artifacts-staging.app";
-    for (const h of harnesses) {
-      const url = h
-        ? `https://${stagingHost}/skill.md?harness=${h}`
-        : `https://${stagingHost}/skill.md`;
-      const r = await get(
-        url,
-        {},
-        E({
-          APP_HOST: stagingHost,
-          PLAN: "paid",
-          HOSTED: "1",
-          FEATURES: "bus,spaces",
-        }),
-      );
-      expect(r.status, `staging:${h ?? "plain"}`).toBe(200);
-      expect(bytes(await r.text()), `staging:${h ?? "plain"}`).toBeLessThan(
-        10 * 1024,
-      );
+    for (const [label, HOSTED] of [
+      ["staging", "1"],
+      ["staging-selfhost", ""],
+    ] as const) {
+      for (const h of harnesses) {
+        const url = h
+          ? `https://${stagingHost}/skill.md?harness=${h}`
+          : `https://${stagingHost}/skill.md`;
+        const r = await get(
+          url,
+          {},
+          E({
+            APP_HOST: stagingHost,
+            PLAN: "paid",
+            HOSTED,
+            FEATURES: "bus,spaces",
+          }),
+        );
+        expect(r.status, `${label}:${h ?? "plain"}`).toBe(200);
+        expect(
+          bytes(await r.text()),
+          `${label}:${h ?? "plain"}`,
+        ).toBeLessThanOrEqual(CAP - MIN_HEADROOM);
+      }
     }
   });
 

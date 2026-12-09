@@ -1,4 +1,10 @@
-import { type ArtifactSummary, AUTH, R, viewerPath } from "@oa/shared";
+import {
+  type ArtifactSummary,
+  AUTH,
+  PdfExportResultSchema,
+  R,
+  viewerPath,
+} from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import {
   Badge,
@@ -18,6 +24,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  ChevronDown,
+  Folder as FolderIcon,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
@@ -31,20 +39,25 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ApiClientError } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import {
   qk,
   useDeleteArtifact,
   usePatchArtifact,
   useVersionInfo,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
+import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
+import { canMoveArtifactToFolder } from "../library/LibraryItems";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
+import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
   PublisherLine,
@@ -54,7 +67,7 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
-import { BAR, ICON, TXT, VisibilityBadge } from "./ui";
+import { BAR, TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
 
@@ -279,7 +292,20 @@ export function TitleBar({
   org = "",
   outsider = false,
   meId = null,
+  onRequestSignatures,
+  docMode,
+  inlineEdit,
 }: {
+  /** #4143: Pen icon toggle for direct in-place HTML & Markdown editing (flag + ACL gated). */
+  inlineEdit?: {
+    active: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+  };
+  /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
+  docMode?: ReactNode;
+  /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
+  onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
   meId?: string | null;
   /** #2509: the instance's name, which a team badge shows. */
@@ -348,6 +374,8 @@ export function TitleBar({
       comments?.selecting,
       version,
       !!live,
+      !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -356,8 +384,24 @@ export function TitleBar({
   const offerUndo = useOfferUndo();
   const [confirm, setConfirm] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [movingFolder, setMovingFolder] = useState(false);
   // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
   const hosted = useHosted();
+  const foldersEnabled = useFlag("folders.enabled");
+  const canMoveFolder =
+    foldersEnabled &&
+    authed &&
+    !outsider &&
+    canMoveArtifactToFolder(
+      artifact,
+      hosted,
+      meId ?? undefined,
+      Boolean(artifact.folderSealed),
+    );
+  const spaceLabel =
+    artifact.space?.kind === "shared"
+      ? sharedSpaceName(artifact.space.name)
+      : "My Artifacts";
   const canCreate =
     authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
@@ -413,6 +457,8 @@ export function TitleBar({
       pill ? asks.count : "",
       comments?.open,
       !!live,
+      !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -432,10 +478,12 @@ export function TitleBar({
       : v1
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
+  const slidesOn = useFlag("slides.enabled");
   const entry = info?.entry;
-  const iconFormat =
+  const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.
@@ -464,6 +512,50 @@ export function TitleBar({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
+  // #3996: server-side PDF export, gated behind Quonfig flag `artifacts.pdf_export`.
+  const pdfExportEnabled = useFlag("artifacts.pdf_export");
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const downloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const result = await api.send(
+        "POST",
+        R.artifactPdf(artifact.id),
+        { version },
+        PdfExportResultSchema,
+      );
+      const res = await fetch(result.url);
+      if (!res.ok) {
+        let msg = "Could not export PDF.";
+        try {
+          const err = (await res.json()) as {
+            error?: { code?: string; message?: string };
+          };
+          if (err?.error?.code === "not_configured")
+            msg = "PDF export is not configured on this instance.";
+          else if (err?.error?.message) msg = err.error.message;
+        } catch {
+          // non-JSON error body
+        }
+        toast({ title: msg, tone: "danger" });
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `${artifact.title?.trim() || `${artifact.id}-v${version}`}.pdf`;
+      a.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch (e) {
+      const msg =
+        e instanceof ApiClientError ? e.message : "Could not export PDF.";
+      toast({ title: msg, tone: "danger" });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
   const items: (
     | "separator"
     | {
@@ -474,6 +566,15 @@ export function TitleBar({
       }
   )[] = [
     { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
+    ...(pdfExportEnabled
+      ? [
+          {
+            label: downloadingPdf ? "Exporting PDF…" : "Download PDF",
+            disabled: gone || downloadingPdf,
+            onSelect: () => void downloadPdf(),
+          },
+        ]
+      : []),
     {
       label: "Copy link",
       onSelect: () =>
@@ -492,12 +593,30 @@ export function TitleBar({
           () => {},
         ),
     },
+    ...(authed && onRequestSignatures
+      ? [
+          {
+            label: "Request signatures",
+            disabled: gone,
+            onSelect: onRequestSignatures,
+          },
+        ]
+      : []),
     ...(authed && canCreate
       ? [
           {
             label: "Make a copy",
             disabled: gone,
             onSelect: () => setCopying(true),
+          },
+        ]
+      : []),
+    ...(canMoveFolder
+      ? [
+          {
+            label: "Move to folder…",
+            disabled: gone,
+            onSelect: () => setMovingFolder(true),
           },
         ]
       : []),
@@ -553,7 +672,13 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && <FormatIcon format={iconFormat} />}
+        {iconFormat && (
+          <FormatIcon
+            format={iconFormat}
+            decorative={iconFormat === "slides"}
+          />
+        )}
+        {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
         {titleInDoc ? (
           // #2756: the doc shows (and edits) its title in the page; the bar
           // keeps the h1 for screen readers and the page's name.
@@ -576,6 +701,58 @@ export function TitleBar({
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
+        {foldersEnabled &&
+          authed &&
+          artifact.folder &&
+          (() => {
+            const folder = artifact.folder;
+            return canMoveFolder ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    data-viewer-folder-pill=""
+                    aria-label={`Folder: ${folder.name}`}
+                    className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  >
+                    <FolderIcon
+                      className="size-3 flex-none"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{folder.name}</span>
+                    <ChevronDown
+                      className="size-3 flex-none opacity-70"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem
+                    onSelect={() => go(`/f/${encodeURIComponent(folder.id)}`)}
+                  >
+                    Open folder
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={gone}
+                    onSelect={() => setMovingFolder(true)}
+                  >
+                    Move to folder…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <button
+                type="button"
+                data-viewer-folder-pill=""
+                aria-label={`Open folder ${folder.name}`}
+                onClick={() => go(`/f/${encodeURIComponent(folder.id)}`)}
+                className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <FolderIcon className="size-3 flex-none" aria-hidden="true" />
+                <span className="truncate">{folder.name}</span>
+              </button>
+            );
+          })()}
         {opensSheet ? (
           <button
             type="button"
@@ -650,18 +827,22 @@ export function TitleBar({
             }}
           />
         )}
+        {phone && docMode && (
+          <div className="ml-auto flex flex-none items-center">{docMode}</div>
+        )}
       </div>
       <div
         ref={right}
         className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
       >
+        {!phone && docMode}
         {pill && (
           <ShButton
             variant="outline"
             size="xs"
             data-asks-for-you
             aria-label={asksLabel}
-            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)]`}
+            className={`${BARP} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)] dark:bg-[var(--oa-warning-soft)] dark:hover:bg-[var(--oa-warning-soft)]`}
             disabled={gone}
             onClick={asks.onClick}
           >
@@ -769,6 +950,29 @@ export function TitleBar({
           </ShButton>
         )}
         {live}
+        {inlineEdit && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  data-inline-edit-pen=""
+                  aria-label="Edit artifact"
+                  aria-pressed={inlineEdit.active}
+                  disabled={gone || inlineEdit.disabled}
+                  className={`${BARP} oa-ie-pen size-8 px-0`}
+                  onClick={inlineEdit.onToggle}
+                >
+                  <PenIcon className="size-3.5" />
+                </ShButton>
+              </TooltipTrigger>
+              <TooltipContent>
+                {inlineEdit.active ? "Finish editing" : "Edit artifact"}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
         {/* On phones it moves into the ••• menu, which only logged-in
             viewers have. */}
         {gone ? (
@@ -901,6 +1105,19 @@ export function TitleBar({
         artifact={artifact}
         version={version}
       />
+      {canMoveFolder && movingFolder && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifact",
+            id: artifact.id,
+            name: artifact.title,
+            spaceId: artifact.space?.id,
+            spaceLabel,
+            currentFolderId: artifact.folder?.id ?? null,
+          }}
+          onClose={() => setMovingFolder(false)}
+        />
+      )}
     </div>
   );
 }

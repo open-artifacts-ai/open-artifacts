@@ -68,6 +68,18 @@ export const AGENT_MARKS = {
     mono: true,
     body: '<path d="M12 1.5l9.5 9.5-3.2 3.2L12 7.9l-6.3 6.3-3.2-3.2z"/><circle cx="12" cy="19.5" r="3"/>',
   },
+  /** FreeHand: a flowing freehand pen stroke above a baseline dot, in the text colour. */
+  FreeHand: {
+    viewBox: "0 0 24 24",
+    mono: true,
+    body: '<path d="M3.5 17.5c2.5-6.2 5.2-10.5 7.4-10.5 1.8 0 1.4 5.2 3.2 5.2 1.7 0 4.1-3.8 6.4-7.7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="19.5" cy="18" r="2.2"/>',
+  },
+  /** T3 Code: geometric T3 monogram, in the text colour. */
+  "T3 Code": {
+    viewBox: "0 0 24 24",
+    mono: true,
+    body: '<path d="M2 5h10v2.6H8.3V19H5.7V7.6H2zM13.5 5h5.8c1.6 0 2.7 1.1 2.7 2.6v1.8c0 1.1-.6 2-1.6 2.5 1.1.5 1.8 1.5 1.8 2.7v1.8c0 1.6-1.2 2.6-2.9 2.6h-5.8v-2.5h5.4c.5 0 .8-.3.8-.8v-1.2c0-.6-.4-1-1.1-1h-4v-2.4h3.9c.6 0 1-.4 1-.9V8.3c0-.5-.3-.8-.8-.8h-5.2z"/>',
+  },
   /** Our own tile: a bold "o" knocked out of a filled square, in the text colour. */
   "oh-my-pi": {
     viewBox: "0 0 24 24",

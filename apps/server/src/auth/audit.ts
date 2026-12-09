@@ -70,6 +70,18 @@ export type AuthEvent =
    * it keep open sockets until the socket TTL (refused on reconnect).
    */
   | { evt: "revoke_fanout_truncated"; total: number; cap: number }
+  /**
+   * closeRuntimeSockets was handed more pages than MAX_CLOSE (#1499): alert.
+   * The rest keep open sockets until the socket TTL (refused on reconnect);
+   * the revoke outbox is what drains a larger set.
+   */
+  | { evt: "close_sockets_truncated"; total: number; cap: number }
+  /**
+   * #1499: a revoke_outbox entry older than the socket lifetime survived the
+   * daily drain. Its sockets have reached their end of life, so this means a
+   * broken drainer, not an open session.
+   */
+  | { evt: "revoke_outbox_stale"; count: number; oldestAgeMs: number }
   | { evt: "email_drift"; outcome: "kept" };
 
 /** Letters and underscores only: an enum or error code, never an address, URL or token. */

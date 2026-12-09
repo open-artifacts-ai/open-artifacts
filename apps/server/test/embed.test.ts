@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { type Member, newId, R, viewerPath } from "@oa/shared";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { sessionCookieName, signSession } from "../src/auth/session.js";
 import { publicPrefix, signContentPrefix } from "../src/content/signing.js";
 import {
   embedOrigins,
@@ -11,9 +12,10 @@ import {
   siteOf,
 } from "../src/http/embed.js";
 import { withSecurityHeaders } from "../src/http/middleware.js";
+import { PAGE_CSP, scriptPageCsp } from "../src/http/pages.js";
 import worker from "../src/index.js";
 import { publish } from "../src/services/artifacts.js";
-import { getUser } from "../src/services/users.js";
+import { getUserWithEpoch } from "../src/services/users.js";
 import { ctx, fakeAssets } from "./assets-stub.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -53,8 +55,16 @@ let cookie: string;
 let owner: Member;
 beforeAll(async () => {
   const l = await login(`em-${newId().slice(0, 6).toLowerCase()}@x.com`);
-  cookie = l.cookie;
-  owner = (await getUser(env, l.userId)) as Member;
+  const row = await getUserWithEpoch(env, l.userId);
+  assert(row);
+  owner = row.user;
+  // Link and reach confirmations require a recent interactive sign-in.
+  const now = Date.now();
+  cookie = `${sessionCookieName(env)}=${await signSession(env, l.userId, now, {
+    provider: "access",
+    epoch: row.sessionEpoch,
+    authAt: now,
+  })}`;
   id = (
     await publish(
       env,
@@ -169,21 +179,132 @@ describe("EMBED_ORIGINS headers", () => {
     ]) {
       const r = await app(p);
       expect(r.headers.get("x-frame-options"), p).toBe("DENY");
-      expect(r.headers.get("content-security-policy"), p).toBeNull();
+      if (p === "/healthz")
+        expect(r.headers.get("content-security-policy")).toBeNull();
+      else
+        expect(r.headers.get("content-security-policy"), p).toContain(
+          "frame-ancestors 'none'",
+        );
     }
     expect((await content()).headers.get("content-security-policy")).toBe(
       `${CONTENT_CSP}; frame-ancestors http://app.localhost`,
     );
   });
 
+  for (const separate of [false, true]) {
+    for (const enabled of [false, true]) {
+      it(`shell policy with separate content host=${separate}, Turnstile=${enabled}`, async () => {
+        const extra = {
+          CONTENT_HOST: separate ? "content.localhost" : "",
+          TURNSTILE_SITE_KEY: "test-key",
+          TURNSTILE_SECRET: enabled ? "test-secret" : "",
+        };
+        const frame = separate ? " http://content.localhost" : "";
+        const widget = enabled ? " https://challenges.cloudflare.com" : "";
+        const policy = `default-src 'self'; script-src 'self'${widget}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://app.localhost${frame}; frame-src 'self'${frame}${widget}; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com`;
+        for (const path of ["/", "/sign-in", viewerPath(id)]) {
+          const res = await app(path, extra);
+          expect(res.status, path).toBe(200);
+          expect(res.headers.get("content-security-policy"), path).toBe(policy);
+          expect(res.headers.get("permissions-policy"), path).toBe(
+            "camera=(), microphone=(), geolocation=()",
+          );
+          expect(res.headers.get("x-content-type-options"), path).toBe(
+            "nosniff",
+          );
+        }
+      });
+    }
+  }
+
+  it("permits secure sockets only on the configured production host", async () => {
+    const res = await app("/", {
+      ENVIRONMENT: "production",
+      CONTENT_HOST: "*.invalid",
+    });
+    const policy = res.headers.get("content-security-policy")?.split("; ");
+    expect(policy).toContain("upgrade-insecure-requests");
+    expect(policy).toContain("connect-src 'self' wss://app.localhost");
+    expect(policy).toContain("frame-src 'self'");
+  });
+
+  it.each([
+    ["Text/HTML", true],
+    ["Text/HTML ; charset=utf-8", true],
+    ["Application/XHTML+XML; charset=utf-8", true],
+    ["text/html-foo", false],
+  ] as const)("classifies the document media type %s", (type, document) => {
+    const headers = withSecurityHeaders(
+      new Response("", { headers: { "content-type": type } }),
+      { appEnv: env },
+    ).headers;
+    expect(headers.has("content-security-policy")).toBe(document);
+    expect(headers.has("permissions-policy")).toBe(document);
+  });
+
+  it.each([
+    "host.invalid\r\nX-Injected: yes",
+    "host.invalid; script-src 'unsafe-inline'",
+    "host.invalid other.invalid",
+    "host.invalid\t",
+    "host.invalid'",
+  ])("rejects malformed hosts as CSP sources: %j", (host) => {
+    const response = withSecurityHeaders(
+      new Response("", { headers: { "content-type": "text/html" } }),
+      { appEnv: { ...env, APP_HOST: host, CONTENT_HOST: host } },
+    );
+    const directives = response.headers
+      .get("content-security-policy")
+      ?.split("; ");
+    expect(directives).toContain("connect-src 'self'");
+    expect(directives).toContain("frame-src 'self'");
+    expect(directives?.filter((d) => d.startsWith("script-src "))).toEqual([
+      "script-src 'self'",
+    ]);
+    expect(response.headers.has("x-injected")).toBe(false);
+  });
+
+  // app() calls worker.fetch, exercising the app middleware and the outer pass.
+  it("preserves the OAuth authorization and retry page policies", async () => {
+    const consent = await app("/oauth/authorize", {}, { headers: { cookie } });
+    expect(consent.status).toBe(400);
+    expect(consent.headers.get("content-security-policy")).toBe(PAGE_CSP);
+
+    const retry = await app("/auth/callback?state=r1.expired");
+    expect(retry.status).toBe(400);
+    expect(retry.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+  });
+
+  it.each(["roles", "links", "reach"])(
+    "preserves the %s confirm page's script nonce",
+    async (kind) => {
+      const res = await app(
+        `/bus/${kind}/confirm`,
+        {},
+        { headers: { cookie } },
+      );
+      expect(res.status).toBe(200);
+      const nonce = (await res.text()).match(/<script nonce="([^"]+)"/)?.[1];
+      assert(nonce, "expected a nonce on the confirmation script");
+      expect(res.headers.get("content-security-policy")).toBe(
+        scriptPageCsp(nonce),
+      );
+    },
+  );
+
   it("set: /full allows 'self' + origins; other routes stay DENY", async () => {
     const extra = { EMBED_ORIGINS: `${G} https://b.example.com` };
     const full = await app(`${viewerPath(id)}/full`, extra);
     expect(full.status).toBe(200);
     expect(full.headers.get("x-frame-options")).toBeNull();
-    expect(full.headers.get("content-security-policy")).toBe(
-      `frame-ancestors 'self' ${G} https://b.example.com`,
-    );
+    expect(
+      full.headers
+        .get("content-security-policy")
+        ?.split("; ")
+        .find((d) => d.startsWith("frame-ancestors ")),
+    ).toBe(`frame-ancestors 'self' ${G} https://b.example.com`);
     // Anonymous (no cookie, as in a third-party frame): public OG still served.
     expect(await full.text()).toContain("EmbedMe");
     const head = await app(`${viewerPath(id)}/full`, extra, { method: "HEAD" });
@@ -317,14 +438,19 @@ describe("EMBED_ORIGINS headers", () => {
     const full = await app(`${viewerPath(id)}/full`, extra);
     expect(full.headers.get("x-evil")).toBeNull();
     expect(full.headers.get("x-frame-options")).toBeNull();
-    expect(full.headers.get("content-security-policy")).toBe(
-      "frame-ancestors 'self' https://x.com",
-    );
+    expect(
+      full.headers
+        .get("content-security-policy")
+        ?.split("; ")
+        .find((d) => d.startsWith("frame-ancestors ")),
+    ).toBe("frame-ancestors 'self' https://x.com");
     const all = await app(`${viewerPath(id)}/full`, {
       EMBED_ORIGINS: `${G};script-src *`,
     });
     expect(all.headers.get("x-frame-options")).toBe("DENY");
-    expect(all.headers.get("content-security-policy")).toBeNull();
+    expect(all.headers.get("content-security-policy")).toContain(
+      "frame-ancestors 'none'",
+    );
     expect(
       (
         await content({ EMBED_ORIGINS: "'self' * http://evil.com" })

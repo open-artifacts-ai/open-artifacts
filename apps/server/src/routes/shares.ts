@@ -4,7 +4,12 @@ import { requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
-import { deleteShare, listShares, putShare } from "../services/shares.js";
+import {
+  deleteShare,
+  listInheritedShares,
+  listShares,
+  putShare,
+} from "../services/shares.js";
 import type { AppType } from "./index.js";
 
 // Literals so Hono infers params; must equal R.shares(id) / R.share(id, email).
@@ -20,6 +25,17 @@ const idParam = (c: Context<AppEnv>): string => {
 export function mountShares(app: AppType): void {
   app.get(SHARES, async (c) => {
     const user = requireUser(c);
+    // ?inherited=1: the grants inherited from folders above, apart from the
+    // page's own shares (which stay the bare list), a page at a time.
+    if (c.req.query("inherited") === "1")
+      return c.json(
+        await listInheritedShares(
+          c.env,
+          user,
+          idParam(c),
+          c.req.query("cursor") || undefined,
+        ),
+      );
     return c.json(await listShares(c.env, user, idParam(c)));
   });
 

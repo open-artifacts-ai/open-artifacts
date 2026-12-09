@@ -616,9 +616,7 @@ describe("an ask opened in the panel", () => {
       "Which pricing table goes on the landing page?",
     );
     expect(card).toHaveTextContent("Maya Chen decides");
-    fireEvent.click(
-      within(card).getByRole("button", { name: /B: two columns/ }),
-    );
+    fireEvent.click(within(card).getByRole("button", { name: /two columns/ }));
     // Weighed in: it no longer waits for you, so the card closes and the row goes.
     await waitFor(() =>
       expect(panel.querySelector("[data-for-you-ask]")).toBeNull(),
@@ -893,6 +891,116 @@ describe("failures and announcements", () => {
       await screen.findByRole("menuitem", { name: "Tomorrow morning" }),
     );
     await waitFor(() => expect(live).toHaveTextContent("For you, 1 needs you"));
+  });
+
+  it("preserves a 409 ask refusal alert even when the refresh closes the thread and removes the inbox row", async () => {
+    let closedOnServer = false;
+    let resolvePost: ((res: Response) => void) | undefined;
+    const askRow: InboxItem = {
+      id: "ask:c-closed",
+      level: "needs_you",
+      kind: "ask",
+      urgency: "plain",
+      artifact: { id: LANDING_ID, title: "Landing page" },
+      actor: { kind: "agent", name: "OA Manager", me: false },
+      text: "OA Manager asks: Ship the landing with the waitlist?",
+      href: `/a/${LANDING_ID}?thread=t-closed`,
+      createdAt: "2026-11-12T10:00:00Z",
+      readAt: null,
+    };
+    forYou("mixed");
+    server.use(
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json<Inbox>({
+          needsYou: closedOnServer ? [] : [askRow],
+          later: [],
+          updates: [],
+          cursor: null,
+          counts: { needsYou: closedOnServer ? 0 : 1, unreadUpdates: 0 },
+        }),
+      ),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: "t-closed",
+              anchor: { kind: "note" },
+              version: 1,
+              status: closedOnServer ? "resolved" : "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-11-12T10:00:00Z",
+              comments: [
+                {
+                  id: "c-closed",
+                  body: "Ship the landing with the waitlist?",
+                  author: { kind: "agent", name: "OA Manager", me: false },
+                  createdAt: "2026-11-12T10:00:00Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                  ask: {
+                    question: "Ship the landing with the waitlist?",
+                    options: [
+                      { id: "yes", label: "Yes, ship it" },
+                      { id: "no", label: "Hold" },
+                    ],
+                    to: [
+                      {
+                        kind: "user",
+                        id: fixtures.me.user.id,
+                        name: fixtures.me.user.name ?? "Ada",
+                        me: true,
+                      },
+                    ],
+                    closed: closedOnServer,
+                  },
+                },
+              ],
+            },
+          ],
+          open: closedOnServer ? 0 : 1,
+          truncated: false,
+        }),
+      ),
+      http.post(
+        `*${R.commentAnswer(LANDING_ID, "t-closed", "c-closed")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    mount("/");
+    const panel = await openPanel();
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: "Ship the landing with the waitlist?",
+      }),
+    );
+    const optBtn = await within(panel).findByRole("button", {
+      name: /Yes, ship it/,
+    });
+    fireEvent.click(optBtn);
+    await waitFor(() => expect(resolvePost).toBeDefined());
+
+    // Server refuses with 409 AND the thread is now closed + removed from inbox.
+    closedOnServer = true;
+    await act(async () => {
+      resolvePost?.(new HttpResponse(null, { status: 409 }));
+    });
+
+    // AskView auto-closes back to the For you panel (now empty), and the refusal alert MUST stay visible!
+    await within(panel).findByText("You're all caught up.");
+    const alert = within(panel).getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The agent already closed this ask, so it can't be changed.",
+    );
+
+    // User can dismiss the alert explicitly.
+    fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(within(panel).queryByRole("alert")).toBeNull();
   });
 });
 

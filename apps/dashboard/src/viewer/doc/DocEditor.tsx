@@ -1,16 +1,28 @@
+import type { ArtifactAgent } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import { QueryClientContext } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
 import {
-  CheckIcon,
   CloudOffIcon,
   LoaderCircleIcon,
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type * as Y from "yjs";
+import { useArtifactAgents } from "../../api/comments";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
+import { DocBottomBar } from "./DocBottomBar";
+import { DocMentionMenu } from "./DocMentionMenu";
+import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
   collabExtensions,
   contentExtensions,
@@ -18,6 +30,17 @@ import {
 } from "./extensions";
 import { clearFresh, NEW_DOC_TOAST } from "./fresh";
 import { SelectionComment } from "./SelectionComment";
+import { SmartChipContext, type SmartChipContextValue } from "./smartChips";
+import {
+  acceptSuggestion,
+  type DocMode,
+  extractSuggestions,
+  focusSuggestion,
+  rejectSuggestion,
+  type SuggestingRuntimeState,
+  type SuggestionItem,
+  undoSuggestionResolution,
+} from "./suggestions";
 import { TitleField } from "./TitleField";
 import { Toolbar } from "./Toolbar";
 import {
@@ -35,15 +58,45 @@ import {
   type VersionEvent,
 } from "./useDocRoom";
 
-/** The title bar's doc state: the room's, or "view" for a reader by access. */
-export type DocLabel = DocStatus | "view" | "reconnecting";
+const EMPTY_AGENTS: readonly ArtifactAgent[] = [];
+const INITIAL_AGENTS_STATE = {
+  agents: EMPTY_AGENTS,
+  ready: false,
+} as const;
+
+/**
+ * Isolated React Query subscriber for live artifact agents. Rendered only when
+ * `suggestingEnabled` is true and a `QueryClientProvider` is mounted so flag-off
+ * paths and standalone unit tests never invoke React Query hooks.
+ */
+function ArtifactAgentsLoader({
+  artifactId,
+  enabled,
+  onChange,
+}: {
+  artifactId: string;
+  enabled: boolean;
+  onChange: (agents: readonly ArtifactAgent[], ready: boolean) => void;
+}) {
+  const agentsQ = useArtifactAgents(artifactId, enabled);
+  const agents = enabled ? (agentsQ.data ?? EMPTY_AGENTS) : EMPTY_AGENTS;
+  const ready = enabled && (agentsQ.isSuccess || agentsQ.isError);
+  useEffect(() => {
+    onChange(agents, ready);
+  }, [agents, ready, onChange]);
+  return null;
+}
+
+/** The title bar's doc state: non-normal states only (normal saving/saved is quiet). */
+export type DocLabel =
+  | Exclude<DocStatus, "saving" | "saved">
+  | "view"
+  | "reconnecting";
 
 export const STATUS_TEXT: Record<DocLabel, string> = {
   connecting: "Connecting…",
-  saving: "Saving…",
-  saved: "Saved",
   offline: "Offline",
-  // Product: a quiet label where Saved sits, no banner.
+  // Product: a quiet label in the title bar, no banner.
   view: "View only",
   // Product: signed in again, the room still refusing (nothing unsent).
   reconnecting: "Reconnecting…",
@@ -52,68 +105,36 @@ export const STATUS_TEXT: Record<DocLabel, string> = {
 /**
  * Design: under 480px the state is a 16px icon (its text stays the
  * accessible name and the title), so the header never wraps. A spinner for
- * work in flight (no spin under prefers-reduced-motion), a check for Saved,
- * cloud-off for Offline. "View only" keeps its words.
+ * connecting/reconnecting (no spin under prefers-reduced-motion), cloud-off
+ * for Offline. "View only" keeps its words.
  */
 export const STATUS_ICON: Partial<
   Record<DocLabel, { icon: LucideIcon; spin?: boolean }>
 > = {
   connecting: { icon: LoaderCircleIcon, spin: true },
-  saving: { icon: LoaderCircleIcon, spin: true },
   reconnecting: { icon: LoaderCircleIcon, spin: true },
-  saved: { icon: CheckIcon },
   offline: { icon: CloudOffIcon },
 };
 
-/** #2752: how long after the last ack "Saved" waits, so typing does not flicker. */
-export const SAVED_SETTLE_MS = 1000;
-
-/**
- * While typing the room flips saving, saved, saving on every keystroke. Once
- * it has shown Saved and then Saving it holds Saving until the room has been
- * saved for SAVED_SETTLE_MS (the first save of an open is not held). Any
- * other state (Offline, Reconnecting, View only, ...) shows at once, ends the
- * hold and makes the next Saving unheld.
- */
-function useSettled(label: DocLabel | null): DocLabel | null {
-  const [shown, setShown] = useState(label);
-  // Whether Saved was the last settled state: only then is Saving typing.
-  const wasSaved = useRef(false);
-  const holding = label === "saved" && shown === "saving" && wasSaved.current;
-  useEffect(() => {
-    if (!holding) {
-      setShown(label);
-      if (label === "saved") wasSaved.current = true;
-      else if (label !== "saving") wasSaved.current = false;
-      return;
-    }
-    const t = setTimeout(() => {
-      setShown("saved");
-      wasSaved.current = true;
-    }, SAVED_SETTLE_MS);
-    return () => clearTimeout(t);
-  }, [holding, label]);
-  return holding ? "saving" : label;
-}
-
-/** The doc's state in the title bar (where Saved sits). */
+/** The doc's state in the title bar (quiet during normal saving/saved). */
 export function DocState({
   label,
   note,
 }: {
-  label: DocLabel;
-  /** A version note shown in its place for a few seconds. */
+  label?: DocLabel | null;
+  /** A transient version note shown only when no non-normal state is active. */
   note?: string | null;
 }) {
-  const text = note ?? STATUS_TEXT[label];
-  const glyph = STATUS_ICON[label];
+  const text = label ? STATUS_TEXT[label] : (note ?? null);
+  if (!text) return null;
+  const glyph = label ? STATUS_ICON[label] : undefined;
   const Icon = glyph?.icon;
   return (
     <span
       className="oa-docstate"
       role="status"
       aria-live="polite"
-      data-state={label}
+      data-state={label ?? undefined}
       data-icon={Icon ? "" : undefined}
       title={text}
     >
@@ -134,11 +155,35 @@ export interface DocEditorProps {
   title: string;
   /** artifact.can.edit: read-only viewers get no toolbar and no edits. */
   canEdit: boolean;
+  /** artifact.can.comment: when suggesting is enabled, Commenters may suggest (#4142). */
+  canComment?: boolean;
+  /** Whether the viewer can fetch and @mention live oa-bus agents (#4142). */
+  canMention?: boolean;
+  /** Signed-out viewer (for comment submission parity). */
+  guest?: boolean;
+  /** Shown artifact version for text-anchored Ask Agent comments (#4142). */
+  version?: number;
+  /** Signed-in viewer's user id, used for suggestion authorship (#4142). */
+  viewerId?: string | null;
   /** The signed-in viewer, or null (signed out). */
   viewer: { name: string | null; email?: string } | null;
   /** Signed-out or guest viewers never see agent details. */
   outsider: boolean;
-  /** Reports the saved/saving text for the title bar; null on unmount. */
+  /** Quonfig `docs.suggesting_and_ask_bar` flag (#4142). */
+  suggestingEnabled?: boolean;
+  /** Current document mode when `suggestingEnabled` is true (#4142). */
+  docMode?: DocMode;
+  /** Called after a comment-backed Ask Agent thread posts so the sidebar reveals it (#4142). */
+  onAskPosted?: (threadId: string) => void;
+  /** Reports the server-granted room role (`edit` | `suggest` | `read` | null). */
+  onDocRole?: (role: DocSnapshot["role"]) => void;
+  /** Reports active suggestions extracted from the live Yjs doc (#4142). */
+  onSuggestionsChange?: (suggestions: SuggestionItem[]) => void;
+  /** Click on an inline tracked suggestion mark in the doc body (#4142). */
+  onSuggestionClick?: (suggestionId: string, authorId?: string) => void;
+  /** Imperative accept / reject / focus handle for sidebar suggestion cards (#4142). */
+  suggestionActionsRef?: React.MutableRefObject<DocSuggestionActions | null>;
+  /** Reports non-normal doc status for the title bar; null during normal saves or on unmount. */
   onStatus?: (status: DocLabel | null) => void;
   /** A version was saved or restored (the room says so; no polling). */
   onVersion?: (e: VersionEvent) => void;
@@ -159,6 +204,8 @@ export interface DocEditorProps {
   checkAuth?: () => Promise<boolean>;
   /** A test seam: the provider for a room. */
   makeProvider?: (artifactId: string, ydoc: Y.Doc) => RoomProvider;
+  /** Optional navigation handler for artifact smart chips (also used as a test seam). */
+  onOpenArtifact?: (href: string, artifactId: string) => void;
 }
 
 export function DocEditor(props: DocEditorProps) {
@@ -174,30 +221,39 @@ export function DocEditor(props: DocEditorProps) {
     () => (room && onVersion ? room.onVersion(onVersion) : undefined),
     [room, onVersion],
   );
-  const { onCurrentVersion } = props;
+  const { onCurrentVersion, onDocRole } = props;
   const { version, role, ended } = snap;
   useEffect(() => {
     if (version !== null) onCurrentVersion?.(version);
   }, [onCurrentVersion, version]);
-  // The state belongs to editing. Design: a doc that ended (deleted, access
-  // removed, logged out) shows none, since "Offline" would be false and its
-  // notice says it all; any reader (the page says so, or the room's hello, by
-  // access or because the room is full) sees "View only".
+  useEffect(() => {
+    onDocRole?.(role);
+  }, [onDocRole, role]);
+  const suggestingEnabled = props.suggestingEnabled === true;
+  const canSuggest = suggestingEnabled && props.canComment === true;
+  const canWrite =
+    (props.canEdit && role !== "read") ||
+    (canSuggest && (role === "suggest" || role === "edit"));
+  // The state belongs to editing. Design: normal saving/saved is quiet (#4139);
+  // a doc that ended (deleted, access removed, logged out, save_failed) shows
+  // its notice banner instead; any reader (the page says so, or the room's
+  // hello, by access or because the room is full) sees "View only".
   const label: DocLabel | null =
     ended === "not_found" ||
     ended === "access_removed" ||
     ended === "signed_out" ||
     ended === "save_failed"
       ? null
-      : !props.canEdit || role === "read"
+      : !canWrite
         ? "view"
         : snap.reconnecting
           ? "reconnecting"
-          : status;
-  const settled = useSettled(label);
+          : status === "saving" || status === "saved"
+            ? null
+            : status;
   useEffect(() => {
-    onStatus?.(room ? settled : null);
-  }, [onStatus, room, settled]);
+    onStatus?.(room ? label : null);
+  }, [onStatus, room, label]);
   useEffect(() => () => onStatus?.(null), [onStatus]);
   // Design: while this tab holds edits the room does not have, leaving or
   // closing it asks first. Off again once they are delivered.
@@ -240,12 +296,24 @@ function Loaded({
   artifactId,
   title,
   canEdit,
+  canComment = false,
+  canMention = false,
+  guest = false,
+  version,
+  viewerId = null,
   viewer,
   outsider,
+  suggestingEnabled = false,
+  docMode,
+  onAskPosted,
+  onSuggestionsChange,
+  onSuggestionClick,
+  suggestionActionsRef,
   onRename,
   fullActions,
   fresh = false,
   onCommentSelection,
+  onOpenArtifact,
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
@@ -264,37 +332,111 @@ function Loaded({
   );
   // At the size limit the server refuses edits: read-only until it is under.
   const tooLarge = error === DOC_TOO_LARGE_CODE;
+  const effectiveMode: DocMode = !suggestingEnabled
+    ? "editing"
+    : snap.role === "read" || (!canEdit && !canComment)
+      ? "viewing"
+      : !canEdit || snap.role === "suggest"
+        ? docMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (docMode ?? "editing");
   // Only the server's hello grants editing (#2490): never before it, and a
   // read hello (a viewer, or a full room) wins over what the page thinks. A
   // closed socket (access gone, doc deleted) takes no edits.
+  const roleAllowsWrite =
+    (canEdit && snap.role === "edit") ||
+    (suggestingEnabled &&
+      canComment &&
+      (snap.role === "suggest" || snap.role === "edit"));
   const editable =
-    canEdit &&
+    roleAllowsWrite &&
+    (!suggestingEnabled || effectiveMode !== "viewing") &&
     !tooLarge &&
-    snap.role === "edit" &&
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
+  const directEditing =
+    editable &&
+    (!suggestingEnabled || (canEdit && effectiveMode === "editing"));
+  const suggestingStateRef = useRef<SuggestingRuntimeState>({
+    mode: effectiveMode,
+    author: {
+      authorId: viewerId || "anon",
+      authorName: name,
+      authorKind: "user",
+    },
+  });
+  suggestingStateRef.current = {
+    mode: effectiveMode,
+    author: {
+      authorId: viewerId || "anon",
+      authorName: name,
+      authorKind: "user",
+    },
+  };
+  const getSuggestingState = useCallback(() => suggestingStateRef.current, []);
+  const mentionKeyHandlerRef = useRef<
+    ((event: KeyboardEvent) => boolean) | null
+  >(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [hasAgentChip, setHasAgentChip] = useState(false);
+  const [editorInteracted, setEditorInteracted] = useState(false);
+  const hasQueryClient = Boolean(useContext(QueryClientContext));
+  const [agentsState, setAgentsState] = useState<{
+    agents: readonly ArtifactAgent[];
+    ready: boolean;
+  }>(INITIAL_AGENTS_STATE);
+  const handleAgentsChange = useCallback(
+    (agents: readonly ArtifactAgent[], ready: boolean) => {
+      setAgentsState((prev) =>
+        prev.agents === agents && prev.ready === ready
+          ? prev
+          : { agents, ready },
+      );
+    },
+    [],
+  );
+  const liveAgents =
+    suggestingEnabled && hasQueryClient ? agentsState.agents : EMPTY_AGENTS;
+  const agentsReady = suggestingEnabled && hasQueryClient && agentsState.ready;
   const extensions = useMemo(
     () => [
-      ...contentExtensions(),
+      ...contentExtensions({ suggestingEnabled }),
       ...collabExtensions({
         ydoc: room.ydoc,
         provider: room.provider,
         user,
         outsider,
         root: () => page.current,
+        ...(suggestingEnabled
+          ? {
+              suggesting: getSuggestingState,
+              mentionKeyHandlerRef,
+            }
+          : {}),
       }),
     ],
-    [room, user, outsider],
+    [room, user, outsider, suggestingEnabled, getSuggestingState],
   );
   const editor = useEditor(
     {
       extensions,
       editable,
       editorProps: {
-        // Keep the caret clear of the phone toolbar at the bottom.
-        scrollMargin: { top: 8, right: 8, bottom: 64, left: 8 },
-        scrollThreshold: { top: 8, right: 8, bottom: 64, left: 8 },
+        // Keep the caret clear of the phone toolbar / floating bottom bar.
+        scrollMargin: {
+          top: 8,
+          right: 8,
+          bottom: suggestingEnabled ? 120 : 64,
+          left: 8,
+        },
+        scrollThreshold: {
+          top: 8,
+          right: 8,
+          bottom: suggestingEnabled ? 120 : 64,
+          left: 8,
+        },
         attributes: {
           class: "oa-doc-prose",
           "aria-label": title,
@@ -310,6 +452,69 @@ function Loaded({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  // Sync live suggestions extracted from the Yjs/ProseMirror doc to the sidebar (#4142).
+  const lastSugKey = useRef("");
+  const onSuggestionsChangeRef = useRef(onSuggestionsChange);
+  onSuggestionsChangeRef.current = onSuggestionsChange;
+  useEffect(() => {
+    if (!suggestingEnabled || !editor) {
+      if (lastSugKey.current !== "") {
+        lastSugKey.current = "";
+        onSuggestionsChangeRef.current?.([]);
+      }
+      return;
+    }
+    const emit = () => {
+      let foundAgentChip = false;
+      editor.state.doc.descendants((n) => {
+        if (n.type.name === "smartChip" && n.attrs.kind === "agent") {
+          foundAgentChip = true;
+          return false;
+        }
+        return !foundAgentChip;
+      });
+      setHasAgentChip(foundAgentChip);
+      const items = extractSuggestions(editor.state.doc);
+      const key = JSON.stringify(items);
+      if (key === lastSugKey.current) return;
+      lastSugKey.current = key;
+      onSuggestionsChangeRef.current?.(items);
+    };
+    emit();
+    editor.on("update", emit);
+    return () => {
+      editor.off("update", emit);
+    };
+  }, [editor, suggestingEnabled]);
+  useEffect(() => {
+    if (!suggestionActionsRef) return;
+    if (!editor || !suggestingEnabled) {
+      suggestionActionsRef.current = null;
+      return;
+    }
+    suggestionActionsRef.current = {
+      accept: (id, authorId) => acceptSuggestion(editor, id, authorId),
+      reject: (id, authorId) => rejectSuggestion(editor, id, authorId),
+      undo: (id, authorId) => undoSuggestionResolution(editor, id, authorId),
+      focus: (id, authorId) => focusSuggestion(editor, id, authorId),
+    };
+    return () => {
+      suggestionActionsRef.current = null;
+    };
+  }, [editor, suggestingEnabled, suggestionActionsRef]);
+  useEffect(() => {
+    const dom = editor?.view.dom;
+    if (!dom || !suggestingEnabled || !onSuggestionClick) return;
+    const onClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const markEl = target?.closest<HTMLElement>("[data-suggestion-id]");
+      const id = markEl?.getAttribute("data-suggestion-id");
+      const authorId = markEl?.getAttribute("data-author-id") ?? undefined;
+      if (id) onSuggestionClick(id, authorId);
+    };
+    dom.addEventListener("click", onClick);
+    return () => dom.removeEventListener("click", onClick);
+  }, [editor, suggestingEnabled, onSuggestionClick]);
   // Once the server has said what the doc holds: a new doc puts the cursor in
   // the title (selected), any other doc in the body.
   const titleInput = useRef<HTMLInputElement>(null);
@@ -321,25 +526,109 @@ function Loaded({
     dom.addEventListener("keydown", gone, { once: true });
     return () => dom.removeEventListener("keydown", gone);
   }, [editor]);
+  // Prefetch live artifact agents on the user's first pointer/key interaction
+  // in an editable doc so typing `@` has agents ready immediately and
+  // highlights the top agent instead of falling back to Dates (#4142).
+  useEffect(() => {
+    const dom = editor?.view.dom;
+    if (
+      !dom ||
+      editorInteracted ||
+      !suggestingEnabled ||
+      !hasQueryClient ||
+      !editable ||
+      !canMention
+    ) {
+      return;
+    }
+    const prefetch = () => setEditorInteracted(true);
+    dom.addEventListener("pointerdown", prefetch, { once: true });
+    dom.addEventListener("keydown", prefetch, { once: true });
+    return () => {
+      dom.removeEventListener("pointerdown", prefetch);
+      dom.removeEventListener("keydown", prefetch);
+    };
+  }, [
+    editor,
+    editorInteracted,
+    suggestingEnabled,
+    hasQueryClient,
+    editable,
+    canMention,
+  ]);
   const placed = useRef(false);
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
     placed.current = true;
-    // Already typing in the title: the cursor stays where the person put it.
+    // Already typing in the title or body: the cursor stays where the person put it.
     const input = titleInput.current;
     if (input && (document.activeElement === input || input.value !== title))
       return;
+    if (editor.isFocused) return;
     if (fresh) {
       titleInput.current?.focus();
       titleInput.current?.select();
       clearFresh(artifactId);
     } else editor.commands.focus("start");
   }, [editor, editable, status, fresh, artifactId, title]);
+  const roomCanComment =
+    canComment &&
+    snap.ended === null &&
+    (snap.role === "edit" || snap.role === "suggest");
+  const roomCanMention = roomCanComment && canMention && !guest;
+  const smartChipCtx = useMemo<SmartChipContextValue>(
+    () => ({
+      artifactId,
+      version,
+      canComment: roomCanComment,
+      canMention: roomCanMention,
+      canPing: roomCanMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      agents: liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    }),
+    [
+      artifactId,
+      version,
+      roomCanComment,
+      roomCanMention,
+      directEditing,
+      editable,
+      viewerId,
+      suggestingEnabled,
+      guest,
+      liveAgents,
+      onAskPosted,
+      onSuggestionClick,
+      onOpenArtifact,
+    ],
+  );
+  const [askOpen, setAskOpen] = useState(false);
+  const showBottomBar =
+    suggestingEnabled &&
+    Boolean(editor) &&
+    effectiveMode !== "viewing" &&
+    (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
   return (
-    <div className="oa-doc" data-editable={editable ? "" : undefined}>
-      {editable && editor && <Toolbar editor={editor} />}
+    <div
+      className="oa-doc"
+      data-editable={editable ? "" : undefined}
+      data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
+      data-bottom-bar={showBottomBar ? "" : undefined}
+      data-ask-open={showBottomBar && askOpen ? "" : undefined}
+      data-agents-ready={agentsReady ? "" : undefined}
+    >
+      {!suggestingEnabled && directEditing && editor && (
+        <Toolbar editor={editor} />
+      )}
       {message && (
         <div className="oa-doc-error">
           <p role="alert">{message}</p>
@@ -412,7 +701,7 @@ function Loaded({
           )}
           <TitleField
             title={title}
-            editable={editable}
+            editable={directEditing}
             onSave={(t) => onRename?.(t)}
             onEnter={() => {
               dismissToast(NEW_DOC_TOAST);
@@ -420,9 +709,49 @@ function Loaded({
             }}
             inputRef={titleInput}
           />
-          <EditorContent editor={editor} />
+          <SmartChipContext.Provider value={smartChipCtx}>
+            <EditorContent editor={editor} />
+          </SmartChipContext.Provider>
+          {suggestingEnabled && hasQueryClient && (
+            <ArtifactAgentsLoader
+              artifactId={artifactId}
+              enabled={
+                canMention && (editorInteracted || mentionOpen || hasAgentChip)
+              }
+              onChange={handleAgentsChange}
+            />
+          )}
+          {suggestingEnabled && hasQueryClient && editable && editor && (
+            <DocMentionMenu
+              editor={editor}
+              artifactId={artifactId}
+              enabled={suggestingEnabled && editable}
+              canMention={canMention}
+              agents={liveAgents}
+              getSuggestingState={getSuggestingState}
+              keyHandlerRef={mentionKeyHandlerRef}
+              onOpenChange={setMentionOpen}
+            />
+          )}
         </div>
       </div>
+      {showBottomBar && editor && (
+        <DocBottomBar
+          editor={editor}
+          artifactId={artifactId}
+          title={title}
+          version={version}
+          directEditing={directEditing}
+          editable={editable}
+          docMode={effectiveMode}
+          canComment={canComment}
+          canMention={canMention}
+          synced={snap.synced}
+          guest={guest}
+          onAskOpenChange={setAskOpen}
+          onAskPosted={onAskPosted}
+        />
+      )}
     </div>
   );
 }

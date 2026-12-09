@@ -1,5 +1,6 @@
 import {
   type DomainUnprovenDetails,
+  LoginProviderPutSchema,
   LoginSeatLimitPutSchema,
   LoginSettingsPutSchema,
   R,
@@ -12,6 +13,7 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import { setProviderEnabled } from "../auth/provider-sessions.js";
 import { requireFreshReauth } from "../auth/reauth.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -115,8 +117,27 @@ export function mountSettings(app: AppType): void {
     const user = requireUser(c);
     if (!orgCan(user, "login.manage", { cap: capOfCaller(caller(c)) }))
       throw new ApiError("not_found", "Not found");
-    const body = await jsonBody(c, LoginSettingsPutSchema);
-    requireFreshReauth(c, R.loginSettings);
+    const body = await jsonBody(
+      c,
+      LoginSettingsPutSchema.or(LoginProviderPutSchema),
+    );
+    requireFreshReauth(c, "/settings/login");
+    if ("provider" in body) {
+      await setProviderEnabled(
+        c.env,
+        body.provider,
+        body.enabled,
+        userActor(user.id),
+      );
+      return c.json(
+        await loginSettings(
+          c.env,
+          user.id,
+          c.var.sessionHd,
+          planOfMember(user),
+        ),
+      );
+    }
     const domain = firstUnproven(body.domains, c.var.sessionHd);
     if (domain !== null) {
       const details: DomainUnprovenDetails = { domain };

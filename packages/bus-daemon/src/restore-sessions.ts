@@ -9,7 +9,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { type RestorableKind, RestorableKindSchema } from "@oa/bus-ipc";
+import {
+  type RestorableKind,
+  type StartableKind,
+  StartableKindSchema,
+} from "@oa/bus-ipc";
 import { AgentRefSchema, isFallbackName } from "@oa/bus-protocol";
 import { z } from "zod";
 import { findTranscript } from "./claude-guests.ts";
@@ -27,7 +31,7 @@ export const PENDING_LAUNCH_MAX = 32;
 
 export const SavedSessionSchema = z.strictObject({
   ref: AgentRefSchema,
-  kind: RestorableKindSchema,
+  kind: StartableKindSchema,
   name: z.string().min(1).max(64),
   cwd: z
     .string()
@@ -54,6 +58,10 @@ const FileSchema = z.strictObject({
 
 export function isRestorableKind(kind: string): kind is RestorableKind {
   return kind === "claude-code" || kind === "codex" || kind === "pi";
+}
+
+export function isStartableKind(kind: string): kind is StartableKind {
+  return kind === "opencode" || kind === "t3code" || isRestorableKind(kind);
 }
 
 /** Scope + lowercased role name key so restore shows one line per role. */
@@ -167,7 +175,11 @@ export function mergeRestoreSessions(
   }
 
   for (const a of liveAgents) {
-    if (!a.live || a.starting || !isRestorableKind(a.kind)) continue;
+    if (!a.live || a.starting || !isStartableKind(a.kind)) continue;
+    if (a.kind === "opencode" && !a.nameChosen) {
+      byRef.delete(a.ref);
+      continue;
+    }
     if (!isAbsolute(a.cwd) || !a.busName) continue;
     const entry: SavedSession = {
       ref: a.ref,
@@ -207,7 +219,7 @@ export function mergeRestoreSessions(
 
 export type PendingLaunchInput = {
   mode: "replace" | "start";
-  kind: RestorableKind;
+  kind: StartableKind;
   roleName: string;
   cwd: string;
   namespace: string;
@@ -275,7 +287,7 @@ export class PendingLaunches {
   }
 
   /** True when an unexpired launch waits for `(kind, cwd)`. */
-  hasFor(kind: RestorableKind, cwd: string, now = Date.now()): boolean {
+  hasFor(kind: StartableKind, cwd: string, now = Date.now()): boolean {
     this.#prune(now);
     const canon = canonicalFolder(cwd);
     return this.#items.some((x) => x.kind === kind && x.canonicalCwd === canon);
@@ -285,10 +297,10 @@ export class PendingLaunches {
    * Matches and consumes one pending launch for a newly joined session.
    * 1) Exact match on `(kind, canonicalCwd, lower(roleName))`.
    * 2) Fallback FIFO match on `(kind, canonicalCwd)` when the harness has no
-   *    CLI name flag (`codex`) or reported a fallback/ref/empty name.
+   *    CLI name flag (`codex`, `opencode`) or reported a fallback/ref/empty name.
    */
   claim(
-    kind: RestorableKind,
+    kind: StartableKind,
     cwd: string,
     proposedName: string | undefined,
     now = Date.now(),
@@ -309,6 +321,7 @@ export class PendingLaunches {
 
     const canFallback =
       kind === "codex" ||
+      kind === "opencode" ||
       !asked ||
       isFallbackName(proposedName ?? "", kind) ||
       asked === kind;
@@ -319,6 +332,36 @@ export class PendingLaunches {
     );
     if (fifoIdx !== -1) return this.#items.splice(fifoIdx, 1)[0];
     return undefined;
+  }
+
+  /** Releases a matching pending launch reservation (e.g. when spawn fails). */
+  cancel(
+    input: {
+      mode: "replace" | "start";
+      kind: StartableKind;
+      roleName: string;
+      cwd: string;
+      replacesRef?: string;
+    },
+    now = Date.now(),
+  ): boolean {
+    this.#prune(now);
+    const canon = canonicalFolder(input.cwd);
+    const target = input.roleName.toLowerCase();
+    for (let i = this.#items.length - 1; i >= 0; i--) {
+      const x = this.#items[i] as PendingLaunch;
+      if (
+        x.mode === input.mode &&
+        x.kind === input.kind &&
+        x.canonicalCwd === canon &&
+        x.roleName.toLowerCase() === target &&
+        (input.mode !== "replace" || x.replacesRef === input.replacesRef)
+      ) {
+        this.#items.splice(i, 1);
+        return true;
+      }
+    }
+    return false;
   }
 
   size(now = Date.now()): number {
@@ -401,6 +444,8 @@ export function checkSavedSessionAvailable(
       return true;
     return false;
   }
+
+  if (session.kind !== "pi") return false;
 
   // Pi: `<piAgentDir>/sessions/--<encoded-cwd>--/*_<ref>.jsonl` (or `<ref>.jsonl`)
   const piDir =

@@ -7,6 +7,7 @@ import {
   type Member,
   R,
   SIGN_IN_PAGE,
+  type TokenScope,
 } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
@@ -21,10 +22,17 @@ import { authConfig } from "../auth/config.js";
 import { sessionCredId, setCred } from "../auth/cred.js";
 import { verifyPat } from "../auth/pat.js";
 import { isGuestRole, orgCan } from "../auth/policy.js";
+import { isLinkOnlyProvider } from "../auth/provider-sessions.js";
 import {
-  readSession,
+  isSessionRevoked,
+  MAX_AGE_S,
+  readSignedSession,
+  renewalDue,
+  renewSession,
   type Session,
+  sessionCookie,
   sessionCookieName,
+  sessionGenerationValid,
 } from "../auth/session.js";
 import { planError } from "../billing/plan.js";
 import { BANNER_AFTER_MS } from "../directory/health.js";
@@ -32,7 +40,9 @@ import { type Cap, refundAll, sendEmail, takeAll } from "../email/send.js";
 import { directoryAlertEmail } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
+import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { audit, userActor } from "../services/audit.js";
+import { directoryTenantAllowsSession } from "../services/directory.js";
 import { getSettings } from "../services/members.js";
 import {
   getMismatchOwner,
@@ -40,16 +50,29 @@ import {
   type UserWithEpoch,
 } from "../services/users.js";
 import { frameOpts, isEmbedRequest } from "./embed.js";
-import { ApiError, appOrigin, toErrorResponse } from "./errors.js";
+import {
+  ApiError,
+  appOrigin,
+  contentOrigin,
+  toErrorResponse,
+} from "./errors.js";
 
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
   user: Member | null;
+  /**
+   * The same person as `user`, as the page-reads module's caller: minted only
+   * here, by setUser (docs/design/page-reads.md). Read it with requestCaller.
+   */
+  caller?: RequestCaller;
   /** PAT label when authenticated by Bearer token (agent attribution), else null. */
   tokenLabel: string | null;
   tokenId: string | null;
+  /** PAT scope ("full" or "read") when authenticated by Bearer PAT, else null (#3997). */
+  tokenScope: TokenScope | null;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
+  renewal?: { session: Session; at: number };
   /** How this request authenticated (Me.auth.method); null when anonymous. */
   authMethod: AuthMethod | null;
   /** Session expiry (ms) for a cookie session; null otherwise. */
@@ -58,6 +81,8 @@ export type AppVariables = {
   sessionIat?: number | null;
   /** A Google session's forced re-authentication time (ms, P3 T18); null otherwise. */
   sessionAuthAt?: number | null;
+  /** A link-only cookie session's provider generation (SessionPayload.g); null otherwise. */
+  sessionGeneration?: string | null;
   /** A cookie session's verified Google token hd (SessionPayload.h): the proof of a domain, never access; null otherwise (#2520). */
   sessionHd?: string | null;
   /** The user's session_epoch, read with the user row (content-url binds it, P3 T11); null when anonymous. */
@@ -86,6 +111,12 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   SIGN_IN_PAGE,
   AUTH.loginGoogle,
   AUTH.callbackGoogle,
+  AUTH.loginMicrosoft,
+  AUTH.callbackMicrosoft,
+  AUTH.loginGithub,
+  AUTH.callbackGithub,
+  AUTH.loginApple,
+  AUTH.callbackApple,
 ]);
 
 /**
@@ -96,6 +127,9 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
 export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callback,
   AUTH.callbackGoogle,
+  AUTH.callbackMicrosoft,
+  AUTH.callbackGithub,
+  AUTH.callbackApple,
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
   R.directoryCallback,
@@ -115,6 +149,13 @@ export const NO_REFERRER_PREFIXES: readonly string[] = [
   "/bus/links/confirm/",
   "/bus/reach/confirm/",
 ];
+/**
+ * Dynamic path patterns that carry a capability token in the query string and
+ * must never leak it via Referer (#3996).
+ */
+export const NO_REFERRER_PATTERNS: readonly RegExp[] = [
+  /^\/api\/v1\/artifacts\/[^/]+\/pdf\/download$/,
+];
 
 /**
  * `frameAncestors` (a pre-validated source list from frameOpts) replaces
@@ -125,6 +166,7 @@ type SecurityOpts = {
   frameDeny?: boolean;
   frameAncestors?: string;
   csp?: string;
+  appEnv?: Env;
   /** Cross-Origin-Opener-Policy: same-origin (app host only; see appHostOpts). */
   coop?: boolean;
   /** Referrer-Policy: no-referrer instead of strict-origin-when-cross-origin. */
@@ -142,11 +184,13 @@ export const appHostOpts = (
   method: string,
   pathname: string,
 ): SecurityOpts => ({
+  appEnv: env,
   ...frameOpts(env, method, pathname),
   coop: !COOP_EXEMPT.has(pathname),
   noReferrer:
     NO_REFERRER.has(pathname) ||
-    NO_REFERRER_PREFIXES.some((p) => pathname.startsWith(p)),
+    NO_REFERRER_PREFIXES.some((p) => pathname.startsWith(p)) ||
+    NO_REFERRER_PATTERNS.some((re) => re.test(pathname)),
 });
 
 /** `res` with the standard security headers; a copy when its headers are immutable. */
@@ -168,6 +212,44 @@ export function withSecurityHeaders(
   }
 }
 
+// Host bindings may include a port (or an IPv6 literal in development). Only
+// a single concrete host may become a CSP source, even on a misconfigured install.
+function cspOrigin(origin: string): URL | undefined {
+  if (!/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.test(origin))
+    return;
+  return URL.canParse(origin) ? new URL(origin) : undefined;
+}
+
+/** Resources loaded by the SPA. Thumbnails and PDF download URLs use the app
+ * origin. The viewer preconnects to the content host and frames its document. */
+function shellCsp(env: Env, ancestors: string): string {
+  const app = cspOrigin(appOrigin(env));
+  const content = env.CONTENT_HOST && cspOrigin(contentOrigin(env))?.origin;
+  const frame = content && content !== app?.origin ? ` ${content}` : "";
+  const socket = app
+    ? ` ${app.protocol === "https:" ? "wss:" : "ws:"}//${app.host}`
+    : "";
+  const widget = authConfig(env).turnstile
+    ? " https://challenges.cloudflare.com"
+    : "";
+  return [
+    "default-src 'self'",
+    `script-src 'self'${widget}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self'",
+    `connect-src 'self'${socket}${frame}`,
+    `frame-src 'self'${frame}${widget}`,
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `frame-ancestors ${ancestors}`,
+    // The GitHub App manifest form posts to github.com and may redirect to login.
+    "form-action 'self' https://github.com",
+    ...(app?.protocol === "https:" ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+}
+
 function setSecurityHeaders(h: Headers, opts: SecurityOpts): void {
   h.set("X-Robots-Tag", "noindex, nofollow");
   h.set("X-Content-Type-Options", "nosniff");
@@ -177,14 +259,27 @@ function setSecurityHeaders(h: Headers, opts: SecurityOpts): void {
   );
   if (opts.coop) h.set("Cross-Origin-Opener-Policy", "same-origin");
   else h.delete("Cross-Origin-Opener-Policy");
-  if (opts.frameAncestors) {
-    h.delete("X-Frame-Options");
+  if (opts.frameAncestors) h.delete("X-Frame-Options");
+  else if (opts.frameDeny) h.set("X-Frame-Options", "DENY");
+
+  if (
+    opts.appEnv &&
+    /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(
+      (h.get("content-type") ?? "").trim(),
+    )
+  ) {
+    h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    // Preserve stricter page policies, including the nonce on bus confirmation
+    // pages. This also makes the outer OAuth dispatch pass idempotent.
+    if (!h.has("content-security-policy"))
+      h.set(
+        "Content-Security-Policy",
+        shellCsp(opts.appEnv, opts.frameAncestors ?? "'none'"),
+      );
+  } else if (opts.frameAncestors) {
     const fa = `frame-ancestors ${opts.frameAncestors}`;
     h.set("Content-Security-Policy", opts.csp ? `${opts.csp}; ${fa}` : fa);
-  } else {
-    if (opts.frameDeny) h.set("X-Frame-Options", "DENY");
-    if (opts.csp) h.set("Content-Security-Policy", opts.csp);
-  }
+  } else if (opts.csp) h.set("Content-Security-Policy", opts.csp);
 }
 
 /** App-host security headers; framing per frameOpts (DENY except /a/:id/full with EMBED_ORIGINS). */
@@ -223,13 +318,19 @@ export function rowCodeStillOk(
  * still a verified domain, and a domain-code session ends once Google is on.
  * A row's code session (m) also needs rowCodeStillOk.
  */
-export function sessionStillValid(
+export async function sessionStillValid(
   env: Env,
   s: Session,
   sessionEpoch: number,
   user?: Pick<Member, "role" | "email">,
-): boolean {
+): Promise<boolean> {
   if ((s.e ?? 0) !== sessionEpoch) return false;
+  if (await isSessionRevoked(env, s.sid)) return false;
+  if (isLinkOnlyProvider(s.p)) {
+    if (!authConfig(env)[s.p] || !(await sessionGenerationValid(env, s)))
+      return false;
+    if (!(await directoryTenantAllowsSession(env, s.uid))) return false;
+  }
   if (s.m === 1) return !!user && rowCodeStillOk(env, s, user);
   if (s.t === undefined) return true;
   const cfg = authConfig(env);
@@ -247,22 +348,54 @@ export function sessionStillValid(
  * `X-OA-Embed: 1` or `?embed=1` (isEmbedRequest) forces anonymous.
  */
 /** A guest while the guest cap is on, however they authenticated (session or PAT). */
+/** The request's user, and the page-reads caller minted for it (the only place one is minted for REST). */
+function setUser(c: Context<AppEnv>, user: Member | null): void {
+  c.set("user", user);
+  c.set("caller", mintRequestCaller(callerOf(user)));
+}
+
+const ANONYMOUS = mintRequestCaller({ kind: "anonymous" });
+
+/** This request's caller for the page-reads module; signed out before the session is read. */
+export const requestCaller = (c: Context<AppEnv>): RequestCaller =>
+  c.var.caller ?? ANONYMOUS;
+
 export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   await resolveSession(c);
   await next();
+  const renewal = c.var.renewal;
+  if (
+    renewal &&
+    c.res.ok &&
+    !c.res.headers
+      .getSetCookie()
+      .some((cookie) => cookie.startsWith(`${sessionCookieName(c.env)}=`))
+  ) {
+    c.header(
+      "set-cookie",
+      sessionCookie(
+        await renewSession(c.env, renewal.session, renewal.at),
+        c.env,
+      ),
+      { append: true },
+    );
+    c.header("cache-control", "private, no-store");
+  }
 };
 
 /** Reads the session once per request (idempotent); see `session()`. */
 export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   if (c.get("sessionResolved")) return;
   c.set("sessionResolved", true);
-  c.set("user", null);
+  setUser(c, null);
   c.set("tokenLabel", null);
   c.set("tokenId", null);
+  c.set("tokenScope", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
   c.set("sessionIat", null);
   c.set("sessionAuthAt", null);
+  c.set("sessionGeneration", null);
   c.set("sessionHd", null);
   c.set("sessionEpoch", null);
   // Embed mode: anonymous regardless of cookie or Bearer (a downgrade only).
@@ -281,15 +414,21 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     // /mcp. Only restricted: a guest's PAT keeps today's capped, read-only
     // REST access (#609 is a post-M1 product call).
     if (pat && row && capOfCaller(callerOf(row.user)) !== "restricted") {
-      c.set("user", row.user);
+      setUser(c, row.user);
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
+      c.set("tokenScope", pat.scope);
       c.set("authMethod", "pat");
       setCred({ kind: "pat", id: pat.tokenId });
       c.set("sessionEpoch", row.sessionEpoch);
     }
   } else {
-    const s = await readSession(c.env, getCookie(c, sessionCookieName(c.env)));
+    const now = Date.now();
+    const s = await readSignedSession(
+      c.env,
+      getCookie(c, sessionCookieName(c.env)),
+      now,
+    );
     const row = s
       ? await getUserWithEpoch(c.env, s.uid, { cookie: true })
       : null;
@@ -300,7 +439,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     else if (
       s &&
       row &&
-      sessionStillValid(c.env, s, row.sessionEpoch, row.user) &&
+      (await sessionStillValid(c.env, s, row.sessionEpoch, row.user)) &&
       !sessionCapped(row.capSince, s.iat, Date.now())
     ) {
       // The cap travels on the member itself (authz CAP, set once by getUser
@@ -312,8 +451,8 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       // A row's code session (m) passed sessionStillValid: the owner, admin
       // or member, uncapped, as a domain member's code session is.
       if (s.p === "code" && s.t === undefined && s.m !== 1)
-        c.set(
-          "user",
+        setUser(
+          c,
           withCap(
             row.user,
             capOfCaller(callerOf(row.user)) === "restricted"
@@ -321,12 +460,14 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
               : "guest",
           ),
         );
-      else c.set("user", row.user);
+      else setUser(c, row.user);
+      if (renewalDue(s, now)) c.set("renewal", { session: s, at: now });
       c.set("authMethod", s.p);
       setCred({ kind: "session", id: sessionCredId(s) });
-      c.set("sessionExp", s.exp);
+      c.set("sessionExp", c.var.renewal ? now + MAX_AGE_S * 1000 : s.exp);
       c.set("sessionIat", s.iat);
       c.set("sessionAuthAt", s.a ?? null);
+      c.set("sessionGeneration", s.g ?? null);
       c.set("sessionHd", s.h ?? null);
       c.set("sessionEpoch", row.sessionEpoch);
     }
@@ -418,7 +559,8 @@ const auditBreakGlass = (
  */
 async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !sessionStillValid(c.env, s, row.sessionEpoch, row.user)) return;
+  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
+    return;
   const now = Date.now();
   // The 401 still names the session that asked: its use is audited as such.
   setCred({ kind: "session", id: sessionCredId(s) });
@@ -443,7 +585,8 @@ async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
  */
 async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !sessionStillValid(c.env, s, row.sessionEpoch, row.user)) return;
+  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
+    return;
   const now = Date.now();
   if (!breakGlassFresh(s, now))
     throw new ApiError(
@@ -489,12 +632,13 @@ async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
 }
 
 function setCookieUser(c: Context<AppEnv>, s: Session, row: UserWithEpoch) {
-  c.set("user", row.user);
+  setUser(c, row.user);
   c.set("authMethod", s.p);
   setCred({ kind: "session", id: sessionCredId(s) });
   c.set("sessionExp", s.exp);
   c.set("sessionIat", s.iat);
   c.set("sessionAuthAt", s.a ?? null);
+  c.set("sessionGeneration", s.g ?? null);
   c.set("sessionHd", s.h ?? null);
   c.set("sessionEpoch", row.sessionEpoch);
 }
@@ -509,7 +653,11 @@ export const CSRF_HEADER = "X-OA-Request";
  */
 const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/me$/],
+  // #3087 slice 7: removing one's own sign-in method (guests and capped callers keep managing their own account).
+  ["DELETE", /^\/api\/v1\/me\/sign-in-methods\/[^/]+$/],
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
+  // #3996: minting a PDF download link is a read-shaped POST for any viewer.
+  ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pdf$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
   // #1291: revoking one's own bus machine (the route checks ownership).
@@ -542,6 +690,22 @@ const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],
 ];
 
+/**
+ * #1499: make, rename, trash and restore of a folder are the owner's own page
+ * edits in My Artifacts, so a plan lock leaves them (the share-row contract,
+ * "Who can do what with folders"). Only the plan cap, and not under a
+ * suspension. The route is the same for every caller: the service decides
+ * personal versus shared (a shared space stays refused under the cap), so
+ * REST, PAT and MCP answer alike.
+ */
+const PLAN_CAP_FOLDERS: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/folders$/],
+  ["POST", /^\/api\/v1\/folders\/suggest$/],
+  ["POST", /^\/api\/v1\/folders\/merge\/undo$/],
+  ["PATCH", /^\/api\/v1\/folders\/[^/]+$/],
+  ["POST", /^\/api\/v1\/folders\/[^/]+\/(?:trash|restore|merge)$/],
+];
+
 /** The billing routes a plan-capped owner or admin may still POST. */
 const BILLING_POSTS: ReadonlySet<string> = new Set([
   R.billingCheckout,
@@ -564,6 +728,14 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
     m !== "GET" && m !== "HEAD" ? capOfCaller(callerOf(c.var.user)) : null;
   if (cap) {
     const path = c.req.path;
+    if (
+      cap === "guest" &&
+      (m === "PATCH" || m === "DELETE") &&
+      /^\/api\/v1\/artifacts\/[^/]+\/comments\/[^/]+\/comments\/[^/]+$/.test(
+        path,
+      )
+    )
+      return next();
     if (CAPPED_ALLOWED.some(([am, re]) => am === m && re.test(path)))
       return next();
     // Not under a suspension (an operator's stop, not a payment state), where
@@ -576,6 +748,12 @@ export const readOnlyCap = (): MiddlewareHandler<AppEnv> => async (c, next) => {
           re.test(path) &&
           (m === "DELETE" || !suspendedMember(c.var.user)),
       )
+    )
+      return next();
+    if (
+      cap === "plan" &&
+      !suspendedMember(c.var.user) &&
+      PLAN_CAP_FOLDERS.some(([am, re]) => am === m && re.test(path))
     )
       return next();
     // Hosted billing's plan cap: the owner and admins can still pay
