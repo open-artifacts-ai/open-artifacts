@@ -136,19 +136,22 @@ async function readVersion(ctx: Ctx, state: State) {
 type LiveOauthStore =
   | { kind: "secret" }
   | { kind: "plain"; value: string; rank: number }
+  | { kind: "empty"; rank: 0 }
   | { kind: "none"; rank: 0 };
 
-/** Reads the live OAUTH_STORE binding (secret_text or validated plain_text). */
+/** Reads the live OAUTH_STORE binding (secret_text, validated plain_text, empty plain_text, or absent). */
 function liveOauthStore(bindings: Binding[]): LiveOauthStore {
   if (
     bindings.some((b) => b.type === "secret_text" && b.name === "OAUTH_STORE")
   )
     return { kind: "secret" };
-  const plain = bindings
-    .find((b) => b.type === "plain_text" && b.name === "OAUTH_STORE")
-    ?.text?.trim()
-    .toLowerCase();
-  if (plain && !TUNABLES.OAUTH_STORE?.check(plain))
+  const binding = bindings.find(
+    (b) => b.type === "plain_text" && b.name === "OAUTH_STORE",
+  );
+  if (!binding) return { kind: "none", rank: 0 };
+  const plain = binding.text?.trim().toLowerCase() ?? "";
+  if (plain === "") return { kind: "empty", rank: 0 };
+  if (!TUNABLES.OAUTH_STORE?.check(plain))
     return { kind: "plain", value: plain, rank: OAUTH_STORE_RANK[plain] ?? 0 };
   return { kind: "none", rank: 0 };
 }
@@ -162,6 +165,7 @@ function sameLiveOauthStore(a: LiveOauthStore, b: LiveOauthStore): boolean {
 function describeLiveOauthStore(s: LiveOauthStore): string {
   if (s.kind === "secret") return "a Worker secret";
   if (s.kind === "plain") return s.value;
+  if (s.kind === "empty") return '""';
   return "(unset)";
 }
 
