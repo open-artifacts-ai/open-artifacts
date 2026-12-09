@@ -680,20 +680,85 @@ for (const scheme of ["light", "dark"] as const) {
       page.getByText("No matching pages in Q4 Launch"),
     ).toBeVisible();
 
-    // Clear query and remove chip with Backspace on empty input.
+    // Clear query and remove chip with Backspace on empty input -> switches immediately
+    // to all of Library (hiding subfolders), and Scope to folder returns to Q4 Launch.
     await searchBar.getByRole("button", { name: "Clear search" }).click();
     await expect(searchInput).toHaveValue("");
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
     await searchInput.press("Backspace");
     await expect(scopeChip).toHaveCount(0);
     await expect(
       searchBar.getByRole("button", { name: "Scope to folder" }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        level: 2,
+        name: "Pages across all of Library",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Parser script" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Design Specs" })).toHaveCount(
+      0,
+    );
     await searchBar.getByRole("button", { name: "Scope to folder" }).click();
     await expect(scopeChip).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Parser script" })).toHaveCount(
+      0,
+    );
 
-    // Mobile 390px: removing/restoring chip & live search keep 0px horizontal overflow.
+    // Selection persists across search clear & Done stays visible on empty search results.
+    const headerActions = page.locator("[data-folder-actions]");
+    await headerActions.getByRole("button", { name: "Select" }).click();
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toBeVisible();
+    await searchInput.fill("Meeting");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByRole("link", { name: "Meeting notes" }),
+    ).toBeVisible();
+    await page.getByRole("checkbox", { name: "Select Meeting notes" }).click();
+    const selBar = page.getByRole("group", { name: "Selection actions" });
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await searchBar.getByRole("button", { name: "Clear search" }).click();
+    await expect(
+      page.getByRole("link", { name: "Design Specs" }),
+    ).toBeVisible();
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await searchInput.fill("zzzznohit");
+    await searchInput.press("Enter");
+    await expect(
+      page.getByText("No matching pages in Q4 Launch"),
+    ).toBeVisible();
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toBeVisible();
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await headerActions.getByRole("button", { name: "Done" }).click();
+    await expect(selBar).toHaveCount(0);
+    await expect(
+      headerActions.getByRole("button", { name: "Done" }),
+    ).toHaveCount(0);
+    await searchBar.getByRole("button", { name: "Clear search" }).click();
+    await expect(
+      headerActions.getByRole("button", { name: "Select" }),
+    ).toBeVisible();
+
+    // Mobile 390px: removing/restoring chip & live search keep 0px horizontal overflow
+    // and input stays 16px (no iOS zoom).
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(searchBar).toBeVisible();
+    const mobInputFontSize = await searchInput.evaluate((el) =>
+      Number.parseFloat(getComputedStyle(el).fontSize),
+    );
+    expect(mobInputFontSize).toBeGreaterThanOrEqual(16);
     await searchInput.fill("Parser");
     await searchInput.press("Enter");
     await expect(

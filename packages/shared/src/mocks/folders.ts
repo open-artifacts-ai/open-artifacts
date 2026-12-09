@@ -913,6 +913,13 @@ export function createFolderMock(d: FolderMockDeps) {
       const o = open(folderId);
       if (o instanceof Response) return o;
       if (spaceId !== undefined && spaceId !== o.f.spaceId) return mismatch();
+      for (
+        let anc = o.f.parentId ? byId(o.f.parentId) : undefined;
+        anc;
+        anc = anc.parentId ? byId(anc.parentId) : undefined
+      ) {
+        if (anc.deletedAt !== null) return new Set<string>();
+      }
       const ids = new Set<string>();
       const walkLive = (x: string) => {
         const f = byId(x);

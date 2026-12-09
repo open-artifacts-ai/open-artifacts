@@ -1717,13 +1717,30 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const p = ListQuerySchema.safeParse(params(q));
       if (!p.success)
         return err("bad_request", "Invalid query", p.error.issues);
-      // #1499: one folder's direct children, folders then pages.
-      if (p.data.folderId !== undefined)
+      // #1499, #4198: with non-empty `q`, search the folder's whole live subtree;
+      // without `q`, list the folder's direct children (folders then pages).
+      if (p.data.folderId !== undefined) {
+        if (p.data.q?.trim()) {
+          const inFolder = folders.subtreePages(
+            p.data.folderId,
+            q.get("spaceId") ?? undefined,
+          );
+          if (inFolder instanceof Response) return inFolder;
+          const criteria = withScope(q, "all");
+          const rows = artifacts
+            .filter(
+              (a) =>
+                !h?.hidden(a.id) && inFolder.has(a.id) && matches(a, criteria),
+            )
+            .map((a) => withShareCount(a, request));
+          return paginate(rows, q);
+        }
         return folders.list(
           p.data.folderId,
           request,
           q.get("spaceId") ?? undefined,
         );
+      }
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
       const rows = artifacts

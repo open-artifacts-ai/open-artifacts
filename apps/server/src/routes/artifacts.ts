@@ -79,7 +79,7 @@ import {
   mintPdfExport,
   renderPdfExport,
 } from "../services/pdf-export.js";
-import { putExtractedText } from "../services/search.js";
+import { putExtractedText, search } from "../services/search.js";
 import {
   moveArtifact,
   requireSpaces,
@@ -199,11 +199,38 @@ export function mountArtifacts(app: AppType): void {
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
     const excludeMemory = !interactiveSession(c);
-    // #1499: a folder's direct children, folders then pages. Off (the
-    // runtime flag) it is the same 404 as a folder the caller cannot open.
+    // #1499, #4198: a folder's direct children (without `q`), or subtree search
+    // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...). Off
+    // (the runtime flag) it is the same 404 as a folder the caller cannot open.
     if (q.data.folderId !== undefined) {
       if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
         throw notFound();
+      const queryText = q.data.q?.trim() ?? "";
+      if (queryText.length > 0) {
+        return c.json(
+          await search(
+            c.env,
+            callerOf(user),
+            queryText,
+            q.data.cursor,
+            q.data.limit,
+            q.data.spaceId,
+            q.data.agentVia,
+            {
+              folderId: q.data.folderId,
+              format: q.data.format,
+              owner: q.data.owner,
+              owners: q.data.owners,
+              updatedSince: q.data.updatedSince,
+              updatedBefore: q.data.updatedBefore,
+              madeByAgent: q.data.madeByAgent,
+              agent: q.data.agent,
+              sort: q.data.sort === "updated" ? "updated" : undefined,
+              excludeMemory,
+            },
+          ),
+        );
+      }
       return c.json(
         await listFolderChildren(
           c.env,

@@ -4,6 +4,7 @@
 import { env } from "cloudflare:workers";
 import {
   type Folder,
+  type FolderChildren,
   type Member,
   newId,
   type Page,
@@ -125,6 +126,15 @@ describe("folder-scoped search (#4198)", () => {
       name: "OrphanTrashed",
       parentId: top.id,
     });
+    // 3-level fixture: Root (top) -> TrashedMiddle -> LiveGrandchild (live artifact inside)
+    const trashedMiddle = await mkOk(own, {
+      name: "TrashedMiddle",
+      parentId: top.id,
+    });
+    const liveGrandchild = await mkOk(own, {
+      name: "LiveGrandchild",
+      parentId: trashedMiddle.id,
+    });
 
     const pRoot = (await pubOk(own, { title: `${word} root` })).id;
     const pSibling = (
@@ -147,6 +157,12 @@ describe("folder-scoped search (#4198)", () => {
         title: `${word} orphan`,
       })
     ).id;
+    const pLiveGrandchild = (
+      await pubOk(own, {
+        folderId: liveGrandchild.id,
+        title: `${word} livegrandchild`,
+      })
+    ).id;
 
     // Trash `trashable` normally (marks folder + artifact deleted).
     expect(
@@ -158,12 +174,16 @@ describe("folder-scoped search (#4198)", () => {
         .status,
     ).toBe(404);
 
-    // Defense-in-depth: even if a folder row is trashed while an artifact row remains live,
-    // folderSubtreeSql must exclude it.
+    // Defense-in-depth: even if a folder row is trashed while an artifact row or
+    // nested grandchild folder remains live, folderSubtreeSql must exclude both.
     await db()
       .update(folders)
       .set({ deletedAt: Date.now() })
       .where(eq(folders.id, orphanTrashed.id));
+    await db()
+      .update(folders)
+      .set({ deletedAt: Date.now() })
+      .where(eq(folders.id, trashedMiddle.id));
 
     const scoped = await json<Page<SearchHit>>(
       await call(own, `${R.search}?q=${word}&folderId=${top.id}`),
@@ -174,6 +194,43 @@ describe("folder-scoped search (#4198)", () => {
     expect(scopedIds).not.toContain(pSibling);
     expect(scopedIds).not.toContain(pTrashable);
     expect(scopedIds).not.toContain(pOrphan);
+    expect(scopedIds).not.toContain(pLiveGrandchild);
+
+    // Searching directly under LiveGrandchild (whose ancestor TrashedMiddle is trashed)
+    // must also exclude the live grandchild artifact.
+    const underTrashedAncRes = await call(
+      own,
+      `${R.search}?q=${word}&folderId=${liveGrandchild.id}`,
+    );
+    if (underTrashedAncRes.status === 200) {
+      const body = await json<Page<SearchHit>>(underTrashedAncRes);
+      expect(body.items.map((a) => a.id)).not.toContain(pLiveGrandchild);
+    } else {
+      expect(underTrashedAncRes.status).toBe(404);
+    }
+
+    // GET /api/v1/artifacts?folderId=... WITHOUT `q` keeps direct children only (no descendants).
+    const directChildren = await json<FolderChildren>(
+      await call(own, `${R.artifacts}?folderId=${top.id}`),
+    );
+    expect(directChildren.folders.map((f) => f.id)).toContain(child.id);
+    expect(directChildren.items.map((a) => a.id)).toEqual([pTop]);
+
+    // GET /api/v1/artifacts?folderId=...&q=... WITH non-empty `q` runs subtree search
+    // matching GET /api/v1/search?folderId=...&q=... (including descendants, excluding trashed ancestors).
+    const artifactsSubtreeRes = await call(
+      own,
+      `${R.artifacts}?folderId=${top.id}&q=${word}`,
+    );
+    expect(artifactsSubtreeRes.status).toBe(200);
+    const artifactsSubtree = await json<Page<SearchHit>>(artifactsSubtreeRes);
+    const artifactsSubtreeIds = artifactsSubtree.items.map((a) => a.id).sort();
+    expect(artifactsSubtreeIds).toEqual([pTop, pChild, pGrand].sort());
+    expect(artifactsSubtreeIds).not.toContain(pRoot);
+    expect(artifactsSubtreeIds).not.toContain(pSibling);
+    expect(artifactsSubtreeIds).not.toContain(pTrashable);
+    expect(artifactsSubtreeIds).not.toContain(pOrphan);
+    expect(artifactsSubtreeIds).not.toContain(pLiveGrandchild);
 
     // Subtree search rooted at `child` only includes `child` + `grand` (not `top`).
     const childScoped = await json<Page<SearchHit>>(
@@ -278,6 +335,30 @@ describe("folder-scoped search (#4198)", () => {
       OFF,
     );
     expect(flagOffScoped.status).toBe(404);
+    const flagOffArtifactsScoped = await call(
+      spViewer,
+      `${R.artifacts}?folderId=${sharedTop.id}&q=${teamWord}`,
+      {},
+      OFF,
+    );
+    expect(flagOffArtifactsScoped.status).toBe(404);
+    // Authz parity on GET /api/v1/artifacts?folderId=...&q=...
+    expect(
+      (
+        await call(
+          stranger,
+          `${R.artifacts}?folderId=${sharedTop.id}&q=${teamWord}`,
+        )
+      ).status,
+    ).toBe(404);
+    const artifactsViewerRes = await call(
+      spViewer,
+      `${R.artifacts}?folderId=${sharedTop.id}&q=${teamWord}`,
+    );
+    expect(artifactsViewerRes.status).toBe(200);
+    expect(
+      (await json<Page<SearchHit>>(artifactsViewerRes)).items.map((a) => a.id),
+    ).toEqual([pTeam]);
     const flagOffUnscoped = await call(
       spViewer,
       `${R.search}?q=${teamWord}`,

@@ -6,9 +6,10 @@ import {
 } from "@tanstack/react-router";
 import { Folder as FolderIcon } from "lucide-react";
 import { useFolder } from "../api/folders";
-import { useFlag } from "../api/useFlag";
+import { useFlagState } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { NotFound } from "../pages/NotFound";
 import { ArtifactRow } from "./ArtifactRow";
 import { SearchIcon } from "./icons";
 import "./libraryHeaderV2.css";
@@ -18,28 +19,39 @@ import { uniqueItems, useSentinel } from "./useInfinite";
 import { type SearchAddress, useSearchQuery } from "./useSearchQuery";
 
 export function SearchPage() {
+  const foldersFlag = useFlagState("folders.enabled");
+  const raw = useRouteSearch({ strict: false }) as SearchAddress;
+  if (raw.folderId) {
+    if (foldersFlag === null) return null;
+    if (!foldersFlag) return <NotFound />;
+  }
+  return <SearchPageBody raw={raw} foldersEnabled={foldersFlag === true} />;
+}
+
+function SearchPageBody({
+  raw,
+  foldersEnabled,
+}: {
+  raw: SearchAddress;
+  foldersEnabled: boolean;
+}) {
   useDocumentTitle("Search");
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
-  const foldersEnabled = useFlag("folders.enabled");
-  const raw = useRouteSearch({ strict: false }) as SearchAddress;
-  const effectiveRaw: SearchAddress = foldersEnabled
-    ? raw
-    : { ...raw, folderId: undefined };
-  const folderId = effectiveRaw.folderId;
+  const folderId = foldersEnabled ? raw.folderId : undefined;
   const folderQ = useFolder(folderId, {
     enabled: foldersEnabled && Boolean(folderId),
   });
   const navigate = useNavigate();
   const set = (search: SearchAddress) =>
     void navigate({ to: "/search", search } as never);
-  const q = (effectiveRaw.q ?? "").trim();
+  const q = (raw.q ?? "").trim();
   const active = hasSearchCriteria({
-    ...effectiveRaw,
+    ...raw,
     q,
-    spaceId: effectiveRaw.space,
+    spaceId: raw.space,
   });
-  const r = useSearchQuery(effectiveRaw);
+  const r = useSearchQuery(raw, { enabled: !raw.folderId || foldersEnabled });
   const sentinel = useSentinel(r);
   const items = uniqueItems(r.data?.pages);
   return (
@@ -70,9 +82,9 @@ export function SearchPage() {
         </div>
       )}
       <SearchFilters
-        value={effectiveRaw}
-        change={(patch) => set({ ...effectiveRaw, ...patch })}
-        clear={() => set({ q: effectiveRaw.q, sort: effectiveRaw.sort })}
+        value={raw}
+        change={(patch) => set({ ...raw, ...patch })}
+        clear={() => set({ q: raw.q, sort: raw.sort })}
         guest={me.status === "authed" && me.me.user.role === "guest"}
         count={items.length}
         more={r.hasNextPage}
@@ -98,28 +110,25 @@ export function SearchPage() {
       {r.isSuccess &&
         items.length === 0 &&
         (hasSearchCriteria({
-          ...effectiveRaw,
+          ...raw,
           q: "",
           sort: undefined,
-          spaceId: effectiveRaw.space,
+          spaceId: raw.space,
         }) ? (
           <div className="sf-empty">
             <b>{q ? `No results for “${q}”` : "No results"}</b>Nothing matches
             with these filters.
             <div>
-              <button
-                type="button"
-                onClick={() => set({ q, sort: effectiveRaw.sort })}
-              >
+              <button type="button" onClick={() => set({ q, sort: raw.sort })}>
                 Clear filters
               </button>
-              {(effectiveRaw.updatedSince || effectiveRaw.updatedBefore) && (
+              {(raw.updatedSince || raw.updatedBefore) && (
                 <button
                   type="button"
                   className="sf-quiet"
                   onClick={() =>
                     set({
-                      ...effectiveRaw,
+                      ...raw,
                       updatedSince: undefined,
                       updatedBefore: undefined,
                     })

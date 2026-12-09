@@ -41,6 +41,7 @@ import { LibraryItems } from "../library/LibraryItems";
 import { SEARCH_DEBOUNCE_MS } from "../library/SearchBox";
 import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { uniqueItems } from "../library/useInfinite";
+import { useLibraryQuery } from "../library/useLibraryQuery";
 import { useSearchQuery } from "../library/useSearchQuery";
 import { ViewToggle } from "../library/ViewToggle";
 import {
@@ -128,12 +129,17 @@ export function FolderView({ folderId }: { folderId: string }) {
   }, [searchInput]);
 
   const isSearching = debouncedQuery.length > 0;
+  const isBrowsingAllLibrary = foldersEnabled && !folderScoped && !isSearching;
   const searchQ = useSearchQuery(
     {
       q: debouncedQuery,
       folderId: folderScoped ? folderId : undefined,
     },
     { enabled: foldersEnabled && folderQ.isSuccess && isSearching },
+  );
+  const allLibraryQ = useLibraryQuery(
+    { scope: "all" },
+    { enabled: folderQ.isSuccess && isBrowsingAllLibrary },
   );
 
   const folder = folderQ.data;
@@ -347,18 +353,23 @@ export function FolderView({ folderId }: { folderId: string }) {
   const isEmpty =
     childrenQ.isSuccess && subfolders.length === 0 && pages.length === 0;
   const searchItems = uniqueItems(searchQ.data?.pages);
-  const visibleSubfolders = isSearching
-    ? folderScoped
+  const allLibraryItems = uniqueItems(allLibraryQ.data?.pages);
+  const visibleSubfolders = !folderScoped
+    ? []
+    : isSearching
       ? subfolders.filter((s) =>
           s.name.toLowerCase().includes(debouncedQuery.toLowerCase()),
         )
-      : []
-    : subfolders;
-  const displayedPages = isSearching ? searchItems : pages;
+      : subfolders;
+  const displayedPages = isSearching
+    ? searchItems
+    : isBrowsingAllLibrary
+      ? allLibraryItems
+      : pages;
   const hasManageablePages = displayedPages.some(
     (a) => artifactPermissions(a, hosted).delete,
   );
-  const effectiveSelecting = selecting && hasManageablePages;
+  const showSelectToggle = selecting || hasManageablePages;
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>
@@ -474,14 +485,14 @@ export function FolderView({ folderId }: { folderId: string }) {
           className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
           data-folder-actions=""
         >
-          {hasManageablePages && (
+          {showSelectToggle && (
             <button
               type="button"
-              className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
-              aria-pressed={effectiveSelecting}
+              className={`libv2-btn libv2-btn-mob-xs${selecting ? " libv2-btn-accent-soft" : ""}`}
+              aria-pressed={selecting}
               onClick={() => setSelecting((prev) => !prev)}
             >
-              {effectiveSelecting ? "Done" : "Select"}
+              {selecting ? "Done" : "Select"}
             </button>
           )}
           <ViewToggle
@@ -641,8 +652,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {/* Children loading / error / empty / lists (or live inline search results) */}
-      {!isSearching && childrenQ.isError && (
+      {/* Children loading / error / empty / lists (or live inline search / all-Library results) */}
+      {folderScoped && !isSearching && childrenQ.isError && (
         <LoadError
           title="Couldn't load folder contents."
           error={childrenQ.error}
@@ -654,7 +665,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {!isSearching && childrenQ.isPending && (
+      {folderScoped && !isSearching && childrenQ.isPending && (
         <div
           className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}
           role="status"
@@ -671,7 +682,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         </div>
       )}
 
-      {!isSearching && isEmpty && (
+      {folderScoped && !isSearching && isEmpty && (
         <Empty
           icon={<FolderIcon className="size-6" aria-hidden="true" />}
           title="This folder is empty"
@@ -813,6 +824,60 @@ export function FolderView({ folderId }: { folderId: string }) {
         </div>
       )}
 
+      {isBrowsingAllLibrary && allLibraryQ.isError && (
+        <LoadError
+          title="Couldn't load Library pages."
+          error={allLibraryQ.error}
+          onRetry={() =>
+            void (allLibraryQ.isFetchNextPageError
+              ? allLibraryQ.fetchNextPage()
+              : allLibraryQ.refetch())
+          }
+        />
+      )}
+
+      {isBrowsingAllLibrary &&
+        allLibraryQ.isPending &&
+        !allLibraryQ.isError && (
+          <div
+            className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}
+            role="status"
+            aria-busy="true"
+            aria-label="Loading Library pages"
+          >
+            {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
+              <Skeleton
+                // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
+                key={i}
+                className={view === "grid" ? "h-[180px]" : "h-11"}
+              />
+            ))}
+          </div>
+        )}
+
+      {isBrowsingAllLibrary &&
+        allLibraryQ.isSuccess &&
+        allLibraryItems.length === 0 && (
+          <div className="libv2-state-card" data-folder-search-empty="">
+            <h2>No pages in Library</h2>
+            <p>
+              Scope back to {folder.name} or create a new page to get started.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs"
+                onClick={() => {
+                  setFolderScoped(true);
+                  searchInputRef.current?.focus();
+                }}
+              >
+                Scope to folder
+              </button>
+            </div>
+          </div>
+        )}
+
       {isSearching && searchQ.isError && (
         <LoadError
           title="Couldn't search pages."
@@ -885,28 +950,28 @@ export function FolderView({ folderId }: { folderId: string }) {
           </div>
         )}
 
-      {displayedPages.length > 0 && (
+      {(displayedPages.length > 0 || selecting) && (
         <LibraryItems
-          key={
-            isSearching
-              ? `${folder.id}:search:${folderScoped ? "folder" : "all"}`
-              : folder.id
-          }
+          key={folder.id}
           items={displayedPages}
           view={view}
           meId={meId}
-          showSpace={isSearching && !folderScoped}
-          currentFolderId={folderScoped ? folder.id : null}
-          folderSealed={folderScoped && folder.kind === "sealed"}
+          showSpace={!folderScoped}
+          currentFolderId={folderScoped && !isSearching ? folder.id : undefined}
+          folderSealed={
+            folderScoped && !isSearching && folder.kind === "sealed"
+          }
           mobileSingleColumn
-          selecting={effectiveSelecting}
+          selecting={selecting}
           onSelectingChange={setSelecting}
           heading={
-            isSearching ? (
+            !folderScoped ? (
               <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
-                {folderScoped
-                  ? `Pages in ${folder.name}`
-                  : "Pages across all of Library"}
+                Pages across all of Library
+              </h2>
+            ) : isSearching ? (
+              <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
+                {`Pages in ${folder.name}`}
               </h2>
             ) : subfolders.length > 0 ? (
               <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
@@ -917,7 +982,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {!isSearching && childrenQ.hasNextPage && (
+      {folderScoped && !isSearching && childrenQ.hasNextPage && (
         <Button
           type="button"
           variant="outline"
@@ -927,6 +992,19 @@ export function FolderView({ folderId }: { folderId: string }) {
           onClick={() => void childrenQ.fetchNextPage()}
         >
           {childrenQ.isFetchingNextPage ? "Loading…" : "Load more"}
+        </Button>
+      )}
+
+      {isBrowsingAllLibrary && allLibraryQ.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="justify-self-start"
+          disabled={allLibraryQ.isFetchingNextPage}
+          onClick={() => void allLibraryQ.fetchNextPage()}
+        >
+          {allLibraryQ.isFetchingNextPage ? "Loading…" : "Load more"}
         </Button>
       )}
 
