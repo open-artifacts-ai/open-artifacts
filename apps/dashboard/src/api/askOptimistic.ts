@@ -344,6 +344,27 @@ function askActivityAt(ask: CommentAsk): string {
   return answerAt >= myPickAt ? answerAt : myPickAt;
 }
 
+function mergePicksPreservingOthers(
+  fetchedPicks: readonly AskPick[] | undefined,
+  confirmedPicks: AskPick[] | undefined,
+): AskPick[] | undefined {
+  if (!fetchedPicks?.length) return confirmedPicks;
+  const merged = confirmedPicks ? [...confirmedPicks] : [];
+  let changed = false;
+  for (const fp of fetchedPicks) {
+    if (fp.by.me) continue;
+    const idx = merged.findIndex((cp) => samePerson(cp.by, fp.by));
+    if (idx < 0) {
+      merged.push(fp);
+      changed = true;
+    } else if (fp.at > (merged[idx]?.at ?? "")) {
+      merged[idx] = fp;
+      changed = true;
+    }
+  }
+  return changed ? merged : confirmedPicks;
+}
+
 function overlayAsk(
   fetchedAsk: CommentAsk,
   overlay: PendingAskOverlay,
@@ -355,8 +376,37 @@ function overlayAsk(
   if (overlay.confirmedAsk) {
     const confirmedAt = askActivityAt(overlay.confirmedAsk);
     const fetchedAt = askActivityAt(fetchedAsk);
-    if (!fetchedAt || (confirmedAt && fetchedAt <= confirmedAt)) {
-      base = applyAskPatch(fetchedAsk, captureAskPatch(overlay.confirmedAsk));
+    if (confirmedAt && (!fetchedAt || fetchedAt < confirmedAt)) {
+      const patch = captureAskPatch(overlay.confirmedAsk);
+      const mergedPicks = mergePicksPreservingOthers(
+        fetchedAsk.picks,
+        patch.picks,
+      );
+      let signoffState = patch.signoffState;
+      if (
+        mergedPicks &&
+        mergedPicks !== patch.picks &&
+        fetchedAsk.shape === "signoff"
+      ) {
+        const allReady =
+          fetchedAsk.to.length > 0 &&
+          fetchedAsk.to.every(
+            (person) =>
+              mergedPicks.find((p) => samePerson(p.by, person))?.optionId ===
+              "ready",
+          );
+        signoffState = allReady
+          ? "ready"
+          : mergedPicks.some((p) => p.optionId === "ready") &&
+              mergedPicks.some((p) => p.optionId === "not_yet")
+            ? "split"
+            : "waiting";
+      }
+      base = applyAskPatch(fetchedAsk, {
+        ...patch,
+        picks: mergedPicks,
+        signoffState,
+      });
     }
   }
 

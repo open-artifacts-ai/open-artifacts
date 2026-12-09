@@ -1975,6 +1975,226 @@ describe("picking an option on an ask shows at once", () => {
     expect(result.current.slots.data?.[0]?.ask.answer?.optionId).toBe("b");
   });
 
+  it("preserves both confirmed B and another participant's newer weigh-in when a background GET lands while A is still pending", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: "Me",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const pat = { kind: "user" as const, id: "pat", name: "Pat", me: false };
+    type PickEntry = NonNullable<NonNullable<Comment["ask"]>["picks"]>[number];
+
+    const makeWeighThread = (picks: PickEntry[]): CommentThread =>
+      ask(undefined, {
+        role: "weigh",
+        decider: sam,
+        to: [me, pat, sam],
+        picks,
+      });
+    const makeWeighSlot = (picks: PickEntry[]): AskSlot => {
+      const c = makeWeighThread(picks).comments[0] as Comment;
+      return {
+        key: "layout",
+        home: { artifactId: OWNED, title: "Landing page" },
+        threadId: "t-ask",
+        commentId: "c-ask",
+        ask: c.ask as NonNullable<Comment["ask"]>,
+        author: c.author,
+      };
+    };
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    const pendingCommentGets: Array<(res: Response) => void> = [];
+    const pendingSlotGets: Array<(res: Response) => void> = [];
+    let initialCommentsLoaded = false;
+    let initialSlotsLoaded = false;
+
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => {
+        if (!initialCommentsLoaded) {
+          initialCommentsLoaded = true;
+          return HttpResponse.json(list([makeWeighThread([])]));
+        }
+        return new Promise<Response>((r) => {
+          pendingCommentGets.push(r);
+        });
+      }),
+      http.get(`*${R.askSlots(OWNED)}`, () => {
+        if (!initialSlotsLoaded) {
+          initialSlotsLoaded = true;
+          return HttpResponse.json([makeWeighSlot([])]);
+        }
+        return new Promise<Response>((r) => {
+          pendingSlotGets.push(r);
+        });
+      }),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+
+    const { result } = renderHook(
+      () => ({
+        threads: useThreads(OWNED, true),
+        slots: useAskSlots(OWNED, true),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.threads.isSuccess).toBe(true);
+      expect(result.current.slots.isSuccess).toBe(true);
+    });
+
+    // 1. Click A (seq 1), then click B (seq 2). Both POSTs remain in flight.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+
+    // 2. B succeeds while A is STILL pending -> confirmed B settles immediately.
+    const confirmedBPick: PickEntry = {
+      by: me,
+      optionId: "b",
+      at: "2026-11-12T11:01:00Z",
+      typed: true,
+    };
+    const confirmedBComment = makeWeighThread([confirmedBPick])
+      .comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.json(confirmedBComment));
+    });
+    await waitFor(() => {
+      const picks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      const myPick = picks.find((p) => p.by.me);
+      expect(myPick?.optionId).toBe("b");
+      expect(isSendingAnswer(myPick)).toBe(false);
+    });
+
+    // 3. Background GET resolves while A is still pending containing confirmed B
+    //    (same timestamp as confirmedAsk) PLUS Pat's newer weigh-in.
+    const patWeighIn: PickEntry = {
+      by: pat,
+      optionId: "a",
+      at: "2026-11-12T11:02:00Z",
+      typed: true,
+    };
+    const commentsRefetch1 = qc.refetchQueries({
+      queryKey: commentsKey(OWNED),
+    });
+    const slotsRefetch1 = qc.refetchQueries({ queryKey: askSlotsKey(OWNED) });
+    await waitFor(() => {
+      expect(pendingCommentGets).toHaveLength(1);
+      expect(pendingSlotGets).toHaveLength(1);
+    });
+    await act(async () => {
+      pendingCommentGets[0]?.(
+        HttpResponse.json(
+          list([makeWeighThread([confirmedBPick, patWeighIn])]),
+        ),
+      );
+      pendingSlotGets[0]?.(
+        HttpResponse.json([makeWeighSlot([confirmedBPick, patWeighIn])]),
+      );
+      await Promise.all([commentsRefetch1, slotsRefetch1]);
+    });
+
+    // BOTH confirmed B AND Pat's newer weigh-in MUST be preserved in comments & slots!
+    await waitFor(() => {
+      const commentPicks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      const slotPicks = result.current.slots.data?.[0]?.ask.picks ?? [];
+      expect(commentPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(commentPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "a",
+        at: "2026-11-12T11:02:00Z",
+      });
+      expect(slotPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(slotPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "a",
+        at: "2026-11-12T11:02:00Z",
+      });
+    });
+
+    // 4. Even if a background GET carries a stale pre-B viewer pick A alongside
+    //    an even newer weigh-in from Pat, BOTH confirmed B and Pat's pick survive.
+    const staleAPick: PickEntry = {
+      by: me,
+      optionId: "a",
+      at: "2026-11-12T11:00:00Z",
+      typed: true,
+    };
+    const newerPatWeighIn: PickEntry = {
+      by: pat,
+      optionId: "b",
+      at: "2026-11-12T11:03:00Z",
+      typed: true,
+    };
+    const commentsRefetch2 = qc.refetchQueries({
+      queryKey: commentsKey(OWNED),
+    });
+    await waitFor(() => expect(pendingCommentGets).toHaveLength(2));
+    await act(async () => {
+      pendingCommentGets[1]?.(
+        HttpResponse.json(
+          list([makeWeighThread([staleAPick, newerPatWeighIn])]),
+        ),
+      );
+      await commentsRefetch2;
+    });
+    await waitFor(() => {
+      const mergedPicks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      expect(mergedPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(mergedPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:03:00Z",
+      });
+    });
+
+    // Cleanly settle earlier A so no requests remain pending.
+    await act(async () => {
+      pendingPosts[0]?.(
+        HttpResponse.json(makeWeighThread([staleAPick]).comments[0] as Comment),
+      );
+    });
+  });
+
   it("does not duplicate addToAnswer text when a GET already returns the saved addendum while POST is settling", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
