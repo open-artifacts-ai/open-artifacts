@@ -243,7 +243,7 @@ function makeSearchResponse(
 function setupMock(opts?: {
   searchV2?: boolean;
   foldersEnabled?: boolean;
-  onSearch?: (url: URL) => Response;
+  onSearch?: (url: URL) => Response | Promise<Response>;
   onFacets?: (url: URL) => Response;
 }) {
   const searchV2 = opts?.searchV2 ?? true;
@@ -993,6 +993,131 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         rail.querySelector('[data-inbox-preset-count="live-agents"]'),
       ).toHaveTextContent("2"),
     );
+  });
+
+  it("keeps Previous enabled while page 2 is loading over page 1 placeholder data", async () => {
+    const pendingPage2: { resolve: ((res: Response) => void) | null } = {
+      resolve: null,
+    };
+    const page2Requested = new Promise<void>((resolve) => {
+      setupMock({
+        searchV2: true,
+        onSearch: (url) => {
+          const page = Number(url.searchParams.get("page") ?? "1");
+          if (page === 2) {
+            resolve();
+            return new Promise<Response>((res) => {
+              pendingPage2.resolve = res;
+            });
+          }
+          const page1Items = Array.from({ length: 25 }, (_, i) => ({
+            ...LIVE_ASK_1,
+            id: `ask:p1_${i}`,
+            decision: LIVE_ASK_1.decision
+              ? {
+                  ...LIVE_ASK_1.decision,
+                  commentId: `c_p1_${i}`,
+                  question: `Page 1 item ${i + 1}`,
+                }
+              : undefined,
+          }));
+          return HttpResponse.json(
+            makeSearchResponse(url, page1Items, {
+              total: 35,
+              page: 1,
+              pageSize: 25,
+              hasMore: true,
+            }),
+          );
+        },
+      });
+    });
+
+    const router = mount("/inbox");
+    await screen.findByRole("link", { name: "Page 1 item 1" });
+    expect(
+      screen.getByRole("button", { name: "Previous page" }),
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await page2Requested;
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("page=2"),
+    );
+
+    // Placeholder page 1 data is still rendered, yet Previous must be enabled for state.page === 2.
+    expect(
+      screen.getByRole("link", { name: "Page 1 item 1" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeEnabled();
+
+    // Resolve the in-flight page 2 response cleanly.
+    const page2Items = Array.from({ length: 10 }, (_, i) => ({
+      ...LIVE_ASK_1,
+      id: `ask:p2_${i}`,
+      decision: LIVE_ASK_1.decision
+        ? {
+            ...LIVE_ASK_1.decision,
+            commentId: `c_p2_${i}`,
+            question: `Page 2 item ${i + 1}`,
+          }
+        : undefined,
+    }));
+    pendingPage2.resolve?.(
+      HttpResponse.json(
+        makeSearchResponse(
+          new URL("http://localhost/inbox?page=2"),
+          page2Items,
+          {
+            total: 35,
+            page: 2,
+            pageSize: 25,
+            hasMore: false,
+          },
+        ),
+      ),
+    );
+    await screen.findByRole("link", { name: "Page 2 item 1" });
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeEnabled();
+  });
+
+  it("keeps ?page=2 intact and Previous enabled when page 2 fails without cached data", async () => {
+    setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (page === 2) {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "boom" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json(
+          makeSearchResponse(url, [LIVE_ASK_1], {
+            total: 26,
+            page: 1,
+            pageSize: 25,
+            hasMore: true,
+          }),
+        );
+      },
+    });
+
+    const router = mount("/inbox?page=2");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load Inbox.");
+    expect(router.state.location.searchStr).toContain("page=2");
+
+    const prevBtn = screen.getByRole("button", { name: "Previous page" });
+    expect(prevBtn).toBeEnabled();
+
+    fireEvent.click(prevBtn);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("page=2"),
+    );
+    await screen.findByRole("link", {
+      name: "Approve production deploy for v0.42.1?",
+    });
   });
 
   it("clamps ?page=2 back to page 1 when total is 0 and keeps Previous disabled", async () => {

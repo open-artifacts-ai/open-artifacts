@@ -782,6 +782,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const maxValidPage = Math.max(1, Math.ceil(total / pageSize));
   const isOutOfRangePage =
     !searchQuery.isPlaceholderData &&
+    !searchQuery.isError &&
     data !== undefined &&
     data.page === state.page &&
     state.page > 1 &&
@@ -793,7 +794,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   }, [isOutOfRangePage, maxValidPage, commitState]);
 
   const displayPage = data?.page ?? state.page;
-  const effectivePage = isOutOfRangePage ? maxValidPage : displayPage;
   const rawStartIdx =
     total === 0 || items.length === 0 ? 0 : (displayPage - 1) * pageSize + 1;
   const rawEndIdx =
@@ -802,7 +802,13 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       : Math.min(total, (displayPage - 1) * pageSize + items.length);
   const startIdx = rawStartIdx > rawEndIdx ? rawEndIdx : rawStartIdx;
   const endIdx = rawEndIdx;
-  const canPrev = total > 0 && effectivePage > 1;
+  const hasSettledEmpty = Boolean(
+    data &&
+      !searchQuery.isPlaceholderData &&
+      !searchQuery.isError &&
+      data.total === 0,
+  );
+  const canPrev = state.page > 1 && !hasSettledEmpty;
   const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
 
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
