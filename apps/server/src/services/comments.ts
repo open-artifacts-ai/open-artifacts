@@ -2043,7 +2043,12 @@ export async function listThread(
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
-  opts?: { withCursor?: boolean; withPassMembers?: boolean },
+  opts?: {
+    withCursor?: boolean;
+    withPassMembers?: boolean;
+    /** Exact comment IDs to extract and project from the single `commentsGet` read (omitting unrelated replies before `threadViews`). */
+    commentIds?: ReadonlySet<string>;
+  },
 ): Promise<CommentList & { passMembers?: string[] }> {
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
@@ -2082,8 +2087,16 @@ export async function listThread(
       throw new ApiError("not_found", "No such comment in this thread.");
     const keep = new Set([0, Math.max(0, at - 1), at]);
     kept = { ...t, comments: t.comments.filter((_, n) => keep.has(n)) };
+  } else if (opts?.commentIds !== undefined) {
+    kept = {
+      ...t,
+      comments: t.comments.filter((c) => opts.commentIds?.has(c.id)),
+    };
   }
-  const threads = await threadViews(env, artifactId, [kept], viewer);
+  const threads =
+    opts?.commentIds !== undefined && kept.comments.length === 0
+      ? []
+      : await threadViews(env, artifactId, [kept], viewer);
   const target =
     opts?.withPassMembers && commentId !== undefined
       ? t.comments.find((c) => c.id === commentId)

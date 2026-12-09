@@ -2349,16 +2349,16 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(fromFacets.facets.map((f) => f.count).sort()).toEqual([1, 2]);
   });
 
-  it("short-circuits unmatched kind=from facet queries with zero DO reads and marks decisions attributed to the viewer's live agent as agent:live (#4145 v5 findings 1 & 3)", async () => {
-    const jules = await mk("jules-v5");
-    const clara = await mk("clara-v5");
+  it("avoids busView and unnecessary commentsGet on kind=from facets, excludes agent-answered asks from user_words decisions, and hydrates only matching human answerers (#4145 v6 findings 1-3)", async () => {
+    const jules = await mk("jules-v6");
+    const clara = await mk("clara-v6");
     await E.DB.prepare("update users set display_name = ?1 where id = ?2")
       .bind("Jules Viewer", jules.userId)
       .run();
     await E.DB.prepare("update users set display_name = ?1 where id = ?2")
       .bind("Clara CoSigner", clara.userId)
       .run();
-    const julesPage = await mkPage(jules, "V5 Live Agent Decision Page");
+    const julesPage = await mkPage(jules, "V6 Facets Decision Page");
     await putShare(E_ON, jules.member, julesPage, {
       email: clara.email,
       role: "editor",
@@ -2371,7 +2371,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       .bind(`m-${jules.userId}`, jules.userId, `h-${jules.userId}`)
       .run();
 
-    // 1. Create a sign-off finalized by Clara CoSigner (writes user_words for Jules & Clara).
+    // 1. Sign-off finalized by Clara CoSigner (writes user_words for Jules & Clara).
     const signoffThread = await addThread(
       E_ON,
       { id: julesPage, format: "html", currentVersion: 1 } as never,
@@ -2382,7 +2382,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         body: "Joint release sign-off",
         ask: {
           shape: "signoff",
-          question: "Approve v5 release?",
+          question: "Approve v6 release?",
           options: [
             { id: "ready", label: "Ready" },
             { id: "not_yet", label: "Not yet" },
@@ -2417,9 +2417,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       ).status,
     ).toBe(200);
 
-    // 2. Create a decided ask for Jules (writes user_words row for Jules), then
-    //    attribute ask.answer.by in the DO to Jules's live bus agent "Pulse Live".
-    const decThread = await addThread(
+    // 2. Normal ask decided by Jules in the browser (typed human decision).
+    const julesDecThread = await addThread(
       E_ON,
       { id: julesPage, format: "html", currentVersion: 1 } as never,
       { kind: "user", id: jules.userId, typed: true },
@@ -2436,48 +2435,129 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       },
       { moderator: true },
     );
-    const decCommentId = decThread.comments[0]?.id ?? "";
-    expect(decCommentId).toBeTruthy();
+    const julesDecCommentId = julesDecThread.comments[0]?.id ?? "";
+    expect(julesDecCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, julesDecThread.id, julesDecCommentId),
+          jules.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
 
-    const ansRes = await api(
-      app,
-      R.commentAnswer(julesPage, decThread.id, decCommentId),
-      jules.cookie,
-      { method: "POST", body: { optionId: "yes" } },
+    // 3. Verify Open Artifacts invariant: an unlinked PAT agent answering a
+    //    non-risky ask via POST /comments/:id/answer is NEVER indexed in
+    //    user_words (projectWords requires isTyped(by) => !by.agent).
+    const unlinkedPat = (
+      await createPat(E_ON, jules.userId, "Private Secret Label", "full")
+    ).token;
+    const patAskThread = await addThread(
       E_ON,
-    );
-    expect(ansRes.status).toBe(200);
-
-    const agentAnswer = {
-      optionId: "yes",
-      by: {
-        kind: "user",
-        ref: jules.userId,
-        agent: {
-          name: "Pulse Live",
-          via: null,
-          identity: {
-            identityId: pulseIdentity,
-            name: "Pulse Live",
-            kind: "claude-code",
-          },
+      { id: julesPage, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: jules.userId, typed: true },
+      { userId: jules.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "PAT ask check",
+        ask: {
+          question: "Enable beta metrics?",
+          options: OPTS,
+          to: [{ key: jules.userId }],
+          decider: { key: jules.userId },
         },
       },
-      at: new Date().toISOString(),
-    };
+      { moderator: true },
+    );
+    const patAskCommentId = patAskThread.comments[0]?.id ?? "";
+    expect(patAskCommentId).toBeTruthy();
+    // Human answers first (creates user_words), then unlinked PAT overwrites it
+    // (flushWords removes user_words because !isTyped(answer.by)).
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, patAskThread.id, patAskCommentId),
+          jules.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, patAskThread.id, patAskCommentId),
+          unlinkedPat,
+          { method: "POST", body: { optionId: "no" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    const patUserWord = await E.DB.prepare(
+      "select comment_id, kind from user_words where artifact_id = ?1 and comment_id = ?2 and kind in ('decision', 'own_words_answer', 'signoff_vote')",
+    )
+      .bind(julesPage, patAskCommentId)
+      .first<{ comment_id: string; kind: string }>();
+    expect(patUserWord).toBeNull();
+
+    // 4. Even if a stale user_words row lingers in D1 while the DO's live
+    //    ask.answer is untyped/agent, hydrateDecidedDecisions drops it cleanly.
+    const staleThread = await addThread(
+      E_ON,
+      { id: julesPage, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: jules.userId, typed: true },
+      { userId: jules.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Stale agent overwrite",
+        ask: {
+          question: "Stale test decision?",
+          options: OPTS,
+          to: [{ key: jules.userId }],
+          decider: { key: jules.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const staleCommentId = staleThread.comments[0]?.id ?? "";
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(julesPage, staleThread.id, staleCommentId),
+          jules.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
     await runInDurableObject(
       E_ON.ARTIFACT_RUNTIME.get(E_ON.ARTIFACT_RUNTIME.idFromName(julesPage)),
       (_i, st) => {
         st.storage.sql.exec(
           "update comment_asks set answer = ? where comment_id = ?",
-          JSON.stringify(agentAnswer),
-          decCommentId,
+          JSON.stringify({
+            optionId: "no",
+            by: {
+              kind: "user",
+              ref: jules.userId,
+              agent: { name: "Private Secret Label", via: "t:pat" },
+            },
+            at: new Date().toISOString(),
+          }),
+          staleCommentId,
         );
       },
     );
 
-    let agentOnline = true;
     let commentsGetCalls = 0;
+    let busSnapshotCalls = 0;
+    let busBusyOfCalls = 0;
     const rawRuntime = E_ON.ARTIFACT_RUNTIME;
     const julesEnv = {
       ...E_ON,
@@ -2505,45 +2585,50 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       BUS_HUB: {
         idFromName: (n: string) => n,
         get: () => ({
-          busyOf: async () =>
-            agentOnline
-              ? {
-                  identities: [],
-                  roles: [],
-                  // Match real BusHub.busyOf which keys names lowercased.
-                  names: [{ name: "pulse live" }],
-                }
-              : { identities: [], roles: [], names: [] },
+          busyOf: async () => {
+            busBusyOfCalls += 1;
+            return {
+              identities: [],
+              roles: [],
+              names: [{ name: "pulse live" }],
+            };
+          },
           namesOf: async () => [
             { identityId: pulseIdentity, name: "Pulse Live" },
           ],
           rolesOf: async () => [],
           listRoleProposals: async () => [],
-          snapshot: async () => ({
-            connected: agentOnline ? [`m-${jules.userId}`] : [],
-            agents: [
-              {
-                id: `ag-${pulseIdentity}`,
-                namespace: "ns",
-                name: "Pulse Live",
-                kind: "claude-code",
-                machineId: `m-${jules.userId}`,
-                machineLabel: "devbox",
-                global: false,
-                state: agentOnline ? "live" : "away",
-                running: agentOnline,
-                since: null,
-                updatedAt: new Date().toISOString(),
-              },
-            ],
-            roles: [],
-          }),
+          snapshot: async () => {
+            busSnapshotCalls += 1;
+            return {
+              connected: [`m-${jules.userId}`],
+              agents: [
+                {
+                  id: `ag-${pulseIdentity}`,
+                  namespace: "ns",
+                  name: "Pulse Live",
+                  kind: "claude-code",
+                  machineId: `m-${jules.userId}`,
+                  machineLabel: "devbox",
+                  global: false,
+                  state: "live",
+                  running: true,
+                  since: null,
+                  updatedAt: new Date().toISOString(),
+                },
+              ],
+              roles: [],
+            };
+          },
         }),
       },
     } as unknown as Env;
 
-    // Finding 1: unmatched kind=from facet query makes ZERO DO reads and returns [].
+    // (a) Unmatched kind=from facet query with a connected bus machine makes
+    //     0 commentsGet AND 0 busView (snapshot) AND 0 busyOf calls!
     commentsGetCalls = 0;
+    busSnapshotCalls = 0;
+    busBusyOfCalls = 0;
     const unmatchedFrom = await facetsApi(
       jules.cookie,
       { kind: "from", scope: "decisions", q: "zzz-no-such-actor" },
@@ -2554,10 +2639,33 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       InboxFacetsResponseSchema.parse(await unmatchedFrom.json()).facets,
     ).toEqual([]);
     expect(commentsGetCalls).toBe(0);
+    expect(busSnapshotCalls).toBe(0);
+    expect(busBusyOfCalls).toBe(0);
 
-    // Matched kind=from facet query for co-signer Clara hydrates ONLY Clara's
-    // sign-off thread (1 DO read, skipping the non-Clara decision thread).
+    // (b) Searching kind=from for a connected bus agent ("Pulse Live") that
+    //     answered nothing makes 0 commentsGet AND 0 busView (snapshot) calls!
     commentsGetCalls = 0;
+    busSnapshotCalls = 0;
+    busBusyOfCalls = 0;
+    const idleAgentFrom = await facetsApi(
+      jules.cookie,
+      { kind: "from", scope: "decisions", q: "pulse" },
+      julesEnv,
+    );
+    expect(idleAgentFrom.status).toBe(200);
+    expect(
+      InboxFacetsResponseSchema.parse(await idleAgentFrom.json()).facets,
+    ).toEqual([]);
+    expect(commentsGetCalls).toBe(0);
+    expect(busSnapshotCalls).toBe(0);
+    expect(busBusyOfCalls).toBe(0);
+
+    // (c) Searching kind=from for an actual co-signer (Clara CoSigner) hydrates
+    //     ONLY Clara's sign-off thread (1 commentsGet, 0 busView) and returns
+    //     the facet accurately!
+    commentsGetCalls = 0;
+    busSnapshotCalls = 0;
+    busBusyOfCalls = 0;
     const matchedClara = await facetsApi(
       jules.cookie,
       { kind: "from", scope: "decisions", q: "clara" },
@@ -2571,73 +2679,210 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(matchedClaraBody.facets[0]?.label).toBe("Clara CoSigner");
     expect(matchedClaraBody.facets[0]?.count).toBe(1);
     expect(commentsGetCalls).toBe(1);
+    expect(busSnapshotCalls).toBe(0);
+    expect(busBusyOfCalls).toBe(0);
 
-    // Matched kind=from facet query for the live agent finds Pulse Live.
-    commentsGetCalls = 0;
-    const matchedFrom = await facetsApi(
-      jules.cookie,
-      { kind: "from", scope: "decisions", q: "pulse" },
-      julesEnv,
+    // (d) Searching scope=decisions drops the stale non-typed/agent DO answer
+    //     and keeps only the 2 valid typed human decisions (Jules + Clara).
+    const decSearch = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(jules.cookie, { scope: "decisions" }, julesEnv)
+      ).json(),
     );
-    expect(matchedFrom.status).toBe(200);
-    const matchedFromBody = InboxFacetsResponseSchema.parse(
-      await matchedFrom.json(),
+    expect(decSearch.items.map((i) => i.decision?.commentId).sort()).toEqual(
+      [julesDecCommentId, signoffCommentId].sort(),
     );
-    expect(matchedFromBody.facets).toHaveLength(1);
-    expect(matchedFromBody.facets[0]?.label).toBe("Pulse Live");
-    expect(matchedFromBody.facets[0]?.count).toBe(1);
-    expect(commentsGetCalls).toBeGreaterThanOrEqual(1);
-
-    // Finding 3: decision attributed to Jules's live agent is marked `live`
-    // and matched by `agent:live` (NOT marked `away` / excluded).
-    const liveRes = await searchApi(
-      jules.cookie,
-      { q: "agent:live", scope: "decisions" },
-      julesEnv,
-    );
-    expect(liveRes.status).toBe(200);
-    const liveBody = InboxSearchResponseSchema.parse(await liveRes.json());
-    expect(liveBody.items.map((i) => i.decision?.commentId)).toEqual([
-      decCommentId,
-    ]);
-    expect(liveBody.items[0]?.agentState).toBe("live");
-    expect(liveBody.items[0]?.agentHarness).toBe("claude-code");
-    expect(liveBody.items[0]?.actor?.kind).toBe("agent");
-    expect(liveBody.items[0]?.actor?.name).toBe("Pulse Live");
-
-    const awayWhileLiveRes = await searchApi(
-      jules.cookie,
-      { q: "agent:away", scope: "decisions" },
-      julesEnv,
-    );
-    expect(awayWhileLiveRes.status).toBe(200);
     expect(
-      InboxSearchResponseSchema.parse(await awayWhileLiveRes.json()).items,
-    ).toEqual([]);
-
-    // When the agent goes offline/away, `agentState` flips to "away" and
-    // `agent:away` includes it while `agent:live` excludes it.
-    agentOnline = false;
-    const liveWhenAwayRes = await searchApi(
-      jules.cookie,
-      { q: "agent:live", scope: "decisions" },
-      julesEnv,
-    );
-    expect(liveWhenAwayRes.status).toBe(200);
+      decSearch.items.some((i) => i.decision?.commentId === staleCommentId),
+    ).toBe(false);
     expect(
-      InboxSearchResponseSchema.parse(await liveWhenAwayRes.json()).items,
-    ).toEqual([]);
+      decSearch.items.some((i) => i.decision?.commentId === patAskCommentId),
+    ).toBe(false);
+  });
 
-    const awayRes = await searchApi(
-      jules.cookie,
-      { q: "agent:away", scope: "decisions" },
-      julesEnv,
+  it("batches multiple requested comments in the same thread into a single commentsGet DO read (#4145 v6 finding 4)", async () => {
+    const kira = await mk("kira-batch-thread");
+    const pageId = await mkPage(alice, "Single Thread Batching Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: kira.email,
+      role: "commenter",
+    });
+
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      pageId,
+      alice.userId,
+      true,
+      true,
     );
-    expect(awayRes.status).toBe(200);
-    const awayBody = InboxSearchResponseSchema.parse(await awayRes.json());
-    expect(awayBody.items.map((i) => i.decision?.commentId)).toEqual([
-      decCommentId,
-    ]);
-    expect(awayBody.items[0]?.agentState).toBe("away");
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    // Create ONE thread started by Kira, then post 3 distinct replies from Alice
+    // (mentioning @Scout Live) plus 2 unrelated replies in the same thread.
+    const rootThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: kira.userId, typed: true },
+      { userId: kira.userId, short: null },
+      { anchor: { kind: "note" }, body: "Kickoff thread for batching check" },
+    );
+
+    const requestedReplyIds: string[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const r = await api(
+        app,
+        R.commentReplies(pageId, rootThread.id),
+        alice.cookie,
+        {
+          method: "POST",
+          body: {
+            body: `Batchable update #${i} with @Scout Live checkpoint`,
+            mentions: [{ key: scoutKey }],
+          },
+        },
+        scoutBusEnv,
+      );
+      expect(r.status).toBe(201);
+      const body = (await r.json()) as { id: string };
+      requestedReplyIds.push(body.id);
+    }
+
+    // Add 2 extra replies by Kira herself (no inbox_items row for Kira) so the
+    // thread contains unrelated replies that must NOT be returned or cached.
+    for (let i = 1; i <= 2; i++) {
+      const r = await api(
+        app,
+        R.commentReplies(pageId, rootThread.id),
+        kira.cookie,
+        { method: "POST", body: { body: `Kira self note ${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+    }
+
+    // Ensure Kira has 3 distinct inbox_items rows pointing to the 3 replies in
+    // the SAME thread (writeInboxItems dedupes by key; add explicit distinct
+    // reply rows if coalesced).
+    const existingRows = await E.DB.prepare(
+      "select comment_id from inbox_items where user_id = ?1 and artifact_id = ?2 and thread_id = ?3",
+    )
+      .bind(kira.userId, pageId, rootThread.id)
+      .all<{ comment_id: string }>();
+    const existingIds = new Set(existingRows.results.map((r) => r.comment_id));
+    const missingItems = requestedReplyIds
+      .filter((cid) => !existingIds.has(cid))
+      .map((cid, idx) => ({
+        userId: kira.userId,
+        kind: "reply" as const,
+        key: `reply:batch-${cid}`,
+        artifactId: pageId,
+        threadId: rootThread.id,
+        commentId: cid,
+        actor: { kind: "user" as const, ref: alice.userId, name: "Alice" },
+        excerpt: `Batchable update with @Scout Live checkpoint`,
+        at: Date.now() - (idx + 1) * 1000,
+      }));
+    if (missingItems.length > 0) {
+      await writeInboxItems(E_ON, missingItems);
+    }
+
+    // Downgrade Kira to guest so outsider projection hydrates all 3 replies.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(kira.userId)
+      .run();
+
+    let commentsGetCalls = 0;
+    let commentsListCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop, receiver) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              if (prop === "commentsList") {
+                return (...args: unknown[]) => {
+                  commentsListCalls += 1;
+                  return (target.commentsList as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              const val = Reflect.get(target, prop, receiver);
+              return typeof val === "function" ? val.bind(target) : val;
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    // Requesting 3 distinct comments in the same thread MUST issue EXACTLY 1
+    // commentsGet DO read (NOT 3!) and 0 commentsList calls, while projecting
+    // and masking all 3 replies accurately.
+    const res = await searchApi(
+      kira.cookie,
+      { scope: "updates", q: "checkpoint", limit: "10" },
+      countingEnv,
+    );
+    expect(res.status).toBe(200);
+    const body = InboxSearchResponseSchema.parse(await res.json());
+    expect(body.items).toHaveLength(3);
+    expect(commentsGetCalls).toBe(1);
+    expect(commentsListCalls).toBe(0);
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain("Scout");
+    expect(serialized).not.toContain("Live");
+    expect(serialized).not.toContain("Kira self note");
+    expect(serialized).toContain("Batchable update #1");
+    expect(serialized).toContain("Batchable update #2");
+    expect(serialized).toContain("Batchable update #3");
   });
 });

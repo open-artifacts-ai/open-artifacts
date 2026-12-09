@@ -198,14 +198,14 @@ export type InboxDecisionActorHint = {
     displayName: string | null;
     invited: boolean;
   }[];
-  hasAgentAddressee: boolean;
   hasUnknownUser: boolean;
 };
 
 /**
- * ACL-scoped D1 participant hints for decided decisions (`user_words` co-voters
- * and `artifact_asks` addressees) so `inboxFacets({ kind: "from", q })` can
- * pre-filter unmatched actor queries without reading every decision thread DO.
+ * ACL-scoped D1 human participant hints for decided decisions (`user_words`
+ * voters/deciders and `artifact_asks` user addressees) so `inboxFacets({ kind:
+ * "from", q })` can pre-filter unmatched actor queries without reading every
+ * decision thread DO or calling BusHub.
  */
 export async function readInboxDecisionActors(
   env: Env,
@@ -228,10 +228,10 @@ export async function readInboxDecisionActors(
     db.all<{
       artifactId: string;
       commentId: string;
-      email: string;
-      name: string;
+      email: string | null;
+      name: string | null;
       displayName: string | null;
-      invited: number;
+      invited: number | null;
     }>(sql`select w.artifact_id as artifactId, w.comment_id as commentId,
       u.email, u.name, u.display_name as displayName,
       (u.invited_at is not null and u.last_seen_at is null) as invited
@@ -239,7 +239,7 @@ export async function readInboxDecisionActors(
       join artifacts on artifacts.id = w.artifact_id
       left join spaces on spaces.id = artifacts.space_id
       left join shares on ${callerShareOn(who)}
-      join users u on u.id = w.user_id
+      left join users u on u.id = w.user_id
       where w.comment_id in (select value from json_each(${idsJson}))
         and artifacts.deleted_at is null
         and artifacts.comments = 1
@@ -249,12 +249,11 @@ export async function readInboxDecisionActors(
     db.all<{
       artifactId: string;
       commentId: string;
-      addressee: string;
       email: string | null;
       name: string | null;
       displayName: string | null;
       invited: number | null;
-    }>(sql`select a.artifact_id as artifactId, a.comment_id as commentId, a.addressee,
+    }>(sql`select a.artifact_id as artifactId, a.comment_id as commentId,
       u.email, u.name, u.display_name as displayName,
       (u.invited_at is not null and u.last_seen_at is null) as invited
       from artifact_asks a
@@ -278,7 +277,6 @@ export async function readInboxDecisionActors(
         artifactId,
         commentId,
         users: [],
-        hasAgentAddressee: false,
         hasUnknownUser: false,
       };
       out.set(key, cur);
@@ -286,17 +284,7 @@ export async function readInboxDecisionActors(
     return cur;
   };
 
-  for (const r of wordRows) {
-    const h = ensure(r.artifactId, r.commentId);
-    h.users.push({
-      email: r.email,
-      name: r.name,
-      displayName: r.displayName,
-      invited: !!r.invited,
-    });
-  }
-
-  for (const r of askRows) {
+  for (const r of [...wordRows, ...askRows]) {
     const h = ensure(r.artifactId, r.commentId);
     if (r.email !== null && r.name !== null) {
       h.users.push({
@@ -305,11 +293,6 @@ export async function readInboxDecisionActors(
         displayName: r.displayName,
         invited: !!r.invited,
       });
-    } else if (
-      r.addressee.startsWith("agent:") ||
-      r.addressee.startsWith("role:")
-    ) {
-      h.hasAgentAddressee = true;
     } else {
       h.hasUnknownUser = true;
     }

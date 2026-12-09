@@ -38,8 +38,8 @@ import {
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
-import { productOf, shownName } from "./agent-display.js";
-import { agentsBusyOn, type BusyLookupResult, busView } from "./bus.js";
+import { shownName } from "./agent-display.js";
+import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisions } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
@@ -114,11 +114,12 @@ type OutsiderTarget =
     };
 
 /**
- * Per-request shared comment cache for targeted bounded-parallel `listThread`
- * DO reads. Authorizes each artifact at most once, passes `commentId` to
- * `listThread` so only the requested comment slice is projected (never up to
- * 200 unrelated replies), retains ONLY the requested `Comment` objects in
- * cache, and never calls `listComments`.
+ * Per-request shared comment cache for batched bounded-parallel `listThread`
+ * DO reads. Authorizes each artifact at most once, groups requested comments by
+ * `(artifactId, threadId)` so at most ONE `commentsGet` DO read runs per thread
+ * per batch, passes `commentIds` so only requested comments are projected
+ * (discarding unrelated replies before `threadViews`), caches ONLY the
+ * requested `Comment` objects, and never calls `listComments`.
  */
 class RequestThreadLoader {
   private readonly viewerCache = new Map<string, CommentViewer | null>();
@@ -243,38 +244,44 @@ class RequestThreadLoader {
       tasks,
       OUTSIDER_COMMENT_CONCURRENCY,
       async ({ artifactId, threadId, commentIds, viewer }) => {
-        for (const commentId of commentIds) {
-          const key = this.cacheKey(artifactId, threadId, commentId);
-          if (this.commentCache.has(key)) continue;
-          try {
-            // Pass `commentId` so `listThread` slices to `[0, at-1, at]` BEFORE
-            // `threadViews`, never projecting up to 200 unrelated replies, and
-            // retain ONLY requested comments in cache.
-            const list = await listThread(
-              this.env,
-              artifactId,
-              viewer,
-              threadId,
-              commentId,
-            );
-            const comments = list.threads[0]?.comments;
-            if (comments) {
-              for (const cm of comments) {
-                if (commentIds.has(cm.id)) {
-                  this.commentCache.set(
-                    this.cacheKey(artifactId, threadId, cm.id),
-                    { status: "ok", comment: cm },
-                  );
-                }
+        try {
+          // Batch all requested comments for `(artifactId, threadId)` into ONE
+          // `commentsGet` DO read; `listThread` slices to ONLY `commentIds`
+          // BEFORE `threadViews` (discarding unrelated replies immediately) and
+          // we retain ONLY the requested `Comment` objects in cache.
+          const list = await listThread(
+            this.env,
+            artifactId,
+            viewer,
+            threadId,
+            undefined,
+            { commentIds },
+          );
+          const comments = list.threads[0]?.comments;
+          if (comments) {
+            for (const cm of comments) {
+              if (commentIds.has(cm.id)) {
+                this.commentCache.set(
+                  this.cacheKey(artifactId, threadId, cm.id),
+                  { status: "ok", comment: cm },
+                );
               }
             }
+          }
+          for (const commentId of commentIds) {
+            const key = this.cacheKey(artifactId, threadId, commentId);
             if (!this.commentCache.has(key)) {
               this.commentCache.set(key, { status: "error" });
             }
-          } catch {
-            // Transient DO failure or deleted thread/comment: callers handle
-            // fail-closed / fallback.
-            this.commentCache.set(key, { status: "error" });
+          }
+        } catch {
+          // Transient DO failure or deleted thread: callers handle
+          // fail-closed / fallback.
+          for (const commentId of commentIds) {
+            this.commentCache.set(
+              this.cacheKey(artifactId, threadId, commentId),
+              { status: "error" },
+            );
           }
         }
       },
@@ -435,22 +442,21 @@ function computeAgentState(
 }
 
 /**
- * Hydrates surviving `decision_decided` candidates ONCE via exact bounded-
+ * Hydrates surviving `decision_decided` candidates ONCE via batched bounded-
  * parallel `listThread` using the shared per-request cache (with guest
- * projection for outsiders). Drops withdrawn/replaced/unauthorized asks,
- * restores `decision.changed` / `was`, attributes `actor` + `decidedByMe`
- * from `ask.answer.by` (or the viewer's own pending sign-off pick in
- * `ask.picks`), and recomputes `agentState` (and `liveBucket` if present)
- * against the viewer's live bus agents BEFORE evaluating `is:changed`,
- * `from:`, `agent:`, free-text filters, pagination, or `/facets` counts.
+ * projection for outsiders). Drops withdrawn, replaced, unauthorized, or
+ * non-typed/agent asks (matching `projectWords`: `user_words` only indexes
+ * typed human decisions where `isTyped(by)` is true — `kind === "user"`,
+ * `typed === true`, `!agent`), restores `decision.changed` / `was`, and
+ * attributes `actor` + `decidedByMe` from `ask.answer.by` (or the viewer's own
+ * pending sign-off pick in `ask.picks`) BEFORE evaluating `is:changed`,
+ * `from:`, free-text filters, pagination, or `/facets` counts.
  */
 async function hydrateDecidedDecisions(
-  env: Env,
   loader: RequestThreadLoader,
   caller: MeCaller,
   outsider: boolean,
   candidates: readonly CandidateItem[],
-  opts?: { resolveAgentState?: boolean; nowMs?: number },
 ): Promise<CandidateItem[]> {
   const refs: CommentRef[] = [];
   for (const c of candidates) {
@@ -471,20 +477,12 @@ async function hydrateDecidedDecisions(
 
   await loader.load(refs);
 
-  const staged: {
-    candidate: CandidateItem;
-    hydratedActor: boolean;
-  }[] = [];
-  const busyKeys: AgentBusyKeySet = {
-    identities: new Set(),
-    roles: new Set(),
-    names: new Set(),
-  };
+  const out: CandidateItem[] = [];
 
   for (const c of candidates) {
     const dec = c.item.decision;
     if (dec?.status !== "decided") {
-      staged.push({ candidate: c, hydratedActor: false });
+      out.push(c);
       continue;
     }
 
@@ -505,9 +503,14 @@ async function hydrateDecidedDecisions(
     const ask = projected?.ask;
 
     if (ask) {
-      // Drop withdrawn or replaced asks (matches decisions.ts:260) so stale
-      // decisions never appear in /search or inflate /facets counts.
-      if (ask.withdrawn || ask.replacedBy) {
+      // Drop withdrawn, replaced, or non-typed/agent answers (matches
+      // decisions.ts:260 and projectWords in user-word-projection.ts:
+      // user_words only indexes typed human decisions, never agent answers).
+      if (
+        ask.withdrawn ||
+        ask.replacedBy ||
+        (ask.answer && (!ask.answer.typed || ask.answer.by.kind !== "user"))
+      ) {
         continue;
       }
 
@@ -540,11 +543,13 @@ async function hydrateDecidedDecisions(
         }
       } else {
         // Pending sign-off (or multi-voter ask without a finalized answer):
-        // preserve the viewer's own projected pick from ask.picks.
+        // preserve the viewer's own typed human pick from ask.picks.
         const myPick = ask.picks?.find(
           (p) =>
-            p.by.me === true ||
-            (p.by.id !== undefined && p.by.id === caller.user.id),
+            p.typed &&
+            p.by.kind === "user" &&
+            (p.by.me === true ||
+              (p.by.id !== undefined && p.by.id === caller.user.id)),
         );
         if (myPick) {
           const opt = ask.options.find((o) => o.id === myPick.optionId);
@@ -590,8 +595,8 @@ async function hydrateDecidedDecisions(
       const hydratedItem: InboxSearchItem = {
         ...c.item,
         actor,
-        agentState: actor?.kind === "agent" ? "away" : null,
-        agentHarness: harnessOf(actor),
+        agentState: null,
+        agentHarness: null,
         text,
         decision: {
           ...decRest,
@@ -603,16 +608,10 @@ async function hydrateDecidedDecisions(
           ...(was ? { was } : {}),
         },
       };
-      if (opts?.resolveAgentState !== false && actor?.kind === "agent") {
-        collectAgentBusyKeys(actor, c.item.agentKey, caller.user.id, busyKeys);
-      }
-      staged.push({
-        candidate: {
-          item: hydratedItem,
-          folderTrail: c.folderTrail,
-          searchableText: buildSearchableText(hydratedItem, c.folderTrail),
-        },
-        hydratedActor: actor?.kind === "agent",
+      out.push({
+        item: hydratedItem,
+        folderTrail: c.folderTrail,
+        searchableText: buildSearchableText(hydratedItem, c.folderTrail),
       });
       continue;
     }
@@ -633,53 +632,18 @@ async function hydrateDecidedDecisions(
           changed: false,
         },
       };
-      staged.push({
-        candidate: {
-          item: redactedItem,
-          folderTrail: c.folderTrail,
-          searchableText: buildSearchableText(redactedItem, c.folderTrail),
-        },
-        hydratedActor: false,
+      out.push({
+        item: redactedItem,
+        folderTrail: c.folderTrail,
+        searchableText: buildSearchableText(redactedItem, c.folderTrail),
       });
     } else {
       // Member fallback on transient DO failure: keep D1 user_words entry.
-      staged.push({ candidate: c, hydratedActor: false });
+      out.push(c);
     }
   }
 
-  const busy: BusyLookupResult =
-    opts?.resolveAgentState !== false &&
-    (busyKeys.identities.size > 0 ||
-      busyKeys.roles.size > 0 ||
-      busyKeys.names.size > 0)
-      ? await agentsBusyOn(env, caller.user.id, {
-          identities: [...busyKeys.identities],
-          roles: [...busyKeys.roles],
-          names: [...busyKeys.names],
-        })
-      : EMPTY_BUSY;
-
-  const nowMs = opts?.nowMs ?? Date.now();
-  return staged.map(({ candidate, hydratedActor }) => {
-    if (!hydratedActor) return candidate;
-    const agentState = computeAgentState(candidate.item, caller.user.id, busy);
-    const updatedItem: InboxSearchItem = {
-      ...candidate.item,
-      agentState,
-      ...(candidate.item.liveBucket !== undefined
-        ? {
-            liveBucket: classifyLiveBucket(
-              { ...candidate.item, agentState },
-              nowMs,
-            ),
-          }
-        : {}),
-    };
-    return {
-      ...candidate,
-      item: updatedItem,
-    };
-  });
+  return out;
 }
 
 function applyOutsiderProjection(
@@ -1060,6 +1024,7 @@ async function gatherInboxCandidates(
   nowMs: number,
   foldersEnabled: boolean,
   outsider: boolean,
+  resolveAgentState = true,
 ): Promise<CandidateItem[]> {
   const needInbox =
     scope === "needs_you" || scope === "decisions" || scope === "all";
@@ -1202,9 +1167,10 @@ async function gatherInboxCandidates(
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
-    busyKeys.identities.size > 0 ||
-    busyKeys.roles.size > 0 ||
-    busyKeys.names.size > 0
+    resolveAgentState &&
+    (busyKeys.identities.size > 0 ||
+      busyKeys.roles.size > 0 ||
+      busyKeys.names.size > 0)
       ? agentsBusyOn(env, caller.user.id, {
           identities: [...busyKeys.identities],
           roles: [...busyKeys.roles],
@@ -1375,30 +1341,24 @@ function matchesInboxStructuralFilters(
     }
   }
 
-  // agent: (partition state vs harness; AND across dimensions, OR within each)
-  // — deferred for decided decisions until DO hydration restores actor.
-  if (!deferDecisionDo) {
-    if (filters.agent.length > 0) {
-      const states = filters.agent.filter((a) => a === "live" || a === "away");
-      const harnesses = filters.agent.filter(
-        (a) => a !== "live" && a !== "away",
-      );
-      if (
-        states.length > 0 &&
-        !states.some((s) => matchesAgentToken(item, s))
-      ) {
-        return false;
-      }
-      if (
-        harnesses.length > 0 &&
-        !harnesses.some((h) => matchesAgentToken(item, h))
-      ) {
-        return false;
-      }
+  // agent: (partition state vs harness; AND across dimensions, OR within each).
+  // Decided decisions originate from typed human user_words rows and never have
+  // an agent actor, so agent: filters can evaluate immediately before DO reads.
+  if (filters.agent.length > 0) {
+    const states = filters.agent.filter((a) => a === "live" || a === "away");
+    const harnesses = filters.agent.filter((a) => a !== "live" && a !== "away");
+    if (states.length > 0 && !states.some((s) => matchesAgentToken(item, s))) {
+      return false;
     }
-    for (const a of filters.notAgent) {
-      if (matchesAgentToken(item, a)) return false;
+    if (
+      harnesses.length > 0 &&
+      !harnesses.some((h) => matchesAgentToken(item, h))
+    ) {
+      return false;
     }
+  }
+  for (const a of filters.notAgent) {
+    if (matchesAgentToken(item, a)) return false;
   }
 
   // page: (positive OR, negative NOR)
@@ -1524,7 +1484,7 @@ export async function searchInbox(
   );
 
   // 1. Apply D1/metadata structural filters first (deferring DO-dependent
-  //    fields on decision_decided: is:changed, from:, agent:). If 0 decided
+  //    fields on decision_decided: is:changed, from:). If 0 decided
   //    decisions survive, ZERO decision DO reads occur.
   const preFiltered = candidates.filter((c) =>
     matchesInboxStructuralFilters(c, parsed, nowMs, {
@@ -1532,16 +1492,14 @@ export async function searchInbox(
     }),
   );
 
-  // 2. Hydrate surviving decision_decided candidates ONCE via exact bounded-
-  //    parallel listThread to drop withdrawn/replaced/denied asks and restore
-  //    decision.changed, actor, decidedByMe, agentState, and guest-masked text.
+  // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
+  //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
+  //    restore decision.changed, actor, decidedByMe, and guest-masked text.
   const withHydratedDecisions = await hydrateDecidedDecisions(
-    env,
     loader,
     caller,
     outsider,
     preFiltered,
-    { resolveAgentState: true, nowMs },
   );
 
   // 3. Evaluate complete structural filters now that decision DO fields are set.
@@ -1703,9 +1661,14 @@ function actorLabelOf(item: InboxSearchItem): string | null {
 
 /**
  * Pre-filters `kind=from` facet candidates by `needle` before decision DO
- * hydration so unmatched `from` queries make ZERO decision DO reads while
- * preserving decisions that could hydrate to a matching co-signer (`user_words`
- * / `artifact_asks`) or one of the caller's own bus agents/roles.
+ * hydration using ONLY D1 human participant hints (`user_words` voters/deciders
+ * and `artifact_asks` user addressees — ZERO BusHub DO reads). Because
+ * `user_words` only indexes typed human decisions (`isTyped(by)` in
+ * `user-word-projection.ts`, enforced again in `hydrateDecidedDecisions`),
+ * surviving `decision_decided` items always have a typed human `user` actor
+ * (never a linked or unlinked agent). Each candidate decision is matched
+ * strictly against its own D1 participant rows so unmatched queries and agent
+ * searches make ZERO `commentsGet` and ZERO `busView` DO reads.
  */
 async function filterFromFacetCandidates(
   env: Env,
@@ -1732,37 +1695,16 @@ async function filterFromFacetCandidates(
 
   if (uncheckedDecisions.length === 0) return kept;
 
-  const [hints, callerBus] = await Promise.all([
-    readInboxDecisionActors(
-      env,
-      caller,
-      uncheckedDecisions.map((c) => c.item.decision?.commentId ?? ""),
-      opts,
-    ),
-    busView(env, caller.user.id, { away: true, roles: true }).catch(() => null),
-  ]);
-
-  const callerAgentMatches =
-    callerBus !== null &&
-    (callerBus.agents.some((a) => {
-      const product = productOf(a.kind);
-      return (
-        a.name.toLowerCase().includes(needle) ||
-        (product?.toLowerCase().includes(needle) ?? false)
-      );
-    }) ||
-      (callerBus.roles ?? []).some((r) =>
-        r.name.toLowerCase().includes(needle),
-      ));
+  const hints = await readInboxDecisionActors(
+    env,
+    caller,
+    uncheckedDecisions.map((c) => c.item.decision?.commentId ?? ""),
+    opts,
+  );
 
   const memberFallbackMatch = "member".includes(needle);
-  const agentFallbackMatch = "a member's agent".includes(needle);
 
   for (const c of uncheckedDecisions) {
-    if (callerAgentMatches) {
-      kept.push(c);
-      continue;
-    }
     const artifactId = c.item.artifact?.id;
     const commentId = c.item.decision?.commentId;
     if (!artifactId || !commentId) continue;
@@ -1772,8 +1714,6 @@ async function filterFromFacetCandidates(
     let mayMatch = false;
     if (hint.hasUnknownUser && memberFallbackMatch) {
       mayMatch = true;
-    } else if (hint.hasAgentAddressee && agentFallbackMatch) {
-      mayMatch = true;
     } else {
       for (const u of hint.users) {
         const eff = shownEffectiveName(u);
@@ -1781,8 +1721,7 @@ async function filterFromFacetCandidates(
           !outsider && u.invited && eff === u.email
             ? u.email
             : shownName({ name: eff, email: u.email });
-        const lower = display.toLowerCase();
-        if (lower.includes(needle) || `${lower}'s agent`.includes(needle)) {
+        if (display.toLowerCase().includes(needle)) {
           mayMatch = true;
           break;
         }
@@ -1830,6 +1769,7 @@ export async function inboxFacets(
     nowMs,
     foldersEnabled,
     outsider,
+    false,
   );
   const needle = query.q.trim().toLowerCase();
 
@@ -1868,12 +1808,10 @@ export async function inboxFacets(
 
   const loader = new RequestThreadLoader(env, caller, outsider);
   const candidates = await hydrateDecidedDecisions(
-    env,
     loader,
     caller,
     outsider,
     preFiltered,
-    { resolveAgentState: false, nowMs },
   );
   const counts = new Map<string, InboxFacetItem>();
 
