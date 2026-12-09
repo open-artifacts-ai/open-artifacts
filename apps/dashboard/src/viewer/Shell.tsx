@@ -354,7 +354,11 @@ function Viewer({
     },
     [],
   );
+  const slidesRef = useRef(slides);
+  slidesRef.current = slides;
+  const presentingSlidesRef = useRef(false);
   const stopPresentation = useCallback(() => {
+    presentingSlidesRef.current = false;
     setPresentingSlides(false);
     presenterTokenRef.current = null;
     setPresenterToken(null);
@@ -362,7 +366,12 @@ function Viewer({
     setPresenterError(null);
     setSlideBlank(null);
     if (document.fullscreenElement === viewerElement.current)
-      void document.exitFullscreen?.();
+      void document.exitFullscreen?.()?.catch(() => {});
+  }, []);
+  useEffect(() => {
+    return () => {
+      presentingSlidesRef.current = false;
+    };
   }, []);
   const slideEscape = useRef<() => void>(() => {});
   slideEscape.current = () => {
@@ -374,11 +383,23 @@ function Viewer({
       return;
     }
     if (!slides) return;
+    presentingSlidesRef.current = true;
     setReadingSlides(false);
     setPresentingSlides(true);
-    viewerElement.current?.focus();
+    const viewerEl = viewerElement.current;
+    viewerEl?.focus();
     // The fixed-viewport layout remains usable when fullscreen is unavailable.
-    void viewerElement.current?.requestFullscreen?.().catch(() => {});
+    void viewerEl
+      ?.requestFullscreen?.()
+      ?.then(() => {
+        if (
+          (!slidesRef.current || !presentingSlidesRef.current) &&
+          document.fullscreenElement === viewerEl
+        ) {
+          void document.exitFullscreen?.()?.catch(() => {});
+        }
+      })
+      ?.catch(() => {});
   }, [slides, presentingSlides, stopPresentation]);
   useEffect(() => {
     if (!slides && presentingSlides) stopPresentation();

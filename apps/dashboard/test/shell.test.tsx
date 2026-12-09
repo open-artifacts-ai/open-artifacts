@@ -434,4 +434,143 @@ describe("viewer shell", () => {
       else Reflect.deleteProperty(document, "exitFullscreen");
     }
   });
+
+  it("exits fullscreen if a pending requestFullscreen resolves after slides.enabled flips off", async () => {
+    const deck = {
+      ...fixtures.artifacts.find((a) => a.id === OWNED),
+      format: "slides",
+    };
+    const versions = (fixtures.versions[OWNED] ?? []).map((v) => ({
+      ...v,
+      format: "slides",
+    }));
+    const slide = vi.fn();
+    let capturedOnSlideState: ((state: SlideState) => void) | undefined;
+    createBridge.mockImplementationOnce(((opts: {
+      iframe: HTMLIFrameElement;
+      url: string;
+      onSlideState?: (state: SlideState) => void;
+    }) => {
+      loadArtifactFrame(opts.iframe, opts.url);
+      capturedOnSlideState = opts.onSlideState;
+      return {
+        dispose,
+        requestThumbnail: vi.fn(),
+        setTheme: vi.fn(),
+        setArtifact: vi.fn(),
+        slide,
+        disableSlides: vi.fn(),
+      };
+    }) as never);
+
+    let fsEl: Element | null = null;
+    const exitFullscreen = vi.fn(async () => {
+      fsEl = null;
+    });
+    const origFsDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "fullscreenElement",
+    );
+    const origExitDesc = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "exitFullscreen",
+    );
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      get: () => fsEl,
+    });
+    Object.defineProperty(document, "exitFullscreen", {
+      configurable: true,
+      value: exitFullscreen,
+    });
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "slides.enabled": true },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () => HttpResponse.json(deck)),
+      http.get(`*/api/v1/artifacts/${OWNED}/versions`, () =>
+        HttpResponse.json(versions),
+      ),
+      http.get(
+        `*/api/v1/artifacts/${OWNED}/versions/:v/files/${SLIDES_MANIFEST_PATH}`,
+        () =>
+          HttpResponse.json({
+            schemaVersion: 1,
+            assets: [],
+            slides: [
+              { id: "s1", title: "One", text: "First", alt: [] },
+              { id: "s2", title: "Two", text: "Second", alt: [] },
+            ],
+          }),
+      ),
+    );
+
+    try {
+      mount(viewerPath(OWNED));
+      const f = await frame();
+      await waitFor(() => expect(createBridge).toHaveBeenCalledTimes(1));
+      fireEvent.load(f);
+      act(() =>
+        capturedOnSlideState?.({ index: 0, count: 2, step: 0, steps: 0 }),
+      );
+
+      const viewer = document.querySelector<HTMLElement>(".oa-viewer");
+      expect(viewer).not.toBeNull();
+      if (!viewer) return;
+
+      let resolveFs: (() => void) | undefined;
+      viewer.requestFullscreen = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFs = () => {
+              fsEl = viewer;
+              resolve();
+            };
+          }),
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Present" }));
+      await waitFor(() =>
+        expect(viewer).toHaveAttribute("data-presenting", ""),
+      );
+      expect(fsEl).toBeNull();
+      expect(resolveFs).toBeDefined();
+
+      // Flip slides.enabled off while requestFullscreen() is still pending.
+      act(() => {
+        lastClient.setQueryData<Me>(qk.me, (prev) =>
+          prev
+            ? {
+                ...prev,
+                flags: { ...prev.flags, "slides.enabled": false },
+              }
+            : prev,
+        );
+      });
+      await waitFor(() =>
+        expect(viewer).not.toHaveAttribute("data-presenting"),
+      );
+      expect(exitFullscreen).not.toHaveBeenCalled();
+
+      // Now the deferred requestFullscreen() resolves late.
+      await act(async () => {
+        resolveFs?.();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(exitFullscreen).toHaveBeenCalledOnce());
+      expect(fsEl).toBeNull();
+    } finally {
+      if (origFsDesc)
+        Object.defineProperty(document, "fullscreenElement", origFsDesc);
+      else Reflect.deleteProperty(document, "fullscreenElement");
+      if (origExitDesc)
+        Object.defineProperty(document, "exitFullscreen", origExitDesc);
+      else Reflect.deleteProperty(document, "exitFullscreen");
+    }
+  });
 });
