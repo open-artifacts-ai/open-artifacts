@@ -71,6 +71,16 @@
       // Email Sending (team invites) from the onboarded mail.open-artifacts.com;
       // EMAIL_FROM below must stay on that domain.
       "send_email": [{ "name": "EMAIL" }],
+      // Recall by meaning (#3885): Workers AI embeddings and the staging
+      // recall index (256 dimensions, cosine, six filter fields). The index
+      // must exist before a deploy binds it.
+      "ai": { "binding": "AI" },
+      "vectorize": [
+        {
+          "binding": "RECALL_INDEX",
+          "index_name": "open-artifacts-staging-recall-eg2-256"
+        }
+      ],
       "assets": {
         "binding": "ASSETS",
         "directory": "./dist-assets",
