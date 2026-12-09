@@ -136,7 +136,11 @@ for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=markdown");
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      await page
+        .getByRole("button", {
+          name: width === 390 ? /asks? for you$/ : /^Comments/,
+        })
+        .click();
 
       const card = page.locator("[data-ask]", { hasText: "Which" });
       await expect(card).toBeVisible();
