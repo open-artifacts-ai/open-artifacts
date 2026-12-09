@@ -1354,4 +1354,193 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
       parseInlineSpy.mockRestore();
     }
   });
+
+  it("supports emptying a Markdown leaf and subsequently refilling it (Hello -> '' -> Replacement) across all safe block kinds while blocking structure injection (#4143 slice 2)", () => {
+    const md = [
+      "---",
+      "title: Keep Me",
+      "---",
+      "",
+      "# Heading One",
+      "",
+      "Hello",
+      "",
+      "- List item",
+      "",
+      "> Quoted text",
+      "",
+      "| Col A | Col B |",
+      "| ----- | ----- |",
+      "| Red | Blue |",
+      "",
+      "```ts",
+      "",
+      "```",
+      "",
+    ].join("\n");
+
+    // 1. Paragraph round-trip: Hello -> "" -> Replacement
+    const pEmpty = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+        beforeText: "Hello",
+        afterText: "",
+      },
+    ]);
+    expect(pEmpty.ok).toBe(true);
+    if (!pEmpty.ok) return;
+    expect(pEmpty.content).toContain("# Heading One\n\n\n\n- List item");
+
+    const pRefill = applyMarkdownInlinePatches(pEmpty.content, [
+      {
+        locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "Replacement",
+      },
+    ]);
+    expect(pRefill.ok).toBe(true);
+    if (!pRefill.ok) return;
+    expect(pRefill.content).toContain(
+      "# Heading One\n\nReplacement\n\n- List item",
+    );
+
+    // 2. Heading round-trip: # Heading One -> #  -> # New Heading
+    const hEmpty = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 5, blockKind: "heading" },
+        beforeText: "Heading One",
+        afterText: "",
+      },
+    ]);
+    expect(hEmpty.ok).toBe(true);
+    if (!hEmpty.ok) return;
+    const hRefill = applyMarkdownInlinePatches(hEmpty.content, [
+      {
+        locator: { kind: "markdown_block", line: 5, blockKind: "heading" },
+        beforeText: "",
+        afterText: "New Heading",
+      },
+    ]);
+    expect(hRefill.ok).toBe(true);
+    if (!hRefill.ok) return;
+    expect(hRefill.content).toContain("# New Heading");
+
+    // 3. List item round-trip: - List item -> -  -> - Restored item
+    const lEmpty = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 9, blockKind: "list_item" },
+        beforeText: "List item",
+        afterText: "",
+      },
+    ]);
+    expect(lEmpty.ok).toBe(true);
+    if (!lEmpty.ok) return;
+    const lRefill = applyMarkdownInlinePatches(lEmpty.content, [
+      {
+        locator: { kind: "markdown_block", line: 9, blockKind: "list_item" },
+        beforeText: "",
+        afterText: "Restored item",
+      },
+    ]);
+    expect(lRefill.ok).toBe(true);
+    if (!lRefill.ok) return;
+    expect(lRefill.content).toContain("- Restored item");
+
+    // 4. Blockquote round-trip: > Quoted text -> >  -> > Restored quote
+    const qEmpty = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 11, blockKind: "blockquote" },
+        beforeText: "Quoted text",
+        afterText: "",
+      },
+    ]);
+    expect(qEmpty.ok).toBe(true);
+    if (!qEmpty.ok) return;
+    const qRefill = applyMarkdownInlinePatches(qEmpty.content, [
+      {
+        locator: { kind: "markdown_block", line: 11, blockKind: "blockquote" },
+        beforeText: "",
+        afterText: "Restored quote",
+      },
+    ]);
+    expect(qRefill.ok).toBe(true);
+    if (!qRefill.ok) return;
+    expect(qRefill.content).toContain("> Restored quote");
+
+    // 5. Table cell round-trip: | Red | Blue | -> |  | Blue | -> | Crimson | Blue |
+    const tEmpty = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 15, blockKind: "table_cell" },
+        beforeText: "Red",
+        afterText: "",
+      },
+    ]);
+    expect(tEmpty.ok).toBe(true);
+    if (!tEmpty.ok) return;
+    expect(tEmpty.content).toContain("|  | Blue |");
+    const tRefill = applyMarkdownInlinePatches(tEmpty.content, [
+      {
+        locator: { kind: "markdown_block", line: 15, blockKind: "table_cell" },
+        beforeText: "",
+        afterText: "Crimson",
+      },
+    ]);
+    expect(tRefill.ok).toBe(true);
+    if (!tRefill.ok) return;
+    expect(tRefill.content).toContain("| Crimson | Blue |");
+
+    // 6. Security checks: empty beforeText without line, inside code fence, on non-empty line, or with structure injection are ALL rejected.
+    const noLine = applyMarkdownInlinePatches(pEmpty.content, [
+      {
+        locator: { kind: "markdown_block", blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "Nope",
+      },
+    ]);
+    expect(noLine.ok).toBe(false);
+    if (!noLine.ok) expect(noLine.reason).toBe("empty_before_text");
+
+    const inCodeFence = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 18, blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "injected()",
+      },
+    ]);
+    expect(inCodeFence.ok).toBe(false);
+    if (!inCodeFence.ok) expect(inCodeFence.reason).toBe("forbidden_region");
+
+    const nonEmptyLine = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "Extra",
+      },
+    ]);
+    expect(nonEmptyLine.ok).toBe(false);
+    if (!nonEmptyLine.ok)
+      expect(nonEmptyLine.reason).toBe("before_text_mismatch");
+
+    for (const bad of ["# Injected", "- List", "> Quote", "**bold**", "*em*"]) {
+      const injected = applyMarkdownInlinePatches(pEmpty.content, [
+        {
+          locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
+          beforeText: "",
+          afterText: bad,
+        },
+      ]);
+      expect(injected.ok, bad).toBe(false);
+      if (!injected.ok) expect(injected.reason, bad).toBe("unsafe_markup");
+    }
+
+    // Emptying a Setext heading line above `---` must remain rejected.
+    const setext = applyMarkdownInlinePatches("Title\n---\n", [
+      {
+        locator: { kind: "markdown_block", line: 1, blockKind: "heading" },
+        beforeText: "Title",
+        afterText: "",
+      },
+    ]);
+    expect(setext.ok).toBe(false);
+  });
 });

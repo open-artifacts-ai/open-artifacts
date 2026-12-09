@@ -514,6 +514,21 @@ export const ArtifactToShellSchema = z.union([
     type: z.literal("inlineEdit.error"),
     code: z.enum(["text_too_long"]),
     message: z.string().min(1).max(300),
+    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).optional(),
+  }),
+  /** #4143: clears a per-leaf frame-side validation error when the leaf reverts cleanly without emitting a patch. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.errorCleared"),
+    leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars),
+  }),
+  /** #4143: immediate zero-debounce signal when the user starts editing a leaf inside the frame. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.dirty"),
+    dirty: z.boolean(),
   }),
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;

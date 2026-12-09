@@ -500,6 +500,7 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       oa: 1,
       type: "inlineEdit.error",
       code: "text_too_long",
+      leafId: expect.any(String),
     });
 
     // Flushing while still oversized keeps dirty state and reports hasError: true.
@@ -584,5 +585,88 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
         afterText: "Replacement",
       },
     ]);
+  });
+
+  it("emits immediate zero-debounce inlineEdit.dirty on the very first input keystroke before the 180ms patch timer", async () => {
+    document.body.innerHTML = `<p data-oa-id="body-p">Initial</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.textContent = "Initial!";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushMicrotasks();
+
+    // Zero timer advancement: dirty signal is emitted immediately while patch is still debounced.
+    const dirtyMsgs = inlineMsgs().filter((m) => m.type === "inlineEdit.dirty");
+    expect(dirtyMsgs).toHaveLength(1);
+    expect(dirtyMsgs[0]).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.dirty",
+      dirty: true,
+    });
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.patch")).toEqual(
+      [],
+    );
+
+    // After 180ms, patch arrives with a non-optional leafId.
+    vi.advanceTimersByTime(180);
+    await flushMicrotasks();
+    const patchMsgs = inlineMsgs().filter((m) => m.type === "inlineEdit.patch");
+    expect(patchMsgs).toHaveLength(1);
+    if (patchMsgs[0]?.type === "inlineEdit.patch") {
+      expect(patchMsgs[0].patches[0]?.leafId).toBeTruthy();
+    }
+  });
+
+  it("emits per-leaf inlineEdit.error and inlineEdit.errorCleared when an oversized leaf reverts without blocking other leaves", async () => {
+    document.body.innerHTML = `
+      <p data-oa-id="leaf-a">Alpha</p>
+      <p data-oa-id="leaf-b">Beta</p>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const a = document.querySelector('[data-oa-id="leaf-a"]') as HTMLElement;
+    const b = document.querySelector('[data-oa-id="leaf-b"]') as HTMLElement;
+
+    a.textContent = "x".repeat(32_769);
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const errA = inlineMsgs().find((m) => m.type === "inlineEdit.error");
+    expect(errA?.type).toBe("inlineEdit.error");
+    const leafAId =
+      errA && errA.type === "inlineEdit.error" ? errA.leafId : undefined;
+    expect(leafAId).toBeTruthy();
+
+    // Edit Leaf B while Leaf A is still oversized -> Leaf B emits its patch with a distinct leafId.
+    b.textContent = "Beta updated";
+    b.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const patchB = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchB?.type).toBe("inlineEdit.patch");
+    if (patchB?.type === "inlineEdit.patch") {
+      expect(patchB.patches[0]?.leafId).toBeTruthy();
+      expect(patchB.patches[0]?.leafId).not.toBe(leafAId);
+    }
+
+    // Reverting Leaf A back to its original text clears its per-leaf error cleanly.
+    a.textContent = "Alpha";
+    a.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(200);
+    await flushMicrotasks();
+
+    const cleared = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.errorCleared",
+    );
+    expect(cleared).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.errorCleared",
+      leafId: leafAId,
+    });
   });
 });

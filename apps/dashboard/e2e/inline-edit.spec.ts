@@ -15,12 +15,29 @@ const MOCK_HTML = "/tmp/mock-4143-inline-edit.html";
 const RUNTIME_DIST = path.join(process.cwd(), "../../packages/runtime/dist");
 const RENDER_DIST = path.join(process.cwd(), "../../packages/render/dist");
 
-const RUNTIME_MANIFEST = JSON.parse(
-  readFileSync(path.join(RUNTIME_DIST, "runtime.manifest.json"), "utf8"),
-) as Record<string, { file: string }>;
-const RENDER_MANIFEST = JSON.parse(
-  readFileSync(path.join(RENDER_DIST, "manifest.json"), "utf8"),
-) as Record<string, { file: string; css?: string[] }>;
+let cachedRuntimeManifest: Record<string, { file: string }> | null = null;
+let cachedRenderManifest: Record<
+  string,
+  { file: string; css?: string[] }
+> | null = null;
+
+function getRuntimeManifest(): Record<string, { file: string }> {
+  if (!cachedRuntimeManifest) {
+    cachedRuntimeManifest = JSON.parse(
+      readFileSync(path.join(RUNTIME_DIST, "runtime.manifest.json"), "utf8"),
+    ) as Record<string, { file: string }>;
+  }
+  return cachedRuntimeManifest;
+}
+
+function getRenderManifest(): Record<string, { file: string; css?: string[] }> {
+  if (!cachedRenderManifest) {
+    cachedRenderManifest = JSON.parse(
+      readFileSync(path.join(RENDER_DIST, "manifest.json"), "utf8"),
+    ) as Record<string, { file: string; css?: string[] }>;
+  }
+  return cachedRenderManifest;
+}
 
 const SAMPLE_HTML = `<!doctype html>
 <html lang="en">
@@ -103,7 +120,7 @@ export const flag = "artifacts.inline_edit";
 `;
 
 function renderMarkdownShellHtml(appOrigin: string): string {
-  const entry = RENDER_MANIFEST["src/index.ts"];
+  const entry = getRenderManifest()["src/index.ts"];
   const css = (entry?.css ?? [])
     .map((f) => `<link rel="stylesheet" href="/_oa/${f}">`)
     .join("");
@@ -167,7 +184,7 @@ async function wireContentAndInlineEditApi(
     const u = new URL(r.request().url());
     if (u.pathname.startsWith("/_oa/")) {
       const name = u.pathname.endsWith("/runtime.js")
-        ? (RUNTIME_MANIFEST["src/index.ts"]?.file ?? "")
+        ? (getRuntimeManifest()["src/index.ts"]?.file ?? "")
         : u.pathname.slice("/_oa/".length);
       const rtPath = path.join(RUNTIME_DIST, name);
       const rdPath = path.join(RENDER_DIST, name);

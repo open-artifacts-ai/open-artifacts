@@ -485,6 +485,8 @@ export function createInlineEdit(
   const leaves = new Map<HTMLElement, LeafState>();
   const protectedEls = new Set<Element>();
   const dirty = new Set<HTMLElement>();
+  const oversizedLeaves = new Set<HTMLElement>();
+  let dirtySignaled = false;
   let localTimer: ReturnType<typeof setTimeout> | undefined;
   let adoptedSheet: CSSStyleSheet | null = null;
   let fallbackStyle: HTMLStyleElement | null = null;
@@ -663,21 +665,40 @@ export function createInlineEdit(
   const formatLimit = (n: number): string =>
     String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
+  const markDirty = (target: HTMLElement) => {
+    dirty.add(target);
+    if (!dirtySignaled) {
+      dirtySignaled = true;
+      bridge.send({ oa: 1, type: "inlineEdit.dirty", dirty: true });
+    }
+  };
+
   const emitDirty = (): boolean => {
     clearTimeout(localTimer);
     localTimer = undefined;
-    if (dirty.size === 0) return false;
-    const patches: BridgeInlineEditPatch[] = [];
-    let oversized = false;
+    if (dirty.size === 0) {
+      if (dirtySignaled && oversizedLeaves.size === 0) {
+        dirtySignaled = false;
+        bridge.send({ oa: 1, type: "inlineEdit.dirty", dirty: false });
+      }
+      return oversizedLeaves.size > 0;
+    }
+    const patches: Array<BridgeInlineEditPatch & { leafId: string }> = [];
+    const oversizedNow: LeafState[] = [];
+    const clearedLeafIds: string[] = [];
     for (const el of Array.from(dirty)) {
       const state = leaves.get(el);
       if (!state) {
         dirty.delete(el);
+        oversizedLeaves.delete(el);
         continue;
       }
       const afterText = normalizeLeafPlainText(el, state.singleLine);
       if (afterText === state.lastSentText) {
         dirty.delete(el);
+        if (oversizedLeaves.delete(el)) {
+          clearedLeafIds.push(state.leafId);
+        }
         continue;
       }
       if (
@@ -686,34 +707,79 @@ export function createInlineEdit(
       ) {
         // Keep dirty state intact and do NOT advance lastSentText so an
         // oversized paste/edit is never silently dropped or treated as saved.
-        oversized = true;
+        oversizedLeaves.add(el);
+        oversizedNow.push(state);
         continue;
       }
       if (state.lastSentText === undefined || state.lastSentText === null) {
         dirty.delete(el);
+        oversizedLeaves.delete(el);
         continue;
+      }
+      oversizedLeaves.delete(el);
+      let patchLocator: InlineEditLocator = state.locator;
+      if (
+        format === "markdown" &&
+        state.locator.kind === "markdown_block" &&
+        state.locator.blockKind === "table_cell" &&
+        state.lastSentText === "" &&
+        state.locator.line !== undefined
+      ) {
+        // Disambiguate which empty table cell on this row is being refilled.
+        let emptyCount = 0;
+        let occ = 0;
+        for (const [otherEl, otherState] of leaves) {
+          if (
+            otherState.locator.kind === "markdown_block" &&
+            otherState.locator.line === state.locator.line &&
+            otherState.locator.blockKind === "table_cell" &&
+            otherState.lastSentText === ""
+          ) {
+            if (otherEl === el) occ = emptyCount;
+            emptyCount++;
+          }
+        }
+        patchLocator =
+          emptyCount > 1
+            ? { ...state.locator, occurrence: occ }
+            : {
+                kind: "markdown_block",
+                line: state.locator.line,
+                blockKind: "table_cell",
+              };
       }
       patches.push({
         leafId: state.leafId,
-        locator: state.locator,
+        locator: patchLocator,
         beforeText: state.lastSentText,
         afterText,
       });
       state.lastSentText = afterText;
       dirty.delete(el);
     }
+    for (const leafId of clearedLeafIds) {
+      bridge.send({ oa: 1, type: "inlineEdit.errorCleared", leafId });
+    }
     if (patches.length > 0) {
       bridge.send({ oa: 1, type: "inlineEdit.patch", patches });
     }
-    if (oversized) {
+    for (const state of oversizedNow) {
       bridge.send({
         oa: 1,
         type: "inlineEdit.error",
         code: "text_too_long",
+        leafId: state.leafId,
         message: `Edited text exceeds the ${formatLimit(INLINE_EDIT_LIMITS.maxPatchTextChars)}-character limit. Shorten it to save.`,
       });
     }
-    return oversized;
+    const hasOversized = oversizedLeaves.size > 0;
+    if (dirty.size === 0 && !hasOversized) {
+      if (dirtySignaled && patches.length === 0) {
+        bridge.send({ oa: 1, type: "inlineEdit.dirty", dirty: false });
+      }
+      dirtySignaled = false;
+    }
+    return hasOversized;
   };
 
   const scheduleEmit = () => {
@@ -725,7 +791,7 @@ export function createInlineEdit(
     if (!active) return;
     const target = e.currentTarget as HTMLElement | null;
     if (!target || !leaves.has(target)) return;
-    dirty.add(target);
+    markDirty(target);
     scheduleEmit();
   };
 
@@ -771,7 +837,7 @@ export function createInlineEdit(
     } finally {
       internalDomWrite = false;
     }
-    dirty.add(target);
+    markDirty(target);
     scheduleEmit();
   };
 
@@ -807,7 +873,7 @@ export function createInlineEdit(
         } finally {
           internalDomWrite = false;
         }
-        dirty.add(target);
+        markDirty(target);
         scheduleEmit();
       }
     }
@@ -853,6 +919,8 @@ export function createInlineEdit(
     clearTimeout(localTimer);
     localTimer = undefined;
     dirty.clear();
+    oversizedLeaves.clear();
+    dirtySignaled = false;
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     internalDomWrite = true;
     try {
@@ -898,6 +966,8 @@ export function createInlineEdit(
   const activate = () => {
     if (disposed || active || !document.body) return;
     active = true;
+    oversizedLeaves.clear();
+    dirtySignaled = false;
     internalDomWrite = true;
     try {
       applyStyles();

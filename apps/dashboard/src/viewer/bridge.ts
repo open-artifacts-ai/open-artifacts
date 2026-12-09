@@ -100,7 +100,11 @@ export interface BridgeOptions {
   /** Inline edit flush acknowledgement from the frame (#4143). */
   onInlineEditFlushed?: (requestId: string, hasError?: boolean) => void;
   /** Frame-side inline edit validation error (e.g. text > 32,768 chars) (#4143). */
-  onInlineEditError?: (code: string, message: string) => void;
+  onInlineEditError?: (code: string, message: string, leafId?: string) => void;
+  /** Clears a per-leaf frame-side validation error when the leaf reverts cleanly (#4143). */
+  onInlineEditErrorCleared?: (leafId: string) => void;
+  /** Immediate zero-debounce dirty signal from the frame on first edit keystroke (#4143). */
+  onInlineEditDirty?: (dirty: boolean) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -914,7 +918,19 @@ export function createBridge(opts: BridgeOptions) {
           opts.onInlineEditFlushed?.(m.requestId, m.hasError);
         break;
       case "inlineEdit.error":
-        if (isInlineEditable()) opts.onInlineEditError?.(m.code, m.message);
+        if (isInlineEditable()) {
+          if (m.leafId !== undefined) {
+            opts.onInlineEditError?.(m.code, m.message, m.leafId);
+          } else {
+            opts.onInlineEditError?.(m.code, m.message);
+          }
+        }
+        break;
+      case "inlineEdit.errorCleared":
+        if (isInlineEditable()) opts.onInlineEditErrorCleared?.(m.leafId);
+        break;
+      case "inlineEdit.dirty":
+        if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
         break;
     }
   };
@@ -1108,9 +1124,22 @@ export function createBridge(opts: BridgeOptions) {
     },
     /** #4143: ask the sandboxed frame to flush any currently dirty edited leaf immediately. */
     flushInlineEdit(requestId: string): boolean {
-      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return false;
-      reply({ oa: 1, type: "inlineEdit.flush", requestId });
-      return true;
+      if (
+        disposed ||
+        frameProtocol < PROTOCOL_INLINE_EDIT ||
+        !iframe.contentWindow
+      ) {
+        return false;
+      }
+      try {
+        iframe.contentWindow.postMessage(
+          { oa: 1, type: "inlineEdit.flush", requestId },
+          "*",
+        );
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

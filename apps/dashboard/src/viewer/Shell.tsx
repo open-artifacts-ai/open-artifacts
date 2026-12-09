@@ -1356,8 +1356,11 @@ function Viewer({
         inlineEditRef.current.onFrameState(a, count),
       onInlineEditFlushed: (reqId, hasError) =>
         inlineEditRef.current.onFrameFlushed(reqId, hasError),
-      onInlineEditError: (code, msg) =>
-        inlineEditRef.current.onFrameError(code, msg),
+      onInlineEditError: (code, msg, leafId) =>
+        inlineEditRef.current.onFrameError(code, msg, leafId),
+      onInlineEditErrorCleared: (leafId) =>
+        inlineEditRef.current.onFrameErrorCleared(leafId),
+      onInlineEditDirty: (dirty) => inlineEditRef.current.onFrameDirty(dirty),
       onHello: () => {
         onHello();
         cmtRef.current.resync();
