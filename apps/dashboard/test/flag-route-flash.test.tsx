@@ -6,7 +6,8 @@ import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it } from "vitest";
-import { installHarness, mount, seen, server } from "./harness";
+import { qk } from "../src/api/queries";
+import { calls, installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
@@ -80,6 +81,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     const me = deferMe(() =>
       HttpResponse.json(meWithFlags({ "folders.enabled": true })),
     );
+    const gets = calls("GET");
     const watcher = watchForNotFound();
     try {
       mount("/f/FldQ4Launch00001");
@@ -88,31 +90,82 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
       // While /me is pending: no 404 flash and zero folder API calls.
       expect(screen.queryByText(/page not found/i)).toBeNull();
       expect(watcher.saw()).toBe(false);
-      expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+      expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
 
       me.release();
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
       expect(watcher.saw()).toBe(false);
+      expect(gets.some((c) => c.path.includes("/folders"))).toBe(true);
     } finally {
       watcher.disconnect();
     }
+  });
+
+  it("/f/:folderId fails closed to Page not found when a /me refetch returns 500", async () => {
+    server.use(
+      ...createHandlers({
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    let requestCount = 0;
+    let markRefetchStarted!: () => void;
+    const refetchStarted = new Promise<void>((resolve) => {
+      markRefetchStarted = resolve;
+    });
+    let releaseRefetch!: () => void;
+    const refetchGate = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    server.use(
+      http.get(`*${R.me}`, async () => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return HttpResponse.json(meWithFlags({ "folders.enabled": true }));
+        }
+        markRefetchStarted();
+        await refetchGate;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Boom" } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    mount("/f/FldQ4Launch00001");
+    lastClient.setDefaultOptions({ queries: { retry: false } });
+
+    await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+    // Start a /me refetch; while in flight with cached data, FolderView stays visible.
+    const refetch = lastClient.refetchQueries({ queryKey: qk.me });
+    await refetchStarted;
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/page not found/i)).toBeNull();
+
+    // Once the refetch settles in 500, the flag-gated route must fail closed.
+    releaseRefetch();
+    await refetch;
+    await screen.findByRole("heading", { level: 1, name: "Page not found" });
   });
 
   it("/f/:folderId stays empty while loading and fails closed to Page not found when folders.enabled is false", async () => {
     const me = deferMe(() =>
       HttpResponse.json(meWithFlags({ "folders.enabled": false })),
     );
+    const gets = calls("GET");
     mount("/f/FldQ4Launch00001");
     await me.requested;
 
     expect(screen.queryByText(/page not found/i)).toBeNull();
-    expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+    expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
 
     me.release();
 
     await screen.findByRole("heading", { level: 1, name: "Page not found" });
-    expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+    expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
   });
 
   it("/decisions waits for /me and renders DecisionsPage without flashing Page not found", async () => {

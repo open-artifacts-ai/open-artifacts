@@ -171,4 +171,64 @@ describe("useFlagState (#4189)", () => {
     });
     expect(result.current).toBe(false);
   });
+
+  it("stays true during in-flight /me refetch and transient retry, then fails closed on settled 500", async () => {
+    let attempt = 0;
+    let markRetryStarted!: () => void;
+    const retryStarted = new Promise<void>((resolve) => {
+      markRetryStarted = resolve;
+    });
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
+    });
+
+    server.use(
+      http.get(`*${R.me}`, async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          });
+        }
+        if (attempt === 2) {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Transient failure" } },
+            { status: 500 },
+          );
+        }
+        markRetryStarted();
+        await retryGate;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Persistent failure" } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    const customWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: customWrapper,
+    });
+    await waitFor(() => expect(result.current).toBe(true));
+
+    // Trigger refetch: attempt 2 fails with 500, attempt 3 hangs while retrying.
+    const refetchPromise = client.refetchQueries({ queryKey: qk.me });
+    await retryStarted;
+
+    // While retry is in flight (error not yet settled), cached flag remains true.
+    expect(result.current).toBe(true);
+
+    // Let retry settle in error -> must fail closed even though q.data is retained.
+    releaseRetry();
+    await refetchPromise;
+    await waitFor(() => expect(result.current).toBe(false));
+  });
 });
