@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.392.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.0...v0.392.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **comments:** remove stale in-thread working indicator until harness hooks land ([#4181](https://github.com/open-artifacts-ai/open-artifacts/issues/4181)) ([ba510bc](https://github.com/open-artifacts-ai/open-artifacts/commit/ba510bc76b14c4b824f3177d2545938f65e16402))
+
 ## [0.392.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.391.0...v0.392.0) (2026-12-09)
 
 
