@@ -35,11 +35,13 @@ import {
   signContent,
 } from "../content/signing.js";
 import { cappedJson, jsonBody, readCapped } from "../http/body.js";
-import { ApiError, contentOrigin } from "../http/errors.js";
+import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import {
   applyInlineEdit,
+  assertInlineEditEligible,
   authorizeInlineEdit,
+  connectInlineEditRoom,
   readPresenterNotes,
 } from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
@@ -560,6 +562,34 @@ export function mountArtifacts(app: AppType): void {
     );
     const result = await applyInlineEdit(c.env, proof, user, body, execCtx(c));
     return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4143 Slice 3: real-time multi-editor sync & live presence WebSocket room
+  // behind Quonfig `artifacts.inline_edit` (interactive Owner/Editor only).
+  app.get(`${ARTIFACT}/inline-edit/ws`, async (c) => {
+    const origin = c.req.header("origin");
+    if (origin !== undefined && origin !== appOrigin(c.env)) {
+      throw new ApiError("csrf", "Cross-site request");
+    }
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    assertInlineEditEligible(proof);
+    if (c.req.header("upgrade")?.toLowerCase() !== "websocket") {
+      return c.text("Expected WebSocket upgrade", 426);
+    }
+    const authzAt = c.get("authzAt");
+    if (authzAt === undefined) {
+      throw new Error("authzAt not stamped (enforcePolicy)");
+    }
+    return connectInlineEditRoom(c.env, proof, user, authzAt);
   });
 
   // #1100, #4142: agent edits and tracked suggestions to a doc, through its room (the REST twin of edit_doc).

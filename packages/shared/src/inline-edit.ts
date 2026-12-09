@@ -176,6 +176,57 @@ export type InlineEditMarkdownBlockLocator = z.infer<
 >;
 export type InlineEditLocator = z.infer<typeof InlineEditLocatorSchema>;
 
+/**
+ * Canonical deterministic key for an `InlineEditLocator`.
+ * Independent of per-iframe counters or activation history so multiple editors
+ * always resolve and coalesce the exact same block.
+ */
+export function inlineEditLocatorKey(locator: InlineEditLocator): string {
+  switch (locator.kind) {
+    case "oa_id":
+      return `oa_id:${locator.oaId}:${locator.occurrence ?? 0}`;
+    case "element_path":
+      return `element_path:${locator.path.replace(/\s*>\s*/g, " > ")}:${locator.occurrence ?? 0}`;
+    case "markdown_block":
+      return `markdown_block:${locator.line ?? ""}:${locator.blockKind ?? ""}:${locator.occurrence ?? 0}`;
+  }
+}
+
+/**
+ * Canonical key for keying dirty leaves in `InlineEditRoom` and client live-leaf caches.
+ * Uses `inlineEditLocatorKey(locator)` directly for unambiguous locators (`oa_id`,
+ * `element_path`, and line-addressed non-table-cell `markdown_block`) so two editors
+ * never collide or duplicate even with different iframe-local `leafId`s.
+ * For `table_cell` with a `leafId`, keys by stable row (`line`) + `leafId` WITHOUT
+ * mutable `occurrence` so refilling an empty cell never creates two keys for the same
+ * cell when its occurrence index shifts.
+ * For line-less `markdown_block` with a `leafId`, appends `leafId` so distinct blocks
+ * without line numbers never collide.
+ */
+export function inlineEditRoomLeafKey(
+  locator: InlineEditLocator,
+  leafId?: string,
+): string {
+  if (
+    locator.kind === "markdown_block" &&
+    locator.blockKind === "table_cell" &&
+    leafId &&
+    leafId.length > 0
+  ) {
+    return `markdown_block:${locator.line ?? ""}:table_cell:${leafId}`;
+  }
+  const base = inlineEditLocatorKey(locator);
+  if (
+    locator.kind === "markdown_block" &&
+    locator.line === undefined &&
+    leafId &&
+    leafId.length > 0
+  ) {
+    return `${base}:${leafId}`;
+  }
+  return base;
+}
+
 /** One atomic surgical leaf-text patch. */
 export const InlineEditPatchSchema = z.strictObject({
   locator: InlineEditLocatorSchema,
@@ -256,3 +307,200 @@ export interface InlineEditPatchSuccess {
 export type InlineEditPatchOutcome =
   | InlineEditPatchSuccess
   | InlineEditPatchFailure;
+
+// ------------------------------------------------------------------ Slice 3: Live Multi-Editor Sync & Presence
+
+/** Limits for the real-time inline-edit WebSocket room (#4143 Slice 3). */
+export const INLINE_EDIT_ROOM_LIMITS = {
+  /** Max concurrent editor sockets in a single artifact's inline-edit room. */
+  maxEditorsPerRoom: 25,
+  /** Max concurrent inline-edit sockets per signed-in user in one room. */
+  maxSocketsPerEditor: 5,
+  /** Sliding 1-second message rate limit per connected socket. */
+  maxMessagesPerSec: 30,
+  /** Max raw WebSocket frame size (bytes) accepted before JSON parsing. */
+  maxWsFrameBytes: 96 * 1024,
+  /** Max distinct dirty live leaves held in room memory/KV before flushing. */
+  maxLiveLeaves: 500,
+  /** Coalesced persistence pause delay (ms) after the last live patch. */
+  flushDebounceMs: 1_200,
+} as const;
+
+/** Collaborator accent colors (first matches Design of Record `--oa-collab: #0d9488`). */
+export const INLINE_EDIT_COLLAB_COLORS = [
+  "#0d9488",
+  "#7c3aed",
+  "#d97706",
+  "#db2777",
+  "#059669",
+  "#2563eb",
+  "#dc2626",
+  "#0891b2",
+] as const;
+
+const leafIdSchema = z
+  .string()
+  .min(1)
+  .max(INLINE_EDIT_LIMITS.maxPathChars + 64);
+const editorKeySchema = z.string().min(1).max(64);
+const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
+/** Live presence snapshot for one connected editor in an InlineEditRoom. */
+export const InlineEditEditorPresenceSchema = z.strictObject({
+  editorKey: editorKeySchema,
+  userId: z.string().min(1).max(64),
+  displayName: z.string().min(1).max(80),
+  initials: z.string().min(1).max(4),
+  color: hexColorSchema,
+  focusedLeafId: leafIdSchema.nullable(),
+  focusedLocator: InlineEditLocatorSchema.nullable().optional(),
+});
+export type InlineEditEditorPresence = z.infer<
+  typeof InlineEditEditorPresenceSchema
+>;
+
+/** One remote collaborator focus cue sent into the sandboxed iframe. */
+export const InlineEditRemoteFocusEntrySchema = z.strictObject({
+  editorKey: editorKeySchema,
+  displayName: z.string().min(1).max(80),
+  color: hexColorSchema,
+  leafId: leafIdSchema,
+  locator: InlineEditLocatorSchema.nullable().optional(),
+});
+export type InlineEditRemoteFocusEntry = z.infer<
+  typeof InlineEditRemoteFocusEntrySchema
+>;
+
+/** In-flight live leaf override tracked by InlineEditRoom for late joiners & coalesced saves. */
+export const InlineEditLiveLeafSchema = z.strictObject({
+  leafId: leafIdSchema,
+  locator: InlineEditLocatorSchema,
+  baseText: patchTextSchema,
+  text: patchTextSchema,
+  updatedBy: editorKeySchema,
+});
+export type InlineEditLiveLeaf = z.infer<typeof InlineEditLiveLeafSchema>;
+
+/** Typed client -> server WebSocket messages for `GET /api/v1/artifacts/:id/inline-edit/ws`. */
+export const InlineEditClientMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("focus"),
+    leafId: leafIdSchema.nullable(),
+    locator: InlineEditLocatorSchema.nullable().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("patch"),
+    leafId: leafIdSchema,
+    locator: InlineEditLocatorSchema,
+    beforeText: patchTextSchema,
+    afterText: patchTextSchema,
+    clientSeq: z.number().int().min(0).max(1_000_000_000),
+  }),
+  z.strictObject({
+    type: z.literal("flush"),
+    requestId: z.string().min(1).max(64).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("ping"),
+  }),
+]);
+export type InlineEditClientMessage = z.infer<
+  typeof InlineEditClientMessageSchema
+>;
+
+/** Typed server -> client WebSocket messages from `InlineEditRoom`. */
+export const InlineEditServerMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("hello"),
+    editorKey: editorKeySchema,
+    baseVersion: z.number().int().min(1),
+    editSessionId: InlineEditSessionIdSchema,
+    editors: z
+      .array(InlineEditEditorPresenceSchema)
+      .max(INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom),
+    liveLeaves: z
+      .array(InlineEditLiveLeafSchema)
+      .max(INLINE_EDIT_ROOM_LIMITS.maxLiveLeaves),
+  }),
+  z.strictObject({
+    type: z.literal("presence"),
+    editors: z
+      .array(InlineEditEditorPresenceSchema)
+      .max(INLINE_EDIT_ROOM_LIMITS.maxEditorsPerRoom),
+  }),
+  z.strictObject({
+    type: z.literal("focus"),
+    editorKey: editorKeySchema,
+    userId: z.string().min(1).max(64),
+    displayName: z.string().min(1).max(80),
+    initials: z.string().min(1).max(4),
+    color: hexColorSchema,
+    leafId: leafIdSchema.nullable(),
+    locator: InlineEditLocatorSchema.nullable().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("patch"),
+    editorKey: editorKeySchema,
+    userId: z.string().min(1).max(64),
+    leafId: leafIdSchema,
+    locator: InlineEditLocatorSchema,
+    beforeText: patchTextSchema,
+    afterText: patchTextSchema,
+    clientSeq: z.number().int().min(0).max(1_000_000_000),
+  }),
+  z.strictObject({
+    type: z.literal("saved"),
+    version: z.number().int().min(1),
+    previousVersion: z.number().int().min(1),
+    coalesced: z.boolean(),
+    contentHash: z.string().min(1),
+    editSessionId: InlineEditSessionIdSchema,
+    /** Per-editor clientSeq values actually persisted in this batch (keyed by editorKey). */
+    ackedSeqs: z
+      .record(
+        editorKeySchema,
+        z.array(z.number().int().min(0).max(1_000_000_000)),
+      )
+      .optional(),
+    /** Last persisted text per canonical room leaf key (`inlineEditRoomLeafKey`) in this batch. */
+    persistedLeaves: z
+      .record(
+        z
+          .string()
+          .min(1)
+          .max(INLINE_EDIT_LIMITS.maxPathChars + 256),
+        patchTextSchema,
+      )
+      .optional(),
+    /** True when additional dirty leaves remain queued in the room after this chunk saved. */
+    hasMoreDirty: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("reset"),
+    baseVersion: z.number().int().min(1),
+    editSessionId: InlineEditSessionIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("conflict"),
+    currentVersion: z.number().int().min(1),
+    message: z.string().min(1).max(300),
+  }),
+  z.strictObject({
+    type: z.literal("flushed"),
+    requestId: z.string().min(1).max(64),
+    ok: z.boolean(),
+    version: z.number().int().min(1).optional(),
+    error: z.string().max(300).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("error"),
+    code: z.string().min(1).max(64),
+    message: z.string().min(1).max(300),
+  }),
+  z.strictObject({
+    type: z.literal("pong"),
+  }),
+]);
+export type InlineEditServerMessage = z.infer<
+  typeof InlineEditServerMessageSchema
+>;

@@ -797,4 +797,291 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       },
     ]);
   });
+
+  it("emits inlineEdit.focus on leaf focus/blur, applies remotePatch cleanly without clobbering active typing, and renders remoteFocus cues (#4143 slice 3)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Original Heading</h1>
+        <p data-oa-id="p1">Original Paragraph</p>
+      </main>
+    `;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p = document.querySelector("p") as HTMLElement;
+
+    // 1. Focus & blur emit lightweight inlineEdit.focus messages.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOn = inlineMsgs().find(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+        m.type === "inlineEdit.focus" && m.leafId !== null,
+    );
+    expect(focusOn).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "h1" },
+    });
+
+    h1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+    const focusOff = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus",
+      )
+      .at(-1);
+    expect(focusOff).toMatchObject({
+      type: "inlineEdit.focus",
+      leafId: null,
+    });
+
+    // 2. Remote patch on unfocused leaf updates text & lastSentText cleanly without emitting a local patch.
+    const patchCountBefore = inlineMsgs().filter(
+      (m) => m.type === "inlineEdit.patch",
+    ).length;
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-1",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Remote Updated Paragraph",
+      editorKey: "ed-alex",
+    });
+    expect(p.textContent).toBe("Remote Updated Paragraph");
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+    expect(
+      inlineMsgs().filter((m) => m.type === "inlineEdit.patch").length,
+    ).toBe(patchCountBefore);
+
+    // Subsequent local edit on p uses "Remote Updated Paragraph" as beforeText!
+    p.textContent = "Remote Updated Paragraph + Local";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.flush",
+      requestId: "req-after-remote",
+    });
+    const afterRemotePatch = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+          m.type === "inlineEdit.patch",
+      )
+      .at(-1);
+    expect(afterRemotePatch?.patches[0]).toMatchObject({
+      beforeText: "Remote Updated Paragraph",
+      afterText: "Remote Updated Paragraph + Local",
+    });
+
+    // 3. Remote patch does NOT clobber actively-focused local typing while dirty.
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    h1.textContent = "Typing locally...";
+    h1.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "leaf-0",
+      locator: { kind: "oa_id", oaId: "h1" },
+      afterText: "Remote Clobber Attempt",
+      editorKey: "ed-alex",
+    });
+    expect(h1.textContent).toBe("Typing locally...");
+
+    // 4. Remote focus renders collaborator outline attribute & Shadow DOM name pill, and clears on deactivate.
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-alex",
+          displayName: "Alex Rivera",
+          color: "#0d9488",
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p.getAttribute("data-oa-inline-remote-focus")).toBe("ed-alex");
+    const overlay = document.querySelector("[data-oa-inline-edit-overlay]");
+    const tag = overlay?.shadowRoot?.querySelector(".remote-tag");
+    expect(tag?.textContent).toBe("Alex Rivera · editing");
+
+    // Clearing remote focus removes both attribute and pill.
+    await sendShell({ type: "inlineEdit.remoteFocus", editors: [] });
+    expect(p.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+    expect(overlay?.shadowRoot?.querySelector(".remote-tag")).toBeNull();
+
+    // Untrusted origin remotePatch/remoteFocus are ignored.
+    await sendShell(
+      {
+        type: "inlineEdit.remotePatch",
+        leafId: "leaf-1",
+        locator: { kind: "oa_id", oaId: "p1" },
+        afterText: "Evil Untrusted",
+      },
+      "https://evil.example.com",
+    );
+    expect(p.textContent).toBe("Remote Updated Paragraph + Local");
+  });
+
+  it("assigns deterministic canonical leafIds across re-activations and matches remote edits/focus by canonical locator even when leafId is mismatched (Codex v1 #2)", async () => {
+    document.body.innerHTML = `
+      <main>
+        <h1 data-oa-id="h1">Heading One</h1>
+        <p data-oa-id="p1">Paragraph One</p>
+      </main>
+    `;
+    await bootRuntime("html");
+
+    // Activate -> deactivate -> re-activate (simulating different activation history).
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    const h1 = document.querySelector("h1") as HTMLElement;
+    const p1 = document.querySelector("p") as HTMLElement;
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const firstLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(firstLeafId).toBe("oa_id:h1:0");
+
+    await sendShell({ type: "inlineEdit.mode", active: false });
+    await sendShell({ type: "inlineEdit.mode", active: true });
+    h1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    const secondLeafId = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .at(-1)?.leafId;
+    expect(secondLeafId).toBe(firstLeafId);
+
+    // Send a remote patch whose leafId collides with h1 ("oa_id:h1:0") while
+    // its locator targets p1 -> MUST update p1 and leave h1 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "p1" },
+      afterText: "Updated Via Locator",
+      editorKey: "ed-peer",
+    });
+    expect(p1.textContent).toBe("Updated Via Locator");
+    expect(h1.textContent).toBe("Heading One");
+
+    // Send remote focus whose leafId collides with h1 while its locator targets p1 ->
+    // MUST highlight p1 and NOT h1!
+    await sendShell({
+      type: "inlineEdit.remoteFocus",
+      editors: [
+        {
+          editorKey: "ed-peer",
+          displayName: "Peer Editor",
+          color: "#0d9488",
+          leafId: "oa_id:h1:0",
+          locator: { kind: "oa_id", oaId: "p1" },
+        },
+      ],
+    });
+    expect(p1.getAttribute("data-oa-inline-remote-focus")).toBe("ed-peer");
+    expect(h1.hasAttribute("data-oa-inline-remote-focus")).toBe(false);
+
+    // Unknown locator with a colliding leafId MUST NOT fall back to mutating h1!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "oa_id:h1:0",
+      locator: { kind: "oa_id", oaId: "does-not-exist" },
+      afterText: "Should Not Clobber H1",
+      editorKey: "ed-peer",
+    });
+    expect(h1.textContent).toBe("Heading One");
+  });
+
+  it("matches Markdown table_cell remote refills by stable row/column leafId even when occurrence changes (Codex v2 #2)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="5"]'),
+    ) as HTMLElement[];
+    const [col0, col1] = cells as [HTMLElement, HTMLElement];
+
+    // Focus col 0 and col 1 to verify stable occurrence-independent column leafIds.
+    col0.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+
+    const focusLeafIds = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .map((m) => m.leafId);
+    expect(focusLeafIds).toEqual([
+      "markdown_block:5:table_cell:c0",
+      "markdown_block:5:table_cell:c1",
+    ]);
+
+    // Peer empties col 1 ("Alpha" -> "", occurrence: 1) then refills it
+    // ("" -> "Gamma", occurrence omitted -> 0, which matches col 0's locatorKey!).
+    // Runtime MUST update col 1 via its stable row/column leafId and leave col 0 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+        occurrence: 1,
+      },
+      afterText: "",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("");
+
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Gamma",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+
+    // A non-existent column leafId on the same row MUST NOT fall back to mutating col 0!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c9",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Should Not Clobber Col 0",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+  });
 });

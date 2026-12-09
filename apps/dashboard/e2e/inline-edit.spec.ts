@@ -10,7 +10,8 @@ import { expect, type Page, test } from "@playwright/test";
 const HTML_ID = "Cd5fGhJkLm6nPqRs"; // Landing page (html, owned, currentVersion=2)
 const MD_ID = "Cd5fGhJkLm6nPqRs"; // Overridden to markdown format in E2E init script
 const FLAG = "flags=artifacts.inline_edit";
-const SHOTS_DIR = process.env.OA_4143_S2_SHOTS_DIR;
+const SHOTS_DIR =
+  process.env.OA_4143_S3_SHOTS_DIR ?? process.env.OA_4143_S2_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4143-inline-edit.html";
 const RUNTIME_DIST = path.join(process.cwd(), "../../packages/runtime/dist");
 
@@ -556,6 +557,122 @@ for (const scheme of ["light", "dark"] as const) {
       await page.locator("[data-inline-edit-done]").click();
       await expect(page.locator("[data-inline-edit-banner]")).toHaveCount(0);
     });
+
+    test("Slice 3 live presence pill, remote collaborator focus ring, and real-time remote patch sync", async ({
+      page,
+    }) => {
+      await wireContentAndInlineEditApi(page, "html", HTML_ID);
+      let serverWs: { send: (data: string) => void } | null = null;
+      await page.routeWebSocket(
+        "**/api/v1/artifacts/*/inline-edit/ws",
+        (ws) => {
+          serverWs = ws;
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              editorKey: "ed-lu",
+              baseVersion: 2,
+              editSessionId: "ie-e2e-live-1",
+              editors: [
+                {
+                  editorKey: "ed-ar",
+                  userId: "u-ar",
+                  displayName: "Alex Rivera",
+                  initials: "AR",
+                  color: "#0d9488",
+                  focusedLeafId: "leaf-2",
+                  focusedLocator: {
+                    kind: "element_path",
+                    path: "body > article:nth-of-type(1) > p:nth-of-type(1)",
+                  },
+                },
+                {
+                  editorKey: "ed-lu",
+                  userId: "u-lu",
+                  displayName: "Leo Urbina",
+                  initials: "LU",
+                  color: "#7c3aed",
+                  focusedLeafId: null,
+                  focusedLocator: null,
+                },
+              ],
+              liveLeaves: [],
+            }),
+          );
+          ws.onMessage((raw) => {
+            const parsed = JSON.parse(String(raw)) as {
+              type?: string;
+              requestId?: string;
+            };
+            if (parsed.type === "flush" && parsed.requestId) {
+              ws.send(
+                JSON.stringify({
+                  type: "flushed",
+                  requestId: parsed.requestId,
+                  ok: true,
+                  version: 3,
+                }),
+              );
+            }
+          });
+        },
+      );
+
+      await page.goto(`/a/${HTML_ID}?${FLAG}`);
+      await expect(
+        page.getByRole("heading", { name: "Landing page" }),
+      ).toBeVisible();
+      const frame = page.frameLocator("iframe.oa-vframe");
+      await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
+
+      await page.locator("[data-inline-edit-pen]").click();
+      const presence = page.locator("[data-inline-edit-presence]");
+      await expect(presence).toBeVisible();
+      await expect(presence).toContainText("AR");
+      await expect(presence).toContainText("LU");
+      await expect(presence).toContainText("2 editing live");
+
+      // Remote collaborator focus outline + name tag appear inside the sandboxed iframe.
+      const remoteParagraph = frame.locator("article.page > p").first();
+      await expect(remoteParagraph).toHaveAttribute(
+        "data-oa-inline-remote-focus",
+        "ed-ar",
+      );
+      const remoteTagText = await frame
+        .locator("[data-oa-inline-edit-overlay]")
+        .evaluate(
+          (host) =>
+            host.shadowRoot?.querySelector(".remote-tag")?.textContent ?? "",
+        );
+      expect(remoteTagText).toBe("Alex Rivera · editing");
+
+      // Remote collaborator live patch updates the paragraph in real time.
+      expect(serverWs).not.toBeNull();
+      (serverWs as unknown as { send: (data: string) => void }).send(
+        JSON.stringify({
+          type: "patch",
+          editorKey: "ed-ar",
+          userId: "u-ar",
+          leafId: "leaf-2",
+          locator: {
+            kind: "element_path",
+            path: "body > article:nth-of-type(1) > p:nth-of-type(1)",
+          },
+          beforeText:
+            "Enterprise self-host trials accelerated after the Quonfig flag rollout.",
+          afterText:
+            "Q4 pipeline conversion reached 34.2% following live multi-editor sync.",
+          clientSeq: 1,
+        }),
+      );
+      await expect(remoteParagraph).toHaveText(
+        "Q4 pipeline conversion reached 34.2% following live multi-editor sync.",
+      );
+      await snap(page, `s3-desktop-${scheme}-live-presence`);
+
+      await page.locator("[data-inline-edit-done]").click();
+      await expect(page.locator("[data-inline-edit-banner]")).toHaveCount(0);
+    });
   });
 
   test.describe(`Mobile 390x844 (${scheme})`, () => {
@@ -594,6 +711,67 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.locator("[data-inline-edit-error]")).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-save-error`);
+    });
+
+    test("Slice 3 390px live presence pill and remote collaborator cue with zero horizontal overflow", async ({
+      page,
+    }) => {
+      await wireContentAndInlineEditApi(page, "html", HTML_ID);
+      await page.routeWebSocket(
+        "**/api/v1/artifacts/*/inline-edit/ws",
+        (ws) => {
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              editorKey: "ed-lu",
+              baseVersion: 2,
+              editSessionId: "ie-e2e-mob-1",
+              editors: [
+                {
+                  editorKey: "ed-ar",
+                  userId: "u-ar",
+                  displayName: "Alex Rivera",
+                  initials: "AR",
+                  color: "#0d9488",
+                  focusedLeafId: "leaf-2",
+                  focusedLocator: {
+                    kind: "element_path",
+                    path: "body > article:nth-of-type(1) > p:nth-of-type(1)",
+                  },
+                },
+                {
+                  editorKey: "ed-lu",
+                  userId: "u-lu",
+                  displayName: "Leo Urbina",
+                  initials: "LU",
+                  color: "#7c3aed",
+                  focusedLeafId: null,
+                  focusedLocator: null,
+                },
+              ],
+              liveLeaves: [],
+            }),
+          );
+        },
+      );
+
+      await page.goto(`/a/${HTML_ID}?${FLAG}`);
+      await expect(
+        page.getByRole("heading", { name: "Landing page" }),
+      ).toBeVisible();
+      const frame = page.frameLocator("iframe.oa-vframe");
+      await expect(frame.locator('[data-oa-id="hero-heading"]')).toBeVisible();
+
+      await page.locator("[data-inline-edit-pen]").click();
+      const presence = page.locator("[data-inline-edit-presence]");
+      await expect(presence).toBeVisible();
+      await expect(presence).toContainText("2 live");
+      await expect(frame.locator("article.page > p").first()).toHaveAttribute(
+        "data-oa-inline-remote-focus",
+        "ed-ar",
+      );
+      await expectNoHorizontalOverflow(page);
+      await snap(page, `s3-mobile-${scheme}-live-presence`);
     });
   });
 }

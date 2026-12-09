@@ -267,10 +267,14 @@ export {
 } from "./memory-guard-check.js";
 export {
   applyInlineEdit,
+  assertInlineEditEligible,
   authorizeInlineEdit,
   buildSignatureRequestCreateStmts,
+  connectInlineEditRoom,
   INLINE_EDIT_GC_GRACE_MS,
   isInlineEditEnabled,
+  type OnInlineEditCommitted,
+  persistInlineEditFromRoom,
   readVersionSnapshotForSigning,
   type SignatureRequestCreateParams,
   type SigningManifestFile,

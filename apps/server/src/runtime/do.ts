@@ -39,12 +39,14 @@ import {
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { INLINE_EDIT_TAG, InlineEditRoom } from "../inline-edit/room.js";
 import { logError, logWarn } from "../log.js";
 import {
   fitItemsToBudget,
   type OversizedDataDocSummary,
   summarizeOversizedDoc,
 } from "../mcp/size-budget.js";
+import { persistInlineEditFromRoom } from "../page-reads/index.js";
 import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
@@ -1623,6 +1625,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     // Required for signed-in actors; the route sends it for every actor.
     if ((userId !== null || rawAt !== null) && !validAt)
       return new Response("Missing authorization time", { status: 400 });
+    if (url.pathname === "/inline-edit") {
+      return this.inlineEditRoom().handleFetch(
+        req,
+        actor,
+        userId,
+        authzAt,
+        validAt,
+      );
+    }
     let tags: string[];
     let hello: string | null = null;
     let named: boolean | undefined;
@@ -1670,10 +1681,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
       )
         return new Response("Too many subscribers", { status: 429 });
       const tag = `a:${actor}`;
-      // Events sockets also carry "a:" (closeActor): count data sockets only.
-      const held = this.ctx
-        .getWebSockets(tag)
-        .filter((ws) => !this.ctx.getTags(ws).includes(EVENTS_TAG)).length;
+      // Events and inline-edit sockets also carry "a:" (closeActor): count data sockets only.
+      const held = this.ctx.getWebSockets(tag).filter((ws) => {
+        const wsTags = this.ctx.getTags(ws);
+        return (
+          !wsTags.includes(EVENTS_TAG) && !wsTags.includes(INLINE_EDIT_TAG)
+        );
+      }).length;
       if (held >= (anon ? MAX_ANON_SOCKETS_PER_ACTOR : MAX_SOCKETS_PER_ACTOR))
         return new Response("Too many subscriptions", { status: 429 });
       tags = [r.data, pool, tag];
@@ -1962,6 +1976,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
         : undefined,
     );
     send(EVENTS_ANON_TAG, () => frame({ kind }));
+    if (this.ctx.getWebSockets(INLINE_EDIT_TAG).length > 0) {
+      this.inlineEditRoom().onExternalVersion(version);
+    }
   }
 
   /** The pending index job, if any (tests and the alarm). */
@@ -2161,6 +2178,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.runThumbnail(thumb);
     // #2851: the hold retry shares this alarm; it never waits on or delays the other work.
     if (heldJob && heldJob.due <= now) await this.runHeldRetry(heldJob, now);
+    // #4143 Slice 3: flush coalesced inline-edit room changes on pause.
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.getWebSockets(INLINE_EDIT_TAG).length > 0 ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      const ieNext = await this.inlineEditRoom().onAlarm(now);
+      next = Math.min(next, ieNext);
+    }
     const pendingHeld = this.pendingHeldRetry();
     if (pendingHeld) next = Math.min(next, pendingHeld.due);
     const pending = this.pendingIndex();
@@ -2288,8 +2314,43 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
-  /** Subscribe-only feed: any client message closes the socket (1008 policy violation). */
-  override webSocketMessage(ws: WebSocket): void {
+  private inlineEditRoomState: InlineEditRoom | null = null;
+
+  private inlineEditRoom(): InlineEditRoom {
+    if (!this.inlineEditRoomState) {
+      this.inlineEditRoomState = new InlineEditRoom({
+        ctx: this.ctx,
+        artifactId: () => this.artifactId(),
+        now: () => this.now(),
+        socketTtlMs: SOCKET_TTL_MS,
+        armAt: (t) => this.armAt(t),
+        accessChangedAt: () => this.accessChangedAt(),
+        touchPresence: (uid, at) => this.touchPresence(uid, at),
+        reportToIndex: () => this.reportToIndex(),
+        persist: (userId, input) =>
+          persistInlineEditFromRoom(
+            this.env,
+            this.artifactId(),
+            userId,
+            input,
+            async (ver, ev) => {
+              await this.scheduleIndex(this.artifactId(), ver, true, ev);
+            },
+          ),
+      });
+    }
+    return this.inlineEditRoomState;
+  }
+
+  /** Inline-edit room sockets accept typed JSON messages; subscribe-only feeds close with 1008. */
+  override async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+      await this.inlineEditRoom().handleMessage(ws, message);
+      return;
+    }
     try {
       ws.close(1008, "subscribe-only");
     } catch {
@@ -2297,11 +2358,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
   }
 
-  override webSocketClose(ws: WebSocket, code: number): void {
+  override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+      await this.inlineEditRoom().handleClose(ws, code);
+      return;
+    }
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
     } catch {
       // already closed
+    }
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+      await this.inlineEditRoom().handleClose(ws, 1006);
     }
   }
 
@@ -2339,6 +2410,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // already closed
       }
     }
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(all);
+    }
     return all.length;
   }
 
@@ -2364,6 +2441,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // already closed
       }
     }
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(socks);
+    }
     return socks.size;
   }
 
@@ -2385,6 +2468,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
       } catch {
         // already closed
       }
+    }
+    if (
+      this.inlineEditRoomState !== null ||
+      this.ctx.storage.kv.get("ie:room") !== undefined
+    ) {
+      this.inlineEditRoom().onSocketsClosed(all);
     }
     return all.length;
   }

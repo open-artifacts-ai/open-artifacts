@@ -1361,6 +1361,8 @@ function Viewer({
       onInlineEditErrorCleared: (leafId) =>
         inlineEditRef.current.onFrameErrorCleared(leafId),
       onInlineEditDirty: (dirty) => inlineEditRef.current.onFrameDirty(dirty),
+      onInlineEditFocus: (leafId, locator) =>
+        inlineEditRef.current.onFrameFocus(leafId, locator),
       onHello: () => {
         onHello();
         cmtRef.current.resync();
@@ -1679,6 +1681,8 @@ function Viewer({
                   active={inlineEdit.active}
                   flushing={inlineEdit.flushing}
                   error={inlineEdit.error}
+                  editors={inlineEdit.editors}
+                  selfEditorKey={inlineEdit.selfEditorKey}
                   onAskAgent={askAgentFromInlineEdit}
                   onDone={() => void inlineEdit.done()}
                   onRetry={() => void inlineEdit.retry()}
