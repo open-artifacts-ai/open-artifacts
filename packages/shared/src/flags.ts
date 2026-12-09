@@ -23,11 +23,15 @@ import { z } from "zod";
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
+ * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
+ * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
 export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
+/** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
+export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 
 export const RUNTIME_FLAGS = [
   "slides.enabled",
@@ -41,6 +45,7 @@ export const RUNTIME_FLAGS = [
   "asks.phase2",
   FLAG_SLUG_URLS,
   ESIGNING_FLAG,
+  DOCS_SUGGESTING_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -64,6 +69,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "asks.phase2": false,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
+  [DOCS_SUGGESTING_FLAG]: false,
 };
 
 /**
@@ -83,6 +89,7 @@ export const RuntimeFlagsSchema = z.object({
   "asks.phase2": z.boolean(),
   "artifacts.slug_urls": z.boolean(),
   [ESIGNING_FLAG]: z.boolean(),
+  [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */

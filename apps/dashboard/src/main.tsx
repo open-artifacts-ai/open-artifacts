@@ -51,11 +51,19 @@ async function startMocks() {
     };
   }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
-  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
+  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly / doc-commenter / doc-viewer.
   const docMock = params.get("mock");
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  const isDocMock =
+    docMock === "doc" ||
+    docMock === "doc-readonly" ||
+    docMock === "doc-commenter" ||
+    docMock === "doc-viewer";
+  if (isDocMock) {
     const { setMockDoc } = await import("./viewer/doc/docMock");
-    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock === "doc-readonly");
+    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock !== "doc", {
+      commenter: docMock === "doc-commenter",
+      noComment: docMock === "doc-viewer",
+    });
     // &versions=doc (#1100): the doc's history as the room saves it, one of
     // each kind: named, automatic (a person's, an agent's), the save before
     // an agent's edit, and a restore.
@@ -1225,16 +1233,38 @@ async function startMocks() {
   // e2e (#1100): window.__oaDocVersion makes the doc's GET answer that
   // currentVersion, so a test can watch the version pill tick after the room
   // says a version was saved.
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  if (isDocMock) {
     const docId = fixtures.artifacts[0]?.id;
     extra.push(
       http.get(`*/api/v1/artifacts/${docId}`, async ({ request }) => {
         const res = await getResponse(mainHandlers, request);
         if (!res) return undefined;
-        const body = (await res.json()) as { currentVersion: number };
+        const body = (await res.json()) as {
+          currentVersion: number;
+          access?: string;
+          shareRole?: string;
+          can?: Record<string, boolean>;
+        };
         const v = (window as unknown as { __oaDocVersion?: number })
           .__oaDocVersion;
-        return HttpResponse.json(v ? { ...body, currentVersion: v } : body);
+        const next = {
+          ...body,
+          ...(v ? { currentVersion: v } : {}),
+          ...(docMock === "doc-commenter"
+            ? {
+                access: "viewer",
+                shareRole: "commenter",
+                can: { ...(body.can ?? {}), edit: false, comment: true },
+              }
+            : docMock === "doc-viewer"
+              ? {
+                  access: "viewer",
+                  shareRole: "viewer",
+                  can: { ...(body.can ?? {}), edit: false, comment: false },
+                }
+              : {}),
+        };
+        return HttpResponse.json(next);
       }),
       // e2e (#1100): a doc restore also reaches the local doc room, which
       // applies it for every open editor, as the real room does.
