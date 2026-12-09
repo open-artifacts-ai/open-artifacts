@@ -4548,6 +4548,65 @@ const COMMENT_NOTICE_KINDS: ReadonlySet<string> = new Set([
   "ask_passed",
 ]);
 
+/** #4201: legacy `commented` follower-notice text marker (needs capOfCaller check too). */
+const LEGACY_COMMENTED_TEXT_RE =
+  /\ban artifact you follow has a new comment\b/i;
+
+/** #4201: legacy comment/ask notice text markers when meta, ack, and foldRef are absent. */
+const LEGACY_COMMENT_TEXT_RE =
+  /\b(?:list_comments|add_comment|new comment|mentioned you in a comment|someone mentioned you|in a comment|comment thread|comment on an artifact|comments? on artifact|ask was answered|ask was put off|your ask|the ask still needs a decision|question for you on an artifact|asked you a question|question you asked|answered your question|weighed in on your question|replied to a question you asked|decider changed)\b|Reply in the thread only;|Thread [^\n,]+, comment [^\n.]+/i;
+
+/** #4201: parses legacy comment/ask coalesceKey formats when structured meta is absent. */
+function legacyCommentTargetFromCkey(
+  ckey: string,
+): { artifactId: string; kind: string | null } | null {
+  if (!ckey || ckey.startsWith("chat:") || ckey.startsWith("gh:")) return null;
+  const parts = ckey.split(":");
+  if (parts.length < 2) return null;
+  const artifactId = parts[0] ?? "";
+  if (parts.length === 2) {
+    if (parts[1] === "comment") return { artifactId, kind: "commented" };
+    if (parts[1] === "later") return { artifactId, kind: "ask_later" };
+    return null;
+  }
+  const second = parts[1];
+  const third = parts[2];
+  if (parts.length === 3 && third === "answered") {
+    return { artifactId, kind: "ask_answered" };
+  }
+  if (parts.length === 3 && third === "later") {
+    return { artifactId, kind: "ask_later" };
+  }
+  if (third === "passed") {
+    return { artifactId, kind: "ask_passed" };
+  }
+  if (
+    third === "asker" ||
+    third === "thread_reply" ||
+    second === "ask" ||
+    second === "mention" ||
+    third === "ask" ||
+    third === "mention"
+  ) {
+    return { artifactId, kind: "comment" };
+  }
+  return null;
+}
+
+/** #4201: extracts an artifact id from legacy stored comment/ask notice text. */
+function extractArtifactIdFromNoticeText(text: string): string | null {
+  const urlMatch = /https?:\/\/[^\s/]+\/a\/([A-Za-z0-9_-]+)/.exec(text);
+  if (urlMatch?.[1]) return urlMatch[1];
+  const relMatch = /(?:^|\s)\/a\/([A-Za-z0-9_-]+)/.exec(text);
+  if (relMatch?.[1]) return relMatch[1];
+  const toolMatch =
+    /(?:list_comments|add_comment)\s+\{\s*"id"\s*:\s*"([^"]+)"/.exec(text);
+  if (toolMatch?.[1]) return toolMatch[1];
+  const foldMatch = /\bcomments? on artifact ([A-Za-z0-9_-]+)/i.exec(text);
+  if (foldMatch?.[1]) return foldMatch[1];
+  return null;
+}
+
 type NoticeAuthzCache = {
   userLoaded: boolean;
   caller: Caller | null;
@@ -4557,7 +4616,9 @@ type NoticeAuthzCache = {
 /**
  * #4201: returns the artifact id (or "" to fail closed) when a queued notice
  * belongs to comments/asks and must pass live comments.read + comments === 1
- * before replay; null for non-comment notices (e.g. version changed, github).
+ * before replay; null for non-comment notices (e.g. version changed, chat, github).
+ * Handles both current notices (meta/ack/foldRef) and legacy queued rows whose
+ * meta, ack, and foldRef are all null via coalesceKey and stored text markers.
  */
 function commentNoticeTarget(
   r: NoticeRow,
@@ -4567,16 +4628,31 @@ function commentNoticeTarget(
     if (!COMMENT_NOTICE_KINDS.has(meta.kind)) return null;
     return { artifactId: meta.artifact_id ?? "", kind: meta.kind };
   }
+  const legacyFromCkey = legacyCommentTargetFromCkey(r.ckey);
+  const inferredKind =
+    legacyFromCkey?.kind ??
+    (LEGACY_COMMENTED_TEXT_RE.test(r.text) ? "commented" : null);
   if (r.ack) {
     try {
       const t = JSON.parse(r.ack) as { a?: unknown };
-      if (typeof t?.a === "string") return { artifactId: t.a, kind: null };
+      if (typeof t?.a === "string")
+        return { artifactId: t.a, kind: inferredKind };
     } catch {
-      return { artifactId: "", kind: null };
+      return { artifactId: "", kind: inferredKind };
     }
-    return { artifactId: "", kind: null };
+    return { artifactId: "", kind: inferredKind };
   }
-  if (r.foldRef) return { artifactId: r.foldRef, kind: null };
+  if (r.foldRef) return { artifactId: r.foldRef, kind: inferredKind };
+  if (legacyFromCkey) return legacyFromCkey;
+  if (r.ckey.startsWith("chat:") || r.ckey.startsWith("gh:")) return null;
+  if (LEGACY_COMMENT_TEXT_RE.test(r.text)) {
+    const artifactId =
+      extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
+    return {
+      artifactId,
+      kind: LEGACY_COMMENTED_TEXT_RE.test(r.text) ? "commented" : null,
+    };
+  }
   return null;
 }
 

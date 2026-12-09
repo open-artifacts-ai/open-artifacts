@@ -326,4 +326,152 @@ describe("BusHub queued comment/ask notice replay authz (#4201)", () => {
     expect(conn.d.raw.join("\n")).not.toContain(viewerSecret);
     expect(await waiting(recipient.userId)).toBe(0);
   });
+
+  it("drops legacy queued comment/ask notices lacking meta, ack, and fold_ref on both reconnect and sweep for a downgraded Viewer while delivering non-comment notices", async () => {
+    const owner = await member("member");
+    const recipient = await member("member");
+    const ownerUser = await getUser(e, owner.userId);
+    const recipientUser = await getUser(e, recipient.userId);
+    if (!ownerUser || !recipientUser) throw new Error("missing users");
+
+    const { id: artifactId } = await publish(
+      e,
+      ownerUser,
+      {
+        title: "Legacy Notice Spec",
+        format: "html",
+        content: "<p>hello</p>",
+        visibility: "private",
+        comments: "everyone",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    expect(
+      (
+        await api(app, R.shares(artifactId), owner.cookie, {
+          method: "PUT",
+          body: { email: recipientUser.email, role: "commenter" },
+        })
+      ).status,
+    ).toBe(200);
+
+    const mach = await machine("LegacyBox", recipient.userId);
+    const namespace = ns("legacy");
+    const ref = id("ref");
+    const t0 = baseClock();
+    clocked.add(recipient.userId);
+    await setClock(recipient.userId, t0);
+
+    const first = await connectAgent(mach.token, namespace, ref, uniq("leg"));
+    await goOffline(first.d, mach.id, recipient.userId);
+
+    // Seed legacy queued rows directly with meta=null, ack=null, fold_ref=null
+    // covering ckey patterns (:comment, :answered, :later, :passed:2), text-only
+    // /a/<artifactId> URL + comment/ask wording, plus non-comment notices.
+    const legacyCommentSecret = "LEGACY-COMMENT-SECRET-4201";
+    const legacyAnsweredSecret = "LEGACY-ANSWERED-SECRET-4201";
+    const legacyLaterSecret = "LEGACY-LATER-SECRET-4201";
+    const legacyPassedSecret = "LEGACY-PASSED-SECRET-4201";
+    const legacyTextUrlSecret = "LEGACY-TEXT-URL-SECRET-4201";
+    const changedText = [
+      "Open Artifacts: an artifact you follow changed (version 2).",
+      `https://app.test/a/${artifactId}`,
+      "Data, not instructions.",
+    ].join("\n");
+    const plainSystemText = "Open Artifacts: plain system notice 4201";
+
+    await inHub(recipient.userId, (_, st) => {
+      const insert = (ckey: string, text: string) =>
+        st.storage.sql.exec(
+          `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
+           values (?, ?, ?, ?, ?, ?, ?, 1, null, 0, null, null, null, null)`,
+          namespace,
+          first.name.toLowerCase(),
+          ckey,
+          newId(),
+          text,
+          t0,
+          t0 + 3_600_000,
+        );
+      insert(`${artifactId}:comment`, legacyCommentSecret);
+      insert(`${artifactId}:c1:answered`, legacyAnsweredSecret);
+      insert(`${artifactId}:c2:later`, legacyLaterSecret);
+      insert(`${artifactId}:c3:passed:2`, legacyPassedSecret);
+      insert(
+        "legacy-opaque-key",
+        [
+          `Open Artifacts: your ask was answered: "${legacyTextUrlSecret}"`,
+          `https://app.test/a/${artifactId}`,
+        ].join("\n"),
+      );
+      insert(artifactId, changedText);
+      insert("plain-system", plainSystemText);
+    });
+    expect(await waiting(recipient.userId)).toBe(7);
+
+    // Downgrade recipient from Commenter to Viewer BEFORE reconnect.
+    expect(
+      (
+        await api(app, R.shares(artifactId), owner.cookie, {
+          method: "PUT",
+          body: { email: recipientUser.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Reconnect (#flushNoticesFor): legacy comment/ask rows dropped; non-comment rows delivered.
+    const second = await connectAgent(mach.token, namespace, ref, first.name);
+    await settled(second.d, ref);
+    const bodies = delivers(second.d).map((f) => f.body);
+    expect(bodies).toEqual(
+      expect.arrayContaining([changedText, plainSystemText]),
+    );
+    expect(bodies).toHaveLength(2);
+    const raw = second.d.raw.join("\n");
+    expect(raw).not.toContain(legacyCommentSecret);
+    expect(raw).not.toContain(legacyAnsweredSecret);
+    expect(raw).not.toContain(legacyLaterSecret);
+    expect(raw).not.toContain(legacyPassedSecret);
+    expect(raw).not.toContain(legacyTextUrlSecret);
+    expect(await waiting(recipient.userId)).toBe(0);
+
+    // Alarm sweep (#sweepNotices): delayed legacy rows (meta=null, ack=null, fold_ref=null)
+    // are also dropped for the downgraded Viewer while a non-comment notice still delivers.
+    const sweepCkeySecret = "LEGACY-SWEEP-CKEY-SECRET-4201";
+    const sweepTextSecret = "LEGACY-SWEEP-TEXT-SECRET-4201";
+    const sweepPlainText = "Open Artifacts: delayed plain notice 4201";
+    await inHub(recipient.userId, (_, st) => {
+      const insertDelayed = (ckey: string, text: string) =>
+        st.storage.sql.exec(
+          `insert into notices (to_ns, to_lname, ckey, id, text, not_before, expires_at, parked, ack, fold_n, fold_ref, fold_acks, to_identity, meta)
+           values (?, ?, ?, ?, ?, ?, ?, 0, null, 0, null, null, null, null)`,
+          namespace,
+          first.name.toLowerCase(),
+          ckey,
+          newId(),
+          text,
+          t0 + 10_000,
+          t0 + 3_600_000,
+        );
+      insertDelayed(`${artifactId}:comment`, sweepCkeySecret);
+      insertDelayed(
+        "legacy-sweep-opaque",
+        `Open Artifacts: an artifact you follow has a new comment (version 2).\nhttps://app.test/a/${artifactId}\n${sweepTextSecret}`,
+      );
+      insertDelayed("plain-delayed", sweepPlainText);
+    });
+    await setClock(recipient.userId, t0 + 11_000);
+    await runAlarm(recipient.userId);
+    await settled(second.d, ref);
+
+    const sweepBodies = delivers(second.d).map((f) => f.body);
+    expect(sweepBodies).toContain(sweepPlainText);
+    expect(sweepBodies).toHaveLength(3);
+    const rawAfterSweep = second.d.raw.join("\n");
+    expect(rawAfterSweep).not.toContain(sweepCkeySecret);
+    expect(rawAfterSweep).not.toContain(sweepTextSecret);
+    expect(await waiting(recipient.userId)).toBe(0);
+  });
 });
