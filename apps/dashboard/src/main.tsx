@@ -885,15 +885,44 @@ async function startMocks() {
   // requests, letting them bypass MSW and hit Vite's dev proxy (502
   // ECONNREFUSED). Register before setupWorker().start() so in-flight mock
   // fetches and pending API images abort first (listeners run in registration
-  // order).
-  const unload = new AbortController();
-  window.addEventListener("beforeunload", () => {
+  // order). If another beforeunload listener (such as DocEditor's unsaved-edit
+  // guard) prompts and the user cancels, restore a fresh controller once the
+  // event loop resumes without pagehide so future fetches are not stuck aborted.
+  let unload = new AbortController();
+  let pageHidden = false;
+  let pendingBeforeUnload: BeforeUnloadEvent | null = null;
+  const beforeUnloadPrompted = (event: BeforeUnloadEvent) =>
+    event.defaultPrevented ||
+    (typeof event.returnValue === "string" && event.returnValue !== "");
+  const resetUnload = () => {
+    pendingBeforeUnload = null;
+    unload = new AbortController();
+  };
+  window.addEventListener("pagehide", () => {
+    pageHidden = true;
+    pendingBeforeUnload = null;
     unload.abort();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      pageHidden = false;
+      resetUnload();
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    const current = unload;
+    pendingBeforeUnload = event;
+    current.abort();
     for (const img of document.querySelectorAll<HTMLImageElement>(
       'img[src^="/api/"]',
     )) {
       if (!img.complete) img.removeAttribute("src");
     }
+    window.setTimeout(() => {
+      if (!pageHidden && unload === current && beforeUnloadPrompted(event)) {
+        resetUnload();
+      }
+    }, 0);
   });
   // Mock-only: the mocks treat unauthenticated requests as anonymous, and a service worker
   // can't see the cookie header, so authenticate with a bearer token instead.
@@ -903,13 +932,27 @@ async function startMocks() {
   const signedOut =
     params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
+    if (
+      !pageHidden &&
+      unload.signal.aborted &&
+      pendingBeforeUnload &&
+      pendingBeforeUnload.eventPhase === Event.NONE &&
+      beforeUnloadPrompted(pendingBeforeUnload)
+    ) {
+      resetUnload();
+    }
     if (unload.signal.aborted) {
       return Promise.reject(
         new DOMException("The operation was aborted.", "AbortError"),
       );
     }
+    // Explicit { signal: null } clears input.signal per Fetch/WebIDL;
+    // omitted or undefined inherits input.signal when input is a Request.
     const callerSignal =
-      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      init?.signal === null
+        ? undefined
+        : (init?.signal ??
+          (input instanceof Request ? input.signal : undefined));
     const signal = callerSignal
       ? AbortSignal.any([callerSignal, unload.signal])
       : unload.signal;
