@@ -725,6 +725,24 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  // #4142: edit_doc({ suggest: true }) over REST (behind docs.suggesting_and_ask_bar).
+  // No matrix caller holds an explicit Commenter share (viewers with inherited
+  // comment access on team/public/space artifacts are refused with 403 forbidden),
+  // so allowed callers match "publish" and reach 400 not_a_doc (nothing written).
+  rest(
+    "rest doc ops suggest",
+    "publish",
+    [`POST ${ARTS}/doc/ops`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/doc/ops`,
+      () => ({
+        body: { ops: [{ op: "delete", quote: "probe" }], suggest: true },
+      }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   rest(
     "rest doc save version",
     "publish",
@@ -1659,6 +1677,28 @@ export const SURFACES: readonly Surface[] = [
     undefined,
     "edit_doc",
   ),
+  // #4142: MCP edit_doc({ suggest: true }) (behind docs.suggesting_and_ask_bar).
+  // Viewers (including inherited comment access on team/public/space artifacts)
+  // receive forbidden; allowed publish-level callers reach bad_request not_a_doc.
+  {
+    ...mcp(
+      "edit_doc",
+      "publish",
+      tool(
+        "edit_doc",
+        (id) => ({
+          id,
+          ops: [{ op: "delete", quote: "probe" }],
+          suggest: true,
+        }),
+        (o) => o.isError && NOT_A_DOC.test(o.text),
+        (o) => /^forbidden\b/.test(o.text),
+      ),
+      undefined,
+      "edit_doc",
+    ),
+    name: "mcp edit_doc suggest",
+  },
   withReal(
     mcp(
       "share_artifact",

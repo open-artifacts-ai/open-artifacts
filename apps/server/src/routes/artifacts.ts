@@ -61,6 +61,7 @@ import {
 import { pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
 import {
+  authorizeDocEdit,
   editDoc,
   restoreDocVersion,
   saveDocVersion,
@@ -561,12 +562,46 @@ export function mountArtifacts(app: AppType): void {
     return c.json(result, result.coalesced ? 200 : 201);
   });
 
-  // #1100: agent edits to a doc, through its room (the REST twin of edit_doc).
+  // #1100, #4142: agent edits and tracked suggestions to a doc, through its room (the REST twin of edit_doc).
+  // Authorize BEFORE Zod body validation (peeking only at `suggest === true`)
+  // so non-editors sending malformed direct-edit bodies get 404/403 instead of 400.
   app.post(`${ARTIFACT}/doc/ops`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
-    const body = await jsonBody(c, EditDocBodySchema);
-    return c.json(await editDoc(c.env, user, agentOf(c), id, body));
+    const exec = execCtx(c);
+    let raw: unknown;
+    let jsonOk = true;
+    try {
+      raw = await c.req.json();
+    } catch {
+      jsonOk = false;
+    }
+    const suggestMode =
+      jsonOk &&
+      raw !== null &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      (raw as { suggest?: unknown }).suggest === true;
+    const access = await authorizeDocEdit(
+      c.env,
+      callerOf(user),
+      user,
+      id,
+      suggestMode,
+      exec,
+    );
+    if (!jsonOk) throw new ApiError("bad_request", "Invalid JSON body");
+    const parsed = EditDocBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ApiError(
+        "bad_request",
+        "Invalid request body",
+        parsed.error.issues,
+      );
+    }
+    return c.json(
+      await editDoc(c.env, user, agentOf(c), id, parsed.data, exec, access),
+    );
   });
 
   // #1100, #2496: "Save version" on a doc, through its room.

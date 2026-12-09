@@ -467,8 +467,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
-  // #1100: edit_doc over REST; the service checks "publish" (plan lock, caps).
-  [`POST ${ARTS}/doc/ops`]: art("publish", signedIn),
+  // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
+  // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
+  // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
+  // publish for direct edits and publish or explicit Commenter for suggest.
+  [`POST ${ARTS}/doc/ops`]: art("view", signedIn),
   // #1100: save a named doc version and restore one, through the room.
   [`POST ${ARTS}/doc/versions`]: art("publish", signedIn),
   [`POST ${ARTS}/doc/versions/:v/restore`]: art("publish", signedIn),
@@ -915,8 +918,10 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   },
   list_versions: art("versions"),
   restore_version: art("restore"),
-  // #1100: offered only while docs are available; the service checks the doc.
-  edit_doc: art("publish"),
+  // #1100, #4142: offered only while docs are available; floor is view so
+  // Commenters can submit suggest: true (behind docs.suggesting_and_ask_bar),
+  // while editDoc enforces publish for direct edits.
+  edit_doc: art("view"),
   share_artifact: art("share"),
   unshare_artifact: art("unshare"),
   set_visibility: art("visibility"),

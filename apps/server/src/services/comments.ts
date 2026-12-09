@@ -2421,6 +2421,8 @@ export type ExtrasOpts = {
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
   written?: (c: StoredComment) => void;
+  /** #4142: called right after the thread row is persisted in the DO (before view/post-write reads), for caller rollback. */
+  onThreadWritten?: (threadId: string, rootCommentId: string) => void;
   /** #2511: the request's own caller, for a replacement on another artifact. */
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
@@ -3443,6 +3445,7 @@ async function addThreadInner(
       throw e;
     }
   }
+  if (root) opts.onThreadWritten?.(t.id, root.id);
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
