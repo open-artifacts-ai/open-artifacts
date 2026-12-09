@@ -1579,6 +1579,31 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     await waitFor(() => expect(router.state.location.searchStr).toBe(""));
   });
 
+  it("commits a completed qualifier when blurring directly to Save filter without focusing Clear first", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "type:ask" } });
+
+    const saveBtn = document.querySelector(
+      "[data-inbox-save-query]",
+    ) as HTMLButtonElement | null;
+    expect(saveBtn).not.toBeNull();
+
+    fireEvent.blur(input, { relatedTarget: saveBtn });
+    expect(
+      document.querySelector('.oa-ib-filter-bar [data-inbox-token="type:ask"]'),
+    ).not.toBeNull();
+    expect(input).toHaveValue("");
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("q=type%3Aask"),
+    );
+  });
+
   it("renders v3 page-group header subtitle 1:1 with mock: first item agent + harness, first item age, and collapsed/expanded state", async () => {
     const liveAsk1a: InboxSearchItem = {
       ...LIVE_ASK_1,
