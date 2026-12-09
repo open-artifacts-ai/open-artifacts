@@ -447,6 +447,361 @@ describe("Library DnD & Context Menu (#4194)", () => {
       expect(committedIds.sort()).toEqual([a0.id, a1.id].sort());
     });
 
+    it("opens AccessPreviewBox confirmation instead of auto-moving when Undo would change access (#4200 P1)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const unfiledArt = arts[2] ?? arts[0];
+      let undoCommitCount = 0;
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? arts[0];
+
+            // Forward move into Research Notes: zero access changes.
+            if (body.folderId === "FldResearch00003") {
+              if (!body.confirmToken) {
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: `tok-fwd-${id}`,
+                  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              return HttpResponse.json(found);
+            }
+
+            // Undo move back to root (folderId: null): reports access changes!
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-undo-access-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 2, pages: 1, folders: 0 }],
+                losses: { people: 1, pages: 1, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            undoCommitCount++;
+            return HttpResponse.json(found);
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      const card = (
+        await screen.findByRole("link", { name: unfiledArt.title })
+      ).closest("article") as HTMLElement;
+      const chip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldResearch00003"]',
+        );
+        if (!el) throw new Error("Waiting for Research Notes chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(chip, { dataTransfer: dt });
+      fireEvent.drop(chip, { dataTransfer: dt });
+
+      const toastTitle = await findVisibleToast(
+        /Moved ".*" to Research Notes/i,
+      );
+      const toastItem = toastTitle.closest(
+        "[data-sonner-toast]",
+      ) as HTMLElement;
+      fireEvent.click(within(toastItem).getByRole("button", { name: "Undo" }));
+
+      // Access-changing Undo MUST open confirmation dialog and NEVER auto-submit confirmToken!
+      const undoDlg = await screen.findByRole("dialog", {
+        name: new RegExp(`Move "${unfiledArt.title}" back to`, "i"),
+      });
+      expect(undoCommitCount).toBe(0);
+      expect(
+        within(undoDlg).getByText(
+          /2 people will gain Viewer access to 1 page/i,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(undoDlg).getByText(/1 person will lose access to 1 page/i),
+      ).toBeInTheDocument();
+
+      // Only after explicit confirmation does the Undo commit execute.
+      fireEvent.click(
+        within(undoDlg).getByRole("button", { name: "Move & update access" }),
+      );
+      await waitFor(() => {
+        expect(undoCommitCount).toBe(1);
+      });
+      await findVisibleToast(/Undid move/i);
+    });
+
+    it("settles multi-select moves individually on partial failure: preserves succeeded item, invalidates queries, and offers Undo only for succeeded item (#4200 P1)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+      let a0Moved = false;
+      let folderChildrenFetches = 0;
+      const undoRequests: string[] = [];
+
+      const designSpecsFolder: Folder = {
+        id: "FldDesignSpecs02",
+        spaceId: fixtures.me.user.id,
+        parentId: "FldQ4Launch00001",
+        name: "Design Specs",
+        kind: "normal",
+        depth: 2,
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-01T00:00:00Z",
+        deletedAt: null,
+      };
+
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () => {
+          folderChildrenFetches++;
+          return HttpResponse.json({
+            folders: [designSpecsFolder],
+            items: a0Moved ? [a1] : [a0, a1],
+            nextCursor: null,
+          });
+        }),
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            const found = arts.find((a) => a.id === id) ?? a0;
+
+            // Undo back to FldQ4Launch00001
+            if (body.folderId === "FldQ4Launch00001") {
+              if (!body.confirmToken) {
+                undoRequests.push(id);
+                return HttpResponse.json({
+                  preview: true,
+                  confirmToken: `tok-undo-${id}`,
+                  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                  gains: [],
+                  losses: { people: 0, pages: 0, folders: 0 },
+                  roleChanges: [],
+                  trashedOpens: { people: 0, pages: 0, folders: 0 },
+                  publicLinksLost: { lost: false, pages: 0 },
+                });
+              }
+              if (id === a0.id) a0Moved = false;
+              return HttpResponse.json(found);
+            }
+
+            // Forward move to FldDesignSpecs02
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-fwd-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            if (id === a0.id) {
+              a0Moved = true;
+              return HttpResponse.json(found);
+            }
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "internal",
+                  message: "Second page move failed",
+                },
+              },
+              { status: 500 },
+            );
+          },
+        ),
+      );
+
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await screen.findByRole("link", { name: a0.title });
+      await screen.findByRole("link", { name: a1.title });
+      const fetchesBeforeDrop = folderChildrenFetches;
+
+      // Select both pages in FolderView
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const subChip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldDesignSpecs02"]',
+        );
+        if (!el) throw new Error("Waiting for Design Specs chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card0, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(subChip, { dataTransfer: dt });
+      fireEvent.drop(subChip, { dataTransfer: dt });
+
+      const partialToastTitle = await findVisibleToast(
+        /Moved 1 of 2 pages; 1 failed/i,
+      );
+      const partialToast = partialToastTitle.closest(
+        "[data-sonner-toast]",
+      ) as HTMLElement;
+
+      // Item 1 (a0) must NOT be rolled back locally; item 2 (a1) stays in Q4 Launch; queries invalidated!
+      await waitFor(() => {
+        expect(folderChildrenFetches).toBeGreaterThan(fetchesBeforeDrop);
+        expect(
+          screen.queryByRole("link", { name: a0.title }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByRole("link", { name: a1.title }),
+        ).toBeInTheDocument();
+      });
+
+      // Undo button restores ONLY item 1 (the succeeded item), never item 2.
+      fireEvent.click(
+        within(partialToast).getByRole("button", { name: "Undo" }),
+      );
+      await findVisibleToast(new RegExp(`Undid move for "${a0.title}"`, "i"));
+      expect(undoRequests).toEqual([a0.id]);
+    });
+
+    it("renders honest per-page bulk access preview breakdown without Math.max undercounting when two pages each lose/gain a viewer (#4200 P1)", async () => {
+      setViewport(1280, 900);
+      enableFlags({ dnd: true, folders: true });
+
+      const a0 = arts[0];
+      const a1 = arts[1];
+
+      server.use(
+        http.post(
+          "*/api/v1/artifacts/:id/folder",
+          async ({ params, request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            const id = String(params.id);
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-bulk-${id}`,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                gains: [{ role: "viewer", people: 1, pages: 1, folders: 0 }],
+                losses: { people: 1, pages: 1, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            const found = arts.find((a) => a.id === id) ?? a0;
+            return HttpResponse.json(found);
+          },
+        ),
+      );
+
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByLabelText(`Select ${a0.title}`));
+      fireEvent.click(screen.getByLabelText(`Select ${a1.title}`));
+
+      const card0 = screen
+        .getByRole("link", { name: a0.title })
+        .closest("article") as HTMLElement;
+      const researchChip = await waitFor(() => {
+        const el = document.querySelector(
+          '[data-folder-chip="FldResearch00003"]',
+        );
+        if (!el) throw new Error("Waiting for Research Notes chip");
+        return el as HTMLElement;
+      });
+
+      const dt = makeDataTransfer();
+      fireEvent.dragStart(card0, {
+        dataTransfer: dt,
+        clientX: 80,
+        clientY: 180,
+      });
+      fireEvent.dragOver(researchChip, { dataTransfer: dt });
+      fireEvent.drop(researchChip, { dataTransfer: dt });
+
+      const dlg = await screen.findByRole("dialog", {
+        name: /Move 2 pages into Research Notes\?/i,
+      });
+
+      // Must NOT undercount into "1 person will lose access to 2 pages" or "1 person will gain Viewer access to 2 pages".
+      expect(
+        within(dlg).queryByText(/1 person will lose access to 2 pages/i),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dlg).queryByText(/1 person will gain Viewer access to 2 pages/i),
+      ).not.toBeInTheDocument();
+
+      // Must show honest per-page breakdown for BOTH pages.
+      const item0 = dlg.querySelector(
+        `[data-access-preview-item="${a0.id}"]`,
+      ) as HTMLElement;
+      const item1 = dlg.querySelector(
+        `[data-access-preview-item="${a1.id}"]`,
+      ) as HTMLElement;
+      expect(item0).not.toBeNull();
+      expect(item1).not.toBeNull();
+      expect(within(item0).getByText(a0.title)).toBeInTheDocument();
+      expect(
+        within(item0).getByText(/1 person will gain Viewer access to 1 page/i),
+      ).toBeInTheDocument();
+      expect(
+        within(item0).getByText(/1 person will lose access to 1 page/i),
+      ).toBeInTheDocument();
+
+      expect(within(item1).getByText(a1.title)).toBeInTheDocument();
+      expect(
+        within(item1).getByText(/1 person will gain Viewer access to 1 page/i),
+      ).toBeInTheDocument();
+      expect(
+        within(item1).getByText(/1 person will lose access to 1 page/i),
+      ).toBeInTheDocument();
+    });
+
     it("spring-expands collapsed left-rail FolderTree row after 600ms hover (fake timers)", async () => {
       setViewport(1280, 900);
       enableFlags({ dnd: true, folders: true });
@@ -912,6 +1267,22 @@ describe("Library DnD & Context Menu (#4194)", () => {
         "[data-bottom-sheet]",
       ) as HTMLElement;
       expect(sheet).not.toBeNull();
+
+      // Exact 7-row mobile 390px Bottom Action Sheet parity with Design of Record:
+      // omits Open in new tab, Edit, and Duplicate, with 1 divider before Archive/Delete.
+      const sheetActions = Array.from(
+        sheet.querySelectorAll<HTMLButtonElement>("[data-ctx-action]"),
+      ).map((el) => el.dataset.ctxAction);
+      expect(sheetActions).toEqual([
+        "open",
+        "rename",
+        "move",
+        "share",
+        "copy-link",
+        "archive",
+        "delete",
+      ]);
+      expect(sheet.querySelectorAll("hr.oa-ctx-sep")).toHaveLength(1);
       expect(
         within(sheet).getByRole("button", { name: "Move to folder…" }),
       ).toBeInTheDocument();

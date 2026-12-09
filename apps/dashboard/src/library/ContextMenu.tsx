@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   createContext,
+  Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -223,14 +224,18 @@ export function copyAppLink(path: string): void {
 }
 
 /**
- * Shared 1:1 action builder for single Artifact menus (right-click, `•••`, and
+ * Shared action builder for single Artifact menus (right-click, `•••`, and
  * mobile bottom sheet), strictly gated on server `can.*` permissions.
+ * When `sheet` is true (390px Bottom Action Sheet), renders the exact 7-row
+ * touch sheet layout from the Design of Record (omitting Open in new tab,
+ * Edit, and Duplicate).
  */
 export function buildArtifactMenuGroups(opts: {
   artifact: ArtifactSummary;
   can: ArtifactCan;
   canMoveFolder: boolean;
   canDuplicate: boolean;
+  sheet?: boolean;
   archivePending?: boolean;
   onOpen: () => void;
   onOpenNewTab: () => void;
@@ -239,7 +244,7 @@ export function buildArtifactMenuGroups(opts: {
   onMove: () => void;
   onShare: () => void;
   onCopyLink: () => void;
-  onDuplicate: () => void;
+  onDuplicate?: () => void;
   onArchive: () => void;
   onDelete: () => void;
 }): { groups: ContextMenuGroup[]; readOnly: boolean } {
@@ -247,6 +252,7 @@ export function buildArtifactMenuGroups(opts: {
     can,
     canMoveFolder,
     canDuplicate,
+    sheet = false,
     archivePending,
     onOpen,
     onOpenNewTab,
@@ -259,12 +265,13 @@ export function buildArtifactMenuGroups(opts: {
     onArchive,
     onDelete,
   } = opts;
+  const allowDuplicate = !sheet && canDuplicate && Boolean(onDuplicate);
   const canShareOrVis = can.share || can.setVisibility;
   const readOnly =
     !can.edit &&
     !canMoveFolder &&
     !canShareOrVis &&
-    !canDuplicate &&
+    !allowDuplicate &&
     !can.delete;
 
   if (readOnly) {
@@ -282,14 +289,21 @@ export function buildArtifactMenuGroups(opts: {
             shortcut: "Enter",
             onSelect: onOpen,
           },
-          {
-            id: "open-new-tab",
-            label: "Open in new tab",
-            icon: (
-              <ExternalLink className="oa-ctx-item-ic" aria-hidden="true" />
-            ),
-            onSelect: onOpenNewTab,
-          },
+          ...(!sheet
+            ? [
+                {
+                  id: "open-new-tab",
+                  label: "Open in new tab",
+                  icon: (
+                    <ExternalLink
+                      className="oa-ctx-item-ic"
+                      aria-hidden="true"
+                    />
+                  ),
+                  onSelect: onOpenNewTab,
+                },
+              ]
+            : []),
           {
             id: "copy-link",
             label: "Copy link",
@@ -299,6 +313,82 @@ export function buildArtifactMenuGroups(opts: {
           },
         ],
       ],
+    };
+  }
+
+  if (sheet) {
+    // Exact 7-row mobile 390px Bottom Action Sheet (Section 3 DoR):
+    // Group 1: Open, Rename…, Move to folder…, Share…, Copy link
+    // Group 2 (after 1 divider): Archive, Delete
+    const primaryGroup: ContextMenuGroup = [
+      {
+        id: "open",
+        label: "Open",
+        icon: <ExternalLink className="oa-ctx-item-ic" aria-hidden="true" />,
+        onSelect: onOpen,
+      },
+      ...(can.edit
+        ? [
+            {
+              id: "rename",
+              label: "Rename…",
+              icon: <Pencil className="oa-ctx-item-ic" aria-hidden="true" />,
+              onSelect: onRename,
+            },
+          ]
+        : []),
+      ...(canMoveFolder
+        ? [
+            {
+              id: "move",
+              label: "Move to folder…",
+              icon: (
+                <FolderInput className="oa-ctx-item-ic" aria-hidden="true" />
+              ),
+              onSelect: onMove,
+            },
+          ]
+        : []),
+      ...(canShareOrVis
+        ? [
+            {
+              id: "share",
+              label: "Share…",
+              icon: <UserPlus className="oa-ctx-item-ic" aria-hidden="true" />,
+              onSelect: onShare,
+            },
+          ]
+        : []),
+      {
+        id: "copy-link",
+        label: "Copy link",
+        icon: <Link2 className="oa-ctx-item-ic" aria-hidden="true" />,
+        onSelect: onCopyLink,
+      },
+    ];
+
+    const destructiveGroup: ContextMenuGroup = can.delete
+      ? [
+          {
+            id: "archive",
+            label: "Archive",
+            icon: <Archive className="oa-ctx-item-ic" aria-hidden="true" />,
+            disabled: archivePending,
+            onSelect: onArchive,
+          },
+          {
+            id: "delete",
+            label: "Delete",
+            icon: <Trash2 className="oa-ctx-item-ic" aria-hidden="true" />,
+            danger: true,
+            onSelect: onDelete,
+          },
+        ]
+      : [];
+
+    return {
+      readOnly: false,
+      groups: normalizeMenuGroups([primaryGroup, destructiveGroup]),
     };
   }
 
@@ -367,7 +457,7 @@ export function buildArtifactMenuGroups(opts: {
       shortcut: "C",
       onSelect: onCopyLink,
     },
-    ...(canDuplicate
+    ...(allowDuplicate && onDuplicate
       ? [
           {
             id: "duplicate",
@@ -851,7 +941,7 @@ function ContextMenuPopover({
       </div>
       {groups.map((grp, gIdx) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: static group ordering
-        <div key={gIdx}>
+        <Fragment key={gIdx}>
           {gIdx > 0 && <hr className="oa-ctx-sep" />}
           {grp.map((item) => {
             const idx = runningIdx++;
@@ -886,7 +976,7 @@ function ContextMenuPopover({
               </button>
             );
           })}
-        </div>
+        </Fragment>
       ))}
     </div>,
     document.body,
@@ -949,7 +1039,7 @@ function BottomActionSheet({
         </div>
         {groups.map((grp, gIdx) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: static group ordering
-          <div key={gIdx}>
+          <Fragment key={gIdx}>
             {gIdx > 0 && <hr className="oa-ctx-sep" />}
             {grp.map((item) => {
               const attachFirst = !assignedFirst && !item.disabled;
@@ -973,7 +1063,7 @@ function BottomActionSheet({
                 </button>
               );
             })}
-          </div>
+          </Fragment>
         ))}
       </div>
     </div>,

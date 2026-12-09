@@ -30,8 +30,12 @@ import {
 import { qk } from "../api/queries";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
-import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
-import { mergeAccessPreviews } from "./FolderDndContext";
+import {
+  AccessPreviewBox,
+  folderPreviewError,
+  MultiAccessPreviewBox,
+  type PageAccessPreviewEntry,
+} from "./accessSummary";
 
 const MoveArtifactFolderResponseSchema = z.union([
   AccessChangePreviewSchema,
@@ -93,8 +97,8 @@ export function FolderMoveDialog({
   const [preview, setPreview] = useState<{
     destId: string | null;
     destName: string;
-    data: AccessChangePreview;
-    batchTokens?: Array<{ id: string; confirmToken: string }>;
+    data?: AccessChangePreview;
+    batchEntries?: PageAccessPreviewEntry[];
   } | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState<{
@@ -218,8 +222,7 @@ export function FolderMoveDialog({
     try {
       if (target.kind === "artifacts") {
         setBatchBusy(true);
-        const previews: AccessChangePreview[] = [];
-        const batchTokens: Array<{ id: string; confirmToken: string }> = [];
+        const batchEntries: PageAccessPreviewEntry[] = [];
         for (const it of target.items) {
           const res = await api.send(
             "POST",
@@ -228,20 +231,21 @@ export function FolderMoveDialog({
             MoveArtifactFolderResponseSchema,
           );
           if (isAccessChangePreview(res)) {
-            previews.push(res);
-            if (res.confirmToken) {
-              batchTokens.push({ id: it.id, confirmToken: res.confirmToken });
-            }
+            batchEntries.push({ id: it.id, title: it.name, preview: res });
           }
         }
-        if (previews.length > 0) {
+        if (batchEntries.length > 0) {
           setPreview({
             destId,
             destName,
-            data: mergeAccessPreviews(previews),
-            batchTokens,
+            batchEntries,
           });
         } else {
+          void qc.invalidateQueries({ queryKey: fk.all });
+          void qc.invalidateQueries({ queryKey: ["artifacts"] });
+          void qc.invalidateQueries({
+            queryKey: fk.artifactInheritedSharesAll,
+          });
           toast({ title: `Moved to ${destName}.`, tone: "success" });
           onMoved?.(destId);
           onClose();
@@ -268,32 +272,67 @@ export function FolderMoveDialog({
   };
 
   const runConfirm = async () => {
-    if (!preview?.data.confirmToken) return;
+    if (!preview) return;
     setError(null);
     try {
       if (target.kind === "artifacts") {
+        const committable = (preview.batchEntries ?? []).flatMap((entry) =>
+          entry.preview.confirmToken
+            ? [{ entry, confirmToken: entry.preview.confirmToken }]
+            : [],
+        );
+        if (committable.length === 0) return;
         setBatchBusy(true);
-        const tokens = preview.batchTokens ?? [];
-        for (const { id, confirmToken } of tokens) {
-          await api.send(
-            "POST",
-            R.moveArtifactFolder(id),
-            { folderId: preview.destId, confirmToken },
-            MoveArtifactFolderResponseSchema,
-          );
-          void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+        const settled = await Promise.allSettled(
+          committable.map(async ({ entry, confirmToken }) => {
+            await api.send(
+              "POST",
+              R.moveArtifactFolder(entry.id),
+              { folderId: preview.destId, confirmToken },
+              MoveArtifactFolderResponseSchema,
+            );
+            return entry;
+          }),
+        );
+        const succeeded: PageAccessPreviewEntry[] = [];
+        const failed: Array<{ entry: PageAccessPreviewEntry; error: unknown }> =
+          [];
+        settled.forEach((outcome, idx) => {
+          const item = committable[idx]?.entry;
+          if (!item) return;
+          if (outcome.status === "fulfilled") {
+            succeeded.push(outcome.value);
+          } else {
+            failed.push({ entry: item, error: outcome.reason });
+          }
+        });
+        if (succeeded.length === 0) {
+          throw failed[0]?.error ?? new Error("Couldn't move pages.");
+        }
+        for (const s of succeeded) {
+          void qc.invalidateQueries({ queryKey: qk.artifact(s.id) });
         }
         void qc.invalidateQueries({ queryKey: fk.all });
         void qc.invalidateQueries({ queryKey: ["artifacts"] });
         void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
-        toast({
-          title: `Moved ${targetDisplayName} to ${preview.destName}.`,
-          tone: "success",
-        });
+        if (failed.length > 0) {
+          const reason = folderPreviewError(failed[0]?.error).message;
+          toast({
+            title: `Moved ${succeeded.length} of ${committable.length} pages; ${failed.length} failed.`,
+            description: reason,
+            tone: "warning",
+          });
+        } else {
+          toast({
+            title: `Moved ${targetDisplayName} to ${preview.destName}.`,
+            tone: "success",
+          });
+        }
         onMoved?.(preview.destId);
         onClose();
         return;
       }
+      if (!preview.data?.confirmToken) return;
       const res =
         target.kind === "folder"
           ? await moveFolder.mutateAsync({
@@ -357,7 +396,14 @@ export function FolderMoveDialog({
             ) : (
               <Button
                 type="button"
-                disabled={busy || !preview.data.confirmToken}
+                disabled={
+                  busy ||
+                  (target.kind === "artifacts"
+                    ? !(preview.batchEntries ?? []).some((e) =>
+                        Boolean(e.preview.confirmToken),
+                      )
+                    : !preview.data?.confirmToken)
+                }
                 aria-busy={busy}
                 onClick={() => void runConfirm()}
               >
@@ -389,7 +435,11 @@ export function FolderMoveDialog({
               Moving <strong>{targetDisplayName}</strong> into{" "}
               <strong>{preview.destName}</strong>.
             </p>
-            <AccessPreviewBox preview={preview.data} />
+            {preview.batchEntries ? (
+              <MultiAccessPreviewBox entries={preview.batchEntries} />
+            ) : (
+              preview.data && <AccessPreviewBox preview={preview.data} />
+            )}
           </>
         ) : (
           <>

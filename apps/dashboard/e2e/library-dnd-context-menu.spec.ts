@@ -139,13 +139,6 @@ test.describe("library.dnd_context_menu OFF (zero regressions)", () => {
       page,
     }) => {
       const errs = trackErrors(page);
-      await page.route("**/api/v1/folders/suggest", (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ suggestions: [], suggestedNewName: null }),
-        }),
-      );
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.goto(`/?${FLAGS_OFF}`);
@@ -175,13 +168,6 @@ test.describe("library.dnd_context_menu ON: Desktop 1280px", () => {
       page,
     }) => {
       const errs = trackErrors(page);
-      await page.route("**/api/v1/folders/suggest", (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ suggestions: [], suggestedNewName: null }),
-        }),
-      );
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.goto(`/?${FLAGS_ON}`);
@@ -301,13 +287,6 @@ test.describe("library.dnd_context_menu ON: Phone 390px", () => {
       page,
     }) => {
       const errs = trackErrors(page);
-      await page.route("**/api/v1/folders/suggest", (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ suggestions: [], suggestedNewName: null }),
-        }),
-      );
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`/?${FLAGS_ON}`);
@@ -319,13 +298,30 @@ test.describe("library.dnd_context_menu ON: Phone 390px", () => {
       await expect(firstCard).toHaveAttribute("draggable", "false");
       await assertNoOverflow(page);
 
-      // Tap ••• button -> opens Bottom Action Sheet.
+      // Tap ••• button -> opens Bottom Action Sheet with exact 7-row DoR parity.
       await firstCard.getByRole("button", { name: /Actions for/i }).click();
       const sheet = page.locator("[data-bottom-sheet]");
       await expect(sheet).toBeVisible();
+      const sheetActions = await sheet
+        .locator("[data-ctx-action]")
+        .evaluateAll((els) =>
+          els.map((el) => el.getAttribute("data-ctx-action")),
+        );
+      expect(sheetActions).toEqual([
+        "open",
+        "rename",
+        "move",
+        "share",
+        "copy-link",
+        "archive",
+        "delete",
+      ]);
+      await expect(sheet.locator("hr.oa-ctx-sep")).toHaveCount(1);
       await expect(
         sheet.getByRole("button", { name: "Move to folder…" }),
       ).toBeVisible();
+      // Move pointer away from the sheet rows so hover highlight doesn't land on an arbitrary row during screenshot.
+      await page.mouse.move(10, 10);
       await snap(page, `mobile-sheet-390-${scheme}`);
 
       // Tapping Move to folder… opens FolderMoveDialog sheet.

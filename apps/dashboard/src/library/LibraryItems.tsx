@@ -284,6 +284,7 @@ export function LibraryItems({
       return;
     }
 
+    const isSheet = mode === "sheet" || (mode !== "menu" && isPhoneViewport());
     const can = artifactPermissions(a, hosted);
     const canMoveFolder =
       foldersEnabled && canMoveArtifactToFolder(a, hosted, meId, folderSealed);
@@ -293,6 +294,7 @@ export function LibraryItems({
       can,
       canMoveFolder,
       canDuplicate,
+      sheet: isSheet,
       archivePending: archive.isPending,
       onOpen: () => void navigate({ to: viewerPath(a.id) as string }),
       onOpenNewTab: () => openInNewTab(viewerPath(a.id)),
@@ -305,7 +307,7 @@ export function LibraryItems({
           search: { panel: "open", tab: "share" },
         } as never),
       onCopyLink: () => copyArtifactLink(a.id),
-      onDuplicate: () => setCopying(a),
+      onDuplicate: canDuplicate ? () => setCopying(a) : undefined,
       onArchive: () => archive.mutate([a]),
       onDelete: () => setTargets([a]),
     });

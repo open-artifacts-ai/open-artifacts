@@ -8,7 +8,6 @@ import {
   type Format,
   type Page,
   R,
-  type ShareRole,
 } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import { Button } from "@oa/ui/shadcn";
@@ -47,9 +46,9 @@ import "../library/dndContextMenu.css";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import {
-  AccessPreviewBox,
   folderPreviewError,
   hasAccessChanges,
+  MultiAccessPreviewBox,
 } from "./accessSummary";
 import { FolderMergeDialog } from "./FolderMergeDialog";
 import { FolderMoveDialog } from "./FolderMoveDialog";
@@ -124,95 +123,6 @@ export function validateDropTarget(
     return { valid: false, reason: "Already here" };
   }
   return { valid: true };
-}
-
-/** Merges multiple single-page AccessChangePreviews into one summary for AccessPreviewBox. */
-export function mergeAccessPreviews(
-  previews: readonly AccessChangePreview[],
-): AccessChangePreview {
-  if (previews.length === 1 && previews[0]) return previews[0];
-  const gainByRole = new Map<
-    ShareRole,
-    { people: number; pages: number; folders: number }
-  >();
-  const roleChangesByKey = new Map<
-    string,
-    {
-      from: ShareRole;
-      to: ShareRole;
-      people: number;
-      pages: number;
-      folders: number;
-    }
-  >();
-  let lossPeople = 0;
-  let lossPages = 0;
-  let lossFolders = 0;
-  let trashedPeople = 0;
-  let trashedPages = 0;
-  let trashedFolders = 0;
-  let publicLost = false;
-  let publicLostPages = 0;
-  let guestReactivated = false;
-
-  for (const p of previews) {
-    for (const g of p.gains) {
-      const prev = gainByRole.get(g.role);
-      if (prev) {
-        prev.people = Math.max(prev.people, g.people);
-        prev.pages += g.pages;
-        prev.folders += g.folders;
-      } else {
-        gainByRole.set(g.role, {
-          people: g.people,
-          pages: g.pages,
-          folders: g.folders,
-        });
-      }
-    }
-    for (const rc of p.roleChanges) {
-      const key = `${rc.from}->${rc.to}`;
-      const prev = roleChangesByKey.get(key);
-      if (prev) {
-        prev.people = Math.max(prev.people, rc.people);
-        prev.pages += rc.pages;
-        prev.folders += rc.folders;
-      } else {
-        roleChangesByKey.set(key, { ...rc });
-      }
-    }
-    if (p.losses.people > 0) {
-      lossPeople = Math.max(lossPeople, p.losses.people);
-      lossPages += p.losses.pages;
-      lossFolders += p.losses.folders;
-    }
-    if (p.trashedOpens.people > 0) {
-      trashedPeople = Math.max(trashedPeople, p.trashedOpens.people);
-      trashedPages += p.trashedOpens.pages;
-      trashedFolders += p.trashedOpens.folders;
-    }
-    if (p.publicLinksLost.lost) {
-      publicLost = true;
-      publicLostPages += p.publicLinksLost.pages;
-    }
-    if (p.guestReactivated) guestReactivated = true;
-  }
-
-  return {
-    preview: true,
-    confirmToken: previews[0]?.confirmToken ?? "",
-    expiresAt: previews[0]?.expiresAt ?? new Date().toISOString(),
-    gains: [...gainByRole.entries()].map(([role, v]) => ({ role, ...v })),
-    losses: { people: lossPeople, pages: lossPages, folders: lossFolders },
-    roleChanges: [...roleChangesByKey.values()],
-    trashedOpens: {
-      people: trashedPeople,
-      pages: trashedPages,
-      folders: trashedFolders,
-    },
-    publicLinksLost: { lost: publicLost, pages: publicLostPages },
-    ...(guestReactivated ? { guestReactivated: true } : {}),
-  };
 }
 
 type OptimisticMoveSpec = {
@@ -370,13 +280,30 @@ export type RailFolderDialogState =
   | { kind: "share"; folder: Pick<Folder, "id" | "name"> }
   | { kind: "trash"; folder: Pick<Folder, "id" | "name" | "parentId"> };
 
+type PendingAccessEntry = {
+  item: DraggedArtifact;
+  fromFolderId: string | null;
+  fromFolderName: string;
+  toFolderId: string | null;
+  toFolderName: string;
+  preview: AccessChangePreview;
+};
+
 type PendingAccessMove = {
-  target: DropTargetInfo;
-  entries: Array<{
-    item: DraggedArtifact;
-    preview: AccessChangePreview;
-  }>;
+  /** Shared destination folder name, or null when an Undo spans multiple original locations. */
+  destName: string | null;
+  entries: PendingAccessEntry[];
   onMoved?: (movedIds: string[]) => void;
+  isUndo?: boolean;
+};
+
+type CommitMoveEntry = {
+  item: DraggedArtifact;
+  fromFolderId: string | null;
+  fromFolderName: string;
+  toFolderId: string | null;
+  toFolderName: string;
+  confirmToken: string;
 };
 
 type FolderDndContextValue = {
@@ -511,57 +438,119 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     [qc],
   );
 
+  const runUndoRef = useRef<(moved: CommitMoveEntry[]) => Promise<void>>(
+    async () => {},
+  );
+
   const commitMoves = useCallback(
     async (
-      entries: Array<{ item: DraggedArtifact; confirmToken: string }>,
-      target: DropTargetInfo,
-      onMoved?: (movedIds: string[]) => void,
-      isUndo = false,
+      entries: CommitMoveEntry[],
+      opts: { onMoved?: (movedIds: string[]) => void; isUndo?: boolean } = {},
     ) => {
-      const specs: OptimisticMoveSpec[] = entries.map(({ item }) => ({
-        artifact: item.artifact,
-        fromFolderId: item.currentFolderId ?? null,
-        toFolderId: target.folderId,
-        toFolderName: target.name,
-      }));
-      const rollback = applyOptimisticMove(qc, specs);
+      const { onMoved, isUndo = false } = opts;
+      const toSpec = (entry: CommitMoveEntry): OptimisticMoveSpec => ({
+        artifact: entry.item.artifact,
+        fromFolderId: entry.fromFolderId,
+        toFolderId: entry.toFolderId,
+        toFolderName: entry.toFolderName,
+      });
 
-      try {
-        await Promise.all(
-          entries.map(({ item, confirmToken }) =>
-            api.send(
-              "POST",
-              R.moveArtifactFolder(item.id),
-              { folderId: target.folderId, confirmToken },
-              MoveArtifactFolderResponseSchema,
-            ),
-          ),
-        );
-      } catch (err) {
-        rollback();
-        throw err;
+      const rollbackAll = applyOptimisticMove(qc, entries.map(toSpec));
+
+      const settled = await Promise.allSettled(
+        entries.map(async (entry) => {
+          const res = await api.send(
+            "POST",
+            R.moveArtifactFolder(entry.item.id),
+            { folderId: entry.toFolderId, confirmToken: entry.confirmToken },
+            MoveArtifactFolderResponseSchema,
+          );
+          if (isAccessChangePreview(res)) {
+            throw new ApiClientError(
+              "preview_stale",
+              "Access changed since this preview was generated. Refresh the preview to continue.",
+              409,
+            );
+          }
+          return entry;
+        }),
+      );
+
+      const succeeded: CommitMoveEntry[] = [];
+      const failed: Array<{ entry: CommitMoveEntry; error: unknown }> = [];
+      settled.forEach((outcome, idx) => {
+        const entry = entries[idx];
+        if (!entry) return;
+        if (outcome.status === "fulfilled") {
+          succeeded.push(outcome.value);
+        } else {
+          failed.push({ entry, error: outcome.reason });
+        }
+      });
+
+      if (succeeded.length === 0) {
+        rollbackAll();
+        throw failed[0]?.error ?? new Error("Couldn't move pages.");
       }
 
-      const movedIds = entries.map((e) => e.item.id);
-      invalidateMoveQueries(movedIds);
-      onMoved?.(movedIds);
-      flashTargetSuccess(target.folderId);
+      const succeededIds = succeeded.map((e) => e.item.id);
+      if (failed.length > 0) {
+        // Restore failed items locally while keeping succeeded items in their new folder.
+        rollbackAll();
+        applyOptimisticMove(qc, succeeded.map(toSpec));
+      }
+
+      invalidateMoveQueries(succeededIds);
+      onMoved?.(succeededIds);
+
+      const firstDest = succeeded[0]?.toFolderId ?? null;
+      const singleDest = succeeded.every((e) => e.toFolderId === firstDest);
+      if (singleDest) {
+        flashTargetSuccess(firstDest);
+      }
+
+      if (failed.length > 0) {
+        const firstFailed = failed[0];
+        const reason = folderPreviewError(firstFailed?.error).message;
+        toast({
+          title: isUndo
+            ? `Undid move for ${succeeded.length} of ${entries.length} pages; ${failed.length} failed.`
+            : `Moved ${succeeded.length} of ${entries.length} pages; ${failed.length} failed.`,
+          description:
+            failed.length === 1 && firstFailed
+              ? `Couldn't move "${firstFailed.entry.item.title}": ${reason}`
+              : `${failed.length} pages couldn't be moved. ${reason}`,
+          tone: "warning",
+          ...(isUndo
+            ? {}
+            : {
+                action: {
+                  label: "Undo",
+                  onClick: () => {
+                    void runUndoRef.current(succeeded);
+                  },
+                },
+              }),
+        });
+        return { succeeded, failed };
+      }
 
       if (isUndo) {
         toast({
           title:
-            entries.length === 1 && entries[0]
-              ? `Restored "${entries[0].item.title}" to ${target.name}.`
-              : `Restored ${entries.length} pages.`,
+            succeeded.length === 1 && succeeded[0]
+              ? `Undid move for "${succeeded[0].item.title}".`
+              : `Undid move for ${succeeded.length} pages.`,
           tone: "success",
         });
-        return;
+        return { succeeded, failed: [] };
       }
 
+      const destName = succeeded[0]?.toFolderName ?? "folder";
       const movedLabel =
-        entries.length === 1 && entries[0]
-          ? `Moved "${entries[0].item.title}" to ${target.name}`
-          : `Moved ${entries.length} pages to ${target.name}`;
+        succeeded.length === 1 && succeeded[0]
+          ? `Moved "${succeeded[0].item.title}" to ${destName}`
+          : `Moved ${succeeded.length} pages to ${destName}`;
 
       toast({
         title: movedLabel,
@@ -569,62 +558,144 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         action: {
           label: "Undo",
           onClick: () => {
-            void (async () => {
-              const undoSpecs: OptimisticMoveSpec[] = entries.map(
-                ({ item }) => ({
-                  artifact: item.artifact,
-                  fromFolderId: target.folderId,
-                  toFolderId: item.currentFolderId ?? null,
-                  toFolderName: item.currentFolderName ?? "previous location",
-                }),
-              );
-              const undoRollback = applyOptimisticMove(qc, undoSpecs);
-              try {
-                for (const { item } of entries) {
-                  const prevFolderId = item.currentFolderId ?? null;
-                  const prevRes = await api.send(
-                    "POST",
-                    R.moveArtifactFolder(item.id),
-                    { folderId: prevFolderId },
-                    MoveArtifactFolderResponseSchema,
-                  );
-                  if (isAccessChangePreview(prevRes) && prevRes.confirmToken) {
-                    await api.send(
-                      "POST",
-                      R.moveArtifactFolder(item.id),
-                      {
-                        folderId: prevFolderId,
-                        confirmToken: prevRes.confirmToken,
-                      },
-                      MoveArtifactFolderResponseSchema,
-                    );
-                  }
-                }
-                invalidateMoveQueries(movedIds);
-                toast({
-                  title:
-                    entries.length === 1 && entries[0]
-                      ? `Undid move for "${entries[0].item.title}".`
-                      : `Undid move for ${entries.length} pages.`,
-                  tone: "success",
-                });
-              } catch (err) {
-                undoRollback();
-                toast({
-                  title:
-                    err instanceof ApiClientError
-                      ? err.message
-                      : "Couldn't undo the move.",
-                  tone: "danger",
-                });
-              }
-            })();
+            void runUndoRef.current(succeeded);
           },
         },
       });
+      return { succeeded, failed: [] };
     },
     [qc, invalidateMoveQueries, flashTargetSuccess],
   );
+
+  const runUndo = useCallback(
+    async (movedEntries: CommitMoveEntry[]) => {
+      if (movedEntries.length === 0) return;
+
+      const settled = await Promise.allSettled(
+        movedEntries.map(async (entry) => {
+          const res = await api.send(
+            "POST",
+            R.moveArtifactFolder(entry.item.id),
+            { folderId: entry.fromFolderId },
+            MoveArtifactFolderResponseSchema,
+          );
+          return { entry, res };
+        }),
+      );
+
+      const previewEntries: PendingAccessEntry[] = [];
+      const alreadyMoved: CommitMoveEntry[] = [];
+      const previewFailed: Array<{ entry: CommitMoveEntry; error: unknown }> =
+        [];
+
+      settled.forEach((outcome, idx) => {
+        const entry = movedEntries[idx];
+        if (!entry) return;
+        if (outcome.status === "rejected") {
+          previewFailed.push({ entry, error: outcome.reason });
+          return;
+        }
+        const { res } = outcome.value;
+        if (isAccessChangePreview(res)) {
+          previewEntries.push({
+            item: entry.item,
+            fromFolderId: entry.toFolderId,
+            fromFolderName: entry.toFolderName,
+            toFolderId: entry.fromFolderId,
+            toFolderName: entry.fromFolderName,
+            preview: res,
+          });
+        } else {
+          alreadyMoved.push(entry);
+        }
+      });
+
+      if (alreadyMoved.length > 0) {
+        invalidateMoveQueries(alreadyMoved.map((e) => e.item.id));
+      }
+
+      if (previewEntries.length === 0) {
+        if (previewFailed.length > 0) {
+          const reason = folderPreviewError(previewFailed[0]?.error).message;
+          toast({
+            title:
+              alreadyMoved.length > 0
+                ? `Undid move for ${alreadyMoved.length} of ${movedEntries.length} pages; ${previewFailed.length} failed.`
+                : reason,
+            description: alreadyMoved.length > 0 ? reason : undefined,
+            tone: alreadyMoved.length > 0 ? "warning" : "danger",
+          });
+        } else if (alreadyMoved.length > 0) {
+          toast({
+            title:
+              alreadyMoved.length === 1 && alreadyMoved[0]
+                ? `Undid move for "${alreadyMoved[0].item.title}".`
+                : `Undid move for ${alreadyMoved.length} pages.`,
+            tone: "success",
+          });
+        }
+        return;
+      }
+
+      // NEVER auto-submit a confirmation token when Undo would change access
+      // (gains, losses, role changes, trashedOpens, publicLinksLost, guestReactivated).
+      const requiresConfirm = previewEntries.some((e) =>
+        hasAccessChanges(e.preview),
+      );
+      if (requiresConfirm) {
+        const firstDestId = previewEntries[0]?.toFolderId ?? null;
+        const allSameDest = previewEntries.every(
+          (e) => e.toFolderId === firstDestId,
+        );
+        setConfirmError(
+          previewFailed.length > 0
+            ? {
+                stale: false,
+                message: folderPreviewError(previewFailed[0]?.error).message,
+              }
+            : null,
+        );
+        setPendingAccess({
+          destName: allSameDest
+            ? (previewEntries[0]?.toFolderName ?? "previous location")
+            : null,
+          entries: previewEntries,
+          isUndo: true,
+        });
+        return;
+      }
+
+      const committable: CommitMoveEntry[] = previewEntries.flatMap((entry) =>
+        entry.preview.confirmToken
+          ? [
+              {
+                item: entry.item,
+                fromFolderId: entry.fromFolderId,
+                fromFolderName: entry.fromFolderName,
+                toFolderId: entry.toFolderId,
+                toFolderName: entry.toFolderName,
+                confirmToken: entry.preview.confirmToken,
+              },
+            ]
+          : [],
+      );
+      if (committable.length === 0) return;
+
+      try {
+        await commitMoves(committable, { isUndo: true });
+      } catch (err) {
+        toast({
+          title:
+            err instanceof ApiClientError
+              ? err.message
+              : "Couldn't undo the move.",
+          tone: "danger",
+        });
+      }
+    },
+    [commitMoves, invalidateMoveQueries],
+  );
+  runUndoRef.current = runUndo;
 
   const previewAndExecuteDrop = useCallback(
     async (
@@ -638,11 +709,8 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       if (movable.length === 0) return;
 
       try {
-        const previewEntries: Array<{
-          item: DraggedArtifact;
-          preview: AccessChangePreview;
-        }> = [];
-        let alreadyMovedCount = 0;
+        const previewEntries: PendingAccessEntry[] = [];
+        const alreadyMovedIds: string[] = [];
 
         for (const item of movable) {
           const res = await api.send(
@@ -652,16 +720,23 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
             MoveArtifactFolderResponseSchema,
           );
           if (isAccessChangePreview(res)) {
-            previewEntries.push({ item, preview: res });
+            previewEntries.push({
+              item,
+              fromFolderId: item.currentFolderId ?? null,
+              fromFolderName: item.currentFolderName ?? "My Artifacts",
+              toFolderId: target.folderId,
+              toFolderName: target.name,
+              preview: res,
+            });
           } else {
-            alreadyMovedCount++;
+            alreadyMovedIds.push(item.id);
           }
         }
 
         if (previewEntries.length === 0) {
-          if (alreadyMovedCount > 0) {
-            invalidateMoveQueries(movable.map((m) => m.id));
-            onMoved?.(movable.map((m) => m.id));
+          if (alreadyMovedIds.length > 0) {
+            invalidateMoveQueries(alreadyMovedIds);
+            onMoved?.(alreadyMovedIds);
           }
           return;
         }
@@ -672,7 +747,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         if (requiresConfirm) {
           setConfirmError(null);
           setPendingAccess({
-            target,
+            destName: target.name,
             entries: previewEntries,
             onMoved,
           });
@@ -680,13 +755,23 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         }
 
         // No access change: optimistic move + commit + Undo toast.
-        const committable = previewEntries.flatMap(({ item, preview }) =>
-          preview.confirmToken
-            ? [{ item, confirmToken: preview.confirmToken }]
-            : [],
+        const committable: CommitMoveEntry[] = previewEntries.flatMap(
+          (entry) =>
+            entry.preview.confirmToken
+              ? [
+                  {
+                    item: entry.item,
+                    fromFolderId: entry.fromFolderId,
+                    fromFolderName: entry.fromFolderName,
+                    toFolderId: entry.toFolderId,
+                    toFolderName: entry.toFolderName,
+                    confirmToken: entry.preview.confirmToken,
+                  },
+                ]
+              : [],
         );
         if (committable.length === 0) return;
-        await commitMoves(committable, target, onMoved);
+        await commitMoves(committable, { onMoved });
       } catch (err) {
         const info = folderPreviewError(err);
         toast({
@@ -759,10 +844,20 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const committable = pendingAccess.entries.flatMap(({ item, preview }) =>
-        preview.confirmToken
-          ? [{ item, confirmToken: preview.confirmToken }]
-          : [],
+      const committable: CommitMoveEntry[] = pendingAccess.entries.flatMap(
+        (entry) =>
+          entry.preview.confirmToken
+            ? [
+                {
+                  item: entry.item,
+                  fromFolderId: entry.fromFolderId,
+                  fromFolderName: entry.fromFolderName,
+                  toFolderId: entry.toFolderId,
+                  toFolderName: entry.toFolderName,
+                  confirmToken: entry.preview.confirmToken,
+                },
+              ]
+            : [],
       );
       if (committable.length === 0) {
         setConfirmError({
@@ -772,11 +867,10 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
-      await commitMoves(
-        committable,
-        pendingAccess.target,
-        pendingAccess.onMoved,
-      );
+      await commitMoves(committable, {
+        onMoved: pendingAccess.onMoved,
+        isUndo: pendingAccess.isUndo,
+      });
       setPendingAccess(null);
     } catch (err) {
       const info = folderPreviewError(err);
@@ -791,19 +885,16 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const refreshed: Array<{
-        item: DraggedArtifact;
-        preview: AccessChangePreview;
-      }> = [];
-      for (const { item } of pendingAccess.entries) {
+      const refreshed: PendingAccessEntry[] = [];
+      for (const entry of pendingAccess.entries) {
         const res = await api.send(
           "POST",
-          R.moveArtifactFolder(item.id),
-          { folderId: pendingAccess.target.folderId },
+          R.moveArtifactFolder(entry.item.id),
+          { folderId: entry.toFolderId },
           MoveArtifactFolderResponseSchema,
         );
         if (isAccessChangePreview(res)) {
-          refreshed.push({ item, preview: res });
+          refreshed.push({ ...entry, preview: res });
         }
       }
       if (refreshed.length === 0) {
@@ -894,14 +985,6 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const combinedPreview = useMemo(
-    () =>
-      pendingAccess
-        ? mergeAccessPreviews(pendingAccess.entries.map((e) => e.preview))
-        : null,
-    [pendingAccess],
-  );
-
   const resolveSpaceLabel = (spaceId?: string) => {
     if (!spaceId || spaceId === personalSpaceId) return "My Artifacts";
     const sp = spaces.find((s) => s.id === spaceId);
@@ -948,7 +1031,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       {ghostPortal}
 
       {/* Shared Folder Access-Change Confirmation Modal (Exact AccessPreviewBox parity) */}
-      {pendingAccess && combinedPreview && (
+      {pendingAccess && pendingAccess.entries.length > 0 && (
         <Modal
           onClose={() => {
             if (!confirmBusy) {
@@ -957,14 +1040,24 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
             }
           }}
           title={
-            pendingAccess.entries.length === 1 && pendingAccess.entries[0]
-              ? `Move "${pendingAccess.entries[0].item.title}" into ${pendingAccess.target.name}?`
-              : `Move ${pendingAccess.entries.length} pages into ${pendingAccess.target.name}?`
+            pendingAccess.isUndo
+              ? pendingAccess.entries.length === 1 && pendingAccess.entries[0]
+                ? `Move "${pendingAccess.entries[0].item.title}" back to ${pendingAccess.entries[0].toFolderName}?`
+                : pendingAccess.destName
+                  ? `Move ${pendingAccess.entries.length} pages back to ${pendingAccess.destName}?`
+                  : `Move ${pendingAccess.entries.length} pages back to their previous locations?`
+              : pendingAccess.entries.length === 1 && pendingAccess.entries[0]
+                ? `Move "${pendingAccess.entries[0].item.title}" into ${pendingAccess.destName ?? pendingAccess.entries[0].toFolderName}?`
+                : `Move ${pendingAccess.entries.length} pages into ${pendingAccess.destName ?? "folder"}?`
           }
           description={
-            pendingAccess.entries.length === 1
-              ? "Moving this page into a shared folder changes who can open it. Confirm before the move is applied."
-              : "Moving these pages into a shared folder changes who can open them. Confirm before the move is applied."
+            pendingAccess.isUndo
+              ? pendingAccess.entries.length === 1
+                ? "Moving this page back changes who can open it. Confirm before the move is applied."
+                : "Moving these pages back changes who can open them. Confirm before the move is applied."
+              : pendingAccess.entries.length === 1
+                ? "Moving this page into a shared folder changes who can open it. Confirm before the move is applied."
+                : "Moving these pages into a shared folder changes who can open them. Confirm before the move is applied."
           }
           sheetOnPhone
           footer={
@@ -1003,7 +1096,13 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
           }
         >
           <div className="oa-dnd-access-wrap grid gap-[var(--oa-space-3)]">
-            <AccessPreviewBox preview={combinedPreview} />
+            <MultiAccessPreviewBox
+              entries={pendingAccess.entries.map((entry) => ({
+                id: entry.item.id,
+                title: entry.item.title,
+                preview: entry.preview,
+              }))}
+            />
             {confirmError && (
               <p
                 role="alert"
