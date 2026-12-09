@@ -736,4 +736,242 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
     expect(flushResult).toEqual({ ok: true, saved: true, version: 2 });
     expect(result.current.savedInSession).toBe(true);
   });
+
+  it("loops a Done-triggered flush() until edits/undos queued before the response are fully persisted (Codex v2 #2)", async () => {
+    const artId = "ArtDoneLoop00001";
+    const original = "<h1>Original</h1>";
+    const edited = "<h1>Edited</h1>";
+
+    let resolveFirstSave!: () => void;
+    let firstSaveStarted!: () => void;
+    const firstSaveGate = new Promise<void>((r) => {
+      resolveFirstSave = r;
+    });
+    const firstSaveSeen = new Promise<void>((r) => {
+      firstSaveStarted = r;
+    });
+
+    const receivedBodies: InlineEditSourceInput[] = [];
+    const hashV2a = "4".repeat(64);
+    const hashV2b = "5".repeat(64);
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${artId}/versions/1/files/*`, () =>
+        HttpResponse.text(original, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      ),
+      http.post(
+        `*/api/v1/artifacts/${artId}/inline-edit/source`,
+        async ({ request }) => {
+          const body = (await request.json()) as InlineEditSourceInput;
+          receivedBodies.push(body);
+          if (receivedBodies.length === 1) {
+            firstSaveStarted();
+            await firstSaveGate;
+            return HttpResponse.json(
+              {
+                id: artId,
+                version: 2,
+                previousVersion: 1,
+                coalesced: false,
+                editSessionId: body.editSessionId,
+                contentHash: hashV2a,
+                updatedFiles: ["index.html"],
+                fileDigests: { "index.html": hashV2a },
+                url: `/a/${artId}`,
+              },
+              { status: 201 },
+            );
+          }
+          return HttpResponse.json(
+            {
+              id: artId,
+              version: 2,
+              previousVersion: 2,
+              coalesced: true,
+              editSessionId: body.editSessionId,
+              contentHash: hashV2b,
+              updatedFiles: ["index.html"],
+              fileDigests: { "index.html": hashV2b },
+              url: `/a/${artId}`,
+            },
+            { status: 200 },
+          );
+        },
+      ),
+    );
+
+    const { result } = renderHook(() =>
+      useEditSource({
+        artifactId: artId,
+        version: 1,
+        currentVersion: 1,
+        contentHash: "0".repeat(64),
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            size: original.length,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        active: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loadedByPath.get("index.html")?.status).toBe(
+        "ready",
+      );
+    });
+
+    // 1. User edits original -> edited, then clicks Done (single flush() call, no prior autosave).
+    act(() => {
+      result.current.onFileChange("index.html", edited);
+    });
+    let donePromise!: Promise<{
+      ok: boolean;
+      saved: boolean;
+      version?: number;
+    }>;
+    act(() => {
+      donePromise = result.current.flush();
+    });
+    await firstSaveSeen;
+
+    // 2. Before Done's first save returns, user undoes back to original (WITHOUT calling flush() again).
+    act(() => {
+      result.current.onFileChange("index.html", original);
+    });
+
+    // 3. Release first save: Done's flush() MUST loop and persist the undo BEFORE returning ok: true!
+    resolveFirstSave();
+    const doneRes = await donePromise;
+
+    expect(doneRes).toEqual({ ok: true, saved: true, version: 2 });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]?.files[0]?.content).toBe(edited);
+    expect(receivedBodies[1]?.files[0]?.content).toBe(original);
+    expect(receivedBodies[1]?.expectedContentHash).toBe(hashV2a);
+    expect(receivedBodies[1]?.files[0]?.expectedDigest).toBe(hashV2a);
+  });
+
+  it("preserves a queued undo across a failed save so clicking Retry still persists the undo (Codex v2 #3)", async () => {
+    const artId = "ArtRetryUndo0001";
+    const original = "<h1>Original</h1>";
+    const edited = "<h1>Edited</h1>";
+
+    let resolveFirstSave!: () => void;
+    let firstSaveStarted!: () => void;
+    const firstSaveGate = new Promise<void>((r) => {
+      resolveFirstSave = r;
+    });
+    const firstSaveSeen = new Promise<void>((r) => {
+      firstSaveStarted = r;
+    });
+
+    const receivedBodies: InlineEditSourceInput[] = [];
+    const hashRetry = "6".repeat(64);
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${artId}/versions/1/files/*`, () =>
+        HttpResponse.text(original, {
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      ),
+      http.post(
+        `*/api/v1/artifacts/${artId}/inline-edit/source`,
+        async ({ request }) => {
+          const body = (await request.json()) as InlineEditSourceInput;
+          receivedBodies.push(body);
+          if (receivedBodies.length === 1) {
+            firstSaveStarted();
+            await firstSaveGate;
+            // Simulate lost response / 500 error whose server commit outcome is unknown.
+            return HttpResponse.json(
+              { error: { code: "internal", message: "Gateway timeout" } },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json(
+            {
+              id: artId,
+              version: 2,
+              previousVersion: 1,
+              coalesced: false,
+              editSessionId: body.editSessionId,
+              contentHash: hashRetry,
+              updatedFiles: ["index.html"],
+              fileDigests: { "index.html": hashRetry },
+              url: `/a/${artId}`,
+            },
+            { status: 201 },
+          );
+        },
+      ),
+    );
+
+    const { result } = renderHook(() =>
+      useEditSource({
+        artifactId: artId,
+        version: 1,
+        currentVersion: 1,
+        contentHash: "0".repeat(64),
+        format: "html",
+        entry: "index.html",
+        files: [
+          {
+            path: "index.html",
+            size: original.length,
+            contentType: "text/html; charset=utf-8",
+          },
+        ],
+        active: true,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.loadedByPath.get("index.html")?.status).toBe(
+        "ready",
+      );
+    });
+
+    // 1. User edits original -> edited, save goes in flight.
+    act(() => {
+      result.current.onFileChange("index.html", edited);
+    });
+    let firstFlushPromise!: Promise<{
+      ok: boolean;
+      saved: boolean;
+      version?: number;
+    }>;
+    act(() => {
+      firstFlushPromise = result.current.flush();
+    });
+    await firstSaveSeen;
+
+    // 2. While save #1 is in flight, user undoes back to original.
+    act(() => {
+      result.current.onFileChange("index.html", original);
+    });
+
+    // 3. Save #1 fails with 500 (uncertain outcome).
+    resolveFirstSave();
+    const failedRes = await firstFlushPromise;
+    expect(failedRes.ok).toBe(false);
+    await waitFor(() => {
+      expect(result.current.error?.kind).toBe("error");
+    });
+
+    // 4. Clicking Retry MUST still send a request persisting the user's current undo ("Original")!
+    await act(async () => {
+      await result.current.retry();
+    });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]?.files[0]?.content).toBe(edited);
+    expect(receivedBodies[1]?.files[0]?.content).toBe(original);
+    expect(result.current.error).toBeNull();
+  });
 });

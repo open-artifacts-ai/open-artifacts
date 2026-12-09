@@ -186,6 +186,7 @@ export function useEditSource({
   const loadedRef = useRef(loadedMap);
   const dirtyRef = useRef<Map<string, string>>(new Map());
   const inFlightFilesRef = useRef<Map<string, string>>(new Map());
+  const uncertainPathsRef = useRef<Set<string>>(new Set());
   const sessionIdRef = useRef<string | null>(null);
   const sessionGenRef = useRef(0);
   const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
@@ -197,7 +198,6 @@ export function useEditSource({
     undefined,
   );
   const inFlightRef = useRef<Promise<EditSourceFlushResult> | null>(null);
-  const pendingAgainRef = useRef(false);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
@@ -236,7 +236,8 @@ export function useEditSource({
     cancelAllLoads();
     dirtyRef.current.clear();
     inFlightFilesRef.current.clear();
-    pendingAgainRef.current = false;
+    uncertainPathsRef.current.clear();
+    inFlightRef.current = null;
     sessionIdRef.current = null;
     expectedVersionRef.current = Math.max(version, currentVersion);
     expectedContentHashRef.current = contentHash ?? null;
@@ -431,7 +432,6 @@ export function useEditSource({
       inFlightFilesRef.current.set(f.path, f.content);
     }
 
-    setFlushing(true);
     try {
       const payload: {
         editSessionId: string;
@@ -461,6 +461,9 @@ export function useEditSource({
       if (sessionGenRef.current !== gen) return true;
 
       inFlightFilesRef.current.clear();
+      for (const f of batch) {
+        uncertainPathsRef.current.delete(f.path);
+      }
       expectedVersionRef.current = res.version;
       expectedContentHashRef.current = res.contentHash;
       skipHashCheckRef.current = false;
@@ -513,18 +516,23 @@ export function useEditSource({
     } catch (err) {
       if (sessionGenRef.current !== gen) return false;
       inFlightFilesRef.current.clear();
-      // If the user undid a file back to the unchanged server baseline while this failed
-      // request was in flight, prune the no-op dirty entry now that nothing is in flight.
-      for (const f of batch) {
-        const cur = loadedRef.current.get(f.path);
-        if (cur && cur.status === "ready" && cur.text === cur.baseText) {
-          dirtyRef.current.delete(f.path);
+      // Never discard a queued undo/edit from dirtyRef after a failed save: the server
+      // may have committed before the response was lost (or changed concurrently on 409),
+      // so clicking Retry / Keep mine must still persist the user's current buffer.
+      const isConflict =
+        err instanceof ApiClientError &&
+        (err.status === 409 || err.code === "version_conflict");
+      const isDefiniteNonCommit4xx =
+        err instanceof ApiClientError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        !isConflict;
+      if (!isDefiniteNonCommit4xx) {
+        for (const f of batch) {
+          uncertainPathsRef.current.add(f.path);
         }
       }
-      if (
-        err instanceof ApiClientError &&
-        (err.status === 409 || err.code === "version_conflict")
-      ) {
+      if (isConflict) {
         const serverVer = parseConflictVersion(err.details);
         setError({
           kind: "conflict",
@@ -546,7 +554,6 @@ export function useEditSource({
     } finally {
       if (sessionGenRef.current === gen) {
         inFlightFilesRef.current.clear();
-        setFlushing(false);
       }
     }
   }, [artifactId, updateLoaded]);
@@ -565,52 +572,58 @@ export function useEditSource({
   }, []);
 
   const flush = useCallback(async (): Promise<EditSourceFlushResult> => {
-    if (inFlightRef.current) {
-      pendingAgainRef.current = true;
-      const prev = await inFlightRef.current;
-      if (!prev.ok) return prev;
-      if (dirtyRef.current.size === 0) {
-        return {
-          ok: true,
-          saved: savedInSessionRef.current,
-          ...(latestSavedVersionRef.current !== null
-            ? { version: latestSavedVersionRef.current }
-            : {}),
-        };
+    const gen = sessionGenRef.current;
+    // Loop until any in-flight flush completes AND dirtyRef is completely drained
+    // (or an error/conflict/session reset stops persistence), so Done never returns
+    // ok: true while queued edits or undos remain unpersisted.
+    while (inFlightRef.current || dirtyRef.current.size > 0) {
+      if (inFlightRef.current) {
+        const prev = await inFlightRef.current;
+        if (!prev.ok || sessionGenRef.current !== gen) return prev;
+        continue;
       }
-      return flush();
+      const run = (async (): Promise<EditSourceFlushResult> => {
+        setFlushing(true);
+        try {
+          let ok = true;
+          while (
+            ok &&
+            dirtyRef.current.size > 0 &&
+            sessionGenRef.current === gen
+          ) {
+            ok = await flushOnce();
+          }
+          return {
+            ok,
+            saved: savedInSessionRef.current,
+            ...(latestSavedVersionRef.current !== null
+              ? { version: latestSavedVersionRef.current }
+              : {}),
+          };
+        } finally {
+          if (sessionGenRef.current === gen) {
+            setFlushing(false);
+          }
+        }
+      })();
+      inFlightRef.current = run;
+      try {
+        const res = await run;
+        if (!res.ok || sessionGenRef.current !== gen) return res;
+      } finally {
+        if (inFlightRef.current === run) {
+          inFlightRef.current = null;
+        }
+      }
     }
-    const run = (async (): Promise<EditSourceFlushResult> => {
-      let ok = await flushOnce();
-      while (ok && pendingAgainRef.current && dirtyRef.current.size > 0) {
-        pendingAgainRef.current = false;
-        ok = await flushOnce();
-      }
-      pendingAgainRef.current = false;
-      if (
-        ok &&
-        dirtyRef.current.size > 0 &&
-        debounceTimerRef.current === undefined
-      ) {
-        scheduleAutosave();
-      }
-      return {
-        ok,
-        saved: savedInSessionRef.current,
-        ...(latestSavedVersionRef.current !== null
-          ? { version: latestSavedVersionRef.current }
-          : {}),
-      };
-    })();
-    inFlightRef.current = run;
-    try {
-      return await run;
-    } finally {
-      if (inFlightRef.current === run) {
-        inFlightRef.current = null;
-      }
-    }
-  }, [flushOnce, scheduleAutosave]);
+    return {
+      ok: true,
+      saved: savedInSessionRef.current,
+      ...(latestSavedVersionRef.current !== null
+        ? { version: latestSavedVersionRef.current }
+        : {}),
+    };
+  }, [flushOnce]);
 
   flushRef.current = flush;
 
@@ -621,12 +634,14 @@ export function useEditSource({
       if (cur.text === nextText) return;
 
       setHasLocalEdits(true);
-      const isInFlight = inFlightFilesRef.current.has(path);
-      if (!isInFlight && nextText === cur.baseText) {
+      const keepDirtyEvenAtBase =
+        inFlightFilesRef.current.has(path) ||
+        uncertainPathsRef.current.has(path);
+      if (!keepDirtyEvenAtBase && nextText === cur.baseText) {
         dirtyRef.current.delete(path);
       } else {
         // Keep the file queued even when undoing back to pre-flight baseText so a
-        // follow-up save persists the undo once the in-flight save commits.
+        // follow-up save (or Retry after an uncertain failure) persists the undo.
         dirtyRef.current.set(path, nextText);
       }
 

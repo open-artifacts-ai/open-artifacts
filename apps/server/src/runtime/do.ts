@@ -2337,19 +2337,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
         accessChangedAt: () => this.accessChangedAt(),
         touchPresence: (uid, at) => this.touchPresence(uid, at),
         reportToIndex: () => this.reportToIndex(),
-        persist: (userId, input) =>
-          persistInlineEditFromRoom(
+        persist: async (userId, input) => {
+          let committedStateHash: string | undefined;
+          const res = await persistInlineEditFromRoom(
             this.env,
             this.artifactId(),
             userId,
             input,
             async (ver, ev) => {
+              committedStateHash = ev.contentHash;
               await this.scheduleIndex(this.artifactId(), ver, true, {
                 ...ev,
                 fromInlineEditRoom: true,
               });
             },
-          ),
+          );
+          return committedStateHash
+            ? { ...res, roomStateHash: committedStateHash }
+            : res;
+        },
       });
     }
     return this.inlineEditRoomState;

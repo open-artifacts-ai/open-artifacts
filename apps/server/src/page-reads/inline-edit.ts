@@ -478,6 +478,26 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Deterministic SHA-256 hash of a version's full bundle manifest state.
+ * Used as the single consistent hash domain for InlineEditRoom conflict
+ * detection and reload-reset checks across both HTML/Markdown visual edits
+ * and multi-file (e.g. CSS-only) coalesced source edits.
+ */
+export async function computeManifestStateHash(
+  entries: readonly ManifestEntry[],
+): Promise<string> {
+  const canonical = [...entries]
+    .map((e) => ({
+      path: e.path,
+      key: e.key,
+      size: e.size,
+      digest: e.digest ?? null,
+    }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return sha256Hex(utf8Encoder.encode(JSON.stringify(canonical)));
+}
+
 type CurrentVersionRow = {
   entry: string;
   manifest: string;
@@ -587,14 +607,13 @@ export async function connectInlineEditRoom(
   let currentContentHash: string | null = null;
   try {
     const row = await env.DB.prepare(
-      "select entry, manifest from versions where artifact_id = ?1 and version = ?2",
+      "select manifest from versions where artifact_id = ?1 and version = ?2",
     )
       .bind(id, proof.artifact.currentVersion)
-      .first<{ entry: string; manifest: string }>();
+      .first<{ manifest: string }>();
     if (row) {
       const entries = JSON.parse(row.manifest) as ManifestEntry[];
-      currentContentHash =
-        entries.find((e) => e.path === row.entry)?.digest ?? null;
+      currentContentHash = await computeManifestStateHash(entries);
     }
   } catch {
     // Non-fatal: room still works with version-based checks if digest lookup fails.
@@ -868,6 +887,7 @@ export async function applyInlineEdit(
       : m,
   );
   const newManifestJson = JSON.stringify(newManifestEntries);
+  const bundleStateHash = await computeManifestStateHash(newManifestEntries);
   const message = input.message ?? null;
 
   // Path A: Atomic session-coalesced update of the active human session version.
@@ -977,7 +997,7 @@ export async function applyInlineEdit(
       // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
       const ev = {
         ...versionEvent(user, null, now),
-        contentHash,
+        contentHash: bundleStateHash,
         coalesced: true,
       };
       if (onCommitted) {
@@ -1156,7 +1176,7 @@ export async function applyInlineEdit(
   // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
   const ev = {
     ...versionEvent(user, null, now),
-    contentHash,
+    contentHash: bundleStateHash,
     coalesced: false,
   };
   if (onCommitted) {
@@ -1320,17 +1340,26 @@ export async function applyInlineEditSource(
   const byPath = new Map(entries.map((m) => [m.path, m]));
   const entryExisting = byPath.get(cur.entry);
   let liveEntryDigest: string | null = entryExisting?.digest ?? null;
+  const willEditEntry = seenPaths.has(cur.entry);
+
+  // Always resolve the canonical entry-file SHA-256 digest when missing from manifest
+  // whenever we either need to verify expectedContentHash or return contentHash for a
+  // non-entry save (never mix a manifest hash on return with an entry-byte hash on compare).
+  if (
+    !liveEntryDigest &&
+    entryExisting &&
+    (input.expectedContentHash !== undefined || !willEditEntry)
+  ) {
+    const entryObj = await env.FILES.get(entryExisting.key);
+    if (entryObj) {
+      const entryBuf = new Uint8Array(await entryObj.arrayBuffer());
+      liveEntryDigest = await sha256Hex(entryBuf);
+    }
+  }
 
   // Verify expectedContentHash against the live entry digest BEFORE writing R2 so a
   // concurrent same-version coalesced visual or source save is never silently overwritten.
   if (input.expectedContentHash !== undefined) {
-    if (!liveEntryDigest && entryExisting) {
-      const entryObj = await env.FILES.get(entryExisting.key);
-      if (entryObj) {
-        const entryBuf = new Uint8Array(await entryObj.arrayBuffer());
-        liveEntryDigest = await sha256Hex(entryBuf);
-      }
-    }
     if (
       liveEntryDigest === null ||
       liveEntryDigest !== input.expectedContentHash
@@ -1512,21 +1541,30 @@ export async function applyInlineEditSource(
 
   const newManifestEntries: ManifestEntry[] = entries.map((m) => {
     const upd = staged.get(m.path);
-    if (!upd) return m;
-    return {
-      path: m.path,
-      key: upd.newKey,
-      size: upd.bytes.byteLength,
-      contentType: upd.contentType,
-      digest: upd.digest,
-    };
+    if (upd) {
+      return {
+        path: m.path,
+        key: upd.newKey,
+        size: upd.bytes.byteLength,
+        contentType: upd.contentType,
+        digest: upd.digest,
+      };
+    }
+    if (m.path === cur.entry && !m.digest && liveEntryDigest) {
+      return { ...m, digest: liveEntryDigest };
+    }
+    return m;
   });
   const newManifestJson = JSON.stringify(newManifestEntries);
+  const bundleStateHash = await computeManifestStateHash(newManifestEntries);
   const entryStaged = staged.get(cur.entry);
-  const contentHash =
-    entryStaged?.digest ??
-    liveEntryDigest ??
-    (await sha256Hex(utf8Encoder.encode(newManifestJson)));
+  const contentHash = entryStaged?.digest ?? liveEntryDigest;
+  if (!contentHash) {
+    throw new ApiError(
+      "internal",
+      `Entry file "${cur.entry}" is missing from storage.`,
+    );
+  }
   const fileDigests: Record<string, string> = {};
   for (const [p, item] of staged) {
     fileDigests[p] = item.digest;
@@ -1641,7 +1679,7 @@ export async function applyInlineEditSource(
       await later(ctx, sweepSupersededInlineEditKeys(env, now));
       const ev = {
         ...versionEvent(user, null, now),
-        contentHash,
+        contentHash: bundleStateHash,
         coalesced: true,
       };
       await later(ctx, enqueueIndex(env, id, coalescedVersion, true, ev));
@@ -1788,7 +1826,7 @@ export async function applyInlineEditSource(
 
   const ev = {
     ...versionEvent(user, null, now),
-    contentHash,
+    contentHash: bundleStateHash,
     coalesced: false,
   };
   await later(ctx, enqueueIndex(env, id, newVersion, true, ev));

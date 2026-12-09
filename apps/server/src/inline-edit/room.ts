@@ -24,7 +24,7 @@ export const INLINE_EDIT_TAG = "ie";
 export const INLINE_EDIT_VERSION_HEADER = "X-OA-Inline-Edit-Version";
 /** Trusted internal header carrying the verified caller profile JSON on WS connect. */
 export const INLINE_EDIT_USER_HEADER = "X-OA-Inline-Edit-User";
-/** Trusted internal header carrying the current version's entry contentHash on WS connect. */
+/** Trusted internal header carrying the current version's canonical bundle state hash on WS connect. */
 export const INLINE_EDIT_CONTENT_HASH_HEADER = "X-OA-Inline-Edit-Content-Hash";
 
 const ROOM_STATE_KV_KEY = "ie:room";
@@ -313,7 +313,10 @@ export interface InlineEditRoomHost {
   accessChangedAt(): number | null;
   touchPresence(userId: string, authzAt: number): Promise<boolean>;
   reportToIndex(): Promise<void>;
-  persist(userId: string, input: InlineEditInput): Promise<InlineEditResult>;
+  persist(
+    userId: string,
+    input: InlineEditInput,
+  ): Promise<InlineEditResult & { roomStateHash?: string }>;
 }
 
 function hashIndex(input: string, mod: number): number {
@@ -393,6 +396,14 @@ export class InlineEditRoom {
   private readonly inFlightFlushKeys = new Set<string>();
   private flushChain: Promise<void> = Promise.resolve();
   private internalFlushActive = false;
+  private pendingExternalVersions: Array<{
+    version: number;
+    meta?: {
+      contentHash?: string;
+      coalesced?: boolean;
+      fromInlineEditRoom?: boolean;
+    };
+  }> = [];
   private lastInternalSavedVersion = 0;
   private lastInternalSavedContentHash: string | null = null;
 
@@ -777,12 +788,24 @@ export class InlineEditRoom {
       (connectVersion > room.baseVersion || isSameVersionHashUpgrade);
 
     if (!room || isEmptyRoomReset || isConflictedUpgradeReset) {
+      const sameVersionStillBehindConflict =
+        isConflictedUpgradeReset &&
+        room !== null &&
+        room.conflictVersion !== null &&
+        connectVersion === room.conflictVersion &&
+        room.conflictContentHash != null &&
+        connectContentHash !== room.conflictContentHash;
       const nextConflictVersion =
         isConflictedUpgradeReset &&
         room !== null &&
         room.conflictVersion !== null &&
-        connectVersion < room.conflictVersion
+        (connectVersion < room.conflictVersion ||
+          sameVersionStillBehindConflict)
           ? room.conflictVersion
+          : null;
+      const nextConflictContentHash =
+        nextConflictVersion !== null
+          ? (room?.conflictContentHash ?? null)
           : null;
       if (hasDirty) {
         leaves = {};
@@ -797,7 +820,7 @@ export class InlineEditRoom {
         lastEditorUserId: user.userId,
         flushDueAt: null,
         conflictVersion: nextConflictVersion,
-        conflictContentHash: null,
+        conflictContentHash: nextConflictContentHash,
         hasEditedInRoom: false,
       };
       this.saveRoomState(room);
@@ -1300,17 +1323,35 @@ export class InlineEditRoom {
       fromInlineEditRoom?: boolean;
     },
   ): void {
-    if (this.internalFlushActive || meta?.fromInlineEditRoom) {
+    if (meta?.fromInlineEditRoom) {
       return;
     }
+    if (this.internalFlushActive) {
+      // Never drop external version/source-save notifications arriving while a visual
+      // flush is in flight: buffer and replay them once the flush settles.
+      this.pendingExternalVersions.push({ version, meta });
+      return;
+    }
+    this.applyExternalVersion(version, meta);
+  }
+
+  private applyExternalVersion(
+    version: number,
+    meta?: {
+      contentHash?: string;
+      coalesced?: boolean;
+      fromInlineEditRoom?: boolean;
+    },
+  ): void {
     const incomingHash =
       typeof meta?.contentHash === "string" && meta.contentHash.length > 0
         ? meta.contentHash
         : null;
-    if (version === this.lastInternalSavedVersion && meta?.coalesced !== true) {
+    if (version === this.lastInternalSavedVersion) {
       if (
-        incomingHash === null ||
-        incomingHash === this.lastInternalSavedContentHash
+        (incomingHash !== null &&
+          incomingHash === this.lastInternalSavedContentHash) ||
+        (incomingHash === null && meta?.coalesced !== true)
       ) {
         return;
       }
@@ -1323,17 +1364,31 @@ export class InlineEditRoom {
 
     const sameVersionChange =
       version === room.baseVersion &&
-      (meta?.coalesced === true ||
-        (incomingHash !== null &&
-          incomingHash !== (room.baseContentHash ?? null)));
+      (incomingHash !== null
+        ? incomingHash !== (room.baseContentHash ?? null)
+        : meta?.coalesced === true);
     if (version === room.baseVersion && !sameVersionChange) return;
+
+    const nextConflictVersion = Math.max(room.conflictVersion ?? 0, version);
+    const nextConflictContentHash =
+      version >= (room.conflictVersion ?? 0)
+        ? (incomingHash ?? room.conflictContentHash ?? null)
+        : (room.conflictContentHash ?? null);
+    const alreadyReportedSameConflict =
+      room.conflictVersion !== null &&
+      room.conflictVersion >= version &&
+      (version < room.conflictVersion ||
+        room.conflictContentHash === null ||
+        incomingHash === null ||
+        incomingHash === room.conflictContentHash);
 
     this.saveRoomState({
       ...room,
-      conflictVersion: Math.max(room.conflictVersion ?? 0, version),
-      conflictContentHash: incomingHash ?? room.conflictContentHash ?? null,
+      conflictVersion: nextConflictVersion,
+      conflictContentHash: nextConflictContentHash,
       flushDueAt: null,
     });
+    if (alreadyReportedSameConflict) return;
     this.broadcast({
       type: "conflict",
       currentVersion: version,
@@ -1456,8 +1511,9 @@ export class InlineEditRoom {
           expectedVersion: currentRoom.baseVersion,
           patches,
         });
+        const savedStateHash = saved.roomStateHash ?? saved.contentHash;
         this.lastInternalSavedVersion = saved.version;
-        this.lastInternalSavedContentHash = saved.contentHash;
+        this.lastInternalSavedContentHash = savedStateHash;
         lastSavedVersion = saved.version;
 
         // Reconcile liveLeaves with any newer keystrokes that arrived while persisting.
@@ -1519,7 +1575,7 @@ export class InlineEditRoom {
         currentRoom = {
           ...currentRoom,
           baseVersion: saved.version,
-          baseContentHash: saved.contentHash,
+          baseContentHash: savedStateHash,
           sessionUserId: userId,
           conflictVersion: null,
           conflictContentHash: null,
@@ -1549,6 +1605,36 @@ export class InlineEditRoom {
           undefined,
           { skipStale: true },
         );
+
+        // If a real external version/source change arrived while this chunk was in flight,
+        // stop before flushing remaining chunks so finally() triggers conflict cleanly.
+        if (
+          chunkIdx + 1 < chunks.length &&
+          this.pendingExternalVersions.length > 0
+        ) {
+          const hasExternalConflict = this.pendingExternalVersions.some(
+            (ev) => {
+              const evHash =
+                typeof ev.meta?.contentHash === "string" &&
+                ev.meta.contentHash.length > 0
+                  ? ev.meta.contentHash
+                  : null;
+              if (ev.version > saved.version) return true;
+              if (ev.version === saved.version) {
+                return evHash !== null
+                  ? evHash !== savedStateHash
+                  : ev.meta?.coalesced === true;
+              }
+              return false;
+            },
+          );
+          if (hasExternalConflict) {
+            return {
+              ok: false,
+              error: `Version v${saved.version} was updated externally while you were editing. Your local edits are safe.`,
+            };
+          }
+        }
       }
 
       return { ok: true, version: lastSavedVersion };
@@ -1634,6 +1720,12 @@ export class InlineEditRoom {
     } finally {
       this.inFlightFlushKeys.clear();
       this.internalFlushActive = false;
+      if (this.pendingExternalVersions.length > 0) {
+        const queued = this.pendingExternalVersions.splice(0);
+        for (const ev of queued) {
+          this.applyExternalVersion(ev.version, ev.meta);
+        }
+      }
     }
   }
 }

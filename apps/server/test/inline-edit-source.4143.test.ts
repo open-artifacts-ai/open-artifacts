@@ -986,4 +986,142 @@ describe("inline edit source escape hatch (#4143 slice 4)", () => {
     expect(badUtf8Body.error.code).toBe("binary_entry");
     expect(badUtf8Body.error.details?.reason).toBe("not_text");
   });
+
+  it("keeps contentHash consistent across consecutive non-entry styles.css saves when no entry digest was stored (Codex v2 #5)", async () => {
+    const id = await publishBundle();
+
+    // Strip digest from all v1 manifest entries (simulating a legacy/free-tier upload with no stored digest).
+    const row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!row) throw new Error("missing v1 manifest");
+    const manifestWithoutDigests = (
+      JSON.parse(row.manifest) as Array<{
+        path: string;
+        key: string;
+        size: number;
+        contentType: string;
+        digest?: string;
+      }>
+    ).map(({ digest: _omit, ...rest }) => rest);
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 1",
+    )
+      .bind(JSON.stringify(manifestWithoutDigests), id)
+      .run();
+
+    // Compute ground-truth SHA-256 of index.html bytes from R2.
+    const indexEntry = manifestWithoutDigests.find(
+      (m) => m.path === "index.html",
+    );
+    if (!indexEntry) throw new Error("missing index.html entry");
+    const indexObj = await env.FILES.get(indexEntry.key);
+    if (!indexObj) throw new Error("missing index.html R2 object");
+    const indexBuf = new Uint8Array(await indexObj.arrayBuffer());
+    const expectedEntrySha = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", indexBuf)),
+      (b) => b.toString(16).padStart(2, "0"),
+    ).join("");
+
+    // 1. First non-entry styles.css save (no expectedContentHash) -> returns canonical entry SHA-256 (NOT manifest hash!).
+    const srcSess = "ies-no-digest-css-1";
+    const save1Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: srcSess,
+          expectedVersion: 1,
+          files: [{ path: "styles.css", content: "h1 { color: indigo; }" }],
+        },
+      },
+    );
+    expect(save1Res.status).toBe(201);
+    const save1 = InlineEditSourceResultSchema.parse(await save1Res.json());
+    expect(save1.version).toBe(2);
+    expect(save1.contentHash).toBe(expectedEntrySha);
+    expect(save1.fileDigests?.["styles.css"]).toBeTruthy();
+
+    // 2. Second consecutive non-entry styles.css save passing expectedContentHash = save1.contentHash ->
+    //    MUST succeed (200 coalesced), NEVER a false 409!
+    const save2Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: srcSess,
+          expectedVersion: 2,
+          expectedContentHash: save1.contentHash,
+          files: [
+            {
+              path: "styles.css",
+              content: "h1 { color: magenta; }",
+              expectedDigest: save1.fileDigests?.["styles.css"],
+            },
+          ],
+        },
+      },
+    );
+    expect(save2Res.status).toBe(200);
+    const save2 = InlineEditSourceResultSchema.parse(await save2Res.json());
+    expect(save2.version).toBe(2);
+    expect(save2.coalesced).toBe(true);
+    expect(save2.contentHash).toBe(expectedEntrySha);
+
+    // 3. Even if a subsequent version row again lacks entry digest, passing expectedContentHash = expectedEntrySha still matches!
+    const v2Row = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    if (!v2Row) throw new Error("missing v2 manifest");
+    const v2WithoutEntryDigest = (
+      JSON.parse(v2Row.manifest) as Array<{
+        path: string;
+        key: string;
+        size: number;
+        contentType: string;
+        digest?: string;
+      }>
+    ).map((m) =>
+      m.path === "index.html"
+        ? { path: m.path, key: m.key, size: m.size, contentType: m.contentType }
+        : m,
+    );
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 2",
+    )
+      .bind(JSON.stringify(v2WithoutEntryDigest), id)
+      .run();
+
+    const save3Res = await sendReq(
+      ON_ENV,
+      R.inlineEditSource(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: srcSess,
+          expectedVersion: 2,
+          expectedContentHash: save2.contentHash,
+          files: [
+            {
+              path: "styles.css",
+              content: "h1 { color: coral; }",
+              expectedDigest: save2.fileDigests?.["styles.css"],
+            },
+          ],
+        },
+      },
+    );
+    expect(save3Res.status).toBe(200);
+    const save3 = InlineEditSourceResultSchema.parse(await save3Res.json());
+    expect(save3.contentHash).toBe(expectedEntrySha);
+  });
 });
