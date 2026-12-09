@@ -13,7 +13,12 @@ import { useKeyboardOpen } from "./viewport";
 export function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   for (let n = el?.parentElement; n; n = n.parentElement) {
     const o = getComputedStyle(n).overflowY;
-    if (o === "auto" || o === "scroll") return n;
+    if (
+      o === "auto" ||
+      o === "scroll" ||
+      n.dataset.slot === "scroll-area-viewport"
+    )
+      return n;
   }
   return null;
 }
