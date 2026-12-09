@@ -279,7 +279,12 @@ export function useLiveVersions(o: {
   const decide = useCallback(
     (u: LiveUpdate) => {
       if (unmounted.current) return;
-      if (ownInlineVersions.current.has(u.version)) return;
+      if (
+        ownInlineVersions.current.has(u.version) ||
+        u.version <= maxOwnInlineVersion.current
+      ) {
+        return;
+      }
       if (isInlineSaveInFlight()) {
         holdDuringSave(u, false, true);
         return;
@@ -311,12 +316,63 @@ export function useLiveVersions(o: {
   // Coalescing: restart the debounce on each event; act once, on the highest.
   const pending = useRef<LiveUpdate | null>(null);
   const deferred = useRef<LiveUpdate | null>(null);
+  const deferredPromoteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const deferredPromoteUpdate = useRef<LiveUpdate | null>(null);
+  const isStaleVersion = useCallback(
+    (v: number) =>
+      ownInlineVersions.current.has(v) ||
+      v <= maxOwnInlineVersion.current ||
+      v <= (now.current.shown ?? 0),
+    [],
+  );
+  const cancelDeferredPromotion = useCallback((maxVersion?: number) => {
+    if (
+      maxVersion !== undefined &&
+      deferredPromoteUpdate.current &&
+      deferredPromoteUpdate.current.version > maxVersion
+    ) {
+      return;
+    }
+    clearTimeout(deferredPromoteTimer.current);
+    deferredPromoteTimer.current = undefined;
+    deferredPromoteUpdate.current = null;
+  }, []);
+  const scheduleDeferredPromotion = useCallback(
+    (d: LiveUpdate) => {
+      if (unmounted.current || isStaleVersion(d.version)) return;
+      const queued = deferredPromoteUpdate.current;
+      if (queued && queued.version > d.version) return;
+      if (
+        queued &&
+        queued.version === d.version &&
+        queued.restoredFrom !== undefined &&
+        d.restoredFrom === undefined
+      ) {
+        return;
+      }
+      clearTimeout(deferredPromoteTimer.current);
+      deferredPromoteUpdate.current = d;
+      deferredPromoteTimer.current = setTimeout(() => {
+        deferredPromoteTimer.current = undefined;
+        const next = deferredPromoteUpdate.current;
+        deferredPromoteUpdate.current = null;
+        if (!next || unmounted.current || isStaleVersion(next.version)) return;
+        decide(next);
+      }, 0);
+    },
+    [decide, isStaleVersion],
+  );
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fire = useCallback(() => {
     const u = pending.current;
     pending.current = null;
     if (!u) return;
-    if (ownInlineVersions.current.has(u.version)) return;
+    if (
+      ownInlineVersions.current.has(u.version) ||
+      u.version <= maxOwnInlineVersion.current
+    ) {
+      return;
+    }
     if (isInlineSaveInFlight()) {
       holdDuringSave(u, false, true);
       return;
@@ -358,7 +414,10 @@ export function useLiveVersions(o: {
   );
   const enqueue = useCallback(
     (u: LiveUpdate, refetch = true) => {
-      if (ownInlineVersions.current.has(u.version)) {
+      if (
+        ownInlineVersions.current.has(u.version) ||
+        u.version <= maxOwnInlineVersion.current
+      ) {
         known.current = Math.max(known.current, u.version);
         setLatest((l) => Math.max(l, u.version));
         return;
@@ -376,6 +435,7 @@ export function useLiveVersions(o: {
   useEffect(() => {
     void id;
     return () => {
+      cancelDeferredPromotion();
       for (const cancel of Array.from(activeInlineSaves.current)) {
         cancel();
       }
@@ -383,7 +443,7 @@ export function useLiveVersions(o: {
       inlineSaveCount.current = 0;
       heldDuringSave.current = null;
     };
-  }, [id]);
+  }, [id, cancelDeferredPromotion]);
   const flushHeldDuringSave = useCallback(() => {
     if (unmounted.current || isInlineSaveInFlight()) return;
     const h = heldDuringSave.current;
@@ -471,10 +531,11 @@ export function useLiveVersions(o: {
         now.current.held !== null && now.current.held.version <= version;
       const preloadStillActive =
         now.current.preload !== null && now.current.preload.version > version;
+      cancelDeferredPromotion(version);
       if (deferred.current) {
         if (
           deferred.current.version <= version ||
-          ownInlineVersions.current.has(deferred.current.version)
+          isStaleVersion(deferred.current.version)
         ) {
           deferred.current = null;
         } else if (
@@ -483,7 +544,7 @@ export function useLiveVersions(o: {
         ) {
           const d = deferred.current;
           deferred.current = null;
-          setTimeout(() => decide(d), 0);
+          scheduleDeferredPromotion(d);
         }
       }
       if (
@@ -504,7 +565,15 @@ export function useLiveVersions(o: {
         flushHeldDuringSave();
       }
     },
-    [qc, id, decide, isInlineSaveInFlight, flushHeldDuringSave],
+    [
+      qc,
+      id,
+      cancelDeferredPromotion,
+      isStaleVersion,
+      scheduleDeferredPromotion,
+      isInlineSaveInFlight,
+      flushHeldDuringSave,
+    ],
   );
 
   const sock = useRef<ReturnType<typeof connectArtifactEvents> | null>(null);
@@ -514,6 +583,7 @@ export function useLiveVersions(o: {
       sock.current?.close();
       clearTimeout(debounce.current);
       debounce.current = undefined;
+      cancelDeferredPromotion();
       pending.current = null;
       deferred.current = null;
       heldDuringSave.current = null;
@@ -530,7 +600,7 @@ export function useLiveVersions(o: {
           : say.unavailable,
       );
     },
-    [announce, qc, id],
+    [announce, cancelDeferredPromotion, qc, id],
   );
 
   // A gone frame, a data socket's 4403 or a focus refetch: ask the API.
@@ -647,7 +717,10 @@ export function useLiveVersions(o: {
     (version: number) => {
       const p = now.current.preload;
       if (!p || p.version !== version) return;
-      if (ownInlineVersions.current.has(version)) {
+      if (
+        ownInlineVersions.current.has(version) ||
+        version <= maxOwnInlineVersion.current
+      ) {
         setPreload((cur) => (cur && cur.version <= version ? null : cur));
         return;
       }
@@ -667,25 +740,25 @@ export function useLiveVersions(o: {
       deferred.current = null;
       // A newer version landed while this one loaded: decide again, on the
       // new frame (untouched, but it must say hello first).
-      if (d && d.version > version) setTimeout(() => decide(d), 0);
+      if (d && d.version > version) scheduleDeferredPromotion(d);
     },
-    [announce, decide],
+    [announce, scheduleDeferredPromotion],
   );
 
   /** The shown frame was touched: a swap still loading becomes the chip. */
   const touched = useCallback(() => {
     const p = now.current.preload;
     if (p?.mode !== "swap") return;
-    if (ownInlineVersions.current.has(p.version)) {
+    if (
+      ownInlineVersions.current.has(p.version) ||
+      p.version <= maxOwnInlineVersion.current
+    ) {
       setPreload(null);
       const d = deferred.current;
       if (d) {
         deferred.current = null;
-        if (
-          d.version > p.version &&
-          !ownInlineVersions.current.has(d.version)
-        ) {
-          setTimeout(() => decide(d), 0);
+        if (d.version > p.version) {
+          scheduleDeferredPromotion(d);
         }
       }
       return;
@@ -694,7 +767,7 @@ export function useLiveVersions(o: {
     const u = { version: p.version, restoredFrom: p.restoredFrom };
     setHeld(u);
     announce(updateCopy(u, true, now.current.o.chromeless));
-  }, [announce, decide]);
+  }, [announce, scheduleDeferredPromotion]);
 
   /** View on the chip: preload the held version, then swap to it. */
   const view = useCallback(() => {
@@ -704,36 +777,40 @@ export function useLiveVersions(o: {
   }, []);
 
   /** Jump straight to `targetVersion` (or latest known) after an inline-edit conflict reload (#4143). */
-  const jumpToLatest = useCallback((targetVersion?: number) => {
-    const n = now.current;
-    const next = Math.max(
-      targetVersion ?? 0,
-      n.latest,
-      n.o.data?.currentVersion ?? 0,
-    );
-    if (next > 0) {
-      known.current = Math.max(known.current, next);
-      if (pending.current && pending.current.version <= next) {
-        pending.current = null;
-        clearTimeout(debounce.current);
-        debounce.current = undefined;
+  const jumpToLatest = useCallback(
+    (targetVersion?: number) => {
+      const n = now.current;
+      const next = Math.max(
+        targetVersion ?? 0,
+        n.latest,
+        n.o.data?.currentVersion ?? 0,
+      );
+      if (next > 0) {
+        known.current = Math.max(known.current, next);
+        if (pending.current && pending.current.version <= next) {
+          pending.current = null;
+          clearTimeout(debounce.current);
+          debounce.current = undefined;
+        }
+        if (deferred.current && deferred.current.version <= next) {
+          deferred.current = null;
+        }
+        cancelDeferredPromotion(next);
+        if (
+          heldDuringSave.current &&
+          heldDuringSave.current.update.version <= next
+        ) {
+          heldDuringSave.current = null;
+        }
+        setLatest((l) => Math.max(l, next));
+        setHeld(null);
+        setPreload(null);
+        setSwapped((s) => (s && s.version <= next ? null : s));
+        setShown(next);
       }
-      if (deferred.current && deferred.current.version <= next) {
-        deferred.current = null;
-      }
-      if (
-        heldDuringSave.current &&
-        heldDuringSave.current.update.version <= next
-      ) {
-        heldDuringSave.current = null;
-      }
-      setLatest((l) => Math.max(l, next));
-      setHeld(null);
-      setPreload(null);
-      setSwapped((s) => (s && s.version <= next ? null : s));
-      setShown(next);
-    }
-  }, []);
+    },
+    [cancelDeferredPromotion],
+  );
 
   return {
     shown,

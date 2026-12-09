@@ -1672,7 +1672,14 @@ export function useInlineEdit({
             appliedPatches: 1,
             url: "",
           });
-          releaseWsAutosaveGuard();
+          if (
+            msg.hasMoreDirty === true ||
+            pendingWsHistoryRef.current.size > 0
+          ) {
+            acquireWsAutosaveGuard();
+          } else {
+            releaseWsAutosaveGuard();
+          }
           return;
         }
 
@@ -1814,6 +1821,7 @@ export function useInlineEdit({
     setErrorSync,
     syncRemoteFocusToFrame,
     teardownWs,
+    acquireWsAutosaveGuard,
     releaseWsAutosaveGuard,
   ]);
 

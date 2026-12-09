@@ -389,6 +389,75 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     expect(result.current.announcement).toContain("Version 4 is available");
   });
 
+  it("drops queued deferred v4 promotion when recordInlineVersion(5) arrives before the v4 timer fires", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // v3 starts preloading; v4 parks in deferred behind preload(3).
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    // Frame is touched -> preload(3) becomes held(3) while v4 stays in deferred.
+    frameState.touched = true;
+    act(() => {
+      result.current.touched();
+    });
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held?.version).toBe(3);
+
+    // Clearing held(3) queues deferred promotion of v4 on a 0ms timer;
+    // recordInlineVersion(5) arrives BEFORE that timer fires -> v4 MUST be dropped!
+    act(() => {
+      result.current.recordInlineVersion(3);
+    });
+    act(() => {
+      result.current.recordInlineVersion(5);
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toBeNull();
+    expect(result.current.swapped).toBeNull();
+    expect(result.current.latest).toBe(5);
+
+    // Control: a genuine external v6 afterwards still surfaces normally.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 6 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.held?.version).toBe(6);
+  });
+
   it("auto-releases a leaked/stalled beginInlineSave guard after the bounded safety timeout and lets external updates through", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -1122,5 +1191,175 @@ describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {
 
     await settle(WS_AUTOSAVE_GUARD_TIMEOUT_MS + DEBOUNCE_MS + 200);
     expect(result.current.live.preload?.version).toBe(4);
+  });
+
+  it("WS room multi-batch autosave: saved(hasMoreDirty: true) keeps and refreshes guard so second patch R.events(N+1) before saved(N+1) produces zero preload/chip", async () => {
+    const artId = LANDING.id;
+    let wsInstance!: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: string }) => void) | null;
+      onclose: ((ev: { code: number }) => void) | null;
+      onerror: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    };
+
+    const createWebSocket = () => {
+      wsInstance = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: () => {},
+        close: () => {
+          wsInstance.readyState = 3;
+        },
+      };
+      return wsInstance as unknown as WebSocket;
+    };
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+      applyInlineEditRemotePatch: vi.fn(),
+      setInlineEditRemoteFocus: vi.fn(),
+    } as unknown as Parameters<
+      typeof useInlineEdit
+    >[0]["getBridge"] extends () => infer B
+      ? NonNullable<B>
+      : never;
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () => {
+        const live = useLiveVersions({
+          id: artId,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        });
+        const ie = useInlineEdit({
+          artifactId: artId,
+          version: 2,
+          currentVersion: Math.max(2, live.latest),
+          eligible: true,
+          getBridge: () => fakeBridge,
+          onSaveStart: live.beginInlineSave,
+          onSaved: (res) => live.recordInlineVersion(res.version),
+          createWebSocket,
+        });
+        return { live, ie };
+      },
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(artId)).toBe(1));
+
+    act(() => {
+      result.current.ie.enter();
+    });
+    act(() => {
+      wsInstance.onopen?.();
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          type: "hello",
+          editorKey: "ed-1",
+          editSessionId: "ie-room-multi",
+          baseVersion: 2,
+          editors: [],
+          liveLeaves: [],
+        }),
+      });
+    });
+
+    // Send two local patches over WS (seq 1 and seq 2).
+    act(() => {
+      result.current.ie.onFramePatches([
+        {
+          leafId: "leaf-1",
+          locator: { kind: "oa_id", oaId: "h1-title" },
+          beforeText: "Landing page",
+          afterText: "Landing page batch 1",
+        },
+        {
+          leafId: "leaf-2",
+          locator: { kind: "oa_id", oaId: "p-sub" },
+          beforeText: "Subtitle",
+          afterText: "Subtitle batch 2",
+        },
+      ]);
+    });
+
+    // Advance close to the initial guard timeout before first saved arrives.
+    await settle(WS_AUTOSAVE_GUARD_TIMEOUT_MS - 1_000);
+
+    // First saved persists only seq 1 with hasMoreDirty: true -> MUST NOT release guard and MUST refresh timer!
+    act(() => {
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          type: "saved",
+          version: 3,
+          previousVersion: 2,
+          coalesced: false,
+          contentHash: "f".repeat(64),
+          editSessionId: "ie-room-multi",
+          ackedSeqs: { "ed-1": [1] },
+          hasMoreDirty: true,
+        }),
+      });
+    });
+    expect(result.current.ie.saving).toBe(true);
+
+    // Second patch's R.events(4) arrives BEFORE second saved(4), even past the original guard expiry!
+    act(() => {
+      events.emitVersion(artId, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 1_500);
+    expect(result.current.live.preload).toBeNull();
+    expect(result.current.live.held).toBeNull();
+    expect(result.current.live.swapped).toBeNull();
+    expect(result.current.ie.error).toBeNull();
+
+    // Second saved persists seq 2 with hasMoreDirty: false -> records v4 and releases guard cleanly.
+    act(() => {
+      wsInstance.onmessage?.({
+        data: JSON.stringify({
+          type: "saved",
+          version: 4,
+          previousVersion: 3,
+          coalesced: false,
+          contentHash: "1".repeat(64),
+          editSessionId: "ie-room-multi",
+          ackedSeqs: { "ed-1": [2] },
+          hasMoreDirty: false,
+        }),
+      });
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.ie.saving).toBe(false);
+    expect(result.current.live.preload).toBeNull();
+    expect(result.current.live.held).toBeNull();
+    expect(result.current.live.swapped).toBeNull();
+    expect(result.current.live.latest).toBe(4);
+
+    // Control: genuine external v5 afterwards still preloads normally.
+    act(() => {
+      events.emitVersion(artId, { version: 5 });
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.live.preload?.version).toBe(5);
   });
 });
