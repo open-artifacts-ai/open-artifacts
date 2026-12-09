@@ -299,6 +299,53 @@ describe("doc viewer title", () => {
     );
   });
 
+  it("fresh doc Enter before room grants editing does not steal focus if the user focuses the Rename button", async () => {
+    const docArtifact = serveDoc(OWNED, "Untitled");
+    server.use(
+      http.patch(`*/api/v1/artifacts/${OWNED}`, async ({ request }) => {
+        const body = (await request.json()) as { title?: string };
+        return HttpResponse.json({
+          ...docArtifact,
+          title: body.title ?? docArtifact.title,
+        });
+      }),
+    );
+
+    markFresh(OWNED);
+    mount(viewerPath(OWNED));
+
+    const input = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
+    await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
+
+    // Queue body focus by pressing Enter BEFORE the Yjs room grants editing.
+    fireEvent.change(input, { target: { value: "Renamed Early" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // User focuses the TitleBar Rename button before the room grants editing.
+    const renameButton = await screen.findByTitle("Rename");
+    act(() => renameButton.focus());
+    expect(renameButton).toHaveFocus();
+
+    // Once the room grants editing and syncs, focus must stay on Rename (never stolen by .ProseMirror).
+    act(() => roomFactory.current.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveAttribute(
+        "contenteditable",
+        "true",
+      ),
+    );
+    expect(renameButton).toHaveFocus();
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+
+    act(() => roomFactory.current.made.last?.connect());
+    await waitFor(() => expect(isFresh(OWNED)).toBe(false));
+    expect(renameButton).toHaveFocus();
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+  });
+
   it("hides Rename in TitleBar for an artifact editor when the doc room reports View only", async () => {
     serveDoc(OWNED, "Full Room Spec");
     mount(viewerPath(OWNED));

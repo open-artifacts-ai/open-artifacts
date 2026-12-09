@@ -250,6 +250,24 @@ export function DocEditor(props: DocEditorProps) {
       focusBodyRef.current = null;
     };
   }, [focusBodyRef]);
+  // Cancel a queued body focus if the user moves focus to any other
+  // interactive control before the room grants editing.
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (!pendingFocusBodyRef.current) return;
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        !target.closest(".ProseMirror")
+      ) {
+        pendingFocusBodyRef.current = false;
+      }
+    };
+    document.addEventListener("focus", onFocus, true);
+    return () => document.removeEventListener("focus", onFocus, true);
+  }, []);
   const suggestingEnabled = props.suggestingEnabled === true;
   const canSuggest = suggestingEnabled && props.canComment === true;
   const canWrite =
@@ -573,8 +591,10 @@ function Loaded({
     pendingFocusBodyRef.current = false;
     const active = document.activeElement;
     if (
-      active instanceof HTMLInputElement ||
-      active instanceof HTMLTextAreaElement
+      active instanceof Element &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !editor.view.dom.contains(active)
     ) {
       return;
     }
