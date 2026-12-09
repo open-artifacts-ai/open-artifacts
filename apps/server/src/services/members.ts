@@ -1171,6 +1171,7 @@ const ERASE_WIPES = [
   `delete from passkey_settings where user_id = ?1`,
   `delete from notification_prefs where user_id = ?1`,
   `delete from inbox_mutes where user_id = ?1`,
+  `delete from inbox_saved_filters where user_id = ?1`,
   `delete from settings where key = 'inbox:away_read:' || ?1`,
   `delete from agent_grants where user_id = ?1`,
   // #2577: requests held for or from them, and what went straight to their

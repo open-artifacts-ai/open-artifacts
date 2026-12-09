@@ -104,7 +104,11 @@ export {
 export {
   type InboxDecisionActorHint,
   type InboxMentionRef,
+  clearInboxLaterKeys,
+  type InboxBulkTarget,
   type InboxSearchUpdateRow,
+  readInboxBulkTargetsByArtifact,
+  readInboxBulkTargetsByIds,
   readInboxDecisionActors,
   readInboxMentionRefs,
   readInboxUpdateRows,
@@ -138,9 +142,11 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  type InboxSnoozeAskNoticeTarget,
   isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  readInboxAskForSnoozeNotice,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
   setCommentReactionInStore,

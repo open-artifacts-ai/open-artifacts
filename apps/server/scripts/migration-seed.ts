@@ -75,6 +75,7 @@ export const SHAPE = {
   pick_assertions: 1_000,
   passkey_settings: 1_000,
   inbox_mutes: 3_000, // #2512 S4: a few mutes for members who muted
+  inbox_saved_filters: 5_000, // #4145 Slice 2: per-user saved inbox filter queries
   push_subscriptions: 3_000, // #2512 S5: a browser or two per member who turned notifications on
   push_pending: 200, // #2512 S5: items waiting to be pushed
   notification_prefs: 5_000, // #2512 S4: members who changed a notification choice
@@ -1629,6 +1630,23 @@ export const RULES: Record<string, Rule> = {
         r2_key: `files/${a.id}/${c.id("ie")}`,
         artifact_id: a.id,
         superseded_at: c.time(),
+      };
+    },
+  },
+  inbox_saved_filters: {
+    rows: (c) => c.count("inbox_saved_filters"),
+    row(i, c) {
+      const u = c.users[(i * 4003) % c.users.length];
+      if (!u) return null;
+      const at = new Date(c.time()).toISOString();
+      return {
+        id: c.id("isf"),
+        user_id: u.id,
+        name: `Filter ${i}`,
+        query: i % 2 === 0 ? "is:unread" : "type:ask is:open",
+        position: i % 10,
+        created_at: at,
+        updated_at: at,
       };
     },
   },

@@ -1,6 +1,14 @@
-import { SHOWN_INBOX_KINDS } from "@oa/shared";
+import { type InboxBulkAction, SHOWN_INBOX_KINDS } from "@oa/shared";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { artifacts, inboxItems, shares, spaces } from "../db/schema.js";
+import {
+  artifactAsks,
+  artifacts,
+  heldRequests,
+  inboxItems,
+  inboxLater,
+  shares,
+  spaces,
+} from "../db/schema.js";
 import type { Env } from "../env.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -301,4 +309,437 @@ export async function readInboxDecisionActors(
   }
 
   return out;
+}
+
+export type InboxBulkTarget =
+  | {
+      id: string;
+      kind: "inbox_item";
+      itemKind: "mention" | "reply" | "comment" | "share" | "decision";
+      inboxLevel: "needs_you" | "update";
+      artifactId: string;
+      readAt: number | null;
+      actorJson: string;
+    }
+  | {
+      id: string;
+      kind: "ask";
+      artifactId: string;
+      threadId: string;
+      commentId: string;
+      actorJson: string | null;
+    }
+  | {
+      id: string;
+      kind: "request";
+      artifactId: string;
+    };
+
+/**
+ * ACL-scoped lookup of caller-owned inbox targets by explicit item IDs
+ * (`ask:<commentId>`, `request:<id>`, or stored `inbox_items.id`).
+ * Strictly enforces `readableSql`, `listFilterSql`, live artifacts, optional
+ * sealed-memory exclusion, and per-user ownership so callers can never read
+ * or triage another user's items or items on pages they cannot open.
+ */
+export async function readInboxBulkTargetsByIds(
+  env: Env,
+  who: UserCaller,
+  itemIds: readonly string[],
+  opts?: ReadOpts & { nowMs?: number },
+): Promise<Map<string, InboxBulkTarget>> {
+  requestCallerOf(who);
+  const out = new Map<string, InboxBulkTarget>();
+  const unique = [...new Set(itemIds)].filter(Boolean);
+  if (unique.length === 0) return out;
+
+  const askCommentIds: string[] = [];
+  const requestIds: string[] = [];
+  const storedItemIds: string[] = [];
+  for (const id of unique) {
+    if (id.startsWith("ask:")) {
+      const cid = id.slice("ask:".length);
+      if (cid) askCommentIds.push(cid);
+    } else if (id.startsWith("request:")) {
+      const rid = id.slice("request:".length);
+      if (rid) requestIds.push(rid);
+    } else if (!id.startsWith("away:")) {
+      storedItemIds.push(id);
+    }
+  }
+
+  const db = pageDb(env);
+  const sealedCond = opts?.excludeMemory ? notSealedPageSql() : undefined;
+  const nowMs = opts?.nowMs ?? Date.now();
+
+  const [itemRows, askRows, reqRows] = await Promise.all([
+    storedItemIds.length > 0
+      ? db
+          .select({
+            id: inboxItems.id,
+            kind: inboxItems.kind,
+            level: inboxItems.level,
+            artifactId: inboxItems.artifactId,
+            readAt: inboxItems.readAt,
+            actor: inboxItems.actor,
+          })
+          .from(inboxItems)
+          .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+          .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+          .leftJoin(shares, callerShareOn(who))
+          .where(
+            and(
+              readableSql(who),
+              listFilterSql(who, "all"),
+              sealedCond,
+              eq(inboxItems.userId, who.user.id),
+              isNull(artifacts.deletedAt),
+              sql`${inboxItems.id} in (select value from json_each(${JSON.stringify(storedItemIds)}))`,
+            ),
+          )
+      : Promise.resolve([]),
+    askCommentIds.length > 0
+      ? db
+          .select({
+            artifactId: artifactAsks.artifactId,
+            threadId: artifactAsks.threadId,
+            commentId: artifactAsks.commentId,
+            asker: artifactAsks.asker,
+          })
+          .from(artifactAsks)
+          .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+          .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+          .leftJoin(shares, callerShareOn(who))
+          .where(
+            and(
+              readableSql(who),
+              listFilterSql(who, "all"),
+              sealedCond,
+              eq(artifactAsks.addressee, who.user.id),
+              eq(artifactAsks.open, 1),
+              isNotNull(artifactAsks.question),
+              isNotNull(artifactAsks.asker),
+              isNotNull(artifactAsks.askedAt),
+              isNull(artifacts.deletedAt),
+              eq(artifacts.comments, 1),
+              sql`${artifactAsks.commentId} in (select value from json_each(${JSON.stringify(askCommentIds)}))`,
+            ),
+          )
+      : Promise.resolve([]),
+    requestIds.length > 0
+      ? db
+          .select({
+            id: heldRequests.id,
+            artifactId: heldRequests.artifactId,
+          })
+          .from(heldRequests)
+          .innerJoin(artifacts, eq(artifacts.id, heldRequests.artifactId))
+          .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+          .leftJoin(shares, callerShareOn(who))
+          .where(
+            and(
+              readableSql(who),
+              listFilterSql(who, "all"),
+              sealedCond,
+              eq(heldRequests.receiverId, who.user.id),
+              isNull(artifacts.deletedAt),
+              sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
+              sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
+              sql`${heldRequests.id} in (select value from json_each(${JSON.stringify(requestIds)}))`,
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  for (const r of itemRows) {
+    out.set(r.id, {
+      id: r.id,
+      kind: "inbox_item",
+      itemKind: r.kind as
+        | "mention"
+        | "reply"
+        | "comment"
+        | "share"
+        | "decision",
+      inboxLevel: r.level as "needs_you" | "update",
+      artifactId: r.artifactId,
+      readAt: r.readAt,
+      actorJson: r.actor,
+    });
+  }
+  for (const r of askRows) {
+    const id = `ask:${r.commentId}`;
+    if (!out.has(id)) {
+      out.set(id, {
+        id,
+        kind: "ask",
+        artifactId: r.artifactId,
+        threadId: r.threadId,
+        commentId: r.commentId,
+        actorJson: r.asker,
+      });
+    }
+  }
+  for (const r of reqRows) {
+    out.set(`request:${r.id}`, {
+      id: `request:${r.id}`,
+      kind: "request",
+      artifactId: r.artifactId,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * ACL-scoped lookup of caller-owned open/visible inbox items for a single
+ * artifact, bounded to `limit` items. Verifies caller read access first
+ * (`readable: false` when inaccessible, deleted, or sealed for non-interactive
+ * callers so the caller cannot triage or probe inaccessible artifacts).
+ */
+export async function readInboxBulkTargetsByArtifact(
+  env: Env,
+  who: UserCaller,
+  artifactId: string,
+  opts: ReadOpts & {
+    action: InboxBulkAction;
+    muteKind?: "page" | "agent";
+    limit: number;
+    nowMs?: number;
+  },
+): Promise<{ readable: boolean; items: InboxBulkTarget[] }> {
+  requestCallerOf(who);
+  const db = pageDb(env);
+  const sealedCond = opts.excludeMemory ? notSealedPageSql() : undefined;
+  const limit = Math.max(1, Math.min(50, opts.limit));
+  const nowMs = opts.nowMs ?? Date.now();
+
+  const page = await db
+    .select({ id: artifacts.id, comments: artifacts.comments })
+    .from(artifacts)
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(artifacts.id, artifactId),
+        isNull(artifacts.deletedAt),
+        readableSql(who),
+        listFilterSql(who, "all"),
+        sealedCond,
+      ),
+    )
+    .limit(1);
+
+  const visiblePage = page[0];
+  if (!visiblePage) {
+    return { readable: false, items: [] };
+  }
+
+  if (opts.action === "read" || opts.action === "done") {
+    const rows = await db
+      .select({
+        id: inboxItems.id,
+        kind: inboxItems.kind,
+        level: inboxItems.level,
+        artifactId: inboxItems.artifactId,
+        readAt: inboxItems.readAt,
+        actor: inboxItems.actor,
+      })
+      .from(inboxItems)
+      .where(
+        and(
+          eq(inboxItems.userId, who.user.id),
+          eq(inboxItems.artifactId, artifactId),
+          isNull(inboxItems.readAt),
+          inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+        ),
+      )
+      .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+      .limit(limit);
+    return {
+      readable: true,
+      items: rows.map((r) => ({
+        id: r.id,
+        kind: "inbox_item",
+        itemKind: r.kind as
+          | "mention"
+          | "reply"
+          | "comment"
+          | "share"
+          | "decision",
+        inboxLevel: r.level as "needs_you" | "update",
+        artifactId: r.artifactId,
+        readAt: r.readAt,
+        actorJson: r.actor,
+      })),
+    };
+  }
+
+  const isMuteAgent =
+    opts.action === "mute_source" && opts.muteKind === "agent";
+
+  const [askRows, reqRows, itemRows] = await Promise.all([
+    visiblePage.comments === 1
+      ? db
+          .select({
+            artifactId: artifactAsks.artifactId,
+            threadId: artifactAsks.threadId,
+            commentId: artifactAsks.commentId,
+            asker: artifactAsks.asker,
+          })
+          .from(artifactAsks)
+          .where(
+            and(
+              eq(artifactAsks.artifactId, artifactId),
+              eq(artifactAsks.addressee, who.user.id),
+              eq(artifactAsks.open, 1),
+              isNotNull(artifactAsks.question),
+              isNotNull(artifactAsks.asker),
+              isNotNull(artifactAsks.askedAt),
+              opts.action === "snooze"
+                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
+                : undefined,
+              isMuteAgent
+                ? sql`json_valid(${artifactAsks.asker}) and json_type(${artifactAsks.asker}, '$.agent.identity.identityId') = 'text' and length(json_extract(${artifactAsks.asker}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${artifactAsks.asker}, '$.agent.identity.identityId'))`
+                : undefined,
+            ),
+          )
+          .orderBy(
+            ...(opts.action === "snooze"
+              ? [artifactAsks.askedAt]
+              : [
+                  sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${nowMs}) then 1 else 0 end asc`,
+                  desc(artifactAsks.askedAt),
+                ]),
+          )
+          .limit(limit)
+      : Promise.resolve([]),
+    opts.action === "snooze"
+      ? db
+          .select({
+            id: heldRequests.id,
+            artifactId: heldRequests.artifactId,
+          })
+          .from(heldRequests)
+          .where(
+            and(
+              eq(heldRequests.artifactId, artifactId),
+              eq(heldRequests.receiverId, who.user.id),
+              sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
+              sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
+              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id})`,
+            ),
+          )
+          .orderBy(heldRequests.lastAt)
+          .limit(limit)
+      : Promise.resolve([]),
+    db
+      .select({
+        id: inboxItems.id,
+        kind: inboxItems.kind,
+        level: inboxItems.level,
+        artifactId: inboxItems.artifactId,
+        readAt: inboxItems.readAt,
+        actor: inboxItems.actor,
+      })
+      .from(inboxItems)
+      .where(
+        and(
+          eq(inboxItems.userId, who.user.id),
+          eq(inboxItems.artifactId, artifactId),
+          ...(opts.action === "snooze"
+            ? [
+                eq(inboxItems.level, "needs_you"),
+                isNull(inboxItems.readAt),
+                sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
+              ]
+            : [
+                inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+                ...(isMuteAgent
+                  ? [
+                      sql`json_valid(${inboxItems.actor}) and json_type(${inboxItems.actor}, '$.agent.identity.identityId') = 'text' and length(json_extract(${inboxItems.actor}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${inboxItems.actor}, '$.agent.identity.identityId'))`,
+                    ]
+                  : []),
+              ]),
+        ),
+      )
+      .orderBy(
+        ...(opts.action === "snooze"
+          ? [desc(inboxItems.createdAt), desc(inboxItems.id)]
+          : [
+              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs}) then 1 else 0 end asc`,
+              desc(inboxItems.createdAt),
+              desc(inboxItems.id),
+            ]),
+      )
+      .limit(limit),
+  ]);
+
+  const items: InboxBulkTarget[] = [];
+  const seen = new Set<string>();
+  for (const r of askRows) {
+    if (items.length >= limit) break;
+    const id = `ask:${r.commentId}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    items.push({
+      id,
+      kind: "ask",
+      artifactId: r.artifactId,
+      threadId: r.threadId,
+      commentId: r.commentId,
+      actorJson: r.asker,
+    });
+  }
+  for (const r of reqRows) {
+    if (items.length >= limit) break;
+    const id = `request:${r.id}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    items.push({ id, kind: "request", artifactId: r.artifactId });
+  }
+  for (const r of itemRows) {
+    if (items.length >= limit) break;
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    items.push({
+      id: r.id,
+      kind: "inbox_item",
+      itemKind: r.kind as
+        | "mention"
+        | "reply"
+        | "comment"
+        | "share"
+        | "decision",
+      inboxLevel: r.level as "needs_you" | "update",
+      artifactId: r.artifactId,
+      readAt: r.readAt,
+      actorJson: r.actor,
+    });
+  }
+
+  return { readable: true, items };
+}
+
+/**
+ * Deletes `inbox_later` snooze entries owned by `who` for the specified keys
+ * (used when marking snoozed personal mentions done).
+ */
+export async function clearInboxLaterKeys(
+  env: Env,
+  who: UserCaller,
+  keys: readonly string[],
+): Promise<number> {
+  requestCallerOf(who);
+  const unique = [...new Set(keys)].filter(Boolean);
+  if (unique.length === 0) return 0;
+  const r = await pageDb(env)
+    .delete(inboxLater)
+    .where(
+      and(
+        eq(inboxLater.userId, who.user.id),
+        sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(unique)}))`,
+      ),
+    );
+  return r.meta.changes ?? 0;
 }
