@@ -8,7 +8,10 @@ import {
   useReply,
   useSetThreadStatus,
 } from "../../api/comments";
-import type { DocSuggestionsContextValue } from "../doc/DocSuggestionsContext";
+import type {
+  DocSuggestionsContextValue,
+  ResolvedSuggestionItem,
+} from "../doc/DocSuggestionsContext";
 import { versionDate } from "../versionDate";
 import { initials } from "./AuthorFace";
 import type { CommentsApi } from "./useComments";
@@ -20,6 +23,7 @@ type PendingResolveBatch = {
   pending: number;
   resolvedChanged: Set<string>;
   reopened: Set<string>;
+  reopen?: (threadId: string) => void;
 };
 
 const pendingResolveBatches = new Map<string, PendingResolveBatch>();
@@ -29,6 +33,43 @@ export function threadSuggestionId(t: CommentThread): string | null {
   return t.anchor.kind === "note" && t.anchor.suggestionId
     ? t.anchor.suggestionId
     : null;
+}
+
+/**
+ * Counts open comment threads paired onto an active suggestion card (or
+ * currently being resolved by an accepted/rejected suggestion card) so open
+ * badge counts never double-count or flicker during in-flight resolves.
+ */
+export function countPairedOpenSuggestionThreads(
+  threads: readonly CommentThread[],
+  suggestions: readonly SuggestionItem[],
+  resolvedSuggestions: readonly ResolvedSuggestionItem[] = [],
+): number {
+  const activeCounts = new Map<string, number>();
+  for (const s of suggestions) {
+    activeCounts.set(
+      s.suggestionId,
+      (activeCounts.get(s.suggestionId) ?? 0) + 1,
+    );
+  }
+  const uniqueActiveIds = new Set<string>();
+  for (const [sid, count] of activeCounts) {
+    if (count === 1) uniqueActiveIds.add(sid);
+  }
+  const pendingResolveById = new Map<string, string>();
+  for (const r of resolvedSuggestions) {
+    for (const tid of r.pendingResolveThreadIds ?? []) {
+      pendingResolveById.set(tid, r.suggestion.suggestionId);
+    }
+  }
+  if (uniqueActiveIds.size === 0 && pendingResolveById.size === 0) return 0;
+  return threads.filter((t) => {
+    if (t.status !== "open") return false;
+    const sid = threadSuggestionId(t);
+    if (sid === null) return false;
+    if (pendingResolveById.get(t.id) === sid) return true;
+    return uniqueActiveIds.has(sid);
+  }).length;
 }
 
 /**
@@ -158,10 +199,12 @@ export function SuggestionCard({
           };
     if (batch.undone) {
       batch.undone = false;
+      batch.reopen = undefined;
       batch.resolvedChanged.clear();
       batch.reopened.clear();
     }
     if (ids.length === 0) return;
+    docSuggestions.beginResolveThreads?.(sid, authorId, ids);
     batch.pending += ids.length;
     pendingResolveBatches.set(batchKey, batch);
     for (const id of ids) {
@@ -172,7 +215,11 @@ export function SuggestionCard({
           if (batch.undone) {
             if (!batch.reopened.has(id)) {
               batch.reopened.add(id);
-              setStatus.mutate({ thread: id, status: "open" });
+              if (batch.reopen) {
+                batch.reopen(id);
+              } else {
+                setStatus.mutate({ thread: id, status: "open" });
+              }
             }
             return;
           }
@@ -184,6 +231,7 @@ export function SuggestionCard({
           // a later Undo never reopens a thread this action didn't resolve.
         })
         .finally(() => {
+          docSuggestions.finishResolveThread?.(sid, authorId, id);
           batch.pending--;
           if (
             batch.pending === 0 &&
@@ -238,6 +286,9 @@ export function SuggestionCard({
     const toReopen = new Set<string>(resolvedThreadIds ?? []);
     if (batch) {
       batch.undone = true;
+      batch.reopen = (id) => {
+        if (!api.outsider) setStatus.mutate({ thread: id, status: "open" });
+      };
       for (const id of batch.resolvedChanged) {
         toReopen.add(id);
       }

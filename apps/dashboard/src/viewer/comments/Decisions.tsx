@@ -22,7 +22,7 @@ import { type Decision, weighIns } from "./decisionsModel";
 import { type Face, FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
 import { optionIdOf, textOf } from "./ownWords";
-import { threadSuggestionId } from "./SuggestionCards";
+import { countPairedOpenSuggestionThreads } from "./SuggestionCards";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
@@ -54,15 +54,12 @@ export function CommentsTabs({
   className?: string;
 }) {
   const docSuggestions = useDocSuggestions();
-  const activeSuggestionIds = new Set(
-    (docSuggestions?.suggestions ?? []).map((s) => s.suggestionId),
-  );
   const pairedOpen = docSuggestions
-    ? api.threads.filter((t) => {
-        if (t.status !== "open") return false;
-        const sid = threadSuggestionId(t);
-        return sid !== null && activeSuggestionIds.has(sid);
-      }).length
+    ? countPairedOpenSuggestionThreads(
+        api.threads,
+        docSuggestions.suggestions,
+        docSuggestions.resolvedSuggestions,
+      )
     : 0;
   const openCount = docSuggestions
     ? Math.max(0, api.listedOpen - pairedOpen) +

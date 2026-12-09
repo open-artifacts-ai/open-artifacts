@@ -2934,11 +2934,16 @@ export function CommentsBody({
       else byCard.set(cardKey, [t]);
     };
 
-    // 1. Resolved session cards strictly claim only the exact threads they resolved.
+    // 1. Resolved session cards strictly claim only the exact threads they
+    // resolved (plus any paired threads whose resolve PATCH is in flight).
     for (const r of resolvedSuggestions) {
       const sid = r.suggestion.suggestionId;
       const cardKey = suggestionKey(sid, r.suggestion.authorId);
       for (const tid of r.resolvedThreadIds) {
+        const t = threadById.get(tid);
+        if (t && threadSuggestionId(t) === sid) attach(cardKey, t);
+      }
+      for (const tid of r.pendingResolveThreadIds ?? []) {
         const t = threadById.get(tid);
         if (t && threadSuggestionId(t) === sid) attach(cardKey, t);
       }
@@ -2958,11 +2963,24 @@ export function CommentsBody({
 
     return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
-  // Standalone comments exclude only threads actually paired onto a rendered suggestion card.
+  // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
-  const resolvedCount = api.threads.filter(
+  const showSuggestions =
+    docSuggestions !== null &&
+    (railFilter === "all" || railFilter === "suggestions");
+  const showComments =
+    docSuggestions === null ||
+    railFilter === "all" ||
+    railFilter === "comments";
+  const resolvedStandaloneCount = api.threads.filter(
     (t) => t.status === "resolved" && isStandalone(t),
   ).length;
+  const resolvedSuggestionsCount = docSuggestions
+    ? resolvedSuggestions.length
+    : 0;
+  const resolvedCount =
+    (showComments ? resolvedStandaloneCount : 0) +
+    (showSuggestions ? resolvedSuggestionsCount : 0);
   const visible = (ts: readonly CommentThread[]) =>
     ts.filter(
       (t) => isStandalone(t) && (api.showResolved || t.status === "open"),
@@ -2976,22 +2994,17 @@ export function CommentsBody({
       resolvedThreadIds?: readonly string[];
     }[] = [
       ...suggestions.map((suggestion) => ({ suggestion })),
-      ...resolvedSuggestions.map((r) => ({
-        suggestion: r.suggestion,
-        resolvedOutcome: r.outcome,
-        resolvedThreadIds: r.resolvedThreadIds,
-      })),
+      ...(api.showResolved
+        ? resolvedSuggestions.map((r) => ({
+            suggestion: r.suggestion,
+            resolvedOutcome: r.outcome,
+            resolvedThreadIds: r.resolvedThreadIds,
+          }))
+        : []),
     ];
     items.sort((a, b) => a.suggestion.from - b.suggestion.from);
     return items;
-  }, [suggestions, resolvedSuggestions]);
-  const showSuggestions =
-    docSuggestions !== null &&
-    (railFilter === "all" || railFilter === "suggestions");
-  const showComments =
-    docSuggestions === null ||
-    railFilter === "all" ||
-    railFilter === "comments";
+  }, [suggestions, resolvedSuggestions, api.showResolved]);
   const openStandaloneCount = api.threads.filter(
     (t) => t.status === "open" && isStandalone(t),
   ).length;
