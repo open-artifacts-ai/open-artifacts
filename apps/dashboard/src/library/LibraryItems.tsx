@@ -7,19 +7,50 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useFlag } from "../api/useFlag";
 import {
   artifactPermissions,
   type Hosted,
   useHosted,
 } from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import {
+  type DraggedArtifact,
+  useFolderDnd,
+} from "../folders/FolderDndContext";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { sharedSpaceName } from "../spaces/label";
+import { CopyDialog } from "../viewer/CopyDialog";
 import { ArtifactCard } from "./ArtifactCard";
+import { ArtifactRenameDialog } from "./ArtifactRenameDialog";
 import { ArtifactRow, LibraryListHeader } from "./ArtifactRow";
+import {
+  anchorFromElement,
+  artifactSheetIcon,
+  buildArtifactMenuGroups,
+  buildMultiArtifactMenuGroups,
+  copyArtifactLink,
+  isEditableOrModalFocus,
+  isPhoneViewport,
+  openInNewTab,
+  shouldAllowNativeContextMenu,
+  useLibraryContextMenu,
+  useLongPress,
+} from "./ContextMenu";
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import "./libraryHeaderV2.css";
+import { useCanCreate } from "./NewDoc";
+import { relativeTime } from "./time";
 import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
 
 import { useArchive } from "./useArchive";
@@ -35,7 +66,7 @@ export function canMoveArtifactToFolder(
   meId?: string,
   folderSealed = false,
 ): boolean {
-  if (folderSealed) return false;
+  if (folderSealed || a.folderSealed) return false;
   // Sealed pages (and pages the caller cannot manage/share) have `can.share === false`
   // from server `artifactCan` / `sharingFree`.
   if (a.can && !a.can.share) return false;
@@ -56,12 +87,76 @@ export function canMoveArtifactToFolder(
   return false;
 }
 
+function InteractiveArtifactItem({
+  view,
+  artifact,
+  showSpace,
+  controls,
+  meId,
+  selecting,
+  selected,
+  onToggleSelect,
+  draggable,
+  dragging,
+  contextMenuOpen,
+  onDragStart,
+  onDragEnd,
+  onContextMenu,
+  onKeyDown,
+  onLongPress,
+}: {
+  view: "grid" | "list";
+  artifact: ArtifactSummary;
+  showSpace: boolean;
+  controls: ReactNode;
+  meId?: string;
+  selecting?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (range: boolean) => void;
+  draggable: boolean;
+  dragging: boolean;
+  contextMenuOpen: boolean;
+  onDragStart: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
+  onContextMenu: (e: MouseEvent<HTMLElement>) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLElement>) => void;
+  onLongPress: (el: HTMLElement, pt: { x: number; y: number }) => void;
+}) {
+  const longPress = useLongPress({
+    enabled: true,
+    onLongPress,
+  });
+  const props = {
+    artifact,
+    showSpace,
+    controls,
+    meId,
+    selecting,
+    selected,
+    onToggleSelect,
+    draggable,
+    dragging,
+    contextMenuOpen,
+    onDragStart,
+    onDragEnd,
+    onContextMenu,
+    onKeyDown,
+    ...longPress,
+  };
+  return view === "grid" ? (
+    <ArtifactCard {...props} />
+  ) : (
+    <ArtifactRow {...props} />
+  );
+}
+
 export function LibraryItems({
   items,
   meId,
   view,
   showSpace,
   currentFolderId,
+  currentFolderName,
   folderSealed = false,
   mobileSingleColumn = false,
   selecting,
@@ -73,6 +168,7 @@ export function LibraryItems({
   view: "grid" | "list";
   showSpace: boolean;
   currentFolderId?: string | null;
+  currentFolderName?: string | null;
   folderSealed?: boolean;
   mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. FolderView header Select/Done) with zero standalone Select row at rest. */
@@ -81,8 +177,13 @@ export function LibraryItems({
   /** Optional heading rendered below the desktop selection bar and above the items list/grid (FolderView "Pages"). */
   heading?: ReactNode;
 }) {
+  const me = useMe();
   const hosted = useHosted();
+  const canCreate = useCanCreate();
   const foldersEnabled = useFlag("folders.enabled");
+  const dndMenuEnabled = useFlag("library.dnd_context_menu");
+  const dnd = useFolderDnd();
+  const ctx = useLibraryContextMenu();
   const archive = useArchive(true);
   const navigate = useNavigate();
   const controlled = selecting !== undefined;
@@ -113,8 +214,120 @@ export function LibraryItems({
   };
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
   const [moving, setMoving] = useState<ArtifactSummary | null>(null);
+  const [movingMany, setMovingMany] = useState<ArtifactSummary[] | null>(null);
+  const [renaming, setRenaming] = useState<ArtifactSummary | null>(null);
+  const [copying, setCopying] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
   const picked = manageable.filter((a) => selected?.has(a.id));
+  const authed = me.status === "authed";
+  const draggedIds = useMemo(
+    () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
+    [dnd.dragging],
+  );
+
+  const toDraggedArtifact = (a: ArtifactSummary): DraggedArtifact => ({
+    id: a.id,
+    title: a.title,
+    format: a.format,
+    spaceId: a.space?.id ?? hosted.personalSpaceId ?? meId ?? null,
+    currentFolderId: a.folder?.id ?? currentFolderId ?? null,
+    currentFolderName: a.folder?.name ?? currentFolderName ?? null,
+    artifact: a,
+  });
+
+  const canMoveBatch = (list: ArtifactSummary[]): boolean => {
+    if (!foldersEnabled || list.length === 0) return false;
+    const allMovable = list.every((it) =>
+      canMoveArtifactToFolder(it, hosted, meId, folderSealed),
+    );
+    if (!allMovable) return false;
+    const firstSpace = list[0]?.space?.id ?? hosted.personalSpaceId ?? meId;
+    return list.every(
+      (it) => (it.space?.id ?? hosted.personalSpaceId ?? meId) === firstSpace,
+    );
+  };
+
+  const openArtifactContextMenu = (
+    a: ArtifactSummary,
+    isSelected: boolean,
+    anchorPt: { x: number; y: number },
+    openerEl: HTMLElement | null,
+    mode?: "menu" | "sheet",
+  ) => {
+    const targetId = `artifact:${a.id}`;
+    if (isSelected && picked.length > 1) {
+      const movableBatch = canMoveBatch(picked);
+      ctx.openMenu({
+        targetId,
+        title: `${picked.length} pages selected`,
+        metaLabel: "Bulk actions",
+        subtitle: "Bulk actions",
+        headerIcon: artifactSheetIcon(a.format),
+        groups: buildMultiArtifactMenuGroups({
+          count: picked.length,
+          canMoveAll: movableBatch,
+          archivePending: archive.isPending,
+          onMoveAll: () => setMovingMany(picked),
+          onArchiveAll: () =>
+            archive.mutate(picked, {
+              onSuccess: (failed) =>
+                setSelection(
+                  failed.length ? new Set(failed.map((x) => x.id)) : null,
+                ),
+            }),
+          onDeleteAll: () => setTargets(picked),
+        }),
+        anchor: anchorPt,
+        mode,
+        returnFocusTo: openerEl,
+      });
+      return;
+    }
+
+    const can = artifactPermissions(a, hosted);
+    const canMoveFolder =
+      foldersEnabled && canMoveArtifactToFolder(a, hosted, meId, folderSealed);
+    const canDuplicate = authed && canCreate;
+    const built = buildArtifactMenuGroups({
+      artifact: a,
+      can,
+      canMoveFolder,
+      canDuplicate,
+      archivePending: archive.isPending,
+      onOpen: () => void navigate({ to: viewerPath(a.id) as string }),
+      onOpenNewTab: () => openInNewTab(viewerPath(a.id)),
+      onEdit: () => void navigate({ to: viewerPath(a.id) as string }),
+      onRename: () => setRenaming(a),
+      onMove: () => setMoving(a),
+      onShare: () =>
+        void navigate({
+          to: viewerPath(a.id),
+          search: { panel: "open", tab: "share" },
+        } as never),
+      onCopyLink: () => copyArtifactLink(a.id),
+      onDuplicate: () => setCopying(a),
+      onArchive: () => archive.mutate([a]),
+      onDelete: () => setTargets([a]),
+    });
+    const visLabel =
+      a.visibility === "public"
+        ? "Public"
+        : a.visibility === "team"
+          ? "Team"
+          : "Only me";
+    ctx.openMenu({
+      targetId,
+      title: a.title,
+      metaLabel: built.readOnly ? "Read-only" : "Artifact",
+      subtitle: `${visLabel} · Updated ${relativeTime(a.updatedAt)}`,
+      headerIcon: artifactSheetIcon(a.format),
+      groups: built.groups,
+      anchor: anchorPt,
+      mode,
+      returnFocusTo: openerEl,
+    });
+  };
+
   function toggle(id: string, range: boolean) {
     const next = new Set(selected);
     const start = manageable.findIndex((a) => a.id === anchor.current);
@@ -187,6 +400,28 @@ export function LibraryItems({
                 : undefined
             }
           />
+        ) : dndMenuEnabled ? (
+          <Button
+            key={a.id}
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            aria-label={`Actions for ${a.title}`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openArtifactContextMenu(
+                a,
+                isSelected,
+                anchorFromElement(e.currentTarget),
+                e.currentTarget,
+                isPhoneViewport() ? "sheet" : "menu",
+              );
+            }}
+          >
+            •••
+          </Button>
         ) : (
           (can.share || can.setVisibility || can.delete || canMoveFolder) && (
             <DropdownMenu>
@@ -235,6 +470,111 @@ export function LibraryItems({
             </DropdownMenu>
           )
         );
+        if (dndMenuEnabled) {
+          const canDrag = dnd.enabled && canMoveFolder && !isPhoneViewport();
+          const isCtxOpen = ctx.openTargetId === `artifact:${a.id}`;
+          const isDraggingThis = draggedIds.has(a.id);
+          return (
+            <InteractiveArtifactItem
+              key={a.id}
+              view={view}
+              artifact={a}
+              showSpace={showSpace}
+              controls={controls}
+              meId={meId}
+              selecting={controlled ? Boolean(selected) : undefined}
+              selected={controlled ? isSelected : undefined}
+              onToggleSelect={
+                controlled && can.delete
+                  ? (range: boolean) => toggle(a.id, range)
+                  : undefined
+              }
+              draggable={canDrag}
+              dragging={isDraggingThis}
+              contextMenuOpen={isCtxOpen}
+              onDragStart={(e) => {
+                if (!canDrag) return;
+                const multiSource =
+                  isSelected && picked.length > 1
+                    ? picked.filter((it) =>
+                        canMoveArtifactToFolder(it, hosted, meId, folderSealed),
+                      )
+                    : [a];
+                const dragItems = (
+                  multiSource.length > 0 ? multiSource : [a]
+                ).map(toDraggedArtifact);
+                dnd.startDrag(e, {
+                  items: dragItems,
+                  sourceFolderId: currentFolderId ?? null,
+                  onMoved: (movedIds) => {
+                    if (!selected) return;
+                    const next = new Set(selected);
+                    for (const id of movedIds) next.delete(id);
+                    setSelection(next.size ? next : null);
+                  },
+                });
+              }}
+              onDragEnd={() => dnd.endDrag()}
+              onContextMenu={(e) => {
+                if (shouldAllowNativeContextMenu(e)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                openArtifactContextMenu(
+                  a,
+                  isSelected,
+                  { x: e.clientX, y: e.clientY },
+                  e.currentTarget,
+                  isPhoneViewport() ? "sheet" : "menu",
+                );
+              }}
+              onKeyDown={(e) => {
+                if (isEditableOrModalFocus(e.target)) return;
+                if (
+                  (e.shiftKey && e.key === "F10") ||
+                  e.key === "ContextMenu"
+                ) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openArtifactContextMenu(
+                    a,
+                    isSelected,
+                    anchorFromElement(e.currentTarget),
+                    e.currentTarget,
+                  );
+                  return;
+                }
+                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (e.key === "m" || e.key === "M") {
+                  if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
+                    e.preventDefault();
+                    setMovingMany(picked);
+                  } else if (canMoveFolder) {
+                    e.preventDefault();
+                    setMoving(a);
+                  }
+                } else if (e.key === "F2" && can.edit) {
+                  e.preventDefault();
+                  setRenaming(a);
+                } else if (
+                  (e.key === "s" || e.key === "S") &&
+                  (can.share || can.setVisibility)
+                ) {
+                  e.preventDefault();
+                  void navigate({
+                    to: viewerPath(a.id),
+                    search: { panel: "open", tab: "share" },
+                  } as never);
+                } else if (e.key === "c" || e.key === "C") {
+                  e.preventDefault();
+                  copyArtifactLink(a.id);
+                }
+              }}
+              onLongPress={(el, pt) =>
+                openArtifactContextMenu(a, isSelected, pt, el, "sheet")
+              }
+            />
+          );
+        }
         const props = {
           artifact: a,
           showSpace,
@@ -387,9 +727,42 @@ export function LibraryItems({
               moving.space?.kind === "shared"
                 ? sharedSpaceName(moving.space.name)
                 : "My Artifacts",
-            currentFolderId,
+            currentFolderId: moving.folder?.id ?? currentFolderId,
           }}
           onClose={() => setMoving(null)}
+        />
+      )}
+      {foldersEnabled && movingMany && movingMany.length > 0 && (
+        <FolderMoveDialog
+          target={{
+            kind: "artifacts",
+            items: movingMany.map((it) => ({
+              id: it.id,
+              name: it.title,
+              currentFolderId: it.folder?.id ?? currentFolderId,
+            })),
+            spaceId: movingMany[0]?.space?.id,
+            spaceLabel:
+              movingMany[0]?.space?.kind === "shared"
+                ? sharedSpaceName(movingMany[0].space.name)
+                : "My Artifacts",
+          }}
+          onMoved={() => setSelection(null)}
+          onClose={() => setMovingMany(null)}
+        />
+      )}
+      {dndMenuEnabled && renaming && (
+        <ArtifactRenameDialog
+          artifact={renaming}
+          onClose={() => setRenaming(null)}
+        />
+      )}
+      {dndMenuEnabled && copying && (
+        <CopyDialog
+          open
+          artifact={copying}
+          version={copying.currentVersion}
+          onClose={() => setCopying(null)}
         />
       )}
     </>

@@ -421,6 +421,7 @@ describe("fix round 3", () => {
         "artifacts.esigning": false,
         "inbox.search_v2": false,
         "library.header_v2": false,
+        "library.dnd_context_menu": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);

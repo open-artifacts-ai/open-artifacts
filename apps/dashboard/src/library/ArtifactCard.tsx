@@ -1,6 +1,12 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
-import type { ReactNode } from "react";
+import type {
+  DragEvent,
+  KeyboardEvent,
+  MouseEvent,
+  PointerEvent,
+  ReactNode,
+} from "react";
 import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { UserAvatar } from "../layout/UserAvatar";
@@ -22,6 +28,19 @@ export type CardProps = {
   selected?: boolean;
   /** Called when the card/title is clicked while selecting. */
   onToggleSelect?: (range: boolean) => void;
+  /** #4194: drag-and-drop & context menu interaction props (only active when library.dnd_context_menu is ON). */
+  draggable?: boolean;
+  dragging?: boolean;
+  contextMenuOpen?: boolean;
+  onDragStart?: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
+  onContextMenu?: (e: MouseEvent<HTMLElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+  onPointerDown?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerMove?: (e: PointerEvent<HTMLElement>) => void;
+  onPointerUp?: () => void;
+  onPointerCancel?: () => void;
+  onClickCapture?: (e: MouseEvent<HTMLElement>) => void;
 };
 
 function Meta({
@@ -61,8 +80,28 @@ export function ArtifactCard(p: CardProps) {
   const a = p.artifact;
   const slidesOn = useFlag("slides.enabled");
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
+  const extraClass =
+    (p.draggable ? " oa-dnd-draggable" : "") +
+    (p.dragging ? " oa-dnd-dragging-src" : "") +
+    (p.contextMenuOpen ? " oa-ctx-target" : "");
   return (
-    <article className={CARD} data-selected={p.selected ? "true" : undefined}>
+    <article
+      className={`${CARD}${extraClass}`}
+      data-artifact-id={a.id}
+      data-selected={p.selected ? "true" : undefined}
+      data-dragging={p.dragging ? "true" : undefined}
+      data-ctx-open={p.contextMenuOpen ? "true" : undefined}
+      draggable={p.draggable}
+      onDragStart={p.onDragStart}
+      onDragEnd={p.onDragEnd}
+      onContextMenu={p.onContextMenu}
+      onKeyDown={p.onKeyDown}
+      onPointerDown={p.onPointerDown}
+      onPointerMove={p.onPointerMove}
+      onPointerUp={p.onPointerUp}
+      onPointerCancel={p.onPointerCancel}
+      onClickCapture={p.onClickCapture}
+    >
       {/* The format tile is always there; a thumbnail covers it, so a missing,
           broken or blank one never leaves an empty block. 4:3 on phones. */}
       <div className="lib-thumb relative aspect-[16/10] overflow-hidden rounded-md bg-background max-[600px]:aspect-[4/3]">

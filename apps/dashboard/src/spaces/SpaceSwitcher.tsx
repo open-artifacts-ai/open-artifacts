@@ -13,10 +13,18 @@ import {
 } from "@oa/ui/shadcn";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { type MouseEvent, useState } from "react";
+import {
+  type DragEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { hasFeature } from "../api/contract";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
+import { type DropTargetInfo, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
 import { isOrgAdmin } from "../settings/spaces/access";
 import { sharedSpaceName } from "./label";
@@ -38,6 +46,7 @@ function SpaceLink({
   activeFolderId,
   activeSpaceId,
   ancestorIds,
+  readOnlyDrop = false,
 }: {
   id: string;
   label: string;
@@ -47,13 +56,38 @@ function SpaceLink({
   activeFolderId?: string;
   activeSpaceId?: string;
   ancestorIds: ReadonlySet<string>;
+  readOnlyDrop?: boolean;
 }) {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
+  const dnd = useFolderDnd();
   const inActiveFolderSpace = activeSpaceId === id;
   const [toggled, setToggled] = useState<boolean | null>(null);
   const expanded =
     toggled ?? (defaultExpanded || active || inActiveFolderSpace);
+  const [dropState, setDropState] = useState<{
+    kind: "valid" | "invalid";
+    reason?: string;
+  } | null>(null);
+  const [springArmed, setSpringArmed] = useState(false);
+  const springTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSpring = useCallback(() => {
+    if (springTimerRef.current !== null) {
+      clearTimeout(springTimerRef.current);
+      springTimerRef.current = null;
+    }
+    setSpringArmed(false);
+  }, []);
+
+  useEffect(() => clearSpring, [clearSpring]);
+  useEffect(() => {
+    if (!dnd.dragging) {
+      clearSpring();
+      setDropState(null);
+    }
+  }, [dnd.dragging, clearSpring]);
+
   const href = `/?space=${encodeURIComponent(id)}`;
   const go = (e: MouseEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
@@ -77,9 +111,77 @@ function SpaceLink({
       </SidebarMenuItem>
     );
   }
+
+  const dropInfo: DropTargetInfo = {
+    folderId: null,
+    name: label,
+    spaceId: id,
+    readOnly: readOnlyDrop,
+    isRail: true,
+  };
+  const activeDrop = dnd.enabled && dnd.dragging ? dropState : null;
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!dnd.enabled || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const res = dnd.validateDrop(dropInfo);
+    if (res.valid) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropState?.kind !== "valid") setDropState({ kind: "valid" });
+      if (!expanded && springTimerRef.current === null) {
+        setSpringArmed(true);
+        springTimerRef.current = setTimeout(() => {
+          springTimerRef.current = null;
+          setSpringArmed(false);
+          setToggled(true);
+        }, 600);
+      }
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      if (dropState?.kind !== "invalid" || dropState.reason !== res.reason) {
+        setDropState({ kind: "invalid", reason: res.reason });
+      }
+      clearSpring();
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropState(null);
+    clearSpring();
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!dnd.enabled || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropState(null);
+    clearSpring();
+    void dnd.dropOnTarget(dropInfo);
+  };
+
   return (
     <SidebarMenuItem>
-      <div className="flex w-full min-w-0 items-center gap-0.5">
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop drop target wrapper around interactive space link */}
+      <div
+        data-drop-target={dnd.enabled ? `space:${id}` : undefined}
+        data-drop-state={activeDrop?.kind}
+        onDragOver={dnd.enabled ? handleDragOver : undefined}
+        onDragLeave={dnd.enabled ? handleDragLeave : undefined}
+        onDrop={dnd.enabled ? handleDrop : undefined}
+        className={`flex w-full min-w-0 items-center gap-0.5${
+          dnd.enabled
+            ? ` oa-dnd-tree-row${
+                activeDrop?.kind === "valid"
+                  ? " oa-dnd-tree-over"
+                  : activeDrop?.kind === "invalid"
+                    ? " oa-dnd-tree-invalid"
+                    : ""
+              }`
+            : ""
+        }`}
+      >
         <button
           type="button"
           aria-label={expanded ? `Collapse ${label}` : `Expand ${label}`}
@@ -106,6 +208,16 @@ function SpaceLink({
             <span className="truncate">{label}</span>
           </a>
         </SidebarMenuButton>
+        {springArmed && !expanded && (
+          <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
+            Spring 600ms
+          </span>
+        )}
+        {activeDrop?.kind === "invalid" && activeDrop.reason && (
+          <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1">
+            {activeDrop.reason}
+          </span>
+        )}
       </div>
       {expanded && (
         <FolderTree
@@ -274,6 +386,7 @@ export function SpaceSwitcher({ path }: { path: string }) {
                   activeFolderId={activeFolderId}
                   activeSpaceId={activeSpaceId}
                   ancestorIds={ancestorIds}
+                  readOnlyDrop={s.myRole !== "manager"}
                 />
               ))}
               {showAllItem}

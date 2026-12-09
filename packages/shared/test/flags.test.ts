@@ -25,6 +25,7 @@ describe("runtime flag registry (#3947)", () => {
       "inbox.search_v2",
       "artifacts.inline_edit",
       "library.header_v2",
+      "library.dnd_context_menu",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -86,6 +87,13 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults library.header_v2 to false when omitted (deploy skew)", () => {
     const { "library.header_v2": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults library.dnd_context_menu to false when omitted (deploy skew)", () => {
+    const { "library.dnd_context_menu": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

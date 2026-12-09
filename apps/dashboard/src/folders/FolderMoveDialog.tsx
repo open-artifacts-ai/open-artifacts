@@ -1,5 +1,12 @@
-import type { AccessChangePreview, Folder } from "@oa/shared";
+import {
+  type AccessChangePreview,
+  AccessChangePreviewSchema,
+  ArtifactSummarySchema,
+  type Folder,
+  R,
+} from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,7 +15,10 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useState } from "react";
+import { z } from "zod";
+import { api } from "../api/client";
 import {
+  fk,
   isAccessChangePreview,
   useCreateFolder,
   useFolderChildren,
@@ -17,9 +27,16 @@ import {
   useSuggestFolder,
   useTopFolders,
 } from "../api/folders";
+import { qk } from "../api/queries";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
+import { mergeAccessPreviews } from "./FolderDndContext";
+
+const MoveArtifactFolderResponseSchema = z.union([
+  AccessChangePreviewSchema,
+  ArtifactSummarySchema,
+]);
 
 type Target =
   | {
@@ -37,6 +54,16 @@ type Target =
       spaceId?: string;
       spaceLabel: string;
       currentFolderId?: string | null;
+    }
+  | {
+      kind: "artifacts";
+      items: Array<{
+        id: string;
+        name: string;
+        currentFolderId?: string | null;
+      }>;
+      spaceId?: string;
+      spaceLabel: string;
     };
 
 type Crumb = { id: string | null; name: string; sealed?: boolean };
@@ -55,6 +82,7 @@ export function FolderMoveDialog({
   onClose: () => void;
   onMoved?: (destFolderId: string | null) => void;
 }) {
+  const qc = useQueryClient();
   const [trail, setTrail] = useState<Crumb[]>([
     { id: null, name: target.spaceLabel },
   ]);
@@ -66,7 +94,9 @@ export function FolderMoveDialog({
     destId: string | null;
     destName: string;
     data: AccessChangePreview;
+    batchTokens?: Array<{ id: string; confirmToken: string }>;
   } | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState<{
     stale: boolean;
     message: string;
@@ -78,8 +108,14 @@ export function FolderMoveDialog({
   const kidsQ = useFolderChildren(current.id ?? undefined, {
     enabled: current.id !== null,
   });
+  const suggestTitle =
+    target.kind === "artifact"
+      ? target.name
+      : target.kind === "artifacts"
+        ? target.items[0]?.name
+        : undefined;
   const suggestQ = useSuggestFolder(
-    { title: target.name, spaceId: target.spaceId, limit: 3 },
+    { title: suggestTitle, spaceId: target.spaceId, limit: 3 },
     { enabled: target.kind === "artifact" },
   );
   const createFolder = useCreateFolder();
@@ -95,7 +131,10 @@ export function FolderMoveDialog({
     target.kind === "artifact" ? target.id : "",
   );
   const busy =
-    moveFolder.isPending || moveArtifact.isPending || createFolder.isPending;
+    batchBusy ||
+    moveFolder.isPending ||
+    moveArtifact.isPending ||
+    createFolder.isPending;
 
   const startCreateNew = () => {
     setError(null);
@@ -147,8 +186,19 @@ export function FolderMoveDialog({
   const sameAsCurrent =
     target.kind === "folder"
       ? current.id === target.currentParentId
-      : target.currentFolderId !== undefined &&
-        current.id === target.currentFolderId;
+      : target.kind === "artifacts"
+        ? target.items.every(
+            (it) =>
+              it.currentFolderId !== undefined &&
+              current.id === it.currentFolderId,
+          )
+        : target.currentFolderId !== undefined &&
+          current.id === target.currentFolderId;
+
+  const targetDisplayName =
+    target.kind === "artifacts"
+      ? `${target.items.length} ${target.items.length === 1 ? "page" : "pages"}`
+      : target.name;
 
   const openSubfolder = (f: Folder) => {
     if (f.kind === "sealed") return;
@@ -166,6 +216,38 @@ export function FolderMoveDialog({
   const runPreview = async (destId: string | null, destName: string) => {
     setError(null);
     try {
+      if (target.kind === "artifacts") {
+        setBatchBusy(true);
+        const previews: AccessChangePreview[] = [];
+        const batchTokens: Array<{ id: string; confirmToken: string }> = [];
+        for (const it of target.items) {
+          const res = await api.send(
+            "POST",
+            R.moveArtifactFolder(it.id),
+            { folderId: destId },
+            MoveArtifactFolderResponseSchema,
+          );
+          if (isAccessChangePreview(res)) {
+            previews.push(res);
+            if (res.confirmToken) {
+              batchTokens.push({ id: it.id, confirmToken: res.confirmToken });
+            }
+          }
+        }
+        if (previews.length > 0) {
+          setPreview({
+            destId,
+            destName,
+            data: mergeAccessPreviews(previews),
+            batchTokens,
+          });
+        } else {
+          toast({ title: `Moved to ${destName}.`, tone: "success" });
+          onMoved?.(destId);
+          onClose();
+        }
+        return;
+      }
       const res =
         target.kind === "folder"
           ? await moveFolder.mutateAsync({ parentId: destId })
@@ -180,6 +262,8 @@ export function FolderMoveDialog({
     } catch (err) {
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -187,6 +271,29 @@ export function FolderMoveDialog({
     if (!preview?.data.confirmToken) return;
     setError(null);
     try {
+      if (target.kind === "artifacts") {
+        setBatchBusy(true);
+        const tokens = preview.batchTokens ?? [];
+        for (const { id, confirmToken } of tokens) {
+          await api.send(
+            "POST",
+            R.moveArtifactFolder(id),
+            { folderId: preview.destId, confirmToken },
+            MoveArtifactFolderResponseSchema,
+          );
+          void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+        }
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+        toast({
+          title: `Moved ${targetDisplayName} to ${preview.destName}.`,
+          tone: "success",
+        });
+        onMoved?.(preview.destId);
+        onClose();
+        return;
+      }
       const res =
         target.kind === "folder"
           ? await moveFolder.mutateAsync({
@@ -207,13 +314,19 @@ export function FolderMoveDialog({
     } catch (err) {
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
+    } finally {
+      setBatchBusy(false);
     }
   };
 
   return (
     <Modal
       onClose={onClose}
-      title={`Move "${target.name}"`}
+      title={
+        target.kind === "artifacts"
+          ? `Move ${targetDisplayName}`
+          : `Move "${target.name}"`
+      }
       description={`Choose a destination in ${target.spaceLabel}.`}
       sheetOnPhone
       stickyFooter
@@ -273,7 +386,7 @@ export function FolderMoveDialog({
         {preview ? (
           <>
             <p className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-              Moving <strong>{target.name}</strong> into{" "}
+              Moving <strong>{targetDisplayName}</strong> into{" "}
               <strong>{preview.destName}</strong>.
             </p>
             <AccessPreviewBox preview={preview.data} />
@@ -357,20 +470,21 @@ export function FolderMoveDialog({
                   );
                 })}
               </nav>
-              {target.kind === "artifact" && !creatingNew && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={busy}
-                  onClick={startCreateNew}
-                >
-                  <FolderPlus className="size-3.5" aria-hidden="true" />
-                  {suggestedNewName
-                    ? `New "${suggestedNewName}"`
-                    : "New folder"}
-                </Button>
-              )}
+              {(target.kind === "artifact" || target.kind === "artifacts") &&
+                !creatingNew && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onClick={startCreateNew}
+                  >
+                    <FolderPlus className="size-3.5" aria-hidden="true" />
+                    {suggestedNewName
+                      ? `New "${suggestedNewName}"`
+                      : "New folder"}
+                  </Button>
+                )}
             </div>
 
             {creatingNew && (
