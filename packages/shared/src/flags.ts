@@ -26,6 +26,7 @@ import { z } from "zod";
  * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
  * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
  * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
+ * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -35,6 +36,8 @@ export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
 export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+/** Runtime flag key for Library header & filters simplification v2 (#4163). */
+export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
 
 export const RUNTIME_FLAGS = [
   "slides.enabled",
@@ -50,6 +53,7 @@ export const RUNTIME_FLAGS = [
   ESIGNING_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_SEARCH_V2_FLAG,
+  LIBRARY_HEADER_V2_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -75,6 +79,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ESIGNING_FLAG]: false,
   [DOCS_SUGGESTING_FLAG]: false,
   [INBOX_SEARCH_V2_FLAG]: false,
+  [LIBRARY_HEADER_V2_FLAG]: false,
 };
 
 /**
@@ -96,6 +101,7 @@ export const RuntimeFlagsSchema = z.object({
   [ESIGNING_FLAG]: z.boolean(),
   [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
   [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
