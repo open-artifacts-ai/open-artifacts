@@ -908,7 +908,7 @@ async function threadViews(
   artifactId: string,
   threads: StoredThread[],
   viewer: CommentViewer,
-  opts?: { skipBusy?: boolean },
+  opts?: { skipBus?: boolean },
 ): Promise<Thread[]> {
   const ids = new Set<string>();
   for (const t of threads) {
@@ -985,13 +985,13 @@ async function threadViews(
       ),
     ),
   );
-  await withWaiting(
-    env,
-    viewer,
-    threads.flatMap((t) => t.comments),
-    out.flatMap((t) => t.comments),
-  );
-  if (!opts?.skipBusy) {
+  if (!opts?.skipBus) {
+    await withWaiting(
+      env,
+      viewer,
+      threads.flatMap((t) => t.comments),
+      out.flatMap((t) => t.comments),
+    );
     await withBusy(
       env,
       viewer,
@@ -2051,11 +2051,11 @@ export async function listThread(
     withPassMembers?: boolean;
     /** Exact comment IDs to extract and project from the single `commentsGet` read (omitting unrelated replies before `threadViews`). */
     commentIds?: ReadonlySet<string>;
-    /** Skip `withBusy` / `agentsBusyOn` BusHub lookups when callers do not render live mention busy badges. */
-    skipBusy?: boolean;
+    /** Skip BusHub live status lookups (`withWaiting` / `waitingOf` and `withBusy` / `busyOf`) when callers do not render live waiting/busy badges. */
+    skipBus?: boolean;
     /** Pre-fetched raw `StoredThread` for request-scoped reuse without issuing a second `commentsGet` DO read. */
     rawThread?: StoredThread;
-    /** Optional callback invoked with the raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse it. */
+    /** Optional callback invoked with the capped raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse only needed comments. */
     onRawThread?: (thread: StoredThread) => void;
   },
 ): Promise<CommentList & { passMembers?: string[] }> {
@@ -2066,6 +2066,7 @@ export async function listThread(
   // row beyond that ever appears.
   let full: StoredThread;
   let latest: LatestActivity = { at: null, n: 0 };
+  const fromCache = Boolean(opts?.rawThread && !opts.withCursor);
   if (opts?.rawThread && !opts.withCursor) {
     full = opts.rawThread;
   } else {
@@ -2079,7 +2080,6 @@ export async function listThread(
       } else {
         full = await call(() => stub(env, artifactId).commentsGet(threadId));
       }
-      opts?.onRawThread?.(full);
     } catch (e) {
       if (e instanceof ApiError && e.code === "not_found")
         throw new ApiError(
@@ -2094,6 +2094,9 @@ export async function listThread(
   const t = truncated
     ? { ...full, comments: full.comments.slice(0, cap) }
     : full;
+  if (!fromCache) {
+    opts?.onRawThread?.(t);
+  }
   let kept = t;
   if (commentId !== undefined) {
     const at = t.comments.findIndex((c) => c.id === commentId);
@@ -2111,7 +2114,7 @@ export async function listThread(
     opts?.commentIds !== undefined && kept.comments.length === 0
       ? []
       : await threadViews(env, artifactId, [kept], viewer, {
-          skipBusy: opts?.skipBusy,
+          skipBus: opts?.skipBus,
         });
   const target =
     opts?.withPassMembers && commentId !== undefined

@@ -115,14 +115,20 @@ type OutsiderTarget =
 
 /**
  * Per-request shared comment cache for batched bounded-parallel `listThread`
- * DO reads. Authorizes each artifact at most once, caches the single raw
- * `commentsGet` thread fetch per `(artifactId, threadId)` across phases in the
- * same request, passes `commentIds` + `skipBusy: true` so only requested
- * comments are projected (omitting unrelated replies before `threadViews` and
- * skipping BusHub `withBusy` lookups), caches ONLY the requested `Comment`
- * objects, and never calls `listComments`.
+ * DO reads. Authorizes each artifact at most once, passes `commentIds` +
+ * `skipBus: true` so only requested comments are projected (omitting unrelated
+ * replies before `threadViews` and skipping BusHub `withWaiting`/`withBusy`
+ * lookups), caches ONLY the requested `Comment` objects, and never calls
+ * `listComments`.
+ *
+ * When a caller supplies `retainCommentIdsByThread` (pre-computed
+ * `(artifactId:threadId) -> Set<commentId>` needed across multiple phases in
+ * the same request), `rawThreadCache` retains ONLY the pruned remaining
+ * `StoredComment` entries needed by later phases (zero unrelated replies, and
+ * single-phase / 1-comment threads are never stored in `rawThreadCache` at
+ * all), evicting each entry as soon as its remaining comments are loaded.
  */
-class RequestThreadLoader {
+export class RequestThreadLoader {
   private readonly viewerCache = new Map<string, CommentViewer | null>();
   private readonly commentCache = new Map<string, CommentFetchResult>();
   private readonly rawThreadCache = new Map<string, StoredThread | null>();
@@ -131,6 +137,10 @@ class RequestThreadLoader {
     private readonly env: Env,
     private readonly caller: MeCaller,
     private readonly guest: boolean,
+    private readonly retainCommentIdsByThread?: ReadonlyMap<
+      string,
+      ReadonlySet<string>
+    >,
   ) {}
 
   private cacheKey(
@@ -139,6 +149,30 @@ class RequestThreadLoader {
     commentId: string,
   ): string {
     return `${artifactId}:${threadId}:${commentId}`;
+  }
+
+  private futureNeededIds(
+    threadKey: string,
+    artifactId: string,
+    threadId: string,
+    currentCommentIds: ReadonlySet<string>,
+  ): Set<string> {
+    const retained = this.retainCommentIdsByThread?.get(threadKey);
+    if (!retained || retained.size <= 1) return new Set();
+    const future = new Set<string>();
+    for (const id of retained) {
+      if (currentCommentIds.has(id)) continue;
+      if (this.commentCache.has(this.cacheKey(artifactId, threadId, id))) {
+        continue;
+      }
+      future.add(id);
+    }
+    return future;
+  }
+
+  /** @internal Test helper exposing retained raw-thread cache entries. */
+  inspectRawThreadCache(): ReadonlyMap<string, StoredThread | null> {
+    return this.rawThreadCache;
   }
 
   private async ensureViewers(artifactIds: readonly string[]): Promise<void> {
@@ -247,6 +281,12 @@ class RequestThreadLoader {
       OUTSIDER_COMMENT_CONCURRENCY,
       async ({ artifactId, threadId, commentIds, viewer }) => {
         const threadKey = `${artifactId}:${threadId}`;
+        const futureIds = this.futureNeededIds(
+          threadKey,
+          artifactId,
+          threadId,
+          commentIds,
+        );
         try {
           const cachedRaw = this.rawThreadCache.get(threadKey);
           if (cachedRaw === null) {
@@ -256,13 +296,16 @@ class RequestThreadLoader {
                 { status: "error" },
               );
             }
+            if (futureIds.size === 0) {
+              this.rawThreadCache.delete(threadKey);
+            }
             return;
           }
           // Batch all requested comments for `(artifactId, threadId)` into ONE
-          // `commentsGet` DO read per request; subsequent phases reuse the
-          // cached raw thread while `listThread` slices to ONLY `commentIds`
-          // BEFORE `threadViews` (with `skipBusy: true`) and we retain ONLY the
-          // requested `Comment` objects in `commentCache`.
+          // `commentsGet` DO read per request; subsequent phases reuse ONLY the
+          // pruned remaining `futureIds` comments while `listThread` slices to
+          // ONLY `commentIds` BEFORE `threadViews` (with `skipBus: true`), and
+          // single-phase / 1-comment threads are never stored in `rawThreadCache`.
           const list = await listThread(
             this.env,
             artifactId,
@@ -271,13 +314,27 @@ class RequestThreadLoader {
             undefined,
             {
               commentIds,
-              skipBusy: true,
+              skipBus: true,
               ...(cachedRaw ? { rawThread: cachedRaw } : {}),
               onRawThread: (raw) => {
-                this.rawThreadCache.set(threadKey, raw);
+                if (futureIds.size === 0) return;
+                this.rawThreadCache.set(threadKey, {
+                  ...raw,
+                  comments: raw.comments.filter((c) => futureIds.has(c.id)),
+                });
               },
             },
           );
+          if (cachedRaw !== undefined) {
+            if (futureIds.size === 0) {
+              this.rawThreadCache.delete(threadKey);
+            } else {
+              this.rawThreadCache.set(threadKey, {
+                ...cachedRaw,
+                comments: cachedRaw.comments.filter((c) => futureIds.has(c.id)),
+              });
+            }
+          }
           const comments = list.threads[0]?.comments;
           if (comments) {
             for (const cm of comments) {
@@ -296,11 +353,13 @@ class RequestThreadLoader {
             }
           }
         } catch {
-          // Transient DO failure or deleted thread: record miss for this
-          // request so later phases don't re-fetch, and callers handle
-          // fail-closed / fallback.
-          if (!this.rawThreadCache.has(threadKey)) {
+          // Transient DO failure or deleted thread: record miss only if a later
+          // phase will ask for another comment in this same thread, so later
+          // phases don't re-fetch while single-phase threads allocate nothing.
+          if (futureIds.size > 0 && !this.rawThreadCache.has(threadKey)) {
             this.rawThreadCache.set(threadKey, null);
+          } else if (futureIds.size === 0) {
+            this.rawThreadCache.delete(threadKey);
           }
           for (const commentId of commentIds) {
             this.commentCache.set(
@@ -807,6 +866,7 @@ async function hydrateOutsiderCandidates(
   caller: MeCaller,
   loader: RequestThreadLoader,
   candidates: readonly CandidateItem[],
+  preFetchedMentionRefs?: Map<string, InboxMentionRef>,
 ): Promise<CandidateItem[]> {
   if (candidates.length === 0) return [];
 
@@ -816,12 +876,20 @@ async function hydrateOutsiderCandidates(
       mentionIds.push(c.outsiderTarget.itemId);
     }
   }
-  const mentionRefs =
-    mentionIds.length > 0
-      ? await readInboxMentionRefs(env, caller, mentionIds).catch(
+  const missingMentionIds = preFetchedMentionRefs
+    ? mentionIds.filter((id) => !preFetchedMentionRefs.has(id))
+    : mentionIds;
+  const fetchedMentionRefs =
+    missingMentionIds.length > 0
+      ? await readInboxMentionRefs(env, caller, missingMentionIds).catch(
           () => new Map<string, InboxMentionRef>(),
         )
       : new Map<string, InboxMentionRef>();
+  const mentionRefs = preFetchedMentionRefs
+    ? missingMentionIds.length > 0
+      ? new Map([...preFetchedMentionRefs, ...fetchedMentionRefs])
+      : preFetchedMentionRefs
+    : fetchedMentionRefs;
 
   const refs: CommentRef[] = [];
   for (const c of candidates) {
@@ -1064,7 +1132,12 @@ async function gatherInboxCandidates(
   // D1 structural filters first, then hydrates surviving `decision_decided`
   // items ONCE via `hydrateDecidedDecisions` + shared `RequestThreadLoader`.
   const inboxPromise: Promise<Inbox | null> = needInbox
-    ? inboxOf(env, caller, undefined, opts)
+    ? inboxOf(
+        env,
+        caller,
+        undefined,
+        resolveAgentState ? opts : { ...opts, skipBus: true },
+      )
     : Promise.resolve(null);
 
   const [inbox, updateRows, decisions] = await Promise.all([
@@ -1499,7 +1572,6 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
-  const loader = new RequestThreadLoader(env, caller, outsider);
   const candidates = await gatherInboxCandidates(
     env,
     caller,
@@ -1517,6 +1589,89 @@ export async function searchInbox(
     matchesInboxStructuralFilters(c, parsed, nowMs, {
       deferDecisionDoFields: true,
     }),
+  );
+
+  // Pre-compute the exact multi-phase `(artifactId:threadId) -> Set<commentId>`
+  // map for outsider searches so `rawThreadCache` retains ONLY the pruned
+  // comment IDs needed by Phase 2 (never unrelated replies, and never caching
+  // single-phase or 1-comment threads).
+  let preFetchedMentionRefs: Map<string, InboxMentionRef> | undefined;
+  let retainCommentIdsByThread: Map<string, Set<string>> | undefined;
+  if (outsider) {
+    const phase1Threads = new Set<string>();
+    const mentionIds: string[] = [];
+    for (const c of preFiltered) {
+      if (
+        c.item.decision?.status === "decided" &&
+        c.item.artifact &&
+        c.item.decision.threadId &&
+        c.item.decision.commentId
+      ) {
+        phase1Threads.add(`${c.item.artifact.id}:${c.item.decision.threadId}`);
+      } else if (c.outsiderTarget?.mode === "needs_you_mention") {
+        mentionIds.push(c.outsiderTarget.itemId);
+      }
+    }
+    if (phase1Threads.size > 0) {
+      if (mentionIds.length > 0) {
+        preFetchedMentionRefs = await readInboxMentionRefs(
+          env,
+          caller,
+          mentionIds,
+        ).catch(() => new Map<string, InboxMentionRef>());
+      }
+      const retain = new Map<string, Set<string>>();
+      const addRetain = (
+        artifactId: string,
+        threadId: string | null | undefined,
+        commentId: string | null | undefined,
+      ) => {
+        if (!threadId || !commentId) return;
+        const threadKey = `${artifactId}:${threadId}`;
+        if (!phase1Threads.has(threadKey)) return;
+        let set = retain.get(threadKey);
+        if (!set) {
+          set = new Set();
+          retain.set(threadKey, set);
+        }
+        set.add(commentId);
+      };
+      for (const c of preFiltered) {
+        if (
+          c.item.decision?.status === "decided" &&
+          c.item.artifact &&
+          c.item.decision.threadId &&
+          c.item.decision.commentId
+        ) {
+          addRetain(
+            c.item.artifact.id,
+            c.item.decision.threadId,
+            c.item.decision.commentId,
+          );
+        }
+        const t = c.outsiderTarget;
+        if (!t) continue;
+        if (t.mode === "needs_you_mention") {
+          const ref = preFetchedMentionRefs?.get(t.itemId);
+          if (ref) addRetain(ref.artifactId, ref.threadId, ref.commentId);
+        } else {
+          addRetain(t.artifactId, t.threadId, t.commentId);
+        }
+      }
+      for (const [k, ids] of retain) {
+        if (ids.size <= 1) retain.delete(k);
+      }
+      if (retain.size > 0) {
+        retainCommentIdsByThread = retain;
+      }
+    }
+  }
+
+  const loader = new RequestThreadLoader(
+    env,
+    caller,
+    outsider,
+    retainCommentIdsByThread,
   );
 
   // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
@@ -1546,6 +1701,7 @@ export async function searchInbox(
       caller,
       loader,
       structurallyMatched,
+      preFetchedMentionRefs,
     );
     matchedCandidates = hydrated.filter((c) =>
       matchesInboxTextFilters(c, parsed),
@@ -1624,6 +1780,7 @@ export async function searchInbox(
         caller,
         loader,
         pageCandidates,
+        preFetchedMentionRefs,
       );
     }
 
@@ -1660,6 +1817,7 @@ export async function searchInbox(
         caller,
         loader,
         pageCandidates,
+        preFetchedMentionRefs,
       );
     }
   }

@@ -274,7 +274,9 @@ export async function needsYou(
     ready.map((r) => iso(r.askedAt)),
   );
   // Only my own agents can wait on me: their status is in my hub.
-  const waiting = await waitingAgents(env, caller.user.id, actors);
+  const waiting = opts?.skipBus
+    ? new Map<string, number>()
+    : await waitingAgents(env, caller.user.id, actors);
   const items = ready.map((r, i): InboxItem & { rank: number } => {
     const actor = actors[i] as StoredActor;
     const face = faces[i] as CommentAuthor;

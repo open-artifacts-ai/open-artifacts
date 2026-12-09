@@ -17,6 +17,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   createSealedFolder,
   createSealedPage,
@@ -26,6 +27,7 @@ import { publish } from "../src/services/artifacts.js";
 import { agentRoster } from "../src/services/comment-agents.js";
 import { addThread, type CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
+import { RequestThreadLoader } from "../src/services/inbox-search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
@@ -3391,5 +3393,382 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(serialized).not.toContain("Unrelated internal whisper");
     expect(serialized).toContain("Follow-up reply");
     expect(serialized).toContain("Approve rollout");
+  });
+
+  it("member /facets with an open ask and unfinalized sign-off from the caller's connected agent makes 0 waitingOf AND 0 busyOf calls (#4145 v8 finding 1)", async () => {
+    const rhea = await mk("rhea-skip-waiting");
+    const sam = await mk("sam-skip-waiting");
+    await E.DB.prepare("update users set name = ?1 where id = ?2")
+      .bind("Rhea Singh", rhea.userId)
+      .run();
+    const pageId = await mkPage(rhea, "Connected Agent Facets Doc");
+    await putShare(E_ON, rhea.member, pageId, {
+      email: sam.email,
+      role: "editor",
+    });
+
+    const agentIdentityId = `id-rhea-${tag}`;
+    await seedBusAgent(rhea, agentIdentityId, "Rhea Helper", "claude-code", {
+      live: true,
+      waiting: true,
+      at: Date.now(),
+    });
+
+    const rheaAgentWho: CommentWho = {
+      kind: "user",
+      id: rhea.userId,
+      agent: {
+        name: "Rhea Helper",
+        version: null,
+        identity: {
+          identityId: agentIdentityId,
+          namespace: "ns",
+          kind: "claude-code",
+          name: "Rhea Helper",
+        },
+      },
+    };
+
+    // 1. Open ask from Rhea's connected agent (hits inbox.ts needsYou -> waitingAgents unless skipBus).
+    await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      rheaAgentWho,
+      { userId: rhea.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Waiting for Rhea on open ask",
+        ask: {
+          question: "Ship open agent ask?",
+          options: OPTS,
+          to: [{ key: rhea.userId }],
+          decider: { key: rhea.userId },
+        },
+      },
+      { moderator: true },
+    );
+
+    // 2. Unfinalized sign-off ask from Rhea's connected agent where Rhea voted
+    //    "ready" while Sam hasn't voted yet (so user_words has a signoff_vote
+    //    row while live DO ask.answer is still null — hits comments.ts
+    //    threadViews -> withWaiting unless skipBus).
+    const signoffThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      rheaAgentWho,
+      { userId: rhea.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Sign-off from connected agent",
+        ask: {
+          shape: "signoff",
+          question: "Approve sign-off from Rhea Helper?",
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          to: [{ key: rhea.userId }, { key: sam.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const signoffCommentId = signoffThread.comments[0]?.id ?? "";
+    expect(signoffCommentId).toBeTruthy();
+
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, signoffThread.id, signoffCommentId),
+          rhea.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // Also attach a queued mention owned by Rhea on the sign-off comment so
+    // `withBusy` would ALSO fire if `skipBus` weren't set.
+    await runInDurableObject(
+      E_ON.ARTIFACT_RUNTIME.get(E_ON.ARTIFACT_RUNTIME.idFromName(pageId)),
+      (_i, st) => {
+        st.storage.sql.exec(
+          `insert or replace into comment_targets
+             (comment_id, thread_id, kind, key, name, state, owner, identity)
+           values (?, ?, 'mention', 'agent:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'Rhea Helper', 'queued', ?, null)`,
+          signoffCommentId,
+          signoffThread.id,
+          rhea.userId,
+        );
+      },
+    );
+
+    let waitingOfCalls = 0;
+    let busyOfCalls = 0;
+    let commentsGetCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const rawHub = E_ON.BUS_HUB;
+    if (!rawHub) throw new Error("BUS_HUB binding missing");
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+      BUS_HUB: {
+        idFromName(name: string) {
+          return rawHub.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawHub.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "waitingOf") {
+                return (...args: unknown[]) => {
+                  waitingOfCalls += 1;
+                  return (target.waitingOf as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              if (prop === "busyOf") {
+                return (...args: unknown[]) => {
+                  busyOfCalls += 1;
+                  return (target.busyOf as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    // 1. /facets scope=all exercises BOTH inboxOf (open ask) AND listThread
+    //    (unfinalized sign-off decision) and MUST make 0 waitingOf AND 0 busyOf calls!
+    const allFacetsRes = await facetsApi(
+      rhea.cookie,
+      { kind: "from", scope: "all" },
+      countingEnv,
+    );
+    expect(allFacetsRes.status).toBe(200);
+    const allFacetsBody = InboxFacetsResponseSchema.parse(
+      await allFacetsRes.json(),
+    );
+    expect(allFacetsBody.facets.some((f) => f.label === "Rhea Helper")).toBe(
+      true,
+    );
+    expect(allFacetsBody.facets.some((f) => f.label === "Rhea Singh")).toBe(
+      true,
+    );
+    expect(commentsGetCalls).toBe(1);
+    expect(waitingOfCalls).toBe(0);
+    expect(busyOfCalls).toBe(0);
+
+    // 2. /facets scope=needs_you with page facet also makes 0 waitingOf AND 0 busyOf calls.
+    const needsFacetsRes = await facetsApi(
+      rhea.cookie,
+      { kind: "page", scope: "needs_you" },
+      countingEnv,
+    );
+    expect(needsFacetsRes.status).toBe(200);
+    const needsFacetsBody = InboxFacetsResponseSchema.parse(
+      await needsFacetsRes.json(),
+    );
+    expect(needsFacetsBody.facets.some((f) => f.id === pageId)).toBe(true);
+    expect(waitingOfCalls).toBe(0);
+    expect(busyOfCalls).toBe(0);
+
+    // 3. Sanity check: /search scope=needs_you DOES still call waitingOf so
+    //    live waiting urgency works (proving the harness catches waitingOf).
+    const searchRes = await searchApi(
+      rhea.cookie,
+      { scope: "needs_you" },
+      countingEnv,
+    );
+    expect(searchRes.status).toBe(200);
+    expect(waitingOfCalls).toBeGreaterThan(0);
+  });
+
+  it("RequestThreadLoader prunes rawThreadCache to future-needed commentIds only and never caches single-phase threads (#4145 v8 finding 2)", async () => {
+    const tara = await mk("tara-raw-cache");
+    const pageId = await mkPage(tara, "Raw Thread Cache Pruning Doc");
+
+    // Multi-phase thread: root comment (phase 1) + 1 target reply (phase 2) + 8 unrelated replies.
+    const multiThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: tara.userId, typed: true },
+      { userId: tara.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Phase 1 root comment",
+      },
+      { moderator: true },
+    );
+    const phase1Id = multiThread.comments[0]?.id ?? "";
+    expect(phase1Id).toBeTruthy();
+
+    const targetReplyRes = await api(
+      app,
+      R.commentReplies(pageId, multiThread.id),
+      tara.cookie,
+      { method: "POST", body: { body: "Phase 2 target reply" } },
+      E_ON,
+    );
+    expect(targetReplyRes.status).toBe(201);
+    const phase2Id = ((await targetReplyRes.json()) as { id: string }).id;
+
+    const unrelatedIds: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const r = await api(
+        app,
+        R.commentReplies(pageId, multiThread.id),
+        tara.cookie,
+        { method: "POST", body: { body: `Unrelated reply #${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+      unrelatedIds.push(((await r.json()) as { id: string }).id);
+    }
+
+    // Single-phase thread: 1 needed comment + 4 unrelated replies.
+    const singleThread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: tara.userId, typed: true },
+      { userId: tara.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Single-phase root comment",
+      },
+      { moderator: true },
+    );
+    const singleId = singleThread.comments[0]?.id ?? "";
+    for (let i = 0; i < 4; i++) {
+      expect(
+        (
+          await api(
+            app,
+            R.commentReplies(pageId, singleThread.id),
+            tara.cookie,
+            { method: "POST", body: { body: `Single unrelated #${i}` } },
+            E_ON,
+          )
+        ).status,
+      ).toBe(201);
+    }
+
+    let commentsGetCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    const caller = mintRequestCaller({
+      kind: "user",
+      user: tara.member,
+    }) as Extract<ReturnType<typeof mintRequestCaller>, { kind: "user" }>;
+
+    const multiKey = `${pageId}:${multiThread.id}`;
+    const singleKey = `${pageId}:${singleThread.id}`;
+    const retainMap = new Map<string, Set<string>>([
+      [multiKey, new Set([phase1Id, phase2Id])],
+      [singleKey, new Set([singleId])],
+    ]);
+
+    const loader = new RequestThreadLoader(
+      countingEnv,
+      caller,
+      true,
+      retainMap,
+    );
+
+    // Phase 1 loads phase1Id from multiThread and singleId from singleThread.
+    await loader.load([
+      { artifactId: pageId, threadId: multiThread.id, commentId: phase1Id },
+      { artifactId: pageId, threadId: singleThread.id, commentId: singleId },
+    ]);
+    expect(commentsGetCalls).toBe(2);
+    expect(loader.getComment(pageId, multiThread.id, phase1Id)?.body).toBe(
+      "Phase 1 root comment",
+    );
+    expect(loader.getComment(pageId, singleThread.id, singleId)?.body).toBe(
+      "Single-phase root comment",
+    );
+
+    const cacheAfterPhase1 = loader.inspectRawThreadCache();
+    // Single-phase / 1-comment thread MUST NOT be stored in rawThreadCache.
+    expect(cacheAfterPhase1.has(singleKey)).toBe(false);
+    // Multi-phase thread retains ONLY phase2Id — zero unrelated replies and not even phase1Id.
+    expect(cacheAfterPhase1.size).toBe(1);
+    const retained = cacheAfterPhase1.get(multiKey);
+    expect(retained).toBeTruthy();
+    expect(retained?.comments.map((c) => c.id)).toEqual([phase2Id]);
+    for (const uid of unrelatedIds) {
+      expect(retained?.comments.some((c) => c.id === uid)).toBe(false);
+    }
+
+    // Phase 2 loads phase2Id from multiThread with 0 extra commentsGet calls and evicts cache.
+    await loader.load([
+      { artifactId: pageId, threadId: multiThread.id, commentId: phase2Id },
+    ]);
+    expect(commentsGetCalls).toBe(2);
+    expect(loader.getComment(pageId, multiThread.id, phase2Id)?.body).toBe(
+      "Phase 2 target reply",
+    );
+    expect(loader.inspectRawThreadCache().size).toBe(0);
+
+    // Single-phase loader (no retainCommentIdsByThread, e.g. member search or /facets)
+    // NEVER stores anything in rawThreadCache.
+    const singlePhaseLoader = new RequestThreadLoader(
+      countingEnv,
+      caller,
+      false,
+    );
+    await singlePhaseLoader.load([
+      { artifactId: pageId, threadId: multiThread.id, commentId: phase1Id },
+    ]);
+    expect(singlePhaseLoader.inspectRawThreadCache().size).toBe(0);
   });
 });

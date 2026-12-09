@@ -600,7 +600,11 @@ export async function recordDecisionItems(
 type Me = Extract<Caller, { kind: "user" }>;
 
 /** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
-export type InboxOpts = { excludeMemory?: boolean };
+export type InboxOpts = {
+  excludeMemory?: boolean;
+  /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */
+  skipBus?: boolean;
+};
 /** The sealed-page filter for the artifacts table, when asked for. */
 export const unsealed = (opts?: InboxOpts) =>
   opts?.excludeMemory ? notSealedPageSql() : undefined;
