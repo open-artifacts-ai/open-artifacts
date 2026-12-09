@@ -175,6 +175,17 @@ export function LibraryItems({
                 "shiftKey" in e.nativeEvent && e.nativeEvent.shiftKey === true,
               )
             }
+            onKeyDown={
+              controlled
+                ? (e) => {
+                    if (e.key === "Enter" && !e.repeat) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (can.delete) toggle(a.id, e.shiftKey);
+                    }
+                  }
+                : undefined
+            }
           />
         ) : (
           (can.share || can.setVisibility || can.delete || canMoveFolder) && (
@@ -229,11 +240,15 @@ export function LibraryItems({
           showSpace,
           controls,
           meId,
-          selecting: Boolean(selected),
-          selected: isSelected,
-          onToggleSelect: can.delete
-            ? (range: boolean) => toggle(a.id, range)
-            : undefined,
+          ...(controlled
+            ? {
+                selecting: Boolean(selected),
+                selected: isSelected,
+                onToggleSelect: can.delete
+                  ? (range: boolean) => toggle(a.id, range)
+                  : undefined,
+              }
+            : {}),
         };
         return view === "grid" ? (
           <ArtifactCard key={a.id} {...props} />

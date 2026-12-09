@@ -343,7 +343,7 @@ for (const scheme of ["light", "dark"] as const) {
     await noOverflow(page);
     await snap(page, `folder-select-desktop-1280-${scheme}`);
 
-    // Keyboard Space on the checkbox toggles cleanly once (no double-toggle).
+    // Keyboard Space and Enter on the focused Grid checkbox each toggle cleanly once (no double-toggle).
     const firstGridCheckbox = firstGridCard.getByRole("checkbox");
     await firstGridCheckbox.focus();
     await page.keyboard.press("Space");
@@ -351,6 +351,13 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(firstGridCard).not.toHaveAttribute("data-selected", "true");
     await page.keyboard.press("Space");
     await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstGridCard).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstGridCard).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstGridCard).toHaveAttribute("data-selected", "true");
 
     // Clicking Done exits selection mode cleanly back to Select.
     await doneBtn.click();
@@ -378,6 +385,23 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page).toHaveURL(/\/f\/FldQ4Launch00001/);
     await expect(selBar.getByText("1 selected")).toBeVisible();
     await expect(firstListRow).toHaveAttribute("data-selected", "true");
+
+    // Keyboard Space and Enter on the focused List checkbox each toggle cleanly once (no double-toggle).
+    const firstListCheckbox = firstListRow.getByRole("checkbox");
+    await firstListCheckbox.focus();
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstListRow).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Space");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstListRow).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(firstListRow).not.toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Enter");
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(firstListRow).toHaveAttribute("data-selected", "true");
+
     await doneBtn.click();
     await expect(selBar).toHaveCount(0);
 

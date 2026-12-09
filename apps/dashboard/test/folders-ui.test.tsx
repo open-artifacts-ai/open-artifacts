@@ -1901,6 +1901,14 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       fireEvent.click(rowCheckbox);
       expect(within(bar).getByText("0 selected")).toBeInTheDocument();
       expect(firstRow).not.toHaveAttribute("data-selected");
+
+      // Pressing Enter on the focused Folder View checkbox toggles selection once.
+      fireEvent.keyDown(rowCheckbox, { key: "Enter" });
+      expect(within(bar).getByText("1 selected")).toBeInTheDocument();
+      expect(firstRow).toHaveAttribute("data-selected", "true");
+      fireEvent.keyDown(rowCheckbox, { key: "Enter" });
+      expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+      expect(firstRow).not.toHaveAttribute("data-selected");
     });
 
     it("#4193: root Library selection bar remains untouched (no Folder View bar class, ml-auto Cancel, or outlined Delete)", async () => {
