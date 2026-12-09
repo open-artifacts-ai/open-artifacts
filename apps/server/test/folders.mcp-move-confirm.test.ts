@@ -1,5 +1,6 @@
 // #1499: MCP move_artifact_folder and move_folder with access-change preview
 // and interactive Ask-card human confirmation.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   type AccessChangePreview,
@@ -20,8 +21,10 @@ import {
   decodeFolderPathLabel,
   markFolderMoveConfirmStatus,
 } from "../src/page-reads/index.js";
-import { runtimeStub } from "../src/runtime/do.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { answerAsk } from "../src/services/comments.js";
 import {
+  folderMoveDecision,
   formatMovePreviewBody,
   type MovePreviewResult,
 } from "../src/services/folder-move-confirm.js";
@@ -1896,7 +1899,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     ).toBe("confirmed");
   });
 
-  it("reserves confirmation locks with a 5-minute TTL and rejects commentsAnswer if the lock is no longer held", async () => {
+  it("reserves confirmation locks with a 5-minute TTL, still records the answer if the lock expires during beforeCommit, and still rejects if another lock or edit intervenes", async () => {
     const dest = await makeFolderApi(owner.cookie, {
       name: `TtlDest-${tag}`,
     });
@@ -1914,9 +1917,12 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     if (!res.card) throw new Error("Missing card");
     const card = await readAskCardBrowser(owner.cookie, res.card);
 
+    // 1. Verify the reservation lock uses a 5-minute TTL and that if lockId1
+    //    expires and a DIFFERENT active lockId2 acquires the card, commentsAnswer
+    //    with lockId1 still rejects with 409 conflict.
     const doStub = runtimeStub(env, page.id);
     const before = Date.now();
-    const { lockId, expiresAt } = await doStub.commentsAnswerReserve({
+    const { lockId: lockId1, expiresAt } = await doStub.commentsAnswerReserve({
       threadId: res.card.threadId,
       commentId: res.card.commentId,
       by: { kind: "user", ref: owner.userId, typed: true },
@@ -1928,13 +1934,29 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(expiresAt - before).toBeGreaterThanOrEqual(299_000);
     expect(expiresAt - before).toBeLessThanOrEqual(310_000);
 
-    // Release the lock (simulating expiry before commit) and verify commentsAnswer
-    // rejects cleanly with 409 conflict instead of recording an unlocked answer.
-    await doStub.commentsAnswerRelease({
+    // Expire lockId1 and acquire a competing active lockId2.
+    await runInDurableObject(
+      doStub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_instance, state) => {
+        state.storage.sql.exec(
+          "update comment_answer_locks set expires_at = ? where comment_id = ?",
+          Date.now() - 1_000,
+          res.card?.commentId,
+        );
+      },
+    );
+    const { lockId: lockId2 } = await doStub.commentsAnswerReserve({
+      threadId: res.card.threadId,
       commentId: res.card.commentId,
-      lockId,
+      by: { kind: "user", ref: owner.userId, typed: true },
+      optionId: card.confirmOptionId,
+      rate: `u:${owner.userId}`,
+      canDecide: true,
+      requireUnedited: true,
     });
-    let lockErr: unknown;
+    expect(lockId2).not.toBe(lockId1);
+
+    let competingErr: unknown;
     try {
       await doStub.commentsAnswer({
         threadId: res.card.threadId,
@@ -1943,15 +1965,308 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
         optionId: card.confirmOptionId,
         rate: `u:${owner.userId}`,
         counted: true,
-        lockId,
+        lockId: lockId1,
         expectedEditedAt: null,
         canDecide: true,
         guest: false,
       });
     } catch (err) {
-      lockErr = err;
+      competingErr = err;
     }
-    expect(String(lockErr)).toMatch(/lock expired or is no longer held/i);
+    expect(String(competingErr)).toMatch(/already in progress/i);
+    await doStub.commentsAnswerRelease({
+      commentId: res.card.commentId,
+      lockId: lockId2,
+    });
+
+    // 2. Full end-to-end simulation of the 5-minute lease expiring DURING
+    //    `beforeCommit()` after D1 already committed the move: `answerAsk`
+    //    MUST still finish recording the Confirm answer on the Ask card and
+    //    clean up the expired lock row instead of leaving an unanswered card!
+    const ownerUser = await getUser(env, owner.userId);
+    if (!ownerUser) throw new Error("Missing owner user");
+    const decision = await folderMoveDecision(
+      ON,
+      page.id,
+      res.card.threadId,
+      res.card.commentId,
+      card.confirmOptionId,
+      ownerUser,
+      true,
+    );
+    expect(decision?.mode).toBe("confirm");
+    if (!decision) throw new Error("Expected confirm decision");
+
+    const answered = await answerAsk(
+      ON,
+      page.id,
+      res.card.threadId,
+      res.card.commentId,
+      { kind: "user", id: owner.userId, typed: true },
+      { userId: owner.userId, short: null, moderator: true },
+      card.confirmOptionId,
+      undefined,
+      { interactive: true },
+      { canDecide: true, guest: false },
+      undefined,
+      {
+        requireUnedited: true,
+        run: async () => {
+          await decision.run();
+          // Simulate the 5-minute lock expiring while `beforeCommit()` ran.
+          await runInDurableObject(
+            doStub as unknown as DurableObjectStub<ArtifactRuntime>,
+            (_instance, state) => {
+              state.storage.sql.exec(
+                "update comment_answer_locks set expires_at = ? where comment_id = ?",
+                Date.now() - 1_000,
+                res.card?.commentId,
+              );
+            },
+          );
+        },
+      },
+    );
+    expect(answered.ask?.answer?.optionId).toBe(card.confirmOptionId);
+
+    // Card is answered in the DO, D1 move committed, and no stale lock remains.
+    const cardAfter = await readAskCardBrowser(owner.cookie, res.card);
+    expect(cardAfter.comment.ask?.answer?.optionId).toBe(card.confirmOptionId);
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBe(dest.id);
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(res.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("confirmed");
+    const remainingLocks = await runInDurableObject(
+      doStub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ n: number }>(
+            "select count(*) as n from comment_answer_locks where comment_id = ?",
+            res.card?.commentId,
+          )
+          .toArray()[0]?.n ?? 0,
+    );
+    expect(remainingLocks).toBe(0);
+
+    // 3. Even when no competing lock exists, if the lock expires and the card
+    //    is edited before `commentsAnswer`, `expectedEditedAt: null` still
+    //    rejects with 409 conflict.
+    const editedPage = await makePageApi(owner.cookie, {
+      title: `TtlEditedPage-${tag}`,
+    });
+    const editedPrev = await tool(c, "move_artifact_folder", {
+      id: editedPage.id,
+      folderId: dest.id,
+    });
+    expect(editedPrev.isError, textOf(editedPrev)).toBeFalsy();
+    const editedRes = editedPrev.structuredContent as MovePreviewResult;
+    if (!editedRes.card) throw new Error("Missing edited card");
+    const editedCard = await readAskCardBrowser(owner.cookie, editedRes.card);
+    const editedStub = runtimeStub(env, editedPage.id);
+    const { lockId: editedLockId } = await editedStub.commentsAnswerReserve({
+      threadId: editedRes.card.threadId,
+      commentId: editedRes.card.commentId,
+      by: { kind: "user", ref: owner.userId, typed: true },
+      optionId: editedCard.confirmOptionId,
+      rate: `u:${owner.userId}`,
+      canDecide: true,
+      requireUnedited: true,
+    });
+    await runInDurableObject(
+      editedStub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_instance, state) => {
+        state.storage.sql.exec(
+          "update comment_answer_locks set expires_at = ? where comment_id = ?",
+          Date.now() - 1_000,
+          editedRes.card?.commentId,
+        );
+      },
+    );
+    const editRes = await tool(c, "edit_comment", {
+      id: editedPage.id,
+      threadId: editedRes.card.threadId,
+      commentId: editedRes.card.commentId,
+      body: "Tampered after lock expiry",
+    });
+    expect(editRes.isError, textOf(editRes)).toBeFalsy();
+    let editedErr: unknown;
+    try {
+      await editedStub.commentsAnswer({
+        threadId: editedRes.card.threadId,
+        commentId: editedRes.card.commentId,
+        by: { kind: "user", ref: owner.userId, typed: true },
+        optionId: editedCard.confirmOptionId,
+        rate: `u:${owner.userId}`,
+        counted: true,
+        lockId: editedLockId,
+        expectedEditedAt: null,
+        canDecide: true,
+        guest: false,
+      });
+    } catch (err) {
+      editedErr = err;
+    }
+    expect(String(editedErr)).toMatch(/direct approval/i);
+  });
+
+  it("recovers unanswered Ask cards on same-actor retry after D1 already confirmed or cancelled while rejecting cross-action mismatches", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `RecoverDest-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    // 1. Confirmed binding in D1 whose Ask card is still unanswered.
+    const page1 = await makePageApi(owner.cookie, {
+      title: `RecoverConfirm-${tag}`,
+    });
+    const prev1 = await tool(c, "move_artifact_folder", {
+      id: page1.id,
+      folderId: dest.id,
+    });
+    expect(prev1.isError, textOf(prev1)).toBeFalsy();
+    const res1 = prev1.structuredContent as MovePreviewResult;
+    if (!res1.card) throw new Error("Missing card 1");
+    const card1 = await readAskCardBrowser(owner.cookie, res1.card);
+    const row1 = await env.DB.prepare(
+      "select id from folder_move_confirms where comment_id = ?",
+    )
+      .bind(res1.card.commentId)
+      .first<{ id: string }>();
+    if (!row1) throw new Error("Missing binding row 1");
+    expect(await markFolderMoveConfirmStatus(env, row1.id, "confirmed")).toBe(
+      true,
+    );
+
+    // Cross-action Cancel on an already-confirmed unanswered card MUST fail 409.
+    const wrongCancel = await answerCard(
+      card1.answerPath,
+      card1.cancelOptionId,
+      owner.cookie,
+    );
+    expect(wrongCancel.status).toBe(409);
+    expect((await errOf(wrongCancel)).code).toBe("conflict");
+    expect(
+      (await readAskCardBrowser(owner.cookie, res1.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // Non-interactive PAT retry MUST still fail 403 human_session_required.
+    const patRetry = await answerCard(
+      card1.answerPath,
+      card1.confirmOptionId,
+      ownerPat,
+    );
+    expect(patRetry.status).toBe(403);
+    expect((await errOf(patRetry)).code).toBe("human_session_required");
+    expect(
+      (await readAskCardBrowser(owner.cookie, res1.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // Same-actor interactive Confirm retry finishes recording the answer cleanly.
+    const recoverConfirm = await answerCard(
+      card1.answerPath,
+      card1.confirmOptionId,
+      owner.cookie,
+    );
+    expect(recoverConfirm.status, await recoverConfirm.clone().text()).toBe(
+      200,
+    );
+    const recoverConfirmJson = (await recoverConfirm.json()) as {
+      ask?: { answer?: { optionId: string } };
+      move?: { kind?: string; alreadyCompleted?: boolean };
+    };
+    expect(recoverConfirmJson.ask?.answer?.optionId).toBe(
+      card1.confirmOptionId,
+    );
+    expect(recoverConfirmJson.move).toEqual({
+      kind: "artifact",
+      alreadyCompleted: true,
+    });
+    expect(
+      (await readAskCardBrowser(owner.cookie, res1.card)).comment.ask?.answer
+        ?.optionId,
+    ).toBe(card1.confirmOptionId);
+
+    // Once the card IS answered, another Confirm retry MUST return 409 conflict.
+    const secondConfirm = await answerCard(
+      card1.answerPath,
+      card1.confirmOptionId,
+      owner.cookie,
+    );
+    expect(secondConfirm.status).toBe(409);
+    expect((await errOf(secondConfirm)).code).toBe("conflict");
+
+    // 2. Cancelled binding in D1 whose Ask card is still unanswered.
+    const page2 = await makePageApi(owner.cookie, {
+      title: `RecoverCancel-${tag}`,
+    });
+    const prev2 = await tool(c, "move_artifact_folder", {
+      id: page2.id,
+      folderId: dest.id,
+    });
+    expect(prev2.isError, textOf(prev2)).toBeFalsy();
+    const res2 = prev2.structuredContent as MovePreviewResult;
+    if (!res2.card) throw new Error("Missing card 2");
+    const card2 = await readAskCardBrowser(owner.cookie, res2.card);
+    const row2 = await env.DB.prepare(
+      "select id, confirm_token as confirmToken from folder_move_confirms where comment_id = ?",
+    )
+      .bind(res2.card.commentId)
+      .first<{ id: string; confirmToken: string }>();
+    if (!row2) throw new Error("Missing binding row 2");
+    expect(await cancelFolderMoveConfirm(env, row2.id, row2.confirmToken)).toBe(
+      true,
+    );
+
+    // Cross-action Confirm on an already-cancelled unanswered card MUST fail 409.
+    const wrongConfirm = await answerCard(
+      card2.answerPath,
+      card2.confirmOptionId,
+      owner.cookie,
+    );
+    expect(wrongConfirm.status).toBe(409);
+    expect((await errOf(wrongConfirm)).code).toBe("conflict");
+    expect(
+      (await readAskCardBrowser(owner.cookie, res2.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // Same-actor interactive Cancel retry finishes recording the Cancel answer.
+    const recoverCancel = await answerCard(
+      card2.answerPath,
+      card2.cancelOptionId,
+      owner.cookie,
+    );
+    expect(recoverCancel.status, await recoverCancel.clone().text()).toBe(200);
+    const recoverCancelJson = (await recoverCancel.json()) as {
+      ask?: { answer?: { optionId: string } };
+      move?: { cancelled?: boolean };
+    };
+    expect(recoverCancelJson.ask?.answer?.optionId).toBe(card2.cancelOptionId);
+    expect(recoverCancelJson.move).toEqual({ cancelled: true });
+    expect(
+      (await readAskCardBrowser(owner.cookie, res2.card)).comment.ask?.answer
+        ?.optionId,
+    ).toBe(card2.cancelOptionId);
+
+    // Once the card IS answered, another Cancel retry MUST return 409 conflict.
+    const secondCancel = await answerCard(
+      card2.answerPath,
+      card2.cancelOptionId,
+      owner.cookie,
+    );
+    expect(secondCancel.status).toBe(409);
+    expect((await errOf(secondCancel)).code).toBe("conflict");
   });
 
   it("binds top-level shared space name into ConfirmOp and rejects confirmation if the shared space is renamed", async () => {

@@ -142,6 +142,7 @@ export async function reserveAskAnswerLock(
     rate: string;
     canDecide: boolean;
     requireUnedited: boolean;
+    requireUnanswered?: boolean;
   },
   beforeCommit: () => Promise<void>,
 ): Promise<string> {
@@ -165,6 +166,41 @@ export async function reserveAskAnswerLock(
         .commentsAnswerRelease({ commentId: a.commentId, lockId })
         .catch(() => {});
     }
+  }
+}
+
+/** Releases a previously acquired ask confirmation lock (best-effort, matching `lockId` only). */
+export async function releaseAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  commentId: string,
+  lockId: string,
+): Promise<void> {
+  await runtimeStub(env, artifactId)
+    .commentsAnswerRelease({ commentId, lockId })
+    .catch(() => {});
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` and has
+ * not yet recorded an answer (used to let a retry finish recording the matching
+ * answer when a D1 folder-move confirm/cancel already committed).
+ */
+export async function isAskUnanswered(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    const c = t.comments.find((x) => x.id === commentId);
+    return Boolean(c?.ask && !c.ask.answer);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
   }
 }
 

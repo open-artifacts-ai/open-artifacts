@@ -120,8 +120,10 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  releaseAskAnswerLock,
   reserveAskAnswerLock,
   setCommentReactionInStore,
   setThreadStatus,

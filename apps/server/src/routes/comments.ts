@@ -974,6 +974,9 @@ export function mountComments(app: AppType): void {
         raw.data.reason,
         {
           requireUnedited: commitFolderMove.mode === "confirm",
+          ...(commitFolderMove.requireUnanswered
+            ? { requireUnanswered: true }
+            : {}),
           run: async () => {
             move = await commitFolderMove.run();
           },

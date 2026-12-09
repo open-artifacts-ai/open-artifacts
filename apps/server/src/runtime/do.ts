@@ -2808,6 +2808,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     rate: string;
     canDecide: boolean;
     requireUnedited: boolean;
+    requireUnanswered?: boolean;
   }): { lockId: string; editedAt: string | null; expiresAt: number } {
     this.ensureSchema();
     return this.ctx.storage.transactionSync(() => {
@@ -2847,6 +2848,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "conflict",
           "The original move confirmation card requires your direct approval.",
         );
+      if (a.requireUnanswered && r.ask.answer)
+        fail("conflict", "This ask has already been answered.");
       const now = this.now();
       const lockId = acquireAnswerLock(
         this.sql,
@@ -2909,13 +2912,19 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }> {
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate, false);
+      const nowMs = this.now();
+      let lockExpired = false;
       if (a.lockId !== undefined) {
-        if (!holdsAnswerLock(this.sql, a.commentId, a.lockId, this.now()))
-          fail(
-            "conflict",
-            "This confirmation lock expired or is no longer held.",
-          );
-      } else if (isAnswerLocked(this.sql, a.commentId, this.now())) {
+        if (!holdsAnswerLock(this.sql, a.commentId, a.lockId, nowMs)) {
+          if (isAnswerLocked(this.sql, a.commentId, nowMs, a.lockId))
+            fail("conflict", "This confirmation is already in progress.");
+          // Reservation lock expired or was purged during `beforeCommit()`
+          // (which already succeeded). Still finish recording the answer as
+          // long as no other active lock holds the card and open / unedited /
+          // not-withdrawn / not-replaced / unanswered checks still pass.
+          lockExpired = true;
+        }
+      } else if (isAnswerLocked(this.sql, a.commentId, nowMs)) {
         fail("conflict", "This confirmation is already in progress.");
       }
       const r = askRow(this.sql, a.threadId, a.commentId);
@@ -2941,6 +2950,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("replaced", "A newer ask replaced this one: pick on that");
       // #2511: a withdrawn ask takes no picks.
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
+      if (
+        lockExpired &&
+        r.ask.answer &&
+        (r.ask.answer.optionId !== a.optionId ||
+          r.ask.answer.ownWords !== a.ownWords)
+      )
+        fail("conflict", "This ask has already been answered.");
       if (r.ask.shape === "signoff") {
         if (!asked || !a.by.typed || a.by.agent || a.guest)
           fail(

@@ -53,6 +53,7 @@ import {
   readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  releaseAskAnswerLock,
   reserveAskAnswerLock,
   setThreadStatus,
   storeCall,
@@ -4019,6 +4020,7 @@ export async function answerAsk(
    */
   beforeCommit?: {
     requireUnedited: boolean;
+    requireUnanswered?: boolean;
     run: () => Promise<void>;
   },
 ): Promise<Comment> {
@@ -4074,33 +4076,43 @@ export async function answerAsk(
         rate: rateKeyOf(who),
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,
+        ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
       },
       beforeCommit.run,
     );
     expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
   }
-  const {
-    comment: c,
-    unchanged,
-    decided,
-  } = await call(() =>
-    stub(env, artifactId).commentsAnswer({
-      threadId,
-      commentId,
-      by: actorOf(who),
-      optionId,
-      ...(typeof pick !== "string" && pick.addToAnswer
-        ? { addToAnswer: pick.addToAnswer }
-        : {}),
-      ...(ownWords !== undefined ? { ownWords } : {}),
-      rate: rateKeyOf(who),
-      ...(lockId ? { counted: true, lockId } : {}),
-      ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
-      ...(reason ? { reason } : {}),
-      canDecide: caps.canDecide,
-      guest: caps.guest,
-    }),
-  );
+  let answerResult: {
+    comment: StoredComment;
+    unchanged: boolean;
+    decided: boolean;
+  };
+  try {
+    answerResult = await call(() =>
+      stub(env, artifactId).commentsAnswer({
+        threadId,
+        commentId,
+        by: actorOf(who),
+        optionId,
+        ...(typeof pick !== "string" && pick.addToAnswer
+          ? { addToAnswer: pick.addToAnswer }
+          : {}),
+        ...(ownWords !== undefined ? { ownWords } : {}),
+        rate: rateKeyOf(who),
+        ...(lockId ? { counted: true, lockId } : {}),
+        ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+        ...(reason ? { reason } : {}),
+        canDecide: caps.canDecide,
+        guest: caps.guest,
+      }),
+    );
+  } catch (err) {
+    if (lockId) {
+      await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+    }
+    throw err;
+  }
+  const { comment: c, unchanged, decided } = answerResult;
   // #2458: a risky decision (a passkey ask, or any option names an action, so
   // moving to a plain option is logged too) is audited once the DO has it, keyed on the decision itself (its
   // stored time), so a retry or an unchanged repeat inserts nothing twice, and

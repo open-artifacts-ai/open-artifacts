@@ -24,6 +24,7 @@ import {
   decodeFolderPathLabel,
   discardConfirmTokenEffect,
   findFolderMoveConfirmByCard,
+  isAskUnanswered,
   type MovePreviewSnapshot,
   moveArtifactFolder,
   moveFolder,
@@ -643,7 +644,8 @@ export async function requestFolderMove(
 export type FolderMoveCommitResult =
   | { cancelled: true }
   | { kind: "artifact"; artifact: ArtifactSummary }
-  | { kind: "folder"; folder: Folder };
+  | { kind: "folder"; folder: Folder }
+  | { kind: "artifact" | "folder"; alreadyCompleted: true };
 
 /**
  * Called by `POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer`.
@@ -661,7 +663,11 @@ export async function folderMoveDecision(
   interactive: boolean,
   ctx?: Ctx,
 ): Promise<
-  | { mode: "confirm" | "cancel"; run: () => Promise<FolderMoveCommitResult> }
+  | {
+      mode: "confirm" | "cancel";
+      requireUnanswered?: boolean;
+      run: () => Promise<FolderMoveCommitResult>;
+    }
   | undefined
 > {
   if (typeof pick !== "string") return undefined;
@@ -681,6 +687,19 @@ export async function folderMoveDecision(
         "human_session_required",
         "Only the requesting person's interactive session can respond to this move confirmation.",
       );
+    if (row.status === "cancelled") {
+      if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
+        return {
+          mode: "cancel",
+          requireUnanswered: true,
+          run: async () => ({ cancelled: true }),
+        };
+      }
+      throw new ApiError(
+        "conflict",
+        "This move confirmation is no longer pending.",
+      );
+    }
     if (row.status !== "pending")
       throw new ApiError(
         "conflict",
@@ -731,12 +750,22 @@ export async function folderMoveDecision(
       "Only the requesting person's interactive session can confirm this move.",
     );
   }
+  if (row.status === "confirmed") {
+    if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
+      const kind =
+        row.action === "artifact.move_folder" ? "artifact" : "folder";
+      return {
+        mode: "confirm",
+        requireUnanswered: true,
+        run: async () => ({ kind, alreadyCompleted: true }),
+      };
+    }
+    throw new ApiError("conflict", "This move has already been completed.");
+  }
   if (row.status !== "pending") {
     throw new ApiError(
       "conflict",
-      row.status === "confirmed"
-        ? "This move has already been completed."
-        : "This move confirmation is no longer pending.",
+      "This move confirmation is no longer pending.",
     );
   }
   const now = Date.now();
