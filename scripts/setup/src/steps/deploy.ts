@@ -153,10 +153,23 @@ function liveOauthStore(bindings: Binding[]): LiveOauthStore {
   return { kind: "none", rank: 0 };
 }
 
+function sameLiveOauthStore(a: LiveOauthStore, b: LiveOauthStore): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "plain" && b.kind === "plain") return a.value === b.value;
+  return true;
+}
+
+function describeLiveOauthStore(s: LiveOauthStore): string {
+  if (s.kind === "secret") return "a Worker secret";
+  if (s.kind === "plain") return s.value;
+  return "(unset)";
+}
+
 /**
  * Re-checks live OAUTH_STORE right before `wrangler deploy` when no explicit
- * --var OAUTH_STORE=... was passed, so a concurrent cutover (e.g. kv->dual,
- * dual->d1, or secret_text) during build/migrations can never be overwritten.
+ * --var OAUTH_STORE=... was passed, so any concurrent change (e.g. kv->dual,
+ * dual->d1, rollback, clear, or secret_text) during build/migrations can never
+ * be silently overwritten.
  */
 async function checkOauthStoreRace(
   ctx: Ctx,
@@ -199,6 +212,16 @@ async function checkOauthStoreRace(
     const from = planned || "(unset)";
     throw new Error(
       `refusing to deploy: live OAUTH_STORE advanced to ${now.value} during this run (this build was rendered with OAUTH_STORE=${from}); rerun setup to deploy with OAUTH_STORE=${now.value}`,
+    );
+  }
+  if (!sameLiveOauthStore(before, now)) {
+    const from = planned || "(unset)";
+    const beforeDesc =
+      initialLive === "unreadable"
+        ? "unreadable"
+        : describeLiveOauthStore(before);
+    throw new Error(
+      `refusing to deploy: live OAUTH_STORE changed from ${beforeDesc} to ${describeLiveOauthStore(now)} during this run (this build was rendered with OAUTH_STORE=${from}); rerun setup to deploy safely`,
     );
   }
 }
