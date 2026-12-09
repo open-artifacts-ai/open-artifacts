@@ -1506,11 +1506,13 @@ function hasIdenticalMarkdownTokenTree(
       emptyTransitionLines.has(a.map[0] as number) &&
       Math.abs((a.map[1] as number) - (b.map[1] as number)) <= 1;
 
+    const { level: aNestDepth } = a;
+    const { level: bNestDepth } = b;
     if (
       a.type !== b.type ||
       a.tag !== b.tag ||
       a.nesting !== b.nesting ||
-      a.level !== b.level ||
+      aNestDepth !== bNestDepth ||
       a.block !== b.block ||
       a.hidden !== b.hidden ||
       a.info !== b.info ||

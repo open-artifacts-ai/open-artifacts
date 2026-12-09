@@ -669,6 +669,58 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     ]);
   });
 
+  it("coalesces consecutive edits on single-leaf Markdown blocks without leafId while keeping table_cell patches distinct (Codex v4)", () => {
+    // Single-leaf heading without leafId: Alpha -> Beta + Beta -> Gamma => ONE Alpha -> Gamma patch.
+    const headingLoc = {
+      kind: "markdown_block" as const,
+      line: 1,
+      blockKind: "heading" as const,
+    };
+    const headingMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(headingMap, [
+      { locator: headingLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: headingLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
+    expect(Array.from(headingMap.values())).toEqual([
+      { locator: headingLoc, beforeText: "Alpha", afterText: "Gamma" },
+    ]);
+    // Reverting Gamma -> Alpha drops the pending patch completely.
+    coalesceInlinePatches(headingMap, [
+      { locator: headingLoc, beforeText: "Gamma", afterText: "Alpha" },
+    ]);
+    expect(headingMap.size).toBe(0);
+
+    // Other single-leaf block kinds (paragraph, blockquote, list_item) also coalesce without leafId.
+    for (const blockKind of ["paragraph", "blockquote", "list_item"] as const) {
+      const loc = { kind: "markdown_block" as const, line: 4, blockKind };
+      const pending = new Map<string, BridgeInlineEditPatch>();
+      coalesceInlinePatches(pending, [
+        { locator: loc, beforeText: "One", afterText: "Two" },
+        { locator: loc, beforeText: "Two", afterText: "Three" },
+      ]);
+      expect(Array.from(pending.values())).toEqual([
+        { locator: loc, beforeText: "One", afterText: "Three" },
+      ]);
+    }
+
+    // Table cells without leafId: Red -> Pink (occurrence: 0) + Blue -> Navy (occurrence: 0) stay TWO distinct patches.
+    const cellLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+      blockKind: "table_cell" as const,
+      occurrence: 0,
+    };
+    const cellMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(cellMap, [
+      { locator: cellLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: cellLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(Array.from(cellMap.values())).toEqual([
+      { locator: cellLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: cellLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+  });
+
   it("preserves pending edits and shows the conflict banner when a remote version arrives during debounce", async () => {
     const requests: Array<{
       editSessionId: string;

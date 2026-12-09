@@ -47,6 +47,40 @@ function isWholeElementHtmlLocator(locator: InlineEditLocator): boolean {
   );
 }
 
+function isSingleLeafMarkdownLocator(
+  locator: InlineEditLocator,
+): locator is Extract<InlineEditLocator, { kind: "markdown_block" }> {
+  return (
+    locator.kind === "markdown_block" &&
+    locator.line !== undefined &&
+    locator.blockKind !== "table_cell"
+  );
+}
+
+function singleLeafMarkdownKey(
+  locator: Extract<InlineEditLocator, { kind: "markdown_block" }>,
+): string {
+  return `markdown_block:${locator.line}:${locator.blockKind ?? ""}`;
+}
+
+function findChainingEntry(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+  beforeText: string,
+): { key: string; entry: BridgeInlineEditPatch } | undefined {
+  const direct = target.get(baseKey);
+  if (direct && direct.afterText === beforeText) {
+    return { key: baseKey, entry: direct };
+  }
+  const anonPrefix = `${baseKey}:anon:`;
+  for (const [k, v] of target) {
+    if (k.startsWith(anonPrefix) && v.afterText === beforeText) {
+      return { key: k, entry: v };
+    }
+  }
+  return undefined;
+}
+
 function nextAnonKey(
   target: ReadonlyMap<string, BridgeInlineEditPatch>,
   baseKey: string,
@@ -66,11 +100,13 @@ function nextAnonKey(
  * - Preserves the original `beforeText` anchored to the last confirmed version.
  * - Updates `afterText` to the latest edit.
  * - Drops no-op entries where `afterText === beforeText`.
- * - Coalesces ONLY when both patches share the same explicit `leafId`, OR when
- *   a whole-element HTML locator (`oa_id` / `element_path` without `occurrence`)
- *   chains cleanly (`prev.afterText === next.beforeText`). NEVER collides or
- *   overwrites distinct Markdown/text patches when `leafId` is absent (including
- *   same-row table cells that both carry `occurrence: 0` for different `beforeText`).
+ * - Coalesces when both patches share the same explicit `leafId`, OR when a
+ *   whole-element HTML locator (`oa_id` / `element_path` without `occurrence`)
+ *   or single-leaf Markdown block (`markdown_block` with `line` and
+ *   `blockKind !== "table_cell"`) chains cleanly (`prev.afterText === next.beforeText`).
+ *   NEVER collides or coalesces distinct `table_cell` patches when `leafId` is
+ *   absent (including same-row cells that both carry `occurrence: 0` for
+ *   different `beforeText`).
  */
 export function coalesceInlinePatches(
   target: Map<string, BridgeInlineEditPatch>,
@@ -81,12 +117,22 @@ export function coalesceInlinePatches(
     let existing: BridgeInlineEditPatch | undefined;
     if (patch.leafId && patch.leafId.length > 0) {
       existing = target.get(key);
-    } else if (isWholeElementHtmlLocator(patch.locator)) {
-      const candidate = target.get(key);
-      if (!candidate || candidate.afterText === patch.beforeText) {
-        existing = candidate;
+    } else if (
+      isWholeElementHtmlLocator(patch.locator) ||
+      isSingleLeafMarkdownLocator(patch.locator)
+    ) {
+      const baseKey =
+        patch.locator.kind === "markdown_block"
+          ? singleLeafMarkdownKey(patch.locator)
+          : key;
+      const chained = findChainingEntry(target, baseKey, patch.beforeText);
+      if (chained) {
+        key = chained.key;
+        existing = chained.entry;
+      } else if (!target.has(baseKey)) {
+        key = baseKey;
       } else {
-        key = nextAnonKey(target, key);
+        key = nextAnonKey(target, baseKey);
       }
     } else {
       key = nextAnonKey(target, key);

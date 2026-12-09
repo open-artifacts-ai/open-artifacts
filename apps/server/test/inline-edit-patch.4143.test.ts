@@ -1698,4 +1698,50 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
       expect(ambiguous.reason).toBe("ambiguous_locator");
     }
   });
+
+  it("applies coalesced single-leaf heading patch and distinct same-row table_cell patches (Codex v4)", () => {
+    const headingRes = applyMarkdownInlinePatches("# Alpha\n", [
+      {
+        locator: { kind: "markdown_block", line: 1, blockKind: "heading" },
+        beforeText: "Alpha",
+        afterText: "Gamma",
+      },
+    ]);
+    expect(headingRes.ok).toBe(true);
+    if (headingRes.ok) {
+      expect(headingRes.content).toBe("# Gamma\n");
+      expect(headingRes.appliedPatches).toBe(1);
+    }
+
+    const tableMd = "| A | B |\n| --- | --- |\n| Red | Blue |\n";
+    const tableRes = applyMarkdownInlinePatches(tableMd, [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "Red",
+        afterText: "Pink",
+      },
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    expect(tableRes.ok).toBe(true);
+    if (tableRes.ok) {
+      expect(tableRes.content).toBe(
+        "| A | B |\n| --- | --- |\n| Pink | Navy |\n",
+      );
+      expect(tableRes.appliedPatches).toBe(2);
+    }
+  });
 });
