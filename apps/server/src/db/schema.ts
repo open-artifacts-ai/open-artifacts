@@ -2106,3 +2106,16 @@ export const signingPublicKeys = sqliteTable("signing_public_keys", {
   x: text("x").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+/** #4143: superseded R2 keys from coalesced inline-edit saves awaiting deferred GC. */
+export const inlineEditSupersededKeys = sqliteTable(
+  "inline_edit_superseded_keys",
+  {
+    r2Key: text("r2_key").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    supersededAt: integer("superseded_at").notNull(),
+  },
+  (t) => [index("inline_edit_superseded_keys_at_idx").on(t.supersededAt)],
+);

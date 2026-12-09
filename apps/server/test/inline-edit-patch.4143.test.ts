@@ -428,6 +428,163 @@ describe("surgical HTML inline patch engine (#4143)", () => {
       );
     }
   });
+
+  it("rejects ignored stray closing tags, foster-parented/reparented markup, and raw '<' inside inner spans (#4143 finding #6)", () => {
+    const cases: Array<{
+      name: string;
+      html: string;
+      oaId: string;
+      beforeText: string;
+      expectedReason: string;
+    }> = [
+      {
+        name: "stray ignored </div> inside <p>",
+        html: `<p data-oa-id="x">hello </div> world</p>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "unsafe_markup",
+      },
+      {
+        name: "stray ignored </section> inside <span>",
+        html: `<span data-oa-id="x">hello </section> world</span>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "unsafe_markup",
+      },
+      {
+        name: "stray ignored </head> inside <p>",
+        html: `<html><body><p data-oa-id="x">hello </head> world</p></body></html>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "unsafe_markup",
+      },
+      {
+        name: "comment inside <p>",
+        html: `<p data-oa-id="x">hello <!-- keep --> world</p>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "non_leaf_element",
+      },
+      {
+        name: "table cell with ignored stray </section> tag",
+        html: `<table><tr><td data-oa-id="x">hello </section> world</td></tr></table>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "unsafe_markup",
+      },
+      {
+        name: "foster-parented <p> in table containing ignored </div> tag",
+        html: `<table><p data-oa-id="x">hello </div> world</p><tr><td>cell</td></tr></table>`,
+        oaId: "x",
+        beforeText: "hello  world",
+        expectedReason: "unsafe_markup",
+      },
+      {
+        name: "raw unescaped '<' in text",
+        html: `<p data-oa-id="x">a < b</p>`,
+        oaId: "x",
+        beforeText: "a < b",
+        expectedReason: "unsafe_markup",
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = applyHtmlInlinePatches(tc.html, [
+        {
+          locator: { kind: "oa_id", oaId: tc.oaId },
+          beforeText: tc.beforeText,
+          afterText: "replaced",
+        },
+      ]);
+      expect(res.ok, tc.name).toBe(false);
+      if (!res.ok) {
+        expect(res.code, tc.name).toBe("rejected");
+        expect(res.reason, tc.name).toBe(tc.expectedReason);
+      }
+    }
+
+    // Properly entity-encoded &lt; has no raw '<' and remains safely editable.
+    const encoded = applyHtmlInlinePatches(`<p data-oa-id="ok">a &lt; b</p>`, [
+      {
+        locator: { kind: "oa_id", oaId: "ok" },
+        beforeText: "a < b",
+        afterText: "a <= b",
+      },
+    ]);
+    expect(encoded.ok).toBe(true);
+    if (encoded.ok) {
+      expect(encoded.content).toBe(`<p data-oa-id="ok">a &lt;= b</p>`);
+    }
+  });
+
+  it("rejects elements nested inside protected or forbidden ancestors (#4143 finding #7)", () => {
+    const html = `<!doctype html><html><body>
+      <div contenteditable="false"><p data-oa-id="ce-1">locked</p></div>
+      <div CONTENTEDITABLE="FALSE"><section><span data-oa-id="ce-deep">deep locked</span></section></div>
+      <div data-oa-ask="ask-row-1"><p data-oa-id="ask-child">ask row</p></div>
+      <div data-oa-slot="slot-1"><p data-oa-id="slot-child">slot row</p></div>
+      <div data-oa-readonly><p data-oa-id="ro-child">readonly row</p></div>
+      <div data-oa-editable="false"><p data-oa-id="ed-child">disabled row</p></div>
+      <fieldset><p data-oa-id="fs-child">fieldset child</p></fieldset>
+    </body></html>`;
+
+    const cases: Array<{
+      oaId: string;
+      beforeText: string;
+      expectedReason: string;
+    }> = [
+      {
+        oaId: "ce-1",
+        beforeText: "locked",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "ce-deep",
+        beforeText: "deep locked",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "ask-child",
+        beforeText: "ask row",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "slot-child",
+        beforeText: "slot row",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "ro-child",
+        beforeText: "readonly row",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "ed-child",
+        beforeText: "disabled row",
+        expectedReason: "non_editable_element",
+      },
+      {
+        oaId: "fs-child",
+        beforeText: "fieldset child",
+        expectedReason: "forbidden_ancestor",
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = applyHtmlInlinePatches(html, [
+        {
+          locator: { kind: "oa_id", oaId: tc.oaId },
+          beforeText: tc.beforeText,
+          afterText: "tampered",
+        },
+      ]);
+      expect(res.ok, tc.oaId).toBe(false);
+      if (!res.ok) {
+        expect(res.code, tc.oaId).toBe("rejected");
+        expect(res.reason, tc.oaId).toBe(tc.expectedReason);
+      }
+    }
+  });
 });
 
 describe("surgical Markdown inline patch engine (#4143)", () => {
@@ -590,5 +747,184 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
       expect(wrongLoc.code).toBe("rejected");
       expect(wrongLoc.reason).toBe("invalid_locator_for_format");
     }
+  });
+
+  it("blocks edits inside fenced code blocks opened inside bulleted/numbered list items and indented code blocks (#4143 finding #8)", () => {
+    const md = [
+      "- ```js",
+      "  const bulletSecret = 'do-not-edit';",
+      "  ```",
+      "",
+      "1. ~~~yaml",
+      "   orderedSecret: do-not-edit",
+      "   ~~~",
+      "",
+      "> - ```py",
+      ">   nested_secret = 'do-not-edit'",
+      ">   ```",
+      "",
+      "    const indentedSecret = 'do-not-edit';",
+      "",
+      "Editable outside text.",
+      "",
+    ].join("\n");
+
+    for (const needle of [
+      "bulletSecret",
+      "orderedSecret",
+      "nested_secret",
+      "indentedSecret",
+    ]) {
+      const res = applyMarkdownInlinePatches(md, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: needle,
+          afterText: "hacked",
+        },
+      ]);
+      expect(res.ok, needle).toBe(false);
+      if (!res.ok) {
+        expect(res.code, needle).toBe("rejected");
+        expect(res.reason, needle).toBe("forbidden_region");
+      }
+    }
+
+    const ok = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block" },
+        beforeText: "Editable outside text.",
+        afterText: "Safely edited text.",
+      },
+    ]);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.content).toContain("const bulletSecret = 'do-not-edit';");
+      expect(ok.content).toContain("orderedSecret: do-not-edit");
+      expect(ok.content).toContain("Safely edited text.");
+    }
+  });
+
+  it("blocks targeting Markdown link destinations, autolinks, inline code, reference defs, and rejects structure injection (#4143 finding #9)", () => {
+    const md = [
+      "Visit [Open Docs](https://docs.example.com/target) and `inline_target` now.",
+      "",
+      "See <https://auto.example.com/auto> or <span data-x='1'>html_target</span>.",
+      "",
+      '[ref]: https://ref.example.com/ref-target "Ref Title"',
+      "",
+      "Plain paragraph line.",
+      "",
+      "| Col A | Col B |",
+      "| ----- | ----- |",
+      "| alpha | beta |",
+      "",
+    ].join("\n");
+
+    // Protected inline/reference spans must NOT be targetable.
+    for (const needle of [
+      "https://docs.example.com/target",
+      "inline_target",
+      "https://auto.example.com/auto",
+      "data-x='1'",
+      "https://ref.example.com/ref-target",
+    ]) {
+      const res = applyMarkdownInlinePatches(md, [
+        {
+          locator: { kind: "markdown_block" },
+          beforeText: needle,
+          afterText: "replaced",
+        },
+      ]);
+      expect(res.ok, needle).toBe(false);
+      if (!res.ok) {
+        expect(res.code, needle).toBe("rejected");
+        expect(res.reason, needle).toBe("forbidden_region");
+      }
+    }
+
+    // Visible link label and plain text on the same line remain editable.
+    const okLabel = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 1 },
+        beforeText: "Open Docs",
+        afterText: "Updated Docs",
+      },
+    ]);
+    expect(okLabel.ok).toBe(true);
+    if (okLabel.ok) {
+      expect(okLabel.content).toContain(
+        "Visit [Updated Docs](https://docs.example.com/target) and `inline_target` now.",
+      );
+    }
+
+    // Structure injection in afterText must be rejected.
+    const injections = [
+      "Safe\n# Injected Heading",
+      "[x](javascript:alert(1))",
+      "```js",
+      "~~~",
+      "<script>alert(1)</script>",
+      "# Injected Heading",
+      "- Injected list item",
+      "1. Injected numbered item",
+      "> Injected quote",
+      "---",
+      "    indented code block",
+    ];
+    for (const badAfter of injections) {
+      const res = applyMarkdownInlinePatches(md, [
+        {
+          locator: { kind: "markdown_block", line: 7 },
+          beforeText: "Plain paragraph line.",
+          afterText: badAfter,
+        },
+      ]);
+      expect(res.ok, badAfter).toBe(false);
+      if (!res.ok) {
+        expect(res.code, badAfter).toBe("rejected");
+        expect(res.reason, badAfter).toBe("unsafe_markup");
+      }
+    }
+
+    // Injecting a table pipe inside a table row must be rejected.
+    const badTable = applyMarkdownInlinePatches(md, [
+      {
+        locator: { kind: "markdown_block", line: 11 },
+        beforeText: "beta",
+        afterText: "beta | extra",
+      },
+    ]);
+    expect(badTable.ok).toBe(false);
+    if (!badTable.ok) {
+      expect(badTable.code).toBe("rejected");
+      expect(badTable.reason).toBe("unsafe_markup");
+    }
+  });
+
+  it("scans large multi-fence documents in O(N + R log R) without quadratic blowup (#4143 finding #10)", () => {
+    const blocks: string[] = [];
+    for (let i = 0; i < 400; i++) {
+      blocks.push("```js\nneedle needle needle\n```\n");
+    }
+    blocks.push("\nFinal editable needle here.\n");
+    const bigMd = blocks.join("\n");
+
+    const t0 = performance.now();
+    const res = applyMarkdownInlinePatches(bigMd, [
+      {
+        locator: { kind: "markdown_block" },
+        beforeText: "needle",
+        afterText: "patched",
+      },
+    ]);
+    const elapsedMs = performance.now() - t0;
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.content).toContain("Final editable patched here.");
+      // All 400 fences remain untouched.
+      expect(res.content.match(/needle needle needle/g)?.length).toBe(400);
+    }
+    expect(elapsedMs).toBeLessThan(1000);
   });
 });

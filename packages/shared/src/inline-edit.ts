@@ -42,6 +42,10 @@ export const INLINE_EDIT_FORBIDDEN_TAGS = [
   "textarea",
   "select",
   "option",
+  "optgroup",
+  "fieldset",
+  "datalist",
+  "output",
   "iframe",
   "object",
   "embed",
@@ -227,6 +231,7 @@ export type InlineEditPatchErrorReason =
   | "non_leaf_element"
   | "event_handler_attribute"
   | "non_editable_element"
+  | "unsafe_markup"
   | "unpatchable_source_location"
   | "forbidden_region"
   | "invalid_locator_for_format"

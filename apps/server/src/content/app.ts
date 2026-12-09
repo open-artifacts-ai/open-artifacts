@@ -198,6 +198,7 @@ type Row = {
   manifest?: string;
   language?: string | null;
   vformat?: Format | null;
+  edit_session_id?: string | null;
 };
 
 // The bound viewer's row by primary key, in the same statement (P3 T11):
@@ -238,7 +239,7 @@ async function load(
   // page-read-ok: signed immutable manifest; serve checks live page access before releasing any bytes
   const row = await env.DB.prepare(
     `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
-       case when v.slides = 1 then 'slides' else v.format end as vformat, ${VIEWER_COLS}
+       case when v.slides = 1 then 'slides' else v.format end as vformat, v.edit_session_id, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
@@ -252,7 +253,9 @@ async function load(
     format: row.vformat ?? row.format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
-  lruSet(key, data);
+  // Only cache immutable versions; an active inline-edit session version may
+  // coalesce in place until finalized or signed (#4143).
+  if (row.edit_session_id == null) lruSet(key, data);
   return { row, data };
 }
 

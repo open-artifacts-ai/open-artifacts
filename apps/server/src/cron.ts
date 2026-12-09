@@ -15,6 +15,7 @@ import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
 import { sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
+import { sweepSupersededInlineEditKeys } from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -367,8 +368,8 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  * Whatever a task cannot start stays queued and resumes the next night.
  * Free: 35 + 2 + 13 = 50.
  */
-export const NIGHTLY_OTHER_QUERIES = 35;
-export const NIGHTLY_FOLDER_QUERIES = { free: 13, paid: 900 } as const;
+export const NIGHTLY_OTHER_QUERIES = 36;
+export const NIGHTLY_FOLDER_QUERIES = { free: 12, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 async function folderWork(env: Env, now: number): Promise<number> {
@@ -399,6 +400,7 @@ function daily(
       purgeDeleted(env, now).then(() => folderWork(env, now)),
       sweepConfirmEffects(env, now),
       sweepUploads(env, now),
+      sweepSupersededInlineEditKeys(env, now),
       sweepPictures(env, now),
       sweepPictures(env, now, "chat_pictures"),
       sweepInboxLater(env, now),

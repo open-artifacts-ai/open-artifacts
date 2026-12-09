@@ -56,6 +56,297 @@ const versionConflict = (currentVersion: number, expectedVersion: number) =>
     { currentVersion, expectedVersion },
   );
 
+/** Grace window before a superseded coalesced R2 key may be garbage-collected (1 hour). */
+export const INLINE_EDIT_GC_GRACE_MS = 60 * 60 * 1000;
+const INLINE_EDIT_GC_BATCH = 100;
+
+/**
+ * Deferred GC for superseded R2 objects from coalesced inline-edit saves (#4143).
+ * Never deletes a key before `INLINE_EDIT_GC_GRACE_MS` has elapsed (well past
+ * any in-flight content request or concurrent `restoreVersion()`), and NEVER
+ * deletes a key still referenced by any `versions` row.
+ */
+export async function sweepSupersededInlineEditKeys(
+  env: Env,
+  now = Date.now(),
+): Promise<{ deleted: number; kept: number }> {
+  const cutoff = now - INLINE_EDIT_GC_GRACE_MS;
+  const db = env.DB;
+  const { results } = await db
+    .prepare(
+      `select k.r2_key,
+              exists (
+                select 1 from versions v
+                where v.artifact_id = k.artifact_id
+                  and instr(v.manifest, k.r2_key) > 0
+              ) as still_used
+       from inline_edit_superseded_keys k
+       where k.superseded_at < ?1
+       order by k.superseded_at
+       limit ?2`,
+    )
+    .bind(cutoff, INLINE_EDIT_GC_BATCH)
+    .all<{ r2_key: string; still_used: number }>();
+
+  if (results.length === 0) return { deleted: 0, kept: 0 };
+
+  const toDelete: string[] = [];
+  let kept = 0;
+  for (const row of results) {
+    if (row.still_used === 0) toDelete.push(row.r2_key);
+    else kept++;
+  }
+
+  if (toDelete.length > 0) {
+    await env.FILES.delete(toDelete);
+  }
+
+  const processedKeys = results.map((r) => r.r2_key);
+  await db
+    .prepare(
+      "delete from inline_edit_superseded_keys where r2_key in (select value from json_each(?1))",
+    )
+    .bind(JSON.stringify(processedKeys))
+    .run();
+
+  return { deleted: toDelete.length, kept };
+}
+
+export interface SigningVersionSnapshot {
+  version: number;
+  manifestJson: string;
+  files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }>;
+}
+
+/**
+ * Reads a single consistent `(version, manifest)` snapshot and all of its R2
+ * files by exact manifest key for e-signing (#4005, #4143). Returning the
+ * exact `manifestJson` lets `buildSignatureRequestCreateStmts` atomically bind
+ * the signature request to that manifest and clear `edit_session_id = NULL`,
+ * eliminating any TOCTOU window with coalesced inline edits.
+ */
+export async function readVersionSnapshotForSigning(
+  env: Env,
+  who: Caller,
+  artifactId: string,
+  requestedVersion?: number,
+): Promise<SigningVersionSnapshot> {
+  await authorize(env, who, artifactId, "publish");
+  const row =
+    requestedVersion !== undefined
+      ? await env.DB.prepare(
+          `select version, manifest
+           from versions
+           where artifact_id = ?1 and version = ?2`,
+        )
+          .bind(artifactId, requestedVersion)
+          .first<{ version: number; manifest: string }>()
+      : await env.DB.prepare(
+          `select version, manifest
+           from versions
+           where artifact_id = ?1
+           order by version desc
+           limit 1`,
+        )
+          .bind(artifactId)
+          .first<{ version: number; manifest: string }>();
+
+  if (!row) {
+    throw new ApiError("not_found", "Artifact version not found");
+  }
+
+  const entries = JSON.parse(row.manifest) as ManifestEntry[];
+  const sorted = [...entries].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+  if (sorted.length === 0) {
+    throw new ApiError("bad_request", "Artifact version has no files to sign");
+  }
+
+  const files: Array<{ path: string; bytes: Uint8Array<ArrayBuffer> }> = [];
+  for (const entry of sorted) {
+    const obj = await env.FILES.get(entry.key);
+    if (!obj) {
+      throw new ApiError("not_found", "Artifact version file missing");
+    }
+    files.push({
+      path: entry.path,
+      bytes: new Uint8Array(await obj.arrayBuffer()),
+    });
+  }
+
+  return { version: row.version, manifestJson: row.manifest, files };
+}
+
+export interface SignatureRequestCreateParams {
+  requestId: string;
+  artifactId: string;
+  ownerId: string;
+  version: number;
+  contentHash: string;
+  manifestJson: string;
+  supersedesId: string | null;
+  title: string;
+  message: string | null;
+  consentTextVersion: string;
+  now: number;
+}
+
+/**
+ * Builds the atomic D1 batch statements that create a `signature_requests` row
+ * ONLY while `versions.manifest` still equals the exact manifest hashed into
+ * `contentHash`, and atomically clears `versions.edit_session_id = NULL` so no
+ * coalesced inline edit can ever race with or mutate a signed version (#4143).
+ */
+export function buildSignatureRequestCreateStmts(
+  db: D1Database,
+  params: SignatureRequestCreateParams,
+): {
+  stmts: D1PreparedStatement[];
+  insertIndex: number;
+  supersedeUpdateIndex: number | null;
+} {
+  const {
+    requestId,
+    artifactId,
+    ownerId,
+    version,
+    contentHash,
+    manifestJson,
+    supersedesId,
+    title,
+    message,
+    consentTextVersion,
+    now,
+  } = params;
+
+  const freezeVersionStmt = db
+    .prepare(
+      `UPDATE versions
+       SET edit_session_id = NULL
+       WHERE artifact_id = ?1
+         AND version = ?2
+         AND manifest = ?3
+         AND EXISTS (
+           SELECT 1 FROM signature_requests WHERE id = ?4
+         )`,
+    )
+    .bind(artifactId, version, manifestJson, requestId);
+
+  if (supersedesId) {
+    return {
+      stmts: [
+        db
+          .prepare(
+            `UPDATE signature_requests
+             SET status = 'superseded', updated_at = ?1
+             WHERE id = ?2
+               AND artifact_id = ?3
+               AND status IN ('pending', 'declined', 'withdrawn')
+               AND EXISTS (
+                 SELECT 1 FROM versions
+                 WHERE artifact_id = ?3
+                   AND version = ?4
+                   AND manifest = ?5
+               )`,
+          )
+          .bind(now, supersedesId, artifactId, version, manifestJson),
+        db
+          .prepare(
+            `INSERT INTO signature_requests (
+              id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
+              title, message, consent_text_version, certificate_json, certificate_sig,
+              certificate_kid, created_at, completed_at, updated_at
+            )
+            SELECT ?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, NULL, ?10
+            WHERE EXISTS (
+              SELECT 1 FROM signature_requests
+              WHERE id = ?6 AND artifact_id = ?2 AND status = 'superseded'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM signature_requests WHERE supersedes_id = ?6
+            )
+            AND EXISTS (
+              SELECT 1 FROM versions
+              WHERE artifact_id = ?2
+                AND version = ?4
+                AND manifest = ?11
+            )`,
+          )
+          .bind(
+            requestId,
+            artifactId,
+            ownerId,
+            version,
+            contentHash,
+            supersedesId,
+            title,
+            message,
+            consentTextVersion,
+            now,
+            manifestJson,
+          ),
+        db
+          .prepare(
+            `INSERT INTO signature_events (
+              id, request_id, party_id, event_type, actor_id, actor_kind, metadata_json, created_at
+            )
+            SELECT ?1, ?2, NULL, 'request.superseded', ?3, 'user', ?4, ?5
+            WHERE EXISTS (
+              SELECT 1 FROM signature_requests WHERE id = ?6
+            )`,
+          )
+          .bind(
+            newId(),
+            supersedesId,
+            ownerId,
+            JSON.stringify({ supersededBy: requestId, newVersion: version }),
+            now,
+            requestId,
+          ),
+        freezeVersionStmt,
+      ],
+      insertIndex: 1,
+      supersedeUpdateIndex: 0,
+    };
+  }
+
+  return {
+    stmts: [
+      db
+        .prepare(
+          `INSERT INTO signature_requests (
+            id, artifact_id, owner_id, version, content_hash, status, supersedes_id,
+            title, message, consent_text_version, certificate_json, certificate_sig,
+            certificate_kid, created_at, completed_at, updated_at
+          )
+          SELECT ?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?7, ?8, NULL, NULL, NULL, ?9, NULL, ?9
+          WHERE EXISTS (
+            SELECT 1 FROM versions
+            WHERE artifact_id = ?2
+              AND version = ?4
+              AND manifest = ?10
+          )`,
+        )
+        .bind(
+          requestId,
+          artifactId,
+          ownerId,
+          version,
+          contentHash,
+          title,
+          message,
+          consentTextVersion,
+          now,
+          manifestJson,
+        ),
+      freezeVersionStmt,
+    ],
+    insertIndex: 0,
+    supersedeUpdateIndex: null,
+  };
+}
+
 /** Whether `artifacts.inline_edit` is enabled for `who` (#4143). */
 export async function isInlineEditEnabled(
   env: Env,
@@ -344,11 +635,11 @@ export async function applyInlineEdit(
     { httpMetadata: { contentType } },
   );
 
-  const cleanupNewKey = () =>
-    later(
-      ctx,
-      env.FILES.delete([newKey]).catch(() => {}),
+  const cleanupNewKey = async () => {
+    await env.FILES.delete([newKey]).catch((e) =>
+      logError("inline_edit_orphan_delete_failed", e),
     );
+  };
 
   const newManifestEntries: ManifestEntry[] = entries.map((m) =>
     m.path === cur.entry
@@ -367,96 +658,96 @@ export async function applyInlineEdit(
 
   // Path A: Atomic session-coalesced update of the active human session version.
   if (canCoalesce) {
+    const oldKey = entryFile.key;
+    const coalesceStmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `update versions
+           set manifest = ?1,
+               text_indexed = 0,
+               index_failed = 0,
+               created_at = ?2,
+               message = coalesce(?3, message)
+           where artifact_id = ?4
+             and version = ?5
+             and manifest = ?8
+             and edit_session_id = ?6
+             and created_by = ?7
+             and agent_name is null
+             and agent_via is null
+             and agent_identity is null
+             and slides = 0
+             and not exists (
+               select 1 from signature_requests sr
+               where sr.artifact_id = versions.artifact_id
+                 and sr.version = versions.version
+             )
+             and exists (
+               select 1 from artifacts a
+               where a.id = versions.artifact_id
+                 and a.deleted_at is null
+                 and a.current_version = ?5
+                 and a.doc = 0
+                 and a.slides = 0
+             )
+           returning version`,
+        )
+        .bind(
+          newManifestJson,
+          now,
+          message,
+          id,
+          expected,
+          input.editSessionId,
+          user.id,
+          cur.manifest,
+        ),
+      db
+        .prepare(
+          `update artifacts
+           set updated_at = ?1
+           where id = ?2
+             and deleted_at is null
+             and current_version = ?3
+             and exists (
+               select 1 from versions v
+               where v.artifact_id = artifacts.id
+                 and v.version = ?3
+                 and v.edit_session_id = ?4
+                 and v.created_by = ?5
+                 and v.manifest = ?6
+             )`,
+        )
+        .bind(now, id, expected, input.editSessionId, user.id, newManifestJson),
+    ];
+    if (oldKey !== newKey) {
+      // Never delete the superseded R2 object synchronously: warm content
+      // requests and concurrent restoreVersion() calls may still reference it.
+      // Record it atomically for deferred GC after INLINE_EDIT_GC_GRACE_MS.
+      coalesceStmts.push(
+        db
+          .prepare(
+            `insert or ignore into inline_edit_superseded_keys (
+               r2_key, artifact_id, superseded_at
+             )
+             select ?1, ?2, ?3
+             where exists (
+               select 1 from versions v
+               where v.artifact_id = ?2
+                 and v.version = ?4
+                 and v.manifest = ?5
+             )`,
+          )
+          .bind(oldKey, id, now, expected, newManifestJson),
+      );
+    }
+
     try {
-      const batch = await db.batch<{ version: number }>([
-        db
-          .prepare(
-            `update versions
-             set manifest = ?1,
-                 text_indexed = 0,
-                 index_failed = 0,
-                 created_at = ?2,
-                 message = coalesce(?3, message)
-             where artifact_id = ?4
-               and version = ?5
-               and edit_session_id = ?6
-               and created_by = ?7
-               and agent_name is null
-               and agent_via is null
-               and agent_identity is null
-               and slides = 0
-               and not exists (
-                 select 1 from signature_requests sr
-                 where sr.artifact_id = versions.artifact_id
-                   and sr.version = versions.version
-               )
-               and exists (
-                 select 1 from artifacts a
-                 where a.id = versions.artifact_id
-                   and a.deleted_at is null
-                   and a.current_version = ?5
-                   and a.doc = 0
-                   and a.slides = 0
-               )
-             returning version`,
-          )
-          .bind(
-            newManifestJson,
-            now,
-            message,
-            id,
-            expected,
-            input.editSessionId,
-            user.id,
-          ),
-        db
-          .prepare(
-            `update artifacts
-             set updated_at = ?1
-             where id = ?2
-               and deleted_at is null
-               and current_version = ?3
-               and exists (
-                 select 1 from versions v
-                 where v.artifact_id = artifacts.id
-                   and v.version = ?3
-                   and v.edit_session_id = ?4
-                   and v.created_by = ?5
-                   and v.manifest = ?6
-               )`,
-          )
-          .bind(
-            now,
-            id,
-            expected,
-            input.editSessionId,
-            user.id,
-            newManifestJson,
-          ),
-      ]);
+      const batch = await db.batch<{ version: number }>(coalesceStmts);
       const coalescedVersion = batch[0]?.results[0]?.version;
       if (coalescedVersion === expected) {
-        // Safely garbage-collect the superseded session R2 key only if no other
-        // version row references it (and this version is still unsigned).
-        const oldKey = entryFile.key;
-        if (oldKey !== newKey) {
-          await later(
-            ctx,
-            (async () => {
-              const referenced = await db
-                .prepare(
-                  `select 1 as used from versions
-                   where artifact_id = ?1 and version <> ?2 and instr(manifest, ?3) > 0
-                   limit 1`,
-                )
-                .bind(id, expected, oldKey)
-                .first();
-              if (!referenced) {
-                await env.FILES.delete([oldKey]);
-              }
-            })(),
-          );
-        }
+        // Opportunistically sweep expired unreferenced keys past the grace window.
+        await later(ctx, sweepSupersededInlineEditKeys(env, now));
         // Quiet by default: re-index search + viewer version frame, ZERO bus pings.
         await later(
           ctx,
@@ -484,37 +775,38 @@ export async function applyInlineEdit(
       throw e;
     }
 
-    // Coalesce lost a race: check whether a concurrent publish happened (409)
-    // or a signature request just attached to `expected` (allocate vN+1 instead).
+    // Coalesce lost a race: check whether a concurrent save/publish changed
+    // current_version or manifest (409 version_conflict), or whether ONLY a
+    // signature request attached to the unchanged manifest (allocate vN+1).
     const live = await db
       .prepare(
         `select a.current_version as v,
+                v.manifest as manifest,
                 exists (
                   select 1 from signature_requests sr
                   where sr.artifact_id = a.id and sr.version = ?2
                 ) as signed
          from artifacts a
+         left join versions v on v.artifact_id = a.id and v.version = ?2
          where a.id = ?1 and a.deleted_at is null`,
       )
       .bind(id, expected)
-      .first<{ v: number; signed: number }>();
+      .first<{ v: number; manifest: string | null; signed: number }>();
     if (!live) {
       await cleanupNewKey();
       throw notFound();
     }
-    if (live.v !== expected) {
+    if (live.v !== expected || live.manifest !== cur.manifest) {
       await cleanupNewKey();
       throw versionConflict(live.v, expected);
     }
     if (live.signed === 0) {
       await cleanupNewKey();
-      throw new ApiError(
-        "conflict",
-        "The artifact changed while saving. Reload and retry.",
-      );
+      throw versionConflict(live.v, expected);
     }
-    // A signature request attached concurrently: fall through to Path B to
-    // allocate a brand-new version vN+1 without mutating the signed version.
+    // A signature request attached concurrently while the manifest remained
+    // identical: fall through to Path B to allocate a brand-new version vN+1
+    // without mutating the signed version.
     try {
       await requireFreeStorage(env, 1);
     } catch (e) {
@@ -524,6 +816,8 @@ export async function applyInlineEdit(
   }
 
   // Path B: Atomic allocation of a brand-new human-attributed version vN+1.
+  // Guards BOTH `current_version = expected` AND the exact `manifest` read on
+  // `expected`, so a concurrent coalescing edit on `expected` cannot be lost.
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
@@ -537,9 +831,15 @@ export async function applyInlineEdit(
            and current_version = ?3
            and doc = 0
            and slides = 0
+           and exists (
+             select 1 from versions v
+             where v.artifact_id = artifacts.id
+               and v.version = ?3
+               and v.manifest = ?4
+           )
          returning current_version`,
       )
-      .bind(now, id, expected),
+      .bind(now, id, expected, cur.manifest),
     db
       .prepare(
         `insert into versions (
@@ -602,11 +902,7 @@ export async function applyInlineEdit(
       .bind(id)
       .first<{ v: number }>();
     if (!row) throw notFound();
-    if (row.v !== expected) throw versionConflict(row.v, expected);
-    throw new ApiError(
-      "conflict",
-      "The artifact changed while saving. Reload and retry.",
-    );
+    throw versionConflict(row.v, expected);
   }
 
   // Quiet by default: re-index search + viewer version frame, ZERO bus pings.

@@ -538,12 +538,20 @@ export function mountArtifacts(app: AppType): void {
   });
 
   // #4143: surgical inline text editing behind Quonfig `artifacts.inline_edit`.
-  // Owner/editor only (404 when flag off or non-viewable; 403 for viewers/commenters/guests).
+  // Interactive human owner/editor only (404 when flag off or non-viewable;
+  // 403 human_session_required for PAT / OAuth agent tokens; 403 forbidden for
+  // viewers/commenters/guests).
   app.post(`${ARTIFACT}/inline-edit`, async (c) => {
     const user = requireUser(c);
     const who = requestCaller(c);
     const id = idParam(c);
     const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
     const body = await cappedJson(
       c,
       InlineEditInputSchema,

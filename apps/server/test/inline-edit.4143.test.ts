@@ -9,15 +9,25 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { contentApp } from "../src/content/app.js";
+import { signContent } from "../src/content/signing.js";
 import type { Env } from "../src/env.js";
+import { createSignatureRequest } from "../src/esigning/service.js";
 import {
   createSealedFolder,
   createSealedPage,
+  INLINE_EDIT_GC_GRACE_MS,
+  sweepSupersededInlineEditKeys,
 } from "../src/page-reads/index.js";
-import { publish, softDelete } from "../src/services/artifacts.js";
+import {
+  publish,
+  restoreVersion,
+  softDelete,
+} from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, fetchAndWait, login } from "./helpers.js";
+import { E as mcpEnv, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
 
@@ -996,5 +1006,529 @@ describe("inline edit (#4143 slice 1)", () => {
     expect(
       ((await check.json()) as { currentVersion: number }).currentVersion,
     ).toBe(1);
+  });
+
+  it("rejects write-capable PAT and OAuth agent tokens with 403 human_session_required (#4143 finding #5)", async () => {
+    const id = await createHtmlArtifact();
+    const payload = {
+      editSessionId: "sess-agent-forbid-1",
+      expectedVersion: 1,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "Initial Title",
+          afterText: "Agent Impersonation",
+        },
+      ],
+    };
+
+    // Full write-capable PAT -> 403 human_session_required
+    const patRes = await sendReq(ON_ENV, R.inlineEdit(id), ownerFullPat, {
+      method: "POST",
+      body: payload,
+    });
+    expect(patRes.status).toBe(403);
+    expect(
+      ((await patRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("human_session_required");
+
+    // OAuth agent bearer token -> rejected with 403 human_session_required (or 401 if MCP-scoped)
+    const oauthOnEnv = mcpEnv({
+      ENVIRONMENT: "dev",
+      FLAG_OVERRIDES: `${INLINE_EDIT_FLAG}=true`,
+    });
+    const oauth = await oauthToken(
+      owner.email,
+      `InlineEditAgent-${tag}`,
+      owner,
+      oauthOnEnv,
+    );
+    const oauthRes = await sendReq(
+      oauthOnEnv,
+      R.inlineEdit(id),
+      `Bearer ${oauth.accessToken}`,
+      {
+        method: "POST",
+        body: payload,
+      },
+    );
+    expect([401, 403]).toContain(oauthRes.status);
+    if (oauthRes.status === 403) {
+      expect(
+        ((await oauthRes.json()) as { error: { code: string } }).error.code,
+      ).toBe("human_session_required");
+    }
+
+    // Browser cookie + Authorization header together -> still 403 human_session_required
+    const mixedRes = await fetchAndWait(
+      app,
+      new Request(`http://app.localhost${R.inlineEdit(id)}`, {
+        method: "POST",
+        headers: {
+          cookie: owner.cookie,
+          "x-oa-request": "1",
+          authorization: `Bearer ${ownerFullPat}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }),
+      ON_ENV,
+    );
+    expect(mixedRes.status).toBe(403);
+    expect(
+      ((await mixedRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("human_session_required");
+
+    // Verify artifact version stayed untouched at v1.
+    const versionsRes = await sendReq(ON_ENV, R.versions(id), owner.cookie);
+    const versions = (await versionsRes.json()) as VersionInfo[];
+    expect(versions.map((v) => v.version)).toEqual([1]);
+  });
+
+  it("returns 404 (not 403) to a read-only token when artifacts.inline_edit is off, and 403 when on (#4143 finding #11)", async () => {
+    const id = await createHtmlArtifact();
+    const payload = {
+      editSessionId: "sess-ro-flag-off-1",
+      expectedVersion: 1,
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1" },
+          beforeText: "Initial Title",
+          afterText: "Nope",
+        },
+      ],
+    };
+
+    const offRes = await sendReq(OFF_ENV, R.inlineEdit(id), ownerReadOnlyPat, {
+      method: "POST",
+      body: payload,
+    });
+    expect(offRes.status).toBe(404);
+    expect(
+      ((await offRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("not_found");
+
+    const onRes = await sendReq(ON_ENV, R.inlineEdit(id), ownerReadOnlyPat, {
+      method: "POST",
+      body: payload,
+    });
+    expect(onRes.status).toBe(403);
+    expect(
+      ((await onRes.json()) as { error: { code: string } }).error.code,
+    ).toBe("insufficient_scope");
+  });
+
+  it("prevents e-signing TOCTOU: aborts signature request if vN coalesces mid-flight and clears edit_session_id atomically (#4143 finding #1)", async () => {
+    const id = await createHtmlArtifact();
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+
+    // Create coalescable v2 under sess-esign-race.
+    const r1 = await sendReq(
+      ON_WITH_ESIGN_ENV,
+      R.inlineEdit(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-esign-race",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "Before Race",
+            },
+          ],
+        },
+      },
+    );
+    expect(r1.status).toBe(201);
+
+    // Simulate TOCTOU: during createSignatureRequest (after hashing v2, before
+    // DB batch commits), a coalesced inline edit mutates v2!
+    await expect(
+      createSignatureRequest(
+        ON_WITH_ESIGN_ENV,
+        member as never,
+        id,
+        {
+          version: 2,
+          title: "Raced Sign Request",
+          parties: [
+            {
+              name: "Signer Race",
+              email: `race-${tag}@example.com`,
+              role: "Counterparty",
+            },
+          ],
+        },
+        async () => {
+          const raceEdit = await sendReq(
+            ON_WITH_ESIGN_ENV,
+            R.inlineEdit(id),
+            owner.cookie,
+            {
+              method: "POST",
+              body: {
+                editSessionId: "sess-esign-race",
+                expectedVersion: 2,
+                patches: [
+                  {
+                    locator: { kind: "oa_id", oaId: "p1" },
+                    beforeText: "Initial body copy.",
+                    afterText: "Mutated mid-signing!",
+                  },
+                ],
+              },
+            },
+          );
+          expect(raceEdit.status).toBe(200);
+          return { threadId: "th-race", commentId: newId() };
+        },
+      ),
+    ).rejects.toThrow(/changed while creating the signature request/i);
+
+    // Zero signature_requests were inserted with the stale hash!
+    const staleReqs = await env.DB.prepare(
+      "select count(*) as n from signature_requests where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(staleReqs?.n).toBe(0);
+
+    // Now create signature request cleanly without race -> succeeds AND
+    // atomically clears versions.edit_session_id = NULL on v2!
+    const created = await createSignatureRequest(
+      ON_WITH_ESIGN_ENV,
+      member as never,
+      id,
+      {
+        version: 2,
+        title: "Clean Sign Request",
+        parties: [
+          {
+            name: "Signer Clean",
+            email: `clean-${tag}@example.com`,
+            role: "Counterparty",
+          },
+        ],
+      },
+    );
+    expect(created.version).toBe(2);
+
+    const v2Row = await env.DB.prepare(
+      "select edit_session_id from versions where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ edit_session_id: string | null }>();
+    expect(v2Row?.edit_session_id).toBeNull();
+  });
+
+  it("prevents concurrent stale-manifest lost updates on both coalesce and new-version paths and deletes orphan R2 objects immediately (#4143 finding #2)", async () => {
+    const id = await createHtmlArtifact();
+
+    // Allocate v2 under sess-cas-01.
+    const r1 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-cas-01",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "CAS v2",
+          },
+        ],
+      },
+    });
+    expect(r1.status).toBe(201);
+
+    // Helper: wrap env.FILES.put to intercept the upload right after the
+    // request has read v2's manifest and right before its DB CAS batch runs,
+    // and execute a winning coalesced edit in between!
+    const runStaleRace = async (
+      staleSessionId: string,
+      winnerAfter: string,
+      staleBefore: string,
+      staleAfter: string,
+    ) => {
+      const uploadedKeys: string[] = [];
+      let injected = false;
+      const wrappedFiles = new Proxy(env.FILES, {
+        get(target, prop, receiver) {
+          if (prop === "put") {
+            return async (key: string, value: unknown, opts?: unknown) => {
+              const res = await target.put(key, value as never, opts as never);
+              uploadedKeys.push(key);
+              if (!injected) {
+                injected = true;
+                // Winning concurrent coalesced edit on v2 before the raced
+                // request runs its DB CAS batch!
+                const win = await sendReq(
+                  ON_ENV,
+                  R.inlineEdit(id),
+                  owner.cookie,
+                  {
+                    method: "POST",
+                    body: {
+                      editSessionId: "sess-cas-01",
+                      expectedVersion: 2,
+                      patches: [
+                        {
+                          locator: { kind: "oa_id", oaId: "p1" },
+                          beforeText: "Initial body copy.",
+                          afterText: winnerAfter,
+                        },
+                      ],
+                    },
+                  },
+                );
+                expect(win.status).toBe(200);
+              }
+              return res;
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+      const raceEnv: Env = { ...ON_ENV, FILES: wrappedFiles };
+      const staleRes = await sendReq(raceEnv, R.inlineEdit(id), owner.cookie, {
+        method: "POST",
+        body: {
+          editSessionId: staleSessionId,
+          expectedVersion: 2,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: staleBefore,
+              afterText: staleAfter,
+            },
+          ],
+        },
+      });
+      return { staleRes, uploadedKeys };
+    };
+
+    // Case 1: Stale Path A (same editSessionId trying to coalesce onto stale manifest).
+    const pathARace = await runStaleRace(
+      "sess-cas-01",
+      "Winner A edit",
+      "CAS v2",
+      "Stale Path A edit",
+    );
+    expect(pathARace.staleRes.status).toBe(409);
+    expect(
+      ((await pathARace.staleRes.json()) as { error: { code: string } }).error
+        .code,
+    ).toBe("version_conflict");
+    // Orphan R2 object from the rejected Path A write was deleted immediately!
+    expect(pathARace.uploadedKeys.length).toBe(1);
+    expect(await env.FILES.get(pathARace.uploadedKeys[0] as string)).toBeNull();
+
+    // Verify Winner A's edit survived intact.
+    const afterA = await (
+      await sendReq(ON_ENV, R.versionFile(id, 2, "index.html"), owner.cookie)
+    ).text();
+    expect(afterA).toContain("Winner A edit");
+    expect(afterA).not.toContain("Stale Path A edit");
+
+    // Case 2: Stale Path B (different editSessionId trying to allocate v3 from stale v2 manifest).
+    // Reset p1 text via a clean coalesce so runStaleRace's winner matches cleanly.
+    const prepB = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-cas-01",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "p1" },
+            beforeText: "Winner A edit",
+            afterText: "Initial body copy.",
+          },
+        ],
+      },
+    });
+    expect(prepB.status).toBe(200);
+
+    const pathBRace = await runStaleRace(
+      "sess-cas-02",
+      "Winner B edit",
+      "CAS v2",
+      "Stale Path B edit",
+    );
+    expect(pathBRace.staleRes.status).toBe(409);
+    expect(
+      ((await pathBRace.staleRes.json()) as { error: { code: string } }).error
+        .code,
+    ).toBe("version_conflict");
+    // Orphan R2 object from the rejected Path B write was deleted immediately!
+    expect(pathBRace.uploadedKeys.length).toBe(1);
+    expect(await env.FILES.get(pathBRace.uploadedKeys[0] as string)).toBeNull();
+
+    // Verify v2 kept Winner B and v3 was NOT created from the stale manifest.
+    const versionsRes = await sendReq(ON_ENV, R.versions(id), owner.cookie);
+    const versions = (await versionsRes.json()) as VersionInfo[];
+    expect(versions.map((v) => v.version)).toEqual([2, 1]);
+    const afterB = await (
+      await sendReq(ON_ENV, R.versionFile(id, 2, "index.html"), owner.cookie)
+    ).text();
+    expect(afterB).toContain("Winner B edit");
+    expect(afterB).not.toContain("Stale Path B edit");
+  });
+
+  it("keeps warm content-server viewers serving fresh 200s, preserves superseded R2 keys for concurrent restore, and GCs unreferenced keys after grace window (#4143 findings #3 & #4)", async () => {
+    const id = await createHtmlArtifact();
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+
+    // Pause 1: allocate v2 (session-coalescable).
+    const r1 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-cache-gc-1",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Warm Cache v2.1",
+          },
+        ],
+      },
+    });
+    expect(r1.status).toBe(201);
+
+    // Record v2's initial R2 key before coalescing.
+    const v2Before = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    const oldManifest = v2Before?.manifest as string;
+    const oldKey = (JSON.parse(oldManifest) as Array<{ key: string }>)[0]
+      ?.key as string;
+    expect(oldKey).toBeTruthy();
+
+    // Warm contentApp by serving v2 via a signed content URL BEFORE coalesce!
+    const signed = await signContent(ON_ENV, id, 2);
+    const warmBefore = await contentApp.fetch(
+      new Request(`http://content.localhost${signed.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      ON_ENV,
+    );
+    expect(warmBefore.status).toBe(200);
+    expect(await warmBefore.text()).toContain("Warm Cache v2.1");
+
+    // Pause 2: coalesce into v2 -> supersedes oldKey with newKey!
+    const r2 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-cache-gc-1",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Warm Cache v2.1",
+            afterText: "Warm Cache v2.2",
+          },
+        ],
+      },
+    });
+    expect(r2.status).toBe(200);
+
+    // Warm contentApp MUST immediately return 200 with the UPDATED bytes (never 404, never stale)!
+    const warmAfter = await contentApp.fetch(
+      new Request(`http://content.localhost${signed.prefix}__view`, {
+        headers: { "Sec-Fetch-Dest": "iframe" },
+      }),
+      ON_ENV,
+    );
+    expect(warmAfter.status).toBe(200);
+    expect(await warmAfter.text()).toContain("Warm Cache v2.2");
+
+    // Superseded oldKey is NOT synchronously deleted (safe for in-flight readers
+    // & concurrent restoreVersion) and is queued for deferred GC!
+    expect(await env.FILES.get(oldKey)).not.toBeNull();
+    const gcRow = await env.DB.prepare(
+      "select r2_key, superseded_at from inline_edit_superseded_keys where r2_key = ?1",
+    )
+      .bind(oldKey)
+      .first<{ r2_key: string; superseded_at: number }>();
+    expect(gcRow?.r2_key).toBe(oldKey);
+
+    // Running deferred GC BEFORE this key's grace window leaves oldKey untouched.
+    await sweepSupersededInlineEditKeys(
+      ON_ENV,
+      (gcRow?.superseded_at ?? Date.now()) + INLINE_EDIT_GC_GRACE_MS - 1000,
+    );
+    expect(await env.FILES.get(oldKey)).not.toBeNull();
+    const stillQueued = await env.DB.prepare(
+      "select r2_key from inline_edit_superseded_keys where r2_key = ?1",
+    )
+      .bind(oldKey)
+      .first<{ r2_key: string }>();
+    expect(stillQueued?.r2_key).toBe(oldKey);
+
+    // Pause 3: coalesce again to create a SECOND superseded key (secondKey)
+    // that NO version will reference, while simulating a concurrent restore
+    // that copied `oldManifest` (referencing `oldKey`) into v3!
+    const v2Mid = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 2",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    const secondKey = (
+      JSON.parse(v2Mid?.manifest ?? "[]") as Array<{ key: string }>
+    )[0]?.key as string;
+    const r3 = await sendReq(ON_ENV, R.inlineEdit(id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-cache-gc-1",
+        expectedVersion: 2,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Warm Cache v2.2",
+            afterText: "Warm Cache v2.3",
+          },
+        ],
+      },
+    });
+    expect(r3.status).toBe(200);
+
+    // Simulate concurrent restoreVersion that read oldManifest before coalesce
+    // and commits v3 pointing at oldKey.
+    const restored = await restoreVersion(ON_ENV, member as never, id, 2, null);
+    expect(restored.version).toBe(3);
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 3",
+    )
+      .bind(oldManifest, id)
+      .run();
+
+    // Now run deferred GC AFTER grace window:
+    // - `oldKey` IS referenced by restored v3 -> MUST be kept in R2!
+    // - `secondKey` is NOT referenced by any version -> MUST be deleted from R2!
+    const lateSweep = await sweepSupersededInlineEditKeys(
+      ON_ENV,
+      Date.now() + INLINE_EDIT_GC_GRACE_MS + 10_000,
+    );
+    expect(lateSweep.deleted).toBeGreaterThanOrEqual(1);
+    expect(lateSweep.kept).toBeGreaterThanOrEqual(1);
+    expect(await env.FILES.get(oldKey)).not.toBeNull();
+    expect(await env.FILES.get(secondKey)).toBeNull();
+
+    // Restored v3 still serves 200 with Warm Cache v2.1 bytes!
+    const v3File = await sendReq(
+      ON_ENV,
+      R.versionFile(id, 3, "index.html"),
+      owner.cookie,
+    );
+    expect(v3File.status).toBe(200);
+    expect(await v3File.text()).toContain("Warm Cache v2.1");
   });
 });

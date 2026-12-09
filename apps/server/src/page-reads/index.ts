@@ -244,7 +244,13 @@ export {
 export {
   applyInlineEdit,
   authorizeInlineEdit,
+  buildSignatureRequestCreateStmts,
+  INLINE_EDIT_GC_GRACE_MS,
   isInlineEditEnabled,
+  readVersionSnapshotForSigning,
+  type SignatureRequestCreateParams,
+  type SigningVersionSnapshot,
+  sweepSupersededInlineEditKeys,
 } from "./inline-edit.js";
 export {
   assignArtifactSlug,
