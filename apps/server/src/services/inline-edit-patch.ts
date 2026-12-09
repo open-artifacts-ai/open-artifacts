@@ -1424,7 +1424,7 @@ function hasIdenticalMarkdownTokenTree(
       a.type !== b.type ||
       a.tag !== b.tag ||
       a.nesting !== b.nesting ||
-      a.level !== b.level ||
+      a["level"] !== b["level"] ||
       a.block !== b.block ||
       a.hidden !== b.hidden ||
       a.info !== b.info ||
