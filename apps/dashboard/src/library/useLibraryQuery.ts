@@ -2,6 +2,7 @@ import {
   ArtifactSummarySchema,
   type AudienceFilter,
   type Format,
+  type ListSort,
   PageSchema,
   R,
 } from "@oa/shared";
@@ -24,6 +25,8 @@ export type LibraryFilters = {
   audience?: AudienceFilter;
   /** #1535: artifacts waiting on the caller's answer. */
   filter?: "needs_answer";
+  /** #4163: server-side paginated ordering. */
+  sort?: ListSort;
 };
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
@@ -57,6 +60,7 @@ export const useLibraryQuery = (f: LibraryFilters) => {
       if (f.archived) p.set("archived", "true");
       if (f.audience) p.set("audience", f.audience);
       if (f.filter) p.set("filter", f.filter);
+      if (f.sort && f.sort !== "updated") p.set("sort", f.sort);
       if (pageParam) p.set("cursor", pageParam);
       return api.get(`${R.artifacts}?${p}`, ArtifactPage, signal);
     },

@@ -625,6 +625,10 @@ export const OwnerCandidateQuerySchema = z.strictObject({
   q: z.string().trim().max(40).optional(),
   owners: OwnerIdsSchema.optional(),
 });
+/** Allowlisted Library sort order for GET /api/v1/artifacts (#4163). */
+export const ListSortSchema = z.enum(["updated", "created", "title"]);
+export type ListSort = z.infer<typeof ListSortSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -665,6 +669,8 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
+      /** #4163: server-side paginated ordering (default "updated"). */
+      sort: ListSortSchema.optional(),
       /**
        * Artifacts with any version from this connection (AgentViaSchema). Only
        * the caller's own grant or token matches; any other is an empty page.

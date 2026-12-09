@@ -1632,22 +1632,35 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         );
       const inSpace = h?.listScope(p.data.scope, q.get("spaceId") ?? undefined);
       if (inSpace instanceof Response) return inSpace;
-      return paginate(
-        artifacts
-          .filter((a) => !h?.hidden(a.id))
-          .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
-          .filter((a) => !inSpace || matches(a, withScope(q, "all")))
-          .filter(
-            (a) =>
-              p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
-          )
-          .map((a) => {
-            const asksForYou = commentMock.asksForYou(a.id);
-            const item = withShareCount(a, request);
-            return asksForYou > 0 ? { ...item, asksForYou } : item;
-          }),
-        q,
-      );
+      const rows = artifacts
+        .filter((a) => !h?.hidden(a.id))
+        .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
+        .filter((a) => !inSpace || matches(a, withScope(q, "all")))
+        .filter(
+          (a) =>
+            p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
+        )
+        .map((a) => {
+          const asksForYou = commentMock.asksForYou(a.id);
+          const item = withShareCount(a, request);
+          return asksForYou > 0 ? { ...item, asksForYou } : item;
+        });
+      if (p.data.sort === "created") {
+        rows.sort(
+          (a, b) =>
+            Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+            (b.id < a.id ? -1 : b.id > a.id ? 1 : 0),
+        );
+      } else if (p.data.sort === "title") {
+        const low = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+        rows.sort((a, b) => {
+          const al = low(a.title);
+          const bl = low(b.title);
+          if (al !== bl) return al < bl ? -1 : 1;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+      }
+      return paginate(rows, q);
     }),
     http.post("*/api/v1/artifacts", async ({ request }) => {
       const r = await body(request, PublishInputSchema);

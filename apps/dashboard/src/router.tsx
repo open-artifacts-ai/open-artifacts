@@ -94,6 +94,10 @@ const library = (path: string, scope: Scope) =>
     validateSearch: (s: Record<string, unknown>) => {
       const format = FormatSchema.safeParse(s.format);
       const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
       const via = AgentViaSchema.safeParse(s.agentVia);
       const audience = AudienceFilterSchema.safeParse(s.audience);
       return {
@@ -103,6 +107,7 @@ const library = (path: string, scope: Scope) =>
         ...(str(s.space) && { space: str(s.space) }),
         ...(audience.success && { audience: audience.data }),
         ...(s.filter === "needs_answer" && { filter: s.filter }),
+        ...(sort && { sort }),
         ...(view && { view }),
       };
     },

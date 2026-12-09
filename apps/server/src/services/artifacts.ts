@@ -1,7 +1,10 @@
 import {
   allocateVersion,
+  listSortSpec,
+  listWhereConditions,
   PIN_CHAT,
   PIN_CHAT_SQL,
+  runListBatches,
   slidesFilterConditions,
 } from "../page-reads/index.js";
 
@@ -37,7 +40,7 @@ import {
   VisibilitySchema,
   viewerPath,
 } from "@oa/shared";
-import { and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
   accessCtx,
@@ -51,7 +54,6 @@ import {
   firstThumbnailEligible,
   inheritedCommentAccess,
   levelSql,
-  listFilterSql,
   planOfMember,
   publishTarget,
   refuseSealedVisibility,
@@ -65,7 +67,6 @@ import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
-  inheritedGrantExistsSql,
   mergedShareRoleSql,
 } from "../auth/grants.js";
 import {
@@ -76,7 +77,7 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { notSealedPageSql, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
+import { sealedKindRaw, sealedRaw } from "../auth/sealed.js";
 import { requireFreeStorage } from "../billing/caps.js";
 import { creatorStmt } from "../billing/creators.js";
 import { featuresOf } from "../billing/features.js";
@@ -1971,55 +1972,24 @@ export function listQuery(
   env: Env,
   caller: Caller,
   q: ListQuery,
-  opts?: { excludeMemory?: boolean; slidesEnabled?: boolean },
+  opts?: {
+    excludeMemory?: boolean;
+    slidesEnabled?: boolean;
+    ids?: readonly string[];
+  },
 ) {
   const db = getDb(env);
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
-  const conds: (SQL | undefined)[] = [
-    eq(artifacts.archived, q.archived ? 1 : 0),
-    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
-    // #1218: agents and tokens never list memory items (server-set, not input).
-    opts?.excludeMemory ? notSealedPageSql() : undefined,
-  ];
   const me = caller.kind === "user" ? caller.user.id : "";
-  conds.push(
+  const conds: (SQL | undefined)[] = [
+    ...listWhereConditions(caller, q, opts),
     ...artifactFilterConditions(caller, q, opts?.slidesEnabled ?? true),
-  );
-  if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
-  // #3292 S4: "Who can see" audience filter chips (disjoint partition).
-  // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
-  if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
-  else if (q.audience === "public")
-    conds.push(eq(artifacts.visibility, "public"));
-  else if (q.audience === "only_me")
-    conds.push(
-      eq(artifacts.visibility, "private"),
-      eq(artifacts.ownerId, me),
-      sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
-      sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
-      sql`not ${inheritedGrantExistsSql()}`,
-    );
-  else if (q.audience === "shared")
-    conds.push(
-      eq(artifacts.visibility, "private"),
-      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
-    );
-  // #1623: open asks addressed to the caller, from the asks index. The row's
-  // artifact is already in the access filter above, so an ask on one the
-  // caller can't list is never counted or matched.
-  // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
-  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
-  const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
-  if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
-  // Full-text over title/description/body (same sanitizer as search).
-  if (q.q?.trim()) conds.push(ftsFilter(q.q));
-  if (q.cursor !== undefined) {
-    const c = decodeCursor(q.cursor);
-    conds.push(
-      sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
-    );
-  }
+    // Full-text over title/description/body (same sanitizer as search).
+    q.q?.trim() ? ftsFilter(q.q) : undefined,
+  ];
+  const { cursorCond, orderBy } = listSortSpec(q.sort, q.cursor, opts?.ids);
+  if (cursorCond) conds.push(cursorCond);
   // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
@@ -2048,8 +2018,8 @@ export function listQuery(
       ),
     )
     .where(and(...conds))
-    .orderBy(desc(artifacts.updatedAt), desc(artifacts.id))
-    .limit(q.limit + 1);
+    .orderBy(...orderBy)
+    .limit(opts?.ids ? opts.ids.length : q.limit + 1);
 }
 
 /** Max keyset candidate batches scanned per `?agent=` list request (#3527). */
@@ -2101,61 +2071,66 @@ export async function list(
   };
   const entries: ListEntry[] = [];
   let nextCursor: string | null = null;
-  if (q.agent === undefined) {
-    const rows = await listQuery(env, caller, q, {
-      excludeMemory: opts?.excludeMemory,
-      slidesEnabled: slidesOn,
-    });
-    const page = rows.slice(0, q.limit);
-    const last = page[page.length - 1];
-    // The level comes from SQL (levelSql, decide's twin). Belt and braces with
-    // listFilterSql: a row it denies is dropped, never shown with a guessed
-    // level. The cursor still follows the SQL page.
-    const lastFaces = await lastAgentFaces(
-      env,
-      caller,
-      page.map((r) => r.lastPub),
-    );
-    for (const r of page) {
-      if (!r.level) continue;
-      entries.push({
-        row: r,
-        level: r.level,
-        lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
-      });
-    }
-    nextCursor =
-      rows.length > q.limit && last
-        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-        : null;
-  } else {
-    // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
-    // (live bus session renames, role intervals, and #1894 normalization) so
-    // every agent name the Library offers returns that agent's pages.
-    const batchLimit = Math.min(
-      Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
-      AGENT_SCAN_BATCH_MAX,
-    );
-    const faces = new Map<string, VersionLiveFace>();
-    const lookedUp = new Set<string>();
-    // #2700: each owner lookup is a D1 read plus a hub call, so one request
-    // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
-    // is never matched on a stale name: the page stops before it and the
-    // cursor resumes there.
-    const hides = hidesAgents(caller);
-    let ownerLookups = 0;
-    let budgetCut = false;
-    let scanCursor = q.cursor;
-    for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
-      const raw = await listQuery(
-        env,
-        caller,
-        { ...q, cursor: scanCursor, limit: batchLimit },
-        { excludeMemory: opts?.excludeMemory, slidesEnabled: slidesOn },
-      );
-      const moreInSql = raw.length > batchLimit;
-      let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
-      if (batch.length === 0) break;
+  const isAgentScan = q.agent !== undefined;
+  const batchLimit = isAgentScan
+    ? Math.min(
+        Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
+        AGENT_SCAN_BATCH_MAX,
+      )
+    : q.limit;
+  const faces = new Map<string, VersionLiveFace>();
+  const lookedUp = new Set<string>();
+  const hides = hidesAgents(caller);
+  let ownerLookups = 0;
+  let scanCursor = q.cursor;
+  const cursorFor = await runListBatches(
+    env,
+    caller,
+    q,
+    [
+      ...artifactFilterConditions(caller, q, slidesOn),
+      q.q?.trim() ? ftsFilter(q.q) : undefined,
+    ],
+    (batchQ, ids) =>
+      listQuery(env, caller, batchQ, {
+        excludeMemory: opts?.excludeMemory,
+        slidesEnabled: slidesOn,
+        ids,
+      }),
+    async (rawBatch, moreInSql, round, encodeCursor) => {
+      if (!isAgentScan) {
+        const page = rawBatch.slice(0, q.limit);
+        const last = page[page.length - 1];
+        // The level comes from SQL (levelSql, decide's twin). Belt and braces with
+        // listFilterSql: a row it denies is dropped, never shown with a guessed
+        // level. The cursor still follows the SQL page.
+        const lastFaces = await lastAgentFaces(
+          env,
+          caller,
+          page.map((r) => r.lastPub),
+        );
+        for (const r of page) {
+          if (!r.level) continue;
+          entries.push({
+            row: r,
+            level: r.level,
+            lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
+          });
+        }
+        nextCursor = moreInSql && last ? encodeCursor(last.a) : null;
+        return { stop: true };
+      }
+
+      // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
+      // (live bus session renames, role intervals, and #1894 normalization) so
+      // every agent name the Library offers returns that agent's pages.
+      let batch = rawBatch;
+      if (batch.length === 0) return { stop: true };
+      let budgetCut = false;
+      // #2700: each owner lookup is a D1 read plus a hub call, so one request
+      // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
+      // is never matched on a stale name: the page stops before it and the
+      // cursor resumes there.
       if (!hides) {
         const owners = new Set<string>();
         const keys = new Set<string>();
@@ -2186,40 +2161,36 @@ export async function list(
         lookedUp,
       );
       for (const [k, v] of batchFaces) faces.set(k, v);
-      let foundExtra = false;
       for (const r of batch) {
         if (!r.level) continue;
         const la = shownLastAgent(r.lastPub, caller, faces);
-        if (!matchesAgentFilter(r.lastPub, la, q.agent)) continue;
+        if (!matchesAgentFilter(r.lastPub, la, q.agent ?? "")) continue;
         if (entries.length < q.limit) {
           entries.push({ row: r, level: r.level, lastAgent: la });
         } else {
           const lastMatch = entries[entries.length - 1];
-          if (lastMatch)
-            nextCursor = encodeCursor({
-              u: lastMatch.row.a.updatedAt,
-              i: lastMatch.row.a.id,
-            });
-          foundExtra = true;
-          break;
+          if (lastMatch) nextCursor = encodeCursor(lastMatch.row.a);
+          return { stop: true };
         }
       }
-      if (foundExtra) break;
       const batchLast = batch[batch.length - 1];
       if (budgetCut) {
         nextCursor = batchLast
-          ? encodeCursor({ u: batchLast.a.updatedAt, i: batchLast.a.id })
+          ? encodeCursor(batchLast.a)
           : (scanCursor ?? null);
-        break;
+        return { stop: true };
       }
-      if (!moreInSql || !batchLast) break;
-      scanCursor = encodeCursor({
-        u: batchLast.a.updatedAt,
-        i: batchLast.a.id,
-      });
+      if (!moreInSql || !batchLast) return { stop: true };
+      scanCursor = encodeCursor(batchLast.a);
       if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
-    }
-  }
+      return { stop: false, nextCursor: scanCursor };
+    },
+    {
+      excludeMemory: opts?.excludeMemory,
+      maxRounds: isAgentScan ? AGENT_SCAN_ROUNDS : 1,
+      batchLimit,
+    },
+  );
   const items: ArtifactSummary[] = [];
   const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
   // #3947: resolve the page-chat flag once for every summary in the page.
@@ -2290,7 +2261,7 @@ export async function list(
         items: kept,
         nextCursor: trimmed
           ? lastKept
-            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            ? cursorFor(lastKept)
             : null
           : nextCursor,
       };

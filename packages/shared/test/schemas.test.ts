@@ -93,6 +93,11 @@ describe("misc", () => {
   it("ListQuery defaults and coercion", () => {
     const q = ListQuerySchema.parse({ limit: "10" });
     expect(q).toMatchObject({ scope: "all", limit: 10 });
+    expect(q.sort).toBeUndefined();
+    expect(ListQuerySchema.parse({ sort: "updated" }).sort).toBe("updated");
+    expect(ListQuerySchema.parse({ sort: "created" }).sort).toBe("created");
+    expect(ListQuerySchema.parse({ sort: "title" }).sort).toBe("title");
+    expect(ListQuerySchema.safeParse({ sort: "invalid" }).success).toBe(false);
   });
   it("PageSchema", () => {
     expect(
@@ -415,6 +420,7 @@ describe("fix round 3", () => {
         "artifacts.slug_urls": false,
         "artifacts.esigning": false,
         "inbox.search_v2": false,
+        "library.header_v2": false,
       },
     };
     expect(m.MeSchema.safeParse(me).success).toBe(false);
