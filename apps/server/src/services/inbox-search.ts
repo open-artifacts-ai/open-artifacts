@@ -1601,6 +1601,122 @@ function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
 }
 
 /**
+ * Predicts the subset of guaranteed-surviving (non-`decision_decided`) items
+ * that can possibly land in `[offset, offset + limit)` under `group=page`
+ * across ANY subset of Phase-1 decided decisions surviving or dropping.
+ *
+ * Dropping a Phase-1 decision in group A can lower A's head timestamp and
+ * demote all of A behind group B, pulling B onto page 1 even when A is much
+ * larger than `limit`. Conversely, a reply whose minimum achievable index
+ * across all Phase-1 drop outcomes is still `>= offset + limit` (or maximum
+ * achievable index is `< offset`) can never land on the requested page and is
+ * excluded so `rawThreadCache` never retains unreachable page-2+ replies.
+ */
+function predictPageGroupedPhase2Candidates(
+  sorted: readonly CandidateItem[],
+  offset: number,
+  limit: number,
+): CandidateItem[] {
+  const n = sorted.length;
+  const pageEnd = offset + limit;
+  if (n === 0 || limit <= 0) return [];
+
+  type GroupInfo = {
+    fullSize: number;
+    baseSize: number;
+    fullHeadRank: number;
+    baseHeadRank: number;
+    leadingDecidedRanks: number[];
+    survivors: { candidate: CandidateItem; fullPos: number }[];
+  };
+
+  const groups = new Map<string, GroupInfo>();
+  for (let rank = 0; rank < n; rank++) {
+    const c = sorted[rank] as CandidateItem;
+    const key = c.item.artifact?.id ?? "general";
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        fullSize: 0,
+        baseSize: 0,
+        fullHeadRank: rank,
+        baseHeadRank: Number.POSITIVE_INFINITY,
+        leadingDecidedRanks: [],
+        survivors: [],
+      };
+      groups.set(key, g);
+    }
+    const fullPos = g.fullSize;
+    g.fullSize += 1;
+    if (c.item.decision?.status === "decided") {
+      if (g.baseSize === 0) g.leadingDecidedRanks.push(rank);
+    } else {
+      if (g.baseSize === 0) g.baseHeadRank = rank;
+      g.baseSize += 1;
+      g.survivors.push({ candidate: c, fullPos });
+    }
+  }
+
+  const baseWeight = new Int32Array(n);
+  const fullWeight = new Int32Array(n);
+  for (const g of groups.values()) {
+    fullWeight[g.fullHeadRank] = g.fullSize;
+    if (g.baseSize > 0) {
+      baseWeight[g.baseHeadRank] = g.baseSize;
+    }
+  }
+  const basePrefix = new Int32Array(n + 1);
+  const fullPrefix = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    basePrefix[i + 1] = (basePrefix[i] ?? 0) + (baseWeight[i] ?? 0);
+    fullPrefix[i + 1] = (fullPrefix[i] ?? 0) + (fullWeight[i] ?? 0);
+  }
+
+  const reachable: CandidateItem[] = [];
+  for (const g of groups.values()) {
+    if (g.baseSize === 0) continue;
+
+    // Minimum possible starting index for group g's guaranteed survivors:
+    // drop all other groups' decisions (other groups shrink to baseSize at
+    // baseHeadRank), and either drop all of g's leading decisions (head =
+    // baseHeadRank) or keep only g's newest leading decision (+1 item before
+    // g's survivors, promoting head to leadingDecidedRanks[0]).
+    let minGroupStart = basePrefix[g.baseHeadRank] ?? 0;
+    const firstDecidedRank = g.leadingDecidedRanks[0];
+    if (firstDecidedRank !== undefined) {
+      const promotedStart = 1 + (basePrefix[firstDecidedRank] ?? 0);
+      if (promotedStart < minGroupStart) minGroupStart = promotedStart;
+    }
+    if (minGroupStart >= pageEnd) continue;
+
+    let maxGroupExtra = 0;
+    if (offset > 0) {
+      const otherFullBefore = (rank: number): number =>
+        (fullPrefix[rank] ?? 0) - (g.fullHeadRank < rank ? g.fullSize : 0);
+      const leadingCount = g.leadingDecidedRanks.length;
+      maxGroupExtra = otherFullBefore(g.baseHeadRank) - leadingCount;
+      for (let j = 0; j < leadingCount; j++) {
+        const dRank = g.leadingDecidedRanks[j] as number;
+        const extra = otherFullBefore(dRank) - j;
+        if (extra > maxGroupExtra) maxGroupExtra = extra;
+      }
+    }
+
+    for (let p = 0; p < g.survivors.length; p++) {
+      if (minGroupStart + p >= pageEnd) break;
+      const entry = g.survivors[p] as {
+        candidate: CandidateItem;
+        fullPos: number;
+      };
+      if (offset > 0 && entry.fullPos + maxGroupExtra < offset) continue;
+      reachable.push(entry.candidate);
+    }
+  }
+
+  return reachable;
+}
+
+/**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
  * `splitLiveAway` surfacing live-agent & recent asks above away/stale (>7d) asks.
@@ -1668,17 +1784,14 @@ export async function searchInbox(
           compareDesc(a.item, b.item),
         );
         const offset = (query.page - 1) * query.limit;
-        const windowEnd = offset + query.limit + survivingDecisionCount;
         if (query.group === "page") {
-          const byKey = new Map<string, CandidateItem[]>();
-          for (const c of sorted) {
-            const key = c.item.artifact?.id ?? "general";
-            const list = byKey.get(key);
-            if (list) list.push(c);
-            else byKey.set(key, [c]);
-          }
-          phase2Candidates = [...byKey.values()].flat().slice(0, windowEnd);
+          phase2Candidates = predictPageGroupedPhase2Candidates(
+            sorted,
+            offset,
+            query.limit,
+          );
         } else {
+          const windowEnd = offset + query.limit + survivingDecisionCount;
           phase2Candidates = sorted.slice(offset, windowEnd);
         }
       }

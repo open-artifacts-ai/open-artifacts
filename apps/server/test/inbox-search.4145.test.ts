@@ -4231,4 +4231,310 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       true,
     );
   });
+
+  it("group=page retains Phase-2 reply for a group promoted onto page 1 when a larger group's newest decision drops in Phase 1, without caching unreachable page-2 groups (#4145 v10 finding 1)", async () => {
+    const wade = await mk("wade-group-page-v10");
+    const pageA = await mkPage(alice, "V10 Large Group A");
+    const pageB = await mkPage(alice, "V10 Promoted Group B");
+    const pageC = await mkPage(alice, "V10 Unreachable Group C");
+    for (const pid of [pageA, pageB, pageC]) {
+      await putShare(E_ON, alice.member, pid, {
+        email: wade.email,
+        role: "editor",
+      });
+    }
+
+    const signoffOptions = [
+      { id: "ready", label: "Ready" },
+      { id: "not_yet", label: "Not yet" },
+    ];
+
+    // 1. Group A: newest decision is a sign-off voted by Wade then withdrawn by
+    //    Alice (retaining a D1 user_words row that Phase 1 DO hydration drops).
+    const threadA = await addThread(
+      E_ON,
+      { id: pageA, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Group A withdrawn sign-off",
+        ask: {
+          shape: "signoff",
+          question: "Sign off on Group A?",
+          options: signoffOptions,
+          to: [{ key: alice.userId }, { key: wade.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const decACommentId = threadA.comments[0]?.id ?? "";
+    expect(decACommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageA, threadA.id, decACommentId),
+          wade.cookie,
+          { method: "POST", body: { optionId: "ready" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await api(
+          app,
+          R.commentWithdraw(pageA, threadA.id, decACommentId),
+          alice.cookie,
+          { method: "POST", body: {} },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Group B: 1 live decision + 1 reply in the SAME thread.
+    const threadB = await addThread(
+      E_ON,
+      { id: pageB, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Group B live decision",
+        ask: {
+          question: "Approve Group B promotion?",
+          options: OPTS,
+          to: [{ key: wade.userId }],
+          decider: { key: wade.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decBCommentId = threadB.comments[0]?.id ?? "";
+    expect(decBCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageB, threadB.id, decBCommentId),
+          wade.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    const replyBRes = await api(
+      app,
+      R.commentReplies(pageB, threadB.id),
+      alice.cookie,
+      { method: "POST", body: { body: "Group B promoted reply body" } },
+      E_ON,
+    );
+    expect(replyBRes.status).toBe(201);
+    const replyBId = ((await replyBRes.json()) as { id: string }).id;
+    expect(replyBId).toBeTruthy();
+
+    // 3. Group C: 1 live decision + 1 reply in the SAME thread, strictly older
+    //    than Group A's 5 guaranteed surviving items so Group C can NEVER reach
+    //    page 1 (limit=2) even if every Phase-1 decision drops.
+    const threadC = await addThread(
+      E_ON,
+      { id: pageC, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Group C unreachable decision",
+        ask: {
+          question: "Approve Group C later?",
+          options: OPTS,
+          to: [{ key: wade.userId }],
+          decider: { key: wade.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const decCCommentId = threadC.comments[0]?.id ?? "";
+    expect(decCCommentId).toBeTruthy();
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageC, threadC.id, decCCommentId),
+          wade.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+    const replyCRes = await api(
+      app,
+      R.commentReplies(pageC, threadC.id),
+      alice.cookie,
+      { method: "POST", body: { body: "Group C page-2 reply must not cache" } },
+      E_ON,
+    );
+    expect(replyCRes.status).toBe(201);
+    const replyCId = ((await replyCRes.json()) as { id: string }).id;
+    expect(replyCId).toBeTruthy();
+
+    // Pin exact timestamps (no sleeps) so pre-hydration compareDesc order is:
+    //   rank 0: Group A withdrawn decision (now)
+    //   rank 1: Group B live decision      (now - 10s)
+    //   ranks 2..6: Group A 5 older items  (now - 20s .. now - 60s)
+    //   rank 7: Group B reply              (now - 70s)
+    //   rank 8: Group C live decision      (now - 80s)
+    //   rank 9: Group C reply              (now - 90s)
+    const now = Date.now();
+    await E.DB.prepare(
+      "update user_words set at = ?1 where user_id = ?2 and comment_id = ?3",
+    )
+      .bind(new Date(now).toISOString(), wade.userId, decACommentId)
+      .run();
+    await E.DB.prepare(
+      "update user_words set at = ?1 where user_id = ?2 and comment_id = ?3",
+    )
+      .bind(new Date(now - 10_000).toISOString(), wade.userId, decBCommentId)
+      .run();
+    await E.DB.prepare(
+      "update user_words set at = ?1 where user_id = ?2 and comment_id = ?3",
+    )
+      .bind(new Date(now - 80_000).toISOString(), wade.userId, decCCommentId)
+      .run();
+
+    // Verify Group A's withdrawn sign-off user_words row is present pre-hydration.
+    const staleWord = await E.DB.prepare(
+      "select comment_id from user_words where user_id = ?1 and comment_id = ?2",
+    )
+      .bind(wade.userId, decACommentId)
+      .first<{ comment_id: string }>();
+    expect(staleWord?.comment_id).toBe(decACommentId);
+
+    await E.DB.prepare("delete from inbox_items where user_id = ?1")
+      .bind(wade.userId)
+      .run();
+    await writeInboxItems(E_ON, [
+      ...[0, 1, 2, 3, 4].map((idx) => ({
+        userId: wade.userId,
+        kind: "share" as const,
+        key: `share:wade-a-${idx}-${tag}`,
+        artifactId: pageA,
+        actor: { kind: "user" as const, ref: alice.userId, name: "Alice" },
+        excerpt: `V10 Large Group A item ${idx}`,
+        at: now - (20_000 + idx * 10_000),
+      })),
+      {
+        userId: wade.userId,
+        kind: "reply",
+        key: `reply:wade-b-${replyBId}`,
+        artifactId: pageB,
+        threadId: threadB.id,
+        commentId: replyBId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Group B promoted reply body",
+        at: now - 70_000,
+      },
+      {
+        userId: wade.userId,
+        kind: "reply",
+        key: `reply:wade-c-${replyCId}`,
+        artifactId: pageC,
+        threadId: threadC.id,
+        commentId: replyCId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Group C page-2 reply must not cache",
+        at: now - 90_000,
+      },
+    ]);
+
+    // Downgrade Wade to guest so outsider two-phase hydration runs.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(wade.userId)
+      .run();
+    const guestWade = await getUser(E, wade.userId);
+    if (!guestWade) throw new Error("missing guest wade");
+    const guestCaller = mintRequestCaller({
+      kind: "user",
+      user: guestWade,
+    }) as Extract<ReturnType<typeof mintRequestCaller>, { kind: "user" }>;
+
+    const commentsGetByPage = new Map<string, number>();
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const idToPage = new Map<string, string>();
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          const id = rawRuntime.idFromName(name);
+          idToPage.set(id.toString(), name);
+          return id;
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          const pageName = idToPage.get(id.toString()) ?? id.toString();
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetByPage.set(
+                    pageName,
+                    (commentsGetByPage.get(pageName) ?? 0) + 1,
+                  );
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    let retainedKeysAfterPhase1: string[] = [];
+    let retainedBCommentIds: string[] = [];
+    let afterPhase2Size = -1;
+
+    const res = await searchInbox(
+      countingEnv,
+      guestCaller,
+      { scope: "all", q: "", group: "page", page: 1, limit: 2 },
+      {
+        onThreadLoader: (phase, loader) => {
+          if (phase === "after_phase1") {
+            const snap = loader.inspectRawThreadCache();
+            retainedKeysAfterPhase1 = [...snap.keys()];
+            retainedBCommentIds =
+              snap.get(`${pageB}:${threadB.id}`)?.comments.map((c) => c.id) ??
+              [];
+          } else {
+            afterPhase2Size = loader.inspectRawThreadCache().size;
+          }
+        },
+      },
+    );
+
+    // Phase 1 dropped Group A's withdrawn decision, demoting Group A (base head
+    // now - 20s) behind Group B (live decision now - 10s), so page 1 (limit=2)
+    // contains Group B's live decision and Group B's reply.
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0]?.decision?.commentId).toBe(decBCommentId);
+    expect(res.items[1]?.kind).toBe("reply");
+    expect(res.items[1]?.artifact?.id).toBe(pageB);
+    expect(res.items[1]?.excerpt).toContain("Group B promoted reply body");
+
+    // Invariant (b): Group B's thread was fetched EXACTLY ONCE total (Phase 1
+    // retained replyBId; Phase 2 hit cache with 0 extra commentsGet calls).
+    expect(commentsGetByPage.get(pageB)).toBe(1);
+    expect(commentsGetByPage.get(pageA)).toBe(1);
+    expect(commentsGetByPage.get(pageC)).toBe(1);
+
+    // Invariant (a): Group C's unreachable page-2 reply was NOT cached in
+    // rawThreadCache, while Group B's reachable reply WAS pruned-retained.
+    expect(retainedKeysAfterPhase1).toEqual([`${pageB}:${threadB.id}`]);
+    expect(retainedBCommentIds).toEqual([replyBId]);
+    expect(afterPhase2Size).toBe(0);
+  });
 });
