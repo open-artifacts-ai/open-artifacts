@@ -103,6 +103,7 @@ import {
   OwnerCandidateQuerySchema,
   PublishInputSchema,
   resolveDataWriters,
+  type SearchHit,
   SearchQuerySchema,
   SettingsPatchSchema,
   type Share,
@@ -1025,7 +1026,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     f.agentVias[a.id]?.includes(via) === true &&
     (via.startsWith("t:") || clients.some((c) => `g:${c.grantId}` === via));
   const matches = (a: ArtifactSummary, q: URLSearchParams) => {
-    const needle = (q.get("q") ?? "").toLowerCase();
+    const needle = (q.get("q") ?? "").trim().toLowerCase();
     const scope = q.get("scope") ?? "all";
     const owner = q.get("owner");
     const via = q.get("agentVia");
@@ -1094,6 +1095,25 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     return i < 0
       ? null
       : `${text.slice(0, i)}${SNIPPET_MARK.open}${text.slice(i, i + needle.length)}${SNIPPET_MARK.close}${text.slice(i + needle.length)}`;
+  };
+  const toSearchHit = (
+    a: ArtifactSummary,
+    req: Request,
+    needle: string,
+  ): SearchHit => {
+    const base = withShareCount(a, req);
+    const refs = opts.flags?.["folders.enabled"]
+      ? folders.folderRefsFor(a.id)
+      : null;
+    return {
+      ...base,
+      ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
+      snippet: !needle
+        ? ""
+        : (mark(a.description ?? "", needle) ??
+          mark(a.title, needle) ??
+          a.title),
+    };
   };
   const byId = <T>(list: T[], key: (x: T) => string, id: unknown): number =>
     list.findIndex((x) => key(x) === id);
@@ -1720,7 +1740,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       // #1499, #4198: with non-empty `q`, search the folder's whole live subtree;
       // without `q`, list the folder's direct children (folders then pages).
       if (p.data.folderId !== undefined) {
-        if (p.data.q?.trim()) {
+        const needle = p.data.q?.trim() ?? "";
+        if (needle) {
           const inFolder = folders.subtreePages(
             p.data.folderId,
             q.get("spaceId") ?? undefined,
@@ -1732,7 +1753,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
               (a) =>
                 !h?.hidden(a.id) && inFolder.has(a.id) && matches(a, criteria),
             )
-            .map((a) => withShareCount(a, request));
+            .map((a) => toSearchHit(a, request, needle));
           return paginate(rows, q);
         }
         return folders.list(
@@ -2654,14 +2675,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             (!inScope || inScope(a.space)) &&
             matches(a, criteria),
         )
-        .map((a) => ({
-          ...withShareCount(a, request),
-          snippet: !needle
-            ? ""
-            : (mark(a.description ?? "", needle) ??
-              mark(a.title, needle) ??
-              a.title),
-        }));
+        .map((a) => toSearchHit(a, request, needle));
       if (!needle || filters.sort === "updated")
         hits.sort(
           (a, b) =>

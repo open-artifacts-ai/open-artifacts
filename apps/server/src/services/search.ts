@@ -29,7 +29,7 @@ import {
   fitItemsToBudget,
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
-import { folderSubtreeSql } from "../page-reads/index.js";
+import { folderRefsBatch, folderSubtreeSql } from "../page-reads/index.js";
 import { NAMES_OWNERS_MAX } from "./agent-faces.js";
 import {
   artifactFilterConditions,
@@ -751,12 +751,12 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
+  const { isFoldersEnabled } = await import("./folders.js");
+  const foldersOn = await isFoldersEnabled(env, caller);
   if (opts?.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
     // not exist. The search route and MCP tool gate earlier; this is the last line.
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, caller)))
-      throw new ApiError("not_found", "Not found");
+    if (!foldersOn) throw new ApiError("not_found", "Not found");
     // #1499: the folder level decides (rule 9); 404 for a folder the caller
     // cannot open. The folder fixes the space, and the search covers its subtree.
     const access = await openFolder(env, caller, opts.folderId, {
@@ -794,6 +794,11 @@ export async function search(
     caller,
     page.map((r) => r.lastPub),
   );
+  const folderIds = foldersOn
+    ? page.map((r) => r.a.folderId).filter((id): id is string => id !== null)
+    : [];
+  const folderRefsMap =
+    folderIds.length > 0 ? await folderRefsBatch(env, caller, folderIds) : null;
   const items: SearchHit[] = [];
   const itemOffsets: number[] = [];
   const copiedPairs: {
@@ -840,6 +845,14 @@ export async function search(
       pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
+    if (folderRefsMap && r.a.folderId && r.a.spaceId) {
+      const refs = folderRefsMap.get(`${r.a.spaceId}:${r.a.folderId}`);
+      if (refs) {
+        decorated.folder = refs.ref;
+        decorated.folderBreadcrumb = refs.trail;
+        if (r.sealed === 1) decorated.folderSealed = true;
+      }
+    }
     const hit: SearchHit = {
       ...decorated,
       snippet: pickSnippet(r.sb ?? "", r.sd ?? "", r.st ?? ""),

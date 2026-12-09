@@ -2205,7 +2205,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(searchCalls).toEqual([]);
     });
 
-    it("#4198: moving a descendant search hit allows targeting the search root folder (Q4 Launch)", async () => {
+    it("#4198: moving a descendant search hit enables its ancestor (Q4 Launch) and disables its own current folder (Design Specs)", async () => {
       enableFolders();
       mount("/f/FldQ4Launch00001");
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
@@ -2231,11 +2231,21 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Q4 Launch",
       });
       fireEvent.click(q4Btn);
-      await within(dlg).findByRole("button", { name: "Design Specs" });
+      const designSpecsBtn = await within(dlg).findByRole("button", {
+        name: "Design Specs",
+      });
       const moveHereBtn = within(dlg).getByRole("button", {
         name: "Move here",
       });
       expect(moveHereBtn).toBeEnabled();
+
+      // Navigating into its own current folder (Design Specs) disables "Move here".
+      fireEvent.click(designSpecsBtn);
+      await waitFor(() => {
+        expect(
+          within(dlg).getByRole("button", { name: "Move here" }),
+        ).toBeDisabled();
+      });
     });
 
     it("#4198: preserves selected items across search clear and keeps Done visible when search results are empty", async () => {

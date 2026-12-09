@@ -190,6 +190,13 @@ describe("folder-scoped search (#4198)", () => {
     );
     const scopedIds = scoped.items.map((a) => a.id).sort();
     expect(scopedIds).toEqual([pTop, pChild, pGrand].sort());
+    expect(scoped.items.find((a) => a.id === pTop)?.folder?.id).toBe(top.id);
+    expect(scoped.items.find((a) => a.id === pChild)?.folder?.id).toBe(
+      child.id,
+    );
+    expect(scoped.items.find((a) => a.id === pGrand)?.folder?.id).toBe(
+      grand.id,
+    );
     expect(scopedIds).not.toContain(pRoot);
     expect(scopedIds).not.toContain(pSibling);
     expect(scopedIds).not.toContain(pTrashable);
@@ -226,6 +233,9 @@ describe("folder-scoped search (#4198)", () => {
     const artifactsSubtree = await json<Page<SearchHit>>(artifactsSubtreeRes);
     const artifactsSubtreeIds = artifactsSubtree.items.map((a) => a.id).sort();
     expect(artifactsSubtreeIds).toEqual([pTop, pChild, pGrand].sort());
+    expect(
+      artifactsSubtree.items.find((a) => a.id === pChild)?.folder?.id,
+    ).toBe(child.id);
     expect(artifactsSubtreeIds).not.toContain(pRoot);
     expect(artifactsSubtreeIds).not.toContain(pSibling);
     expect(artifactsSubtreeIds).not.toContain(pTrashable);
@@ -366,5 +376,9 @@ describe("folder-scoped search (#4198)", () => {
       OFF,
     );
     expect(flagOffUnscoped.status).toBe(200);
+    const flagOffHits = await json<Page<SearchHit>>(flagOffUnscoped);
+    expect(
+      flagOffHits.items.find((a) => a.id === pTeam)?.folder,
+    ).toBeUndefined();
   });
 });

@@ -943,6 +943,29 @@ export function createFolderMock(d: FolderMockDeps) {
         : null;
     },
     spaceOf: (folderId: string) => byId(folderId)?.spaceId,
+    /** Rule-10 folder ref and visible breadcrumb for an artifact in a live folder the caller can open. */
+    folderRefsFor: (
+      artifactId: string,
+    ): {
+      ref: { id: string; name: string; parentId: string | null };
+      trail: { id: string; name: string; parentId: string | null }[];
+    } | null => {
+      const folderId = pageFolder.get(artifactId);
+      if (!folderId) return null;
+      const f = byId(folderId);
+      if (!f || level(f) === null) return null;
+      const trail: { id: string; name: string; parentId: string | null }[] = [];
+      for (
+        let cur: Rec | undefined = f;
+        cur;
+        cur = cur.parentId ? byId(cur.parentId) : undefined
+      ) {
+        if (cur.deletedAt !== null) return null;
+        trail.unshift({ id: cur.id, name: cur.name, parentId: cur.parentId });
+      }
+      const ref = trail[trail.length - 1];
+      return ref ? { ref, trail } : null;
+    },
     /** GET R.shares(artifactId)?inherited=1: grants inherited from the page's folder chain. */
     artifactInheritedShares: (artifactId: string, req: Request): Response => {
       const url = new URL(req.url);
