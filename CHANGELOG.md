@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.395.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.0...v0.395.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **router:** prevent 404 flash on /f/:folderId and flag-gated routes while /me loads ([#4191](https://github.com/open-artifacts-ai/open-artifacts/issues/4191)) ([ace2243](https://github.com/open-artifacts-ai/open-artifacts/commit/ace224379b27aa14a4cc697f310044c328d1515d))
+
 ## [0.395.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.394.0...v0.395.0) (2026-12-09)
 
 
