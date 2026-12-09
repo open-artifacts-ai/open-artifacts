@@ -24,7 +24,6 @@ import {
   decodeFolderPathLabel,
   discardConfirmTokenEffect,
   findFolderMoveConfirmByCard,
-  folderLocationLabel,
   type MovePreviewSnapshot,
   moveArtifactFolder,
   moveFolder,
@@ -426,6 +425,19 @@ async function attachConfirmCard(args: {
   }
 }
 
+const snapshotLocationLabel = (
+  folderId: string | null,
+  pathFingerprint: string,
+  rootLabel: string | null,
+): string => {
+  if (folderId === null) {
+    if (!rootLabel)
+      throw new Error("Missing top-level space label in move preview snapshot");
+    return rootLabel;
+  }
+  return decodeFolderPathLabel(pathFingerprint, folderId);
+};
+
 /**
  * MCP `move_artifact_folder`: runs Step 1 of `moveArtifactFolder` (computing
  * the real SQL access-change preview + signed confirmToken), resolves who
@@ -466,19 +478,17 @@ export async function requestArtifactFolderMove(
   if (!snapshot) throw new Error("Missing move preview snapshot");
 
   try {
-    const [accessChanges, fromLabel, toLabel] = await Promise.all([
-      resolveConfirmTokenPeople(env, confirmToken),
-      snapshot.sourceId === null
-        ? folderLocationLabel(env, snapshot.spaceId, null)
-        : Promise.resolve(
-            decodeFolderPathLabel(snapshot.sourcePath, snapshot.sourceId),
-          ),
-      snapshot.destId === null
-        ? folderLocationLabel(env, snapshot.spaceId, null)
-        : Promise.resolve(
-            decodeFolderPathLabel(snapshot.destPath, snapshot.destId),
-          ),
-    ]);
+    const accessChanges = await resolveConfirmTokenPeople(env, confirmToken);
+    const fromLabel = snapshotLocationLabel(
+      snapshot.sourceId,
+      snapshot.sourcePath,
+      snapshot.rootLabel,
+    );
+    const toLabel = snapshotLocationLabel(
+      snapshot.destId,
+      snapshot.destPath,
+      snapshot.rootLabel,
+    );
     const askArtifactId = input.askArtifactId ?? input.id;
     const card = await attachConfirmCard({
       env,
@@ -560,19 +570,17 @@ export async function requestFolderMove(
   if (!snapshot) throw new Error("Missing move preview snapshot");
 
   try {
-    const [accessChanges, fromLabel, toLabel] = await Promise.all([
-      resolveConfirmTokenPeople(env, confirmToken),
-      snapshot.sourceId === null
-        ? folderLocationLabel(env, snapshot.spaceId, null)
-        : Promise.resolve(
-            decodeFolderPathLabel(snapshot.sourcePath, snapshot.sourceId),
-          ),
-      snapshot.destId === null
-        ? folderLocationLabel(env, snapshot.spaceId, null)
-        : Promise.resolve(
-            decodeFolderPathLabel(snapshot.destPath, snapshot.destId),
-          ),
-    ]);
+    const accessChanges = await resolveConfirmTokenPeople(env, confirmToken);
+    const fromLabel = snapshotLocationLabel(
+      snapshot.sourceId,
+      snapshot.sourcePath,
+      snapshot.rootLabel,
+    );
+    const toLabel = snapshotLocationLabel(
+      snapshot.destId,
+      snapshot.destPath,
+      snapshot.rootLabel,
+    );
 
     if (!input.askArtifactId) {
       await discardConfirmTokenEffect(env, confirmToken).catch(() => {});

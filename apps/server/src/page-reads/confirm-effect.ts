@@ -116,6 +116,7 @@ export type ConfirmOp =
       itemName: string;
       sourcePath: string;
       destPath: string;
+      rootSpaceName: string;
     }
   | {
       action: "folder.merge";
@@ -134,6 +135,7 @@ export type ConfirmOp =
       itemTitle: string;
       sourcePath: string;
       destPath: string;
+      rootSpaceName: string;
     };
 
 export type SizeBoundTarget = {
@@ -186,6 +188,7 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.itemName,
       op.sourcePath,
       op.destPath,
+      op.rootSpaceName,
     ]);
   }
   if (op.action === "artifact.move_folder") {
@@ -199,6 +202,7 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.itemTitle,
       op.sourcePath,
       op.destPath,
+      op.rootSpaceName,
     ]);
   }
   return JSON.stringify([
@@ -1268,9 +1272,31 @@ export function folderMergeEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
+  // Snapshot every folder and page inside the merged source subtree under
+  // `account` (`principal = '__state'`) so any concurrent subfolder/page edit,
+  // rename, trash, restore, or addition between preview and commit invalidates
+  // the token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${sourceId} as source_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
+    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
+    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+
   return [
     { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
     { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }

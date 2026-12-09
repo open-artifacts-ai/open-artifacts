@@ -102,7 +102,6 @@ const API = [
   "findFolderMoveConfirmByCard",
   "folderCommenterSql",
   "folderLevel",
-  "folderLocationLabel",
   "folderName",
   "folderRead",
   "folderRankSql",

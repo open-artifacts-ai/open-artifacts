@@ -264,39 +264,6 @@ export function decodeFolderPathLabel(
   return names.length ? names.join(" / ") : fallbackId;
 }
 
-/**
- * Resolves a human-readable location label for an already-authorized folder
- * (or space root when `folderId` is null).
- */
-export async function folderLocationLabel(
-  env: Env,
-  spaceId: string,
-  folderId: string | null,
-): Promise<string> {
-  if (folderId === null) {
-    // page-read-ok: space name for an already-authorized mover
-    const sp = await env.DB.prepare(
-      "select kind, name from spaces where id = ?",
-    )
-      .bind(spaceId)
-      .first<{ kind: string; name: string }>();
-    if (!sp || sp.kind === "personal") return "My Artifacts (top level)";
-    return `${sp.name} (top level)`;
-  }
-  // page-read-ok: folder breadcrumb names for an already-authorized mover
-  const { results } = await env.DB.prepare(
-    `select f.name
-     from folder_paths fp
-     join folders f on f.id = fp.ancestor_id
-     where fp.folder_id = ? and f.space_id = ?
-     order by fp.distance desc`,
-  )
-    .bind(folderId, spaceId)
-    .all<{ name: string }>();
-  if (!results.length) return folderId;
-  return results.map((r) => r.name).join(" / ");
-}
-
 /** Discards stored `confirm_effects` rows for `confirmToken` (no-op if invalid). */
 export async function discardConfirmTokenEffect(
   env: Env,

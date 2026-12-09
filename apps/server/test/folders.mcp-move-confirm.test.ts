@@ -1791,4 +1791,277 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
         ?.answer,
     ).toBeUndefined();
   });
+
+  it("rejects Confirm and Cancel with a nonempty reason BEFORE touching D1 or the confirmation binding", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `ReasonDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `ReasonPage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    if (!res.card) throw new Error("Missing card");
+    const card = await readAskCardBrowser(owner.cookie, res.card);
+
+    // 1. Confirm with a nonempty `reason` must fail 400 BEFORE moving the page or updating the binding.
+    const badConfirm = await api(
+      app,
+      card.answerPath,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { optionId: card.confirmOptionId, reason: "looks good" },
+      },
+      ON,
+    );
+    expect(badConfirm.status).toBe(400);
+    expect((await errOf(badConfirm)).code).toBe("bad_request");
+
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(res.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("pending");
+    expect(
+      (await readAskCardBrowser(owner.cookie, res.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // 2. Cancel with a nonempty `reason` must also fail 400 BEFORE cancelling the binding.
+    const badCancel = await api(
+      app,
+      card.answerPath,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { optionId: card.cancelOptionId, reason: "not right now" },
+      },
+      ON,
+    );
+    expect(badCancel.status).toBe(400);
+    expect((await errOf(badCancel)).code).toBe("bad_request");
+
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(res.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("pending");
+    expect(
+      (await readAskCardBrowser(owner.cookie, res.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // 3. A valid Confirm without `reason` still succeeds cleanly afterward.
+    const okConfirm = await answerCard(
+      card.answerPath,
+      card.confirmOptionId,
+      owner.cookie,
+    );
+    expect(okConfirm.status).toBe(200);
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(page.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBe(dest.id);
+    expect(
+      (
+        await env.DB.prepare(
+          "select status from folder_move_confirms where comment_id = ?",
+        )
+          .bind(res.card.commentId)
+          .first<{ status: string }>()
+      )?.status,
+    ).toBe("confirmed");
+  });
+
+  it("reserves confirmation locks with a 5-minute TTL and rejects commentsAnswer if the lock is no longer held", async () => {
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `TtlDest-${tag}`,
+    });
+    const page = await makePageApi(owner.cookie, {
+      title: `TtlPage-${tag}`,
+    });
+    const c = await connectClient(ownerPat);
+
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    expect(prev.isError, textOf(prev)).toBeFalsy();
+    const res = prev.structuredContent as MovePreviewResult;
+    if (!res.card) throw new Error("Missing card");
+    const card = await readAskCardBrowser(owner.cookie, res.card);
+
+    const doStub = runtimeStub(env, page.id);
+    const before = Date.now();
+    const { lockId, expiresAt } = await doStub.commentsAnswerReserve({
+      threadId: res.card.threadId,
+      commentId: res.card.commentId,
+      by: { kind: "user", ref: owner.userId, typed: true },
+      optionId: card.confirmOptionId,
+      rate: `u:${owner.userId}`,
+      canDecide: true,
+      requireUnedited: true,
+    });
+    expect(expiresAt - before).toBeGreaterThanOrEqual(299_000);
+    expect(expiresAt - before).toBeLessThanOrEqual(310_000);
+
+    // Release the lock (simulating expiry before commit) and verify commentsAnswer
+    // rejects cleanly with 409 conflict instead of recording an unlocked answer.
+    await doStub.commentsAnswerRelease({
+      commentId: res.card.commentId,
+      lockId,
+    });
+    let lockErr: unknown;
+    try {
+      await doStub.commentsAnswer({
+        threadId: res.card.threadId,
+        commentId: res.card.commentId,
+        by: { kind: "user", ref: owner.userId, typed: true },
+        optionId: card.confirmOptionId,
+        rate: `u:${owner.userId}`,
+        counted: true,
+        lockId,
+        expectedEditedAt: null,
+        canDecide: true,
+        guest: false,
+      });
+    } catch (err) {
+      lockErr = err;
+    }
+    expect(String(lockErr)).toMatch(/lock expired or is no longer held/i);
+  });
+
+  it("binds top-level shared space name into ConfirmOp and rejects confirmation if the shared space is renamed", async () => {
+    const renameSpaceId = newId();
+    const initialSpaceName = `SpaceAlpha-${tag}`;
+    const renamedSpaceName = `SpaceBeta-${tag}`;
+    const renamedSpaceName2 = `SpaceGamma-${tag}`;
+    const now = Date.now();
+    await getDb(env).insert(spaces).values({
+      id: renameSpaceId,
+      name: initialSpaceName,
+      kind: "shared",
+      createdAt: now,
+    });
+    await getDb(env).insert(spaceMembers).values({
+      spaceId: renameSpaceId,
+      userId: owner.userId,
+      role: "manager",
+      source: "manual",
+      createdAt: now,
+    });
+
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `SpDest-${tag}`,
+      spaceId: renameSpaceId,
+    });
+    const topPage = await makePageApi(owner.cookie, {
+      title: `SpTopPage-${tag}`,
+      spaceId: renameSpaceId,
+    });
+    const askHost = await makePageApi(owner.cookie, {
+      title: `SpAskHost-${tag}`,
+      spaceId: renameSpaceId,
+    });
+    const c = await connectClient(ownerPat);
+
+    // 1. Artifact move from shared space top-level (sourceId === null) -> folder.
+    const artPrev = await tool(c, "move_artifact_folder", {
+      id: topPage.id,
+      folderId: dest.id,
+    });
+    expect(artPrev.isError, textOf(artPrev)).toBeFalsy();
+    const artRes = artPrev.structuredContent as MovePreviewResult;
+    expect(artRes.item.from).toBe(`${initialSpaceName} (top level)`);
+    if (!artRes.card) throw new Error("Missing artifact card");
+    const artCard = await readAskCardBrowser(owner.cookie, artRes.card);
+    expect(artCard.comment.body).toContain(`${initialSpaceName} (top level)`);
+
+    // Rename the shared space before confirmation -> MUST fail 409 preview_stale.
+    await env.DB.prepare("update spaces set name = ? where id = ?")
+      .bind(renamedSpaceName, renameSpaceId)
+      .run();
+
+    const staleArtConfirm = await answerCard(
+      artCard.answerPath,
+      artCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleArtConfirm.status).toBe(409);
+    expect((await errOf(staleArtConfirm)).code).toBe("preview_stale");
+    expect(
+      (
+        await env.DB.prepare("select folder_id from artifacts where id = ?")
+          .bind(topPage.id)
+          .first<{ folder_id: string | null }>()
+      )?.folder_id,
+    ).toBeNull();
+    expect(
+      (await readAskCardBrowser(owner.cookie, artRes.card)).comment.ask?.answer,
+    ).toBeUndefined();
+
+    // 2. Folder move from folder -> shared space top-level (destId === null).
+    const subFolder = await makeFolderApi(owner.cookie, {
+      name: `SpSub-${tag}`,
+      parentId: dest.id,
+      spaceId: renameSpaceId,
+    });
+    const fldPrev = await tool(c, "move_folder", {
+      id: subFolder.id,
+      parentId: null,
+      askArtifactId: askHost.id,
+    });
+    expect(fldPrev.isError, textOf(fldPrev)).toBeFalsy();
+    const fldRes = fldPrev.structuredContent as MovePreviewResult;
+    expect(fldRes.item.to).toBe(`${renamedSpaceName} (top level)`);
+    if (!fldRes.card) throw new Error("Missing folder card");
+    const fldCard = await readAskCardBrowser(owner.cookie, fldRes.card);
+    expect(fldCard.comment.body).toContain(`${renamedSpaceName} (top level)`);
+
+    // Rename the shared space again before confirmation -> MUST fail 409 preview_stale.
+    await env.DB.prepare("update spaces set name = ? where id = ?")
+      .bind(renamedSpaceName2, renameSpaceId)
+      .run();
+
+    const staleFldConfirm = await answerCard(
+      fldCard.answerPath,
+      fldCard.confirmOptionId,
+      owner.cookie,
+    );
+    expect(staleFldConfirm.status).toBe(409);
+    expect((await errOf(staleFldConfirm)).code).toBe("preview_stale");
+    expect(
+      (
+        await env.DB.prepare("select parent_id from folders where id = ?")
+          .bind(subFolder.id)
+          .first<{ parent_id: string | null }>()
+      )?.parent_id,
+    ).toBe(dest.id);
+    expect(
+      (await readAskCardBrowser(owner.cookie, fldRes.card)).comment.ask?.answer,
+    ).toBeUndefined();
+  });
 });

@@ -577,6 +577,82 @@ describe("Folders Slice 2A — Stacks Parity (#1499)", () => {
       expect(replay.status).toBe(409);
     });
 
+    it("invalidates a stale merge preview when a descendant page title or version changes without altering access", async () => {
+      const src = await makeFolderApi(ownerCookie, {
+        name: `MergeStaleSrc-${tag}`,
+      });
+      const child = await makeFolderApi(ownerCookie, {
+        name: `MergeStaleChild-${tag}`,
+        parentId: src.id,
+      });
+      const dst = await makeFolderApi(ownerCookie, {
+        name: `MergeStaleDst-${tag}`,
+      });
+      const pChild = (
+        (await (
+          await makePage(ownerCookie, {
+            title: `MergeStalePage-${tag}`,
+            folderId: child.id,
+          })
+        ).json()) as { id: string }
+      ).id;
+
+      // Step 1: Preview merging src into dst.
+      const previewRes = await api(
+        app,
+        R.mergeFolder(src.id),
+        ownerCookie,
+        { method: "POST", body: { targetFolderId: dst.id } },
+        ON,
+      );
+      expect(previewRes.status).toBe(200);
+      const preview = (await previewRes.json()) as AccessChangePreview;
+      expect(preview.confirmToken).toBeTruthy();
+
+      // Edit descendant page title & version without touching any shares/access.
+      await env.DB.prepare(
+        "update artifacts set title = ?, current_version = current_version + 1 where id = ?",
+      )
+        .bind(`EditedDescendant-${tag}`, pChild)
+        .run();
+
+      // Step 2: Old merge token must be rejected as 409 preview_stale.
+      const staleCommit = await api(
+        app,
+        R.mergeFolder(src.id),
+        ownerCookie,
+        {
+          method: "POST",
+          body: {
+            targetFolderId: dst.id,
+            confirmToken: preview.confirmToken,
+          },
+        },
+        ON,
+      );
+      expect(staleCommit.status).toBe(409);
+      const body = (await staleCommit.json()) as {
+        error?: { code?: string };
+      };
+      expect(body.error?.code).toBe("preview_stale");
+
+      // Source folder was NOT trashed and descendant page stayed under child.
+      const srcStillLive = await api(
+        app,
+        R.folder(src.id),
+        ownerCookie,
+        {},
+        ON,
+      );
+      expect(srcStillLive.status).toBe(200);
+      const childRow = await env.DB.prepare(
+        "select parent_id from folders where id = ?",
+      )
+        .bind(child.id)
+        .first<{ parent_id: string | null }>();
+      expect(childRow?.parent_id).toBe(src.id);
+    });
+
     it("refuses merging sealed folders, cross-space folders, self/descendant cycles, and unauthorized editors", async () => {
       const normal = await makeFolderApi(ownerCookie, { name: `Norm-${tag}` });
       const sub = await makeFolderApi(ownerCookie, {

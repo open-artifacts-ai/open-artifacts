@@ -1,5 +1,6 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import type {
   LatestActivity,
   StoredActor,
@@ -135,17 +136,26 @@ export async function reserveAskAnswerLock(
     commentId: string;
     by: StoredActor;
     optionId: string;
+    ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
     rate: string;
     canDecide: boolean;
     requireUnedited: boolean;
   },
   beforeCommit: () => Promise<void>,
 ): Promise<string> {
-  const { lockId } = await storeCall(() =>
+  const { lockId, expiresAt } = await storeCall(() =>
     runtimeStub(env, artifactId).commentsAnswerReserve(a),
   );
   let committed = false;
   try {
+    if (Date.now() >= expiresAt) {
+      throw new ApiError(
+        "conflict",
+        "This confirmation lock expired before commit.",
+      );
+    }
     await beforeCommit();
     committed = true;
     return lockId;

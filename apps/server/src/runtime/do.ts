@@ -66,6 +66,7 @@ import {
   type ThumbResult,
 } from "../services/thumbs.js";
 import {
+  ANSWER_LOCK_TTL_MS,
   acquireAnswerLock,
   addHeld,
   addParticipants,
@@ -90,6 +91,7 @@ import {
   heldOf,
   heldScan,
   heldTargets,
+  holdsAnswerLock,
   type ImportThread,
   importThreads,
   insertComment,
@@ -2800,10 +2802,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     by: StoredActor;
     optionId: string;
+    ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
     rate: string;
     canDecide: boolean;
     requireUnedited: boolean;
-  }): { lockId: string; editedAt: string | null } {
+  }): { lockId: string; editedAt: string | null; expiresAt: number } {
     this.ensureSchema();
     return this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2818,27 +2823,45 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (r.ask.withdrawn) fail("withdrawn", "This ask was withdrawn");
       if (r.ask.shape === "signoff")
         fail("bad_request", "Signoff asks do not support server actions");
-      if (!r.ask.options.some((o) => o.id === a.optionId))
+      // Mirror every answer-shape constraint enforced by `commentsAnswer` so
+      // invalid payloads fail BEFORE any external D1 action commits.
+      if (a.reason) fail("bad_request", "Only Not yet takes a reason");
+      if (
+        a.ownWords !== undefined ||
+        a.addToAnswer !== undefined ||
+        !r.ask.options.some((o) => o.id === a.optionId)
+      )
         fail("bad_request", "Unknown option");
       if (!a.canDecide)
         fail(
           "not_decider",
           "You can no longer decide this: you cannot edit the page",
         );
+      if (a.by.kind !== "user" || a.by.typed !== true || a.by.agent)
+        fail(
+          "conflict",
+          "The original move confirmation card requires your direct approval.",
+        );
       if (a.requireUnedited && r.editedAt !== null)
         fail(
           "conflict",
           "The original move confirmation card requires your direct approval.",
         );
+      const now = this.now();
       const lockId = acquireAnswerLock(
         this.sql,
         a.threadId,
         a.commentId,
-        this.now(),
+        now,
+        ANSWER_LOCK_TTL_MS,
       );
       if (!lockId)
         fail("conflict", "This confirmation is already in progress.");
-      return { lockId, editedAt: r.editedAt };
+      return {
+        lockId,
+        editedAt: r.editedAt,
+        expiresAt: now + ANSWER_LOCK_TTL_MS,
+      };
     });
   }
 
@@ -2886,8 +2909,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }> {
     const out = await this.wordMutation(() => {
       if (!a.counted) this.countComment(a.rate, false);
-      if (isAnswerLocked(this.sql, a.commentId, this.now(), a.lockId))
+      if (a.lockId !== undefined) {
+        if (!holdsAnswerLock(this.sql, a.commentId, a.lockId, this.now()))
+          fail(
+            "conflict",
+            "This confirmation lock expired or is no longer held.",
+          );
+      } else if (isAnswerLocked(this.sql, a.commentId, this.now())) {
         fail("conflict", "This confirmation is already in progress.");
+      }
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
       if (a.expectedEditedAt !== undefined && r.editedAt !== a.expectedEditedAt)

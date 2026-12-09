@@ -2000,13 +2000,16 @@ export function askRow(
   };
 }
 
+/** Default TTL for a durable confirmation reservation lock (5 minutes — exceeds Worker/D1 execution window; released in `finally` on normal exit). */
+export const ANSWER_LOCK_TTL_MS = 5 * 60_000;
+
 /** Acquires a durable exclusive confirmation lock on an ask comment, or returns null if already locked. */
 export function acquireAnswerLock(
   sql: SqlStorage,
   threadId: string,
   commentId: string,
   nowMs: number,
-  ttlMs = 30_000,
+  ttlMs = ANSWER_LOCK_TTL_MS,
 ): string | null {
   sql.exec(
     "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
@@ -2042,6 +2045,27 @@ export function releaseAnswerLock(
     commentId,
     lockId,
   );
+}
+
+/** Whether `lockId` still holds an unexpired confirmation lock on `commentId`. */
+export function holdsAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  lockId: string,
+  nowMs: number,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  return row?.lock_id === lockId;
 }
 
 /** Whether `commentId` has an active confirmation lock (excluding `exceptLockId`). */

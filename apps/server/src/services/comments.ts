@@ -4048,7 +4048,12 @@ export async function answerAsk(
   let lockId: string | undefined;
   let expectedEditedAt: string | null | undefined;
   if (beforeCommit) {
-    if (ownWords !== undefined || !ask.options.some((o) => o.id === optionId))
+    const addToAnswer = typeof pick === "string" ? undefined : pick.addToAnswer;
+    if (
+      ownWords !== undefined ||
+      addToAnswer !== undefined ||
+      !ask.options.some((o) => o.id === optionId)
+    )
       throw new ApiError("bad_request", "Unknown option");
     if (who.kind !== "user" || who.typed !== true || who.agent)
       throw new ApiError(
@@ -4063,6 +4068,9 @@ export async function answerAsk(
         commentId,
         by: actorOf(who),
         optionId,
+        ...(ownWords !== undefined ? { ownWords } : {}),
+        ...(addToAnswer !== undefined ? { addToAnswer } : {}),
+        ...(reason ? { reason } : {}),
         rate: rateKeyOf(who),
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,

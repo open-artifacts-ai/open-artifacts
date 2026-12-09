@@ -187,7 +187,6 @@ export {
   type FolderMoveAction,
   type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
-  folderLocationLabel,
   markFolderMoveConfirmStatus,
   type ResolvedAccessChanges,
   readActorMovePreviews,

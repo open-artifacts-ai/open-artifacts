@@ -64,6 +64,7 @@ export type MovePreviewSnapshot = {
   sourcePath: string;
   destId: string | null;
   destPath: string;
+  rootLabel: string | null;
 };
 
 export type MoveOpts = {
@@ -167,6 +168,33 @@ async function folderPathFingerprint(
     .bind(...f.params)
     .first<{ fp: string }>();
   return row?.fp ?? "";
+}
+
+/**
+ * Reads the top-level space label and shared space name bound into `ConfirmOp`
+ * when either side of a move is the space root (`null`). Keeping the space
+ * name inside the signed snapshot (and re-checking it in `casCond`) ensures a
+ * concurrent space rename invalidates the preview instead of diverging from
+ * the displayed breadcrumb.
+ */
+async function spaceRootSnapshot(
+  env: Env,
+  spaceId: string,
+  personal: boolean,
+  needsRoot: boolean,
+): Promise<{ rootSpaceName: string; rootLabel: string | null }> {
+  if (!needsRoot) return { rootSpaceName: "", rootLabel: null };
+  if (personal) {
+    return { rootSpaceName: "", rootLabel: "My Artifacts (top level)" };
+  }
+  // page-read-ok: shared space name snapshot for an already-authorized mover
+  const sp = await env.DB.prepare(
+    "select name from spaces where id = ? and kind = 'shared' and deleted_at is null",
+  )
+    .bind(spaceId)
+    .first<{ name: string }>();
+  if (!sp) throw notFound();
+  return { rootSpaceName: sp.name, rootLabel: `${sp.name} (top level)` };
 }
 
 /**
@@ -317,10 +345,13 @@ export async function moveFolder(
   if (size.overBound) throw folderTooLarge();
 
   const now = Date.now();
-  const [sourcePath, destPath] = await Promise.all([
-    folderPathFingerprint(env, folder.spaceId, folder.parentId),
-    folderPathFingerprint(env, folder.spaceId, destId),
-  ]);
+  const needsRoot = folder.parentId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName, rootLabel }] =
+    await Promise.all([
+      folderPathFingerprint(env, folder.spaceId, folder.parentId),
+      folderPathFingerprint(env, folder.spaceId, destId),
+      spaceRootSnapshot(env, folder.spaceId, access.personal, needsRoot),
+    ]);
   const sizeTarget = { folderId: folder.id, spaceId: folder.spaceId };
   const op: ConfirmOp = {
     action: "folder.move",
@@ -331,6 +362,7 @@ export async function moveFolder(
     itemName: folder.name,
     sourcePath,
     destPath,
+    rootSpaceName,
   };
   const effectFrag = folderMoveEffectSql({
     env,
@@ -351,6 +383,7 @@ export async function moveFolder(
       sourcePath,
       destId,
       destPath,
+      rootLabel,
     });
     return storePreviewAndSign(env, op, effectFrag, now, sizeTarget);
   }
@@ -365,6 +398,10 @@ export async function moveFolder(
   );
 
   const right = moveRightFrag(env, who, user.id, folder.spaceId);
+  const rootSpaceCond =
+    !access.personal && needsRoot
+      ? q`exists (select 1 from spaces sp where sp.id = ${folder.spaceId} and sp.kind = 'shared' and sp.deleted_at is null and sp.name = ${rootSpaceName})`
+      : rawFrag("1 = 1");
   const sourcePathCond =
     folder.parentId === null
       ? rawFrag("1 = 1")
@@ -373,10 +410,10 @@ export async function moveFolder(
     destId === null
       ? q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
           and name = ${folder.name} and updated_at = ${folder.updatedAt}
-          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${right}`
+          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${rootSpaceCond} and ${right}`
       : q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
           and name = ${folder.name} and updated_at = ${folder.updatedAt}
-          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${right}
+          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${rootSpaceCond} and ${right}
           and exists (select 1 from folders p where p.id = ${destId} and p.space_id = ${folder.spaceId} and p.deleted_at is null and p.kind = 'normal')
           and ${folderPathFingerprintFrag(destId, folder.spaceId)} = ${destPath}
           and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${destId} and cyc.ancestor_id = ${folder.id})
@@ -570,10 +607,13 @@ export async function moveArtifactFolder(
 
   const now = Date.now();
   const oldFolderId = artifact.folderId ?? null;
-  const [sourcePath, destPath] = await Promise.all([
-    folderPathFingerprint(env, spaceId, oldFolderId),
-    folderPathFingerprint(env, spaceId, destId),
-  ]);
+  const needsRoot = oldFolderId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName, rootLabel }] =
+    await Promise.all([
+      folderPathFingerprint(env, spaceId, oldFolderId),
+      folderPathFingerprint(env, spaceId, destId),
+      spaceRootSnapshot(env, spaceId, access.personal, needsRoot),
+    ]);
   const op: ConfirmOp = {
     action: "artifact.move_folder",
     actorId: user.id,
@@ -584,6 +624,7 @@ export async function moveArtifactFolder(
     itemTitle: artifact.title,
     sourcePath,
     destPath,
+    rootSpaceName,
   };
   const effectFrag = artifactMoveEffectSql({
     env,
@@ -604,6 +645,7 @@ export async function moveArtifactFolder(
       sourcePath,
       destId,
       destPath,
+      rootLabel,
     });
     return storePreviewAndSign(env, op, effectFrag, now);
   }
@@ -618,6 +660,10 @@ export async function moveArtifactFolder(
   );
 
   const right = moveRightFrag(env, who, user.id, spaceId);
+  const rootSpaceCond =
+    !access.personal && needsRoot
+      ? q`exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null and sp.name = ${rootSpaceName})`
+      : rawFrag("1 = 1");
   const sourcePathCond =
     oldFolderId === null
       ? rawFrag("1 = 1")
@@ -629,12 +675,14 @@ export async function moveArtifactFolder(
           and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
           and ${sourcePathCond}
+          and ${rootSpaceCond}
           and ${right}`
       : q`id = ${artifactId} and space_id = ${spaceId} and deleted_at is null
           and folder_id is ${oldFolderId}
           and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
           and ${sourcePathCond}
+          and ${rootSpaceCond}
           and exists (select 1 from folders df where df.id = ${destId} and df.space_id = ${spaceId} and df.deleted_at is null and df.kind = 'normal')
           and ${folderPathFingerprintFrag(destId, spaceId)} = ${destPath}
           and ${right}`;
@@ -771,9 +819,11 @@ export async function verifyMovePreviewFresh(
       if (destFolder.deletedAt !== null) throw parentInTrash();
     }
     const oldFolderId = artifact.folderId ?? null;
-    const [sourcePath, destPath] = await Promise.all([
+    const needsRoot = oldFolderId === null || destId === null;
+    const [sourcePath, destPath, { rootSpaceName }] = await Promise.all([
       folderPathFingerprint(env, spaceId, oldFolderId),
       folderPathFingerprint(env, spaceId, destId),
+      spaceRootSnapshot(env, spaceId, access.personal, needsRoot),
     ]);
     const op: ConfirmOp = {
       action: "artifact.move_folder",
@@ -785,6 +835,7 @@ export async function verifyMovePreviewFresh(
       itemTitle: artifact.title,
       sourcePath,
       destPath,
+      rootSpaceName,
     };
     const { tokenId, opHash } = await verifyConfirmToken(
       env,
@@ -868,9 +919,11 @@ export async function verifyMovePreviewFresh(
   const size = await countSubtreeSize(env, folder.id, folder.spaceId);
   if (size.overBound) throw folderTooLarge();
 
-  const [sourcePath, destPath] = await Promise.all([
+  const needsRoot = folder.parentId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName }] = await Promise.all([
     folderPathFingerprint(env, folder.spaceId, folder.parentId),
     folderPathFingerprint(env, folder.spaceId, destId),
+    spaceRootSnapshot(env, folder.spaceId, access.personal, needsRoot),
   ]);
   const op: ConfirmOp = {
     action: "folder.move",
@@ -881,6 +934,7 @@ export async function verifyMovePreviewFresh(
     itemName: folder.name,
     sourcePath,
     destPath,
+    rootSpaceName,
   };
   const { tokenId, opHash } = await verifyConfirmToken(
     env,
