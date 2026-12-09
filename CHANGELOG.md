@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.386.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.385.0...v0.386.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add Searchable Inbox UI behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3A) ([#4162](https://github.com/open-artifacts-ai/open-artifacts/issues/4162)) ([05f0628](https://github.com/open-artifacts-ai/open-artifacts/commit/05f06281ef6371ba4ba305100de1438e76682dc2))
+
 ## [0.385.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.384.0...v0.385.0) (2026-12-09)
 
 
