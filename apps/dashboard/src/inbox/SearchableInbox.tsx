@@ -921,6 +921,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           if (
             action !== "read" &&
             res.updated > 0 &&
+            res.skipped === 0 &&
             focusedRowIdRef.current !== null &&
             targetIds.includes(focusedRowIdRef.current)
           ) {
@@ -1148,7 +1149,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     if (e.key === "Enter") {
       e.preventDefault();
       setAcOpen(false);
-      setActiveFilterId(null);
+      if (
+        parseInboxQuery(draftQ).canonical !== parseInboxQuery(state.q).canonical
+      ) {
+        setActiveFilterId(null);
+      }
       commitState({ q: draftQ, page: 1 });
     }
   };

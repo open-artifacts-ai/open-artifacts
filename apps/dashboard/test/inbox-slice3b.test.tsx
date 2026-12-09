@@ -253,7 +253,11 @@ function setupMock(opts?: {
     details?: unknown;
   };
   failBulk?: boolean;
-  bulkResult?: (payload: InboxBulkBody) => { updated: number; skipped: number };
+  bulkResult?: (payload: InboxBulkBody) => {
+    updated: number;
+    skipped: number;
+    removeIds?: string[];
+  };
   paginate?: boolean;
   delaySearch?: (url: URL) => Promise<void> | undefined;
   delayFiltersGet?: () => Promise<void> | undefined;
@@ -412,6 +416,10 @@ function setupMock(opts?: {
       }
       if (opts?.bulkResult) {
         const res = opts.bulkResult(payload);
+        if (res.removeIds?.length) {
+          const drop = new Set(res.removeIds);
+          items = items.filter((i) => !drop.has(i.id));
+        }
         return HttpResponse.json({
           ok: true,
           action: payload.action,
@@ -1206,5 +1214,143 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
         "Updated 1 item; 1 skipped.",
       );
     });
+  });
+
+  it("keeps focusedRowId intact on partial bulk success ({ updated: 1, skipped: 1 }) when the focused row remains visible", async () => {
+    setupMock({
+      bulkResult: () => ({
+        updated: 1,
+        skipped: 1,
+        removeIds: ["ask:c_live_1"],
+      }),
+    });
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+
+    // Move keyboard focus to the second row (ask:c_live_2).
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "j" });
+    const row2 = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_2"]',
+    );
+    expect(row2).toHaveAttribute("data-focused", "true");
+
+    // Select both live rows and mark Done; ask:c_live_1 is removed while focused ask:c_live_2 is skipped.
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_1"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_2"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Updated 1 item; 1 skipped.",
+      );
+      expect(
+        screen.queryByText("Approve production deploy for v0.42.1?"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Focused row ask:c_live_2 remained visible after partial bulk success, so keyboard focus stays intact.
+    const row2After = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_2"]',
+    );
+    expect(row2After).not.toBeNull();
+    expect(row2After).toHaveAttribute("data-focused", "true");
+  });
+
+  it("preserves activeFilterId when submitting an unchanged search query so mobile Rename/Delete still targets the selected filter", async () => {
+    const equivalentFilters: InboxSavedFilter[] = [
+      {
+        id: "flt_first",
+        name: "First asks",
+        query: "type:ask",
+        position: 0,
+        createdAt: "2026-12-08T10:00:00.000Z",
+        updatedAt: "2026-12-08T10:00:00.000Z",
+      },
+      {
+        id: "flt_second",
+        name: "Second asks",
+        query: "type:ask ",
+        position: 1,
+        createdAt: "2026-12-08T11:00:00.000Z",
+        updatedAt: "2026-12-08T11:00:00.000Z",
+      },
+    ];
+    const { filterRequests } = setupMock({
+      initialFilters: equivalentFilters,
+    });
+    mount("/inbox");
+
+    const mobSecondBtn = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-inbox-mob-saved="flt_second"]',
+      ) as HTMLButtonElement | null;
+      expect(el).not.toBeNull();
+      return el as HTMLButtonElement;
+    });
+    const mobFirstBtn = document.querySelector(
+      '[data-inbox-mob-saved="flt_first"]',
+    ) as HTMLButtonElement;
+
+    // Select the second equivalent-query saved filter.
+    fireEvent.click(mobSecondBtn);
+    await waitFor(() => {
+      expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Focus the search input, dismiss autocomplete, and press Enter without changing the query.
+    const searchInput = screen.getByRole("combobox", {
+      name: "Search inbox query",
+    });
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+
+    // Second filter must remain active and mobile Rename/Delete must still target flt_second.
+    expect(mobSecondBtn).toHaveAttribute("aria-pressed", "true");
+    expect(mobFirstBtn).toHaveAttribute("aria-pressed", "false");
+
+    const mobBar = document.querySelector(
+      '[data-inbox-mob-saved-bar="flt_second"]',
+    ) as HTMLElement;
+    expect(mobBar).not.toBeNull();
+    expect(mobBar).toHaveTextContent("Second asks");
+
+    fireEvent.click(within(mobBar).getByRole("button", { name: "Rename" }));
+    const nameInput = screen.getByLabelText("Saved filter name");
+    expect(nameInput).toHaveValue("Second asks");
+    fireEvent.change(nameInput, { target: { value: "Second asks kept" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(mobSecondBtn).toHaveTextContent("Second asks kept");
+    });
+    const patchCall = filterRequests.find((r) => r.method === "PATCH");
+    expect(patchCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
+
+    fireEvent.click(within(mobBar).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(mobBar).getByRole("button", { name: "Confirm delete" }),
+    );
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-inbox-mob-saved="flt_second"]'),
+      ).toBeNull();
+    });
+    const deleteCall = filterRequests.find((r) => r.method === "DELETE");
+    expect(deleteCall?.path).toBe("/api/v1/me/inbox/filters/flt_second");
+    expect(
+      document.querySelector('[data-inbox-mob-saved="flt_first"]'),
+    ).not.toBeNull();
   });
 });
