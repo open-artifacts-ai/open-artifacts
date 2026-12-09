@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.394.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.393.0...v0.394.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** real-time multi-editor sync room & live presence behind artifacts.inline_edit ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 3) ([#4178](https://github.com/open-artifacts-ai/open-artifacts/issues/4178)) ([a0cfbfc](https://github.com/open-artifacts-ai/open-artifacts/commit/a0cfbfcd496ed3d6889dfcb3e573003ca43fb504))
+
 ## [0.393.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.392.1...v0.393.0) (2026-12-09)
 
 
