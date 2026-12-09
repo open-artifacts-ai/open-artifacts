@@ -14,6 +14,7 @@ import {
   formatSmartChipDate,
   isAllowedArtifactId,
   isAllowedIsoDate,
+  markdownToDoc,
   validateCommenterDocChange,
   yXmlFragmentToDoc,
 } from "../src/index.ts";
@@ -144,6 +145,51 @@ describe("smartChip schema, Yjs round-trip, and Markdown/JSON export (#4142 Slic
     expect(docToMarkdown(doc)).toBe(
       "@Claude Review see [\\[Draft\\] Q3 Spec](/a/art_123)\n",
     );
+  });
+
+  it("escapes Markdown metacharacters in agent, person, and artifact chip labels so reparsing produces no markup", () => {
+    const doc = docFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "smartChip",
+              attrs: { kind: "agent", label: "Team *North* `v2`" },
+            },
+            { type: "text", text: " and " },
+            {
+              type: "smartChip",
+              attrs: { kind: "person", label: "Alex _South_ ~~old~~ <ops>" },
+            },
+            { type: "text", text: " on " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "artifact",
+                label: "[Spec] *Final* _v1_",
+                artifactId: "art_esc_1",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const md = docToMarkdown(doc);
+    expect(md).toBe(
+      "@Team \\*North\\* \\`v2\\` and @Alex \\_South\\_ \\~\\~old\\~\\~ \\<ops\\> on [\\[Spec\\] \\*Final\\* \\_v1\\_](/a/art_esc_1)\n",
+    );
+    // Reparsing must not create italic, code, strike, or HTML artifacts.
+    const reparsed = markdownToDoc(md).doc;
+    let hasFormattingMark = false;
+    reparsed.descendants((node) => {
+      if (node.isText && node.marks.length > 0) hasFormattingMark = true;
+    });
+    expect(hasFormattingMark).toBe(false);
+    expect(reparsed.textContent).toContain("@Team *North* `v2`");
+    expect(reparsed.textContent).toContain("@Alex _South_ ~~old~~ <ops>");
+    expect(reparsed.textContent).toContain("[Spec] *Final* _v1_");
   });
 
   it("validates artifactId, ISO date, and chip kind strictly", () => {

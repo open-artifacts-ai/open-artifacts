@@ -735,4 +735,241 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       expect(latest.some((s) => s.kind === "insert")).toBe(true);
     });
   });
+
+  it("rejects invalid pasted span[data-smart-chip] attributes and ignores chip HTML paste when flag is OFF", async () => {
+    mockApis();
+
+    // 1. Flag ON: invalid chip attributes (bad kind, bad date, unsafe artifactId) are rejected.
+    const on = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      initialDoc: {
+        type: "doc",
+        content: [{ type: "paragraph" }],
+      },
+    });
+    const onEditor = getPmView(on.container);
+    act(() => {
+      onEditor.commands.setContent(
+        '<p><span data-smart-chip data-chip-kind="bogus" data-chip-label="Bad">@Bad</span> ' +
+          '<span data-smart-chip data-chip-kind="date" data-chip-date="not-a-date" data-chip-label="BadDate">BadDate</span> ' +
+          '<span data-smart-chip data-chip-kind="artifact" data-artifact-id="../evil" data-chip-label="Evil">Evil</span></p>',
+      );
+    });
+    let chipCount = 0;
+    onEditor.state.doc.descendants((n) => {
+      if (n.type.name === "smartChip") chipCount++;
+    });
+    expect(chipCount).toBe(0);
+    expect(onEditor.state.doc.textContent).toContain("@Bad");
+    expect(onEditor.state.doc.textContent).toContain("BadDate");
+    expect(onEditor.state.doc.textContent).toContain("Evil");
+
+    // Valid chip HTML is accepted and strips forged suggestion attributes.
+    act(() => {
+      onEditor.commands.setContent(
+        '<p><span data-smart-chip data-chip-kind="date" data-chip-date="2026-12-09" data-chip-label="Dec 9, 2026" data-suggestion-type="delete" data-suggestion-id="forged_1" data-author-id="victim">Dec 9, 2026</span></p>',
+      );
+    });
+    let parsedChipAttrs: Record<string, unknown> | null = null;
+    onEditor.state.doc.descendants((n) => {
+      if (n.type.name === "smartChip") parsedChipAttrs = { ...n.attrs };
+    });
+    expect(parsedChipAttrs).toMatchObject({
+      kind: "date",
+      date: "2026-12-09",
+      suggestionType: null,
+      suggestionId: null,
+      authorId: null,
+    });
+    on.unmount();
+
+    // 2. Flag OFF: pasting even a valid span[data-smart-chip] does NOT insert a smartChip node.
+    const off = renderEditor({
+      suggestingEnabled: false,
+      canEdit: true,
+      initialDoc: {
+        type: "doc",
+        content: [{ type: "paragraph" }],
+      },
+    });
+    const offEditor = getPmView(off.container);
+    act(() => {
+      offEditor.commands.setContent(
+        '<p><span data-smart-chip data-chip-kind="agent" data-chip-label="Product" data-agent-key="role:product">@Product</span></p>',
+      );
+    });
+    let offChipCount = 0;
+    offEditor.state.doc.descendants((n) => {
+      if (n.type.name === "smartChip") offChipCount++;
+    });
+    expect(offChipCount).toBe(0);
+    expect(offEditor.state.doc.textContent).toContain("@Product");
+    off.unmount();
+  });
+
+  it("hides Ping when canMention is false or when DocRoom grants read-only role despite canComment=true", async () => {
+    const commentPosts: Array<{ path: string; body: unknown }> = [];
+    mockApis({ commentPosts });
+
+    const chipDoc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "agent",
+                label: "Product",
+                agentKey: "role:product",
+                product: "Antigravity",
+              },
+            },
+            { type: "text", text: " " },
+            {
+              type: "smartChip",
+              attrs: {
+                kind: "person",
+                label: "Sam Rivera",
+                personId: "usr_sam",
+                handle: "sam",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    // 1. canComment=true, canMention=false -> Ping button is hidden for agent chip.
+    const noMention = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canComment: true,
+      canMention: false,
+      role: "edit",
+      initialDoc: chipDoc,
+    });
+    const agentChipNoMention = await waitFor(() => {
+      const el = noMention.container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      if (!el) throw new Error("Expected agent chip");
+      return el;
+    });
+    fireEvent.click(agentChipNoMention);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-chip-popover="agent"]'),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector("[data-chip-ping]")).toBeNull();
+    noMention.unmount();
+
+    // 2. Page-level canComment=true & canMention=true, but DocRoom role="read" -> Ping is hidden.
+    const roomReadOnly = renderEditor({
+      suggestingEnabled: true,
+      canEdit: false,
+      canComment: true,
+      canMention: true,
+      role: "read",
+      initialDoc: chipDoc,
+    });
+    const agentChipReadOnly = await waitFor(() => {
+      const el = roomReadOnly.container.querySelector<HTMLButtonElement>(
+        '[data-chip-kind="agent"]',
+      );
+      if (!el) throw new Error("Expected agent chip");
+      return el;
+    });
+    fireEvent.click(agentChipReadOnly);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-chip-popover="agent"]'),
+      ).not.toBeNull();
+    });
+    expect(document.querySelector("[data-chip-ping]")).toBeNull();
+    expect(commentPosts).toHaveLength(0);
+    roomReadOnly.unmount();
+  });
+
+  it("keeps highlighted Today's date stable when async artifacts arrive above it", async () => {
+    let resolveArtifacts: ((val: unknown) => void) | null = null;
+    mockApis({
+      artifactsImpl: () =>
+        new Promise((res) => {
+          resolveArtifacts = res;
+        }),
+    });
+
+    const { container } = renderEditor({
+      suggestingEnabled: true,
+      canEdit: true,
+      canMention: false,
+      initialDoc: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Due " }] },
+        ],
+      },
+    });
+    const editor = getPmView(container);
+
+    act(() => {
+      editor.commands.focus("end");
+      simulateTypeText(editor, "@");
+    });
+
+    // Dates render immediately while artifacts are pending; navigate to Today's date
+    // (ArrowDown -> Tomorrow, ArrowUp -> Today) so activeKey locks onto "date:today".
+    const todayOpt = await screen.findByRole("option", {
+      name: /Today's date/,
+    });
+    act(() => {
+      simulateKey(editor, "ArrowDown");
+      simulateKey(editor, "ArrowUp");
+    });
+    expect(todayOpt.getAttribute("aria-selected")).toBe("true");
+
+    // Async artifacts arrive ABOVE Dates in the list.
+    await waitFor(() => {
+      expect(resolveArtifacts).not.toBeNull();
+    });
+    await act(async () => {
+      resolveArtifacts?.({
+        items: MOCK_ARTIFACTS,
+        nextCursor: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("option", { name: /Legal E-Signing: M3 Spec/ }),
+      ).toBeTruthy();
+    });
+
+    // Today's date MUST still be selected, not shifted to an artifact!
+    expect(
+      screen
+        .getByRole("option", { name: /Today's date/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("option", { name: /Legal E-Signing: M3 Spec/ })
+        .getAttribute("aria-selected"),
+    ).toBe("false");
+
+    // Pressing Enter inserts Today's date, not the newly arrived artifact.
+    act(() => {
+      simulateKey(editor, "Enter");
+    });
+    const todayIso = localIsoDate(0);
+    await waitFor(() => {
+      const dateChip = container.querySelector('[data-chip-kind="date"]');
+      expect(dateChip?.getAttribute("data-chip-date")).toBe(todayIso);
+    });
+    expect(container.querySelector('[data-chip-kind="artifact"]')).toBeNull();
+  });
 });

@@ -229,7 +229,7 @@ export function DocMentionMenu({
 }: DocMentionMenuProps) {
   const [trigger, setTrigger] = useState<MentionTriggerMatch | null>(null);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [customDate, setCustomDate] = useState(() => localIsoDate(0));
   const [coords, setCoords] = useState<{
@@ -301,16 +301,16 @@ export function DocMentionMenu({
   useEffect(() => {
     if (!open) {
       setDatePickerOpen(false);
-      setActiveIndex(0);
+      setActiveKey(null);
       return;
     }
     return trackViewportVar();
   }, [open]);
 
-  // Reset active highlight to 0 whenever the typed query changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset selection index on query change
+  // Reset active highlight whenever the typed query changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset selection key on query change
   useEffect(() => {
-    setActiveIndex(0);
+    setActiveKey(null);
   }, [typed]);
 
   // Data source 1: Agents (synchronous filter over live oa-bus artifact agents).
@@ -430,8 +430,14 @@ export function DocMentionMenu({
     typed,
   ]);
 
-  const clampedActive =
-    options.length > 0 ? Math.min(activeIndex, options.length - 1) : -1;
+  const activeIdx = useMemo(() => {
+    if (options.length === 0) return -1;
+    if (activeKey !== null) {
+      const idx = options.findIndex((o) => o.id === activeKey);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [options, activeKey]);
 
   // Guard against debounce races on non-empty queries while async search is pending.
   const asyncPending =
@@ -522,27 +528,48 @@ export function DocMentionMenu({
         if (options.length === 0) return false;
         event.preventDefault();
         event.stopPropagation();
-        setActiveIndex((cur) => (cur + 1) % options.length);
+        setActiveKey((curKey) => {
+          const curIdx =
+            curKey !== null
+              ? Math.max(
+                  0,
+                  options.findIndex((o) => o.id === curKey),
+                )
+              : 0;
+          return options[(curIdx + 1) % options.length]?.id ?? null;
+        });
         return true;
       }
       if (event.key === "ArrowUp") {
         if (options.length === 0) return false;
         event.preventDefault();
         event.stopPropagation();
-        setActiveIndex((cur) => (cur - 1 + options.length) % options.length);
+        setActiveKey((curKey) => {
+          const curIdx =
+            curKey !== null
+              ? Math.max(
+                  0,
+                  options.findIndex((o) => o.id === curKey),
+                )
+              : 0;
+          return (
+            options[(curIdx - 1 + options.length) % options.length]?.id ?? null
+          );
+        });
         return true;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
         event.stopPropagation();
         // Debounce race guard: never insert a stale or missing item while async search is pending.
-        if (clampedActive < 0 || !options[clampedActive]) {
+        const selectedOpt = activeIdx >= 0 ? options[activeIdx] : undefined;
+        if (!selectedOpt) {
           return true;
         }
-        if (asyncPending && options[clampedActive].group === "artifacts") {
+        if (asyncPending && selectedOpt.group === "artifacts") {
           return true;
         }
-        selectOption(options[clampedActive]);
+        selectOption(selectedOpt);
         return true;
       }
       if (event.key === "Escape") {
@@ -561,7 +588,7 @@ export function DocMentionMenu({
     open,
     datePickerOpen,
     options,
-    clampedActive,
+    activeIdx,
     asyncPending,
     selectOption,
     editor,
@@ -625,12 +652,12 @@ export function DocMentionMenu({
 
   // Keep active row scrolled into view during ArrowUp/ArrowDown navigation.
   useEffect(() => {
-    if (!open || clampedActive < 0) return;
+    if (!open || activeIdx < 0) return;
     const el = popRef.current?.querySelector<HTMLElement>(
-      `[data-mention-idx="${clampedActive}"]`,
+      `[data-mention-idx="${activeIdx}"]`,
     );
     el?.scrollIntoView({ block: "nearest" });
-  }, [open, clampedActive]);
+  }, [open, activeIdx]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -784,7 +811,7 @@ export function DocMentionMenu({
             <div data-mention-group="agents">
               <div className="oa-mp-group">Agents</div>
               {agentOptions.map(({ opt, idx }) => {
-                const active = idx === clampedActive;
+                const active = idx === activeIdx;
                 const a = opt.agent;
                 const statusText = opt.isLive
                   ? "Live"
@@ -803,7 +830,7 @@ export function DocMentionMenu({
                     className={`oa-mp-item${active ? " active" : ""}`}
                     data-mention-item="agent"
                     data-mention-idx={idx}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseEnter={() => setActiveKey(opt.id)}
                     onClick={() => selectOption(opt)}
                   >
                     <AppMark
@@ -830,7 +857,7 @@ export function DocMentionMenu({
             <div data-mention-group="people">
               <div className="oa-mp-group">People</div>
               {peopleOptions.map(({ opt, idx }) => {
-                const active = idx === clampedActive;
+                const active = idx === activeIdx;
                 const p = opt.person;
                 const sub = p.handle
                   ? `@${p.handle}`
@@ -846,7 +873,7 @@ export function DocMentionMenu({
                     className={`oa-mp-item${active ? " active" : ""}`}
                     data-mention-item="person"
                     data-mention-idx={idx}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseEnter={() => setActiveKey(opt.id)}
                     onClick={() => selectOption(opt)}
                   >
                     <span className="oa-chip-av" aria-hidden="true">
@@ -875,7 +902,7 @@ export function DocMentionMenu({
                 </div>
               ) : (
                 artifactOptions.map(({ opt, idx }) => {
-                  const active = idx === clampedActive;
+                  const active = idx === activeIdx;
                   const art = opt.artifact;
                   const age = relativeTimeShort(art.updatedAt);
                   const sub = age
@@ -890,7 +917,7 @@ export function DocMentionMenu({
                       className={`oa-mp-item${active ? " active" : ""}`}
                       data-mention-item="artifact"
                       data-mention-idx={idx}
-                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseEnter={() => setActiveKey(opt.id)}
                       onClick={() => selectOption(opt)}
                     >
                       {artifactIcon(art.format)}
@@ -909,7 +936,7 @@ export function DocMentionMenu({
             <div data-mention-group="dates">
               <div className="oa-mp-group">Dates</div>
               {dateRowOptions.map(({ opt, idx }) => {
-                const active = idx === clampedActive;
+                const active = idx === activeIdx;
                 return (
                   <button
                     key={opt.id}
@@ -921,7 +948,7 @@ export function DocMentionMenu({
                       opt.dateKind === "picker" ? "date-picker" : "date"
                     }
                     data-mention-idx={idx}
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseEnter={() => setActiveKey(opt.id)}
                     onClick={() => selectOption(opt)}
                   >
                     <Calendar

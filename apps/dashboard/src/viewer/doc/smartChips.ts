@@ -2,6 +2,11 @@ import {
   cleanChipMentionName,
   formatSmartChipDate,
   isAllowedArtifactId,
+  isAllowedChipFormat,
+  isAllowedChipKind,
+  isAllowedChipLabel,
+  isAllowedChipMeta,
+  isAllowedChipToken,
   isAllowedIsoDate,
   SMART_CHIP_NODE,
   type SmartChipAttrs,
@@ -25,6 +30,7 @@ export interface SmartChipContextValue {
   version?: number;
   canComment: boolean;
   canMention: boolean;
+  canPing: boolean;
   directEditing: boolean;
   editable: boolean;
   viewerId: string | null;
@@ -41,6 +47,7 @@ export const SmartChipContext = createContext<SmartChipContextValue>({
   artifactId: "",
   canComment: false,
   canMention: false,
+  canPing: false,
   directEditing: false,
   editable: false,
   viewerId: null,
@@ -52,6 +59,111 @@ export const SmartChipContext = createContext<SmartChipContextValue>({
 export interface SmartChipOptions {
   /** When false (flag OFF), keep schema parity while neutralizing interactive chip UI. */
   renderStyled: boolean;
+}
+
+/**
+ * Strictly validate and sanitize a pasted `span[data-smart-chip]` DOM element
+ * against `@oa/doc-schema` constraints. Returns `false` if any attribute fails
+ * validation so ProseMirror rejects the node and falls back to plain text.
+ * Suggestion attributes are always stripped on paste.
+ */
+export function parseSmartChipElement(el: HTMLElement): SmartChipAttrs | false {
+  const kind = el.getAttribute("data-chip-kind");
+  if (!isAllowedChipKind(kind)) return false;
+
+  const label = el.getAttribute("data-chip-label") ?? "";
+  if (!isAllowedChipLabel(label)) return false;
+
+  const agentKey = el.getAttribute("data-agent-key");
+  if (!isAllowedChipToken(agentKey)) return false;
+  const product = el.getAttribute("data-agent-product");
+  if (!isAllowedChipMeta(product)) return false;
+  const appKind = el.getAttribute("data-agent-app-kind");
+  if (!isAllowedChipMeta(appKind)) return false;
+  const personId = el.getAttribute("data-person-id");
+  if (!isAllowedChipToken(personId)) return false;
+  const handle = el.getAttribute("data-person-handle");
+  if (!isAllowedChipMeta(handle)) return false;
+  const artifactId = el.getAttribute("data-artifact-id");
+  if (!isAllowedArtifactId(artifactId)) return false;
+  const artifactFormat = el.getAttribute("data-artifact-format");
+  if (!isAllowedChipFormat(artifactFormat)) return false;
+  const date = el.getAttribute("data-chip-date");
+  if (!isAllowedIsoDate(date)) return false;
+
+  const trimmedLabel = label.trim();
+  const baseSuggestion = {
+    suggestionType: null,
+    suggestionId: null,
+    authorId: null,
+    authorName: "",
+    authorKind: "user" as const,
+    createdAt: "",
+  };
+
+  if (kind === "agent") {
+    if (!trimmedLabel && !agentKey) return false;
+    return {
+      kind: "agent",
+      label: cleanChipMentionName(trimmedLabel) || agentKey || "Agent",
+      agentKey,
+      product,
+      appKind,
+      personId: null,
+      handle: null,
+      artifactId: null,
+      artifactFormat: null,
+      date: null,
+      ...baseSuggestion,
+    };
+  }
+  if (kind === "person") {
+    if (!trimmedLabel && !handle) return false;
+    return {
+      kind: "person",
+      label: cleanChipMentionName(trimmedLabel) || handle || "Person",
+      agentKey: null,
+      product: null,
+      appKind: null,
+      personId,
+      handle,
+      artifactId: null,
+      artifactFormat: null,
+      date: null,
+      ...baseSuggestion,
+    };
+  }
+  if (kind === "artifact") {
+    if (!artifactId && !trimmedLabel) return false;
+    return {
+      kind: "artifact",
+      label: trimmedLabel || artifactId || "Artifact",
+      agentKey: null,
+      product: null,
+      appKind: null,
+      personId: null,
+      handle: null,
+      artifactId,
+      artifactFormat,
+      date: null,
+      ...baseSuggestion,
+    };
+  }
+  // kind === "date": must have a valid ISO date.
+  if (!date) return false;
+  return {
+    kind: "date",
+    label: trimmedLabel || formatSmartChipDate(date),
+    agentKey: null,
+    product: null,
+    appKind: null,
+    personId: null,
+    handle: null,
+    artifactId: null,
+    artifactFormat: null,
+    date,
+    ...baseSuggestion,
+  };
 }
 
 /** Tiptap inline atom node mirroring @oa/doc-schema's `smartChip` (#4142 Slice 3). */
@@ -70,52 +182,74 @@ export const SmartChip = Node.create<SmartChipOptions>({
     return {
       kind: {
         default: "agent",
-        parseHTML: (el: HTMLElement) =>
-          el.getAttribute("data-chip-kind") ?? "agent",
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? parsed.kind : "agent";
+        },
         renderHTML: (attrs: Record<string, unknown>) => ({
           "data-chip-kind": String(attrs.kind ?? "agent"),
         }),
       },
       label: {
         default: "",
-        parseHTML: (el: HTMLElement) =>
-          el.getAttribute("data-chip-label") ?? "",
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? parsed.label : "";
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.label ? { "data-chip-label": String(attrs.label) } : {},
       },
       agentKey: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-agent-key"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.agentKey ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.agentKey ? { "data-agent-key": String(attrs.agentKey) } : {},
       },
       product: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-agent-product"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.product ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.product ? { "data-agent-product": String(attrs.product) } : {},
       },
       appKind: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-agent-app-kind"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.appKind ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.appKind ? { "data-agent-app-kind": String(attrs.appKind) } : {},
       },
       personId: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-person-id"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.personId ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.personId ? { "data-person-id": String(attrs.personId) } : {},
       },
       handle: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-person-handle"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.handle ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.handle ? { "data-person-handle": String(attrs.handle) } : {},
       },
       artifactId: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-artifact-id"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.artifactId ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.artifactId
             ? { "data-artifact-id": String(attrs.artifactId) }
@@ -123,7 +257,10 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       artifactFormat: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-artifact-format"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.artifactFormat ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.artifactFormat
             ? { "data-artifact-format": String(attrs.artifactFormat) }
@@ -131,13 +268,16 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       date: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-chip-date"),
+        parseHTML: (el: HTMLElement) => {
+          const parsed = parseSmartChipElement(el);
+          return parsed ? (parsed.date ?? null) : null;
+        },
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.date ? { "data-chip-date": String(attrs.date) } : {},
       },
       suggestionType: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-suggestion-type"),
+        parseHTML: () => null,
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.suggestionType
             ? { "data-suggestion-type": String(attrs.suggestionType) }
@@ -145,7 +285,7 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       suggestionId: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-suggestion-id"),
+        parseHTML: () => null,
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.suggestionId
             ? { "data-suggestion-id": String(attrs.suggestionId) }
@@ -153,14 +293,13 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       authorId: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.getAttribute("data-author-id"),
+        parseHTML: () => null,
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.authorId ? { "data-author-id": String(attrs.authorId) } : {},
       },
       authorName: {
         default: "",
-        parseHTML: (el: HTMLElement) =>
-          el.getAttribute("data-author-name") ?? "",
+        parseHTML: () => "",
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.authorName
             ? { "data-author-name": String(attrs.authorName) }
@@ -168,8 +307,7 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       authorKind: {
         default: "user",
-        parseHTML: (el: HTMLElement) =>
-          el.getAttribute("data-author-kind") === "agent" ? "agent" : "user",
+        parseHTML: () => "user",
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.suggestionType
             ? {
@@ -180,8 +318,7 @@ export const SmartChip = Node.create<SmartChipOptions>({
       },
       createdAt: {
         default: "",
-        parseHTML: (el: HTMLElement) =>
-          el.getAttribute("data-created-at") ?? "",
+        parseHTML: () => "",
         renderHTML: (attrs: Record<string, unknown>) =>
           attrs.createdAt ? { "data-created-at": String(attrs.createdAt) } : {},
       },
@@ -189,10 +326,22 @@ export const SmartChip = Node.create<SmartChipOptions>({
   },
 
   parseHTML() {
-    return [{ tag: "span[data-smart-chip]" }];
+    if (!this.options.renderStyled) return [];
+    return [
+      {
+        tag: "span[data-smart-chip]",
+        getAttrs: (node) => {
+          if (!(node instanceof HTMLElement)) return false;
+          return parseSmartChipElement(node);
+        },
+      },
+    ];
   },
 
   renderHTML({ node, HTMLAttributes }) {
+    if (!this.options.renderStyled) {
+      return ["span", {}, smartChipText(node.attrs)];
+    }
     return [
       "span",
       mergeAttributes(

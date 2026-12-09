@@ -492,12 +492,18 @@ function Loaded({
       clearFresh(artifactId);
     } else editor.commands.focus("start");
   }, [editor, editable, status, fresh, artifactId, title]);
+  const roomCanComment =
+    canComment &&
+    snap.ended === null &&
+    (snap.role === "edit" || snap.role === "suggest");
+  const roomCanMention = roomCanComment && canMention && !guest;
   const smartChipCtx = useMemo<SmartChipContextValue>(
     () => ({
       artifactId,
       version,
-      canComment,
-      canMention,
+      canComment: roomCanComment,
+      canMention: roomCanMention,
+      canPing: roomCanMention,
       directEditing,
       editable,
       viewerId,
@@ -511,8 +517,8 @@ function Loaded({
     [
       artifactId,
       version,
-      canComment,
-      canMention,
+      roomCanComment,
+      roomCanMention,
       directEditing,
       editable,
       viewerId,

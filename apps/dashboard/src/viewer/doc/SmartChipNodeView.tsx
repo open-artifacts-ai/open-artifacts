@@ -394,8 +394,9 @@ export function SmartChipNodeView({
   }
 
   // Agent or Person chip: quiet reference + click-to-ping comment popover (Q4).
+  const canPing = ctx.canPing && ctx.canComment && ctx.canMention && !ctx.guest;
   const handlePing = async () => {
-    if (!ctx.canComment || createThread.isPending) return;
+    if (!canPing || createThread.isPending) return;
     setPingError(null);
     const mentionText =
       kind === "person" && handle ? `@${handle}` : `@${cleanName}`;
@@ -510,7 +511,7 @@ export function SmartChipNodeView({
                 {pingError}
               </p>
             )}
-            {ctx.canComment && (
+            {canPing && (
               <button
                 type="button"
                 className="oa-chip-btn oa-chip-btn-accent"
@@ -595,7 +596,7 @@ export function SmartChipNodeView({
               {pingError}
             </p>
           )}
-          {ctx.canComment && (
+          {canPing && (
             <button
               type="button"
               className="oa-chip-btn oa-chip-btn-accent"

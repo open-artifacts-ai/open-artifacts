@@ -46,6 +46,11 @@ export interface MarkdownImport {
 const FOOTNOTE_DEF = /^\[\^[^\]\s]+\]:/;
 const TASK_PREFIX = /^\[([ xX])\](?:[ \t]+|$)/;
 
+/** Escape inline Markdown metacharacters so chip labels never parse as markup. */
+function escapeMarkdownText(text: string): string {
+  return text.replace(/[\\`*_[\]<>~]/g, "\\$&");
+}
+
 function short(text: string): string {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length > 80 ? `${one.slice(0, 79)}…` : one;
@@ -515,14 +520,14 @@ const serializer = new MarkdownSerializer(
           label ||
             (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
         );
-        state.text(`@${name || "Agent"}`, false);
+        state.text(`@${escapeMarkdownText(name || "Agent")}`, false);
         return;
       }
       if (kind === "person") {
         const name = cleanChipMentionName(
           label || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
         );
-        state.text(`@${name || "Person"}`, false);
+        state.text(`@${escapeMarkdownText(name || "Person")}`, false);
         return;
       }
       if (kind === "artifact") {
@@ -531,7 +536,7 @@ const serializer = new MarkdownSerializer(
           (typeof attrs.artifactId === "string"
             ? attrs.artifactId
             : "Artifact");
-        const safeTitle = rawTitle.replace(/[\\[\]]/g, "\\$&");
+        const safeTitle = escapeMarkdownText(rawTitle);
         const artifactId =
           typeof attrs.artifactId === "string" &&
           isAllowedArtifactId(attrs.artifactId)

@@ -277,48 +277,33 @@ function contributorOf(att: Attachment): Contributor {
   return { kind: "person", key: "anon" };
 }
 
-/**
- * Extracts `(suggestionId, authorId)` pairs from Yjs ContentFormat structs in
- * an already-decoded update without loading a Y.Doc (preserves relay-first).
- */
-function extractUpdateSuggestionAuthors(
-  structs: ReturnType<typeof Y.decodeUpdate>["structs"],
-): [string, string][] {
-  const out: [string, string][] = [];
-  for (const st of structs) {
-    if (!(st instanceof Y.Item)) continue;
-    if (!(st.content instanceof Y.ContentFormat)) continue;
-    if (
-      st.content.key !== SUGGESTION_INSERT_MARK &&
-      st.content.key !== SUGGESTION_DELETE_MARK
-    ) {
-      continue;
-    }
-    const val = st.content.value;
-    if (!val || typeof val !== "object") continue;
-    const rec = val as Record<string, unknown>;
-    if (
-      isAllowedSuggestionId(rec.suggestionId) &&
-      isAllowedAuthorId(rec.authorId)
-    ) {
-      out.push([rec.suggestionId, rec.authorId]);
-    }
+/** Reads a single scalar value stored in a Yjs map/attribute item. */
+function readSingleMapValue(content: Y.Item["content"]): unknown {
+  if (
+    (content instanceof Y.ContentAny || content instanceof Y.ContentJSON) &&
+    content.arr.length === 1
+  ) {
+    return content.arr[0];
   }
-  return out;
+  return undefined;
 }
 
 /**
- * Extracts `(suggestionId, authorId)` pairs from all suggestion format items
- * in a loaded Y.Doc (active items first, then any un-GC'd deleted items) so
- * pre-upgrade snapshots seed `suggestion_authors` before any edit or resolve.
+ * Extracts `(suggestionId, authorId)` pairs from Yjs ContentFormat structs and
+ * `smartChip` attribute items in an already-decoded update without loading a
+ * Y.Doc (preserves relay-first). Sets `needsDocScan` when a chip attribute
+ * overwrite lacks parent/pair context in the raw update (e.g. `origin !== null`
+ * overwrites on a previously-resolved chip).
  */
-function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
-  const active: [string, string][] = [];
-  const deleted: [string, string][] = [];
-  for (const structs of doc.store.clients.values()) {
-    for (const st of structs) {
-      if (!(st instanceof Y.Item)) continue;
-      if (!(st.content instanceof Y.ContentFormat)) continue;
+function extractUpdateSuggestionAuthors(
+  structs: ReturnType<typeof Y.decodeUpdate>["structs"],
+): { pairs: [string, string][]; needsDocScan: boolean } {
+  const pairs: [string, string][] = [];
+  const chipAttrsByParent = new Map<string, { sid?: string; aid?: string }>();
+  let needsDocScan = false;
+  for (const st of structs) {
+    if (!(st instanceof Y.Item)) continue;
+    if (st.content instanceof Y.ContentFormat) {
       if (
         st.content.key !== SUGGESTION_INSERT_MARK &&
         st.content.key !== SUGGESTION_DELETE_MARK
@@ -332,7 +317,133 @@ function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
         isAllowedSuggestionId(rec.suggestionId) &&
         isAllowedAuthorId(rec.authorId)
       ) {
-        (st.deleted ? deleted : active).push([rec.suggestionId, rec.authorId]);
+        pairs.push([rec.suggestionId, rec.authorId]);
+      }
+      continue;
+    }
+    if (st.parentSub === "suggestionId" || st.parentSub === "authorId") {
+      const val = readSingleMapValue(st.content);
+      const validSid =
+        st.parentSub === "suggestionId" && isAllowedSuggestionId(val)
+          ? val
+          : null;
+      const validAid =
+        st.parentSub === "authorId" && isAllowedAuthorId(val) ? val : null;
+      if (!validSid && !validAid) continue;
+      const p = st.parent as { client?: unknown; clock?: unknown } | null;
+      if (
+        p &&
+        typeof p === "object" &&
+        typeof p.client === "number" &&
+        typeof p.clock === "number"
+      ) {
+        const key = `${p.client}:${p.clock}`;
+        const cur = chipAttrsByParent.get(key) ?? {};
+        if (validSid) cur.sid = validSid;
+        if (validAid) cur.aid = validAid;
+        chipAttrsByParent.set(key, cur);
+      } else {
+        needsDocScan = true;
+      }
+      continue;
+    }
+    if (st.parentSub === null && st.origin !== null) {
+      const val = readSingleMapValue(st.content);
+      if (
+        typeof val === "string" &&
+        (isAllowedSuggestionId(val) || isAllowedAuthorId(val))
+      ) {
+        needsDocScan = true;
+      }
+    }
+  }
+  for (const entry of chipAttrsByParent.values()) {
+    if (entry.sid && entry.aid) {
+      pairs.push([entry.sid, entry.aid]);
+    } else if (entry.sid || entry.aid) {
+      needsDocScan = true;
+    }
+  }
+  return { pairs, needsDocScan };
+}
+
+/**
+ * Extracts `(suggestionId, authorId)` pairs from all suggestion format items
+ * and `smartChip` element attributes in a loaded Y.Doc (active items first,
+ * then any un-GC'd deleted/overwritten items) so pre-upgrade snapshots and
+ * chip-only suggestions seed `suggestion_authors` before any edit or resolve.
+ */
+function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
+  const active: [string, string][] = [];
+  const deleted: [string, string][] = [];
+  const walkMapChain = (head: Y.Item | undefined): Y.Item[] => {
+    const chain: Y.Item[] = [];
+    let cur: Y.Item | null = head ?? null;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.left;
+    }
+    return chain;
+  };
+  for (const structs of doc.store.clients.values()) {
+    for (const st of structs) {
+      if (!(st instanceof Y.Item)) continue;
+      if (st.content instanceof Y.ContentFormat) {
+        if (
+          st.content.key !== SUGGESTION_INSERT_MARK &&
+          st.content.key !== SUGGESTION_DELETE_MARK
+        ) {
+          continue;
+        }
+        const val = st.content.value;
+        if (!val || typeof val !== "object") continue;
+        const rec = val as Record<string, unknown>;
+        if (
+          isAllowedSuggestionId(rec.suggestionId) &&
+          isAllowedAuthorId(rec.authorId)
+        ) {
+          (st.deleted ? deleted : active).push([
+            rec.suggestionId,
+            rec.authorId,
+          ]);
+        }
+        continue;
+      }
+      if (
+        st.content instanceof Y.ContentType &&
+        st.content.type instanceof Y.XmlElement &&
+        st.content.type.nodeName === SMART_CHIP_NODE
+      ) {
+        const el = st.content.type;
+        const curSid = el.getAttribute("suggestionId");
+        const curAid = el.getAttribute("authorId");
+        if (isAllowedSuggestionId(curSid) && isAllowedAuthorId(curAid)) {
+          (st.deleted ? deleted : active).push([curSid, curAid]);
+        }
+        const sidChain = walkMapChain(el._map.get("suggestionId"));
+        const aidChain = walkMapChain(el._map.get("authorId"));
+        for (const sidItem of sidChain) {
+          const sVal = readSingleMapValue(sidItem.content);
+          if (!isAllowedSuggestionId(sVal)) continue;
+          let bestAid: string | null = null;
+          let bestDist = Number.POSITIVE_INFINITY;
+          for (const aidItem of aidChain) {
+            if (aidItem.id.client !== sidItem.id.client) continue;
+            const aVal = readSingleMapValue(aidItem.content);
+            if (!isAllowedAuthorId(aVal)) continue;
+            const dist = Math.abs(aidItem.id.clock - sidItem.id.clock);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestAid = aVal;
+            }
+          }
+          if (bestAid) {
+            (st.deleted || sidItem.deleted ? deleted : active).push([
+              sVal,
+              bestAid,
+            ]);
+          }
+        }
       }
     }
   }
@@ -1088,7 +1199,9 @@ export class DocRoom extends DurableObject<Env> {
     // and may never mutate committed prose, formatting, block structure, other
     // roots, or another author's marks. Pure editor updates stay zero-doc-load.
     const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
-    const updateSuggestionAuthors = extractUpdateSuggestionAuthors(structs);
+    const extractedSuggestionAuthors = extractUpdateSuggestionAuthors(structs);
+    let updateSuggestionAuthors: [string, string][] =
+      extractedSuggestionAuthors.pairs;
     if (effectiveRole === "suggest") {
       const check = this.validateSuggestUpdate(att, update, decoded);
       if (!check.ok) {
@@ -1100,15 +1213,36 @@ export class DocRoom extends DurableObject<Env> {
         }
         return;
       }
-    } else if (
-      updateSuggestionAuthors.length > 0 &&
-      !this.isSuggestionAuthorsSeeded()
-    ) {
-      // Seed pre-upgrade suggestion ownership from existing stored state before
-      // claiming any suggestion IDs from this update, so an editor relay cannot
-      // claim an existing legacy suggestion ID before lazy seeding runs. Normal
-      // editor updates without suggestion format structs stay zero-doc-load.
-      this.suggestionAuthors({ seedLegacy: true });
+      updateSuggestionAuthors = [
+        ...extractedSuggestionAuthors.pairs,
+        ...check.suggestionAuthors,
+      ];
+    } else {
+      if (
+        (extractedSuggestionAuthors.pairs.length > 0 ||
+          extractedSuggestionAuthors.needsDocScan) &&
+        !this.isSuggestionAuthorsSeeded()
+      ) {
+        // Seed pre-upgrade suggestion ownership from existing stored state before
+        // claiming any suggestion IDs from this update, so an editor relay cannot
+        // claim an existing legacy suggestion ID before lazy seeding runs. Normal
+        // editor updates without suggestion structs stay zero-doc-load.
+        this.suggestionAuthors({ seedLegacy: true });
+      }
+      if (extractedSuggestionAuthors.needsDocScan) {
+        const tmp = this.loadDoc();
+        try {
+          Y.applyUpdate(tmp, update);
+          updateSuggestionAuthors = [
+            ...extractedSuggestionAuthors.pairs,
+            ...extractDocSuggestionAuthors(tmp),
+          ];
+        } catch {
+          // Keep pairs already extracted from raw structs.
+        } finally {
+          tmp.destroy();
+        }
+      }
     }
     // Advance a client's clock only across structs that continue what we
     // hold: a gap or a Skip struct (a merged update with a hole) must not
@@ -1676,7 +1810,9 @@ export class DocRoom extends DurableObject<Env> {
     att: Attachment,
     update: Uint8Array,
     decoded: ReturnType<typeof Y.decodeUpdate>,
-  ): { ok: true } | { ok: false; reason: string } {
+  ):
+    | { ok: true; suggestionAuthors: [string, string][] }
+    | { ok: false; reason: string } {
     let expectedAuthorId: string;
     let expectedAuthorKind: "user" | "agent";
     if (att.actor.startsWith("u:")) {
@@ -1717,13 +1853,11 @@ export class DocRoom extends DurableObject<Env> {
         ) {
           return { ok: false, reason: "disallowed_parent_sub" };
         }
-        if (
-          st.parentSub === "suggestionId" &&
-          st.content instanceof Y.ContentAny &&
-          st.content.arr.length === 1 &&
-          isAllowedSuggestionId(st.content.arr[0])
-        ) {
-          candidateSuggestionIds.push(st.content.arr[0]);
+        if (st.parentSub === "suggestionId") {
+          const val = readSingleMapValue(st.content);
+          if (isAllowedSuggestionId(val)) {
+            candidateSuggestionIds.push(val);
+          }
         }
         continue;
       }
@@ -1738,6 +1872,14 @@ export class DocRoom extends DurableObject<Env> {
         st.content.type.nodeName === SMART_CHIP_NODE
       ) {
         smartChipStructs.push(st);
+      } else if (
+        st.origin !== null &&
+        (st.content instanceof Y.ContentAny ||
+          st.content instanceof Y.ContentJSON)
+      ) {
+        // Overwriting an existing smartChip attribute (e.g. re-suggesting delete
+        // after a prior rejection) omits parent/parentSub in raw decoded structs;
+        // post-integration verification below enforces it belongs to a live smartChip.
       } else if (
         !(
           st.content instanceof Y.ContentString ||
@@ -1864,8 +2006,14 @@ export class DocRoom extends DurableObject<Env> {
         ) {
           const s = structs[i] as Y.Item | Y.GC;
           if (s.id.clock >= stEnd) break;
-          if (s instanceof Y.Item && s.parentSub !== null) {
+          if (
+            s instanceof Y.Item &&
+            (s.parentSub !== null ||
+              s.content instanceof Y.ContentAny ||
+              s.content instanceof Y.ContentJSON)
+          ) {
             const isChipAttr =
+              s.parentSub !== null &&
               s.parent instanceof Y.XmlElement &&
               s.parent.nodeName === SMART_CHIP_NODE &&
               !s.parent._item?.deleted &&
@@ -1949,14 +2097,16 @@ export class DocRoom extends DurableObject<Env> {
         expectedAuthorKind,
       );
       if (!docCheck.ok) return docCheck;
+      const suggestionAuthors: [string, string][] = [];
       for (const s of extractSuggestions(afterPM)) {
         if (s.authorId !== expectedAuthorId) continue;
         const owner = knownAuthors.get(s.suggestionId);
         if (owner !== undefined && owner !== expectedAuthorId) {
           return { ok: false, reason: "suggestion_id_already_owned" };
         }
+        suggestionAuthors.push([s.suggestionId, s.authorId]);
       }
-      return { ok: true };
+      return { ok: true, suggestionAuthors };
     } catch {
       return { ok: false, reason: "unreadable_update" };
     } finally {
