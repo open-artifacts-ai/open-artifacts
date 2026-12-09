@@ -172,6 +172,8 @@ describe("authz-probe", () => {
       "mcp rename_folder",
       "mcp trash_folder",
       "mcp restore_folder",
+      "mcp move_folder",
+      "mcp move_artifact_folder",
       "mcp restore_version",
       "mcp unshare_artifact",
       "mcp set_visibility",

@@ -1,0 +1,413 @@
+import type { ShareRole } from "@oa/shared";
+import type { Env } from "../env.js";
+import { shownEffectiveName } from "../services/users.js";
+import {
+  deleteConfirmEffect,
+  type EffectRow,
+  type EffectVec,
+  effectiveRoleOf,
+  parseConfirmTokenId,
+  ROLE_RANK,
+} from "./confirm-effect.js";
+import { verifyMovePreviewFresh } from "./folder-move.js";
+
+export type AccessChangePersonGain = {
+  email: string;
+  name: string | null;
+  role: ShareRole;
+  pages: number;
+  folders: number;
+};
+
+export type AccessChangePersonRoleShift = {
+  email: string;
+  name: string | null;
+  from: ShareRole;
+  to: ShareRole;
+  pages: number;
+  folders: number;
+};
+
+export type AccessChangePersonLoss = {
+  email: string;
+  name: string | null;
+  pages: number;
+  folders: number;
+};
+
+export type ResolvedAccessChanges = {
+  gained: AccessChangePersonGain[];
+  roleChanges: AccessChangePersonRoleShift[];
+  lost: AccessChangePersonLoss[];
+};
+
+export type FolderMoveAction = "artifact.move_folder" | "folder.move";
+
+export type FolderMoveConfirmRow = {
+  id: string;
+  commentId: string;
+  askArtifactId: string;
+  threadId: string;
+  actorId: string;
+  action: FolderMoveAction;
+  itemId: string;
+  destinationId: string | null;
+  confirmToken: string;
+  status: "pending" | "confirmed" | "cancelled";
+  createdAt: number;
+  expiresAt: number;
+};
+
+const META_PRINCIPAL = "__meta";
+
+/**
+ * Resolves the human-readable people (email, display name, role) who newly
+ * gain, shift, or lose live access under a stored `confirm_effects` preview
+ * token. Must only be called right after Step 1 for the authorized mover.
+ */
+export async function resolveConfirmTokenPeople(
+  env: Env,
+  confirmToken: string,
+): Promise<ResolvedAccessChanges> {
+  const parsed = await parseConfirmTokenId(env, confirmToken);
+  if (!parsed) return { gained: [], roleChanges: [], lost: [] };
+
+  // page-read-ok: already authorized by Step 1 preview computation for this mover
+  const { results } = await env.DB.prepare(
+    `select principal, resource_kind, resource_id, before, after
+     from confirm_effects
+     where token_id = ? and principal <> ? and resource_kind in ('artifact', 'folder')`,
+  )
+    .bind(parsed.tokenId, META_PRINCIPAL)
+    .all<EffectRow>();
+
+  const gainByPrincipal = new Map<
+    string,
+    { role: ShareRole; pages: Set<string>; folders: Set<string> }
+  >();
+  const shiftByKey = new Map<
+    string,
+    {
+      principal: string;
+      from: ShareRole;
+      to: ShareRole;
+      pages: Set<string>;
+      folders: Set<string>;
+    }
+  >();
+  const lossByPrincipal = new Map<
+    string,
+    { pages: Set<string>; folders: Set<string> }
+  >();
+
+  const principals = new Set<string>();
+
+  for (const row of results) {
+    if (row.resource_kind !== "artifact" && row.resource_kind !== "folder")
+      continue;
+    const b = JSON.parse(row.before) as EffectVec;
+    const a = JSON.parse(row.after) as EffectVec;
+    if (b.d === 1) continue;
+
+    const bWord = effectiveRoleOf(b, row.resource_kind);
+    const aWord = effectiveRoleOf(a, row.resource_kind);
+
+    if (bWord === null && aWord !== null) {
+      principals.add(row.principal);
+      let entry = gainByPrincipal.get(row.principal);
+      if (!entry) {
+        entry = { role: aWord, pages: new Set(), folders: new Set() };
+        gainByPrincipal.set(row.principal, entry);
+      } else if (ROLE_RANK[aWord] > ROLE_RANK[entry.role]) {
+        entry.role = aWord;
+      }
+      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
+      else entry.folders.add(row.resource_id);
+    } else if (bWord !== null && aWord === null) {
+      principals.add(row.principal);
+      let entry = lossByPrincipal.get(row.principal);
+      if (!entry) {
+        entry = { pages: new Set(), folders: new Set() };
+        lossByPrincipal.set(row.principal, entry);
+      }
+      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
+      else entry.folders.add(row.resource_id);
+    } else if (bWord !== null && aWord !== null && bWord !== aWord) {
+      principals.add(row.principal);
+      const key = `${row.principal}\n${bWord}\n${aWord}`;
+      let entry = shiftByKey.get(key);
+      if (!entry) {
+        entry = {
+          principal: row.principal,
+          from: bWord,
+          to: aWord,
+          pages: new Set(),
+          folders: new Set(),
+        };
+        shiftByKey.set(key, entry);
+      }
+      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
+      else entry.folders.add(row.resource_id);
+    }
+  }
+
+  const userIds: string[] = [];
+  for (const p of principals) {
+    if (p.startsWith("u:")) userIds.push(p.slice(2));
+  }
+
+  const usersById = new Map<string, { email: string; name: string | null }>();
+  for (let i = 0; i < userIds.length; i += 50) {
+    const chunk = userIds.slice(i, i + 50);
+    const { results: rows } = await env.DB.prepare(
+      `select id, email, name, display_name as displayName
+       from users where id in (${chunk.map(() => "?").join(",")})`,
+    )
+      .bind(...chunk)
+      .all<{
+        id: string;
+        email: string;
+        name: string;
+        displayName: string | null;
+      }>();
+    for (const r of rows) {
+      const effective = shownEffectiveName(r);
+      usersById.set(r.id, {
+        email: r.email,
+        name:
+          effective && effective.toLowerCase() !== r.email.toLowerCase()
+            ? effective
+            : null,
+      });
+    }
+  }
+
+  const identityOf = (
+    principal: string,
+  ): { email: string; name: string | null } => {
+    if (principal.startsWith("u:")) {
+      const uid = principal.slice(2);
+      const u = usersById.get(uid);
+      if (u) return u;
+      return { email: uid, name: null };
+    }
+    if (principal.startsWith("e:")) {
+      return { email: principal.slice(2), name: null };
+    }
+    return { email: principal, name: null };
+  };
+
+  const gained: AccessChangePersonGain[] = [...gainByPrincipal.entries()]
+    .map(([principal, info]) => ({
+      ...identityOf(principal),
+      role: info.role,
+      pages: info.pages.size,
+      folders: info.folders.size,
+    }))
+    .sort(
+      (a, b) =>
+        ROLE_RANK[b.role] - ROLE_RANK[a.role] || a.email.localeCompare(b.email),
+    );
+
+  const roleChanges: AccessChangePersonRoleShift[] = [...shiftByKey.values()]
+    .map((info) => ({
+      ...identityOf(info.principal),
+      from: info.from,
+      to: info.to,
+      pages: info.pages.size,
+      folders: info.folders.size,
+    }))
+    .sort((a, b) => {
+      const aWiden = ROLE_RANK[a.to] > ROLE_RANK[a.from] ? 0 : 1;
+      const bWiden = ROLE_RANK[b.to] > ROLE_RANK[b.from] ? 0 : 1;
+      return aWiden - bWiden || a.email.localeCompare(b.email);
+    });
+
+  const lost: AccessChangePersonLoss[] = [...lossByPrincipal.entries()]
+    .map(([principal, info]) => ({
+      ...identityOf(principal),
+      pages: info.pages.size,
+      folders: info.folders.size,
+    }))
+    .sort((a, b) => a.email.localeCompare(b.email));
+
+  return { gained, roleChanges, lost };
+}
+
+/**
+ * Resolves a human-readable location label for an already-authorized folder
+ * (or space root when `folderId` is null).
+ */
+export async function folderLocationLabel(
+  env: Env,
+  spaceId: string,
+  folderId: string | null,
+): Promise<string> {
+  if (folderId === null) {
+    // page-read-ok: space name for an already-authorized mover
+    const sp = await env.DB.prepare(
+      "select kind, name from spaces where id = ?",
+    )
+      .bind(spaceId)
+      .first<{ kind: string; name: string }>();
+    if (!sp || sp.kind === "personal") return "My Artifacts (top level)";
+    return `${sp.name} (top level)`;
+  }
+  // page-read-ok: folder breadcrumb names for an already-authorized mover
+  const { results } = await env.DB.prepare(
+    `select f.name
+     from folder_paths fp
+     join folders f on f.id = fp.ancestor_id
+     where fp.folder_id = ? and f.space_id = ?
+     order by fp.distance desc`,
+  )
+    .bind(folderId, spaceId)
+    .all<{ name: string }>();
+  if (!results.length) return folderId;
+  return results.map((r) => r.name).join(" / ");
+}
+
+/**
+ * Reads the already-authorized artifact's title, spaceId, and current folderId
+ * for building the move confirmation card.
+ */
+export async function moveArtifactMeta(
+  env: Env,
+  artifactId: string,
+): Promise<{
+  id: string;
+  title: string;
+  spaceId: string;
+  folderId: string | null;
+} | null> {
+  // page-read-ok: metadata of an artifact already authorized by Step 1 move preview
+  return env.DB.prepare(
+    "select id, title, space_id as spaceId, folder_id as folderId from artifacts where id = ?",
+  )
+    .bind(artifactId)
+    .first<{
+      id: string;
+      title: string;
+      spaceId: string;
+      folderId: string | null;
+    }>();
+}
+
+/**
+ * Reads the already-authorized folder's name, spaceId, and current parentId
+ * for building the move confirmation card.
+ */
+export async function moveFolderMeta(
+  env: Env,
+  folderId: string,
+): Promise<{
+  id: string;
+  name: string;
+  spaceId: string;
+  parentId: string | null;
+} | null> {
+  // page-read-ok: metadata of a folder already authorized by Step 1 move preview
+  return env.DB.prepare(
+    "select id, name, space_id as spaceId, parent_id as parentId from folders where id = ?",
+  )
+    .bind(folderId)
+    .first<{
+      id: string;
+      name: string;
+      spaceId: string;
+      parentId: string | null;
+    }>();
+}
+
+/** Discards stored `confirm_effects` rows for `confirmToken` (no-op if invalid). */
+export async function discardConfirmTokenEffect(
+  env: Env,
+  confirmToken: string,
+): Promise<void> {
+  const parsed = await parseConfirmTokenId(env, confirmToken);
+  if (!parsed) return;
+  await deleteConfirmEffect(env, parsed.tokenId);
+}
+
+/** Records a server-authored Ask card binding for an MCP folder/page move. */
+export async function recordFolderMoveConfirm(
+  env: Env,
+  row: {
+    id: string;
+    commentId: string;
+    askArtifactId: string;
+    threadId: string;
+    actorId: string;
+    action: FolderMoveAction;
+    itemId: string;
+    destinationId: string | null;
+    confirmToken: string;
+    createdAt: number;
+    expiresAt: number;
+  },
+): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      "delete from folder_move_confirms where expires_at < ? and status <> 'pending'",
+    ).bind(row.createdAt - 24 * 60 * 60_000),
+    env.DB.prepare(
+      `insert into folder_move_confirms
+         (id, comment_id, ask_artifact_id, thread_id, actor_id, action, item_id, destination_id, confirm_token, status, created_at, expires_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    ).bind(
+      row.id,
+      row.commentId,
+      row.askArtifactId,
+      row.threadId,
+      row.actorId,
+      row.action,
+      row.itemId,
+      row.destinationId,
+      row.confirmToken,
+      row.createdAt,
+      row.expiresAt,
+    ),
+  ]);
+}
+
+const CONFIRM_COLS = `id, comment_id as commentId, ask_artifact_id as askArtifactId,
+  thread_id as threadId, actor_id as actorId, action, item_id as itemId,
+  destination_id as destinationId, confirm_token as confirmToken, status,
+  created_at as createdAt, expires_at as expiresAt`;
+
+export async function findFolderMoveConfirmByCard(
+  env: Env,
+  askArtifactId: string,
+  threadId: string,
+  commentId: string,
+  id?: string,
+): Promise<FolderMoveConfirmRow | null> {
+  if (id !== undefined) {
+    return env.DB.prepare(
+      `select ${CONFIRM_COLS} from folder_move_confirms
+       where id = ? and comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
+    )
+      .bind(id, commentId, askArtifactId, threadId)
+      .first<FolderMoveConfirmRow>();
+  }
+  return env.DB.prepare(
+    `select ${CONFIRM_COLS} from folder_move_confirms
+     where comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
+  )
+    .bind(commentId, askArtifactId, threadId)
+    .first<FolderMoveConfirmRow>();
+}
+
+export async function markFolderMoveConfirmStatus(
+  env: Env,
+  id: string,
+  status: "confirmed" | "cancelled",
+): Promise<void> {
+  await env.DB.prepare(
+    "update folder_move_confirms set status = ? where id = ? and status = 'pending'",
+  )
+    .bind(status, id)
+    .run();
+}
+
+export { verifyMovePreviewFresh };

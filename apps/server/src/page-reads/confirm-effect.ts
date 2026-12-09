@@ -149,7 +149,7 @@ export function isWideningShareChange(
   return true;
 }
 
-const ROLE_RANK: Record<ShareRole, number> = {
+export const ROLE_RANK: Record<ShareRole, number> = {
   viewer: 1,
   commenter: 2,
   editor: 3,
@@ -276,6 +276,108 @@ export async function verifyConfirmToken(
   const expectedHash = await hashConfirmOp(expectedOp);
   if (parsed.h !== expectedHash) throw previewStale();
   return { tokenId: parsed.tid, opHash: expectedHash };
+}
+
+/**
+ * Verifies the HMAC signature on `token` and extracts its `tokenId` and `exp`
+ * without requiring the full `ConfirmOp` (internal to `page-reads/`).
+ */
+export async function parseConfirmTokenId(
+  env: Env,
+  token: string,
+): Promise<{ tokenId: string; exp: number } | null> {
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot === token.length - 1 || token.indexOf(".", dot + 1) >= 0)
+    return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const key = await deriveKey(env, "oa:confirm-token");
+  if (!(await hmacVerify(key, body, sig))) return null;
+  const rawBytes = b64urlDecode(body);
+  if (!rawBytes) return null;
+  try {
+    const parsed = JSON.parse(dec.decode(rawBytes)) as TokenPayload;
+    if (
+      !parsed ||
+      typeof parsed.tid !== "string" ||
+      typeof parsed.exp !== "number"
+    )
+      return null;
+    return { tokenId: parsed.tid, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes stored preview rows for `tokenId` (e.g. cancelled or aborted Ask card). */
+export async function deleteConfirmEffect(
+  env: Env,
+  tokenId: string,
+): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("delete from confirm_effects where token_id = ?").bind(
+      tokenId,
+    ),
+    env.DB.prepare(
+      "delete from confirm_effect_members where token_id = ?",
+    ).bind(tokenId),
+  ]);
+}
+
+/**
+ * Read-only check mirroring `verifyEffectStmts`: returns true iff the `__meta`
+ * sentinel is present & unexpired and every effect part matches the stored
+ * `confirm_effects` rows both ways (`EXCEPT` each way).
+ */
+export async function isStoredEffectFresh(
+  env: Env,
+  tokenId: string,
+  opHash: string,
+  parts: EffectParts,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const cutoff = now - CONFIRM_TOKEN_TTL_MS;
+  const metaStmt = env.DB.prepare(
+    `select 1 as ok from confirm_effects
+     where token_id = ? and principal = ? and resource_kind = 'account'
+       and resource_id = ? and before = ? and created_at >= ?
+     limit 1`,
+  ).bind(tokenId, META_PRINCIPAL, META_RESOURCE, opHash, cutoff);
+
+  const diffStmts = parts.map((p) =>
+    env.DB.prepare(
+      `select 1 as diff where exists (
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+         except
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+       ) or exists (
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+         except
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+       )`,
+    ).bind(
+      ...p.frag.params,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      ...p.frag.params,
+    ),
+  );
+
+  const results = await env.DB.batch<{ ok?: number; diff?: number }>([
+    metaStmt,
+    ...diffStmts,
+  ]);
+  if (!results[0]?.results?.length) return false;
+  for (let i = 1; i < results.length; i++) {
+    if (results[i]?.results?.length) return false;
+  }
+  return true;
 }
 
 /**
@@ -1247,7 +1349,7 @@ export type EffectRow = {
   after: string;
 };
 
-type Vec = {
+export type EffectVec = {
   d?: number;
   sr?: number;
   r?: number;
@@ -1260,6 +1362,8 @@ type Vec = {
   l?: number;
 };
 
+type Vec = EffectVec;
+
 const actBit = (v: Vec, idx: number): number =>
   v.acts && v.acts[idx] === "1" ? 1 : 0;
 
@@ -1268,7 +1372,7 @@ const actBit = (v: Vec, idx: number): number =>
  * the principal's effective capabilities on that resource (accounting for
  * space roles, guest/restricted caps, and commenterPath).
  */
-function effectiveRoleOf(
+export function effectiveRoleOf(
   v: Vec,
   kind: "artifact" | "folder",
 ): ShareRole | null {

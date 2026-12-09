@@ -65,6 +65,7 @@ export const SHAPE = {
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
+  folder_move_confirms: 50, // #1499: MCP move confirmation Ask card bindings
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -1579,6 +1580,29 @@ export const RULES: Record<string, Rule> = {
       return {
         sid: `${c.id("sid")}_${i}`,
         expires_at: c.time() + 30 * 86_400_000,
+      };
+    },
+  },
+  folder_move_confirms: {
+    rows: (c) => c.count("folder_move_confirms"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const now = c.time();
+      return {
+        id: c.id("fmc"),
+        comment_id: `cm_${c.id("fmc")}_${i}`,
+        ask_artifact_id: a.id,
+        thread_id: `th_${i}`,
+        actor_id: u.id,
+        action: i % 2 === 0 ? "artifact.move_folder" : "folder.move",
+        item_id: a.id,
+        destination_id: null,
+        confirm_token: `tok_${i}.sig`,
+        status: "pending",
+        created_at: now,
+        expires_at: now + 10 * 60_000,
       };
     },
   },

@@ -172,6 +172,23 @@ export {
 } from "./folder-merge.js";
 export { moveArtifactFolder, moveFolder } from "./folder-move.js";
 export {
+  type AccessChangePersonGain,
+  type AccessChangePersonLoss,
+  type AccessChangePersonRoleShift,
+  discardConfirmTokenEffect,
+  type FolderMoveAction,
+  type FolderMoveConfirmRow,
+  findFolderMoveConfirmByCard,
+  folderLocationLabel,
+  markFolderMoveConfirmStatus,
+  moveArtifactMeta,
+  moveFolderMeta,
+  type ResolvedAccessChanges,
+  recordFolderMoveConfirm,
+  resolveConfirmTokenPeople,
+  verifyMovePreviewFresh,
+} from "./folder-move-confirm.js";
+export {
   deleteFolderShare,
   listFolderInheritedShares,
   listFolderShares,

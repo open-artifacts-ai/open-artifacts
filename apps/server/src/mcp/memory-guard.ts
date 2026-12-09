@@ -81,6 +81,8 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   rename_folder: { targets: ["id"] },
   trash_folder: { targets: ["id"] },
   restore_folder: { targets: ["id"] },
+  move_artifact_folder: { targets: ["id", "folderId", "askArtifactId"] },
+  move_folder: { targets: ["id", "parentId", "askArtifactId"] },
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
   },

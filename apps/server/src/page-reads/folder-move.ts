@@ -32,6 +32,7 @@ import {
   folderTooLarge,
   isFolderTooLargeError,
   isPreviewStaleError,
+  isStoredEffectFresh,
   previewStale,
   requireInteractiveCommit,
   storePreviewAndSign,
@@ -583,4 +584,190 @@ export async function moveArtifactFolder(
   }
 
   return getSummary(env, who, artifactId);
+}
+
+/**
+ * Read-only preflight check used before marking an Ask confirmation card as
+ * answered: verifies authority, target validity, token signature/opHash/TTL,
+ * size bounds, and two-way EXCEPT effect freshness against `confirm_effects`.
+ * Step 2 (`moveArtifactFolder` / `moveFolder`) still performs the full atomic
+ * in-batch EXCEPT check on commit so concurrent races can never silently widen.
+ */
+export async function verifyMovePreviewFresh(
+  env: Env,
+  user: Member,
+  action: "artifact.move_folder" | "folder.move",
+  itemId: string,
+  destId: string | null,
+  confirmToken: string,
+  now: number = Date.now(),
+): Promise<void> {
+  const who = callerOf(user);
+  if (action === "artifact.move_folder") {
+    let access = accessOf(who, await accessQuery(env, who, itemId), {
+      allowDeleted: false,
+    });
+    if (!access && who.kind === "user" && who.cap === "plan") {
+      const lifted = accessOf(
+        { ...who, cap: null },
+        await accessQuery(env, { ...who, cap: null }, itemId),
+        { allowDeleted: false },
+      );
+      if (lifted?.personal && lifted.artifact.spaceId === user.id)
+        access = lifted;
+    }
+    if (!access) throw notFound();
+    if (!access.personal && !spacesOn(env)) throw notFound();
+    const artifact = access.artifact;
+    if (artifact.deletedAt !== null) throw notFound();
+    const spaceId = artifact.spaceId;
+    if (!spaceId) throw notFound();
+    await requireMoveAuthority(env, who, user, spaceId, access.personal);
+    if (artifact.folderId) {
+      const cur = await env.DB.prepare("select kind from folders where id = ?")
+        .bind(artifact.folderId)
+        .first<{ kind: string }>();
+      if (cur && isSealedKind(cur.kind))
+        throw sealedRefusal("page cannot be moved");
+    }
+    if (destId !== null) {
+      const destAccess = await readFolderWithPlanLift(
+        env,
+        who,
+        user,
+        destId,
+        true,
+      );
+      if (!destAccess) throw notFound();
+      if (!destAccess.personal && !spacesOn(env)) throw notFound();
+      const destFolder = destAccess.folder as FolderRow;
+      if (destFolder.spaceId !== spaceId) {
+        throw new ApiError("bad_request", "That folder is in another space", {
+          path: "folderId",
+          reason: "folder_space_mismatch",
+        });
+      }
+      if (isSealedKind(destFolder.kind))
+        throw sealedRefusal("takes nothing in");
+      if (destFolder.deletedAt !== null) throw parentInTrash();
+    }
+    const op: ConfirmOp = {
+      action: "artifact.move_folder",
+      actorId: user.id,
+      itemId,
+      sourceId: artifact.folderId ?? "",
+      destinationId: destId ?? "",
+    };
+    const { tokenId, opHash } = await verifyConfirmToken(
+      env,
+      confirmToken,
+      op,
+      now,
+    );
+    const effectFrag = artifactMoveEffectSql({
+      env,
+      artifactId: itemId,
+      spaceId,
+      oldFolderId: artifact.folderId ?? null,
+      newFolderId: destId,
+      now,
+      plan: planOfMember(user) ?? scopedPlan(),
+    });
+    const fresh = await isStoredEffectFresh(
+      env,
+      tokenId,
+      opHash,
+      effectFrag,
+      now,
+    );
+    if (!fresh) throw previewStale();
+    return;
+  }
+
+  const access = await readFolderWithPlanLift(env, who, user, itemId, false);
+  if (!access) throw notFound();
+  if (!access.personal && !spacesOn(env)) throw notFound();
+  const folder = access.folder as FolderRow;
+  if (folder.deletedAt !== null) throw notFound();
+  await requireMoveAuthority(env, who, user, folder.spaceId, access.personal);
+  if (isSealedKind(folder.kind)) throw sealedRefusal("cannot be moved");
+
+  if (destId !== null) {
+    const destAccess = await readFolderWithPlanLift(
+      env,
+      who,
+      user,
+      destId,
+      true,
+    );
+    if (!destAccess) throw notFound();
+    if (!destAccess.personal && !spacesOn(env)) throw notFound();
+    const destFolder = destAccess.folder as FolderRow;
+    if (destFolder.spaceId !== folder.spaceId) {
+      throw new ApiError(
+        "bad_request",
+        "Folders can only be moved within the same space",
+        { path: "parentId", reason: "folder_space_mismatch" },
+      );
+    }
+    if (isSealedKind(destFolder.kind)) throw sealedRefusal("takes nothing in");
+    if (destFolder.deletedAt !== null) throw parentInTrash();
+    if (destFolder.id === folder.id) throw folderCycle();
+    const cyc = await env.DB.prepare(
+      "select 1 as x from folder_paths where folder_id = ? and ancestor_id = ? limit 1",
+    )
+      .bind(destFolder.id, folder.id)
+      .first();
+    if (cyc) throw folderCycle();
+    const heightRow = await env.DB.prepare(
+      "select coalesce(max(distance), 0) as h from folder_paths where ancestor_id = ?",
+    )
+      .bind(folder.id)
+      .first<{ h: number }>();
+    const maxHeight = heightRow?.h ?? 0;
+    if (destFolder.depth + 1 + maxHeight > MAX_FOLDER_DEPTH) throw tooDeep();
+  }
+
+  const clash = await env.DB.prepare(
+    `select 1 as x from folders
+     where space_id = ? and coalesce(parent_id, '') = coalesce(?, '')
+       and name = ? collate nocase and deleted_at is null and id <> ? limit 1`,
+  )
+    .bind(folder.spaceId, destId, folder.name, folder.id)
+    .first();
+  if (clash) throw nameTaken();
+
+  const size = await countSubtreeSize(env, folder.id, folder.spaceId);
+  if (size.overBound) throw folderTooLarge();
+
+  const op: ConfirmOp = {
+    action: "folder.move",
+    actorId: user.id,
+    itemId: folder.id,
+    sourceId: folder.parentId ?? "",
+    destinationId: destId ?? "",
+  };
+  const { tokenId, opHash } = await verifyConfirmToken(
+    env,
+    confirmToken,
+    op,
+    now,
+  );
+  const effectFrag = folderMoveEffectSql({
+    env,
+    folderId: folder.id,
+    spaceId: folder.spaceId,
+    oldParentId: folder.parentId,
+    newParentId: destId,
+    now,
+    plan: planOfMember(user) ?? scopedPlan(),
+  });
+  const fresh = await isStoredEffectFresh(
+    env,
+    tokenId,
+    opHash,
+    effectFrag,
+    now,
+  );
+  if (!fresh) throw previewStale();
 }

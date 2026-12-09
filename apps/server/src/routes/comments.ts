@@ -81,6 +81,7 @@ import {
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
+import { folderMoveDecision } from "../services/folder-move-confirm.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -940,6 +941,16 @@ export function mountComments(app: AppType): void {
       c.var.user,
       interactiveSession(c),
     );
+    const commitFolderMove = await folderMoveDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
     const out = await answerAsk(
       c.env,
       id,
@@ -973,6 +984,22 @@ export function mountComments(app: AppType): void {
           "The original signing confirmation card requires your direct approval.",
         );
       return c.json({ ...out, invitations: await sendInvites() });
+    }
+    if (commitFolderMove) {
+      // The access preview is the original server-authored body. An edited
+      // preview can never authorize moving the page or folder.
+      const answer = out.ask?.answer;
+      if (
+        (commitFolderMove.mode === "confirm" && out.editedAt) ||
+        !answer?.typed ||
+        !answer.yes ||
+        answer.optionId !== pick
+      )
+        throw new ApiError(
+          "conflict",
+          "The original move confirmation card requires your direct approval.",
+        );
+      return c.json({ ...out, move: await commitFolderMove.run() });
     }
     return c.json(out);
   });

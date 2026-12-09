@@ -30,6 +30,10 @@ import {
 } from "../../services/artifacts.js";
 import { toFolder } from "../../services/folder-access.js";
 import {
+  requestArtifactFolderMove,
+  requestFolderMove,
+} from "../../services/folder-move-confirm.js";
+import {
   folderDetail,
   listFolderChildren,
   openFolderRead,
@@ -479,6 +483,78 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const f = toFolder(await restoreFolder(env, user, input.id, t.exec));
         return ok(`Restored folder "${f.name}" ${f.id}`, f);
       }),
+  );
+
+  server.registerTool(
+    "move_artifact_folder",
+    toolConfig("move_artifact_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+          return foldersOffResult();
+        const r = await requestArtifactFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+          t.exec,
+        );
+        if (r.alreadyInFolder) {
+          return ok(
+            `Artifact ${input.id} is already in ${input.folderId ? `folder ${input.folderId}` : "the top level"}.`,
+            r,
+          );
+        }
+        const gained = r.accessChanges.gained.length;
+        const accessNote =
+          gained === 0
+            ? "No new people will gain access."
+            : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+                .slice(0, 5)
+                .map((g) => `${g.email} as ${g.role}`)
+                .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+        return ok(
+          `Preview ready to move "${r.item.label}" to ${r.item.to}. ${accessNote} Confirm on the ask card at ${r.card?.url ?? viewUrl(env, input.id)} to execute the move.`,
+          r,
+        );
+      }),
+  );
+
+  server.registerTool("move_folder", toolConfig("move_folder", sp), (input) =>
+    guard(async () => {
+      if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
+        return foldersOffResult();
+      const r = await requestFolderMove(
+        env,
+        user,
+        input,
+        t.agentNow(),
+        caller,
+        t.exec,
+      );
+      if (r.alreadyInFolder) {
+        return ok(
+          `Folder "${r.folder.name}" (${r.folder.id}) is already in ${input.parentId ? `folder ${input.parentId}` : "the top level"}.`,
+          r,
+        );
+      }
+      const gained = r.accessChanges.gained.length;
+      const accessNote =
+        gained === 0
+          ? "No new people will gain access."
+          : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+              .slice(0, 5)
+              .map((g) => `${g.email} as ${g.role}`)
+              .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
+      const actionNote = r.card
+        ? `Confirm on the ask card at ${r.card.url} to execute the move.`
+        : "Pass askArtifactId (a comment-enabled artifact) to post an ask confirmation card, or confirm the move in the web app.";
+      return ok(
+        `Preview ready to move folder "${r.item.label}" to ${r.item.to}. ${accessNote} ${actionNote}`,
+        r,
+      );
+    }),
   );
 
   server.registerTool(
