@@ -502,6 +502,80 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     expect(result.current.preload?.version).toBe(3);
     expect(result.current.latest).toBe(3);
   });
+
+  it("drops stale versions <= shown consistently in fire/decide/ready/touched without holding, deferring, or showing a chip", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result, rerender } = renderHook(
+      ({ data }: { data: ArtifactSummary | undefined }) =>
+        useLiveVersions({
+          id: LANDING.id,
+          data,
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      {
+        initialProps: { data: undefined as ArtifactSummary | undefined },
+        wrapper: makeWrapper(qc),
+      },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    // WS version 3 arrives before initial artifact data resolves -> v3 is pending while shown is undefined.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS / 2);
+
+    // Artifact summary resolves at v4 -> first/shown becomes 4 while v3 is still pending.
+    rerender({ data: { ...LANDING, currentVersion: 4 } });
+    expect(result.current.shown).toBe(4);
+
+    // Even if an inline save is active when v3's debounce fires, fire() treats v3 <= shown as stale
+    // and must NOT holdDuringSave, defer, preload, or chip it when the save settles.
+    let endSave!: () => void;
+    act(() => {
+      endSave = result.current.beginInlineSave();
+    });
+    await settle(DEBOUNCE_MS);
+    act(() => {
+      endSave();
+    });
+    await settle(DEBOUNCE_MS + 200);
+    expect(result.current.shown).toBe(4);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toBeNull();
+    expect(result.current.swapped).toBeNull();
+
+    // Control: a genuine external v5 still preloads; if shown/ownInline advances past it,
+    // touched() and ready() clear stale preload without showing a chip or regressing shown.
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 5 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(5);
+
+    act(() => {
+      result.current.recordInlineVersion(5);
+      result.current.touched();
+      result.current.ready(5);
+    });
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toBeNull();
+    expect(result.current.swapped).toBeNull();
+    expect(result.current.shown).toBe(4);
+  });
 });
 
 describe("Shell + Viewer inline-edit vs live auto-update race (#4202)", () => {

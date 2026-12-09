@@ -276,22 +276,23 @@ export function useLiveVersions(o: {
     };
   }, []);
 
+  const isStaleVersion = useCallback(
+    (v: number) =>
+      ownInlineVersions.current.has(v) ||
+      v <= maxOwnInlineVersion.current ||
+      v <= (now.current.shown ?? 0),
+    [],
+  );
+
   const decide = useCallback(
     (u: LiveUpdate) => {
-      if (unmounted.current) return;
-      if (
-        ownInlineVersions.current.has(u.version) ||
-        u.version <= maxOwnInlineVersion.current
-      ) {
-        return;
-      }
+      if (unmounted.current || isStaleVersion(u.version)) return;
       if (isInlineSaveInFlight()) {
         holdDuringSave(u, false, true);
         return;
       }
       const n = now.current;
       if (n.gone || !n.following || n.shown === undefined) return;
-      if (u.version <= n.shown) return;
       if (n.o.doc) {
         // Already current: no chip, and no layer to preload (#2751).
         setShown(u.version);
@@ -310,7 +311,7 @@ export function useLiveVersions(o: {
       setHeld(u);
       announce(updateCopy(u, true, n.o.chromeless));
     },
-    [announce, isInlineSaveInFlight, holdDuringSave],
+    [announce, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
   );
 
   // Coalescing: restart the debounce on each event; act once, on the highest.
@@ -318,13 +319,6 @@ export function useLiveVersions(o: {
   const deferred = useRef<LiveUpdate | null>(null);
   const deferredPromoteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const deferredPromoteUpdate = useRef<LiveUpdate | null>(null);
-  const isStaleVersion = useCallback(
-    (v: number) =>
-      ownInlineVersions.current.has(v) ||
-      v <= maxOwnInlineVersion.current ||
-      v <= (now.current.shown ?? 0),
-    [],
-  );
   const cancelDeferredPromotion = useCallback((maxVersion?: number) => {
     if (
       maxVersion !== undefined &&
@@ -366,13 +360,7 @@ export function useLiveVersions(o: {
   const fire = useCallback(() => {
     const u = pending.current;
     pending.current = null;
-    if (!u) return;
-    if (
-      ownInlineVersions.current.has(u.version) ||
-      u.version <= maxOwnInlineVersion.current
-    ) {
-      return;
-    }
+    if (!u || isStaleVersion(u.version)) return;
     if (isInlineSaveInFlight()) {
       holdDuringSave(u, false, true);
       return;
@@ -385,7 +373,7 @@ export function useLiveVersions(o: {
       return;
     }
     decide(u);
-  }, [decide, isInlineSaveInFlight, holdDuringSave]);
+  }, [decide, isStaleVersion, isInlineSaveInFlight, holdDuringSave]);
   // The highest version enqueued so far (the first shown one to start).
   const known = useRef(0);
   const schedulePending = useCallback(
@@ -717,11 +705,15 @@ export function useLiveVersions(o: {
     (version: number) => {
       const p = now.current.preload;
       if (!p || p.version !== version) return;
-      if (
-        ownInlineVersions.current.has(version) ||
-        version <= maxOwnInlineVersion.current
-      ) {
+      if (isStaleVersion(version)) {
         setPreload((cur) => (cur && cur.version <= version ? null : cur));
+        const d = deferred.current;
+        if (d) {
+          deferred.current = null;
+          if (d.version > version) {
+            scheduleDeferredPromotion(d);
+          }
+        }
         return;
       }
       setShown(version);
@@ -742,18 +734,15 @@ export function useLiveVersions(o: {
       // new frame (untouched, but it must say hello first).
       if (d && d.version > version) scheduleDeferredPromotion(d);
     },
-    [announce, scheduleDeferredPromotion],
+    [announce, isStaleVersion, scheduleDeferredPromotion],
   );
 
   /** The shown frame was touched: a swap still loading becomes the chip. */
   const touched = useCallback(() => {
     const p = now.current.preload;
-    if (p?.mode !== "swap") return;
-    if (
-      ownInlineVersions.current.has(p.version) ||
-      p.version <= maxOwnInlineVersion.current
-    ) {
-      setPreload(null);
+    if (!p) return;
+    if (isStaleVersion(p.version)) {
+      setPreload((cur) => (cur && cur.version <= p.version ? null : cur));
       const d = deferred.current;
       if (d) {
         deferred.current = null;
@@ -763,11 +752,12 @@ export function useLiveVersions(o: {
       }
       return;
     }
+    if (p.mode !== "swap") return;
     setPreload(null);
     const u = { version: p.version, restoredFrom: p.restoredFrom };
     setHeld(u);
     announce(updateCopy(u, true, now.current.o.chromeless));
-  }, [announce, scheduleDeferredPromotion]);
+  }, [announce, isStaleVersion, scheduleDeferredPromotion]);
 
   /** View on the chip: preload the held version, then swap to it. */
   const view = useCallback(() => {
