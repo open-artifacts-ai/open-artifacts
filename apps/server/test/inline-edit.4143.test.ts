@@ -2308,4 +2308,76 @@ describe("inline edit (#4143 slice 1)", () => {
     });
     expect(arrayBufferCalled).toBe(false);
   });
+
+  it("round-trips emptying a Markdown leaf and refilling it via REST (Hello -> '' -> Replacement) (#4143 slice 2)", async () => {
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+    const mdContent = [
+      "---",
+      "title: Empty Roundtrip",
+      "---",
+      "",
+      "# Title",
+      "",
+      "Hello",
+      "",
+      "Footer",
+      "",
+    ].join("\n");
+    const pub = await publish(
+      env,
+      member as never,
+      {
+        title: `Inline MD Empty ${tag}`,
+        format: "markdown",
+        entry: "README.md",
+        content: mdContent,
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+
+    const loc = {
+      kind: "markdown_block" as const,
+      line: 7,
+      blockKind: "paragraph" as const,
+    };
+
+    // Save 1: Hello -> "" (creates v2 -> 201)
+    const res1 = await sendReq(ON_ENV, R.inlineEdit(pub.id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-md-empty-rt-1",
+        expectedVersion: 1,
+        patches: [{ locator: loc, beforeText: "Hello", afterText: "" }],
+      },
+    });
+    expect(res1.status).toBe(201);
+    const body1 = InlineEditResultSchema.parse(await res1.json());
+    expect(body1.version).toBe(2);
+
+    // Save 2: "" -> "Replacement"
+    const res2 = await sendReq(ON_ENV, R.inlineEdit(pub.id), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-md-empty-rt-1",
+        expectedVersion: body1.version,
+        patches: [{ locator: loc, beforeText: "", afterText: "Replacement" }],
+      },
+    });
+    expect(res2.status).toBe(200);
+    const body2 = InlineEditResultSchema.parse(await res2.json());
+    expect(body2.coalesced).toBe(true);
+
+    // Verify stored Markdown content matches verbatim with "Replacement" restored!
+    const fileRes = await sendReq(
+      ON_ENV,
+      R.versionFile(pub.id, body2.version, "README.md"),
+      owner.cookie,
+    );
+    expect(fileRes.status).toBe(200);
+    const stored = await fileRes.text();
+    expect(stored).toBe(mdContent.replace("\nHello\n", "\nReplacement\n"));
+  });
 });

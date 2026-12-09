@@ -57,6 +57,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
+import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
   PublisherLine,
@@ -293,7 +294,14 @@ export function TitleBar({
   meId = null,
   onRequestSignatures,
   docMode,
+  inlineEdit,
 }: {
+  /** #4143: Pen icon toggle for direct in-place HTML & Markdown editing (flag + ACL gated). */
+  inlineEdit?: {
+    active: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+  };
   /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
   docMode?: ReactNode;
   /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
@@ -367,6 +375,7 @@ export function TitleBar({
       version,
       !!live,
       !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -449,6 +458,7 @@ export function TitleBar({
       comments?.open,
       !!live,
       !!docMode,
+      !!inlineEdit,
       authed,
     ].join("|"),
   );
@@ -940,6 +950,29 @@ export function TitleBar({
           </ShButton>
         )}
         {live}
+        {inlineEdit && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  data-inline-edit-pen=""
+                  aria-label="Edit artifact"
+                  aria-pressed={inlineEdit.active}
+                  disabled={gone || inlineEdit.disabled}
+                  className={`${BARP} oa-ie-pen size-8 px-0`}
+                  onClick={inlineEdit.onToggle}
+                >
+                  <PenIcon className="size-3.5" />
+                </ShButton>
+              </TooltipTrigger>
+              <TooltipContent>
+                {inlineEdit.active ? "Finish editing" : "Edit artifact"}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
         {/* On phones it moves into the ••• menu, which only logged-in
             viewers have. */}
         {gone ? (

@@ -5,6 +5,7 @@ import {
   type ArtifactToShell,
   ASK_SLOT_WHEEL_MAX,
   ASK_SLOTS_MAX,
+  type BridgeInlineEditPatch,
   type Capabilities,
   DataChangeSchema,
   DataDocSchema,
@@ -20,6 +21,7 @@ import {
   PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_COMMENT_CLEAR,
   PROTOCOL_COMMENT_DRAFT,
+  PROTOCOL_INLINE_EDIT,
   PROTOCOL_LIVE_ASKS,
   PROTOCOL_PIN_BADGE,
   PROTOCOL_PIN_CHANGED,
@@ -89,6 +91,20 @@ export interface BridgeOptions {
   formatOf?: () => string | undefined;
   /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
   slidesEnabled?: () => boolean;
+  /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
+  inlineEditEnabled?: () => boolean;
+  /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
+  onInlineEditPatch?: (patches: BridgeInlineEditPatch[]) => void;
+  /** Inline edit activation/teardown confirmation from the frame (#4143). */
+  onInlineEditState?: (active: boolean, editableCount: number) => void;
+  /** Inline edit flush acknowledgement from the frame (#4143). */
+  onInlineEditFlushed?: (requestId: string, hasError?: boolean) => void;
+  /** Frame-side inline edit validation error (e.g. text > 32,768 chars) (#4143). */
+  onInlineEditError?: (code: string, message: string, leafId?: string) => void;
+  /** Clears a per-leaf frame-side validation error when the leaf reverts cleanly (#4143). */
+  onInlineEditErrorCleared?: (leafId: string) => void;
+  /** Immediate zero-debounce dirty signal from the frame on first edit keystroke (#4143). */
+  onInlineEditDirty?: (dirty: boolean) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -761,6 +777,10 @@ export function createBridge(opts: BridgeOptions) {
     (opts.version === artifact.currentVersion ? artifact.format : undefined);
   const isSlides = () =>
     (opts.slidesEnabled?.() ?? false) && format() === "slides";
+  const isInlineEditable = () =>
+    (opts.inlineEditEnabled?.() ?? false) &&
+    (format() === "html" || format() === "markdown") &&
+    frameProtocol >= PROTOCOL_INLINE_EDIT;
   const disableSlidesFrame = () => {
     if (disposed || !slidesActive) return;
     slidesActive = false;
@@ -885,6 +905,32 @@ export function createBridge(opts: BridgeOptions) {
       case "comment.pin":
         if ("kind" in m.pin) break;
         opts.onCommentPin?.(m.pin, m.at);
+        break;
+      case "inlineEdit.patch":
+        if (isInlineEditable()) opts.onInlineEditPatch?.(m.patches);
+        break;
+      case "inlineEdit.state":
+        if (isInlineEditable())
+          opts.onInlineEditState?.(m.active, m.editableCount);
+        break;
+      case "inlineEdit.flushed":
+        if (isInlineEditable())
+          opts.onInlineEditFlushed?.(m.requestId, m.hasError);
+        break;
+      case "inlineEdit.error":
+        if (isInlineEditable()) {
+          if (m.leafId !== undefined) {
+            opts.onInlineEditError?.(m.code, m.message, m.leafId);
+          } else {
+            opts.onInlineEditError?.(m.code, m.message);
+          }
+        }
+        break;
+      case "inlineEdit.errorCleared":
+        if (isInlineEditable()) opts.onInlineEditErrorCleared?.(m.leafId);
+        break;
+      case "inlineEdit.dirty":
+        if (isInlineEditable()) opts.onInlineEditDirty?.(m.dirty);
         break;
     }
   };
@@ -1069,6 +1115,31 @@ export function createBridge(opts: BridgeOptions) {
     /** After a live swap: scroll to the previous version's position. */
     scrollTo(pos: ScrollPos) {
       reply({ oa: 1, type: "scroll.to", top: pos.top, max: pos.max });
+    },
+    /** #4143: activate or tear down direct in-place leaf-text editing in the sandboxed frame. */
+    setInlineEditMode(active: boolean) {
+      if (disposed || frameProtocol < PROTOCOL_INLINE_EDIT) return;
+      if (active && !isInlineEditable()) return;
+      reply({ oa: 1, type: "inlineEdit.mode", active });
+    },
+    /** #4143: ask the sandboxed frame to flush any currently dirty edited leaf immediately. */
+    flushInlineEdit(requestId: string): boolean {
+      if (
+        disposed ||
+        frameProtocol < PROTOCOL_INLINE_EDIT ||
+        !iframe.contentWindow
+      ) {
+        return false;
+      }
+      try {
+        iframe.contentWindow.postMessage(
+          { oa: 1, type: "inlineEdit.flush", requestId },
+          "*",
+        );
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

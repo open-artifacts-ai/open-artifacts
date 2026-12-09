@@ -1,0 +1,831 @@
+import {
+  type BridgeInlineEditPatch,
+  type InlineEditLocator,
+  type InlineEditPatch,
+  type InlineEditResult,
+  InlineEditResultSchema,
+  R,
+} from "@oa/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiClientError, api } from "../api/client";
+import type { createBridge } from "./bridge";
+import { newNonce } from "./frame";
+
+type Bridge = ReturnType<typeof createBridge>;
+
+/** Pause before silently auto-saving coalesced inline patches (Q1). */
+export const INLINE_EDIT_DEBOUNCE_MS = 650;
+/** Max wait for the iframe to acknowledge `inlineEdit.flush` on Done. */
+const FLUSH_ACK_TIMEOUT_MS = 1_500;
+
+export type InlineEditError =
+  | { kind: "error"; message: string }
+  | { kind: "conflict"; message: string; currentVersion?: number };
+
+/** Deterministic key for coalescing consecutive edits to the same leaf locator. */
+export function locatorKey(
+  locator: InlineEditLocator,
+  leafId?: string,
+): string {
+  if (leafId !== undefined && leafId.length > 0) {
+    return `leaf:${leafId}`;
+  }
+  switch (locator.kind) {
+    case "oa_id":
+      return `oa_id:${locator.oaId}:${locator.occurrence ?? ""}`;
+    case "element_path":
+      return `element_path:${locator.path}:${locator.occurrence ?? ""}`;
+    case "markdown_block":
+      return `markdown_block:${locator.line ?? ""}:${locator.blockKind ?? ""}:${locator.occurrence ?? ""}`;
+  }
+}
+
+function isWholeElementHtmlLocator(locator: InlineEditLocator): boolean {
+  return (
+    (locator.kind === "oa_id" || locator.kind === "element_path") &&
+    locator.occurrence === undefined
+  );
+}
+
+function isSingleLeafMarkdownLocator(
+  locator: InlineEditLocator,
+): locator is Extract<InlineEditLocator, { kind: "markdown_block" }> {
+  return (
+    locator.kind === "markdown_block" &&
+    locator.line !== undefined &&
+    Boolean(locator.blockKind) &&
+    locator.blockKind !== "table_cell"
+  );
+}
+
+function singleLeafMarkdownKey(
+  locator: Extract<InlineEditLocator, { kind: "markdown_block" }>,
+): string {
+  return `markdown_block:${locator.line}:${locator.blockKind ?? ""}`;
+}
+
+function findChainingEntry(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+  beforeText: string,
+): { key: string; entry: BridgeInlineEditPatch } | undefined {
+  const direct = target.get(baseKey);
+  if (direct && direct.afterText === beforeText) {
+    return { key: baseKey, entry: direct };
+  }
+  const anonPrefix = `${baseKey}:anon:`;
+  for (const [k, v] of target) {
+    if (k.startsWith(anonPrefix) && v.afterText === beforeText) {
+      return { key: k, entry: v };
+    }
+  }
+  return undefined;
+}
+
+function nextAnonKey(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+): string {
+  const prefix = `${baseKey}:anon:`;
+  let suffix = 0;
+  let candidate = `${prefix}${suffix}`;
+  while (target.has(candidate)) {
+    suffix++;
+    candidate = `${prefix}${suffix}`;
+  }
+  return candidate;
+}
+
+/**
+ * Coalesces incoming leaf patches into an existing pending map:
+ * - Preserves the original `beforeText` anchored to the last confirmed version.
+ * - Updates `afterText` to the latest edit.
+ * - Drops no-op entries where `afterText === beforeText`.
+ * - Coalesces when both patches share the same explicit `leafId`, OR when a
+ *   whole-element HTML locator (`oa_id` / `element_path` without `occurrence`)
+ *   or explicit single-leaf Markdown block (`markdown_block` with `line`,
+ *   defined `blockKind`, and `blockKind !== "table_cell"`) chains cleanly
+ *   (`prev.afterText === next.beforeText`).
+ *   NEVER collides or coalesces distinct `table_cell` or omitted-`blockKind`
+ *   patches when `leafId` is absent (including same-row cells that both carry
+ *   `occurrence: 0` for different `beforeText`).
+ */
+export function coalesceInlinePatches(
+  target: Map<string, BridgeInlineEditPatch>,
+  incoming: readonly BridgeInlineEditPatch[],
+): void {
+  for (const patch of incoming) {
+    let key = locatorKey(patch.locator, patch.leafId);
+    let existing: BridgeInlineEditPatch | undefined;
+    if (patch.leafId && patch.leafId.length > 0) {
+      existing = target.get(key);
+    } else if (
+      isWholeElementHtmlLocator(patch.locator) ||
+      isSingleLeafMarkdownLocator(patch.locator)
+    ) {
+      const baseKey =
+        patch.locator.kind === "markdown_block"
+          ? singleLeafMarkdownKey(patch.locator)
+          : key;
+      const chained = findChainingEntry(target, baseKey, patch.beforeText);
+      if (chained) {
+        key = chained.key;
+        existing = chained.entry;
+      } else if (!target.has(baseKey)) {
+        key = baseKey;
+      } else {
+        key = nextAnonKey(target, baseKey);
+      }
+    } else {
+      key = nextAnonKey(target, key);
+    }
+    const beforeText = existing ? existing.beforeText : patch.beforeText;
+    if (patch.afterText === beforeText) {
+      target.delete(key);
+    } else {
+      const leafId = existing?.leafId ?? patch.leafId;
+      target.set(key, {
+        ...(leafId ? { leafId } : {}),
+        locator: existing ? existing.locator : patch.locator,
+        beforeText,
+        afterText: patch.afterText,
+      });
+    }
+  }
+}
+
+function mergeFailedBatchFront(
+  failedBatch: readonly BridgeInlineEditPatch[],
+  newerPending: Map<string, BridgeInlineEditPatch>,
+): Map<string, BridgeInlineEditPatch> {
+  const merged = new Map<string, BridgeInlineEditPatch>();
+  coalesceInlinePatches(merged, failedBatch);
+  coalesceInlinePatches(merged, Array.from(newerPending.values()));
+  return merged;
+}
+
+function conflictCurrentVersion(err: ApiClientError): number | undefined {
+  if (!err.details || typeof err.details !== "object") return undefined;
+  const v = (err.details as { currentVersion?: unknown }).currentVersion;
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : undefined;
+}
+
+export interface UseInlineEditOptions {
+  artifactId: string;
+  /** Baseline version currently displayed in the viewer. */
+  version: number;
+  /** Current latest version known on the artifact summary / live feed. */
+  currentVersion: number;
+  /** Whether inline editing is eligible (flag ON + Owner/Editor + HTML/Markdown + not gone/sealed). */
+  eligible: boolean;
+  /** Whether the viewer is currently on the latest version (required to enter edit mode). Defaults to true. */
+  viewingLatest?: boolean;
+  /** Accessor for the live iframe bridge. */
+  getBridge: () => Bridge | null;
+  /** Invoked silently on 200 save (never shows a toast). */
+  onSaved?: (result: InlineEditResult) => void;
+  /** Invoked when the user chooses "Reload latest" from a version conflict banner. */
+  onReloadLatest?: (targetVersion?: number) => void;
+  /** Override debounce interval in unit tests. */
+  debounceMs?: number;
+  /** Override frame flush ack timeout in unit tests. */
+  flushAckTimeoutMs?: number;
+}
+
+export interface InlineEditController {
+  active: boolean;
+  flushing: boolean;
+  error: InlineEditError | null;
+  /** Highest version saved by this active/completed edit session, if any. */
+  sessionVersion: number | null;
+  /** Number of editable leaves reported by the iframe. */
+  editableCount: number;
+  enter: () => void;
+  done: () => Promise<void>;
+  toggle: () => void;
+  retry: () => Promise<void>;
+  keepMine: () => Promise<void>;
+  reloadLatest: () => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.patch`. */
+  onFramePatches: (patches: BridgeInlineEditPatch[]) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.state`. */
+  onFrameState: (active: boolean, editableCount: number) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.flushed`. */
+  onFrameFlushed: (requestId: string, hasError?: boolean) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.error`. */
+  onFrameError: (code: string, message: string, leafId?: string) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.errorCleared`. */
+  onFrameErrorCleared: (leafId: string) => void;
+  /** Bridge hook: call when iframe emits `inlineEdit.dirty` (zero-debounce edit signal). */
+  onFrameDirty: (dirty: boolean) => void;
+  /** Resync edit mode after iframe `hello`. */
+  resyncFrame: () => void;
+}
+
+export function useInlineEdit({
+  artifactId,
+  version,
+  currentVersion,
+  eligible,
+  viewingLatest = true,
+  getBridge,
+  onSaved,
+  onReloadLatest,
+  debounceMs = INLINE_EDIT_DEBOUNCE_MS,
+  flushAckTimeoutMs = FLUSH_ACK_TIMEOUT_MS,
+}: UseInlineEditOptions): InlineEditController {
+  const [active, setActive] = useState(false);
+  const [flushing, setFlushing] = useState(false);
+  const [error, setError] = useState<InlineEditError | null>(null);
+  const [sessionVersion, setSessionVersion] = useState<number | null>(null);
+  const [editableCount, setEditableCount] = useState(0);
+
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const eligibleRef = useRef(eligible);
+  eligibleRef.current = eligible;
+  const viewingLatestRef = useRef(viewingLatest);
+  viewingLatestRef.current = viewingLatest;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const errorSourceRef = useRef<
+    "api" | "flush_timeout" | "frame" | "conflict" | null
+  >(null);
+  const sessionVersionRef = useRef<number | null>(sessionVersion);
+  sessionVersionRef.current = sessionVersion;
+  const editedInCurrentSessionRef = useRef(false);
+  const frameDirtyRef = useRef(false);
+  const frameEventSeqRef = useRef(0);
+  const frameLeafErrorsRef = useRef<
+    Map<string, { message: string; seq: number }>
+  >(new Map());
+  const pendingLeafSeqRef = useRef<Map<string, number>>(new Map());
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onReloadLatestRef = useRef(onReloadLatest);
+  onReloadLatestRef.current = onReloadLatest;
+
+  const sessionIdRef = useRef<string | null>(null);
+  const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
+  const pendingRef = useRef<Map<string, BridgeInlineEditPatch>>(new Map());
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const inFlightRef = useRef<Promise<boolean> | null>(null);
+  const flushWaitersRef = useRef<
+    Map<string, (acked: boolean, hasError: boolean) => void>
+  >(new Map());
+  const unmountedRef = useRef(false);
+
+  const setErrorSync = useCallback(
+    (
+      next: InlineEditError | null,
+      source: "api" | "flush_timeout" | "frame" | "conflict" | null = null,
+    ) => {
+      errorRef.current = next;
+      errorSourceRef.current = next ? source : null;
+      setError(next);
+    },
+    [],
+  );
+
+  // Keep expectedVersion synced when idle; if a newer remote version arrives
+  // while actively editing, preserve local edits and surface the conflict banner
+  // (only auto-advancing silently when there are zero local edits/dirty state).
+  useEffect(() => {
+    const remoteVersion = Math.max(version, currentVersion);
+    if (!activeRef.current) {
+      expectedVersionRef.current = remoteVersion;
+      return;
+    }
+    if (remoteVersion > expectedVersionRef.current) {
+      const hasLocalEdits =
+        frameDirtyRef.current ||
+        pendingRef.current.size > 0 ||
+        inFlightRef.current !== null ||
+        editedInCurrentSessionRef.current ||
+        frameLeafErrorsRef.current.size > 0 ||
+        errorRef.current !== null;
+      if (hasLocalEdits) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = undefined;
+        setErrorSync(
+          {
+            kind: "conflict",
+            currentVersion: remoteVersion,
+            message: `Version v${remoteVersion} was published while you were editing. Your local edits are safe.`,
+          },
+          "conflict",
+        );
+      } else {
+        expectedVersionRef.current = remoteVersion;
+      }
+    }
+  }, [version, currentVersion, setErrorSync]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      clearTimeout(debounceTimerRef.current);
+      for (const resolve of flushWaitersRef.current.values()) {
+        resolve(false, false);
+      }
+      flushWaitersRef.current.clear();
+    };
+  }, []);
+
+  // Fail closed: if hard eligibility turns off (flag off, gone, access revoked), exit cleanly.
+  useEffect(() => {
+    if (!eligible && activeRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      pendingRef.current.clear();
+      pendingLeafSeqRef.current.clear();
+      editedInCurrentSessionRef.current = false;
+      frameDirtyRef.current = false;
+      frameLeafErrorsRef.current.clear();
+      setErrorSync(null);
+      activeRef.current = false;
+      setActive(false);
+      getBridge()?.setInlineEditMode(false);
+    }
+  }, [eligible, getBridge, setErrorSync]);
+
+  const flushNow = useCallback(
+    async (overrideExpectedVersion?: number): Promise<boolean> => {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = undefined;
+
+      // Serialize saves so consecutive pauses never race on expectedVersion.
+      while (inFlightRef.current) {
+        await inFlightRef.current;
+      }
+
+      if (unmountedRef.current) return false;
+      // Do not send against a stale expectedVersion while a conflict banner is active
+      // unless the user explicitly clicked "Keep my edits".
+      if (
+        errorRef.current?.kind === "conflict" &&
+        overrideExpectedVersion === undefined
+      ) {
+        return false;
+      }
+      if (pendingRef.current.size === 0) {
+        if (
+          overrideExpectedVersion !== undefined &&
+          errorRef.current?.kind === "conflict"
+        ) {
+          expectedVersionRef.current = overrideExpectedVersion;
+          setErrorSync(null);
+          return true;
+        }
+        return errorRef.current === null;
+      }
+
+      if (!sessionIdRef.current) {
+        sessionIdRef.current = `ie-${newNonce()}`;
+      }
+      const batch = Array.from(pendingRef.current.values());
+      const saveStartedSeq = frameEventSeqRef.current;
+      const batchLeafSeqs = new Map<string, number>();
+      for (const p of batch) {
+        if (p.leafId) {
+          batchLeafSeqs.set(
+            p.leafId,
+            pendingLeafSeqRef.current.get(p.leafId) ?? saveStartedSeq,
+          );
+          pendingLeafSeqRef.current.delete(p.leafId);
+        }
+      }
+      const wirePatches: InlineEditPatch[] = batch.map(
+        ({ locator, beforeText, afterText }) => ({
+          locator,
+          beforeText,
+          afterText,
+        }),
+      );
+      pendingRef.current = new Map();
+      const expectedVersion =
+        overrideExpectedVersion ?? expectedVersionRef.current;
+      const editSessionId = sessionIdRef.current;
+
+      const run = (async (): Promise<boolean> => {
+        try {
+          const result = await api.send(
+            "POST",
+            R.inlineEdit(artifactId),
+            {
+              editSessionId,
+              expectedVersion,
+              patches: wirePatches,
+            },
+            InlineEditResultSchema,
+          );
+          if (unmountedRef.current) return true;
+          expectedVersionRef.current = result.version;
+          const nextSessionVer =
+            sessionVersionRef.current === null
+              ? result.version
+              : Math.max(sessionVersionRef.current, result.version);
+          sessionVersionRef.current = nextSessionVer;
+          setSessionVersion(nextSessionVer);
+          for (const p of batch) {
+            if (p.leafId) {
+              const leafErr = frameLeafErrorsRef.current.get(p.leafId);
+              const patchSeq = batchLeafSeqs.get(p.leafId) ?? saveStartedSeq;
+              if (leafErr && leafErr.seq <= patchSeq) {
+                frameLeafErrorsRef.current.delete(p.leafId);
+              }
+            }
+          }
+          const stillNewerConflict =
+            errorRef.current?.kind === "conflict" &&
+            errorRef.current.currentVersion !== undefined &&
+            errorRef.current.currentVersion > result.version;
+          if (!stillNewerConflict) {
+            if (frameLeafErrorsRef.current.size > 0) {
+              const remaining = frameLeafErrorsRef.current
+                .values()
+                .next().value;
+              if (remaining) {
+                setErrorSync(
+                  { kind: "error", message: remaining.message },
+                  "frame",
+                );
+              }
+            } else {
+              setErrorSync(null);
+            }
+          }
+          onSavedRef.current?.(result);
+          return true;
+        } catch (err) {
+          if (unmountedRef.current) return false;
+          // Preserve failed batch at the front so user never loses edits.
+          pendingRef.current = mergeFailedBatchFront(batch, pendingRef.current);
+          for (const [leafId, seq] of batchLeafSeqs) {
+            const newer = pendingLeafSeqRef.current.get(leafId);
+            if (newer === undefined || newer < seq) {
+              pendingLeafSeqRef.current.set(leafId, seq);
+            }
+          }
+          if (
+            err instanceof ApiClientError &&
+            (err.status === 409 ||
+              err.code === "version_conflict" ||
+              err.code === "conflict")
+          ) {
+            const cv = conflictCurrentVersion(err);
+            setErrorSync(
+              {
+                kind: "conflict",
+                currentVersion: cv,
+                message:
+                  cv !== undefined
+                    ? `Version v${cv} was published while you were editing. Your local edits are safe.`
+                    : "This artifact changed while you were editing. Your local edits are safe.",
+              },
+              "conflict",
+            );
+          } else {
+            const msg =
+              err instanceof ApiClientError && err.status === 400
+                ? err.message
+                : "Couldn't save your last edit. Keep typing or retry.";
+            setErrorSync({ kind: "error", message: msg }, "api");
+          }
+          return false;
+        } finally {
+          inFlightRef.current = null;
+        }
+      })();
+
+      inFlightRef.current = run;
+      const ok = await run;
+
+      // If new patches arrived while this save was in flight and it succeeded, schedule another save.
+      if (ok && !unmountedRef.current && pendingRef.current.size > 0) {
+        return flushNow();
+      }
+      return ok;
+    },
+    [artifactId, setErrorSync],
+  );
+
+  const scheduleSave = useCallback(() => {
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = undefined;
+      void flushNow();
+    }, debounceMs);
+  }, [debounceMs, flushNow]);
+
+  const onFramePatches = useCallback(
+    (patches: BridgeInlineEditPatch[]) => {
+      if (!activeRef.current || !eligibleRef.current || patches.length === 0) {
+        return;
+      }
+      editedInCurrentSessionRef.current = true;
+      frameDirtyRef.current = false;
+      const patchSeq = ++frameEventSeqRef.current;
+      coalesceInlinePatches(pendingRef.current, patches);
+      let clearedCancelledError = false;
+      for (const p of patches) {
+        if (!p.leafId) continue;
+        const key = locatorKey(p.locator, p.leafId);
+        if (pendingRef.current.has(key)) {
+          pendingLeafSeqRef.current.set(p.leafId, patchSeq);
+        } else {
+          pendingLeafSeqRef.current.delete(p.leafId);
+          const leafErr = frameLeafErrorsRef.current.get(p.leafId);
+          if (leafErr && leafErr.seq < patchSeq) {
+            frameLeafErrorsRef.current.delete(p.leafId);
+            clearedCancelledError = true;
+          }
+        }
+      }
+      if (clearedCancelledError && errorRef.current?.kind !== "conflict") {
+        if (frameLeafErrorsRef.current.size > 0) {
+          const remaining = frameLeafErrorsRef.current.values().next().value;
+          if (remaining) {
+            setErrorSync(
+              { kind: "error", message: remaining.message },
+              "frame",
+            );
+          }
+        } else if (errorSourceRef.current === "frame") {
+          setErrorSync(null);
+        }
+      }
+      if (errorRef.current?.kind === "conflict") {
+        // Hold local edits safely until user picks "Keep my edits" or "Reload latest".
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = undefined;
+        return;
+      }
+      if (pendingRef.current.size > 0) {
+        scheduleSave();
+      } else {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = undefined;
+      }
+    },
+    [scheduleSave, setErrorSync],
+  );
+
+  const onFrameState = useCallback((frameActive: boolean, count: number) => {
+    if (!eligibleRef.current) return;
+    setEditableCount(frameActive ? count : 0);
+  }, []);
+
+  const onFrameFlushed = useCallback(
+    (requestId: string, hasError?: boolean) => {
+      const resolve = flushWaitersRef.current.get(requestId);
+      if (resolve) {
+        flushWaitersRef.current.delete(requestId);
+        resolve(true, Boolean(hasError));
+      }
+    },
+    [],
+  );
+
+  const onFrameError = useCallback(
+    (_code: string, message: string, leafId?: string) => {
+      if (!activeRef.current || !eligibleRef.current) return;
+      editedInCurrentSessionRef.current = true;
+      const seq = ++frameEventSeqRef.current;
+      frameLeafErrorsRef.current.set(leafId ?? "__global__", { message, seq });
+      if (errorRef.current?.kind !== "conflict") {
+        setErrorSync({ kind: "error", message }, "frame");
+      }
+    },
+    [setErrorSync],
+  );
+
+  const onFrameErrorCleared = useCallback(
+    (leafId: string) => {
+      if (!activeRef.current || !eligibleRef.current) return;
+      frameLeafErrorsRef.current.delete(leafId);
+      if (errorRef.current?.kind === "conflict") return;
+      if (frameLeafErrorsRef.current.size > 0) {
+        const remaining = frameLeafErrorsRef.current.values().next().value;
+        if (remaining) {
+          setErrorSync({ kind: "error", message: remaining.message }, "frame");
+        }
+      } else if (errorSourceRef.current === "frame") {
+        setErrorSync(null);
+      }
+    },
+    [setErrorSync],
+  );
+
+  const onFrameDirty = useCallback((isDirty: boolean) => {
+    if (!activeRef.current || !eligibleRef.current) return;
+    frameDirtyRef.current = isDirty;
+  }, []);
+
+  const requestFrameFlush = useCallback(async (): Promise<{
+    acked: boolean;
+    hasError: boolean;
+  }> => {
+    const b = getBridge();
+    if (!b) return { acked: false, hasError: false };
+    const reqId = `fl-${newNonce()}`;
+    let sent = false;
+    try {
+      sent = b.flushInlineEdit(reqId);
+    } catch {
+      sent = false;
+    }
+    if (!sent) return { acked: false, hasError: false };
+    return new Promise<{ acked: boolean; hasError: boolean }>((resolve) => {
+      let settled = false;
+      const finish = (acked: boolean, hasError: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        flushWaitersRef.current.delete(reqId);
+        resolve({ acked, hasError });
+      };
+      const timer = setTimeout(() => finish(false, false), flushAckTimeoutMs);
+      flushWaitersRef.current.set(reqId, finish);
+    });
+  }, [getBridge, flushAckTimeoutMs]);
+
+  const enter = useCallback(() => {
+    if (
+      !eligibleRef.current ||
+      !viewingLatestRef.current ||
+      activeRef.current
+    ) {
+      return;
+    }
+    sessionIdRef.current = `ie-${newNonce()}`;
+    expectedVersionRef.current = Math.max(
+      version,
+      currentVersion,
+      sessionVersionRef.current ?? 0,
+    );
+    pendingRef.current.clear();
+    pendingLeafSeqRef.current.clear();
+    editedInCurrentSessionRef.current = false;
+    frameDirtyRef.current = false;
+    frameLeafErrorsRef.current.clear();
+    setErrorSync(null);
+    activeRef.current = true;
+    setActive(true);
+    getBridge()?.setInlineEditMode(true);
+  }, [version, currentVersion, getBridge, setErrorSync]);
+
+  const done = useCallback(async () => {
+    if (!activeRef.current) return;
+    setFlushing(true);
+    try {
+      const flushRes = await requestFrameFlush();
+      if (unmountedRef.current) return;
+      if (!flushRes.acked) {
+        // Flush send failed or timed out: keep edit mode open and surface error
+        // banner so no unsent edit in the frame is silently discarded (#4143).
+        if (errorRef.current === null) {
+          setErrorSync(
+            {
+              kind: "error",
+              message: "Couldn't save your last edit. Keep typing or retry.",
+            },
+            "flush_timeout",
+          );
+        }
+        return;
+      }
+      frameDirtyRef.current = false;
+      if (flushRes.hasError) {
+        return;
+      }
+      if (pendingRef.current.size === 0) {
+        frameLeafErrorsRef.current.clear();
+        if (errorSourceRef.current === "frame") {
+          setErrorSync(null);
+        }
+      }
+      const ok = await flushNow();
+      if (unmountedRef.current) return;
+      if (
+        ok &&
+        pendingRef.current.size === 0 &&
+        frameLeafErrorsRef.current.size === 0 &&
+        errorRef.current === null
+      ) {
+        getBridge()?.setInlineEditMode(false);
+        editedInCurrentSessionRef.current = false;
+        frameDirtyRef.current = false;
+        activeRef.current = false;
+        setActive(false);
+      }
+    } finally {
+      if (!unmountedRef.current) setFlushing(false);
+    }
+  }, [requestFrameFlush, flushNow, getBridge, setErrorSync]);
+
+  const toggle = useCallback(() => {
+    if (activeRef.current) {
+      void done();
+    } else {
+      enter();
+    }
+  }, [done, enter]);
+
+  const retry = useCallback(async () => {
+    if (
+      pendingRef.current.size === 0 &&
+      (errorSourceRef.current === "flush_timeout" ||
+        errorSourceRef.current === "frame")
+    ) {
+      setFlushing(true);
+      try {
+        const flushRes = await requestFrameFlush();
+        if (unmountedRef.current) return;
+        if (!flushRes.acked) {
+          setErrorSync(
+            {
+              kind: "error",
+              message: "Couldn't save your last edit. Keep typing or retry.",
+            },
+            "flush_timeout",
+          );
+          return;
+        }
+        if (flushRes.hasError) return;
+        frameDirtyRef.current = false;
+        if (pendingRef.current.size === 0) {
+          frameLeafErrorsRef.current.clear();
+          setErrorSync(null);
+          return;
+        }
+      } finally {
+        if (!unmountedRef.current) setFlushing(false);
+      }
+    }
+    await flushNow();
+  }, [flushNow, requestFrameFlush, setErrorSync]);
+
+  const keepMine = useCallback(async () => {
+    const cur = errorRef.current;
+    const target = cur?.kind === "conflict" ? cur.currentVersion : undefined;
+    if (frameDirtyRef.current && pendingRef.current.size === 0) {
+      setFlushing(true);
+      try {
+        const flushRes = await requestFrameFlush();
+        if (unmountedRef.current) return;
+        if (!flushRes.acked || flushRes.hasError) return;
+        frameDirtyRef.current = false;
+      } finally {
+        if (!unmountedRef.current) setFlushing(false);
+      }
+    }
+    await flushNow(target);
+  }, [flushNow, requestFrameFlush]);
+
+  const reloadLatest = useCallback(() => {
+    const cur = errorRef.current;
+    const target = cur?.kind === "conflict" ? cur.currentVersion : undefined;
+    clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = undefined;
+    pendingRef.current.clear();
+    pendingLeafSeqRef.current.clear();
+    editedInCurrentSessionRef.current = false;
+    frameDirtyRef.current = false;
+    frameLeafErrorsRef.current.clear();
+    setErrorSync(null);
+    activeRef.current = false;
+    setActive(false);
+    getBridge()?.setInlineEditMode(false);
+    onReloadLatestRef.current?.(target);
+  }, [getBridge, setErrorSync]);
+
+  const resyncFrame = useCallback(() => {
+    if (activeRef.current && eligibleRef.current) {
+      getBridge()?.setInlineEditMode(true);
+    }
+  }, [getBridge]);
+
+  return {
+    active,
+    flushing,
+    error,
+    sessionVersion,
+    editableCount,
+    enter,
+    done,
+    toggle,
+    retry,
+    keepMine,
+    reloadLatest,
+    onFramePatches,
+    onFrameState,
+    onFrameFlushed,
+    onFrameError,
+    onFrameErrorCleared,
+    onFrameDirty,
+    resyncFrame,
+  };
+}

@@ -1407,34 +1407,131 @@ function tokenMapsEqual(
   return true;
 }
 
+function isOnlyPlainTextTokens(
+  tokens: readonly MarkdownToken[] | null | undefined,
+): boolean {
+  if (!tokens || tokens.length === 0) return false;
+  for (let i = 0; i < tokens.length; i++) {
+    if ((tokens[i] as MarkdownToken).type !== "text") return false;
+  }
+  return true;
+}
+
+function isPlainSingleLineParagraphAt(
+  tokens: readonly MarkdownToken[],
+  idx: number,
+  allowedLines: ReadonlySet<number>,
+): boolean {
+  if (idx + 2 >= tokens.length) return false;
+  const open = tokens[idx] as MarkdownToken;
+  const inline = tokens[idx + 1] as MarkdownToken;
+  const close = tokens[idx + 2] as MarkdownToken;
+  if (
+    open.type !== "paragraph_open" ||
+    inline.type !== "inline" ||
+    close.type !== "paragraph_close"
+  ) {
+    return false;
+  }
+  if (
+    open.map?.length !== 2 ||
+    open.map[1] !== open.map[0] + 1 ||
+    !allowedLines.has(open.map[0] as number)
+  ) {
+    return false;
+  }
+  return isOnlyPlainTextTokens(inline.children);
+}
+
 /**
  * Verifies two full-document `markdown-it` token trees have identical block and
  * inline structure (types, tags, nesting, level, line maps, attrs/hrefs, info,
- * markup, and code/HTML contents), differing ONLY in plain `text` `.content`.
+ * markup, and code/HTML contents), differing ONLY in plain `text` `.content`
+ * (and, on lines in `emptyTransitionLines`, a single-line plain-text leaf
+ * transitioning cleanly between empty and non-empty plain text).
  */
 function hasIdenticalMarkdownTokenTree(
   before: readonly MarkdownToken[],
   after: readonly MarkdownToken[],
+  emptyTransitionLines: ReadonlySet<number> = new Set(),
 ): boolean {
-  if (before.length !== after.length) return false;
-  for (let i = 0; i < before.length; i++) {
-    const a = before[i] as MarkdownToken;
-    const b = after[i] as MarkdownToken;
+  let ia = 0;
+  let ib = 0;
+  let currentRowLine: number | undefined;
+  const allowEmpty = emptyTransitionLines.size > 0;
+
+  while (ia < before.length || ib < after.length) {
+    if (allowEmpty) {
+      if (
+        ia < before.length &&
+        isPlainSingleLineParagraphAt(before, ia, emptyTransitionLines) &&
+        (ib >= after.length ||
+          (after[ib] as MarkdownToken).type !== "paragraph_open" ||
+          !tokenMapsEqual(
+            (before[ia] as MarkdownToken).map,
+            (after[ib] as MarkdownToken).map,
+          ))
+      ) {
+        ia += 3;
+        continue;
+      }
+      if (
+        ib < after.length &&
+        isPlainSingleLineParagraphAt(after, ib, emptyTransitionLines) &&
+        (ia >= before.length ||
+          (before[ia] as MarkdownToken).type !== "paragraph_open" ||
+          !tokenMapsEqual(
+            (before[ia] as MarkdownToken).map,
+            (after[ib] as MarkdownToken).map,
+          ))
+      ) {
+        ib += 3;
+        continue;
+      }
+    }
+
+    if (ia >= before.length || ib >= after.length) return false;
+    const a = before[ia] as MarkdownToken;
+    const b = after[ib] as MarkdownToken;
+
+    const blockquoteMapOk =
+      allowEmpty &&
+      a.type === "blockquote_open" &&
+      b.type === "blockquote_open" &&
+      a.map &&
+      b.map &&
+      a.map.length === 2 &&
+      b.map.length === 2 &&
+      a.map[0] === b.map[0] &&
+      emptyTransitionLines.has(a.map[0] as number) &&
+      Math.abs((a.map[1] as number) - (b.map[1] as number)) <= 1;
+
+    const { level: aNestDepth } = a;
+    const { level: bNestDepth } = b;
     if (
       a.type !== b.type ||
       a.tag !== b.tag ||
       a.nesting !== b.nesting ||
-      a["level"] !== b["level"] ||
+      aNestDepth !== bNestDepth ||
       a.block !== b.block ||
       a.hidden !== b.hidden ||
       a.info !== b.info ||
       !tokenAttrsEqual(a.attrs, b.attrs) ||
-      !tokenMapsEqual(a.map, b.map)
+      (!blockquoteMapOk && !tokenMapsEqual(a.map, b.map))
     ) {
       return false;
     }
+
+    if (a.type === "tr_open" && a.map && a.map.length === 2) {
+      currentRowLine = a.map[0];
+    } else if (a.type === "tr_close") {
+      currentRowLine = undefined;
+    }
+
     if (a.type === "text") {
       // Plain text token `.content` is the only field allowed to differ.
+      ia++;
+      ib++;
       continue;
     }
     if (a.markup !== b.markup) return false;
@@ -1443,12 +1540,28 @@ function hasIdenticalMarkdownTokenTree(
     }
     const aChildren = a.children ?? [];
     const bChildren = b.children ?? [];
-    if (
-      (aChildren.length > 0 || bChildren.length > 0) &&
-      !hasIdenticalMarkdownTokenTree(aChildren, bChildren)
-    ) {
-      return false;
+    if (aChildren.length > 0 || bChildren.length > 0) {
+      const inlineLine =
+        a.type === "inline" ? (a.map?.[0] ?? currentRowLine) : undefined;
+      const isAllowedEmptyInlineTransition =
+        allowEmpty &&
+        inlineLine !== undefined &&
+        emptyTransitionLines.has(inlineLine) &&
+        ((aChildren.length === 0 && isOnlyPlainTextTokens(bChildren)) ||
+          (bChildren.length === 0 && isOnlyPlainTextTokens(aChildren)));
+      if (
+        !isAllowedEmptyInlineTransition &&
+        !hasIdenticalMarkdownTokenTree(
+          aChildren,
+          bChildren,
+          emptyTransitionLines,
+        )
+      ) {
+        return false;
+      }
     }
+    ia++;
+    ib++;
   }
   return true;
 }
@@ -1569,6 +1682,264 @@ function findAllOccurrences(haystack: string, needle: string): number[] {
   return findOccurrencesInRange(haystack, needle, 0, haystack.length);
 }
 
+interface PendingMarkdownEdit {
+  start: number;
+  end: number;
+  currentText: string;
+  replacement: string;
+  patchIndex: number;
+}
+
+function findEmptyTableCellSlots(
+  markdown: string,
+  line: MarkdownLine,
+  allForbidden: readonly CharRange[],
+  pending?: ReadonlyMap<string, PendingMarkdownEdit>,
+): Array<{ start: number; end: number }> {
+  const segments: Array<{ start: number; end: number }> = [];
+  let cellStart = line.start;
+  let isEscaped = false;
+  for (let i = line.start; i < line.contentEnd; i++) {
+    const ch = markdown.charCodeAt(i);
+    if (ch === 124 /* | */ && !isEscaped) {
+      segments.push({ start: cellStart, end: i });
+      cellStart = i + 1;
+    }
+    isEscaped = ch === 92 /* \ */;
+  }
+  segments.push({ start: cellStart, end: line.contentEnd });
+
+  let from = 0;
+  let to = segments.length;
+  if (
+    to > 1 &&
+    markdown
+      .slice((segments[0] as CharRange).start, (segments[0] as CharRange).end)
+      .trim().length === 0
+  ) {
+    from = 1;
+  }
+  if (
+    to - from > 1 &&
+    markdown
+      .slice(
+        (segments[to - 1] as CharRange).start,
+        (segments[to - 1] as CharRange).end,
+      )
+      .trim().length === 0
+  ) {
+    to -= 1;
+  }
+
+  const lineEdits: PendingMarkdownEdit[] = [];
+  if (pending && pending.size > 0) {
+    for (const edit of pending.values()) {
+      if (edit.start >= line.start && edit.end <= line.contentEnd) {
+        lineEdits.push(edit);
+      }
+    }
+  }
+
+  const slots: Array<{ start: number; end: number }> = [];
+  for (let s = from; s < to; s++) {
+    const seg = segments[s] as CharRange;
+    if (
+      seg.end > seg.start &&
+      overlapsAnySorted(seg.start, seg.end, allForbidden)
+    ) {
+      continue;
+    }
+    const segEdits = lineEdits.filter(
+      (e) => e.start >= seg.start && e.end <= seg.end,
+    );
+    const originallyEmpty =
+      markdown.slice(seg.start, seg.end).trim().length === 0;
+    if (originallyEmpty) {
+      // If an earlier patch in this batch already filled this empty cell,
+      // exclude it so subsequent patches resolve sequentially against the
+      // remaining empty cells.
+      if (segEdits.some((e) => e.replacement.trim().length > 0)) {
+        continue;
+      }
+      const insertAt = seg.end - seg.start >= 2 ? seg.start + 1 : seg.end;
+      slots.push({ start: insertAt, end: insertAt });
+    } else if (segEdits.length > 0) {
+      // Check whether earlier patches in this batch cleared this cell to empty.
+      const sorted = [...segEdits].sort((a, b) => a.start - b.start);
+      let cursor = seg.start;
+      let effective = "";
+      for (const e of sorted) {
+        effective += markdown.slice(cursor, e.start) + e.replacement;
+        cursor = e.end;
+      }
+      effective += markdown.slice(cursor, seg.end);
+      if (effective.trim().length === 0) {
+        const first = sorted[0] as PendingMarkdownEdit;
+        slots.push({ start: first.start, end: first.end });
+      }
+    }
+  }
+  return slots;
+}
+
+function resolveEmptyMarkdownLineSlot(
+  markdown: string,
+  targetLine: MarkdownLine,
+  locator: InlineEditMarkdownBlockLocator,
+  allForbidden: readonly CharRange[],
+  patchIndex: number,
+  pending?: ReadonlyMap<string, PendingMarkdownEdit>,
+): { ok: true; start: number; end: number } | InlineEditPatchFailure {
+  const text = targetLine.text;
+  const kind = locator.blockKind;
+
+  if (kind === "heading") {
+    if (!/^[ \t]{0,3}#{1,6}[ \t]+$/.test(text)) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "before_text_mismatch",
+        patchIndex,
+        actualText: text,
+        message: `Patch ${patchIndex}: line ${targetLine.lineNumber} is not an empty heading.`,
+      };
+    }
+    return {
+      ok: true,
+      start: targetLine.contentEnd,
+      end: targetLine.contentEnd,
+    };
+  }
+
+  if (kind === "list_item") {
+    if (!/^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+$/.test(text)) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "before_text_mismatch",
+        patchIndex,
+        actualText: text,
+        message: `Patch ${patchIndex}: line ${targetLine.lineNumber} is not an empty list item.`,
+      };
+    }
+    return {
+      ok: true,
+      start: targetLine.contentEnd,
+      end: targetLine.contentEnd,
+    };
+  }
+
+  if (kind === "blockquote") {
+    if (!/^[ \t]*(?:>[ \t]?)+$/.test(text)) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "before_text_mismatch",
+        patchIndex,
+        actualText: text,
+        message: `Patch ${patchIndex}: line ${targetLine.lineNumber} is not an empty blockquote.`,
+      };
+    }
+    return {
+      ok: true,
+      start: targetLine.contentEnd,
+      end: targetLine.contentEnd,
+    };
+  }
+
+  if (kind === "table_cell") {
+    if (!lineMatchesBlockKind(text, "table_cell")) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "locator_not_found",
+        patchIndex,
+        message: `Patch ${patchIndex}: line ${targetLine.lineNumber} does not match blockKind "table_cell".`,
+      };
+    }
+    const emptyCells = findEmptyTableCellSlots(
+      markdown,
+      targetLine,
+      allForbidden,
+      pending,
+    );
+    if (emptyCells.length === 0) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "before_text_mismatch",
+        patchIndex,
+        actualText: text,
+        message: `Patch ${patchIndex}: no empty table cell found on line ${targetLine.lineNumber}.`,
+      };
+    }
+    if (locator.occurrence !== undefined) {
+      const picked = emptyCells[locator.occurrence];
+      if (!picked) {
+        return {
+          ok: false,
+          code: "conflict",
+          reason: "locator_not_found",
+          patchIndex,
+          matchCount: emptyCells.length,
+          message: `Patch ${patchIndex}: occurrence ${locator.occurrence} out of range on line ${targetLine.lineNumber} (${emptyCells.length} empty cells).`,
+        };
+      }
+      return { ok: true, start: picked.start, end: picked.end };
+    }
+    if (emptyCells.length > 1) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "ambiguous_locator",
+        patchIndex,
+        matchCount: emptyCells.length,
+        message: `Patch ${patchIndex}: ${emptyCells.length} empty table cells found on line ${targetLine.lineNumber}; specify occurrence.`,
+      };
+    }
+    const only = emptyCells[0] as { start: number; end: number };
+    return { ok: true, start: only.start, end: only.end };
+  }
+
+  if (kind === "paragraph") {
+    if (!/^[ \t]*$/.test(text)) {
+      return {
+        ok: false,
+        code: "conflict",
+        reason: "before_text_mismatch",
+        patchIndex,
+        actualText: text,
+        message: `Patch ${patchIndex}: line ${targetLine.lineNumber} is not an empty paragraph line.`,
+      };
+    }
+    return { ok: true, start: targetLine.start, end: targetLine.contentEnd };
+  }
+
+  // No explicit blockKind hint: match any empty single-line Markdown leaf.
+  if (
+    /^[ \t]{0,3}#{1,6}[ \t]+$/.test(text) ||
+    /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+$/.test(text) ||
+    /^[ \t]*(?:>[ \t]?)+$/.test(text)
+  ) {
+    return {
+      ok: true,
+      start: targetLine.contentEnd,
+      end: targetLine.contentEnd,
+    };
+  }
+  if (/^[ \t]*$/.test(text)) {
+    return { ok: true, start: targetLine.start, end: targetLine.contentEnd };
+  }
+  return {
+    ok: false,
+    code: "conflict",
+    reason: "before_text_mismatch",
+    patchIndex,
+    actualText: text,
+    message: `Patch ${patchIndex}: line ${targetLine.lineNumber} is not empty.`,
+  };
+}
+
 /**
  * Surgically patches editable plain-text spans in raw Markdown source while
  * preserving YAML frontmatter, fenced/indented code blocks, raw HTML,
@@ -1592,16 +1963,8 @@ export function applyMarkdownInlinePatches(
     bodyStartOffset,
   } = findMarkdownForbiddenRanges(markdown, lines);
 
-  const pending = new Map<
-    string,
-    {
-      start: number;
-      end: number;
-      currentText: string;
-      replacement: string;
-      patchIndex: number;
-    }
-  >();
+  const pending = new Map<string, PendingMarkdownEdit>();
+  const emptyTransitionLines = new Set<number>();
 
   for (let i = 0; i < patches.length; i++) {
     const patch = patches[i] as InlineEditPatch;
@@ -1615,13 +1978,15 @@ export function applyMarkdownInlinePatches(
       };
     }
 
-    if (patch.beforeText.length === 0) {
+    const locator: InlineEditMarkdownBlockLocator = patch.locator;
+
+    if (patch.beforeText.length === 0 && locator.line === undefined) {
       return {
         ok: false,
         code: "rejected",
         reason: "empty_before_text",
         patchIndex: i,
-        message: `Patch ${i}: Markdown inline edit requires non-empty beforeText.`,
+        message: `Patch ${i}: Markdown inline edit with empty beforeText requires an explicit line locator.`,
       };
     }
 
@@ -1636,13 +2001,27 @@ export function applyMarkdownInlinePatches(
       };
     }
 
-    const locator: InlineEditMarkdownBlockLocator = patch.locator;
     let chosenStart: number | undefined;
     let chosenEnd: number | undefined;
     let resolvedLine: MarkdownLine | undefined;
 
     if (locator.line !== undefined) {
-      const targetLine = lines[locator.line - 1];
+      let targetLine = lines[locator.line - 1];
+      if (
+        !targetLine &&
+        patch.beforeText.length === 0 &&
+        locator.line === lines.length + 1 &&
+        markdown.length > 0 &&
+        (markdown.endsWith("\n") || markdown.endsWith("\r"))
+      ) {
+        targetLine = {
+          lineNumber: locator.line,
+          start: markdown.length,
+          contentEnd: markdown.length,
+          rawEnd: markdown.length,
+          text: "",
+        };
+      }
       if (!targetLine) {
         return {
           ok: false,
@@ -1667,92 +2046,108 @@ export function applyMarkdownInlinePatches(
           message: `Patch ${i}: line ${locator.line} is inside YAML frontmatter, a code block, raw HTML, or a protected block.`,
         };
       }
-      if (
-        locator.blockKind &&
-        !lineMatchesBlockKind(targetLine.text, locator.blockKind)
-      ) {
-        return {
-          ok: false,
-          code: "conflict",
-          reason: "locator_not_found",
-          patchIndex: i,
-          message: `Patch ${i}: line ${locator.line} does not match blockKind "${locator.blockKind}".`,
-        };
-      }
 
-      const lineMatches = findOccurrencesInRange(
-        markdown,
-        patch.beforeText,
-        targetLine.start,
-        targetLine.contentEnd,
-      );
-      const editableMatches: number[] = [];
-      let hitForbidden = false;
-      let rIdx = lowerBoundRangeByEnd(allForbidden, targetLine.start);
-      for (const pos of lineMatches) {
-        const end = pos + patch.beforeText.length;
-        while (
-          rIdx < allForbidden.length &&
-          (allForbidden[rIdx] as CharRange).end <= pos
+      if (patch.beforeText.length === 0) {
+        const slot = resolveEmptyMarkdownLineSlot(
+          markdown,
+          targetLine,
+          locator,
+          allForbidden,
+          i,
+          pending,
+        );
+        if (!slot.ok) return slot;
+        chosenStart = slot.start;
+        chosenEnd = slot.end;
+        resolvedLine = targetLine;
+      } else {
+        if (
+          locator.blockKind &&
+          !lineMatchesBlockKind(targetLine.text, locator.blockKind)
         ) {
-          rIdx++;
-        }
-        const range = allForbidden[rIdx];
-        if (range && range.start < end && range.end > pos) {
-          hitForbidden = true;
-        } else {
-          editableMatches.push(pos);
-        }
-      }
-
-      if (editableMatches.length === 0) {
-        if (hitForbidden) {
-          return {
-            ok: false,
-            code: "rejected",
-            reason: "forbidden_region",
-            patchIndex: i,
-            message: `Patch ${i}: matched text on line ${locator.line} overlaps a protected Markdown span.`,
-          };
-        }
-        return {
-          ok: false,
-          code: "conflict",
-          reason: "before_text_mismatch",
-          patchIndex: i,
-          actualText: targetLine.text,
-          message: `Patch ${i}: beforeText not found on line ${locator.line}.`,
-        };
-      }
-
-      if (locator.occurrence !== undefined) {
-        const picked = editableMatches[locator.occurrence];
-        if (picked === undefined) {
           return {
             ok: false,
             code: "conflict",
             reason: "locator_not_found",
             patchIndex: i,
-            matchCount: editableMatches.length,
-            message: `Patch ${i}: occurrence ${locator.occurrence} out of range on line ${locator.line} (${editableMatches.length} matches).`,
+            message: `Patch ${i}: line ${locator.line} does not match blockKind "${locator.blockKind}".`,
           };
         }
-        chosenStart = picked;
-        chosenEnd = picked + patch.beforeText.length;
-      } else if (editableMatches.length > 1) {
-        return {
-          ok: false,
-          code: "conflict",
-          reason: "ambiguous_locator",
-          patchIndex: i,
-          matchCount: editableMatches.length,
-          message: `Patch ${i}: beforeText matched ${editableMatches.length} times on line ${locator.line}; specify occurrence.`,
-        };
-      } else {
-        chosenStart = editableMatches[0] as number;
-        chosenEnd = chosenStart + patch.beforeText.length;
+
+        const lineMatches = findOccurrencesInRange(
+          markdown,
+          patch.beforeText,
+          targetLine.start,
+          targetLine.contentEnd,
+        );
+        const editableMatches: number[] = [];
+        let hitForbidden = false;
+        let rIdx = lowerBoundRangeByEnd(allForbidden, targetLine.start);
+        for (const pos of lineMatches) {
+          const end = pos + patch.beforeText.length;
+          while (
+            rIdx < allForbidden.length &&
+            (allForbidden[rIdx] as CharRange).end <= pos
+          ) {
+            rIdx++;
+          }
+          const range = allForbidden[rIdx];
+          if (range && range.start < end && range.end > pos) {
+            hitForbidden = true;
+          } else {
+            editableMatches.push(pos);
+          }
+        }
+
+        if (editableMatches.length === 0) {
+          if (hitForbidden) {
+            return {
+              ok: false,
+              code: "rejected",
+              reason: "forbidden_region",
+              patchIndex: i,
+              message: `Patch ${i}: matched text on line ${locator.line} overlaps a protected Markdown span.`,
+            };
+          }
+          return {
+            ok: false,
+            code: "conflict",
+            reason: "before_text_mismatch",
+            patchIndex: i,
+            actualText: targetLine.text,
+            message: `Patch ${i}: beforeText not found on line ${locator.line}.`,
+          };
+        }
+
+        if (locator.occurrence !== undefined) {
+          const picked = editableMatches[locator.occurrence];
+          if (picked === undefined) {
+            return {
+              ok: false,
+              code: "conflict",
+              reason: "locator_not_found",
+              patchIndex: i,
+              matchCount: editableMatches.length,
+              message: `Patch ${i}: occurrence ${locator.occurrence} out of range on line ${locator.line} (${editableMatches.length} matches).`,
+            };
+          }
+          chosenStart = picked;
+          chosenEnd = picked + patch.beforeText.length;
+        } else if (editableMatches.length > 1) {
+          return {
+            ok: false,
+            code: "conflict",
+            reason: "ambiguous_locator",
+            patchIndex: i,
+            matchCount: editableMatches.length,
+            message: `Patch ${i}: beforeText matched ${editableMatches.length} times on line ${locator.line}; specify occurrence.`,
+          };
+        } else {
+          chosenStart = editableMatches[0] as number;
+          chosenEnd = chosenStart + patch.beforeText.length;
+        }
+        resolvedLine = targetLine;
       }
-      resolvedLine = targetLine;
     } else {
       const allMatches = findAllOccurrences(markdown, patch.beforeText);
       const editableMatches: number[] = [];
@@ -1840,6 +2235,12 @@ export function applyMarkdownInlinePatches(
         i,
       );
       if (syntaxError) return syntaxError;
+      if (
+        (patch.beforeText.length > 0 && patch.afterText.length === 0) ||
+        (patch.beforeText.length === 0 && patch.afterText.length > 0)
+      ) {
+        emptyTransitionLines.add(resolvedLine.lineNumber - 1);
+      }
     }
 
     const key = `${chosenStart}:${chosenEnd}`;
@@ -1898,7 +2299,13 @@ export function applyMarkdownInlinePatches(
       ? "\n".repeat(startLineIdx) + out.slice(bodyStartOffset)
       : out;
   const afterTokens = mdParser.parse(afterBodyForParser, {});
-  if (!hasIdenticalMarkdownTokenTree(beforeTokens, afterTokens)) {
+  if (
+    !hasIdenticalMarkdownTokenTree(
+      beforeTokens,
+      afterTokens,
+      emptyTransitionLines,
+    )
+  ) {
     return {
       ok: false,
       code: "rejected",

@@ -272,10 +272,13 @@ export function useCommentsController({
   viewerId = null,
   outsider = false,
   shown = true,
+  suspendSelection = false,
   activeState,
   viewState,
   chatTextState,
 }: {
+  /** #4143: suspend text-selection comment triggers while inline editing is active. */
+  suspendSelection?: boolean;
   /**
    * #3821: the shell keeps the chosen tab, active thread and chat box's unsent
    * words, so a new version's layer (a fresh controller) does not reset them.
@@ -426,7 +429,9 @@ export function useCommentsController({
     const b = getBridge();
     if (!b) return;
     // `?.`: older test doubles of the bridge have no comment methods.
-    b.setCommentsMode?.(enabled ? (mayComment ? mode : "view") : "off");
+    b.setCommentsMode?.(
+      enabled ? (mayComment && !suspendSelection ? mode : "view") : "off",
+    );
     // A pin being composed is drawn as a ghost until it posts or is cancelled.
     let pin: Parameters<Bridge["setComments"]>[1];
     if (
@@ -462,6 +467,7 @@ export function useCommentsController({
   }, [
     enabled,
     mayComment,
+    suspendSelection,
     mode,
     threads,
     active,

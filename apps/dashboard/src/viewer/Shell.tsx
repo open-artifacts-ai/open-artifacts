@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   type Capabilities,
   DOCS_SUGGESTING_FLAG,
+  INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
   onPrintShortcut,
@@ -99,6 +100,7 @@ import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
 import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
+import { InlineEditBanner } from "./InlineEditBanner";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
 import {
   createLimiter,
@@ -122,6 +124,7 @@ import {
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
+import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
@@ -245,8 +248,14 @@ function Viewer({
   restoreScroll,
   onAccessLost,
   onUndelete,
+  onInlineSavedVersion,
+  onInlineReloadLatest,
   shown = true,
 }: {
+  /** #4143: record our own saved inline-edit version without triggering a swap or chip. */
+  onInlineSavedVersion?: (v: number) => void;
+  /** #4143: reload the viewer to the latest version after a conflict. */
+  onInlineReloadLatest?: (v?: number) => void;
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
@@ -593,10 +602,56 @@ function Viewer({
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
   const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
+  const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const isDocEarly =
+    isDocArtifact(artifact) &&
+    !(explicitVersion && version !== artifact.currentVersion);
+  const inlineReloadRef = useRef<(targetVersion?: number) => void>(() => {});
+  const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
+  const effectiveLatest = Math.max(artifact.currentVersion, newest);
+  const effectiveVersion = Math.max(version, inlineSessionVer ?? version);
+  const viewingLatestForInlineEdit =
+    (!explicitVersion || effectiveVersion >= artifact.currentVersion) &&
+    effectiveVersion >= effectiveLatest;
+  const baseCanInlineEdit =
+    inlineEditOn &&
+    shown &&
+    !chromeless &&
+    gone === null &&
+    authed &&
+    can.edit &&
+    !readOnly &&
+    !isDocEarly &&
+    !slides &&
+    !artifact.folderSealed &&
+    (fmt === "html" || fmt === "markdown");
+  const inlineEdit = useInlineEdit({
+    artifactId: artifact.id,
+    version,
+    currentVersion: effectiveLatest,
+    eligible: baseCanInlineEdit,
+    viewingLatest: viewingLatestForInlineEdit,
+    getBridge,
+    onSaved: (res) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+    },
+    onReloadLatest: (targetVersion) => {
+      inlineReloadRef.current(targetVersion);
+    },
+  });
+  const canInlineEdit =
+    baseCanInlineEdit && (viewingLatestForInlineEdit || inlineEdit.active);
+  const inlineEditRef = useRef(inlineEdit);
+  inlineEditRef.current = inlineEdit;
+  const canInlineEditRef = useRef(canInlineEdit);
+  canInlineEditRef.current = canInlineEdit;
   const cmt = useCommentsController({
     artifact,
     version,
@@ -614,6 +669,7 @@ function Viewer({
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
     shown,
+    suspendSelection: inlineEdit.active,
     activeState,
     viewState,
     chatTextState,
@@ -1196,6 +1252,18 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
+  inlineReloadRef.current = (targetVersion?: number) => {
+    setInlineSessionVer(null);
+    if (
+      targetVersion !== undefined &&
+      targetVersion > version &&
+      onInlineReloadLatest
+    ) {
+      onInlineReloadLatest(targetVersion);
+      return;
+    }
+    reloadWith(true);
+  };
 
   // Every intentional load (first load, a refreshed URL before the first load,
   // Reload) gets a fresh bridge, which loads the frame with a fresh nonce.
@@ -1281,9 +1349,22 @@ function Viewer({
       version,
       formatOf: () => formatRef.current,
       slidesEnabled: () => slidesOnRef.current,
+      inlineEditEnabled: () => canInlineEditRef.current,
+      onInlineEditPatch: (patches) =>
+        inlineEditRef.current.onFramePatches(patches),
+      onInlineEditState: (a, count) =>
+        inlineEditRef.current.onFrameState(a, count),
+      onInlineEditFlushed: (reqId, hasError) =>
+        inlineEditRef.current.onFrameFlushed(reqId, hasError),
+      onInlineEditError: (code, msg, leafId) =>
+        inlineEditRef.current.onFrameError(code, msg, leafId),
+      onInlineEditErrorCleared: (leafId) =>
+        inlineEditRef.current.onFrameErrorCleared(leafId),
+      onInlineEditDirty: (dirty) => inlineEditRef.current.onFrameDirty(dirty),
       onHello: () => {
         onHello();
         cmtRef.current.resync();
+        inlineEditRef.current.resyncFrame();
         fxRef.current.onHello();
         // A live swap keeps the reader's place.
         const pos = restore.current?.();
@@ -1497,6 +1578,18 @@ function Viewer({
           },
         }
       : undefined;
+  const askAgentFromInlineEdit = commentsOn
+    ? () => {
+        cmt.setView("comments");
+        openSurface.current();
+        requestAnimationFrame(() => {
+          const field = document.querySelector<HTMLTextAreaElement>(
+            "[data-oa-composer] textarea",
+          );
+          field?.focus();
+        });
+      }
+    : undefined;
   return (
     <CommentsProvider value={cmt}>
       <DocSuggestionsProvider value={docSuggestionsCtx}>
@@ -1530,9 +1623,18 @@ function Viewer({
                 org={org}
                 outsider={authed && role === "guest"}
                 artifact={artifact}
-                version={version}
+                version={effectiveVersion}
                 explicitVersion={explicitVersion}
                 authed={authed}
+                inlineEdit={
+                  canInlineEdit
+                    ? {
+                        active: inlineEdit.active,
+                        onToggle: inlineEdit.toggle,
+                        disabled: inlineEdit.flushing,
+                      }
+                    : undefined
+                }
                 onShare={() => setPanel(true, "share")}
                 versionsOpen={panelOpen && tab === "versions"}
                 onVersions={() =>
@@ -1546,7 +1648,7 @@ function Viewer({
                     )}
                   </>
                 }
-                newer={newer}
+                newer={newer && effectiveVersion < newest}
                 gone={gone !== null}
                 docMode={
                   isDoc && suggestingOn && shown ? (
@@ -1572,6 +1674,18 @@ function Viewer({
                     : undefined
                 }
               />
+              {canInlineEdit && (
+                <InlineEditBanner
+                  active={inlineEdit.active}
+                  flushing={inlineEdit.flushing}
+                  error={inlineEdit.error}
+                  onAskAgent={askAgentFromInlineEdit}
+                  onDone={() => void inlineEdit.done()}
+                  onRetry={() => void inlineEdit.retry()}
+                  onKeepMine={() => void inlineEdit.keepMine()}
+                  onReloadLatest={inlineEdit.reloadLatest}
+                />
+              )}
               <SignupNudge
                 authed={authed}
                 anonymous={anonymous}
@@ -1888,10 +2002,10 @@ export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
   return <ArtifactShell key={props.id} {...props} />;
 }
 
-/** A menu or dialog is open, or a comment is being written or edited (the side panel doesn't count: it sits beside the frame). */
+/** A menu or dialog is open, or a comment/inline edit is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing]',
+    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
   ) !== null;
 
 function ArtifactShell({
@@ -2076,6 +2190,8 @@ function ArtifactShell({
               }
               onAccessLost={live.check}
               onUndelete={live.undelete}
+              onInlineSavedVersion={live.recordInlineVersion}
+              onInlineReloadLatest={live.jumpToLatest}
             />
           </div>
         );

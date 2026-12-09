@@ -134,13 +134,33 @@ export type RuntimeOptions = {
   signal?: AbortSignal;
   /** Whether a click came from the user (default: `isTrusted`; jsdom can't make one). */
   isTrusted?: (e: Event) => boolean;
+  /** Trusted app origin override for privileged bridge commands (tests). */
+  appOrigin?: string;
 };
 
-const scriptSrc =
+function parseTrustedOrigin(
+  raw: string | null | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:"
+      ? u.origin
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const currentScriptEl =
   typeof document !== "undefined" &&
   document.currentScript instanceof HTMLScriptElement
-    ? document.currentScript.src
-    : "";
+    ? document.currentScript
+    : null;
+const scriptSrc = currentScriptEl ? currentScriptEl.src : "";
+const scriptAppOrigin = parseTrustedOrigin(
+  currentScriptEl?.getAttribute("data-oa-app-origin"),
+);
 
 function lazy<T>(file: string | undefined): () => Promise<T> {
   return () => {
@@ -263,7 +283,17 @@ function restoreScroll(
 /** Builds the SDK over a fresh bridge and announces it with `hello` (html pages). */
 export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   const loadSchemas = opts.loadSchemas ?? lazy<Schemas>(SCHEMAS);
-  const bridge: Bridge = createBridge(loadSchemas);
+  const trustedAppOrigin =
+    parseTrustedOrigin(opts.appOrigin) ??
+    scriptAppOrigin ??
+    parseTrustedOrigin(
+      typeof document !== "undefined"
+        ? document
+            .querySelector('meta[name="oa-app-origin"]')
+            ?.getAttribute("content")
+        : undefined,
+    );
+  const bridge: Bridge = createBridge(loadSchemas, trustedAppOrigin);
   const kind = pageKind();
   if (kind === "html" && bridge.nonce && !bridge.raw)
     installSlideFrame(bridge.nonce, opts.signal);
@@ -702,7 +732,16 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   // #2426 B: `[data-oa-ask]` slots for the shell's ask cards (html pages; inert without a shell that knows protocol 8).
   if (!bridge.raw && (kind === "html" || kind === "markdown"))
     void loadSchemas()
-      .then((s) => s.createAskSlots?.(bridge, opts.signal))
+      .then((s) => {
+        s.createAskSlots?.(bridge, opts.signal);
+        s.createInlineEdit?.(bridge, kind, opts.signal, {
+          get: () => api.theme,
+          on: (cb) => {
+            themeCbs.add(cb);
+            return () => themeCbs.delete(cb);
+          },
+        });
+      })
       .catch(() => {});
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.

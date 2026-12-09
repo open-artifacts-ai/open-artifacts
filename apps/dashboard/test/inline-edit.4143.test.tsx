@@ -1,0 +1,1488 @@
+// #4143 Slice 2: Direct In-Place HTML & Markdown Editing — flag gating, ACL,
+// bridge security, silent auto-save coalescing, error/409 conflict banners, and Done flush.
+import {
+  type ArtifactSummary,
+  type BridgeInlineEditPatch,
+  INLINE_EDIT_FLAG,
+  type InlineEditPatch,
+  PROTOCOL_INLINE_EDIT,
+  R,
+} from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBridge } from "../src/viewer/bridge";
+import { frameLoad } from "../src/viewer/frame";
+import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
+import {
+  coalesceInlinePatches,
+  useInlineEdit,
+} from "../src/viewer/useInlineEdit";
+import { installHarness, mount, server } from "./harness";
+import { FIRST_LOAD_MS } from "./timeouts";
+
+installHarness();
+
+const LANDING = (() => {
+  const found = fixtures.artifacts.find((a) => a.title === "Landing page");
+  if (!found) throw new Error("Landing page fixture missing");
+  return found;
+})();
+
+const DOCS_MD = (() => {
+  const found = fixtures.artifacts.find((a) => a.format === "markdown");
+  if (!found) throw new Error("Markdown fixture missing");
+  return found;
+})();
+
+const ME = fixtures.me;
+
+function withInlineEditFlag(on: boolean) {
+  server.use(
+    ...createHandlers({
+      flags: { [INLINE_EDIT_FLAG]: on },
+    }),
+  );
+}
+
+function makeFakeIframe() {
+  const postMessage = vi.fn();
+  const contentWindow = { postMessage } as unknown as Window;
+  const iframe = document.createElement("iframe");
+  Object.defineProperty(iframe, "contentWindow", {
+    value: contentWindow,
+    configurable: true,
+  });
+  document.body.appendChild(iframe);
+  return { iframe, contentWindow, postMessage };
+}
+
+function postFromFrame(source: unknown, data: unknown, origin = "null") {
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      data,
+      origin,
+      source: source as Window,
+    }),
+  );
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", () => {
+  it("rejects untrusted origins, wrong nonce, malformed locators, and flag-off frames", () => {
+    const { iframe, contentWindow, postMessage } = makeFakeIframe();
+    let enabled = false;
+    const onPatch = vi.fn();
+    const onState = vi.fn();
+    const onFlushed = vi.fn();
+    const onError = vi.fn();
+    const b = createBridge({
+      iframe,
+      url: "https://content.example.com/c/tok/a1/v1/index.html",
+      artifact: LANDING,
+      version: LANDING.currentVersion,
+      viewer: { email: ME.user.email, name: ME.user.name },
+      theme: "light",
+      inlineEditEnabled: () => enabled,
+      onInlineEditPatch: onPatch,
+      onInlineEditState: onState,
+      onInlineEditFlushed: onFlushed,
+      onInlineEditError: onError,
+      onPdfText: () => {},
+      onThumb: () => {},
+    });
+
+    const nonce = frameLoad(iframe)?.nonce;
+    expect(nonce).toBeTruthy();
+
+    // Handshake hello with PROTOCOL_INLINE_EDIT.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "hello",
+      protocol: PROTOCOL_INLINE_EDIT,
+      kind: "html",
+    });
+
+    const validPatch: InlineEditPatch = {
+      locator: { kind: "oa_id", oaId: "h1-title" },
+      beforeText: "Old",
+      afterText: "New",
+    };
+
+    // Flag/eligibility OFF: never sends inlineEdit.mode=true and drops patches.
+    b.setInlineEditMode(true);
+    expect(
+      postMessage.mock.calls.some((c) => c[0]?.type === "inlineEdit.mode"),
+    ).toBe(false);
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Enable eligibility.
+    enabled = true;
+    b.setInlineEditMode(true);
+    expect(
+      postMessage.mock.calls.some(
+        (c) => c[0]?.type === "inlineEdit.mode" && c[0]?.active === true,
+      ),
+    ).toBe(true);
+
+    // Untrusted non-opaque origin rejected.
+    postFromFrame(
+      contentWindow,
+      { oa: 1, nonce, type: "inlineEdit.patch", patches: [validPatch] },
+      "https://evil.example.com",
+    );
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Wrong nonce rejected.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce: "forged-nonce",
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Malformed locator / non-string afterText rejected by strict Zod schema.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [
+        {
+          locator: { kind: "element_path", path: "javascript:alert(1)" },
+          beforeText: "Old",
+          afterText: "New",
+        },
+      ],
+    });
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [
+        {
+          locator: { kind: "oa_id", oaId: "h1-title" },
+          beforeText: "Old",
+          afterText: 12345,
+        },
+      ],
+    });
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Valid opaque-origin + valid nonce + valid schema passes.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.patch",
+      patches: [validPatch],
+    });
+    expect(onPatch).toHaveBeenCalledTimes(1);
+    expect(onPatch).toHaveBeenCalledWith([validPatch]);
+
+    // Frame-side validation error (e.g. text_too_long) passes with valid nonce + opaque origin.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.error",
+      code: "text_too_long",
+      message: "Edited text exceeds the 32,768-character limit.",
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      "text_too_long",
+      "Edited text exceeds the 32,768-character limit.",
+    );
+
+    b.dispose();
+    iframe.remove();
+  });
+});
+
+describe("Pen icon visibility: flag gating, ACL, format, and historical versions (#4143 Slice 2)", () => {
+  it("hides pen icon 100% when artifacts.inline_edit flag is OFF", async () => {
+    withInlineEditFlag(false);
+    mount(`/a/${LANDING.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+    expect(document.querySelector("[data-inline-edit-banner]")).toBeNull();
+  });
+
+  it("shows pen icon for Owner on latest HTML artifact when flag is ON, and opens banner with exact copy", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${LANDING.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+
+    const pen = document.querySelector(
+      "[data-inline-edit-pen]",
+    ) as HTMLButtonElement | null;
+    expect(pen).not.toBeNull();
+    expect(pen?.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(pen as HTMLButtonElement);
+    expect(pen?.getAttribute("aria-pressed")).toBe("true");
+    const banner = await screen.findByText(
+      /Everyone editing sees it as you type/i,
+    );
+    expect(banner.closest("[data-inline-edit-banner]")?.textContent).toContain(
+      "Click anywhere to type. Everyone editing sees it as you type, and it saves as you pause. Some parts can't be edited.",
+    );
+    expect(document.querySelector("[data-inline-edit-ask]")).not.toBeNull();
+    expect(document.querySelector("[data-inline-edit-done]")).not.toBeNull();
+  });
+
+  it("shows pen icon for Owner on non-Doc Markdown artifact when flag is ON", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${DOCS_MD.id}`);
+    await screen.findByRole(
+      "heading",
+      { name: DOCS_MD.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).not.toBeNull();
+  });
+
+  it("hides pen icon for Viewers and Commenters (can.edit === false)", async () => {
+    for (const role of ["viewer", "commenter"] as const) {
+      server.use(
+        http.get(`*/api/v1/artifacts/${LANDING.id}`, () =>
+          HttpResponse.json({
+            ...LANDING,
+            access: "viewer",
+            ...(role === "commenter"
+              ? { shareRole: "commenter" as const }
+              : {}),
+            can: {
+              edit: false,
+              delete: false,
+              share: false,
+              setVisibility: false,
+              transfer: false,
+              move: false,
+              comment: role === "commenter",
+              dataWrite: false,
+              chat: false,
+            },
+          } satisfies ArtifactSummary),
+        ),
+        ...createHandlers({ flags: { [INLINE_EDIT_FLAG]: true } }),
+      );
+
+      mount(`/a/${LANDING.id}`);
+      await screen.findByRole(
+        "heading",
+        { name: LANDING.title },
+        { timeout: FIRST_LOAD_MS },
+      );
+      expect(
+        document.querySelector("[data-access-label]")?.textContent,
+      ).toMatch(role === "viewer" ? /Viewer/i : /Commenter/i);
+      expect(
+        document.querySelector("[data-inline-edit-pen]"),
+        `pen icon must be hidden for ${role}`,
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("hides pen icon when viewing an older historical version", async () => {
+    withInlineEditFlag(true);
+    mount(`/a/${LANDING.id}/v/1`);
+    await screen.findByRole(
+      "heading",
+      { name: LANDING.title },
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-inline-edit-pen]")).toBeNull();
+  });
+});
+
+describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Done flush (#4143 Slice 2)", () => {
+  it("coalesces consecutive leaf edits and drops no-op reverts", () => {
+    const map = new Map<string, InlineEditPatch>();
+    const loc = { kind: "oa_id" as const, oaId: "kpi-1" };
+    coalesceInlinePatches(map, [
+      { locator: loc, beforeText: "$1.42M", afterText: "$1.50M" },
+      { locator: loc, beforeText: "$1.50M", afterText: "$1.60M" },
+    ]);
+    expect(Array.from(map.values())).toEqual([
+      { locator: loc, beforeText: "$1.42M", afterText: "$1.60M" },
+    ]);
+    // Reverting back to original text drops the pending patch.
+    coalesceInlinePatches(map, [
+      { locator: loc, beforeText: "$1.60M", afterText: "$1.42M" },
+    ]);
+    expect(map.size).toBe(0);
+  });
+
+  it("debounces silent auto-save with sessionId + expectedVersion, shows ZERO success toast, surfaces 500 & 409 banners, and flushes cleanly on Done", async () => {
+    const requests: Array<{
+      editSessionId: string;
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    let mode: "ok" | "error500" | "conflict409" = "ok";
+    let serverVersion = 2;
+
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        if (mode === "error500") {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Upstream error" } },
+            { status: 500 },
+          );
+        }
+        if (mode === "conflict409") {
+          return HttpResponse.json(
+            {
+              error: {
+                code: "version_conflict",
+                message: "Version 5 is current.",
+                details: {
+                  currentVersion: 5,
+                  expectedVersion: body.expectedVersion,
+                },
+              },
+            },
+            { status: 409 },
+          );
+        }
+        const prev = body.expectedVersion;
+        const coalesced = serverVersion > 2 && prev === serverVersion;
+        if (!coalesced) serverVersion = prev + 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: serverVersion,
+          previousVersion: prev,
+          coalesced,
+          editSessionId: body.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    let lastFlushReqId: string | null = null;
+    const flushInlineEdit = vi.fn((reqId: string) => {
+      lastFlushReqId = reqId;
+      return true;
+    });
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit,
+    } as unknown as ReturnType<typeof createBridge>;
+    const onSaved = vi.fn();
+    const onReloadLatest = vi.fn();
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        onSaved,
+        onReloadLatest,
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // Enter edit mode.
+    act(() => apiRef.enter());
+    expect(setInlineEditMode).toHaveBeenCalledWith(true);
+
+    // Emit two rapid edits to the same leaf -> coalesced into one silent auto-save!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Draft",
+          afterText: "Q4 Final",
+        },
+      ]);
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final",
+          afterText: "Q4 Final!",
+        },
+      ]);
+    });
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.expectedVersion).toBe(2);
+    expect(requests[0]?.editSessionId).toMatch(/^ie-/);
+    expect(requests[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "title-1" },
+        beforeText: "Q4 Draft",
+        afterText: "Q4 Final!",
+      },
+    ]);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    // Q1 silent auto-save: ZERO error, ZERO "Saved" banner/toast!
+    expect(document.querySelector("[data-inline-edit-error]")).toBeNull();
+    expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\bSaved\b/i);
+
+    const firstSessionId = requests[0]?.editSessionId;
+
+    // Trigger 500 error -> error strip appears with Retry.
+    mode = "error500";
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final!",
+          afterText: "Q4 Final!!",
+        },
+      ]);
+    });
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).not.toBeNull(),
+    );
+    expect(requests[1]?.editSessionId).toBe(firstSessionId);
+    expect(requests[1]?.expectedVersion).toBe(3);
+
+    // Retry succeeds -> error strip clears.
+    mode = "ok";
+    fireEvent.click(
+      document.querySelector("[data-inline-edit-retry]") as HTMLButtonElement,
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+
+    // Trigger 409 version conflict -> amber conflict banner with Keep my edits (v6) & Reload latest.
+    mode = "conflict409";
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final!!",
+          afterText: "Q4 Final v6",
+        },
+      ]);
+    });
+    const conflictEl = await waitFor(() => {
+      const el = document.querySelector("[data-inline-edit-conflict]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(conflictEl.textContent).toContain("Version v5 was published");
+    const keepBtn = document.querySelector(
+      "[data-inline-edit-keep]",
+    ) as HTMLButtonElement;
+    expect(keepBtn.textContent).toContain("Keep my edits (v6)");
+
+    // Clicking Keep my edits retries with expectedVersion=5 and succeeds.
+    mode = "ok";
+    fireEvent.click(keepBtn);
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull(),
+    );
+    expect(requests.at(-1)?.expectedVersion).toBe(5);
+
+    // Done flow: requests frame flush, receives final patch + flushed ack, saves, and exits cleanly!
+    const donePromise = act(async () => {
+      const p = apiRef.done();
+      await Promise.resolve();
+      expect(flushInlineEdit).toHaveBeenCalledTimes(1);
+      apiRef.onFramePatches([
+        {
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Q4 Final v6",
+          afterText: "Q4 Done",
+        },
+      ]);
+      if (lastFlushReqId) apiRef.onFrameFlushed(lastFlushReqId);
+      await p;
+    });
+    await donePromise;
+
+    expect(requests.at(-1)?.patches[0]?.afterText).toBe("Q4 Done");
+    expect(setInlineEditMode).toHaveBeenCalledWith(false);
+    expect(apiRef.active).toBe(false);
+  });
+
+  it("never coalesces distinct Markdown table cells on the same row (Red -> Pink and Blue -> Navy)", () => {
+    const rowLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+      blockKind: "table_cell" as const,
+    };
+
+    // Case 1: With unique leafId discriminator from runtime (including chaining Red -> Blue and Blue -> Navy).
+    const withLeafIds = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(withLeafIds, [
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Pink",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    expect(Array.from(withLeafIds.values())).toEqual([
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Pink",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    // Subsequent edit to cell 0 still coalesces cleanly with cell 0 only.
+    coalesceInlinePatches(withLeafIds, [
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Pink",
+        afterText: "Crimson",
+      },
+    ]);
+    expect(Array.from(withLeafIds.values())).toEqual([
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Crimson",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+
+    // Case 2: Without leafId, Red -> Blue + Blue -> Navy on the same table row MUST stay two distinct patches!
+    const withoutLeafIds = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(withoutLeafIds, [
+      { locator: rowLoc, beforeText: "Red", afterText: "Blue" },
+      { locator: rowLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    const patches = Array.from(withoutLeafIds.values());
+    expect(patches).toEqual([
+      { locator: rowLoc, beforeText: "Red", afterText: "Blue" },
+      { locator: rowLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(
+      patches.some((p) => p.beforeText === "Red" && p.afterText === "Navy"),
+    ).toBe(false);
+
+    // Case 3: With explicit identical leafId, Red -> Blue + Blue -> Navy DO coalesce to Red -> Navy.
+    const sameLeafId = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(sameLeafId, [
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Blue",
+      },
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    expect(Array.from(sameLeafId.values())).toEqual([
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Navy",
+      },
+    ]);
+
+    // Case 4 (Codex v3 #1): Without leafId, two distinct cells on the same row
+    // BOTH carrying `occurrence: 0` for different `beforeText` MUST NOT collide!
+    const sameRowOccZero = new Map<string, BridgeInlineEditPatch>();
+    const rowLocOcc0 = { ...rowLoc, occurrence: 0 };
+    coalesceInlinePatches(sameRowOccZero, [
+      { locator: rowLocOcc0, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLocOcc0, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(Array.from(sameRowOccZero.values())).toEqual([
+      { locator: rowLocOcc0, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLocOcc0, beforeText: "Blue", afterText: "Navy" },
+    ]);
+  });
+
+  it("coalesces consecutive edits on single-leaf Markdown blocks without leafId while keeping table_cell patches distinct (Codex v4)", () => {
+    // Single-leaf heading without leafId: Alpha -> Beta + Beta -> Gamma => ONE Alpha -> Gamma patch.
+    const headingLoc = {
+      kind: "markdown_block" as const,
+      line: 1,
+      blockKind: "heading" as const,
+    };
+    const headingMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(headingMap, [
+      { locator: headingLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: headingLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
+    expect(Array.from(headingMap.values())).toEqual([
+      { locator: headingLoc, beforeText: "Alpha", afterText: "Gamma" },
+    ]);
+    // Reverting Gamma -> Alpha drops the pending patch completely.
+    coalesceInlinePatches(headingMap, [
+      { locator: headingLoc, beforeText: "Gamma", afterText: "Alpha" },
+    ]);
+    expect(headingMap.size).toBe(0);
+
+    // Other single-leaf block kinds (paragraph, blockquote, list_item) also coalesce without leafId.
+    for (const blockKind of ["paragraph", "blockquote", "list_item"] as const) {
+      const loc = { kind: "markdown_block" as const, line: 4, blockKind };
+      const pending = new Map<string, BridgeInlineEditPatch>();
+      coalesceInlinePatches(pending, [
+        { locator: loc, beforeText: "One", afterText: "Two" },
+        { locator: loc, beforeText: "Two", afterText: "Three" },
+      ]);
+      expect(Array.from(pending.values())).toEqual([
+        { locator: loc, beforeText: "One", afterText: "Three" },
+      ]);
+    }
+
+    // Table cells without leafId: Red -> Pink (occurrence: 0) + Blue -> Navy (occurrence: 0) stay TWO distinct patches.
+    const cellLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+      blockKind: "table_cell" as const,
+      occurrence: 0,
+    };
+    const cellMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(cellMap, [
+      { locator: cellLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: cellLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(Array.from(cellMap.values())).toEqual([
+      { locator: cellLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: cellLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+
+    // Line-only Markdown patches with omitted blockKind and absent leafId (Codex v5):
+    // e.g. table row `| Alpha | Beta |` edits Alpha -> Beta + Beta -> Gamma MUST stay TWO distinct patches!
+    const lineOnlyLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+    };
+    const lineOnlyMap = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(lineOnlyMap, [
+      { locator: lineOnlyLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: lineOnlyLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
+    expect(Array.from(lineOnlyMap.values())).toEqual([
+      { locator: lineOnlyLoc, beforeText: "Alpha", afterText: "Beta" },
+      { locator: lineOnlyLoc, beforeText: "Beta", afterText: "Gamma" },
+    ]);
+  });
+
+  it("preserves pending edits and shows the conflict banner when a remote version arrives during debounce", async () => {
+    const requests: Array<{
+      editSessionId: string;
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: body.expectedVersion + 1,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "b".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness({
+      currentVersion,
+      viewingLatest,
+    }: {
+      currentVersion: number;
+      viewingLatest: boolean;
+    }) {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion,
+        eligible: true,
+        viewingLatest,
+        getBridge: () => fakeBridge,
+        debounceMs: 1_000,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    const { rerender } = render(
+      <Harness currentVersion={2} viewingLatest={true} />,
+    );
+
+    act(() => apiRef.enter());
+    expect(apiRef.active).toBe(true);
+
+    // User types a local edit; autosave debounce (1s) has not fired yet.
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Draft",
+          afterText: "My local edit",
+        },
+      ]);
+    });
+
+    // Live remote publish advances currentVersion 2 -> 3 during debounce!
+    rerender(<Harness currentVersion={3} viewingLatest={false} />);
+
+    // Edit mode MUST stay open and surface the Version Conflict recovery banner!
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
+    const conflictEl = document.querySelector("[data-inline-edit-conflict]");
+    expect(conflictEl).not.toBeNull();
+    expect(conflictEl?.textContent).toContain(
+      "Version v3 was published while you were editing. Your local edits are safe.",
+    );
+    expect(requests).toHaveLength(0);
+
+    // Clicking "Keep my edits (v4)" submits the preserved pending edit against expectedVersion=3!
+    const keepBtn = document.querySelector(
+      "[data-inline-edit-keep]",
+    ) as HTMLButtonElement;
+    expect(keepBtn.textContent).toContain("Keep my edits (v4)");
+    fireEvent.click(keepBtn);
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.expectedVersion).toBe(3);
+    expect(requests[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "title-1" },
+        beforeText: "Draft",
+        afterText: "My local edit",
+      },
+    ]);
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull(),
+    );
+  });
+
+  it("keeps edit mode open and shows error banner when Done flush acknowledgement times out", async () => {
+    const requests: Array<{ patches: InlineEditPatch[] }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: body.expectedVersion + 1,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "c".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    const flushInlineEdit = vi.fn(() => true);
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit,
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 25,
+        flushAckTimeoutMs: 20,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // Click Done, but frame NEVER sends inlineEdit.flushed -> flush times out.
+    await act(async () => {
+      await apiRef.done();
+    });
+
+    expect(flushInlineEdit).toHaveBeenCalledTimes(1);
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
+    const errEl = document.querySelector("[data-inline-edit-error]");
+    expect(errEl).not.toBeNull();
+    expect(errEl?.textContent).toContain(
+      "Couldn't save your last edit. Keep typing or retry.",
+    );
+
+    // Late patch arriving after timeout is NOT dropped and saves cleanly!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Before",
+          afterText: "Late arrival",
+        },
+      ]);
+    });
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.patches[0]?.afterText).toBe("Late arrival");
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+  });
+
+  it("surfaces frame-side oversized (>32,768 char) inlineEdit.error cleanly and blocks Done exit", async () => {
+    const setInlineEditMode = vi.fn();
+    let lastReqId: string | null = null;
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn((reqId: string) => {
+        lastReqId = reqId;
+        return true;
+      }),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // Frame reports text_too_long instead of silently dropping >32,768 chars.
+    act(() => {
+      apiRef.onFrameError(
+        "text_too_long",
+        "Edited text exceeds the 32,768-character limit. Shorten it to save.",
+      );
+    });
+
+    const errEl = document.querySelector("[data-inline-edit-error]");
+    expect(errEl).not.toBeNull();
+    expect(errEl?.textContent).toContain("32,768-character limit");
+
+    // Clicking Done while frame still reports hasError keeps edit mode open.
+    await act(async () => {
+      const p = apiRef.done();
+      await Promise.resolve();
+      if (lastReqId) apiRef.onFrameFlushed(lastReqId, true);
+      await p;
+    });
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
+  });
+
+  it("shows conflict banner instead of advancing expectedVersion when remote publish arrives during the frame's 180ms debounce", async () => {
+    const requests: Array<{
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: body.expectedVersion + 1,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "d".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    let lastFlushReqId: string | null = null;
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn((reqId: string) => {
+        lastFlushReqId = reqId;
+        return true;
+      }),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness({
+      currentVersion,
+      viewingLatest,
+    }: {
+      currentVersion: number;
+      viewingLatest: boolean;
+    }) {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion,
+        eligible: true,
+        viewingLatest,
+        getBridge: () => fakeBridge,
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    const { rerender } = render(
+      <Harness currentVersion={2} viewingLatest={true} />,
+    );
+    act(() => apiRef.enter());
+
+    // User's first edit keystroke fired inside the frame's 180ms debounce window:
+    // host has received immediate `inlineEdit.dirty`, NOT `inlineEdit.patch` yet!
+    act(() => apiRef.onFrameDirty(true));
+
+    // Remote publish advances currentVersion 2 -> 3 BEFORE the 180ms frame patch arrives!
+    rerender(<Harness currentVersion={3} viewingLatest={false} />);
+
+    // Host MUST NOT silently advance expectedVersion; MUST surface the conflict banner!
+    expect(apiRef.active).toBe(true);
+    const conflictEl = document.querySelector("[data-inline-edit-conflict]");
+    expect(conflictEl).not.toBeNull();
+    expect(conflictEl?.textContent).toContain(
+      "Version v3 was published while you were editing. Your local edits are safe.",
+    );
+    expect(requests).toHaveLength(0);
+
+    // User clicks "Keep my edits (v4)" even before the 180ms debounce fires ->
+    // host requests frame flush, receives the preserved edit, and saves against expectedVersion=3!
+    await act(async () => {
+      const p = apiRef.keepMine();
+      await Promise.resolve();
+      expect(lastFlushReqId).toBeTruthy();
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Original",
+          afterText: "Typed during 180ms debounce",
+        },
+      ]);
+      if (lastFlushReqId) apiRef.onFrameFlushed(lastFlushReqId);
+      await p;
+    });
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.expectedVersion).toBe(3);
+    expect(requests[0]?.patches[0]?.afterText).toBe(
+      "Typed during 180ms debounce",
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull(),
+    );
+  });
+
+  it("keeps edit mode open and displays the save-error banner when Done flush send fails or throws", async () => {
+    const setInlineEditMode = vi.fn();
+    let mode: "false" | "throw" | "null" = "false";
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn(() => {
+        if (mode === "throw") throw new Error("iframe postMessage failed");
+        return false;
+      }),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => (mode === "null" ? null : fakeBridge),
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    for (const nextMode of ["false", "throw", "null"] as const) {
+      mode = nextMode;
+      await act(async () => {
+        await apiRef.done();
+      });
+      expect(apiRef.active, nextMode).toBe(true);
+      expect(setInlineEditMode, nextMode).not.toHaveBeenCalledWith(false);
+      const errEl = document.querySelector("[data-inline-edit-error]");
+      expect(errEl, nextMode).not.toBeNull();
+      expect(errEl?.textContent, nextMode).toContain(
+        "Couldn't save your last edit. Keep typing or retry.",
+      );
+    }
+  });
+
+  it("keeps leaf A's oversized error banner visible when leaf B saves, clearing only after leaf A is shortened and saved", async () => {
+    const requests: Array<{ patches: InlineEditPatch[] }> = [];
+    let ver = 2;
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        ver += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "e".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 20,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // 1. User pastes >32,768 chars into Leaf A -> size error banner appears for leaf-a.
+    act(() => {
+      apiRef.onFrameError(
+        "text_too_long",
+        "Edited text exceeds the 32,768-character limit. Shorten it to save.",
+        "leaf-a",
+      );
+    });
+    expect(
+      document.querySelector("[data-inline-edit-error]")?.textContent,
+    ).toContain("32,768-character limit");
+
+    // 2. User edits and saves Leaf B -> Leaf B saves 200 OK, but Leaf A's size error banner MUST stay visible!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-b",
+          locator: { kind: "oa_id", oaId: "p-b" },
+          beforeText: "Beta",
+          afterText: "Beta saved",
+        },
+      ]);
+    });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.patches[0]?.afterText).toBe("Beta saved");
+    const errAfterB = document.querySelector("[data-inline-edit-error]");
+    expect(errAfterB).not.toBeNull();
+    expect(errAfterB?.textContent).toContain("32,768-character limit");
+
+    // 3. User shortens Leaf A within the limit -> Leaf A saves -> size error banner clears!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-a",
+          locator: { kind: "oa_id", oaId: "p-a" },
+          beforeText: "Alpha",
+          afterText: "Alpha shortened",
+        },
+      ]);
+    });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.patches[0]?.afterText).toBe("Alpha shortened");
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+  });
+
+  it("round-trips an emptied Markdown leaf across two saves (Hello -> '' -> Replacement)", async () => {
+    const requests: Array<{ patches: InlineEditPatch[] }> = [];
+    let ver = 2;
+    server.use(
+      http.post(`*${R.inlineEdit(DOCS_MD.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        ver += 1;
+        return HttpResponse.json({
+          id: DOCS_MD.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "f".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${DOCS_MD.id}`,
+        });
+      }),
+    );
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: DOCS_MD.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 20,
+      });
+      apiRef = ie;
+      return null;
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    const loc = {
+      kind: "markdown_block" as const,
+      line: 3,
+      blockKind: "paragraph" as const,
+    };
+
+    // Save 1: Hello -> ""
+    act(() => {
+      apiRef.onFramePatches([
+        { leafId: "leaf-0", locator: loc, beforeText: "Hello", afterText: "" },
+      ]);
+    });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.patches).toEqual([
+      { locator: loc, beforeText: "Hello", afterText: "" },
+    ]);
+
+    // Save 2: "" -> "Replacement"
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: loc,
+          beforeText: "",
+          afterText: "Replacement",
+        },
+      ]);
+    });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.patches).toEqual([
+      { locator: loc, beforeText: "", afterText: "Replacement" },
+    ]);
+  });
+
+  it("does not let an earlier in-flight valid save clear a newer oversized error on the same leaf (Codex v3 #4)", async () => {
+    let resolveFirstSave!: () => void;
+    let callCount = 0;
+    let ver = 2;
+
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        callCount += 1;
+        if (callCount === 1) {
+          await new Promise<void>((resolve) => {
+            resolveFirstSave = resolve;
+          });
+        }
+        ver += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 15,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // 1. Start a valid save for leaf-a (holds in-flight on resolveFirstSave).
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-a",
+          locator: { kind: "oa_id", oaId: "p-a" },
+          beforeText: "Alpha",
+          afterText: "Alpha edited",
+        },
+      ]);
+    });
+    await waitFor(() => expect(callCount).toBe(1));
+
+    // 2. While the earlier valid save is still in-flight, user pastes >32,768 chars into leaf-a.
+    act(() => {
+      apiRef.onFrameError(
+        "text_too_long",
+        "Edited text exceeds the 32,768-character limit. Shorten it to save.",
+        "leaf-a",
+      );
+    });
+    expect(
+      document.querySelector("[data-inline-edit-error]")?.textContent,
+    ).toContain("32,768-character limit");
+
+    // 3. Earlier valid save resolves 200 OK -> newer oversized error on leaf-a MUST stay visible!
+    await act(async () => {
+      resolveFirstSave();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(apiRef.sessionVersion).toBe(3));
+    const errAfterStaleSave = document.querySelector(
+      "[data-inline-edit-error]",
+    );
+    expect(errAfterStaleSave).not.toBeNull();
+    expect(errAfterStaleSave?.textContent).toContain("32,768-character limit");
+
+    // 4. Shortening leaf-a emits a newer valid patch -> once saved, the error banner clears.
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-a",
+          locator: { kind: "oa_id", oaId: "p-a" },
+          beforeText: "Alpha edited",
+          afterText: "Alpha final",
+        },
+      ]);
+    });
+    await waitFor(() => expect(callCount).toBe(2));
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+  });
+});

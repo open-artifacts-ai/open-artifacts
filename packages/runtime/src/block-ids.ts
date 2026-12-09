@@ -38,6 +38,14 @@ const SKIPPED_TAGS = new Set([
 
 const MAX_SLUG = 32;
 
+/** Tracks elements whose `data-oa-id` was stamped at runtime rather than authored in source HTML (#4143). */
+const runtimeStampedBlockIds = new WeakSet<Element>();
+
+/** Whether `el`'s `data-oa-id` was stamped at runtime by `stampBlockIds` (not present in stored HTML). */
+export function isRuntimeStampedBlockId(el: Element): boolean {
+  return runtimeStampedBlockIds.has(el);
+}
+
 /** Whether `id` is a safe `data-oa-id` value matching `BLOCK_ID_RE`. */
 export function isValidBlockId(id: string | null | undefined): id is string {
   return typeof id === "string" && BLOCK_ID_RE.test(id);
@@ -177,6 +185,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
       const htmlId = getAttr(el, "id");
       if (isValidBlockId(htmlId) && !used.has(htmlId)) {
         setAttr(el, "data-oa-id", htmlId);
+        runtimeStampedBlockIds.add(el);
         used.add(htmlId);
         byId.set(htmlId, el);
         scope = slugify(htmlId) || uniqueSlug;
@@ -185,6 +194,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
 
       const id = allocate(`oa-b-${tag}-${uniqueSlug}`, used);
       setAttr(el, "data-oa-id", id);
+      runtimeStampedBlockIds.add(el);
       byId.set(id, el);
       scope = uniqueSlug;
       continue;
@@ -201,6 +211,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
     const htmlId = getAttr(el, "id");
     if (isValidBlockId(htmlId) && !used.has(htmlId)) {
       setAttr(el, "data-oa-id", htmlId);
+      runtimeStampedBlockIds.add(el);
       used.add(htmlId);
       byId.set(htmlId, el);
       continue;
@@ -208,6 +219,7 @@ export function stampBlockIds(root: Element): Map<string, Element> {
 
     const id = allocate(`oa-b-${scope}-${tag}-${count}`, used);
     setAttr(el, "data-oa-id", id);
+    runtimeStampedBlockIds.add(el);
     byId.set(id, el);
   }
 
