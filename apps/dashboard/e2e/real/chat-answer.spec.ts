@@ -36,9 +36,9 @@ test("owner types in Chat, the linked agent answers, the reply shows live", {
     await openChatTab(page, id);
     await sendChat(page, "hello");
 
-    // A second person, in another browser context, watches without reloading.
-    second = await openMember(browser, "chat-viewer");
-    await sharePage(page, id, second.email, "viewer");
+    // A second person (commenter on the private page, #4201), in another browser context, watches without reloading.
+    second = await openMember(browser, "chat-commenter");
+    await sharePage(page, id, second.email, "commenter");
     await openChatTab(second.page, id);
     await expect(
       chatLog(second.page).getByText("hello", { exact: true }),

@@ -69,6 +69,31 @@ describe("can.chat (#3825)", () => {
     expect(c?.comment).toBe(false);
   });
 
+  it("a restricted member with a commenter share reads chat but cannot send (can.readComments=true, can.chat=false, POST 404) (#3825, #4201)", async () => {
+    const owner = await mk("own-ro");
+    const id = await mkPage(owner);
+    const restricted = await mk("ro");
+    await E.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(restricted.userId)
+      .run();
+    expect(
+      (await share(id, owner, `ro-${tag}@x.com`, "commenter")).status,
+    ).toBe(200);
+    expect((await api(app, R.chat(id), restricted.cookie)).status).toBe(200);
+    expect(
+      (
+        await api(app, R.chat(id), restricted.cookie, {
+          method: "POST",
+          body: { text: "hello" },
+        })
+      ).status,
+    ).toBe(404);
+    const c = await can(id, restricted.cookie);
+    expect(c?.readComments).toBe(true);
+    expect(c?.chat).toBe(false);
+    expect(c?.comment).toBe(false);
+  });
+
   it("a viewer share on a team-visible page: can.chat and POST agree (inherited team access)", async () => {
     const owner = await mk("own6");
     const id = await mkPage(owner);
