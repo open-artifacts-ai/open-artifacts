@@ -108,6 +108,12 @@ for (const scheme of ["light", "dark"] as const) {
         name: "Floating bottom bar",
       });
       await expect(bottomBar).toBeVisible();
+      // Design parity (#4142): desktop dock includes Table, Image, and Mention (@).
+      await expect(bottomBar.locator("[data-tool='table']")).toBeVisible();
+      await expect(bottomBar.locator("[data-tool='table']")).toBeDisabled();
+      await expect(bottomBar.locator("[data-tool='image']")).toBeVisible();
+      await expect(bottomBar.locator("[data-tool='image']")).toBeDisabled();
+      await expect(bottomBar.locator("[data-tool='mention']")).toBeVisible();
       await snap(page, `s2-desktop-${scheme}-bottom-bar`);
 
       // Open Text/Headings submenu & More formatting submenu.
@@ -309,10 +315,61 @@ for (const scheme of ["light", "dark"] as const) {
       await askTrigger.click();
       const composer = page.locator("[data-ask-composer]");
       await expect(composer).toBeVisible();
-      const sendBox = await composer.locator("[data-ask-send]").boundingBox();
+      const sendBtn = composer.locator("[data-ask-send]");
+      const sendBox = await sendBtn.boundingBox();
       expect(sendBox?.height ?? 0).toBeGreaterThanOrEqual(40);
       await expectNoHorizontalOverflow(page);
       await snap(page, `s2-mobile-${scheme}-ask-open`);
+
+      // Simulate mobile soft-keyboard resize and pan via visualViewport (unscrolled & panned).
+      const simulateKeyboard = (keyboardPx: number, offsetTop: number) =>
+        page.evaluate(
+          ([kb, top]) => {
+            const vv = window.visualViewport as VisualViewport;
+            const def = (k: string, val: number) =>
+              Object.defineProperty(vv, k, {
+                configurable: true,
+                get: () => val,
+              });
+            def("height", window.innerHeight - kb);
+            def("offsetTop", top);
+            document.documentElement.style.transform = top
+              ? `translateY(-${top}px)`
+              : "";
+            vv.dispatchEvent(new Event("resize"));
+            vv.dispatchEvent(new Event("scroll"));
+          },
+          [keyboardPx, offsetTop],
+        );
+
+      const keyboardPx = 336;
+      const simulatedViewportHeight = 844 - keyboardPx;
+
+      for (const offsetTop of [0, 120]) {
+        await simulateKeyboard(keyboardPx, offsetTop);
+        await expect(page.locator("[data-doc-bottom-dock]")).toHaveAttribute(
+          "data-keyboard",
+          "",
+        );
+        const composerBox = await composer.boundingBox();
+        const kbSendBox = await sendBtn.boundingBox();
+        expect(composerBox).not.toBeNull();
+        expect(kbSendBox).not.toBeNull();
+        if (composerBox && kbSendBox) {
+          expect(composerBox.y).toBeGreaterThanOrEqual(-1);
+          expect(composerBox.y + composerBox.height).toBeLessThanOrEqual(
+            simulatedViewportHeight + 1,
+          );
+          expect(kbSendBox.y).toBeGreaterThanOrEqual(-1);
+          expect(kbSendBox.y + kbSendBox.height).toBeLessThanOrEqual(
+            simulatedViewportHeight + 1,
+          );
+        }
+        await expectNoHorizontalOverflow(page);
+      }
+
+      // Reset simulated keyboard transform cleanly.
+      await simulateKeyboard(0, 0);
     });
   });
 }

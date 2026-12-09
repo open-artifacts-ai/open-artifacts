@@ -1,17 +1,27 @@
 import { docFragment } from "@oa/doc-schema";
-import type { ArtifactAgent, CommentThread } from "@oa/shared";
+import {
+  ANCHOR_LIMITS,
+  type ArtifactAgent,
+  COMMENT_BODY_MAX,
+  type CommentThread,
+} from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ApiClientError, api as apiClient } from "../src/api/client";
 import {
+  askSubmitNotice,
   buildAskAgentBody,
+  extractAskAnchor,
   liveAgentsOf,
+  maxAskPromptLength,
   pickDefaultAgent,
   starterPromptsFor,
 } from "../src/viewer/doc/DocBottomBar";
 import { DocEditor } from "../src/viewer/doc/DocEditor";
+import { contentExtensions } from "../src/viewer/doc/extensions";
 import { fakeProviders } from "./doc-fake-provider";
 
 globalThis.ResizeObserver ??= class {
@@ -59,7 +69,7 @@ const LIVE_AGENTS: ArtifactAgent[] = [
   },
 ];
 
-function seedParagraph(ydoc: Y.Doc, text: string) {
+function seedParagraph(ydoc: Y.Doc, text: string, origin?: unknown) {
   ydoc.transact(() => {
     const frag = docFragment(ydoc);
     const p = new Y.XmlElement("paragraph");
@@ -67,10 +77,14 @@ function seedParagraph(ydoc: Y.Doc, text: string) {
     t.insert(0, text);
     p.insert(0, [t]);
     frag.insert(0, [p]);
-  });
+  }, origin);
 }
 
-function makeThreadResponse(id: string, body: string): CommentThread {
+function makeThreadResponse(
+  id: string,
+  body: string,
+  extra?: Partial<CommentThread["comments"][number]>,
+): CommentThread {
   return {
     id,
     version: 1,
@@ -88,6 +102,7 @@ function makeThreadResponse(id: string, body: string): CommentThread {
         editedAt: null,
         typed: true,
         can: { edit: true, delete: true },
+        ...extra,
       },
     ],
   };
@@ -102,33 +117,38 @@ function renderDoc(opts: {
   role?: "edit" | "suggest" | "read";
   title?: string;
   initialText?: string;
+  synced?: boolean;
   onAskPosted?: (id: string) => void;
 }) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const { make, made } = fakeProviders();
-  const res = render(
-    <QueryClientProvider client={qc}>
-      <DocEditor
-        artifactId="doc-4142"
-        title={opts.title ?? "Q3 Launch Plan"}
-        version={2}
-        canEdit={opts.canEdit ?? true}
-        canComment={opts.canComment ?? true}
-        canMention={opts.canMention ?? true}
-        viewerId="user-1"
-        viewer={{ name: "Leo" }}
-        outsider={false}
-        suggestingEnabled={opts.suggestingEnabled}
-        docMode={opts.docMode}
-        onAskPosted={opts.onAskPosted}
-        makeProvider={make}
-      />
-    </QueryClientProvider>,
-  );
+  const buildTree = (overrides?: Partial<typeof opts>) => {
+    const o = { ...opts, ...overrides };
+    return (
+      <QueryClientProvider client={qc}>
+        <DocEditor
+          artifactId="doc-4142"
+          title={o.title ?? "Q3 Launch Plan"}
+          version={2}
+          canEdit={o.canEdit ?? true}
+          canComment={o.canComment ?? true}
+          canMention={o.canMention ?? true}
+          viewerId="user-1"
+          viewer={{ name: "Leo" }}
+          outsider={false}
+          suggestingEnabled={o.suggestingEnabled}
+          docMode={o.docMode}
+          onAskPosted={o.onAskPosted}
+          makeProvider={make}
+        />
+      </QueryClientProvider>
+    );
+  };
+  const res = render(buildTree());
   act(() => {
-    made.last?.connect();
+    made.last?.connect(opts.synced ?? true);
     made.last?.frame(
       JSON.stringify({
         type: "hello",
@@ -139,10 +159,16 @@ function renderDoc(opts: {
       }),
     );
     if (opts.initialText && made.last?.doc) {
-      seedParagraph(made.last.doc, opts.initialText);
+      seedParagraph(made.last.doc, opts.initialText, made.last);
     }
   });
-  return { ...res, qc, made };
+  return {
+    ...res,
+    qc,
+    made,
+    rerenderDoc: (overrides: Partial<typeof opts>) =>
+      res.rerender(buildTree(overrides)),
+  };
 }
 
 afterEach(() => {
@@ -243,6 +269,14 @@ describe("Floating bottom bar flag gate & roles", () => {
     expect(container.querySelector("[data-tool='headings']")).not.toBeNull();
     expect(container.querySelector("[data-tool='bold']")).not.toBeNull();
     expect(container.querySelector("[data-tool='task']")).not.toBeNull();
+    expect(container.querySelector("[data-tool='table']")).toBeDisabled();
+    expect(container.querySelector("[data-tool='image']")).toBeDisabled();
+    const mentionBtn = container.querySelector(
+      "[data-tool='mention']",
+    ) as HTMLButtonElement;
+    expect(mentionBtn).not.toBeNull();
+    fireEvent.click(mentionBtn);
+    expect(container.querySelector(".ProseMirror")?.textContent).toContain("@");
     expect(container.querySelector("[data-ask-trigger]")).not.toBeNull();
   });
 
@@ -488,5 +522,394 @@ describe("Comment-backed Ask Agent composer", () => {
     const err = await screen.findByRole("alert");
     expect(err).toBeInTheDocument();
     expect(input.value).toBe("Keep this draft safe");
+  });
+
+  it("clears exposed/selectable cached agents immediately when canMention toggles from true to false", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return {
+        id: "doc-4142",
+        pageAgent: { key: "agent:design", name: "Design", me: true },
+      } as never;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-revoked", (body as { body: string }).body),
+      );
+
+    const { container, rerenderDoc } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      canMention: true,
+      initialText: "Sensitive roadmap",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+
+    // Revoke canMention on the same QueryClient — cached agents must vanish immediately.
+    rerenderDoc({ canMention: false });
+    expect(container.querySelector("[data-ask-target]")).toBeNull();
+    expect(container.querySelector("[data-ask-no-target]")).toHaveTextContent(
+      "No live agent",
+    );
+
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "Post without mentions" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    const payload = sendSpy.mock.calls[0]?.[2] as {
+      body: string;
+      mentions?: unknown;
+    };
+    expect(payload.body).toBe("Post without mentions");
+    expect(payload.mentions).toBeUndefined();
+  });
+
+  it("never silently redirects to another agent when an explicitly selected agent goes offline", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-teammates", (body as { body: string }).body),
+      );
+
+    const { container, qc } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Architecture review",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Product",
+      );
+    });
+
+    // Explicitly choose @Design via the dropdown menu.
+    fireEvent.pointerDown(
+      container.querySelector("[data-ask-target]") as HTMLButtonElement,
+    );
+    const designOpt = await screen.findByText("@Design");
+    fireEvent.click(designOpt);
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+
+    // @Design goes offline while @Product remains live.
+    act(() => {
+      qc.setQueryData(["comment-agents", "doc-4142"], [LIVE_AGENTS[0]]);
+    });
+
+    const warn = await screen.findByRole("alert");
+    expect(warn).toHaveTextContent(/Selected agent @Design went offline/i);
+
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "Review color tokens" } });
+    const sendBtn = container.querySelector(
+      "[data-ask-send]",
+    ) as HTMLButtonElement;
+    expect(sendBtn).toBeDisabled();
+
+    // Even forcing a form submit must NEVER silently redirect to @Product.
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Explicitly switching to teammates re-enables Send and posts without mentions.
+    fireEvent.click(
+      container.querySelector("[data-ask-send-teammates]") as HTMLButtonElement,
+    );
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    const payload = sendSpy.mock.calls[0]?.[2] as {
+      body: string;
+      mentions?: unknown;
+    };
+    expect(payload.body).toBe("Review color tokens");
+    expect(payload.mentions).toBeUndefined();
+  });
+
+  it("reports Waiting for owner approval instead of routed when a mention is held", async () => {
+    const heldAgent: ArtifactAgent = {
+      key: "agent:other-design",
+      name: "Other Design",
+      online: true,
+      state: "online",
+      owner: "Sam",
+      askState: "held",
+    };
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return [heldAgent] as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+    vi.spyOn(apiClient, "send").mockImplementation(async (_m, _url, body) =>
+      makeThreadResponse("t-held-1", (body as { body: string }).body, {
+        requestFacts: [
+          {
+            key: heldAgent.key,
+            status: "waiting_owner",
+            lapsesAt: "2026-12-16T09:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    // Pure helper also honors waiting_owner even when askState wasn't pre-marked held.
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-h", "hi", {
+          requestFacts: [{ key: "agent:product", status: "waiting_owner" }],
+        }),
+        LIVE_AGENTS[0] ?? null,
+      ),
+    ).toBe("Posted to Comments · Waiting for owner approval");
+
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Shared proposal",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Other Design",
+      );
+    });
+
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "Polish section 2" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-status]")).toHaveTextContent(
+        "Waiting for owner approval",
+      );
+    });
+    expect(
+      container.querySelector("[data-ask-status]")?.textContent,
+    ).not.toMatch(/routed/i);
+  });
+
+  it("gates Ask Agent trigger and Cmd/Ctrl+J on room sync so existing docs are never misclassified as empty", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+
+    const { container, made } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      synced: false,
+    });
+
+    const trigger = container.querySelector(
+      "[data-ask-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("title", "Syncing document…");
+
+    // Clicking the button or pressing Ctrl+J before sync must NOT open Ask Agent.
+    fireEvent.click(trigger);
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    expect(container.querySelector("[data-ask-composer]")).toBeNull();
+
+    // Server sync delivers existing document prose -> trigger unlocks and classifies as existing doc.
+    act(() => {
+      if (made.last?.doc) {
+        seedParagraph(
+          made.last.doc,
+          "Synced existing prose from room.",
+          made.last,
+        );
+      }
+      made.last?.completeSync();
+    });
+
+    expect(trigger).not.toBeDisabled();
+    fireEvent.click(trigger);
+    expect(container.querySelector("[data-ask-composer]")).not.toBeNull();
+    expect(container.querySelector("[data-ask-q1]")).toHaveTextContent(
+      "Suggests edits",
+    );
+    expect(container.querySelector("[data-ask-starters]")).toBeNull();
+  });
+
+  it("computes contiguous exact + suffix on repeated long passages so truncated selections remain unambiguous", () => {
+    const sharedPrefix = "A".repeat(ANCHOR_LIMITS.exact);
+    const sharedTail = " shared trailing text that matches identically.";
+    const p1 = `${sharedPrefix}ALPHA_SECTION_ONE${sharedTail}`;
+    const p2 = `${sharedPrefix}BETA_SECTION_TWO${sharedTail}`;
+    const editor = new Editor({
+      extensions: contentExtensions(),
+      content: `<p>${p1}</p><p>${p2}</p>`,
+    });
+    try {
+      // Select entire first long paragraph (from 1 to 1 + p1.length).
+      editor.commands.setTextSelection({ from: 1, to: 1 + p1.length });
+      const a1 = extractAskAnchor(editor, false);
+      expect(a1.kind).toBe("selection");
+      if (a1.kind !== "whole") {
+        expect(a1.exact).toBe(sharedPrefix);
+        expect(a1.suffix.startsWith("ALPHA_SECTION_ONE")).toBe(true);
+        expect(p1.includes(`${a1.exact}${a1.suffix}`)).toBe(true);
+      }
+
+      // Select entire second long paragraph.
+      const p2Start = 1 + p1.length + 2;
+      editor.commands.setTextSelection({
+        from: p2Start,
+        to: p2Start + p2.length,
+      });
+      const a2 = extractAskAnchor(editor, false);
+      expect(a2.kind).toBe("selection");
+      if (a2.kind !== "whole") {
+        expect(a2.exact).toBe(sharedPrefix);
+        expect(a2.suffix.startsWith("BETA_SECTION_TWO")).toBe(true);
+        expect(p2.includes(`${a2.exact}${a2.suffix}`)).toBe(true);
+        expect(a1.kind !== "whole" && a1.suffix !== a2.suffix).toBe(true);
+      }
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("enforces dynamic max prompt length with validation error and never silently truncates near-max prompts", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return {
+        id: "doc-4142",
+        pageAgent: { key: "agent:design", name: "Design", me: true },
+      } as never;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-max", (body as { body: string }).body),
+      );
+
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Existing doc prose",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+
+    const maxLen = maxAskPromptLength({
+      prompt: "",
+      targetName: "Design",
+      isEmptyDoc: false,
+    });
+    expect(maxLen).toBeLessThan(COMMENT_BODY_MAX);
+
+    const input = screen.getByLabelText("Ask Agent prompt") as HTMLInputElement;
+    const tooLong = `${"x".repeat(maxLen)}END_KEEP`;
+    fireEvent.change(input, { target: { value: tooLong } });
+
+    expect(container.querySelector("[data-ask-char-count]")).toHaveTextContent(
+      `${tooLong.length.toLocaleString("en")}/${maxLen.toLocaleString("en")}`,
+    );
+    expect(
+      container.querySelector("[data-ask-length-error]"),
+    ).toHaveTextContent(/too long/i);
+    const sendBtn = container.querySelector(
+      "[data-ask-send]",
+    ) as HTMLButtonElement;
+    expect(sendBtn).toBeDisabled();
+
+    // Attempting to submit over-limit prompt must not truncate or post.
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(input.value).toBe(tooLong);
+
+    // Exact maxLen prompt sends intact with zero truncation and fits COMMENT_BODY_MAX.
+    const exactMax = `${"y".repeat(maxLen - 8)}END_KEEP`;
+    fireEvent.change(input, { target: { value: exactMax } });
+    expect(container.querySelector("[data-ask-length-error]")).toBeNull();
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    const postedBody =
+      (sendSpy.mock.calls[0]?.[2] as { body: string } | undefined)?.body ?? "";
+    expect(postedBody.length).toBe(COMMENT_BODY_MAX);
+    expect(postedBody).toContain("END_KEEP");
+  });
+
+  it("restores focus to Ask Agent button when opened via button, and to editor when opened via Cmd/Ctrl+J", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+
+    const { container } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Focus restoration test",
+    });
+
+    const trigger = container.querySelector(
+      "[data-ask-trigger]",
+    ) as HTMLButtonElement;
+    const prose = container.querySelector(".ProseMirror") as HTMLElement;
+
+    // Path 1: opened via toolbar button -> Escape returns focus to Ask Agent trigger button.
+    trigger.focus();
+    fireEvent.click(trigger);
+    const input1 = await screen.findByLabelText("Ask Agent prompt");
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(input1);
+    });
+    fireEvent.keyDown(input1, { key: "Escape" });
+    expect(container.querySelector("[data-ask-composer]")).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    // Path 2: opened via Ctrl+J -> Escape returns focus to the editor.
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    const input2 = await screen.findByLabelText("Ask Agent prompt");
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(input2);
+    });
+    fireEvent.keyDown(input2, { key: "Escape" });
+    expect(container.querySelector("[data-ask-composer]")).toBeNull();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(prose);
+    });
   });
 });

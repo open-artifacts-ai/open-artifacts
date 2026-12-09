@@ -3,6 +3,8 @@ import {
   type AnchorInput,
   type ArtifactAgent,
   COMMENT_BODY_MAX,
+  type Comment as CommentRecord,
+  type CommentThread,
 } from "@oa/shared";
 import {
   Button,
@@ -31,6 +33,7 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Image as ImageIcon,
   Link as LinkIcon,
   List,
   ListOrdered,
@@ -42,7 +45,9 @@ import {
   Sparkles,
   SquareCode,
   Strikethrough,
+  Table2,
   Undo2,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
@@ -77,6 +82,30 @@ function truncateLabel(text: string, max = 32): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= max) return clean;
   return `${clean.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * Slice a passage into contiguous `prefix + exact + suffix` within ANCHOR_LIMITS.
+ * When `rawTarget` exceeds `ANCHOR_LIMITS.exact`, `suffix` starts immediately
+ * after the truncated `exact` slice so repeated long passages stay unambiguous.
+ */
+function sliceAnchoredPassage(
+  beforeText: string,
+  rawTarget: string,
+  afterText: string,
+): { exact: string; prefix: string; suffix: string } | null {
+  const trimmedStart = rawTarget.trimStart();
+  const leadCount = rawTarget.length - trimmedStart.length;
+  const trimmed = trimmedStart.trimEnd();
+  if (trimmed.length === 0) return null;
+  const trailWs = trimmedStart.slice(trimmed.length);
+  const exact = trimmed.slice(0, ANCHOR_LIMITS.exact);
+  const remainder = trimmed.slice(exact.length) + trailWs;
+  const prefix = (beforeText + rawTarget.slice(0, leadCount)).slice(
+    -ANCHOR_LIMITS.context,
+  );
+  const suffix = (remainder + afterText).slice(0, ANCHOR_LIMITS.context);
+  return { exact, prefix, suffix };
 }
 
 /**
@@ -118,52 +147,54 @@ export function extractAskAnchor(
   }
 
   if (from < to) {
-    const raw = state.doc.textBetween(from, to, " ").trim();
-    if (raw.length > 0) {
-      const exact = raw.slice(0, ANCHOR_LIMITS.exact);
-      const prefix = state.doc
-        .textBetween(Math.max(0, from - ANCHOR_LIMITS.context), from, " ")
-        .slice(-ANCHOR_LIMITS.context);
-      const suffix = state.doc
-        .textBetween(to, Math.min(docSize, to + ANCHOR_LIMITS.context), " ")
-        .slice(0, ANCHOR_LIMITS.context);
+    const rawTarget = state.doc.textBetween(from, to, " ");
+    const beforeText = state.doc.textBetween(
+      Math.max(0, from - ANCHOR_LIMITS.context),
+      from,
+      " ",
+    );
+    const afterText = state.doc.textBetween(
+      to,
+      Math.min(docSize, to + ANCHOR_LIMITS.context),
+      " ",
+    );
+    const sliced = sliceAnchoredPassage(beforeText, rawTarget, afterText);
+    if (sliced) {
       return {
         kind: "selection",
-        label: `Selection: "${truncateLabel(exact)}"`,
-        exact,
-        prefix,
-        suffix,
+        label: `Selection: "${truncateLabel(sliced.exact)}"`,
+        exact: sliced.exact,
+        prefix: sliced.prefix,
+        suffix: sliced.suffix,
       };
     }
   }
 
   const $from = state.selection.$from;
-  const blockText = $from.parent.textContent.trim();
-  if (blockText.length > 0) {
+  const blockRaw = $from.parent.textContent;
+  if (blockRaw.trim().length > 0) {
     const blockStart = $from.start();
     const blockEnd = $from.end();
-    const exact = blockText.slice(0, ANCHOR_LIMITS.exact);
-    const prefix = state.doc
-      .textBetween(
-        Math.max(0, blockStart - ANCHOR_LIMITS.context),
-        blockStart,
-        " ",
-      )
-      .slice(-ANCHOR_LIMITS.context);
-    const suffix = state.doc
-      .textBetween(
-        blockEnd,
-        Math.min(docSize, blockEnd + ANCHOR_LIMITS.context),
-        " ",
-      )
-      .slice(0, ANCHOR_LIMITS.context);
-    return {
-      kind: "block",
-      label: `Block: "${truncateLabel(exact)}"`,
-      exact,
-      prefix,
-      suffix,
-    };
+    const beforeText = state.doc.textBetween(
+      Math.max(0, blockStart - ANCHOR_LIMITS.context),
+      blockStart,
+      " ",
+    );
+    const afterText = state.doc.textBetween(
+      blockEnd,
+      Math.min(docSize, blockEnd + ANCHOR_LIMITS.context),
+      " ",
+    );
+    const sliced = sliceAnchoredPassage(beforeText, blockRaw, afterText);
+    if (sliced) {
+      return {
+        kind: "block",
+        label: `Block: "${truncateLabel(sliced.exact)}"`,
+        exact: sliced.exact,
+        prefix: sliced.prefix,
+        suffix: sliced.suffix,
+      };
+    }
   }
 
   return { kind: "whole", label: "Whole doc" };
@@ -204,11 +235,49 @@ export function pickDefaultAgent(
   return listening ?? liveAgents[0] ?? null;
 }
 
+/** Q1 framing suffix appended to agent-targeted Ask Agent comments. */
+export function askFramingFor(isEmptyDoc: boolean): string {
+  return isEmptyDoc
+    ? "\n\n_(Doc is empty — draft directly.)_"
+    : "\n\n_(Please make edits as tracked suggestions.)_";
+}
+
+/** Exact character overhead added by the @mention prefix and Q1 framing suffix. */
+export function askPromptOverhead(opts: {
+  prompt: string;
+  targetName: string | null;
+  isEmptyDoc: boolean;
+}): number {
+  if (!opts.targetName) return 0;
+  const trimmed = opts.prompt.trim();
+  const mentionPrefix = `@${opts.targetName}`;
+  const alreadyMentions = trimmed
+    .toLowerCase()
+    .startsWith(mentionPrefix.toLowerCase());
+  const prefixOverhead = alreadyMentions ? 0 : mentionPrefix.length + 1;
+  return prefixOverhead + askFramingFor(opts.isEmptyDoc).length;
+}
+
+/** Maximum user prompt length that fits within COMMENT_BODY_MAX with zero truncation. */
+export function maxAskPromptLength(opts: {
+  prompt?: string;
+  targetName: string | null;
+  isEmptyDoc: boolean;
+}): number {
+  const overhead = askPromptOverhead({
+    prompt: opts.prompt ?? "",
+    targetName: opts.targetName,
+    isEmptyDoc: opts.isEmptyDoc,
+  });
+  return Math.max(1, COMMENT_BODY_MAX - overhead);
+}
+
 /**
  * Build the comment body for a comment-backed Ask Agent submission.
  * Implements Leo's settled Q1 decision (`suggest_on_existing`):
  * - Existing prose: instruct the targeted agent to make tracked suggestions (`suggest: true`)
  * - Empty doc: allow direct drafting without suggestion noise
+ * Never silently truncates the user's prompt.
  */
 export function buildAskAgentBody(opts: {
   prompt: string;
@@ -218,18 +287,42 @@ export function buildAskAgentBody(opts: {
   const trimmed = opts.prompt.trim();
   if (!trimmed) return "";
   if (!opts.targetName) {
-    return trimmed.slice(0, COMMENT_BODY_MAX);
+    return trimmed;
   }
   const mentionPrefix = `@${opts.targetName}`;
   const alreadyMentions = trimmed
     .toLowerCase()
     .startsWith(mentionPrefix.toLowerCase());
   const lead = alreadyMentions ? trimmed : `${mentionPrefix} ${trimmed}`;
-  const framing = opts.isEmptyDoc
-    ? "\n\n_(Doc is empty — draft directly.)_"
-    : "\n\n_(Please make edits as tracked suggestions.)_";
-  const maxLead = Math.max(1, COMMENT_BODY_MAX - framing.length);
-  return `${lead.slice(0, maxLead)}${framing}`;
+  return `${lead}${askFramingFor(opts.isEmptyDoc)}`;
+}
+
+/**
+ * Status copy for a submitted Ask Agent thread, honoring held / offline / gone
+ * delivery states returned by the server so a held mention never reports "routed".
+ */
+export function askSubmitNotice(
+  created: CommentThread | CommentRecord,
+  targetAgent: ArtifactAgent | null,
+): string {
+  if (!targetAgent) return "Posted to Comments";
+  const first = "comments" in created ? created.comments[0] : created;
+  const fact = first?.requestFacts?.find((f) => f.key === targetAgent.key);
+  if (
+    fact?.status === "waiting_owner" ||
+    fact?.status === "lapsed" ||
+    targetAgent.askState === "held"
+  ) {
+    return "Posted to Comments · Waiting for owner approval";
+  }
+  if (fact?.status === "offline") {
+    return `Posted to Comments · @${targetAgent.name} is offline and will get it when back`;
+  }
+  const mention = first?.mentions?.find((m) => m.key === targetAgent.key);
+  if (mention?.delivery === "gone") {
+    return `Posted to Comments · @${targetAgent.name} is not on the bus`;
+  }
+  return `Posted to Comments · routed to @${targetAgent.name}`;
 }
 
 export type StarterChip = {
@@ -275,6 +368,8 @@ export interface DocBottomBarProps {
   canComment: boolean;
   /** True when the viewer can fetch and @mention artifact agents. */
   canMention: boolean;
+  /** True once the Yjs room has completed initial sync so doc emptiness is known. */
+  synced?: boolean;
   /** Signed-out viewer (not applicable for authenticated doc commenting, kept for API parity). */
   guest?: boolean;
   /** Called when the Ask Agent composer opens or closes (for canvas bottom padding). */
@@ -351,6 +446,11 @@ function BottomLinkForm({
   );
 }
 
+type AgentChoice =
+  | { kind: "default" }
+  | { kind: "agent"; key: string; name: string }
+  | { kind: "teammates" };
+
 /** Comment-backed Ask Agent composer card mounted above the floating pill when open. */
 function AskAgentComposer({
   artifactId,
@@ -359,6 +459,7 @@ function AskAgentComposer({
   isEmptyDoc,
   capturedAnchor,
   canMention,
+  synced,
   guest,
   mac,
   composerRef,
@@ -372,6 +473,7 @@ function AskAgentComposer({
   isEmptyDoc: boolean;
   capturedAnchor: AskAnchorContext;
   canMention: boolean;
+  synced: boolean;
   guest: boolean;
   mac: boolean;
   composerRef: React.RefObject<HTMLElement | null>;
@@ -380,34 +482,93 @@ function AskAgentComposer({
   onAskPosted?: (threadId: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [pickedAgentKey, setPickedAgentKey] = useState<string | null>(null);
+  const [agentChoice, setAgentChoice] = useState<AgentChoice>({
+    kind: "default",
+  });
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
   // Reuse the comment composer's exact live agent roster & pageAgent data (matching ACL 100%).
-  const agentsQ = useArtifactAgents(artifactId, canMention);
+  const mentionAllowed = canMention && !guest;
+  const agentsQ = useArtifactAgents(artifactId, mentionAllowed);
   const artifactQ = useArtifact(artifactId);
-  const pageAgent =
-    guest || !canMention ? null : (artifactQ.data?.pageAgent ?? null);
+  const pageAgent = !mentionAllowed
+    ? null
+    : (artifactQ.data?.pageAgent ?? null);
 
-  const liveAgents = useMemo(() => liveAgentsOf(agentsQ.data), [agentsQ.data]);
-  const agentsSettled = !canMention || agentsQ.isSuccess || agentsQ.isError;
+  // Never expose cached agents once canMention is revoked.
+  const liveAgents = useMemo(
+    () => (mentionAllowed ? liveAgentsOf(agentsQ.data) : []),
+    [mentionAllowed, agentsQ.data],
+  );
+  const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  const targetAgent = useMemo(() => {
-    if (pickedAgentKey) {
-      const picked = liveAgents.find((a) => a.key === pickedAgentKey);
-      if (picked) return picked;
+  // Clear any selected target immediately when mention access is revoked.
+  useEffect(() => {
+    if (!mentionAllowed) {
+      setAgentChoice({ kind: "default" });
     }
-    return pickDefaultAgent(liveAgents, pageAgent?.key ?? null);
-  }, [liveAgents, pickedAgentKey, pageAgent?.key]);
+  }, [mentionAllowed]);
 
-  const emptyBus = agentsSettled && liveAgents.length === 0;
+  const { targetAgent, pickedOffline } = useMemo(() => {
+    if (!mentionAllowed || agentChoice.kind === "teammates") {
+      return {
+        targetAgent: null as ArtifactAgent | null,
+        pickedOffline: false,
+      };
+    }
+    if (agentChoice.kind === "agent") {
+      const picked = liveAgents.find((a) => a.key === agentChoice.key);
+      if (picked) return { targetAgent: picked, pickedOffline: false };
+      return {
+        targetAgent: null as ArtifactAgent | null,
+        pickedOffline: agentsSettled,
+      };
+    }
+    return {
+      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
+      pickedOffline: false,
+    };
+  }, [mentionAllowed, agentChoice, liveAgents, agentsSettled, pageAgent?.key]);
+
+  const explicitTargetMissing =
+    mentionAllowed && agentChoice.kind === "agent" && !targetAgent;
+  const emptyBus =
+    agentsSettled &&
+    liveAgents.length === 0 &&
+    !pickedOffline &&
+    agentChoice.kind !== "teammates";
+
+  const trimmedPrompt = prompt.trim();
+  const maxPromptLen = maxAskPromptLength({
+    prompt,
+    targetName: targetAgent?.name ?? null,
+    isEmptyDoc,
+  });
+  const overBy = trimmedPrompt.length - maxPromptLen;
+  const promptTooLong = overBy > 0;
+  const showCharCount =
+    promptTooLong || trimmedPrompt.length >= Math.max(0, maxPromptLen - 200);
+
   const createThread = useCreateThread(artifactId, guest);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const trimmed = prompt.trim();
-    if (!trimmed || createThread.isPending) return;
+    if (
+      !trimmedPrompt ||
+      createThread.isPending ||
+      !synced ||
+      pickedOffline ||
+      explicitTargetMissing
+    ) {
+      return;
+    }
+    if (promptTooLong) {
+      setSubmitError(
+        `Prompt is ${overBy} ${overBy === 1 ? "character" : "characters"} too long (${trimmedPrompt.length.toLocaleString("en")}/${maxPromptLen.toLocaleString("en")}). Shorten it to send.`,
+      );
+      return;
+    }
     setSubmitError(null);
     setSubmitNotice(null);
 
@@ -423,10 +584,17 @@ function AskAgentComposer({
           };
 
     const body = buildAskAgentBody({
-      prompt: trimmed,
+      prompt: trimmedPrompt,
       targetName: targetAgent?.name ?? null,
       isEmptyDoc,
     });
+    if (body.length > COMMENT_BODY_MAX) {
+      const excess = body.length - COMMENT_BODY_MAX;
+      setSubmitError(
+        `Prompt is ${excess} ${excess === 1 ? "character" : "characters"} too long. Shorten it to send.`,
+      );
+      return;
+    }
 
     try {
       const created = await createThread.mutateAsync({
@@ -439,11 +607,7 @@ function AskAgentComposer({
             : {}),
       });
       setPrompt("");
-      setSubmitNotice(
-        targetAgent
-          ? `Posted to Comments · routed to @${targetAgent.name}`
-          : "Posted to Comments",
-      );
+      setSubmitNotice(askSubmitNotice(created, targetAgent));
       if ("id" in created && created.id) {
         onAskPosted?.(created.id);
       }
@@ -454,6 +618,11 @@ function AskAgentComposer({
 
   const starters = starterPromptsFor(title);
   const submitShortcut = mac ? "⌘↵" : "Ctrl+↵";
+  const showTargetDropdown =
+    mentionAllowed &&
+    (Boolean(targetAgent) ||
+      (pickedOffline && liveAgents.length > 0) ||
+      (agentChoice.kind === "teammates" && liveAgents.length > 0));
 
   return (
     <section
@@ -478,31 +647,67 @@ function AskAgentComposer({
           {capturedAnchor.label}
         </span>
 
-        {targetAgent ? (
+        {showTargetDropdown ? (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="oa-ask-target"
-                data-ask-target=""
-                aria-label={`Target agent: ${targetAgent.name}`}
-                title="Switch target oa-bus agent"
-              >
-                <AppMark
-                  product={targetAgent.product}
-                  kind={targetAgent.appKind}
-                  name={targetAgent.name}
-                  className="size-3"
-                />
-                <span className="oa-ask-target-name">@{targetAgent.name}</span>
-                <span className="oa-ask-dot oa-ask-dot-ok" aria-hidden="true" />
-                {liveAgents.length > 1 && (
+              {targetAgent ? (
+                <button
+                  type="button"
+                  className="oa-ask-target"
+                  data-ask-target=""
+                  aria-label={`Target agent: ${targetAgent.name}`}
+                  title="Switch target oa-bus agent"
+                >
+                  <AppMark
+                    product={targetAgent.product}
+                    kind={targetAgent.appKind}
+                    name={targetAgent.name}
+                    className="size-3"
+                  />
+                  <span className="oa-ask-target-name">
+                    @{targetAgent.name}
+                  </span>
+                  <span
+                    className="oa-ask-dot oa-ask-dot-ok"
+                    aria-hidden="true"
+                  />
                   <ChevronDown
                     className="size-3 shrink-0 opacity-75"
                     aria-hidden="true"
                   />
-                )}
-              </button>
+                </button>
+              ) : pickedOffline && agentChoice.kind === "agent" ? (
+                <button
+                  type="button"
+                  className="oa-ask-target oa-ask-target-offline"
+                  data-ask-target=""
+                  aria-label={`Selected agent ${agentChoice.name} is offline`}
+                  title="Selected agent went offline — switch agent or send to teammates"
+                >
+                  <span className="oa-ask-target-name">
+                    @{agentChoice.name} (offline)
+                  </span>
+                  <ChevronDown
+                    className="size-3 shrink-0 opacity-75"
+                    aria-hidden="true"
+                  />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="oa-ask-target oa-ask-target-teammates"
+                  data-ask-target=""
+                  aria-label="Target: Teammates"
+                  title="Switch target to a live oa-bus agent"
+                >
+                  <Users className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="oa-ask-target-name">Teammates</span>
+                  <ChevronDown
+                    className="size-3 shrink-0 opacity-75"
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
             </DropdownMenuTrigger>
             <DropdownMenuContent
               side="top"
@@ -515,7 +720,7 @@ function AskAgentComposer({
                 Live oa-bus agents
               </DropdownMenuLabel>
               {liveAgents.map((agent) => {
-                const selected = agent.key === targetAgent.key;
+                const selected = agent.key === targetAgent?.key;
                 const sub = [agent.session, agent.product, agent.machine]
                   .filter(Boolean)
                   .join(" · ");
@@ -524,7 +729,14 @@ function AskAgentComposer({
                     key={agent.key}
                     data-ask-agent-opt={agent.key}
                     className="oa-fb-menu-item"
-                    onSelect={() => setPickedAgentKey(agent.key)}
+                    onSelect={() => {
+                      setAgentChoice({
+                        kind: "agent",
+                        key: agent.key,
+                        name: agent.name,
+                      });
+                      setSubmitError(null);
+                    }}
                   >
                     <AppMark
                       product={agent.product}
@@ -546,8 +758,33 @@ function AskAgentComposer({
                   </DropdownMenuItem>
                 );
               })}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                data-ask-agent-opt="__teammates__"
+                className="oa-fb-menu-item"
+                onSelect={() => {
+                  setAgentChoice({ kind: "teammates" });
+                  setSubmitError(null);
+                }}
+              >
+                <Users className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="oa-fb-menu-main">
+                  <span className="oa-fb-menu-lbl">Send to teammates</span>
+                  <span className="oa-fb-menu-sub">No agent mention</span>
+                </span>
+                {agentChoice.kind === "teammates" && (
+                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        ) : pickedOffline && agentChoice.kind === "agent" ? (
+          <span
+            className="oa-ask-pill oa-ask-pill-warn"
+            data-ask-target-offline-pill=""
+          >
+            @{agentChoice.name} offline
+          </span>
         ) : !agentsSettled ? (
           <span className="oa-ask-pill oa-ask-pill-muted">
             Checking agents…
@@ -591,6 +828,25 @@ function AskAgentComposer({
         </fieldset>
       )}
 
+      {pickedOffline && agentChoice.kind === "agent" && (
+        <div className="oa-noagent-bar" data-ask-target-offline="" role="alert">
+          Selected agent <strong>@{agentChoice.name}</strong> went offline —
+          pick another agent or{" "}
+          <button
+            type="button"
+            className="oa-noagent-btn"
+            data-ask-send-teammates=""
+            onClick={() => {
+              setAgentChoice({ kind: "teammates" });
+              setSubmitError(null);
+            }}
+          >
+            send to teammates
+          </button>
+          .
+        </div>
+      )}
+
       {emptyBus && (
         <div className="oa-noagent-bar" data-ask-empty-bus="" role="status">
           No live agent connected on{" "}
@@ -602,15 +858,25 @@ function AskAgentComposer({
         </div>
       )}
 
+      {targetAgent?.askState === "held" && (
+        <p className="oa-ask-held-hint" data-ask-held-hint="" role="status">
+          {targetAgent.owner
+            ? `${targetAgent.owner}'s agent waits for ${targetAgent.owner} to approve once posted.`
+            : `Waiting for owner approval once posted to @${targetAgent.name}.`}
+        </p>
+      )}
+
       <form className="oa-ask-input-row" onSubmit={handleSubmit}>
         <input
           ref={askInputRef}
           className="oa-ask-input"
           type="text"
           value={prompt}
-          maxLength={COMMENT_BODY_MAX}
+          maxLength={maxPromptLen}
           disabled={createThread.isPending}
           aria-label="Ask Agent prompt"
+          aria-invalid={promptTooLong || undefined}
+          aria-describedby={promptTooLong ? "oa-ask-length-error" : undefined}
           placeholder={
             targetAgent
               ? `Ask @${targetAgent.name} to write or edit here...`
@@ -632,7 +898,14 @@ function AskAgentComposer({
           type="submit"
           className="oa-ask-send"
           data-ask-send=""
-          disabled={!prompt.trim() || createThread.isPending}
+          disabled={
+            !trimmedPrompt ||
+            createThread.isPending ||
+            !synced ||
+            pickedOffline ||
+            explicitTargetMissing ||
+            promptTooLong
+          }
         >
           <span>{createThread.isPending ? "Sending…" : "Send"}</span>
           <span className="oa-fb-kbd oa-fb-kbd-inv" aria-hidden="true">
@@ -641,12 +914,36 @@ function AskAgentComposer({
         </button>
       </form>
 
-      {submitError && (
+      {showCharCount && (
+        <div className="oa-ask-meta-row">
+          <span
+            className={`oa-ask-char-count${promptTooLong ? " over" : ""}`}
+            data-ask-char-count=""
+          >
+            {trimmedPrompt.length.toLocaleString("en")}/
+            {maxPromptLen.toLocaleString("en")}
+          </span>
+        </div>
+      )}
+
+      {promptTooLong && (
+        <p
+          id="oa-ask-length-error"
+          className="oa-ask-error"
+          role="alert"
+          data-ask-length-error=""
+        >
+          Prompt is {overBy} {overBy === 1 ? "character" : "characters"} too
+          long ({trimmedPrompt.length.toLocaleString("en")}/
+          {maxPromptLen.toLocaleString("en")}). Shorten it to send.
+        </p>
+      )}
+      {submitError && !promptTooLong && (
         <p className="oa-ask-error" role="alert" data-ask-error="">
           {submitError}
         </p>
       )}
-      {submitNotice && !submitError && (
+      {submitNotice && !submitError && !promptTooLong && (
         <p className="oa-ask-status" role="status" data-ask-status="">
           {submitNotice}
         </p>
@@ -665,6 +962,7 @@ export function DocBottomBar({
   docMode,
   canComment,
   canMention,
+  synced = true,
   guest = false,
   onAskOpenChange,
   onAskPosted,
@@ -678,6 +976,7 @@ export function DocBottomBar({
   const askInputRef = useRef<HTMLInputElement>(null);
   const askTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLElement>(null);
+  const openedViaRef = useRef<"button" | "shortcut">("shortcut");
 
   // Track visual viewport so the floating dock lifts cleanly above mobile keyboards (--oa-vv-bottom).
   useEffect(() => trackViewportVar(), []);
@@ -747,35 +1046,43 @@ export function DocBottomBar({
   }, [isEmptyDoc]);
 
   const canAsk = canComment && docMode !== "viewing";
+  const askReady = canAsk && synced;
   const showDock =
     docMode !== "viewing" && (directEditing || editable || canAsk);
 
-  // Close Ask Agent if permission/mode revokes it.
+  // Close Ask Agent if permission/mode revokes it or the room is not synced.
   useEffect(() => {
-    if (!canAsk && askOpen) {
+    if (!askReady && askOpen) {
       setAskOpen(false);
     }
-  }, [canAsk, askOpen]);
+  }, [askReady, askOpen]);
 
   useEffect(() => {
-    onAskOpenChange?.(askOpen && canAsk && showDock);
+    onAskOpenChange?.(askOpen && askReady && showDock);
     return () => onAskOpenChange?.(false);
-  }, [askOpen, canAsk, showDock, onAskOpenChange]);
+  }, [askOpen, askReady, showDock, onAskOpenChange]);
 
-  const openAsk = useCallback(() => {
-    if (!canAsk) return;
-    setCapturedAnchor(extractAskAnchor(editor, isEmptyDoc));
-    setAskOpen(true);
-    requestAnimationFrame(() => {
-      askInputRef.current?.focus();
-    });
-  }, [canAsk, editor, isEmptyDoc]);
+  const openAsk = useCallback(
+    (source: "button" | "shortcut") => {
+      if (!askReady) return;
+      openedViaRef.current = source;
+      setCapturedAnchor(extractAskAnchor(editor, isEmptyDoc));
+      setAskOpen(true);
+      requestAnimationFrame(() => {
+        askInputRef.current?.focus();
+      });
+    },
+    [askReady, editor, isEmptyDoc],
+  );
 
   const closeAsk = useCallback(
-    (restoreFocus: "editor" | "trigger" = "editor") => {
+    (restoreFocus?: "editor" | "trigger") => {
+      const target =
+        restoreFocus ??
+        (openedViaRef.current === "button" ? "trigger" : "editor");
       setAskOpen(false);
       requestAnimationFrame(() => {
-        if (restoreFocus === "editor" && editable) {
+        if (target === "editor" && editable) {
           editor.commands.focus();
         } else {
           askTriggerRef.current?.focus();
@@ -785,14 +1092,17 @@ export function DocBottomBar({
     [editable, editor],
   );
 
-  const toggleAsk = useCallback(() => {
-    if (askOpen) closeAsk("editor");
-    else openAsk();
-  }, [askOpen, closeAsk, openAsk]);
+  const toggleAsk = useCallback(
+    (source: "button" | "shortcut") => {
+      if (askOpen) closeAsk(source === "button" ? "trigger" : "editor");
+      else openAsk(source);
+    },
+    [askOpen, closeAsk, openAsk],
+  );
 
-  // Global Cmd/Ctrl+J shortcut to open/toggle Ask Agent.
+  // Global Cmd/Ctrl+J shortcut to open/toggle Ask Agent (gated on room sync).
   useEffect(() => {
-    if (!canAsk) return;
+    if (!askReady) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.metaKey || e.ctrlKey) &&
@@ -801,12 +1111,12 @@ export function DocBottomBar({
         e.key.toLowerCase() === "j"
       ) {
         e.preventDefault();
-        toggleAsk();
+        toggleAsk("shortcut");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canAsk, toggleAsk]);
+  }, [askReady, toggleAsk]);
 
   if (!showDock) return null;
 
@@ -828,7 +1138,7 @@ export function DocBottomBar({
         data-keyboard={keyboard ? "" : undefined}
         data-oa-keep-selection=""
       >
-        {canAsk && askOpen && (
+        {askReady && askOpen && (
           <AskAgentComposer
             artifactId={artifactId}
             title={title}
@@ -836,11 +1146,12 @@ export function DocBottomBar({
             isEmptyDoc={isEmptyDoc}
             capturedAnchor={capturedAnchor}
             canMention={canMention}
+            synced={synced}
             guest={guest}
             mac={mac}
             composerRef={composerRef}
             askInputRef={askInputRef}
-            onClose={() => closeAsk("editor")}
+            onClose={() => closeAsk()}
             onAskPosted={onAskPosted}
           />
         )}
@@ -1036,26 +1347,41 @@ export function DocBottomBar({
 
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className={`oa-fb-btn oa-mob-hide${editorState.link ? " on" : ""}`}
-                        aria-label="Link"
-                        aria-pressed={editorState.link}
-                        aria-keyshortcuts={ariaShortcut(LINK_KEYS, mac)}
-                        aria-haspopup="dialog"
-                        aria-expanded={linkOpen}
-                        data-tool="link"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => setLinkOpen((v) => !v)}
-                      >
-                        <LinkIcon className="size-3.5" aria-hidden="true" />
-                      </button>
+                      <span className="oa-mob-hide inline-flex">
+                        <button
+                          type="button"
+                          className="oa-fb-btn"
+                          aria-label="Table"
+                          title="Tables — coming soon"
+                          disabled
+                          data-tool="table"
+                        >
+                          <Table2 className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </span>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={8}>
-                      Link{" "}
-                      <span className="oa-doc-keys">
-                        {shortcutText(LINK_KEYS, mac)}
+                      Tables — coming soon
+                    </TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="oa-mob-hide inline-flex">
+                        <button
+                          type="button"
+                          className="oa-fb-btn"
+                          aria-label="Image"
+                          title="Images — coming soon"
+                          disabled
+                          data-tool="image"
+                        >
+                          <ImageIcon className="size-3.5" aria-hidden="true" />
+                        </button>
                       </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="top" sideOffset={8}>
+                      Images — coming soon
                     </TooltipContent>
                   </Tooltip>
 
@@ -1063,44 +1389,17 @@ export function DocBottomBar({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        className={`oa-fb-btn oa-mob-hide${editorState.blockquote ? " on" : ""}`}
-                        aria-label="Blockquote"
-                        aria-pressed={editorState.blockquote}
-                        data-tool="blockquote"
+                        className="oa-fb-btn"
+                        aria-label="Mention"
+                        data-tool="mention"
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => chain(editor).toggleBlockquote().run()}
+                        onClick={() => chain(editor).insertContent("@").run()}
                       >
-                        <Quote className="size-3.5" aria-hidden="true" />
+                        @
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={8}>
-                      Blockquote
-                    </TooltipContent>
-                  </Tooltip>
-
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        className={`oa-fb-btn oa-mob-hide${editorState.code ? " on" : ""}`}
-                        aria-label="Inline code"
-                        aria-pressed={editorState.code}
-                        aria-keyshortcuts={ariaShortcut(
-                          { mod: true, key: "e" },
-                          mac,
-                        )}
-                        data-tool="code"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => chain(editor).toggleCode().run()}
-                      >
-                        <Code className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" sideOffset={8}>
-                      Inline code{" "}
-                      <span className="oa-doc-keys">
-                        {shortcutText({ mod: true, key: "e" }, mac)}
-                      </span>
+                      Mention <span className="oa-doc-keys">@</span>
                     </TooltipContent>
                   </Tooltip>
 
@@ -1388,9 +1687,11 @@ export function DocBottomBar({
                   type="button"
                   className={`oa-ask-trigger${askOpen ? "" : " inactive"}`}
                   data-ask-trigger=""
+                  disabled={!synced}
+                  title={!synced ? "Syncing document…" : undefined}
                   aria-expanded={askOpen}
                   aria-keyshortcuts={ariaShortcut(ASK_KEYS, mac)}
-                  onClick={toggleAsk}
+                  onClick={() => toggleAsk("button")}
                 >
                   <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Ask Agent</span>

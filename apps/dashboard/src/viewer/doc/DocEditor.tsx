@@ -572,6 +572,7 @@ function Loaded({
           docMode={effectiveMode}
           canComment={canComment}
           canMention={canMention}
+          synced={snap.synced}
           guest={guest}
           onAskOpenChange={setAskOpen}
           onAskPosted={onAskPosted}
