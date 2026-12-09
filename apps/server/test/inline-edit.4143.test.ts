@@ -2072,4 +2072,240 @@ describe("inline edit (#4143 slice 1)", () => {
     ).rejects.toThrow(/cannot be hashed without a readable stream/i);
     expect(arrayBufferCalled).toBe(false);
   });
+
+  it("never synchronously deletes newKey when CAS batch returns a present RETURNING row ({}) alongside meta.changes === 0 (#4143 v4 #1)", async () => {
+    // --- Path B (new version): results: [{}] + meta: { changes: 0 }
+    const idPathB = await createHtmlArtifact();
+    const capturedB: { key: string | null; deleted: string[] } = {
+      key: null,
+      deleted: [],
+    };
+    const filesSpyB = new Proxy(env.FILES, {
+      get(target, prop, receiver) {
+        if (prop === "put") {
+          return async (key: string, ...args: unknown[]) => {
+            capturedB.key = key;
+            return await (target.put as (...a: unknown[]) => unknown)(
+              key,
+              ...args,
+            );
+          };
+        }
+        if (prop === "delete") {
+          return async (keys: string | string[]) => {
+            capturedB.deleted.push(...(Array.isArray(keys) ? keys : [keys]));
+            return await target.delete(keys);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    let interceptB = true;
+    const dbEmptyObjRowB = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            const res = await target.batch(stmts);
+            if (interceptB && res[0]) {
+              interceptB = false;
+              return [
+                {
+                  ...res[0],
+                  results: [{}],
+                  meta: { ...res[0].meta, changes: 0 },
+                },
+                ...res.slice(1),
+              ];
+            }
+            return res;
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const resB = await sendReq(
+      { ...ON_ENV, DB: dbEmptyObjRowB, FILES: filesSpyB },
+      R.inlineEdit(idPathB),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-empty-obj-row-b",
+          expectedVersion: 1,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Initial Title",
+              afterText: "Empty Obj Row Path B",
+            },
+          ],
+        },
+      },
+    );
+    expect(resB.status).toBe(409);
+    expect(capturedB.key).toBeTruthy();
+    const keyB = capturedB.key ?? "";
+    expect(capturedB.deleted).not.toContain(keyB);
+    expect(await env.FILES.get(keyB)).not.toBeNull();
+    const queuedB = await env.DB.prepare(
+      "select r2_key from inline_edit_superseded_keys where r2_key = ?1",
+    )
+      .bind(keyB)
+      .first<{ r2_key: string }>();
+    expect(queuedB?.r2_key).toBe(keyB);
+
+    // --- Path A (coalesce): results: [{}] + meta: { changes: 0 }
+    const idPathA = await createHtmlArtifact();
+    const seedV2 = await sendReq(ON_ENV, R.inlineEdit(idPathA), owner.cookie, {
+      method: "POST",
+      body: {
+        editSessionId: "sess-empty-obj-row-a",
+        expectedVersion: 1,
+        patches: [
+          {
+            locator: { kind: "oa_id", oaId: "h1" },
+            beforeText: "Initial Title",
+            afterText: "Seed V2",
+          },
+        ],
+      },
+    });
+    expect(seedV2.status).toBe(201);
+
+    const capturedA: { key: string | null; deleted: string[] } = {
+      key: null,
+      deleted: [],
+    };
+    const filesSpyA = new Proxy(env.FILES, {
+      get(target, prop, receiver) {
+        if (prop === "put") {
+          return async (key: string, ...args: unknown[]) => {
+            capturedA.key = key;
+            return await (target.put as (...a: unknown[]) => unknown)(
+              key,
+              ...args,
+            );
+          };
+        }
+        if (prop === "delete") {
+          return async (keys: string | string[]) => {
+            capturedA.deleted.push(...(Array.isArray(keys) ? keys : [keys]));
+            return await target.delete(keys);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    let interceptA = true;
+    const dbEmptyObjRowA = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            const res = await target.batch(stmts);
+            if (interceptA && res[0]) {
+              interceptA = false;
+              return [
+                {
+                  ...res[0],
+                  results: [{}],
+                  meta: { ...res[0].meta, changes: 0 },
+                },
+                ...res.slice(1),
+              ];
+            }
+            return res;
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const resA = await sendReq(
+      { ...ON_ENV, DB: dbEmptyObjRowA, FILES: filesSpyA },
+      R.inlineEdit(idPathA),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: "sess-empty-obj-row-a",
+          expectedVersion: 2,
+          patches: [
+            {
+              locator: { kind: "oa_id", oaId: "h1" },
+              beforeText: "Seed V2",
+              afterText: "Empty Obj Row Path A",
+            },
+          ],
+        },
+      },
+    );
+    expect(resA.status).toBe(409);
+    expect(capturedA.key).toBeTruthy();
+    const keyA = capturedA.key ?? "";
+    expect(capturedA.deleted).not.toContain(keyA);
+    expect(await env.FILES.get(keyA)).not.toBeNull();
+    const queuedA = await env.DB.prepare(
+      "select r2_key from inline_edit_superseded_keys where r2_key = ?1",
+    )
+      .bind(keyA)
+      .first<{ r2_key: string }>();
+    expect(queuedA?.r2_key).toBe(keyA);
+  });
+
+  it("refuses arrayBuffer() during signing when obj.body and obj.size are absent even if manifest entry.size is small (#4143 v4 #2)", async () => {
+    const id = await createHtmlArtifact();
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("missing owner");
+
+    // Set manifest entry.size to a small number (10) to prove we never fall back to it.
+    const v1 = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(id)
+      .first<{ manifest: string }>();
+    const manifestEntries = JSON.parse(v1?.manifest ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+    for (const entry of manifestEntries) entry.size = 10;
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 1",
+    )
+      .bind(JSON.stringify(manifestEntries), id)
+      .run();
+
+    let arrayBufferCalled = false;
+    const unknownSizeNoStreamFiles = new Proxy(env.FILES, {
+      get(target, prop, receiver) {
+        if (prop === "get") {
+          return async () => ({
+            body: null,
+            // `size` intentionally absent (undefined)
+            arrayBuffer: async () => {
+              arrayBufferCalled = true;
+              return new ArrayBuffer(0);
+            },
+          });
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    await expect(
+      readVersionSnapshotForSigning(
+        { ...ON_ENV, FILES: unknownSizeNoStreamFiles },
+        { kind: "user", user: member as never },
+        id,
+        1,
+      ),
+    ).rejects.toMatchObject({
+      code: "too_large",
+    });
+    expect(arrayBufferCalled).toBe(false);
+  });
 });

@@ -130,7 +130,6 @@ const MAX_NON_STREAM_SIGNING_HASH_BYTES = 1_048_576; // 1 MiB
 
 async function hashR2Object(
   obj: R2ObjectBody,
-  expectedSize?: number,
 ): Promise<{ sha256: string; bytes: number }> {
   if (obj.body) {
     const sink = sha256Sink();
@@ -155,22 +154,19 @@ async function hashR2Object(
     }
     return { sha256: await sink.hex(), bytes };
   }
-  const hasObjSize = typeof obj.size === "number" && Number.isFinite(obj.size);
-  const hasExpectedSize =
-    typeof expectedSize === "number" && Number.isFinite(expectedSize);
-  const effectiveSize = hasObjSize
-    ? obj.size
-    : hasExpectedSize
-      ? expectedSize
-      : Number.POSITIVE_INFINITY;
-  if (
-    effectiveSize < 0 ||
-    effectiveSize > MAX_NON_STREAM_SIGNING_HASH_BYTES ||
-    (hasExpectedSize && expectedSize > MAX_NON_STREAM_SIGNING_HASH_BYTES)
-  ) {
+  const hasBoundedObjSize =
+    typeof obj.size === "number" &&
+    Number.isFinite(obj.size) &&
+    obj.size >= 0 &&
+    obj.size <= MAX_NON_STREAM_SIGNING_HASH_BYTES;
+  if (!hasBoundedObjSize) {
+    const sizeLabel =
+      typeof obj.size === "number" && Number.isFinite(obj.size)
+        ? String(obj.size)
+        : "unknown";
     throw new ApiError(
       "too_large",
-      `Artifact version file (${Number.isFinite(effectiveSize) ? effectiveSize : "unknown"} bytes) cannot be hashed without a readable stream`,
+      `Artifact version file (${sizeLabel} bytes) cannot be hashed without a readable stream`,
     );
   }
   const buf = new Uint8Array(await obj.arrayBuffer());
@@ -229,7 +225,7 @@ export async function readVersionSnapshotForSigning(
     if (!obj) {
       throw new ApiError("not_found", "Artifact version file missing");
     }
-    const { sha256, bytes } = await hashR2Object(obj, entry.size);
+    const { sha256, bytes } = await hashR2Object(obj);
     files.push({ path: entry.path, sha256, bytes });
   }
 
@@ -823,7 +819,9 @@ export async function applyInlineEdit(
       const first = batch[0];
       coalescedVersion = first?.results?.[0]?.version;
       confirmedCasMiss =
-        coalescedVersion === undefined && first?.meta?.changes === 0;
+        Array.isArray(first?.results) &&
+        first.results.length === 0 &&
+        first.meta?.changes === 0;
     } catch (e) {
       await enqueueUncertainNewKey();
       throw e;
@@ -967,7 +965,10 @@ export async function applyInlineEdit(
     const res = await db.batch<{ current_version: number }>(stmts);
     const first = res[0];
     newVersion = first?.results?.[0]?.current_version;
-    confirmedCasMiss = newVersion === undefined && first?.meta?.changes === 0;
+    confirmedCasMiss =
+      Array.isArray(first?.results) &&
+      first.results.length === 0 &&
+      first.meta?.changes === 0;
   } catch (e) {
     // Commit outcome is uncertain on any D1 batch error; never delete `newKey`
     // synchronously. Enqueue it for deferred GC (which checks `versions`).

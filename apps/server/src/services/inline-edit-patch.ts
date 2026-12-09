@@ -1181,13 +1181,17 @@ interface MarkdownBlockMap {
   isTableRow: boolean;
 }
 
+type MarkdownToken = ReturnType<MarkdownIt["parse"]>[number];
+
 function findMarkdownForbiddenRanges(
   markdown: string,
   lines: readonly MarkdownLine[],
 ): {
   blockForbidden: CharRange[];
   allForbidden: CharRange[];
-  enclosingBlocks: MarkdownBlockMap[];
+  beforeTokens: MarkdownToken[];
+  startLineIdx: number;
+  bodyStartOffset: number;
 } {
   const blockRanges: CharRange[] = [];
   let startLineIdx = 0;
@@ -1213,14 +1217,17 @@ function findMarkdownForbiddenRanges(
   // 2. CommonMark/GFM block parse via `markdown-it`: catches ALL fenced code
   // blocks (top-level, blockquotes, bullet/numbered list items, nested
   // containers), indented code blocks, and raw HTML blocks with exact line maps.
+  // The full token tree is reused as the pre-edit structural baseline so the
+  // entire batch executes only 2 full-document parses (before + after).
+  const bodyStartOffset =
+    startLineIdx > 0 ? (lines[startLineIdx]?.start ?? markdown.length) : 0;
   const bodyForParser =
     startLineIdx > 0
-      ? "\n".repeat(startLineIdx) +
-        markdown.slice(lines[startLineIdx]?.start ?? markdown.length)
+      ? "\n".repeat(startLineIdx) + markdown.slice(bodyStartOffset)
       : markdown;
-  const tokens = mdParser.parse(bodyForParser, {});
+  const beforeTokens = mdParser.parse(bodyForParser, {});
   const inlineBlockMaps: MarkdownBlockMap[] = [];
-  for (const token of tokens) {
+  for (const token of beforeTokens) {
     if (
       (token.type === "fence" ||
         token.type === "code_block" ||
@@ -1362,133 +1369,88 @@ function findMarkdownForbiddenRanges(
   }
 
   const allForbidden = mergeSortedRanges([...blockForbidden, ...inlineRanges]);
-  return { blockForbidden, allForbidden, enclosingBlocks: inlineBlockMaps };
-}
-
-interface MarkdownTokenLike {
-  type: string;
-  tag?: string;
-  children?: readonly MarkdownTokenLike[] | null;
-}
-
-function collectInlineTokenTypes(
-  children: readonly MarkdownTokenLike[] | null | undefined,
-  out: string[],
-): void {
-  if (!children) return;
-  for (const child of children) {
-    if (child.type !== "text") {
-      out.push(child.tag ? `${child.type}:${child.tag}` : child.type);
-    }
-    if (child.children && child.children.length > 0) {
-      out.push("(");
-      collectInlineTokenTypes(child.children, out);
-      out.push(")");
-    }
-  }
-}
-
-function markdownStructure(text: string): {
-  block: string;
-  inline: string;
-  allCodeBlock: boolean;
-} {
-  const tokens = mdParser.parse(text, {});
-  const blockParts: string[] = [];
-  const inlineParts: string[] = [];
-  let allCodeBlock = tokens.length > 0;
-  for (const t of tokens) {
-    if (t.type !== "code_block") allCodeBlock = false;
-    if (t.type === "inline") {
-      blockParts.push("inline");
-      collectInlineTokenTypes(t.children, inlineParts);
-      inlineParts.push("|");
-    } else {
-      blockParts.push(t.tag ? `${t.type}:${t.tag}` : t.type);
-    }
-  }
   return {
-    block: blockParts.join(","),
-    inline: inlineParts.join(","),
-    allCodeBlock,
+    blockForbidden,
+    allForbidden,
+    beforeTokens,
+    startLineIdx,
+    bodyStartOffset,
   };
 }
 
-function stripCommonLeadingSpaces(
-  beforeBlock: string,
-  afterBlock: string,
-): [string, string] {
-  const beforeLines = beforeBlock.split(/\r\n?|\n/);
-  let minIndent = Number.POSITIVE_INFINITY;
-  for (const line of beforeLines) {
-    if (line.trim().length === 0) continue;
-    let spaces = 0;
-    while (spaces < line.length && line.charCodeAt(spaces) === 32) spaces++;
-    if (spaces < minIndent) minIndent = spaces;
-  }
-  if (!Number.isFinite(minIndent) || minIndent < 4) {
-    return [beforeBlock, afterBlock];
-  }
-  const dedent = (s: string) =>
-    s
-      .split(/\r\n?|\n/)
-      .map((line) => {
-        let i = 0;
-        while (i < minIndent && i < line.length && line.charCodeAt(i) === 32) {
-          i++;
-        }
-        return line.slice(i);
-      })
-      .join("\n");
-  return [dedent(beforeBlock), dedent(afterBlock)];
-}
-
-function hasIdenticalMarkdownStructure(
-  beforeText: string,
-  afterText: string,
+function tokenAttrsEqual(
+  a: ReadonlyArray<readonly [string, string]> | null | undefined,
+  b: ReadonlyArray<readonly [string, string]> | null | undefined,
 ): boolean {
-  const beforeStruct = markdownStructure(beforeText);
-  const afterStruct = markdownStructure(afterText);
-  if (
-    afterStruct.block !== beforeStruct.block ||
-    afterStruct.inline !== beforeStruct.inline
-  ) {
-    return false;
-  }
-  // If an isolated block slice from a deeply nested list had >= 4 leading
-  // spaces, standalone `mdParser.parse` parses it as a `code_block` and skips
-  // inline parsing. Dedent common leading spaces and re-compare so cross-line
-  // emphasis inside nested lists is also caught.
-  if (beforeStruct.allCodeBlock) {
-    const [dedentedBefore, dedentedAfter] = stripCommonLeadingSpaces(
-      beforeText,
-      afterText,
-    );
-    if (dedentedBefore !== beforeText || dedentedAfter !== afterText) {
-      const dBefore = markdownStructure(dedentedBefore);
-      const dAfter = markdownStructure(dedentedAfter);
-      if (dAfter.block !== dBefore.block || dAfter.inline !== dBefore.inline) {
-        return false;
-      }
+  const aList = a ?? [];
+  const bList = b ?? [];
+  if (aList.length !== bList.length) return false;
+  for (let i = 0; i < aList.length; i++) {
+    const pairA = aList[i];
+    const pairB = bList[i];
+    if (!pairA || !pairB || pairA[0] !== pairB[0] || pairA[1] !== pairB[1]) {
+      return false;
     }
   }
   return true;
 }
 
-function findEnclosingBlockForLine(
-  blocks: readonly MarkdownBlockMap[],
-  lineIdx: number,
-): MarkdownBlockMap | undefined {
-  let lo = 0;
-  let hi = blocks.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const block = blocks[mid] as MarkdownBlockMap;
-    if (lineIdx < block.startIdx) hi = mid - 1;
-    else if (lineIdx >= block.endIdx) lo = mid + 1;
-    else return block;
+function tokenMapsEqual(
+  a: readonly number[] | null | undefined,
+  b: readonly number[] | null | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
-  return undefined;
+  return true;
+}
+
+/**
+ * Verifies two full-document `markdown-it` token trees have identical block and
+ * inline structure (types, tags, nesting, level, line maps, attrs/hrefs, info,
+ * markup, and code/HTML contents), differing ONLY in plain `text` `.content`.
+ */
+function hasIdenticalMarkdownTokenTree(
+  before: readonly MarkdownToken[],
+  after: readonly MarkdownToken[],
+): boolean {
+  if (before.length !== after.length) return false;
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i] as MarkdownToken;
+    const b = after[i] as MarkdownToken;
+    if (
+      a.type !== b.type ||
+      a.tag !== b.tag ||
+      a.nesting !== b.nesting ||
+      a.level !== b.level ||
+      a.block !== b.block ||
+      a.hidden !== b.hidden ||
+      a.info !== b.info ||
+      !tokenAttrsEqual(a.attrs, b.attrs) ||
+      !tokenMapsEqual(a.map, b.map)
+    ) {
+      return false;
+    }
+    if (a.type === "text") {
+      // Plain text token `.content` is the only field allowed to differ.
+      continue;
+    }
+    if (a.markup !== b.markup) return false;
+    if (a.type !== "inline" && a.content !== b.content) {
+      return false;
+    }
+    const aChildren = a.children ?? [];
+    const bChildren = b.children ?? [];
+    if (
+      (aChildren.length > 0 || bChildren.length > 0) &&
+      !hasIdenticalMarkdownTokenTree(aChildren, bChildren)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function lowerBoundRangeByEnd(
@@ -1506,9 +1468,6 @@ function lowerBoundRangeByEnd(
 }
 
 function validateMarkdownAfterText(
-  markdown: string,
-  lines: readonly MarkdownLine[],
-  enclosingBlock: MarkdownBlockMap | undefined,
   afterText: string,
   targetLine: MarkdownLine,
   chosenStart: number,
@@ -1534,26 +1493,6 @@ function validateMarkdownAfterText(
     };
   }
 
-  // Reject any Markdown inline formatting or structural syntax in `afterText`
-  // (emphasis `*x*`, `_x_`, strong `**x**`, strikethrough, code, links, HTML,
-  // hardbreaks, etc.): only plain `text` inline tokens are allowed.
-  if (afterText.length > 0) {
-    const inlineTokens = mdParser.parseInline(afterText, {});
-    for (const tok of inlineTokens) {
-      for (const child of tok.children ?? []) {
-        if (child.type !== "text") {
-          return {
-            ok: false,
-            code: "rejected",
-            reason: "unsafe_markup",
-            patchIndex,
-            message: `Patch ${patchIndex}: afterText contains Markdown formatting or structural syntax (${child.type}).`,
-          };
-        }
-      }
-    }
-  }
-
   const relStart = chosenStart - targetLine.start;
   const relEnd = chosenEnd - targetLine.start;
   if (relStart < 0 || relEnd > targetLine.text.length) {
@@ -1564,54 +1503,6 @@ function validateMarkdownAfterText(
       patchIndex,
       message: `Patch ${patchIndex}: Markdown inline edits cannot span across line boundaries.`,
     };
-  }
-
-  const beforeLine = targetLine.text;
-  const afterLine =
-    beforeLine.slice(0, relStart) + afterText + beforeLine.slice(relEnd);
-  if (
-    afterLine.trim().length > 0 &&
-    !hasIdenticalMarkdownStructure(beforeLine, afterLine)
-  ) {
-    return {
-      ok: false,
-      code: "rejected",
-      reason: "unsafe_markup",
-      patchIndex,
-      message: `Patch ${patchIndex}: replacement text would alter Markdown block or inline structure.`,
-    };
-  }
-
-  // Compare the FULL enclosing Markdown block's parsed token tree (including
-  // all inline children recursively) so edits cannot close or open cross-line
-  // emphasis (`Hello *first\nsecond` -> `second*`) or alter multi-line block
-  // structure (e.g., Setext heading underlines or splitting paragraphs).
-  if (enclosingBlock) {
-    const blockFirst = lines[enclosingBlock.startIdx] as MarkdownLine;
-    const blockLast = lines[enclosingBlock.endIdx - 1] as MarkdownLine;
-    const blockStart = blockFirst.start;
-    const blockEnd = blockLast.contentEnd;
-    if (chosenStart >= blockStart && chosenEnd <= blockEnd) {
-      const beforeBlock = markdown.slice(blockStart, blockEnd);
-      const relBlockStart = chosenStart - blockStart;
-      const relBlockEnd = chosenEnd - blockStart;
-      const afterBlock =
-        beforeBlock.slice(0, relBlockStart) +
-        afterText +
-        beforeBlock.slice(relBlockEnd);
-      if (
-        afterBlock.trim().length > 0 &&
-        !hasIdenticalMarkdownStructure(beforeBlock, afterBlock)
-      ) {
-        return {
-          ok: false,
-          code: "rejected",
-          reason: "unsafe_markup",
-          patchIndex,
-          message: `Patch ${patchIndex}: replacement text would alter enclosing Markdown block or inline structure.`,
-        };
-      }
-    }
   }
   return null;
 }
@@ -1693,8 +1584,13 @@ export function applyMarkdownInlinePatches(
   }
 
   const lines = indexMarkdownLines(markdown);
-  const { blockForbidden, allForbidden, enclosingBlocks } =
-    findMarkdownForbiddenRanges(markdown, lines);
+  const {
+    blockForbidden,
+    allForbidden,
+    beforeTokens,
+    startLineIdx,
+    bodyStartOffset,
+  } = findMarkdownForbiddenRanges(markdown, lines);
 
   const pending = new Map<
     string,
@@ -1704,7 +1600,6 @@ export function applyMarkdownInlinePatches(
       currentText: string;
       replacement: string;
       patchIndex: number;
-      enclosingBlock?: MarkdownBlockMap;
     }
   >();
 
@@ -1936,14 +1831,8 @@ export function applyMarkdownInlinePatches(
       resolvedLine = findLineForOffset(lines, chosenStart);
     }
 
-    const enclosingBlock = resolvedLine
-      ? findEnclosingBlockForLine(enclosingBlocks, resolvedLine.lineNumber - 1)
-      : undefined;
     if (resolvedLine) {
       const syntaxError = validateMarkdownAfterText(
-        markdown,
-        lines,
-        enclosingBlock,
         patch.afterText,
         resolvedLine,
         chosenStart,
@@ -1970,7 +1859,6 @@ export function applyMarkdownInlinePatches(
       currentText: patch.afterText,
       replacement: patch.afterText,
       patchIndex: i,
-      ...(enclosingBlock ? { enclosingBlock } : {}),
     });
   }
 
@@ -1989,54 +1877,36 @@ export function applyMarkdownInlinePatches(
     }
   }
 
-  // Re-verify any enclosing Markdown block that received multiple edits so
-  // separate patches in the same block cannot cooperatively open & close
-  // emphasis or alter block structure across lines.
-  const editsByBlock = new Map<
-    string,
-    { block: MarkdownBlockMap; group: Array<(typeof edits)[number]> }
-  >();
-  for (const edit of edits) {
-    if (!edit.enclosingBlock) continue;
-    const bKey = `${edit.enclosingBlock.startIdx}:${edit.enclosingBlock.endIdx}`;
-    const entry = editsByBlock.get(bKey);
-    if (entry) entry.group.push(edit);
-    else editsByBlock.set(bKey, { block: edit.enclosingBlock, group: [edit] });
+  // Assemble the patched document in a single O(N) forward pass.
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let i = edits.length - 1; i >= 0; i--) {
+    const edit = edits[i] as (typeof edits)[number];
+    chunks.push(markdown.slice(cursor, edit.start), edit.replacement);
+    cursor = edit.end;
   }
-  for (const { block, group } of editsByBlock.values()) {
-    if (group.length <= 1) continue;
-    const blockFirst = lines[block.startIdx] as MarkdownLine;
-    const blockLast = lines[block.endIdx - 1] as MarkdownLine;
-    const blockStart = blockFirst.start;
-    const blockEnd = blockLast.contentEnd;
-    const beforeBlock = markdown.slice(blockStart, blockEnd);
-    let afterBlock = beforeBlock;
-    // `group` inherits descending `start` order from `edits`.
-    for (const edit of group) {
-      if (edit.start < blockStart || edit.end > blockEnd) continue;
-      afterBlock =
-        afterBlock.slice(0, edit.start - blockStart) +
-        edit.replacement +
-        afterBlock.slice(edit.end - blockStart);
-    }
-    if (
-      afterBlock.trim().length > 0 &&
-      !hasIdenticalMarkdownStructure(beforeBlock, afterBlock)
-    ) {
-      const firstPatchIndex = Math.min(...group.map((e) => e.patchIndex));
-      return {
-        ok: false,
-        code: "rejected",
-        reason: "unsafe_markup",
-        patchIndex: firstPatchIndex,
-        message: `Patch ${firstPatchIndex}: combined replacements would alter enclosing Markdown block or inline structure.`,
-      };
-    }
-  }
+  chunks.push(markdown.slice(cursor));
+  const out = chunks.join("");
 
-  let out = markdown;
-  for (const edit of edits) {
-    out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
+  // Parse the FULL post-edit document ONCE and verify its token tree matches
+  // `beforeTokens` identically (differing ONLY in plain `text` `.content`).
+  // This gives O(1) = 2 total parses for any batch size while preserving full
+  // document context (tab-indented list continuations, reference-link defs,
+  // cross-line/multi-patch emphasis, Setext underlines, etc.).
+  const afterBodyForParser =
+    startLineIdx > 0
+      ? "\n".repeat(startLineIdx) + out.slice(bodyStartOffset)
+      : out;
+  const afterTokens = mdParser.parse(afterBodyForParser, {});
+  if (!hasIdenticalMarkdownTokenTree(beforeTokens, afterTokens)) {
+    return {
+      ok: false,
+      code: "rejected",
+      reason: "unsafe_markup",
+      patchIndex: 0,
+      message:
+        "Patch 0: replacement text would alter Markdown document block or inline structure.",
+    };
   }
 
   return { ok: true, content: out, appliedPatches: patches.length };

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import MarkdownIt from "markdown-it";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyHtmlInlinePatches,
   applyInlineEditPatches,
@@ -1258,5 +1259,99 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
       expect(res.content).toContain("Patched linear tail.");
     }
     expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  it("rejects tab-indented list emphasis and document-wide reference-link activation via full-document token comparison (#4143 v4 #4)", () => {
+    // Counterexample 1: tab-indented list continuation paragraph where isolated
+    // block parsing sees an indented code block and misses emphasis creation.
+    const tabListMd = "- a\n\n\tHello *first\n\tsecond\n";
+    const tabRes = applyMarkdownInlinePatches(tabListMd, [
+      {
+        locator: { kind: "markdown_block", line: 4 },
+        beforeText: "second",
+        afterText: "second*",
+      },
+    ]);
+    expect(tabRes.ok).toBe(false);
+    if (!tabRes.ok) {
+      expect(tabRes.code).toBe("rejected");
+      expect(tabRes.reason).toBe("unsafe_markup");
+    }
+
+    // Counterexample 2: document-wide reference definition `[known]: /doc`
+    // activates a link when `[old]` becomes `[known]` (both editing inner label
+    // `old` -> `known` and attempting `[old]` -> `[known]`).
+    const refMd = "[known]: /doc\n\nSee [old] here.\n";
+    for (const [beforeText, afterText] of [
+      ["old", "known"],
+      ["[old]", "[known]"],
+    ] as const) {
+      const refRes = applyMarkdownInlinePatches(refMd, [
+        {
+          locator: { kind: "markdown_block", line: 3 },
+          beforeText,
+          afterText,
+        },
+      ]);
+      expect(refRes.ok, `${beforeText} -> ${afterText}`).toBe(false);
+      if (!refRes.ok) {
+        expect(refRes.code).toBe("rejected");
+        expect(refRes.reason).toBe("unsafe_markup");
+      }
+    }
+
+    // Switching an active shortcut reference link to a different href target
+    // must also be rejected (attrs/href structural check).
+    const switchRefMd = "[alpha]: /a\n[beta]: /b\n\nSee [alpha] here.\n";
+    const switchRes = applyMarkdownInlinePatches(switchRefMd, [
+      {
+        locator: { kind: "markdown_block", line: 4 },
+        beforeText: "alpha",
+        afterText: "beta",
+      },
+    ]);
+    expect(switchRes.ok).toBe(false);
+    if (!switchRes.ok) {
+      expect(switchRes.code).toBe("rejected");
+      expect(switchRes.reason).toBe("unsafe_markup");
+    }
+  });
+
+  it("handles 200 patches in a single large Markdown block with exactly 2 full-document parses (O(1) parses) (#4143 v4 #5)", () => {
+    const lineCount = 200;
+    const blockLines: string[] = [];
+    for (let i = 0; i < lineCount; i++) {
+      blockLines.push(
+        `Line ${i} carries token_${i} inside a single continuous paragraph with extra prose for realistic block size.`,
+      );
+    }
+    const singleBlockMd = `${blockLines.join("\n")}\n`;
+    const patches = Array.from({ length: lineCount }, (_, i) => ({
+      locator: { kind: "markdown_block" as const, line: i + 1 },
+      beforeText: `token_${i}`,
+      afterText: `patched_${i}`,
+    }));
+
+    const parseSpy = vi.spyOn(MarkdownIt.prototype, "parse");
+    const parseInlineSpy = vi.spyOn(MarkdownIt.prototype, "parseInline");
+    try {
+      const t0 = performance.now();
+      const res = applyMarkdownInlinePatches(singleBlockMd, patches);
+      const elapsedMs = performance.now() - t0;
+
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.appliedPatches).toBe(lineCount);
+        expect(res.content).toContain("patched_0");
+        expect(res.content).toContain(`patched_${lineCount - 1}`);
+        expect(res.content).not.toContain("token_0");
+      }
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(parseInlineSpy).not.toHaveBeenCalled();
+      expect(elapsedMs).toBeLessThan(1000);
+    } finally {
+      parseSpy.mockRestore();
+      parseInlineSpy.mockRestore();
+    }
   });
 });
