@@ -28,6 +28,7 @@ import {
   type UnifiedAgentEntry,
 } from "./agentCatalog";
 import type { Scope } from "./useLibraryQuery";
+import { ViewToggle } from "./ViewToggle";
 import "./libraryHeaderV2.css";
 
 const FORMAT_OPTIONS: readonly { value: Format; label: string }[] = [
@@ -115,38 +116,6 @@ const FilterFunnelIcon = () => (
     aria-hidden="true"
   >
     <path d="M2.2 3.5h11.6L9.4 8.5v4.1L6.6 14V8.5z" />
-  </svg>
-);
-
-const GridIcon = () => (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.4"
-    aria-hidden="true"
-  >
-    <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1" />
-    <rect x="9" y="2.2" width="4.8" height="4.8" rx="1" />
-    <rect x="2.2" y="9" width="4.8" height="4.8" rx="1" />
-    <rect x="9" y="9" width="4.8" height="4.8" rx="1" />
-  </svg>
-);
-
-const ListIcon = () => (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    aria-hidden="true"
-  >
-    <path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" />
   </svg>
 );
 
@@ -573,26 +542,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
                   </button>
                 ))}
               </fieldset>
-              <fieldset className="libv2-seg m-0" aria-label="View layout">
-                <button
-                  type="button"
-                  className="libv2-seg-btn"
-                  aria-label="Grid view"
-                  aria-pressed={p.view === "grid"}
-                  onClick={() => p.onView("grid")}
-                >
-                  <GridIcon />
-                </button>
-                <button
-                  type="button"
-                  className="libv2-seg-btn"
-                  aria-label="List view"
-                  aria-pressed={p.view === "list"}
-                  onClick={() => p.onView("list")}
-                >
-                  <ListIcon />
-                </button>
-              </fieldset>
+              <ViewToggle view={p.view} onView={p.onView} />
             </div>
           </div>
           <SheetClose asChild>
@@ -713,26 +663,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <fieldset className="libv2-seg m-0" aria-label="View layout">
-                <button
-                  type="button"
-                  className="libv2-seg-btn"
-                  aria-label="Grid view"
-                  aria-pressed={p.view === "grid"}
-                  onClick={() => p.onView("grid")}
-                >
-                  <GridIcon />
-                </button>
-                <button
-                  type="button"
-                  className="libv2-seg-btn"
-                  aria-label="List view"
-                  aria-pressed={p.view === "list"}
-                  onClick={() => p.onView("list")}
-                >
-                  <ListIcon />
-                </button>
-              </fieldset>
+              <ViewToggle view={p.view} onView={p.onView} />
             </>
           )}
         </div>

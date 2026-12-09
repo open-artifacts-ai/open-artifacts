@@ -1,4 +1,18 @@
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+
+const SHOTS_DIR = process.env.OA_FOLDER_GRID_SHOTS_DIR;
+const MOCK_HTML = "/tmp/mock-folder-view-v3.html";
+
+async function snap(page: Page, name: string) {
+  if (!SHOTS_DIR) return;
+  mkdirSync(SHOTS_DIR, { recursive: true });
+  await page.screenshot({
+    path: path.join(SHOTS_DIR, `${name}.png`),
+    animations: "disabled",
+  });
+}
 
 const noOverflow = async (page: Page) => {
   const over = await page.evaluate(
@@ -224,4 +238,151 @@ for (const scheme of ["light", "dark"] as const) {
     await noOverflow(page);
     expect(errs).toEqual([]);
   });
+
+  test(`folder view grid default + Grid/List picker persistence at desktop 1280px and mobile 390px (${scheme})`, async ({
+    page,
+  }) => {
+    const errs = trackErrors(page);
+    await page.emulateMedia({ colorScheme: scheme });
+
+    // Desktop 1280px: defaults to preview grid (ArtifactCard).
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.evaluate(() => localStorage.removeItem("oa.library.view"));
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+
+    const layoutGroup = page.getByRole("group", { name: "Folder layout" });
+    const gridBtn = layoutGroup.getByRole("button", { name: "Grid view" });
+    const listBtn = layoutGroup.getByRole("button", { name: "List view" });
+
+    await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(listBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".lib-card").first()).toBeVisible();
+    await expect(page.locator(".lib-row")).toHaveCount(0);
+    await noOverflow(page);
+    await snap(page, `folder-grid-desktop-1280-${scheme}`);
+
+    // Switch to List -> renders ArtifactRow, writes ?view=list and oa.library.view.
+    await listBtn.click();
+    await expect(page).toHaveURL(/view=list/);
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(gridBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".lib-row").first()).toBeVisible();
+    await expect(page.locator("[data-library-list-header]")).toBeVisible();
+    await expect(page.locator(".lib-card")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => localStorage.getItem("oa.library.view")),
+    ).toBe("list");
+    await noOverflow(page);
+    await snap(page, `folder-list-desktop-1280-${scheme}`);
+
+    // Persists across reload.
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(/view=list/);
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".lib-row").first()).toBeVisible();
+
+    // Persists across navigation into a subfolder without ?view= in href.
+    await page.getByRole("link", { name: "Design Specs" }).first().click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Design Specs" }),
+    ).toBeVisible();
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".lib-row").first()).toBeVisible();
+
+    // Persists across navigation to root Library (with library.header_v2 ON).
+    await page.goto("/?hosted=solo&flags=folders.enabled,library.header_v2");
+    await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+    await expect(page.locator(".lib-row").first()).toBeVisible();
+
+    // Switch back to Grid inside folder with header_v2 ON.
+    await page.goto(
+      "/f/FldQ4Launch00001?hosted=solo&flags=folders.enabled,library.header_v2",
+    );
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await gridBtn.click();
+    await expect(page).toHaveURL(/view=grid/);
+    await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".lib-card").first()).toBeVisible();
+    expect(
+      await page.evaluate(() => localStorage.getItem("oa.library.view")),
+    ).toBe("grid");
+
+    // Mobile 390px: Grid default (full-width single column) and List switched, compact icon toggle beside + New, 0px overflow.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
+    ).toBeVisible();
+    await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
+    const firstCard = page.locator(".lib-card").first();
+    await expect(firstCard).toBeVisible();
+    const cardGrid = firstCard.locator("..");
+    const [cardBox, gridBox, { padLeft, padRight }] = await Promise.all([
+      firstCard.boundingBox(),
+      cardGrid.boundingBox(),
+      cardGrid.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          padLeft: Number.parseFloat(style.paddingLeft) || 0,
+          padRight: Number.parseFloat(style.paddingRight) || 0,
+        };
+      }),
+    ]);
+    expect(cardBox).not.toBeNull();
+    expect(gridBox).not.toBeNull();
+    const gridContentWidth = (gridBox?.width ?? 0) - padLeft - padRight;
+    expect(gridContentWidth).toBeGreaterThan(0);
+    expect(
+      Math.abs((cardBox?.width ?? 0) - gridContentWidth),
+      "FolderView ArtifactCard spans full parent grid content width on 390px phone",
+    ).toBeLessThanOrEqual(2);
+    await noOverflow(page);
+    await snap(page, `folder-grid-mobile-390-${scheme}`);
+
+    await listBtn.click();
+    await expect(page).toHaveURL(/view=list/);
+    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".lib-row").first()).toBeVisible();
+    await noOverflow(page);
+    await snap(page, `folder-list-mobile-390-${scheme}`);
+
+    expect(errs).toEqual([]);
+  });
 }
+
+test.describe("Design of Record Section 5 reference shots", () => {
+  test.skip(
+    !SHOTS_DIR || !existsSync(MOCK_HTML),
+    "Only runs when OA_FOLDER_GRID_SHOTS_DIR is set and /tmp/mock-folder-view-v3.html exists",
+  );
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`captures Section 5 mock reference shots (${scheme})`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`file://${MOCK_HTML}#s-folder`);
+      await page.locator(`[data-theme-pick="${scheme}"]`).click();
+      await page.locator("#folder-proto").scrollIntoViewIfNeeded();
+      await snap(page, `mock-s5-grid-desktop-1280-${scheme}`);
+
+      await page.locator("#btn-fview-list").click();
+      await snap(page, `mock-s5-list-desktop-1280-${scheme}`);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator("#s-folder .phone-grid").scrollIntoViewIfNeeded();
+      await snap(page, `mock-s5-mobile-390-${scheme}`);
+    });
+  }
+});

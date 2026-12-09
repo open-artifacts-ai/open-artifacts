@@ -36,6 +36,7 @@ import { Archived } from "./library/Archived";
 import { Library } from "./library/Library";
 import { SearchPage } from "./library/Search";
 import type { Scope } from "./library/useLibraryQuery";
+import { parseLibraryView } from "./library/viewPreference";
 import { NoAccess } from "./pages/NoAccess";
 import { NotFound } from "./pages/NotFound";
 import { RenderError } from "./pages/RenderError";
@@ -93,7 +94,7 @@ const library = (path: string, scope: Scope) =>
     path,
     validateSearch: (s: Record<string, unknown>) => {
       const format = FormatSchema.safeParse(s.format);
-      const view = s.view === "grid" || s.view === "list" ? s.view : undefined;
+      const view = parseLibraryView(s.view);
       const sort =
         s.sort === "updated" || s.sort === "created" || s.sort === "title"
           ? s.sort
@@ -192,6 +193,18 @@ function FolderRoute() {
   if (!on) return <NotFound />;
   return <FolderView key={folderId} folderId={folderId} />;
 }
+
+const folder = createRoute({
+  getParentRoute: () => root,
+  path: "/f/$folderId",
+  validateSearch: (s: Record<string, unknown>) => {
+    const view = parseLibraryView(s.view);
+    return {
+      ...(view && { view }),
+    };
+  },
+  component: FolderRoute,
+});
 
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
@@ -574,7 +587,7 @@ const routeTree = root.addChildren([
   route("/a/$id/full", FullRoute),
   route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
-  route("/f/$folderId", FolderRoute),
+  folder,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
