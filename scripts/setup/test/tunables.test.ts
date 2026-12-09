@@ -10,7 +10,7 @@ import {
   TUNABLES,
 } from "../src/tunables.ts";
 import { ROOT, STATE } from "./fakes.ts";
-import { HOSTS, world } from "./world.ts";
+import { app, HOSTS, POLICY, world } from "./world.ts";
 
 const CONFIG = join(ROOT, "apps/server/wrangler.jsonc");
 const TEMPLATE = readFileSync(
@@ -43,6 +43,7 @@ describe("validators", () => {
       "FREE_DATA_DAILY_WRITES_TOTAL",
       "FREE_DATA_DOCS",
       "FREE_STORAGE_BYTES",
+      "OAUTH_STORE",
       "PUBLIC_HOME",
       "SITE_HOSTS",
     ]);
@@ -57,6 +58,22 @@ describe("validators", () => {
       expect(err("AUDIT_TEAM_WINDOW_DAYS", bad), bad).toMatch(
         /AUDIT_TEAM_WINDOW_DAYS/,
       );
+  });
+
+  it("OAUTH_STORE: kv, dual, d1, or empty to clear", () => {
+    for (const ok of ["kv", "dual", "d1", ""])
+      expect(err("OAUTH_STORE", ok), ok).toBeUndefined();
+    for (const bad of [
+      "invalid",
+      "D1",
+      "DUAL",
+      "KV",
+      "d2",
+      "sqlite",
+      " 1",
+      "kv,d1",
+    ])
+      expect(err("OAUTH_STORE", bad), bad).toMatch(/OAUTH_STORE/);
   });
 
   it("PUBLIC_HOME: an artifact id, or empty to clear", () => {
@@ -527,5 +544,517 @@ describe("setup --var", () => {
     w.lines.length = 0;
     await run([...HOSTS, "--check", "--json"], w.deps, ROOT);
     expect(line(w, "deploy").data.vars).toEqual({ ANON_WRITES_PER_MIN: "120" });
+  });
+});
+
+describe("OAUTH_STORE preservation (#1008)", () => {
+  const SECRETS = [
+    "ACCESS_CLIENT_SECRET",
+    "SESSION_SECRET",
+    "CONTENT_SIGNING_KEY",
+  ];
+  const LIVE_VARS = {
+    ENVIRONMENT: "production",
+    APP_HOST: "app.example.com",
+    CONTENT_HOST: "a.b.usercontent.example.com",
+    OWNER_EMAIL: "owner@example.com",
+    ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+    ACCESS_CLIENT_ID: "cid-open-artifacts",
+  };
+  const liveInstall = (oauthStore: string) => {
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: SECRETS,
+      worker: { ...LIVE_VARS, OAUTH_STORE: oauthStore },
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    return w;
+  };
+
+  it("resolveVars never lets stale saved state downgrade or drop live dual or d1", () => {
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "kv" },
+        live: { OAUTH_STORE: "dual" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "dual" },
+      kept: ["OAUTH_STORE=dual"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "" },
+        live: { OAUTH_STORE: "dual" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "dual" },
+      kept: ["OAUTH_STORE=dual"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "dual" },
+        live: { OAUTH_STORE: "d1" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "d1" },
+      kept: ["OAUTH_STORE=d1"],
+    });
+    expect(
+      resolveVars({
+        flags: {},
+        state: {},
+        live: { OAUTH_STORE: " D1 " },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "d1" },
+      kept: ["OAUTH_STORE=d1"],
+    });
+    // Explicit flag still wins when the operator asks to change or clear it.
+    expect(
+      resolveVars({
+        flags: { OAUTH_STORE: "" },
+        state: { OAUTH_STORE: "d1" },
+        live: { OAUTH_STORE: "d1" },
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "" },
+      kept: [],
+    });
+    // Live secret_text OAUTH_STORE is preserved (omitted from plain-text vars) despite saved kv state.
+    expect(
+      resolveVars({
+        flags: {},
+        state: { OAUTH_STORE: "kv" },
+        live: {},
+        liveSecrets: new Set(["OAUTH_STORE"]),
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "" },
+      kept: [],
+      keptSecrets: ["OAUTH_STORE"],
+    });
+    // Explicit --var OAUTH_STORE=... still overrides a live secret_text OAUTH_STORE.
+    expect(
+      resolveVars({
+        flags: { OAUTH_STORE: "d1" },
+        state: { OAUTH_STORE: "kv" },
+        live: {},
+        liveSecrets: new Set(["OAUTH_STORE"]),
+      }),
+    ).toMatchObject({
+      values: { OAUTH_STORE: "d1" },
+      kept: [],
+      keptSecrets: [],
+    });
+  });
+
+  for (const mode of ["dual", "d1"] as const) {
+    it(`stateless --ci --upgrade preserves live OAUTH_STORE=${mode} with no state file and no flag`, async () => {
+      const w = liveInstall(mode);
+      const argv = [...HOSTS.filter((a) => a !== "--yes"), "--ci", "--upgrade"];
+      expect(await run(argv, w.deps, ROOT)).toBe(0);
+      expect(w.files.has(STATE)).toBe(false);
+      expect(cfgVars(w).OAUTH_STORE).toBe(mode);
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe(mode);
+      expect(line(w, "deploy").message).toContain(
+        `kept live OAUTH_STORE=${mode}`,
+      );
+      expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: mode });
+    });
+
+    it(`by-name --upgrade preserves live OAUTH_STORE=${mode} with no state file and no flag`, async () => {
+      const w = liveInstall(mode);
+      const argv = ["--name", "open-artifacts", "--yes", "--json", "--upgrade"];
+      expect(await run(argv, w.deps, ROOT)).toBe(0);
+      expect(cfgVars(w).OAUTH_STORE).toBe(mode);
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe(mode);
+      expect(w.state().vars).toEqual({ OAUTH_STORE: mode });
+      expect(line(w, "deploy").message).toContain(
+        `kept live OAUTH_STORE=${mode}`,
+      );
+    });
+  }
+
+  it("--check --strict --upgrade (preflight) reports live OAUTH_STORE=d1 with no state file", async () => {
+    const w = liveInstall("d1");
+    const argv = [
+      ...HOSTS.filter((a) => a !== "--yes"),
+      "--check",
+      "--strict",
+      "--upgrade",
+    ];
+    expect(await run(argv, w.deps, ROOT)).toBe(0);
+    expect(w.files.has(STATE)).toBe(false);
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "d1" });
+    expect(line(w, "deploy").message).toContain("kept live OAUTH_STORE=d1");
+  });
+
+  it("local --upgrade never downgrades live OAUTH_STORE=d1 when saved state still has dual or kv", async () => {
+    for (const stale of ["kv", "dual"] as const) {
+      const w = liveInstall("d1");
+      w.files.set(
+        STATE,
+        JSON.stringify({
+          name: "open-artifacts",
+          accountId: "acc1",
+          appHost: "app.example.com",
+          contentHost: "a.b.usercontent.example.com",
+          ownerEmail: "owner@example.com",
+          team: false,
+          vars: { OAUTH_STORE: stale },
+        }),
+      );
+      expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+      expect(cfgVars(w).OAUTH_STORE).toBe("d1");
+      expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("d1");
+      expect(w.state().vars).toEqual({ OAUTH_STORE: "d1" });
+      expect(line(w, "deploy").message).toContain("kept live OAUTH_STORE=d1");
+    }
+  });
+
+  it("explicit --var OAUTH_STORE=dual and --var OAUTH_STORE=d1 sets it in config and state", async () => {
+    const w = world();
+    expect(
+      await run([...HOSTS, "--var", "OAUTH_STORE=dual"], w.deps, ROOT),
+    ).toBe(0);
+    expect(cfgVars(w).OAUTH_STORE).toBe("dual");
+    expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("dual");
+    expect(w.state().vars).toEqual({ OAUTH_STORE: "dual" });
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "dual" });
+
+    w.lines.length = 0;
+    expect(
+      await run(
+        [...HOSTS, "--upgrade", "--var", "OAUTH_STORE=d1"],
+        w.deps,
+        ROOT,
+      ),
+    ).toBe(0);
+    expect(cfgVars(w).OAUTH_STORE).toBe("d1");
+    expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBe("d1");
+    expect(w.state().vars).toEqual({ OAUTH_STORE: "d1" });
+    expect(line(w, "deploy").data.vars).toEqual({ OAUTH_STORE: "d1" });
+  });
+
+  it("rejects an invalid --var OAUTH_STORE value cleanly before anything runs", async () => {
+    for (const bad of ["bogus", "D1", "sqlite", "kv,d1"]) {
+      const w = world();
+      expect(
+        await run([...HOSTS, "--var", `OAUTH_STORE=${bad}`], w.deps, ROOT),
+      ).toBe(1);
+      expect(line(w, "args")).toMatchObject({ status: "error" });
+      expect(line(w, "args").message).toContain("OAUTH_STORE");
+      expect(w.ops).toEqual([]);
+      expect(w.files.has(STATE)).toBe(false);
+    }
+  });
+
+  it("never overwrites or deletes a live secret_text OAUTH_STORE from saved kv state", async () => {
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: [...SECRETS, "OAUTH_STORE"],
+      worker: { ...LIVE_VARS },
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    w.files.set(
+      STATE,
+      JSON.stringify({
+        name: "open-artifacts",
+        accountId: "acc1",
+        appHost: "app.example.com",
+        contentHost: "a.b.usercontent.example.com",
+        ownerEmail: "owner@example.com",
+        team: false,
+        vars: { OAUTH_STORE: "kv", PUBLIC_HOME: ID },
+      }),
+    );
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+    expect(cfgVars(w).OAUTH_STORE).toBeUndefined();
+    expect(cfgVars(w).PUBLIC_HOME).toBe(ID);
+    expect(JSON.parse(w.deployed() ?? "").vars.OAUTH_STORE).toBeUndefined();
+    expect(w.ops).not.toContain("delete secret OAUTH_STORE");
+    expect(w.ops).toContain("deploy");
+    expect(line(w, "deploy").message).toContain("kept live OAUTH_STORE secret");
+    expect(w.state().vars).toEqual({ PUBLIC_HOME: ID });
+  });
+
+  it("refuses to deploy when live OAUTH_STORE cuts over dual->d1 during build", async () => {
+    const liveWorker: Record<string, string> = {
+      ...LIVE_VARS,
+      OAUTH_STORE: "dual",
+    };
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: SECRETS,
+      worker: liveWorker,
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    const origExec = w.deps.exec;
+    w.deps.exec = async (cmd, args, opts) => {
+      const r = await origExec(cmd, args, opts);
+      if (cmd === "pnpm" && args.includes("build")) {
+        liveWorker.OAUTH_STORE = "d1";
+      }
+      return r;
+    };
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(1);
+    expect(line(w, "deploy")).toMatchObject({ status: "error" });
+    expect(line(w, "deploy").message).toMatch(
+      /refusing to deploy.*live OAUTH_STORE advanced to d1.*OAUTH_STORE=dual.*rerun/s,
+    );
+    expect(w.ops).not.toContain("deploy");
+    expect(w.deployed()).toBeUndefined();
+  });
+
+  it("refuses to deploy when live OAUTH_STORE advances kv->dual or becomes secret_text during build", async () => {
+    for (const kind of ["dual", "secret"] as const) {
+      const liveWorker: Record<string, string> = {
+        ...LIVE_VARS,
+        OAUTH_STORE: "kv",
+      };
+      const extraBindings: { type: string; name: string; text?: string }[] = [];
+      const w = world({
+        d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+        r2: [{ name: "open-artifacts" }],
+        kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+        policies: [POLICY],
+        apps: [app("open-artifacts")],
+        secrets: SECRETS,
+        worker: liveWorker,
+        workerBindings: extraBindings,
+        seed: {
+          users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+        },
+      });
+      w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+      const origExec = w.deps.exec;
+      w.deps.exec = async (cmd, args, opts) => {
+        const r = await origExec(cmd, args, opts);
+        if (cmd === "pnpm" && args.includes("build")) {
+          if (kind === "dual") {
+            liveWorker.OAUTH_STORE = "dual";
+          } else {
+            delete liveWorker.OAUTH_STORE;
+            extraBindings.push({ type: "secret_text", name: "OAUTH_STORE" });
+          }
+        }
+        return r;
+      };
+      expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(1);
+      expect(line(w, "deploy")).toMatchObject({ status: "error" });
+      expect(line(w, "deploy").message).toMatch(
+        kind === "dual"
+          ? /refusing to deploy.*live OAUTH_STORE advanced to dual.*rerun/s
+          : /refusing to deploy.*live OAUTH_STORE changed to a Worker secret.*rerun/s,
+      );
+      expect(w.ops).not.toContain("deploy");
+      expect(w.deployed()).toBeUndefined();
+    }
+  });
+
+  it("does not pre-write saved OAUTH_STORE into wrangler.jsonc on an early exit before deploy, unless --var OAUTH_STORE is passed", async () => {
+    for (const explicitFlag of [undefined, "d1"] as const) {
+      const w = world({
+        d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+        r2: [{ name: "open-artifacts" }],
+        kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+        policies: [POLICY],
+        // Missing Access app causes --upgrade to exit at `access`, after
+        // `resources` writes wrangler.jsonc and before `deploy` settles vars.
+        apps: [],
+        secrets: [...SECRETS, "OAUTH_STORE"],
+        worker: { ...LIVE_VARS },
+      });
+      w.files.set(
+        STATE,
+        JSON.stringify({
+          name: "open-artifacts",
+          accountId: "acc1",
+          appHost: "app.example.com",
+          contentHost: "a.b.usercontent.example.com",
+          ownerEmail: "owner@example.com",
+          team: false,
+          vars: { OAUTH_STORE: "kv", PUBLIC_HOME: ID },
+        }),
+      );
+      const argv = [
+        ...HOSTS,
+        "--upgrade",
+        ...(explicitFlag ? ["--var", `OAUTH_STORE=${explicitFlag}`] : []),
+      ];
+      expect(await run(argv, w.deps, ROOT)).toBe(2);
+      expect(line(w, "access")).toMatchObject({ status: "action_required" });
+      expect(line(w, "deploy")).toBeUndefined();
+      expect(cfgVars(w).PUBLIC_HOME).toBe(ID);
+      expect(cfgVars(w).OAUTH_STORE).toBe(explicitFlag);
+    }
+  });
+
+  it("refuses to deploy when live OAUTH_STORE changes kv->dual during build even if saved state had d1", async () => {
+    const liveWorker: Record<string, string> = {
+      ...LIVE_VARS,
+      OAUTH_STORE: "kv",
+    };
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: SECRETS,
+      worker: liveWorker,
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    w.files.set(
+      STATE,
+      JSON.stringify({
+        name: "open-artifacts",
+        accountId: "acc1",
+        appHost: "app.example.com",
+        contentHost: "a.b.usercontent.example.com",
+        ownerEmail: "owner@example.com",
+        team: false,
+        vars: { OAUTH_STORE: "d1" },
+      }),
+    );
+    const origExec = w.deps.exec;
+    w.deps.exec = async (cmd, args, opts) => {
+      const r = await origExec(cmd, args, opts);
+      if (cmd === "pnpm" && args.includes("build")) {
+        liveWorker.OAUTH_STORE = "dual";
+      }
+      return r;
+    };
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(1);
+    expect(line(w, "deploy")).toMatchObject({ status: "error" });
+    expect(line(w, "deploy").message).toMatch(
+      /refusing to deploy.*live OAUTH_STORE changed from kv to dual.*OAUTH_STORE=d1.*rerun/s,
+    );
+    expect(w.ops).not.toContain("deploy");
+    expect(w.deployed()).toBeUndefined();
+  });
+
+  it("refuses to deploy on any other concurrent live OAUTH_STORE change (rollback, clear, or secret->plain)", async () => {
+    for (const scenario of ["rollback", "clear", "secret-to-plain"] as const) {
+      const liveWorker: Record<string, string> = {
+        ...LIVE_VARS,
+        ...(scenario === "secret-to-plain" ? {} : { OAUTH_STORE: "d1" }),
+      };
+      const extraBindings: { type: string; name: string; text?: string }[] =
+        scenario === "secret-to-plain"
+          ? [{ type: "secret_text", name: "OAUTH_STORE" }]
+          : [];
+      const w = world({
+        d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+        r2: [{ name: "open-artifacts" }],
+        kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+        policies: [POLICY],
+        apps: [app("open-artifacts")],
+        secrets: SECRETS,
+        worker: liveWorker,
+        workerBindings: extraBindings,
+        seed: {
+          users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+        },
+      });
+      w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+      const origExec = w.deps.exec;
+      w.deps.exec = async (cmd, args, opts) => {
+        const r = await origExec(cmd, args, opts);
+        if (cmd === "pnpm" && args.includes("build")) {
+          if (scenario === "rollback") {
+            liveWorker.OAUTH_STORE = "dual";
+          } else if (scenario === "clear") {
+            delete liveWorker.OAUTH_STORE;
+          } else {
+            extraBindings.length = 0;
+            liveWorker.OAUTH_STORE = "kv";
+          }
+        }
+        return r;
+      };
+      expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(1);
+      expect(line(w, "deploy")).toMatchObject({ status: "error" });
+      expect(line(w, "deploy").message).toMatch(
+        scenario === "rollback"
+          ? /refusing to deploy.*live OAUTH_STORE changed from d1 to dual.*rerun/s
+          : scenario === "clear"
+            ? /refusing to deploy.*live OAUTH_STORE changed from d1 to \(unset\).*rerun/s
+            : /refusing to deploy.*live OAUTH_STORE changed from a Worker secret to kv.*rerun/s,
+      );
+      expect(w.ops).not.toContain("deploy");
+      expect(w.deployed()).toBeUndefined();
+    }
+  });
+
+  it("refuses to deploy when live OAUTH_STORE changes from absent to empty string during build while saved d1 is planned", async () => {
+    const liveWorker: Record<string, string> = { ...LIVE_VARS };
+    const w = world({
+      d1: [{ uuid: "d1-live", name: "open-artifacts" }],
+      r2: [{ name: "open-artifacts" }],
+      kv: [{ id: "kv-live", title: "open-artifacts-oauth" }],
+      policies: [POLICY],
+      apps: [app("open-artifacts")],
+      secrets: SECRETS,
+      worker: liveWorker,
+      seed: {
+        users: [{ id: "u-owner", email: "owner@example.com", role: "owner" }],
+      },
+    });
+    w.deps.env.OA_ACCESS_TOKEN = "oa-ci";
+    w.files.set(
+      STATE,
+      JSON.stringify({
+        name: "open-artifacts",
+        accountId: "acc1",
+        appHost: "app.example.com",
+        contentHost: "a.b.usercontent.example.com",
+        ownerEmail: "owner@example.com",
+        team: false,
+        vars: { OAUTH_STORE: "d1" },
+      }),
+    );
+    const origExec = w.deps.exec;
+    w.deps.exec = async (cmd, args, opts) => {
+      const r = await origExec(cmd, args, opts);
+      if (cmd === "pnpm" && args.includes("build")) {
+        liveWorker.OAUTH_STORE = "";
+      }
+      return r;
+    };
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(1);
+    expect(line(w, "deploy")).toMatchObject({ status: "error" });
+    expect(line(w, "deploy").message).toMatch(
+      /refusing to deploy.*live OAUTH_STORE changed from \(unset\) to "".*OAUTH_STORE=d1.*rerun/s,
+    );
+    expect(w.ops).not.toContain("deploy");
+    expect(w.deployed()).toBeUndefined();
   });
 });

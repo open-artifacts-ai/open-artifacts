@@ -42,4 +42,12 @@ describe("tunables", () => {
         expect(check?.(bad), `${n}=${bad}`).toBeTypeOf("string");
     }
   });
+  it("OAUTH_STORE accepts kv, dual, d1 and rejects other values", () => {
+    const check = TUNABLES.OAUTH_STORE?.check;
+    expect(check).toBeDefined();
+    for (const ok of ["kv", "dual", "d1"])
+      expect(check?.(ok), ok).toBeUndefined();
+    for (const bad of ["invalid", "D1", "DUAL", "sqlite", " 1", "kv,d1"])
+      expect(check?.(bad), bad).toBeTypeOf("string");
+  });
 });
