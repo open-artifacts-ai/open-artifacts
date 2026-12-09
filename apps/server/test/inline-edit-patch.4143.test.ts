@@ -1543,4 +1543,159 @@ describe("surgical Markdown inline patch engine (#4143)", () => {
     ]);
     expect(setext.ok).toBe(false);
   });
+
+  it("refills two empty Markdown table cells on the same row in one batch sequentially (Codex v3 #5)", () => {
+    const twoEmpty = [
+      "| Col A | Col B |",
+      "| ----- | ----- |",
+      "|  |  |",
+      "",
+    ].join("\n");
+
+    // 1. Runtime-style sequential batch: cell 0 (occ: 0 of 2), cell 1 (last remaining, omitted occ).
+    const res = applyInlineEditPatches(twoEmpty, "markdown", [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "Alpha",
+      },
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Beta",
+      },
+    ]);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.appliedPatches).toBe(2);
+      expect(res.content).toBe(
+        ["| Col A | Col B |", "| ----- | ----- |", "| Alpha | Beta |", ""].join(
+          "\n",
+        ),
+      );
+    }
+
+    // 2. Single-space `| | |` empty row also refills both cells in one batch cleanly.
+    const compactEmpty = [
+      "| Col A | Col B |",
+      "| ----- | ----- |",
+      "| | |",
+      "",
+    ].join("\n");
+    const compactRes = applyInlineEditPatches(compactEmpty, "markdown", [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "Alpha",
+      },
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "Beta",
+      },
+    ]);
+    expect(compactRes.ok).toBe(true);
+    if (compactRes.ok) {
+      expect(compactRes.content).toContain("Alpha");
+      expect(compactRes.content).toContain("Beta");
+    }
+
+    // 3. Reverse order (cell 1 first with occ: 1, then cell 0 as last remaining).
+    const reverseRes = applyInlineEditPatches(twoEmpty, "markdown", [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        beforeText: "",
+        afterText: "Beta",
+      },
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Alpha",
+      },
+    ]);
+    expect(reverseRes.ok).toBe(true);
+    if (reverseRes.ok) {
+      expect(reverseRes.content).toContain("| Alpha | Beta |");
+    }
+
+    // 4. Three empty cells refilling cell 0 (occ: 0 of 3) and cell 2 (occ: 1 of 2 remaining).
+    const threeEmpty = [
+      "| A | B | C |",
+      "| - | - | - |",
+      "|  |  |  |",
+      "",
+    ].join("\n");
+    const threeRes = applyInlineEditPatches(threeEmpty, "markdown", [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "First",
+      },
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        beforeText: "",
+        afterText: "Third",
+      },
+    ]);
+    expect(threeRes.ok).toBe(true);
+    if (threeRes.ok) {
+      expect(threeRes.content).toContain("| First |  | Third |");
+    }
+
+    // 5. Ambiguous single patch without occurrence on 2-empty-cell row MUST still be rejected!
+    const ambiguous = applyInlineEditPatches(twoEmpty, "markdown", [
+      {
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Ambiguous",
+      },
+    ]);
+    expect(ambiguous.ok).toBe(false);
+    if (!ambiguous.ok) {
+      expect(ambiguous.code).toBe("conflict");
+      expect(ambiguous.reason).toBe("ambiguous_locator");
+    }
+  });
 });

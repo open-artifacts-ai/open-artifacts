@@ -669,4 +669,132 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
       leafId: leafAId,
     });
   });
+
+  it("refills two empty Markdown table cells on the same row in one batch with sequential occurrences (Codex v3 #5)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="3" data-oa-md-kind="table_cell">Red</td>
+              <td data-oa-md-line="3" data-oa-md-kind="table_cell">Blue</td>
+            </tr>
+            <tr>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">One</td>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">Two</td>
+              <td data-oa-md-line="4" data-oa-md-kind="table_cell">Three</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const row3Cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="3"]'),
+    ) as HTMLElement[];
+    const [r3c0, r3c1] = row3Cells as [HTMLElement, HTMLElement];
+
+    // Step 1: Empty both cells on line 3 in one batch.
+    r3c0.textContent = "";
+    r3c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r3c1.textContent = "";
+    r3c1.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Step 2: Refill BOTH empty cells on line 3 in ONE batch ("" -> "Alpha", "" -> "Beta").
+    r3c0.textContent = "Alpha";
+    r3c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r3c1.textContent = "Beta";
+    r3c1.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(patchMsgs).toHaveLength(2);
+    expect(patchMsgs[1]?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "Alpha",
+      },
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 3,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Beta",
+      },
+    ]);
+    expect(patchMsgs[1]?.patches[0]?.leafId).not.toBe(
+      patchMsgs[1]?.patches[1]?.leafId,
+    );
+
+    // Step 3: On a 3-cell row emptied to | | | |, refilling cell 0 and cell 2
+    // in one batch emits occurrence: 0 (of 3) then occurrence: 1 (of 2 remaining).
+    const row4Cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="4"]'),
+    ) as HTMLElement[];
+    const [r4c0, r4c1, r4c2] = row4Cells as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    for (const c of [r4c0, r4c1, r4c2]) {
+      c.textContent = "";
+      c.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    r4c0.textContent = "First";
+    r4c0.dispatchEvent(new Event("input", { bubbles: true }));
+    r4c2.textContent = "Third";
+    r4c2.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const allPatchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(allPatchMsgs.at(-1)?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 4,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        beforeText: "",
+        afterText: "First",
+      },
+      {
+        leafId: expect.any(String),
+        locator: {
+          kind: "markdown_block",
+          line: 4,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        beforeText: "",
+        afterText: "Third",
+      },
+    ]);
+  });
 });

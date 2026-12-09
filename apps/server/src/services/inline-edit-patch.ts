@@ -1680,10 +1680,19 @@ function findAllOccurrences(haystack: string, needle: string): number[] {
   return findOccurrencesInRange(haystack, needle, 0, haystack.length);
 }
 
+interface PendingMarkdownEdit {
+  start: number;
+  end: number;
+  currentText: string;
+  replacement: string;
+  patchIndex: number;
+}
+
 function findEmptyTableCellSlots(
   markdown: string,
   line: MarkdownLine,
   allForbidden: readonly CharRange[],
+  pending?: ReadonlyMap<string, PendingMarkdownEdit>,
 ): Array<{ start: number; end: number }> {
   const segments: Array<{ start: number; end: number }> = [];
   let cellStart = line.start;
@@ -1720,18 +1729,53 @@ function findEmptyTableCellSlots(
     to -= 1;
   }
 
+  const lineEdits: PendingMarkdownEdit[] = [];
+  if (pending && pending.size > 0) {
+    for (const edit of pending.values()) {
+      if (edit.start >= line.start && edit.end <= line.contentEnd) {
+        lineEdits.push(edit);
+      }
+    }
+  }
+
   const slots: Array<{ start: number; end: number }> = [];
   for (let s = from; s < to; s++) {
     const seg = segments[s] as CharRange;
-    if (markdown.slice(seg.start, seg.end).trim().length !== 0) continue;
     if (
       seg.end > seg.start &&
       overlapsAnySorted(seg.start, seg.end, allForbidden)
     ) {
       continue;
     }
-    const insertAt = seg.end - seg.start >= 2 ? seg.start + 1 : seg.end;
-    slots.push({ start: insertAt, end: insertAt });
+    const segEdits = lineEdits.filter(
+      (e) => e.start >= seg.start && e.end <= seg.end,
+    );
+    const originallyEmpty =
+      markdown.slice(seg.start, seg.end).trim().length === 0;
+    if (originallyEmpty) {
+      // If an earlier patch in this batch already filled this empty cell,
+      // exclude it so subsequent patches resolve sequentially against the
+      // remaining empty cells.
+      if (segEdits.some((e) => e.replacement.trim().length > 0)) {
+        continue;
+      }
+      const insertAt = seg.end - seg.start >= 2 ? seg.start + 1 : seg.end;
+      slots.push({ start: insertAt, end: insertAt });
+    } else if (segEdits.length > 0) {
+      // Check whether earlier patches in this batch cleared this cell to empty.
+      const sorted = [...segEdits].sort((a, b) => a.start - b.start);
+      let cursor = seg.start;
+      let effective = "";
+      for (const e of sorted) {
+        effective += markdown.slice(cursor, e.start) + e.replacement;
+        cursor = e.end;
+      }
+      effective += markdown.slice(cursor, seg.end);
+      if (effective.trim().length === 0) {
+        const first = sorted[0] as PendingMarkdownEdit;
+        slots.push({ start: first.start, end: first.end });
+      }
+    }
   }
   return slots;
 }
@@ -1742,6 +1786,7 @@ function resolveEmptyMarkdownLineSlot(
   locator: InlineEditMarkdownBlockLocator,
   allForbidden: readonly CharRange[],
   patchIndex: number,
+  pending?: ReadonlyMap<string, PendingMarkdownEdit>,
 ): { ok: true; start: number; end: number } | InlineEditPatchFailure {
   const text = targetLine.text;
   const kind = locator.blockKind;
@@ -1814,6 +1859,7 @@ function resolveEmptyMarkdownLineSlot(
       markdown,
       targetLine,
       allForbidden,
+      pending,
     );
     if (emptyCells.length === 0) {
       return {
@@ -1915,16 +1961,7 @@ export function applyMarkdownInlinePatches(
     bodyStartOffset,
   } = findMarkdownForbiddenRanges(markdown, lines);
 
-  const pending = new Map<
-    string,
-    {
-      start: number;
-      end: number;
-      currentText: string;
-      replacement: string;
-      patchIndex: number;
-    }
-  >();
+  const pending = new Map<string, PendingMarkdownEdit>();
   const emptyTransitionLines = new Set<number>();
 
   for (let i = 0; i < patches.length; i++) {
@@ -2015,6 +2052,7 @@ export function applyMarkdownInlinePatches(
           locator,
           allForbidden,
           i,
+          pending,
         );
         if (!slot.ok) return slot;
         chosenStart = slot.start;

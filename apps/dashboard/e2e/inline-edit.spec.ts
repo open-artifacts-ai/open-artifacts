@@ -13,13 +13,8 @@ const FLAG = "flags=artifacts.inline_edit";
 const SHOTS_DIR = process.env.OA_4143_S2_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4143-inline-edit.html";
 const RUNTIME_DIST = path.join(process.cwd(), "../../packages/runtime/dist");
-const RENDER_DIST = path.join(process.cwd(), "../../packages/render/dist");
 
 let cachedRuntimeManifest: Record<string, { file: string }> | null = null;
-let cachedRenderManifest: Record<
-  string,
-  { file: string; css?: string[] }
-> | null = null;
 
 function getRuntimeManifest(): Record<string, { file: string }> {
   if (!cachedRuntimeManifest) {
@@ -28,15 +23,6 @@ function getRuntimeManifest(): Record<string, { file: string }> {
     ) as Record<string, { file: string }>;
   }
   return cachedRuntimeManifest;
-}
-
-function getRenderManifest(): Record<string, { file: string; css?: string[] }> {
-  if (!cachedRenderManifest) {
-    cachedRenderManifest = JSON.parse(
-      readFileSync(path.join(RENDER_DIST, "manifest.json"), "utf8"),
-    ) as Record<string, { file: string; css?: string[] }>;
-  }
-  return cachedRenderManifest;
 }
 
 const SAMPLE_HTML = `<!doctype html>
@@ -102,37 +88,49 @@ const SAMPLE_HTML = `<!doctype html>
 </body>
 </html>`;
 
-const SAMPLE_MD = `---
-title: Release Checklist
-owner: leo
----
-
-# Release Checklist
-
-Ship surgical inline editing behind the Quonfig flag.
-
-- Verify HTML leaf editing
-- Verify Markdown frontmatter stays locked
-
-\`\`\`ts
-export const flag = "artifacts.inline_edit";
-\`\`\`
-`;
-
+// Inline rendered Markdown fixture matching @oa/render's DOM contract
+// (data-oa-md-line / data-oa-md-kind / .oa-codeblock / locked frontmatter)
+// so mock E2E never requires packages/render/dist to be prebuilt.
 function renderMarkdownShellHtml(appOrigin: string): string {
-  const entry = getRenderManifest()["src/index.ts"];
-  const css = (entry?.css ?? [])
-    .map((f) => `<link rel="stylesheet" href="/_oa/${f}">`)
-    .join("");
   return `<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="oa-entry" content="README.md">
 <meta name="oa-format" content="markdown">
 <meta name="oa-language" content="">
+<style>
+  :root{color-scheme:light;--bg:#ffffff;--surface:#f6f7f9;--divider:#e0e3e8;--text:#15181c;--text-2:#454c56}
+  @media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131518;--surface:#1c1f23;--divider:#2c3037;--text:#e9ebee;--text-2:#b7bdc6}}
+  body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:15px/1.6 ui-sans-serif,system-ui,-apple-system,sans-serif}
+  article.oa-doc{max-width:740px;margin:0 auto}
+  .oa-codeblock{background:var(--surface);border:1px solid var(--divider);border-radius:8px;padding:12px 14px;overflow:auto}
+  .oa-codeblock pre{margin:0;font:13px/1.5 ui-monospace,monospace}
+</style>
 <script src="/_oa/runtime.js" data-oa-app-origin="${appOrigin}"></script>
-${css}<script type="module" src="/_oa/${entry?.file ?? ""}"></script>
-</head><body></body></html>`;
+<script>
+(() => {
+  const n = window.__oaShellNonce && window.__oaShellNonce.n;
+  window.parent.postMessage(
+    n
+      ? { oa: 1, type: "hello", protocol: 15, kind: "markdown", nonce: n }
+      : { oa: 1, type: "hello", protocol: 15, kind: "markdown" },
+    "*",
+  );
+})();
+</script>
+</head><body>
+  <article class="oa-doc">
+    <hr>
+    <h2 data-oa-editable="false">title: Release Checklist<br>owner: leo</h2>
+    <h1 data-oa-md-line="6" data-oa-md-kind="heading">Release Checklist</h1>
+    <p data-oa-md-line="8" data-oa-md-kind="paragraph">Ship surgical inline editing behind the Quonfig flag.</p>
+    <ul>
+      <li data-oa-md-line="10" data-oa-md-kind="list_item">Verify HTML leaf editing</li>
+      <li data-oa-md-line="11" data-oa-md-kind="list_item">Verify Markdown frontmatter stays locked</li>
+    </ul>
+    <div class="oa-codeblock" data-lang="ts"><pre><code>export const flag = "artifacts.inline_edit";</code></pre></div>
+  </article>
+</body></html>`;
 }
 
 async function snap(page: Page, name: string) {
@@ -186,9 +184,7 @@ async function wireContentAndInlineEditApi(
       const name = u.pathname.endsWith("/runtime.js")
         ? (getRuntimeManifest()["src/index.ts"]?.file ?? "")
         : u.pathname.slice("/_oa/".length);
-      const rtPath = path.join(RUNTIME_DIST, name);
-      const rdPath = path.join(RENDER_DIST, name);
-      const filePath = existsSync(rtPath) ? rtPath : rdPath;
+      const filePath = path.join(RUNTIME_DIST, name);
       const contentType = name.endsWith(".css")
         ? "text/css; charset=utf-8"
         : name.endsWith(".woff2")
@@ -197,12 +193,6 @@ async function wireContentAndInlineEditApi(
       return r.fulfill({
         contentType,
         body: readFileSync(filePath),
-      });
-    }
-    if (kind === "markdown" && u.pathname.endsWith("/README.md")) {
-      return r.fulfill({
-        contentType: "text/markdown; charset=utf-8",
-        body: SAMPLE_MD,
       });
     }
     return r.fulfill({

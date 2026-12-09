@@ -90,10 +90,9 @@ case "${1:-}" in
   mock | real)
     suite=$1
     args=()
-    # The mock suite's pin-bubbles and inline-edit specs serve the built runtime
-    # and Markdown renderer in a stand-in frame (#2019, #4143): build them first,
-    # as the dist integration tests do.
-    [ "$suite" = mock ] && pnpm --filter @oa/shared build && pnpm --filter @oa/render --filter @oa/runtime build
+    # The mock suite's pin-bubbles spec serves the built runtime in a stand-in
+    # frame (#2019): build it first, as the dist integration tests do.
+    [ "$suite" = mock ] && pnpm --filter @oa/shared --filter @oa/runtime build
     [ "$suite" = real ] && args+=(-c playwright.real.config.ts)
     if [ "$smoke" = true ]; then
       args+=(--grep @smoke)

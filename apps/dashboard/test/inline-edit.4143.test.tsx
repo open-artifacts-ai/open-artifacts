@@ -654,6 +654,19 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
         afterText: "Navy",
       },
     ]);
+
+    // Case 4 (Codex v3 #1): Without leafId, two distinct cells on the same row
+    // BOTH carrying `occurrence: 0` for different `beforeText` MUST NOT collide!
+    const sameRowOccZero = new Map<string, BridgeInlineEditPatch>();
+    const rowLocOcc0 = { ...rowLoc, occurrence: 0 };
+    coalesceInlinePatches(sameRowOccZero, [
+      { locator: rowLocOcc0, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLocOcc0, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(Array.from(sameRowOccZero.values())).toEqual([
+      { locator: rowLocOcc0, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLocOcc0, beforeText: "Blue", afterText: "Navy" },
+    ]);
   });
 
   it("preserves pending edits and shows the conflict banner when a remote version arrives during debounce", async () => {
@@ -1284,5 +1297,124 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     expect(requests[1]?.patches).toEqual([
       { locator: loc, beforeText: "", afterText: "Replacement" },
     ]);
+  });
+
+  it("does not let an earlier in-flight valid save clear a newer oversized error on the same leaf (Codex v3 #4)", async () => {
+    let resolveFirstSave!: () => void;
+    let callCount = 0;
+    let ver = 2;
+
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        callCount += 1;
+        if (callCount === 1) {
+          await new Promise<void>((resolve) => {
+            resolveFirstSave = resolve;
+          });
+        }
+        ver += 1;
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: ver,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const fakeBridge = {
+      setInlineEditMode: vi.fn(),
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 15,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // 1. Start a valid save for leaf-a (holds in-flight on resolveFirstSave).
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-a",
+          locator: { kind: "oa_id", oaId: "p-a" },
+          beforeText: "Alpha",
+          afterText: "Alpha edited",
+        },
+      ]);
+    });
+    await waitFor(() => expect(callCount).toBe(1));
+
+    // 2. While the earlier valid save is still in-flight, user pastes >32,768 chars into leaf-a.
+    act(() => {
+      apiRef.onFrameError(
+        "text_too_long",
+        "Edited text exceeds the 32,768-character limit. Shorten it to save.",
+        "leaf-a",
+      );
+    });
+    expect(
+      document.querySelector("[data-inline-edit-error]")?.textContent,
+    ).toContain("32,768-character limit");
+
+    // 3. Earlier valid save resolves 200 OK -> newer oversized error on leaf-a MUST stay visible!
+    await act(async () => {
+      resolveFirstSave();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(apiRef.sessionVersion).toBe(3));
+    const errAfterStaleSave = document.querySelector(
+      "[data-inline-edit-error]",
+    );
+    expect(errAfterStaleSave).not.toBeNull();
+    expect(errAfterStaleSave?.textContent).toContain("32,768-character limit");
+
+    // 4. Shortening leaf-a emits a newer valid patch -> once saved, the error banner clears.
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-a",
+          locator: { kind: "oa_id", oaId: "p-a" },
+          beforeText: "Alpha edited",
+          afterText: "Alpha final",
+        },
+      ]);
+    });
+    await waitFor(() => expect(callCount).toBe(2));
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
   });
 });

@@ -725,23 +725,51 @@ export function createInlineEdit(
         state.lastSentText === "" &&
         state.locator.line !== undefined
       ) {
-        // Disambiguate which empty table cell on this row is being refilled.
+        // Disambiguate which empty table cell on this row is being refilled
+        // against the exact sequential state seen by the server as patches
+        // apply in order (including any originally-empty sibling cells in <tr>).
         let emptyCount = 0;
         let occ = 0;
-        for (const [otherEl, otherState] of leaves) {
-          if (
-            otherState.locator.kind === "markdown_block" &&
-            otherState.locator.line === state.locator.line &&
-            otherState.locator.blockKind === "table_cell" &&
-            otherState.lastSentText === ""
+        const rowParent = el.parentElement;
+        if (rowParent && rowParent.localName.toLowerCase() === "tr") {
+          for (
+            let sib = rowParent.firstElementChild;
+            sib;
+            sib = sib.nextElementSibling
           ) {
-            if (otherEl === el) occ = emptyCount;
-            emptyCount++;
+            const sibTag = sib.localName.toLowerCase();
+            if (sibTag !== "td" && sibTag !== "th") continue;
+            const sibEl = sib as HTMLElement;
+            const sibState = leaves.get(sibEl);
+            const sibText = sibState
+              ? sibState.lastSentText
+              : normalizeLeafPlainText(sibEl, true);
+            if (sibText === "") {
+              if (sibEl === el) occ = emptyCount;
+              emptyCount++;
+            }
+          }
+        } else {
+          for (const [otherEl, otherState] of leaves) {
+            if (
+              otherState.locator.kind === "markdown_block" &&
+              otherState.locator.line === state.locator.line &&
+              otherState.locator.blockKind === "table_cell" &&
+              otherState.lastSentText === ""
+            ) {
+              if (otherEl === el) occ = emptyCount;
+              emptyCount++;
+            }
           }
         }
         patchLocator =
           emptyCount > 1
-            ? { ...state.locator, occurrence: occ }
+            ? {
+                kind: "markdown_block",
+                line: state.locator.line,
+                blockKind: "table_cell",
+                occurrence: occ,
+              }
             : {
                 kind: "markdown_block",
                 line: state.locator.line,
