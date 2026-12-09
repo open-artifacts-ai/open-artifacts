@@ -712,6 +712,19 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
+  // #4143 Slice 4: raw Edit Source escape hatch (gated behind artifacts.inline_edit).
+  rest(
+    "rest inline-edit source",
+    "publish",
+    [`POST ${ARTS}/inline-edit/source`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/inline-edit/source`,
+      () => ({ body: {} }),
+      badRequest,
+      (r) => r.status === 403 && r.code === "forbidden",
+    ),
+  ),
   // #4143 Slice 3: real-time multi-editor WebSocket room (interactive Owner/Editor only).
   withReal(
     rest(

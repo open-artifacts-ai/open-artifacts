@@ -7,6 +7,7 @@ import {
   isExpiredMessage,
   type Me,
   onPrintShortcut,
+  R,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -14,7 +15,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   type SyntheticEvent,
   useCallback,
   useEffect,
@@ -124,6 +127,7 @@ import {
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
+import { useEditSource } from "./useEditSource";
 import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
@@ -131,6 +135,9 @@ import "./viewer.css";
 import { toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
 import { fullPath, presenterPath } from "./paths";
+
+/** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
+const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -612,11 +619,15 @@ function Viewer({
     !(explicitVersion && version !== artifact.currentVersion);
   const inlineReloadRef = useRef<(targetVersion?: number) => void>(() => {});
   const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
+  const [sourceMode, setSourceMode] = useState(false);
   const effectiveLatest = Math.max(artifact.currentVersion, newest);
   const effectiveVersion = Math.max(version, inlineSessionVer ?? version);
   const viewingLatestForInlineEdit =
     (!explicitVersion || effectiveVersion >= artifact.currentVersion) &&
     effectiveVersion >= effectiveLatest;
+  const canDirectInlineFormat = fmt === "html" || fmt === "markdown";
+  const canSourceFormat =
+    fmt === "html" || fmt === "markdown" || fmt === "code";
   const baseCanInlineEdit =
     inlineEditOn &&
     shown &&
@@ -628,12 +639,12 @@ function Viewer({
     !isDocEarly &&
     !slides &&
     !artifact.folderSealed &&
-    (fmt === "html" || fmt === "markdown");
+    canSourceFormat;
   const inlineEdit = useInlineEdit({
     artifactId: artifact.id,
     version,
     currentVersion: effectiveLatest,
-    eligible: baseCanInlineEdit,
+    eligible: baseCanInlineEdit && canDirectInlineFormat,
     viewingLatest: viewingLatestForInlineEdit,
     getBridge,
     onSaved: (res) => {
@@ -646,12 +657,42 @@ function Viewer({
       inlineReloadRef.current(targetVersion);
     },
   });
+  const sourceEdit = useEditSource({
+    artifactId: artifact.id,
+    version: effectiveVersion,
+    currentVersion: effectiveLatest,
+    contentHash: versionInfo?.contentHash ?? null,
+    format: canSourceFormat ? fmt : undefined,
+    entry: versionInfo?.entry,
+    files: versionInfo?.files,
+    active: sourceMode && baseCanInlineEdit,
+    onSaved: (res) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+    },
+    onReloadLatest: (targetVersion) => {
+      setSourceMode(false);
+      inlineReloadRef.current(targetVersion);
+    },
+  });
+  useEffect(() => {
+    if (!baseCanInlineEdit && sourceMode) {
+      setSourceMode(false);
+    }
+  }, [baseCanInlineEdit, sourceMode]);
+  const anyEditActive = inlineEdit.active || sourceMode;
+  const anyEditFlushing = sourceMode
+    ? sourceEdit.flushing
+    : inlineEdit.flushing;
+  const activeEditError = sourceMode ? sourceEdit.error : inlineEdit.error;
   const canInlineEdit =
-    baseCanInlineEdit && (viewingLatestForInlineEdit || inlineEdit.active);
+    baseCanInlineEdit && (viewingLatestForInlineEdit || anyEditActive);
   const inlineEditRef = useRef(inlineEdit);
   inlineEditRef.current = inlineEdit;
-  const canInlineEditRef = useRef(canInlineEdit);
-  canInlineEditRef.current = canInlineEdit;
+  const canInlineEditRef = useRef(canInlineEdit && canDirectInlineFormat);
+  canInlineEditRef.current = canInlineEdit && canDirectInlineFormat;
   const cmt = useCommentsController({
     artifact,
     version,
@@ -669,7 +710,7 @@ function Viewer({
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
     shown,
-    suspendSelection: inlineEdit.active,
+    suspendSelection: anyEditActive,
     activeState,
     viewState,
     chatTextState,
@@ -1592,6 +1633,46 @@ function Viewer({
         });
       }
     : undefined;
+  const exitSourceMode = async (enterInlineAfter = false) => {
+    const { ok, saved, version: savedVer } = await sourceEdit.flush();
+    if (!ok) return;
+    setSourceMode(false);
+    if (saved) {
+      const nextVer = Math.max(effectiveVersion, savedVer ?? version);
+      void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+      void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+      if (nextVer > version && onInlineReloadLatest) {
+        inlineReloadRef.current(nextVer);
+      } else {
+        reloadWith(true);
+      }
+    }
+    if (enterInlineAfter && canDirectInlineFormat) {
+      inlineEdit.enter();
+    }
+  };
+  const openSourceMode = async () => {
+    if (inlineEdit.active) {
+      const exited = await inlineEdit.exitForSource();
+      if (!exited) return;
+    }
+    setSourceMode(true);
+  };
+  const togglePenEdit = () => {
+    if (sourceMode) {
+      void exitSourceMode(false);
+      return;
+    }
+    if (inlineEdit.active) {
+      void inlineEdit.done();
+      return;
+    }
+    if (canDirectInlineFormat) {
+      inlineEdit.enter();
+    } else if (canSourceFormat) {
+      setSourceMode(true);
+    }
+  };
   return (
     <CommentsProvider value={cmt}>
       <DocSuggestionsProvider value={docSuggestionsCtx}>
@@ -1631,9 +1712,9 @@ function Viewer({
                 inlineEdit={
                   canInlineEdit
                     ? {
-                        active: inlineEdit.active,
-                        onToggle: inlineEdit.toggle,
-                        disabled: inlineEdit.flushing,
+                        active: anyEditActive,
+                        onToggle: togglePenEdit,
+                        disabled: anyEditFlushing,
                       }
                     : undefined
                 }
@@ -1678,16 +1759,38 @@ function Viewer({
               />
               {canInlineEdit && (
                 <InlineEditBanner
-                  active={inlineEdit.active}
-                  flushing={inlineEdit.flushing}
-                  error={inlineEdit.error}
+                  active={anyEditActive}
+                  mode={sourceMode ? "source" : "inline"}
+                  canSwitchMode={canDirectInlineFormat}
+                  flushing={anyEditFlushing}
+                  error={activeEditError}
                   editors={inlineEdit.editors}
                   selfEditorKey={inlineEdit.selfEditorKey}
                   onAskAgent={askAgentFromInlineEdit}
-                  onDone={() => void inlineEdit.done()}
-                  onRetry={() => void inlineEdit.retry()}
-                  onKeepMine={() => void inlineEdit.keepMine()}
-                  onReloadLatest={inlineEdit.reloadLatest}
+                  onToggleSource={
+                    canDirectInlineFormat
+                      ? () => {
+                          if (sourceMode) void exitSourceMode(true);
+                          else void openSourceMode();
+                        }
+                      : undefined
+                  }
+                  onDone={() => {
+                    if (sourceMode) void exitSourceMode(false);
+                    else void inlineEdit.done();
+                  }}
+                  onRetry={() => {
+                    if (sourceMode) void sourceEdit.retry();
+                    else void inlineEdit.retry();
+                  }}
+                  onKeepMine={() => {
+                    if (sourceMode) void sourceEdit.keepMine();
+                    else void inlineEdit.keepMine();
+                  }}
+                  onReloadLatest={() => {
+                    if (sourceMode) sourceEdit.reloadLatest();
+                    else inlineEdit.reloadLatest();
+                  }}
                 />
               )}
               <SignupNudge
@@ -1891,13 +1994,55 @@ function Viewer({
                   ref={setEl}
                   className="oa-vframe"
                   data-painted={painted ? "" : undefined}
-                  hidden={slides && readingSlides}
+                  hidden={(slides && readingSlides) || sourceMode}
                   onLoad={onFrameLoad}
                   title={artifact.title}
                   sandbox={SANDBOX}
                   referrerPolicy="no-referrer"
                   allow="clipboard-write"
                 />
+                {sourceMode && baseCanInlineEdit && canSourceFormat && (
+                  <Suspense
+                    fallback={
+                      <div
+                        className="oa-src-loading"
+                        aria-busy="true"
+                        data-source-loading=""
+                      >
+                        Loading editor…
+                      </div>
+                    }
+                  >
+                    <LazyEditSourcePane
+                      artifactId={artifact.id}
+                      version={effectiveVersion}
+                      format={fmt}
+                      theme={theme}
+                      contentUrl={url}
+                      sandboxAttr={SANDBOX}
+                      getFileUrl={(p) =>
+                        R.versionFile(artifact.id, effectiveVersion, p)
+                      }
+                      files={sourceEdit.files}
+                      activePath={sourceEdit.activePath}
+                      loadedByPath={sourceEdit.loadedByPath}
+                      dirtyPaths={sourceEdit.dirtyPaths}
+                      hasLocalEdits={sourceEdit.hasLocalEdits}
+                      entryText={sourceEdit.entryText}
+                      editedCssFiles={sourceEdit.editedCssFiles}
+                      onSelectPath={sourceEdit.selectPath}
+                      onFileChange={sourceEdit.onFileChange}
+                      onSaveShortcut={() => void sourceEdit.flush()}
+                      onReloadFile={sourceEdit.reloadFile}
+                      onBackToInline={
+                        canDirectInlineFormat
+                          ? () => void exitSourceMode(true)
+                          : undefined
+                      }
+                      flushing={sourceEdit.flushing}
+                    />
+                  </Suspense>
+                )}
                 {commentsOn && <PinBeside frame={el} />}
                 <AskSlots
                   frame={el}

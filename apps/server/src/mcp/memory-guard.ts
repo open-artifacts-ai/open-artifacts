@@ -140,6 +140,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/copy": { targets: ID },
   "POST /api/v1/artifacts/:id/versions": { targets: ID },
   "POST /api/v1/artifacts/:id/inline-edit": { targets: ID },
+  "POST /api/v1/artifacts/:id/inline-edit/source": { targets: ID },
   "POST /api/v1/artifacts/:id/versions/:v/restore": { targets: ID },
   "PUT /api/v1/artifacts/:id/versions/:v/text": { targets: ID },
   "PUT /api/v1/artifacts/:id/thumbnail": { targets: ID },

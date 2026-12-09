@@ -561,6 +561,12 @@ export type VersionEvent = {
    */
   owner?: { userId: string; name: string };
   restoredFrom?: number;
+  /** Internal SHA-256 content hash of the committed version (detects same-version coalesced saves in InlineEditRoom). */
+  contentHash?: string;
+  /** True when the commit coalesced into an existing version number rather than allocating vN+1. */
+  coalesced?: boolean;
+  /** True when emitted by InlineEditRoom's own flush so onExternalVersion skips self-notification. */
+  fromInlineEditRoom?: boolean;
 };
 
 /**
@@ -1977,7 +1983,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     );
     send(EVENTS_ANON_TAG, () => frame({ kind }));
     if (this.ctx.getWebSockets(INLINE_EDIT_TAG).length > 0) {
-      this.inlineEditRoom().onExternalVersion(version);
+      this.inlineEditRoom().onExternalVersion(version, {
+        contentHash: e.contentHash,
+        coalesced: e.coalesced,
+        fromInlineEditRoom: e.fromInlineEditRoom,
+      });
     }
   }
 
@@ -2327,16 +2337,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
         accessChangedAt: () => this.accessChangedAt(),
         touchPresence: (uid, at) => this.touchPresence(uid, at),
         reportToIndex: () => this.reportToIndex(),
-        persist: (userId, input) =>
-          persistInlineEditFromRoom(
+        persist: async (userId, input) => {
+          let committedStateHash: string | undefined;
+          const res = await persistInlineEditFromRoom(
             this.env,
             this.artifactId(),
             userId,
             input,
             async (ver, ev) => {
-              await this.scheduleIndex(this.artifactId(), ver, true, ev);
+              committedStateHash = ev.contentHash;
+              await this.scheduleIndex(this.artifactId(), ver, true, {
+                ...ev,
+                fromInlineEditRoom: true,
+              });
             },
-          ),
+          );
+          return committedStateHash
+            ? { ...res, roomStateHash: committedStateHash }
+            : res;
+        },
       });
     }
     return this.inlineEditRoomState;

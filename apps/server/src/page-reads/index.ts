@@ -267,7 +267,9 @@ export {
 } from "./memory-guard-check.js";
 export {
   applyInlineEdit,
+  applyInlineEditSource,
   assertInlineEditEligible,
+  assertInlineEditSourceEligible,
   authorizeInlineEdit,
   buildSignatureRequestCreateStmts,
   connectInlineEditRoom,

@@ -44,6 +44,27 @@ function SparkIcon({ className }: { className?: string }) {
   );
 }
 
+function CodeIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="13"
+      height="13"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"
+      />
+    </svg>
+  );
+}
+
 function WarnIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -67,6 +88,10 @@ function WarnIcon({ className }: { className?: string }) {
 
 export interface InlineEditBannerProps {
   active: boolean;
+  /** Active edit surface: direct inline editing or raw CodeMirror 6 source (#4143 Slice 4). */
+  mode?: "inline" | "source";
+  /** True when the artifact supports switching between direct inline edit and Edit source (HTML / Markdown). */
+  canSwitchMode?: boolean;
   flushing: boolean;
   error: InlineEditError | null;
   /** Connected live editors in the InlineEditRoom (#4143 Slice 3). */
@@ -74,6 +99,7 @@ export interface InlineEditBannerProps {
   /** Current client's editorKey inside `editors`. */
   selfEditorKey?: string | null;
   onAskAgent?: () => void;
+  onToggleSource?: () => void;
   onDone: () => void;
   onRetry: () => void;
   onKeepMine: () => void;
@@ -87,14 +113,18 @@ const MAX_VISIBLE_AVATARS = 4;
  * Ported directly from Design of Record (52wt4fx944mGy6Yd).
  * Silent auto-save (Q1): shows ZERO success indicator on 200; surfaces alerts ONLY on failure or 409 conflict.
  * Live presence (Q2): renders collaborator avatar pill (`AR LU  2 editing live`) when >= 1 collaborator is connected.
+ * Edit Source toggle (Q3): switches between direct inline editing and lazy CodeMirror 6 raw source editing.
  */
 export function InlineEditBanner({
   active,
+  mode = "inline",
+  canSwitchMode = false,
   flushing,
   error,
   editors = [],
   selfEditorKey = null,
   onAskAgent,
+  onToggleSource,
   onDone,
   onRetry,
   onKeepMine,
@@ -102,10 +132,11 @@ export function InlineEditBanner({
 }: InlineEditBannerProps) {
   if (!active) return null;
 
+  const isSource = mode === "source";
   const remoteEditors = editors.filter((e) => e.editorKey !== selfEditorKey);
   const selfEditor = editors.find((e) => e.editorKey === selfEditorKey) ?? null;
   // Show collaborator presence chip when >= 1 collaborator is connected alongside you (2+ editing live).
-  const showPresence = remoteEditors.length >= 1;
+  const showPresence = !isSource && remoteEditors.length >= 1;
   // Order remote collaborators first, self last — matches mock `AR LU  2 editing live`.
   const orderedEditors = selfEditor
     ? [...remoteEditors, selfEditor]
@@ -117,13 +148,24 @@ export function InlineEditBanner({
 
   return (
     <div data-oa-inline-editing="">
-      <div className="oa-ie-banner" data-inline-edit-banner="">
+      <div
+        className="oa-ie-banner"
+        data-inline-edit-banner=""
+        data-inline-edit-mode={mode}
+      >
         <div className="oa-ie-msg">
           <span className="oa-ie-dot" aria-hidden="true" />
-          <span>
-            <strong>Click anywhere to type.</strong> Everyone editing sees it as
-            you type, and it saves as you pause. Some parts can't be edited.
-          </span>
+          {isSource ? (
+            <span>
+              <strong>Editing raw source.</strong> Saves as you pause.
+            </span>
+          ) : (
+            <span>
+              <strong>Click anywhere to type.</strong> Everyone editing sees it
+              as you type, and it saves as you pause. Some parts can't be
+              edited.
+            </span>
+          )}
         </div>
         <div className="oa-ie-actions">
           {showPresence && (
@@ -171,6 +213,24 @@ export function InlineEditBanner({
             >
               <SparkIcon />
               <span>Ask Agent</span>
+            </button>
+          )}
+          {canSwitchMode && onToggleSource && (
+            <button
+              type="button"
+              className="oa-ie-btn oa-ie-btn-source"
+              data-inline-edit-source-toggle=""
+              aria-pressed={isSource}
+              disabled={flushing}
+              onClick={onToggleSource}
+            >
+              <CodeIcon />
+              <span className="oa-ie-source-full">
+                {isSource ? "Inline edit" : "Edit source"}
+              </span>
+              <span className="oa-ie-source-short">
+                {isSource ? "Inline" : "Source"}
+              </span>
             </button>
           )}
           <button

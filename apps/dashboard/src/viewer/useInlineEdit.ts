@@ -555,7 +555,9 @@ export interface InlineEditController {
   /** Whether the real-time multi-editor WebSocket room is currently connected. */
   liveConnected: boolean;
   enter: () => void;
-  done: () => Promise<void>;
+  done: () => Promise<boolean>;
+  /** Flushes dirty inline edits if any exist, then exits direct inline mode so Edit Source can open immediately (even if the iframe runtime failed to boot). */
+  exitForSource: () => Promise<boolean>;
   toggle: () => void;
   retry: () => Promise<void>;
   keepMine: () => Promise<void>;
@@ -2038,12 +2040,12 @@ export function useInlineEdit({
     return false;
   }, [sendWsMessage]);
 
-  const done = useCallback(async () => {
-    if (!activeRef.current) return;
+  const done = useCallback(async (): Promise<boolean> => {
+    if (!activeRef.current) return true;
     setFlushing(true);
     try {
       const flushRes = await requestFrameFlush();
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) return false;
       if (!flushRes.acked) {
         // Flush send failed or timed out: keep edit mode open and surface error
         // banner so no unsent edit in the frame is silently discarded (#4143).
@@ -2056,11 +2058,11 @@ export function useInlineEdit({
             "flush_timeout",
           );
         }
-        return;
+        return false;
       }
       frameDirtyRef.current = false;
       if (flushRes.hasError) {
-        return;
+        return false;
       }
       if (pendingRef.current.size === 0) {
         frameLeafErrorsRef.current.clear();
@@ -2083,7 +2085,7 @@ export function useInlineEdit({
       } else {
         ok = await flushNow();
       }
-      if (unmountedRef.current) return;
+      if (unmountedRef.current) return false;
       if (
         ok &&
         pendingRef.current.size === 0 &&
@@ -2097,7 +2099,9 @@ export function useInlineEdit({
         localFocusRef.current = { leafId: null, locator: null };
         activeRef.current = false;
         setActive(false);
+        return true;
       }
+      return false;
     } finally {
       if (!unmountedRef.current) setFlushing(false);
     }
@@ -2109,6 +2113,26 @@ export function useInlineEdit({
     getBridge,
     setErrorSync,
   ]);
+
+  const exitForSource = useCallback(async (): Promise<boolean> => {
+    if (!activeRef.current) return true;
+    const hasPendingOrDirty =
+      frameDirtyRef.current ||
+      pendingRef.current.size > 0 ||
+      frameLeafErrorsRef.current.size > 0 ||
+      errorRef.current !== null;
+    if (hasPendingOrDirty) {
+      return done();
+    }
+    teardownWs();
+    getBridge()?.setInlineEditMode(false);
+    editedInCurrentSessionRef.current = false;
+    frameDirtyRef.current = false;
+    localFocusRef.current = { leafId: null, locator: null };
+    activeRef.current = false;
+    setActive(false);
+    return true;
+  }, [done, getBridge, teardownWs]);
 
   const toggle = useCallback(() => {
     if (activeRef.current) {
@@ -2213,6 +2237,7 @@ export function useInlineEdit({
     liveConnected,
     enter,
     done,
+    exitForSource,
     toggle,
     retry,
     keepMine,

@@ -68,6 +68,8 @@ export const R = {
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */
   inlineEdit: (id: string) => `${A}/${seg(id)}/inline-edit`,
+  /** POST InlineEditSourceInput -> 200/201 InlineEditSourceResult (#4143 Slice 4). Raw source editing for HTML/bundles, Markdown, and code behind `artifacts.inline_edit` (interactive owner/editor only). */
+  inlineEditSource: (id: string) => `${A}/${seg(id)}/inline-edit/source`,
   /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room behind `artifacts.inline_edit` (interactive owner/editor only). */
   inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
