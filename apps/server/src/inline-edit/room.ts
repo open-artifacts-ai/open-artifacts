@@ -370,20 +370,41 @@ export class InlineEditRoom {
       this.host.ctx.storage.kv.get<Record<string, StoredLiveLeaf>>(
         LIVE_LEAVES_KV_KEY,
       ) ?? {};
-    const normalized: Record<string, StoredLiveLeaf> = {};
+    const groups = new Map<string, StoredLiveLeaf[]>();
     let modified = false;
     for (const [storedKey, leaf] of Object.entries(raw)) {
       const canonicalKey = inlineEditRoomLeafKey(leaf.locator, leaf.leafId);
       if (canonicalKey !== storedKey) {
         modified = true;
       }
-      const prev = normalized[canonicalKey];
-      if (!prev) {
-        normalized[canonicalKey] = leaf;
+      let group = groups.get(canonicalKey);
+      if (!group) {
+        group = [leaf];
+        groups.set(canonicalKey, group);
       } else {
         modified = true;
-        normalized[canonicalKey] = mergeStoredLiveLeaves(prev, leaf);
+        group.push(leaf);
       }
+    }
+    const normalized: Record<string, StoredLiveLeaf> = {};
+    for (const [canonicalKey, group] of groups) {
+      if (group.length === 1) {
+        normalized[canonicalKey] = group[0] as StoredLiveLeaf;
+        continue;
+      }
+      group.sort((a, b) => {
+        const aTime = a.updatedAt ?? Number.NEGATIVE_INFINITY;
+        const bTime = b.updatedAt ?? Number.NEGATIVE_INFINITY;
+        if (aTime !== bTime) return aTime - bTime;
+        if (a.text === b.baseText && b.text !== a.baseText) return -1;
+        if (b.text === a.baseText && a.text !== b.baseText) return 1;
+        return 0;
+      });
+      let merged = group[0] as StoredLiveLeaf;
+      for (let i = 1; i < group.length; i++) {
+        merged = mergeStoredLiveLeaves(merged, group[i] as StoredLiveLeaf);
+      }
+      normalized[canonicalKey] = merged;
     }
     if (modified) {
       this.saveLiveLeaves(normalized);

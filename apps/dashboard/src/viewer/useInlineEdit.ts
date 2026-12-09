@@ -5,6 +5,7 @@ import {
   type InlineEditEditorPresence,
   type InlineEditLiveLeaf,
   type InlineEditLocator,
+  type InlineEditMarkdownBlockKind,
   type InlineEditPatch,
   type InlineEditRemoteFocusEntry,
   type InlineEditResult,
@@ -184,8 +185,72 @@ function nextSplitPrefixKey(
   return candidate;
 }
 
+function clearMarkdownOccurrence(
+  locator: InlineEditLocator,
+): InlineEditLocator {
+  if (locator.kind !== "markdown_block" || locator.occurrence === undefined) {
+    return locator;
+  }
+  return {
+    kind: "markdown_block",
+    ...(locator.line !== undefined ? { line: locator.line } : {}),
+    ...(locator.blockKind !== undefined
+      ? { blockKind: locator.blockKind }
+      : {}),
+  };
+}
+
+function extractMarkdownBlockLeafText(
+  lineText: string,
+  blockKind?: InlineEditMarkdownBlockKind,
+): string | null {
+  switch (blockKind) {
+    case "heading": {
+      const m = /^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/.exec(lineText);
+      return m ? lineText.slice(m[0].length) : null;
+    }
+    case "blockquote": {
+      const m = /^[ \t]*(?:>[ \t]?)+/.exec(lineText);
+      return m ? lineText.slice(m[0].length) : null;
+    }
+    case "list_item": {
+      const m = /^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+/.exec(lineText);
+      return m ? lineText.slice(m[0].length) : null;
+    }
+    case "paragraph":
+      return lineText;
+    case "table_cell":
+      return null;
+    case undefined: {
+      if (lineText.includes("|")) return null;
+      const m =
+        /^[ \t]{0,3}#{1,6}(?:[ \t]+|$)|^[ \t]*(?:>[ \t]?)+|^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+/.exec(
+          lineText,
+        );
+      return m ? lineText.slice(m[0].length) : lineText;
+    }
+  }
+}
+
+function actualTextMatchesRevertTarget(
+  actualText: string,
+  target: string,
+  locator: InlineEditLocator,
+): boolean {
+  if (actualText === target) return true;
+  if (locator.kind !== "markdown_block") return false;
+  const leafText = extractMarkdownBlockLeafText(actualText, locator.blockKind);
+  if (leafText === null) return false;
+  if (leafText === target) return true;
+  if (locator.blockKind === "heading" || locator.blockKind === undefined) {
+    return leafText.replace(/[ \t]+#+[ \t]*$/, "") === target;
+  }
+  return false;
+}
+
 function splitOversizedPatch(
   patch: BridgeInlineEditPatch,
+  opts?: { clearStep1Occurrence?: boolean },
 ): BridgeInlineEditPatch[] {
   if (
     patchTextBytes(patch.beforeText, patch.afterText) <=
@@ -202,23 +267,16 @@ function splitOversizedPatch(
       patch.afterText.includes(intermediate)
     );
   }
-  const step2Locator: InlineEditLocator =
-    patch.locator.kind === "markdown_block" &&
-    patch.locator.occurrence !== undefined
-      ? {
-          kind: "markdown_block",
-          ...(patch.locator.line !== undefined
-            ? { line: patch.locator.line }
-            : {}),
-          ...(patch.locator.blockKind !== undefined
-            ? { blockKind: patch.locator.blockKind }
-            : {}),
-        }
-      : patch.locator;
+  const step1Locator: InlineEditLocator = opts?.clearStep1Occurrence
+    ? clearMarkdownOccurrence(patch.locator)
+    : patch.locator;
+  const step2Locator: InlineEditLocator = clearMarkdownOccurrence(
+    patch.locator,
+  );
   return [
     {
       ...(patch.leafId ? { leafId: patch.leafId } : {}),
-      locator: patch.locator,
+      locator: step1Locator,
       beforeText: patch.beforeText,
       afterText: intermediate,
     },
@@ -271,21 +329,29 @@ function rebasePendingEntryInMaps(
   if (!cur) return;
   const existingPrefixKey = splitPrefixByTail.get(key);
   let baseLocator = cur.locator;
+  let originalBeforeText = cur.beforeText;
   if (existingPrefixKey) {
     const existingPrefix = pending.get(existingPrefixKey);
     if (existingPrefix) {
       baseLocator = existingPrefix.locator;
+      originalBeforeText = existingPrefix.beforeText;
       pending.delete(existingPrefixKey);
     }
     splitPrefixByTail.delete(key);
   }
   rebasedRevertTargets.delete(key);
+  const changedBeforeText = persistedText !== originalBeforeText;
+  const rebasedLocator = changedBeforeText
+    ? clearMarkdownOccurrence(baseLocator)
+    : baseLocator;
   const rebased: BridgeInlineEditPatch = {
     ...cur,
-    locator: baseLocator,
+    locator: rebasedLocator,
     beforeText: persistedText,
   };
-  const parts = splitOversizedPatch(rebased);
+  const parts = splitOversizedPatch(rebased, {
+    clearStep1Occurrence: changedBeforeText,
+  });
   if (parts.length === 2 && parts[0] && parts[1]) {
     const prefixKey = nextSplitPrefixKey(pending, key);
     replaceWithSplitInMap(pending, key, prefixKey, parts[0], parts[1]);
@@ -809,7 +875,9 @@ export function useInlineEdit({
             const nextAfterUnacked = wsHistory?.[lastUnackedIdx + 1];
             const rebasedRevert: BridgeInlineEditPatch = {
               ...patch,
-              locator: nextAfterUnacked?.locator ?? patch.locator,
+              locator:
+                nextAfterUnacked?.locator ??
+                clearMarkdownOccurrence(patch.locator),
               beforeText: lastUnacked.afterText,
               afterText: patch.afterText,
             };
@@ -894,7 +962,10 @@ export function useInlineEdit({
         number,
         { key: string; target: string }
       >();
-      const pairedTailByPrefixKey = new Map<string, string>();
+      const pairedTailByPrefixKey = new Map<
+        string,
+        { key: string; patch: BridgeInlineEditPatch }
+      >();
       for (let i = 0; i < batchEntries.length; i++) {
         const entry = batchEntries[i];
         if (!entry) continue;
@@ -909,7 +980,13 @@ export function useInlineEdit({
           key,
         );
         if (splitTail) {
-          pairedTailByPrefixKey.set(key, splitTail);
+          const splitTailPatch = pendingRef.current.get(splitTail);
+          if (splitTailPatch) {
+            pairedTailByPrefixKey.set(key, {
+              key: splitTail,
+              patch: splitTailPatch,
+            });
+          }
           splitPrefixByTailRef.current.delete(splitTail);
         }
         splitPrefixByTailRef.current.delete(key);
@@ -1008,12 +1085,44 @@ export function useInlineEdit({
               typeof details.actualText === "string"
             ) {
               const revertMeta = batchRevertTargets.get(details.patchIndex);
-              if (revertMeta && details.actualText === revertMeta.target) {
+              const failedPatch = batch[details.patchIndex];
+              if (
+                revertMeta &&
+                failedPatch &&
+                actualTextMatchesRevertTarget(
+                  details.actualText,
+                  revertMeta.target,
+                  failedPatch.locator,
+                )
+              ) {
                 const pairedTail = pairedTailByPrefixKey.get(revertMeta.key);
                 if (pairedTail) {
-                  pendingRef.current.delete(pairedTail);
-                  pendingWsHistoryRef.current.delete(pairedTail);
-                  rebasedRevertTargetsRef.current.delete(pairedTail);
+                  const curTail = pendingRef.current.get(pairedTail.key);
+                  if (curTail) {
+                    const isExactUnmodifiedTail =
+                      curTail === pairedTail.patch ||
+                      (curTail.beforeText === pairedTail.patch.beforeText &&
+                        curTail.afterText === pairedTail.patch.afterText);
+                    if (isExactUnmodifiedTail) {
+                      pendingRef.current.delete(pairedTail.key);
+                      pendingWsHistoryRef.current.delete(pairedTail.key);
+                      rebasedRevertTargetsRef.current.delete(pairedTail.key);
+                    } else if (
+                      curTail.beforeText === pairedTail.patch.beforeText
+                    ) {
+                      // A newer edit coalesced onto the split tail while the
+                      // split prefix was in flight; preserve that edit and
+                      // rebase its `beforeText` from the unapplied synthetic
+                      // intermediate back onto the confirmed storage text.
+                      rebasePendingEntryInMaps(
+                        pendingRef.current,
+                        splitPrefixByTailRef.current,
+                        rebasedRevertTargetsRef.current,
+                        pairedTail.key,
+                        revertMeta.target,
+                      );
+                    }
+                  }
                 }
                 const remainingBatch = batch.filter(
                   (_, idx) => idx !== details.patchIndex,
@@ -1023,6 +1132,16 @@ export function useInlineEdit({
                     remainingBatch,
                     pendingRef.current,
                   );
+                  for (const [tailKey, prefixKey] of Array.from(
+                    splitPrefixByTailRef.current.entries(),
+                  )) {
+                    if (
+                      !pendingRef.current.has(tailKey) ||
+                      !pendingRef.current.has(prefixKey)
+                    ) {
+                      splitPrefixByTailRef.current.delete(tailKey);
+                    }
+                  }
                   for (const [idx, meta] of batchRevertTargets) {
                     if (idx === details.patchIndex) continue;
                     const restPatch = batch[idx];
@@ -1069,6 +1188,16 @@ export function useInlineEdit({
           }
           // Preserve failed batch at the front so user never loses edits.
           pendingRef.current = mergeFailedBatchFront(batch, pendingRef.current);
+          for (const [tailKey, prefixKey] of Array.from(
+            splitPrefixByTailRef.current.entries(),
+          )) {
+            if (
+              !pendingRef.current.has(tailKey) ||
+              !pendingRef.current.has(prefixKey)
+            ) {
+              splitPrefixByTailRef.current.delete(tailKey);
+            }
+          }
           for (const [idx, meta] of batchRevertTargets) {
             const failedPatch = batch[idx];
             if (failedPatch) {
@@ -1078,6 +1207,19 @@ export function useInlineEdit({
               );
               if (restoredKey) {
                 rebasedRevertTargetsRef.current.set(restoredKey, meta.target);
+                const pairedTail = pairedTailByPrefixKey.get(meta.key);
+                if (pairedTail) {
+                  const restoredTailKey = findRestoredPatchKey(
+                    pendingRef.current,
+                    pairedTail.patch,
+                  );
+                  if (restoredTailKey && restoredTailKey !== restoredKey) {
+                    splitPrefixByTailRef.current.set(
+                      restoredTailKey,
+                      restoredKey,
+                    );
+                  }
+                }
               }
             }
           }

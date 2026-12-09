@@ -2211,4 +2211,206 @@ ${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")
 
     sock.close();
   });
+
+  it("deterministically sorts multi-way legacy KV collisions by updatedAt ascending before merging (t1, t3, t2 => A->D) (Codex v4 #1)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    const nowMs = 60_000;
+    const persistCalls: Array<{
+      patches: Array<{
+        locator: InlineEditLocator;
+        beforeText: string;
+        afterText: string;
+      }>;
+    }> = [];
+
+    const host: InlineEditRoomHost = {
+      ctx: {
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      } as unknown as DurableObjectState,
+      artifactId: () => "art-collision-sort-v4",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => {
+        persistCalls.push({
+          patches: input.patches.map((p) => ({
+            locator: p.locator,
+            beforeText: p.beforeText,
+            afterText: p.afterText,
+          })),
+        });
+        return {
+          id: "art-collision-sort-v4",
+          version: 2,
+          previousVersion: input.expectedVersion,
+          coalesced: false,
+          editSessionId: input.editSessionId,
+          contentHash: "e".repeat(64),
+          appliedPatches: input.patches.length,
+          url: "/a/art-collision-sort-v4",
+        };
+      },
+    };
+
+    // Pre-populate KV with 3 colliding legacy keys in out-of-order timestamp iteration:
+    // t1 (A->B), t3 (C->D), t2 (B->C). Sorting by updatedAt ascending before merging
+    // MUST preserve earliest baseText/locator (A, occurrence: 1) and latest text (D)!
+    kv.set("ie:room", {
+      baseVersion: 1,
+      editSessionId: "ie-legacy-sort",
+      sessionUserId: "u-a",
+      lastEditorUserId: "u-a",
+      flushDueAt: null,
+      conflictVersion: null,
+      hasEditedInRoom: true,
+    });
+    kv.set("ie:leaves", {
+      "markdown_block:5:table_cell:1": {
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        baseText: "A",
+        text: "B",
+        updatedBy: "ed-1",
+        updatedByUserId: "u-a",
+        updatedAt: 1_000,
+        clientSeqs: { "ed-1": 1 },
+      },
+      "markdown_block:5:table_cell:2": {
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 2,
+        },
+        baseText: "C",
+        text: "D",
+        updatedBy: "ed-3",
+        updatedByUserId: "u-c",
+        updatedAt: 3_000,
+        clientSeqs: { "ed-3": 3 },
+      },
+      "markdown_block:5:table_cell:0": {
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 0,
+        },
+        baseText: "B",
+        text: "C",
+        updatedBy: "ed-2",
+        updatedByUserId: "u-b",
+        updatedAt: 2_000,
+        clientSeqs: { "ed-2": 2 },
+      },
+    });
+
+    const room = new InlineEditRoom(host);
+    const res = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "1",
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-a",
+            displayName: "Alice",
+            initials: "AL",
+          }),
+        },
+      }),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    const sock = wrapSocket(
+      (res as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const hello = await sock.waitFor("hello");
+    const serverWs = accepted[0]?.ws as WebSocket;
+
+    const canonicalKey =
+      "markdown_block:5:table_cell:markdown_block:5:table_cell:c1";
+    const afterLoad = kv.get("ie:leaves") as Record<
+      string,
+      {
+        baseText: string;
+        text: string;
+        locator: InlineEditLocator;
+        updatedBy: string;
+        updatedAt?: number;
+        clientSeqs?: Record<string, number>;
+      }
+    >;
+    expect(Object.keys(afterLoad)).toEqual([canonicalKey]);
+    expect(afterLoad[canonicalKey]).toMatchObject({
+      baseText: "A",
+      text: "D",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+        occurrence: 1,
+      },
+      updatedBy: "ed-3",
+      updatedAt: 3_000,
+      clientSeqs: { "ed-1": 1, "ed-2": 2, "ed-3": 3 },
+    });
+    expect(hello.liveLeaves).toHaveLength(1);
+    expect(hello.liveLeaves[0]?.baseText).toBe("A");
+    expect(hello.liveLeaves[0]?.text).toBe("D");
+
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({ type: "flush", requestId: "fl-sort-v4" }),
+    );
+    const flushed = await sock.waitFor("flushed");
+    expect(flushed).toMatchObject({ ok: true, version: 2 });
+    expect(persistCalls).toEqual([
+      {
+        patches: [
+          {
+            locator: {
+              kind: "markdown_block",
+              line: 5,
+              blockKind: "table_cell",
+              occurrence: 1,
+            },
+            beforeText: "A",
+            afterText: "D",
+          },
+        ],
+      },
+    ]);
+
+    sock.close();
+  });
 });
