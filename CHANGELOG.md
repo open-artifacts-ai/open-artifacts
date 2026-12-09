@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.384.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.1...v0.384.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** add floating bottom bar and comment-backed Ask Agent behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142)) ([#4159](https://github.com/open-artifacts-ai/open-artifacts/issues/4159)) ([f256a8f](https://github.com/open-artifacts-ai/open-artifacts/commit/f256a8faaf6e4199cb9b4b873f302148f0f04d3a))
+
 ## [0.383.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.0...v0.383.1) (2026-12-09)
 
 
