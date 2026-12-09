@@ -114,7 +114,9 @@
           "simple": { "limit": 600, "period": 60 }
         }
       ],
-      "triggers": { "crons": ["17 3 * * *"] },
+      // O1 / #3885: self-host 2-min recovery cron drains user_words_embed_queue
+      // and runs the daily jobs once in the 03:17-03:30 UTC slot.
+      "triggers": { "crons": ["*/2 * * * *"] },
       // Workers Logs: keep every app line (email_sent / email_failed), but no
       // invocation logs: they record each request URL, and a role proposal's
       // confirm link carries its secret in the path (#1372). As the template.
