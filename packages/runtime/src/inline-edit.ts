@@ -82,6 +82,8 @@ const BLOCKED_INPUT_TYPES: ReadonlySet<string> = new Set([
 
 const LEAF_ATTR = "data-oa-inline-leaf";
 const MOBILE_MIN_FONT_ATTR = "data-oa-inline-min-font";
+const MOBILE_MIN_FONT_MEDIA =
+  "(pointer: coarse), (hover: none), (max-width: 767px)";
 const REMOTE_FOCUS_ATTR = "data-oa-inline-remote-focus";
 const PROTECTED_ATTR = "data-oa-inline-protected";
 const OVERLAY_ATTR = "data-oa-inline-edit-overlay";
@@ -402,7 +404,7 @@ function pageCss(theme: "light" | "dark"): string {
 [${REMOTE_FOCUS_ATTR}]{outline:1.5px solid var(--oa-remote-color,${collab});outline-offset:2px;background:color-mix(in srgb,var(--oa-remote-color,${collab}) 7%,transparent)}
 [${PROTECTED_ATTR}]{cursor:not-allowed}
 [${PROTECTED_ATTR}]:hover{outline:1px dashed ${borderStrong};outline-offset:2px}
-@media (pointer: coarse), (hover: none), (max-width: 767px){[${LEAF_ATTR}][${MOBILE_MIN_FONT_ATTR}][contenteditable]:not([contenteditable="false"]){font-size:max(16px,1em)!important}}
+@media ${MOBILE_MIN_FONT_MEDIA}{[${LEAF_ATTR}][${MOBILE_MIN_FONT_ATTR}][contenteditable]:not([contenteditable="false"]){font-size:max(16px,1em)!important}}
 @media print{[${LEAF_ATTR}],[${REMOTE_FOCUS_ATTR}],[${PROTECTED_ATTR}]{outline:none!important;box-shadow:none!important;background:transparent!important}}
 `;
 }
@@ -465,6 +467,28 @@ function normalizeLeafPlainText(el: HTMLElement, singleLine: boolean): string {
   return raw;
 }
 
+function isMobileOrCoarseViewport(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    try {
+      if (window.matchMedia(MOBILE_MIN_FONT_MEDIA).matches) return true;
+    } catch {
+      // fall through to viewport width check
+    }
+  }
+  return (
+    typeof window.innerWidth === "number" &&
+    window.innerWidth > 0 &&
+    window.innerWidth <= 767
+  );
+}
+
+interface SavedInlineFontSize {
+  value: string;
+  priority: string;
+  hadStyleAttr: boolean;
+}
+
 interface LeafState {
   el: HTMLElement;
   leafId: string;
@@ -473,6 +497,7 @@ interface LeafState {
   lastSentText: string;
   prevContentEditable: string | null;
   singleLine: boolean;
+  mobileFontOverride: SavedInlineFontSize | null;
 }
 
 function tableCellCoordinates(
@@ -556,6 +581,7 @@ export function createInlineEdit(
   let pinnedHintTarget: Element | null = null;
   let activeEditable: HTMLElement | null = null;
   let internalDomWrite = false;
+  let mobileMediaQuery: MediaQueryList | null = null;
   const scriptMutated = new WeakSet<Element>();
   let mutationObserver: MutationObserver | null = null;
 
@@ -827,32 +853,63 @@ export function createInlineEdit(
     }
   };
 
-  const syncMobileFontGuards = (targets: Iterable<HTMLElement>) => {
+  const restoreInlineFontSize = (state: LeafState) => {
+    const saved = state.mobileFontOverride;
+    if (!saved) return;
+    const hasOurOverride =
+      state.el.style.getPropertyValue("font-size") === "16px" &&
+      state.el.style.getPropertyPriority("font-size") === "important";
+    if (hasOurOverride) {
+      if (saved.value) {
+        state.el.style.setProperty("font-size", saved.value, saved.priority);
+      } else {
+        state.el.style.removeProperty("font-size");
+        if (!saved.hadStyleAttr && state.el.style.length === 0) {
+          state.el.removeAttribute("style");
+        }
+      }
+    }
+    state.mobileFontOverride = null;
+  };
+
+  const syncMobileFontGuards = () => {
     if (
       typeof window === "undefined" ||
       typeof window.getComputedStyle !== "function"
     ) {
       return;
     }
-    const list = Array.from(targets);
-    if (list.length === 0) return;
+    if (leaves.size === 0) return;
     const prevWrite = internalDomWrite;
     internalDomWrite = true;
     try {
-      for (const el of list) {
-        if (el.hasAttribute(MOBILE_MIN_FONT_ATTR)) {
-          el.removeAttribute(MOBILE_MIN_FONT_ATTR);
+      const states = Array.from(leaves.values());
+      for (const state of states) {
+        restoreInlineFontSize(state);
+        if (state.el.hasAttribute(MOBILE_MIN_FONT_ATTR)) {
+          state.el.removeAttribute(MOBILE_MIN_FONT_ATTR);
         }
       }
-      const needsGuard: HTMLElement[] = [];
-      for (const el of list) {
-        const px = Number.parseFloat(window.getComputedStyle(el).fontSize);
+      const needsGuard: LeafState[] = [];
+      for (const state of states) {
+        const px = Number.parseFloat(
+          window.getComputedStyle(state.el).fontSize,
+        );
         if (Number.isFinite(px) && px > 0 && px < 16) {
-          needsGuard.push(el);
+          needsGuard.push(state);
         }
       }
-      for (const el of needsGuard) {
-        el.setAttribute(MOBILE_MIN_FONT_ATTR, "");
+      const applyInlineFloor = isMobileOrCoarseViewport();
+      for (const state of needsGuard) {
+        state.el.setAttribute(MOBILE_MIN_FONT_ATTR, "");
+        if (applyInlineFloor) {
+          state.mobileFontOverride = {
+            value: state.el.style.getPropertyValue("font-size"),
+            priority: state.el.style.getPropertyPriority("font-size"),
+            hadStyleAttr: state.el.hasAttribute("style"),
+          };
+          state.el.style.setProperty("font-size", "16px", "important");
+        }
       }
     } finally {
       internalDomWrite = prevWrite;
@@ -865,9 +922,14 @@ export function createInlineEdit(
     }
   };
 
+  const onMediaQueryChange = () => {
+    if (!active) return;
+    syncMobileFontGuards();
+  };
+
   const onResize = () => {
     if (!active) return;
-    syncMobileFontGuards(leaves.keys());
+    syncMobileFontGuards();
     onViewportChange();
   };
 
@@ -1230,6 +1292,16 @@ export function createInlineEdit(
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     window.removeEventListener("scroll", onViewportChange, true);
     window.removeEventListener("resize", onResize);
+    if (mobileMediaQuery) {
+      try {
+        if (typeof mobileMediaQuery.removeEventListener === "function") {
+          mobileMediaQuery.removeEventListener("change", onMediaQueryChange);
+        }
+      } catch {
+        // ignore
+      }
+      mobileMediaQuery = null;
+    }
     internalDomWrite = true;
     try {
       clearRemoteFocusDom();
@@ -1244,6 +1316,7 @@ export function createInlineEdit(
         el.removeEventListener("keydown", onKeyDown);
         el.removeAttribute(LEAF_ATTR);
         el.removeAttribute(MOBILE_MIN_FONT_ATTR);
+        restoreInlineFontSize(state);
         if (prevContentEditable === null) {
           el.removeAttribute("contenteditable");
         } else {
@@ -1286,7 +1359,6 @@ export function createInlineEdit(
         format,
         scriptMutated,
       });
-      syncMobileFontGuards(eligible);
       applyStyles();
       ensureOverlay();
       const seenLeafIds = new Set<string>();
@@ -1320,6 +1392,7 @@ export function createInlineEdit(
           lastSentText: beforeText,
           prevContentEditable,
           singleLine,
+          mobileFontOverride: null,
         };
         leaves.set(el, leafState);
         leavesById.set(leafState.leafId, leafState);
@@ -1337,6 +1410,9 @@ export function createInlineEdit(
         el.addEventListener("drop", onDrop);
         el.addEventListener("keydown", onKeyDown);
       }
+      // Measure computed fontSize AFTER contenteditable and LEAF_ATTR are set so
+      // edit-mode CSS rules (both sub-16px reductions and >=16px headings) are evaluated accurately.
+      syncMobileFontGuards();
       const prot = collectProtectedElements(document.body, scriptMutated);
       for (const el of prot) {
         if (leaves.has(el as HTMLElement)) continue;
@@ -1352,6 +1428,16 @@ export function createInlineEdit(
         passive: true,
       });
       window.addEventListener("resize", onResize, { passive: true });
+      if (typeof window.matchMedia === "function") {
+        try {
+          mobileMediaQuery = window.matchMedia(MOBILE_MIN_FONT_MEDIA);
+          if (typeof mobileMediaQuery.addEventListener === "function") {
+            mobileMediaQuery.addEventListener("change", onMediaQueryChange);
+          }
+        } catch {
+          mobileMediaQuery = null;
+        }
+      }
       if (remoteFocusEntries.length > 0) {
         renderRemoteFocus();
       }
