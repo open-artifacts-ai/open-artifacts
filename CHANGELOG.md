@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.391.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.390.0...v0.391.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** Saved Filters management, Bulk Triage UI & keyboard shortcuts ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3B) ([#4173](https://github.com/open-artifacts-ai/open-artifacts/issues/4173)) ([439efed](https://github.com/open-artifacts-ai/open-artifacts/commit/439efed9ea943c545f134357aa6886b7a768e56a))
+
 ## [0.390.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.389.0...v0.390.0) (2026-12-09)
 
 
