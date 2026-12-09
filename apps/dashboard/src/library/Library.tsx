@@ -69,6 +69,11 @@ import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
+import {
+  type LibraryView,
+  resolveLibraryView,
+  writeStoredLibraryView,
+} from "./viewPreference";
 import { WhoCanSeeChips } from "./whoCanSee";
 
 const PATH: Record<Scope, string> = {
@@ -88,22 +93,6 @@ const ROLE_LINE = {
   editor: "You're an editor",
   manager: "You're a manager",
 } as const;
-const VIEW_KEY = "oa.library.view";
-type View = "grid" | "list";
-
-const storedView = (): View | undefined => {
-  try {
-    const v = localStorage.getItem(VIEW_KEY);
-    return v === "grid" || v === "list" ? v : undefined;
-  } catch {
-    return undefined;
-  }
-};
-const storeView = (v: View) => {
-  try {
-    localStorage.setItem(VIEW_KEY, v);
-  } catch {}
-};
 
 /** Mine for callers the server won't connect: no agent wording. */
 const EMPTY_NO_AGENTS: [string, React.ReactNode] = [
@@ -190,7 +179,7 @@ export function Library({ scope }: { scope: Scope }) {
     agentVia?: string;
     space?: string;
     audience?: AudienceFilter;
-    view?: View;
+    view?: LibraryView;
     sort?: LibrarySort;
     filter?: string;
   };
@@ -209,7 +198,7 @@ export function Library({ scope }: { scope: Scope }) {
   // The Agent select shows one choice, and the connection wins: an `agent` left
   // in the URL would narrow the list with nothing on screen saying so.
   const agent = agentVia ? undefined : s.agent;
-  const view: View = s.view ?? storedView() ?? "grid";
+  const view: LibraryView = resolveLibraryView(s.view);
   const go = (to: string, search: object) =>
     void navigate({ to, search } as never);
   const set = (patch: Record<string, unknown>) =>
@@ -477,7 +466,7 @@ export function Library({ scope }: { scope: Scope }) {
           onAgent={(agent) => set({ agent, agentVia: undefined })}
           onClear={clearAllFilters}
           onView={(v) => {
-            storeView(v);
+            writeStoredLibraryView(v);
             set({ view: v });
           }}
         />
@@ -769,7 +758,7 @@ export function Library({ scope }: { scope: Scope }) {
               set({ sort: next === "updated" ? undefined : next })
             }
             onView={(v) => {
-              storeView(v);
+              writeStoredLibraryView(v);
               set({ view: v });
             }}
           />

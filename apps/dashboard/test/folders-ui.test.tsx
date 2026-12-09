@@ -21,6 +21,7 @@ import {
 } from "../src/api/folders";
 import { qk, useDeleteArtifact, useRestoreDeleted } from "../src/api/queries";
 import { TEAM_FOLDERS_BANNER_KEY } from "../src/folders/TeamFoldersBanner";
+import { LIBRARY_VIEW_KEY } from "../src/library/viewPreference";
 import {
   arts,
   calls,
@@ -452,7 +453,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Alice Shared Folder",
       });
       await screen.findByRole("link", { name: "Nested Notes" });
-      await screen.findByText("Shared Doc");
+      await screen.findByRole("link", { name: "Shared Doc" });
 
       expect(
         screen.queryByRole("button", { name: "Folder menu" }),
@@ -1514,6 +1515,153 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         screen.queryByText("Spaces are now team folders"),
       ).not.toBeInTheDocument();
+    });
+
+    it("defaults FolderView to grid preview cards and switches to list with ?view= and oa.library.view persistence", async () => {
+      localStorage.removeItem(LIBRARY_VIEW_KEY);
+      enableFolders();
+      const router = mount("/f/FldQ4Launch00001");
+
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      const group = screen.getByRole("group", { name: "Folder layout" });
+      const gridBtn = within(group).getByRole("button", { name: "Grid view" });
+      const listBtn = within(group).getByRole("button", { name: "List view" });
+
+      // Default is preview grid (ArtifactCard).
+      expect(gridBtn).toHaveAttribute("aria-pressed", "true");
+      expect(listBtn).toHaveAttribute("aria-pressed", "false");
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-card").length).toBeGreaterThan(
+          0,
+        );
+      });
+      expect(document.querySelectorAll(".lib-row")).toHaveLength(0);
+      expect(
+        document.querySelector("[data-library-list-header]"),
+      ).not.toBeInTheDocument();
+
+      // Switch to List -> renders ArtifactRow, updates URL ?view=list and oa.library.view.
+      fireEvent.click(listBtn);
+      await waitFor(() => {
+        expect(router.state.location.search).toMatchObject({ view: "list" });
+      });
+      expect(localStorage.getItem(LIBRARY_VIEW_KEY)).toBe("list");
+      expect(listBtn).toHaveAttribute("aria-pressed", "true");
+      expect(gridBtn).toHaveAttribute("aria-pressed", "false");
+      expect(document.querySelectorAll(".lib-row").length).toBeGreaterThan(0);
+      expect(document.querySelectorAll(".lib-card")).toHaveLength(0);
+      expect(
+        document.querySelector("[data-library-list-header]"),
+      ).toBeInTheDocument();
+
+      // Persists across navigating into another folder without ?view=.
+      cleanup();
+      mount("/f/FldDesignSpecs02");
+      await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-row").length).toBeGreaterThan(0);
+      });
+      expect(screen.getByRole("button", { name: "List view" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      // Persists back on root Library too.
+      cleanup();
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-row").length).toBeGreaterThan(0);
+      });
+
+      // Switch back to Grid in FolderView -> updates URL ?view=grid and oa.library.view.
+      cleanup();
+      const router2 = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      fireEvent.click(screen.getByRole("button", { name: "Grid view" }));
+      await waitFor(() => {
+        expect(router2.state.location.search).toMatchObject({ view: "grid" });
+      });
+      expect(localStorage.getItem(LIBRARY_VIEW_KEY)).toBe("grid");
+      expect(document.querySelectorAll(".lib-card").length).toBeGreaterThan(0);
+      expect(document.querySelectorAll(".lib-row")).toHaveLength(0);
+      localStorage.removeItem(LIBRARY_VIEW_KEY);
+    });
+
+    it("honors ?view=list query param over default grid and works when library.header_v2 is ON", async () => {
+      localStorage.removeItem(LIBRARY_VIEW_KEY);
+      server.use(
+        ...createHandlers({
+          hosted: false,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "folders.enabled": true,
+            "library.header_v2": true,
+          },
+        }),
+      );
+      mount("/f/FldQ4Launch00001?view=list");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-row").length).toBeGreaterThan(0);
+      });
+      expect(screen.getByRole("button", { name: "List view" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+
+      // Invalid ?view= falls back cleanly to grid when localStorage is empty.
+      cleanup();
+      mount("/f/FldQ4Launch00001?view=bogus");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-card").length).toBeGreaterThan(
+          0,
+        );
+      });
+      expect(screen.getByRole("button", { name: "Grid view" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(document.querySelectorAll(".lib-row")).toHaveLength(0);
+    });
+
+    it("renders grid vs list loading skeletons in FolderView matching active view", async () => {
+      localStorage.removeItem(LIBRARY_VIEW_KEY);
+      enableFolders();
+      let resolveChildren!: () => void;
+      const childrenGate = new Promise<void>((resolve) => {
+        resolveChildren = resolve;
+      });
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, async () => {
+          await childrenGate;
+          return HttpResponse.json({
+            folders: [],
+            items: [],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      // Default grid skeleton: 6 card-height placeholders in a grid container.
+      mount("/f/FldQ4Launch00001");
+      const gridStatus = await screen.findByRole("status", {
+        name: "Loading folder contents",
+      });
+      expect(gridStatus.className).toContain("grid");
+      expect(gridStatus.querySelectorAll(".h-\\[180px\\]")).toHaveLength(6);
+
+      // List skeleton when ?view=list: 3 row-height placeholders in a flex-col list container.
+      cleanup();
+      mount("/f/FldQ4Launch00001?view=list");
+      const listStatus = await screen.findByRole("status", {
+        name: "Loading folder contents",
+      });
+      expect(listStatus.className).toContain("flex-col");
+      expect(listStatus.querySelectorAll(".h-11")).toHaveLength(3);
+
+      resolveChildren();
     });
   });
 });

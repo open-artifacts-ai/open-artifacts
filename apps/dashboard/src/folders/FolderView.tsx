@@ -10,7 +10,7 @@ import {
   useSidebar,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   ChevronRight,
   FilePlus2,
@@ -37,7 +37,13 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { LibraryItems } from "../library/LibraryItems";
-import { BAR, Empty, H1, PAGE } from "../library/ui";
+import { Empty, GRID, H1, LIST, PAGE } from "../library/ui";
+import { ViewToggle } from "../library/ViewToggle";
+import {
+  type LibraryView,
+  resolveLibraryView,
+  writeStoredLibraryView,
+} from "../library/viewPreference";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { DropZone } from "../upload/DropZone";
@@ -66,6 +72,16 @@ export function FolderView({ folderId }: { folderId: string }) {
   const { spaces, personalSpaceId, soloPaused } = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
   const navigate = useNavigate();
+  const s = useSearch({ strict: false }) as { view?: LibraryView };
+  const view: LibraryView = resolveLibraryView(s.view);
+  const setView = (next: LibraryView) => {
+    writeStoredLibraryView(next);
+    void navigate({
+      to: "/f/$folderId",
+      params: { folderId },
+      search: (prev: Record<string, unknown>) => ({ ...prev, view: next }),
+    } as never);
+  };
   const qc = useQueryClient();
   const { isMobile } = useSidebar();
   const filePickerRef = useRef<HTMLInputElement>(null);
@@ -221,9 +237,14 @@ export function FolderView({ folderId }: { folderId: string }) {
       <section className={PAGE} aria-busy="true" aria-label="Loading folder">
         <Skeleton className="h-5 w-48" />
         <Skeleton className="h-9 w-64" />
-        <div className="grid gap-2">
-          <Skeleton className="h-12" />
-          <Skeleton className="h-12" />
+        <div className={view === "grid" ? GRID : LIST}>
+          {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
+            <Skeleton
+              // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
+              key={i}
+              className={view === "grid" ? "h-[180px]" : "h-12"}
+            />
+          ))}
         </div>
       </section>
     );
@@ -328,9 +349,9 @@ export function FolderView({ folderId }: { folderId: string }) {
         })}
       </nav>
 
-      {/* Header bar: Folder name + overflow menu (Gap 1 as-drawn) + New menu (Gap 1 menu) */}
-      <div className={BAR}>
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Header bar: Folder name + overflow menu (Gap 1 as-drawn) + Grid/List picker + New menu (DoR Section 5) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <FolderIcon
             className="size-5 flex-none text-muted-foreground"
             aria-hidden="true"
@@ -394,47 +415,57 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        <span className="flex-1" />
-        {hasNewMenu &&
-          (isMobile ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setMobileNewOpen(true)}
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              New
-            </Button>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button type="button" size="sm" disabled={creatingDoc}>
-                  <Plus className="size-4" aria-hidden="true" />
-                  New
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {canCreateFolder && (
-                  <DropdownMenuItem onSelect={() => setDialog({ kind: "new" })}>
-                    <FolderPlus className="mr-2 size-4" aria-hidden="true" />
-                    New folder
-                  </DropdownMenuItem>
-                )}
-                {canCreatePage && (
-                  <>
-                    <DropdownMenuItem onSelect={() => void createNewPage()}>
-                      <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
-                      New page
+        <div className="ml-auto flex flex-none items-center gap-2">
+          <ViewToggle
+            view={view}
+            onView={setView}
+            label="Folder layout"
+            showLabels
+            size="sm"
+          />
+          {hasNewMenu &&
+            (isMobile ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setMobileNewOpen(true)}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+                New
+              </Button>
+            ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" size="sm" disabled={creatingDoc}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    New
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {canCreateFolder && (
+                    <DropdownMenuItem
+                      onSelect={() => setDialog({ kind: "new" })}
+                    >
+                      <FolderPlus className="mr-2 size-4" aria-hidden="true" />
+                      New folder
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={triggerUpload}>
-                      <Upload className="mr-2 size-4" aria-hidden="true" />
-                      Upload a file
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ))}
+                  )}
+                  {canCreatePage && (
+                    <>
+                      <DropdownMenuItem onSelect={() => void createNewPage()}>
+                        <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
+                        New page
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={triggerUpload}>
+                        <Upload className="mr-2 size-4" aria-hidden="true" />
+                        Upload a file
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ))}
+        </div>
       </div>
 
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
@@ -463,14 +494,18 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {childrenQ.isPending && (
         <div
-          className="grid gap-2"
+          className={view === "grid" ? GRID : LIST}
           role="status"
           aria-busy="true"
           aria-label="Loading folder contents"
         >
-          <Skeleton className="h-11" />
-          <Skeleton className="h-11" />
-          <Skeleton className="h-11" />
+          {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
+            <Skeleton
+              // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
+              key={i}
+              className={view === "grid" ? "h-[180px]" : "h-11"}
+            />
+          ))}
         </div>
       )}
 
@@ -621,7 +656,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           )}
           <LibraryItems
             items={pages}
-            view="list"
+            view={view}
             meId={meId}
             showSpace={false}
             currentFolderId={folder.id}
