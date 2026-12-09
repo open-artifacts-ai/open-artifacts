@@ -48,7 +48,15 @@ import { itemExcerpt } from "./inbox-items.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
-type SearchOpts = { excludeMemory?: boolean; foldersEnabled?: boolean };
+type SearchOpts = {
+  excludeMemory?: boolean;
+  foldersEnabled?: boolean;
+  /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
+  onThreadLoader?: (
+    phase: "after_phase1" | "after_phase2",
+    loader: RequestThreadLoader,
+  ) => void;
+};
 
 const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
 const OUTSIDER_COMMENT_CONCURRENCY = 6;
@@ -128,10 +136,15 @@ type OutsiderTarget =
  * single-phase / 1-comment threads are never stored in `rawThreadCache` at
  * all), evicting each entry as soon as its remaining comments are loaded.
  */
+type CachedRawThread = {
+  thread: StoredThread;
+  prunedIds: ReadonlySet<string>;
+};
+
 export class RequestThreadLoader {
   private readonly viewerCache = new Map<string, CommentViewer | null>();
   private readonly commentCache = new Map<string, CommentFetchResult>();
-  private readonly rawThreadCache = new Map<string, StoredThread | null>();
+  private readonly rawThreadCache = new Map<string, CachedRawThread | null>();
 
   constructor(
     private readonly env: Env,
@@ -172,7 +185,15 @@ export class RequestThreadLoader {
 
   /** @internal Test helper exposing retained raw-thread cache entries. */
   inspectRawThreadCache(): ReadonlyMap<string, StoredThread | null> {
-    return this.rawThreadCache;
+    const out = new Map<string, StoredThread | null>();
+    for (const [k, v] of this.rawThreadCache) {
+      out.set(k, v ? v.thread : null);
+    }
+    return out;
+  }
+
+  clearRawThreadCache(): void {
+    this.rawThreadCache.clear();
   }
 
   private async ensureViewers(artifactIds: readonly string[]): Promise<void> {
@@ -306,6 +327,13 @@ export class RequestThreadLoader {
           // pruned remaining `futureIds` comments while `listThread` slices to
           // ONLY `commentIds` BEFORE `threadViews` (with `skipBus: true`), and
           // single-phase / 1-comment threads are never stored in `rawThreadCache`.
+          // Serve from the pruned cache ONLY when every requested `commentId`
+          // was retained in `prunedIds`; if any requested ID was omitted (e.g.
+          // mention prefetch failed and resolved in Phase 2), treat it as a
+          // cache miss and fetch via `commentsGet` so no excerpt is dropped.
+          const useCache =
+            cachedRaw !== undefined &&
+            [...commentIds].every((id) => cachedRaw.prunedIds.has(id));
           const list = await listThread(
             this.env,
             artifactId,
@@ -315,23 +343,39 @@ export class RequestThreadLoader {
             {
               commentIds,
               skipBus: true,
-              ...(cachedRaw ? { rawThread: cachedRaw } : {}),
+              ...(useCache ? { rawThread: cachedRaw.thread } : {}),
               onRawThread: (raw) => {
-                if (futureIds.size === 0) return;
+                if (futureIds.size === 0) {
+                  this.rawThreadCache.delete(threadKey);
+                  return;
+                }
+                const prunedIds = new Set(futureIds);
                 this.rawThreadCache.set(threadKey, {
-                  ...raw,
-                  comments: raw.comments.filter((c) => futureIds.has(c.id)),
+                  thread: {
+                    ...raw,
+                    comments: raw.comments.filter((c) => prunedIds.has(c.id)),
+                  },
+                  prunedIds,
                 });
               },
             },
           );
-          if (cachedRaw !== undefined) {
-            if (futureIds.size === 0) {
+          if (useCache) {
+            const remainingIds = new Set<string>();
+            for (const id of futureIds) {
+              if (cachedRaw.prunedIds.has(id)) remainingIds.add(id);
+            }
+            if (remainingIds.size === 0) {
               this.rawThreadCache.delete(threadKey);
             } else {
               this.rawThreadCache.set(threadKey, {
-                ...cachedRaw,
-                comments: cachedRaw.comments.filter((c) => futureIds.has(c.id)),
+                thread: {
+                  ...cachedRaw.thread,
+                  comments: cachedRaw.thread.comments.filter((c) =>
+                    remainingIds.has(c.id),
+                  ),
+                },
+                prunedIds: remainingIds,
               });
             }
           }
@@ -1591,15 +1635,19 @@ export async function searchInbox(
     }),
   );
 
+  const hasTextFilters =
+    parsed.filters.text.length > 0 || parsed.filters.notText.length > 0;
+
   // Pre-compute the exact multi-phase `(artifactId:threadId) -> Set<commentId>`
   // map for outsider searches so `rawThreadCache` retains ONLY the pruned
-  // comment IDs needed by Phase 2 (never unrelated replies, and never caching
+  // comment IDs needed by Phase 2 (never unrelated replies, never replies
+  // provably past the requested page on non-text searches, and never caching
   // single-phase or 1-comment threads).
   let preFetchedMentionRefs: Map<string, InboxMentionRef> | undefined;
   let retainCommentIdsByThread: Map<string, Set<string>> | undefined;
   if (outsider) {
     const phase1Threads = new Set<string>();
-    const mentionIds: string[] = [];
+    let survivingDecisionCount = 0;
     for (const c of preFiltered) {
       if (
         c.item.decision?.status === "decided" &&
@@ -1608,11 +1656,39 @@ export async function searchInbox(
         c.item.decision.commentId
       ) {
         phase1Threads.add(`${c.item.artifact.id}:${c.item.decision.threadId}`);
-      } else if (c.outsiderTarget?.mode === "needs_you_mention") {
-        mentionIds.push(c.outsiderTarget.itemId);
+        survivingDecisionCount += 1;
       }
     }
     if (phase1Threads.size > 0) {
+      let phase2Candidates: readonly CandidateItem[];
+      if (hasTextFilters) {
+        phase2Candidates = preFiltered;
+      } else {
+        const sorted = [...preFiltered].sort((a, b) =>
+          compareDesc(a.item, b.item),
+        );
+        const offset = (query.page - 1) * query.limit;
+        const windowEnd = offset + query.limit + survivingDecisionCount;
+        if (query.group === "page") {
+          const byKey = new Map<string, CandidateItem[]>();
+          for (const c of sorted) {
+            const key = c.item.artifact?.id ?? "general";
+            const list = byKey.get(key);
+            if (list) list.push(c);
+            else byKey.set(key, [c]);
+          }
+          phase2Candidates = [...byKey.values()].flat().slice(0, windowEnd);
+        } else {
+          phase2Candidates = sorted.slice(offset, windowEnd);
+        }
+      }
+
+      const mentionIds: string[] = [];
+      for (const c of phase2Candidates) {
+        if (c.outsiderTarget?.mode === "needs_you_mention") {
+          mentionIds.push(c.outsiderTarget.itemId);
+        }
+      }
       if (mentionIds.length > 0) {
         preFetchedMentionRefs = await readInboxMentionRefs(
           env,
@@ -1649,6 +1725,8 @@ export async function searchInbox(
             c.item.decision.commentId,
           );
         }
+      }
+      for (const c of phase2Candidates) {
         const t = c.outsiderTarget;
         if (!t) continue;
         if (t.mode === "needs_you_mention") {
@@ -1674,168 +1752,183 @@ export async function searchInbox(
     retainCommentIdsByThread,
   );
 
-  // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
-  //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
-  //    restore decision.changed, actor, decidedByMe, and guest-masked text.
-  const withHydratedDecisions = await hydrateDecidedDecisions(
-    loader,
-    caller,
-    outsider,
-    preFiltered,
-  );
-
-  // 3. Evaluate complete structural filters now that decision DO fields are set.
-  const structurallyMatched = withHydratedDecisions.filter((c) =>
-    matchesInboxStructuralFilters(c, parsed, nowMs),
-  );
-
-  const hasTextFilters =
-    parsed.filters.text.length > 0 || parsed.filters.notText.length > 0;
-
-  let matchedCandidates: CandidateItem[];
-  if (outsider && hasTextFilters) {
-    // Hydrate only remaining unhydrated outsider candidates (updates,
-    // needs_you, decision_open) before free-text matching, reusing `loader`.
-    const hydrated = await hydrateOutsiderCandidates(
-      env,
-      caller,
+  try {
+    // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
+    //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
+    //    restore decision.changed, actor, decidedByMe, and guest-masked text.
+    const withHydratedDecisions = await hydrateDecidedDecisions(
       loader,
-      structurallyMatched,
-      preFetchedMentionRefs,
+      caller,
+      outsider,
+      preFiltered,
     );
-    matchedCandidates = hydrated.filter((c) =>
-      matchesInboxTextFilters(c, parsed),
-    );
-  } else if (hasTextFilters) {
-    matchedCandidates = structurallyMatched.filter((c) =>
-      matchesInboxTextFilters(c, parsed),
-    );
-  } else {
-    matchedCandidates = structurallyMatched;
-  }
+    opts.onThreadLoader?.("after_phase1", loader);
 
-  let splitMeta: InboxSearchResponse["splitLiveAway"];
-  if (query.scope === "needs_you") {
-    const enabled = query.splitLiveAway ?? true;
-    let liveCount = 0;
-    let awayCount = 0;
-    matchedCandidates = matchedCandidates.map((c) => {
-      const liveBucket = classifyLiveBucket(c.item, nowMs);
-      if (liveBucket === "live") liveCount += 1;
-      else awayCount += 1;
-      return { ...c, item: { ...c.item, liveBucket } };
-    });
-    splitMeta = {
-      enabled,
-      staleDays: INBOX_STALE_DAYS,
-      liveCount,
-      awayCount,
-    };
-    matchedCandidates.sort((a, b) => {
-      if (enabled && a.item.liveBucket !== b.item.liveBucket) {
-        return a.item.liveBucket === "live" ? -1 : 1;
+    // 3. Evaluate complete structural filters now that decision DO fields are set.
+    const structurallyMatched = withHydratedDecisions.filter((c) =>
+      matchesInboxStructuralFilters(c, parsed, nowMs),
+    );
+
+    let matchedCandidates: CandidateItem[];
+    if (outsider && hasTextFilters) {
+      // Hydrate only remaining unhydrated outsider candidates (updates,
+      // needs_you, decision_open) before free-text matching, reusing `loader`.
+      try {
+        const hydrated = await hydrateOutsiderCandidates(
+          env,
+          caller,
+          loader,
+          structurallyMatched,
+          preFetchedMentionRefs,
+        );
+        matchedCandidates = hydrated.filter((c) =>
+          matchesInboxTextFilters(c, parsed),
+        );
+      } finally {
+        loader.clearRawThreadCache();
       }
-      const ur = urgencyRank(a.item.urgency) - urgencyRank(b.item.urgency);
-      if (ur !== 0) return ur;
-      return compareDesc(a.item, b.item);
-    });
-  } else {
-    matchedCandidates.sort((a, b) => compareDesc(a.item, b.item));
-  }
-
-  const total = matchedCandidates.length;
-  const page = query.page;
-  const pageSize = query.limit;
-  const offset = (page - 1) * pageSize;
-
-  let pageCandidates: CandidateItem[];
-  let groups: InboxSearchPageGroup[] | undefined;
-
-  if (query.group === "page") {
-    // Preserve highest-priority/newest group order while keeping items of the same page adjacent.
-    // When splitLiveAway is active, partition live/recent page groups strictly before
-    // away/stale page groups so an away ask on one page can never push another page's
-    // live ask off page 1.
-    const splitActive = splitMeta?.enabled === true;
-    const groupKeyOf = (item: InboxSearchItem): string => {
-      const base = item.artifact?.id ?? "general";
-      return splitActive ? `${item.liveBucket ?? "live"}:${base}` : base;
-    };
-
-    const byKey = new Map<string, CandidateItem[]>();
-    for (const c of matchedCandidates) {
-      const key = groupKeyOf(c.item);
-      const list = byKey.get(key);
-      if (list) list.push(c);
-      else byKey.set(key, [c]);
-    }
-    const groupedFlat = [...byKey.values()].flat();
-    pageCandidates = groupedFlat.slice(offset, offset + pageSize);
-
-    // When no free-text filter was supplied, hydrate ONLY the final paginated
-    // slice of `limit` items for guest / read-capped viewers (reusing `loader`).
-    if (outsider && !hasTextFilters) {
-      pageCandidates = await hydrateOutsiderCandidates(
-        env,
-        caller,
-        loader,
-        pageCandidates,
-        preFetchedMentionRefs,
+    } else if (hasTextFilters) {
+      matchedCandidates = structurallyMatched.filter((c) =>
+        matchesInboxTextFilters(c, parsed),
       );
+    } else {
+      matchedCandidates = structurallyMatched;
     }
 
-    const pageGroups = new Map<string, InboxSearchItem[]>();
-    for (const c of pageCandidates) {
-      const key = groupKeyOf(c.item);
-      const list = pageGroups.get(key);
-      if (list) list.push(c.item);
-      else pageGroups.set(key, [c.item]);
-    }
-
-    groups = [...pageGroups.entries()].map(([key, items]) => {
-      const allInGroup = byKey.get(key) ?? [];
-      const head = items[0] as InboxSearchItem;
-      const latestAt = allInGroup.reduce(
-        (max, x) => (x.item.createdAt > max ? x.item.createdAt : max),
-        head.createdAt,
-      );
-      return {
-        key,
-        artifact: head.artifact,
-        folder: head.folder,
-        count: items.length,
-        totalInGroup: allInGroup.length || items.length,
-        latestAt,
-        items,
+    let splitMeta: InboxSearchResponse["splitLiveAway"];
+    if (query.scope === "needs_you") {
+      const enabled = query.splitLiveAway ?? true;
+      let liveCount = 0;
+      let awayCount = 0;
+      matchedCandidates = matchedCandidates.map((c) => {
+        const liveBucket = classifyLiveBucket(c.item, nowMs);
+        if (liveBucket === "live") liveCount += 1;
+        else awayCount += 1;
+        return { ...c, item: { ...c.item, liveBucket } };
+      });
+      splitMeta = {
+        enabled,
+        staleDays: INBOX_STALE_DAYS,
+        liveCount,
+        awayCount,
       };
-    });
-  } else {
-    pageCandidates = matchedCandidates.slice(offset, offset + pageSize);
-    if (outsider && !hasTextFilters) {
-      pageCandidates = await hydrateOutsiderCandidates(
-        env,
-        caller,
-        loader,
-        pageCandidates,
-        preFetchedMentionRefs,
-      );
+      matchedCandidates.sort((a, b) => {
+        if (enabled && a.item.liveBucket !== b.item.liveBucket) {
+          return a.item.liveBucket === "live" ? -1 : 1;
+        }
+        const ur = urgencyRank(a.item.urgency) - urgencyRank(b.item.urgency);
+        if (ur !== 0) return ur;
+        return compareDesc(a.item, b.item);
+      });
+    } else {
+      matchedCandidates.sort((a, b) => compareDesc(a.item, b.item));
     }
+
+    const total = matchedCandidates.length;
+    const page = query.page;
+    const pageSize = query.limit;
+    const offset = (page - 1) * pageSize;
+
+    let pageCandidates: CandidateItem[];
+    let groups: InboxSearchPageGroup[] | undefined;
+
+    if (query.group === "page") {
+      // Preserve highest-priority/newest group order while keeping items of the same page adjacent.
+      // When splitLiveAway is active, partition live/recent page groups strictly before
+      // away/stale page groups so an away ask on one page can never push another page's
+      // live ask off page 1.
+      const splitActive = splitMeta?.enabled === true;
+      const groupKeyOf = (item: InboxSearchItem): string => {
+        const base = item.artifact?.id ?? "general";
+        return splitActive ? `${item.liveBucket ?? "live"}:${base}` : base;
+      };
+
+      const byKey = new Map<string, CandidateItem[]>();
+      for (const c of matchedCandidates) {
+        const key = groupKeyOf(c.item);
+        const list = byKey.get(key);
+        if (list) list.push(c);
+        else byKey.set(key, [c]);
+      }
+      const groupedFlat = [...byKey.values()].flat();
+      pageCandidates = groupedFlat.slice(offset, offset + pageSize);
+
+      // When no free-text filter was supplied, hydrate ONLY the final paginated
+      // slice of `limit` items for guest / read-capped viewers (reusing `loader`).
+      if (outsider && !hasTextFilters) {
+        try {
+          pageCandidates = await hydrateOutsiderCandidates(
+            env,
+            caller,
+            loader,
+            pageCandidates,
+            preFetchedMentionRefs,
+          );
+        } finally {
+          loader.clearRawThreadCache();
+        }
+      }
+
+      const pageGroups = new Map<string, InboxSearchItem[]>();
+      for (const c of pageCandidates) {
+        const key = groupKeyOf(c.item);
+        const list = pageGroups.get(key);
+        if (list) list.push(c.item);
+        else pageGroups.set(key, [c.item]);
+      }
+
+      groups = [...pageGroups.entries()].map(([key, items]) => {
+        const allInGroup = byKey.get(key) ?? [];
+        const head = items[0] as InboxSearchItem;
+        const latestAt = allInGroup.reduce(
+          (max, x) => (x.item.createdAt > max ? x.item.createdAt : max),
+          head.createdAt,
+        );
+        return {
+          key,
+          artifact: head.artifact,
+          folder: head.folder,
+          count: items.length,
+          totalInGroup: allInGroup.length || items.length,
+          latestAt,
+          items,
+        };
+      });
+    } else {
+      pageCandidates = matchedCandidates.slice(offset, offset + pageSize);
+      if (outsider && !hasTextFilters) {
+        try {
+          pageCandidates = await hydrateOutsiderCandidates(
+            env,
+            caller,
+            loader,
+            pageCandidates,
+            preFetchedMentionRefs,
+          );
+        } finally {
+          loader.clearRawThreadCache();
+        }
+      }
+    }
+
+    const pageItems = pageCandidates.map((c) => c.item);
+
+    return {
+      items: pageItems,
+      ...(groups !== undefined ? { groups } : {}),
+      total,
+      page,
+      pageSize,
+      hasMore: offset + pageItems.length < total,
+      scope: query.scope,
+      group: query.group,
+      parsed,
+      ...(splitMeta ? { splitLiveAway: splitMeta } : {}),
+    };
+  } finally {
+    loader.clearRawThreadCache();
+    opts.onThreadLoader?.("after_phase2", loader);
   }
-
-  const pageItems = pageCandidates.map((c) => c.item);
-
-  return {
-    items: pageItems,
-    ...(groups !== undefined ? { groups } : {}),
-    total,
-    page,
-    pageSize,
-    hasMore: offset + pageItems.length < total,
-    scope: query.scope,
-    group: query.group,
-    parsed,
-    ...(splitMeta ? { splitLiveAway: splitMeta } : {}),
-  };
 }
 
 function actorLabelOf(item: InboxSearchItem): string | null {

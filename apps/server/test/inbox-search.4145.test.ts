@@ -27,7 +27,10 @@ import { publish } from "../src/services/artifacts.js";
 import { agentRoster } from "../src/services/comment-agents.js";
 import { addThread, type CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
-import { RequestThreadLoader } from "../src/services/inbox-search.js";
+import {
+  RequestThreadLoader,
+  searchInbox,
+} from "../src/services/inbox-search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
@@ -3770,5 +3773,462 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       { artifactId: pageId, threadId: multiThread.id, commentId: phase1Id },
     ]);
     expect(singlePhaseLoader.inspectRawThreadCache().size).toBe(0);
+  });
+
+  it("non-text /search does not cache a page-2 reply in rawThreadCache when its thread's decision is on page 1, and clears rawThreadCache after phase 2 (#4145 v9 finding 1)", async () => {
+    const uma = await mk("uma-page2-reply");
+    const pageId = await mkPage(alice, "Pagination Raw Cache Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: uma.email,
+      role: "editor",
+    });
+
+    // 1. Thread with a root ask decided by Uma (newest -> page 1, index 0).
+    const thread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Decision thread root",
+        ask: {
+          question: "Ship pagination cache fix?",
+          options: OPTS,
+          to: [{ key: uma.userId }],
+          decider: { key: uma.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const askCommentId = thread.comments[0]?.id ?? "";
+    expect(askCommentId).toBeTruthy();
+
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, thread.id, askCommentId),
+          uma.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Reply in the SAME thread as the decision.
+    const replyRes = await api(
+      app,
+      R.commentReplies(pageId, thread.id),
+      alice.cookie,
+      {
+        method: "POST",
+        body: { body: "Page-2 reply that must not be cached" },
+      },
+      E_ON,
+    );
+    expect(replyRes.status).toBe(201);
+    const page2ReplyId = ((await replyRes.json()) as { id: string }).id;
+    expect(page2ReplyId).toBeTruthy();
+
+    // Seed exact timestamps for Uma's inbox_items so the sorted order is:
+    //   index 0: decided ask (now)
+    //   index 1: unrelated share update (now - 60s)
+    //   index 2: reply in the decision's thread (now - 120s)
+    // With page=1, limit=1, survivingDecisionCount=1, windowEnd = 0 + 1 + 1 = 2,
+    // so index 2 (page2ReplyId) is provably past page 1 even if the decision
+    // were dropped, and MUST NOT be retained in rawThreadCache.
+    const now = Date.now();
+    await E.DB.prepare("delete from inbox_items where user_id = ?1")
+      .bind(uma.userId)
+      .run();
+    await writeInboxItems(E_ON, [
+      {
+        userId: uma.userId,
+        kind: "share",
+        key: `share:uma-mid-${tag}`,
+        artifactId: pageId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Pagination Raw Cache Doc",
+        at: now - 60_000,
+      },
+      {
+        userId: uma.userId,
+        kind: "reply",
+        key: `reply:uma-page2-${page2ReplyId}`,
+        artifactId: pageId,
+        threadId: thread.id,
+        commentId: page2ReplyId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Page-2 reply that must not be cached",
+        at: now - 120_000,
+      },
+    ]);
+
+    // Downgrade Uma to guest so outsider two-phase hydration runs.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(uma.userId)
+      .run();
+    const guestUma = await getUser(E, uma.userId);
+    if (!guestUma) throw new Error("missing guest uma");
+    const guestCaller = mintRequestCaller({
+      kind: "user",
+      user: guestUma,
+    }) as Extract<ReturnType<typeof mintRequestCaller>, { kind: "user" }>;
+
+    let commentsGetCalls = 0;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const countingEnv = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    // (a) page=1, limit=1: page-2 reply at index 2 is outside [0, 0+1+1=2), so
+    //     rawThreadCache MUST remain completely empty even right after Phase 1.
+    let afterPhase1Size = -1;
+    let afterPhase2Size = -1;
+    const page1Res = await searchInbox(
+      countingEnv,
+      guestCaller,
+      { scope: "all", q: "", group: "date", page: 1, limit: 1 },
+      {
+        onThreadLoader: (phase, loader) => {
+          if (phase === "after_phase1") {
+            afterPhase1Size = loader.inspectRawThreadCache().size;
+          } else {
+            afterPhase2Size = loader.inspectRawThreadCache().size;
+          }
+        },
+      },
+    );
+    expect(page1Res.items).toHaveLength(1);
+    expect(page1Res.items[0]?.decision?.commentId).toBe(askCommentId);
+    expect(page1Res.total).toBe(3);
+    expect(page1Res.hasMore).toBe(true);
+    expect(commentsGetCalls).toBe(1);
+    expect(afterPhase1Size).toBe(0);
+    expect(afterPhase2Size).toBe(0);
+
+    // (b) page=1, limit=2: page2ReplyId at index 2 IS within window [0, 0+2+1=3)
+    //     (could shift onto page 1 if the decision were dropped), so Phase 1
+    //     prunes to [page2ReplyId]; because the decision survives, Phase 2 never
+    //     requests page2ReplyId, and `finally` explicitly clears rawThreadCache.
+    commentsGetCalls = 0;
+    let borderlineRetainedIds: string[] = [];
+    let borderlineAfterPhase2Size = -1;
+    const borderlineRes = await searchInbox(
+      countingEnv,
+      guestCaller,
+      { scope: "all", q: "", group: "date", page: 1, limit: 2 },
+      {
+        onThreadLoader: (phase, loader) => {
+          if (phase === "after_phase1") {
+            borderlineRetainedIds =
+              loader
+                .inspectRawThreadCache()
+                .get(`${pageId}:${thread.id}`)
+                ?.comments.map((c) => c.id) ?? [];
+          } else {
+            borderlineAfterPhase2Size = loader.inspectRawThreadCache().size;
+          }
+        },
+      },
+    );
+    expect(borderlineRes.items).toHaveLength(2);
+    expect(borderlineRes.items.some((i) => i.kind === "reply")).toBe(false);
+    expect(commentsGetCalls).toBe(1);
+    expect(borderlineRetainedIds).toEqual([page2ReplyId]);
+    expect(borderlineAfterPhase2Size).toBe(0);
+  });
+
+  it("failed mention prefetch that succeeds in Phase 2 falls back to commentsGet on a pruned rawThreadCache entry and preserves the mention excerpt (#4145 v9 finding 2)", async () => {
+    const vera = await mk("vera-mention-retry");
+    const pageId = await mkPage(alice, "Mention Prefetch Retry Doc");
+    await putShare(E_ON, alice.member, pageId, {
+      email: vera.email,
+      role: "editor",
+    });
+
+    const scoutBusEnv = {
+      ...E_ON,
+      BUS_HUB: {
+        idFromName: (n: string) => n,
+        get: () => ({
+          snapshot: async () => ({
+            connected: [],
+            agents: [
+              {
+                id: `ag-${liveIdentity}`,
+                namespace: "ns",
+                name: "Scout Live",
+                kind: "claude-code",
+                machineId: `m-${alice.userId}`,
+                machineLabel: "devbox",
+                global: false,
+                state: "live",
+                running: true,
+                since: null,
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          identityOf: async () => ({
+            identityId: liveIdentity,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "Scout Live",
+          }),
+          deliver: async () => ({ ok: true }),
+          statuses: async () => ({}),
+        }),
+      },
+    } as unknown as Env;
+
+    const roster = await agentRoster(
+      scoutBusEnv,
+      pageId,
+      alice.userId,
+      true,
+      true,
+    );
+    const scoutKey = roster.find((a) => a.name === "Scout Live")?.key;
+    expect(scoutKey).toBeTruthy();
+
+    // 1. Thread with a root ask decided by Vera (hydrated in Phase 1).
+    const thread = await addThread(
+      E_ON,
+      { id: pageId, format: "html", currentVersion: 1 } as never,
+      { kind: "user", id: alice.userId, typed: true },
+      { userId: alice.userId, short: null, owner: true, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Decision thread for mention retry",
+        ask: {
+          question: "Approve canary rollout?",
+          options: OPTS,
+          to: [{ key: vera.userId }],
+          decider: { key: vera.userId },
+        },
+      },
+      { moderator: true },
+    );
+    const askCommentId = thread.comments[0]?.id ?? "";
+    expect(askCommentId).toBeTruthy();
+
+    expect(
+      (
+        await api(
+          app,
+          R.commentAnswer(pageId, thread.id, askCommentId),
+          vera.cookie,
+          { method: "POST", body: { optionId: "yes" } },
+          E_ON,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 2. Sibling reply in the SAME thread so Phase 1 retains a pruned
+    //    rawThreadCache entry containing ONLY replyCommentId (omitting
+    //    mentionCommentId when mention prefetch fails).
+    const replyRes = await api(
+      app,
+      R.commentReplies(pageId, thread.id),
+      alice.cookie,
+      { method: "POST", body: { body: "Sibling reply retained in cache" } },
+      E_ON,
+    );
+    expect(replyRes.status).toBe(201);
+    const replyCommentId = ((await replyRes.json()) as { id: string }).id;
+    expect(replyCommentId).toBeTruthy();
+
+    // 3. Mention reply in the SAME thread (also mentioning @Scout Live so we
+    //    verify guest projection still masks agent names on fallback fetch).
+    const mentionRes = await api(
+      app,
+      R.commentReplies(pageId, thread.id),
+      alice.cookie,
+      {
+        method: "POST",
+        body: {
+          body: "Please verify canary metrics with @Scout Live now",
+          mentions: scoutKey ? [{ key: scoutKey }] : [],
+        },
+      },
+      scoutBusEnv,
+    );
+    expect(mentionRes.status).toBe(201);
+    const mentionCommentId = ((await mentionRes.json()) as { id: string }).id;
+    expect(mentionCommentId).toBeTruthy();
+
+    // Seed exact inbox_items for Vera: 1 updates reply (for replyCommentId) and
+    // 1 unread needs_you personal mention (for mentionCommentId).
+    const now = Date.now();
+    await E.DB.prepare("delete from inbox_items where user_id = ?1")
+      .bind(vera.userId)
+      .run();
+    await writeInboxItems(E_ON, [
+      {
+        userId: vera.userId,
+        kind: "reply",
+        key: `reply:vera-sibling-${replyCommentId}`,
+        artifactId: pageId,
+        threadId: thread.id,
+        commentId: replyCommentId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Sibling reply retained in cache",
+        at: now - 10_000,
+      },
+      {
+        userId: vera.userId,
+        kind: "mention",
+        key: `person:${mentionCommentId}`,
+        artifactId: pageId,
+        threadId: thread.id,
+        commentId: mentionCommentId,
+        actor: { kind: "user", ref: alice.userId, name: "Alice" },
+        excerpt: "Please verify canary metrics with @Scout Live now",
+        at: now - 5_000,
+      },
+    ]);
+
+    // Downgrade Vera to guest so outsider two-phase hydration runs.
+    await E.DB.prepare("update users set role = 'guest' where id = ?1")
+      .bind(vera.userId)
+      .run();
+
+    // Simulate a transient D1 failure on the Phase-1 `readInboxMentionRefs`
+    // prefetch call, while allowing the Phase-2 retry to succeed.
+    let mentionPrefetchAttempts = 0;
+    let commentsGetCalls = 0;
+    const rawDb = E_ON.DB;
+    const rawRuntime = E_ON.ARTIFACT_RUNTIME;
+    const flakyPrefetchEnv = {
+      ...E_ON,
+      DB: new Proxy(rawDb, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (sqlText: string) => {
+              const stmt = target.prepare(sqlText);
+              if (
+                sqlText.includes("inbox_items") &&
+                sqlText.includes("json_each")
+              ) {
+                return new Proxy(stmt, {
+                  get(sTarget, sProp) {
+                    if (sProp === "bind") {
+                      return (...args: unknown[]) => {
+                        const bound = (
+                          sTarget.bind as (
+                            ...a: unknown[]
+                          ) => D1PreparedStatement
+                        )(...args);
+                        return new Proxy(bound, {
+                          get(bTarget, bProp) {
+                            if (bProp === "all" || bProp === "raw") {
+                              return (...callArgs: unknown[]) => {
+                                mentionPrefetchAttempts += 1;
+                                if (mentionPrefetchAttempts === 1) {
+                                  throw new Error(
+                                    "transient D1 prefetch failure",
+                                  );
+                                }
+                                return (
+                                  bTarget[bProp] as (
+                                    ...a: unknown[]
+                                  ) => Promise<unknown>
+                                )(...callArgs);
+                              };
+                            }
+                            const v = Reflect.get(bTarget, bProp, bTarget);
+                            return typeof v === "function"
+                              ? v.bind(bTarget)
+                              : v;
+                          },
+                        });
+                      };
+                    }
+                    const v = Reflect.get(sTarget, sProp, sTarget);
+                    return typeof v === "function" ? v.bind(sTarget) : v;
+                  },
+                });
+              }
+              return stmt;
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+      ARTIFACT_RUNTIME: {
+        idFromName(name: string) {
+          return rawRuntime.idFromName(name);
+        },
+        get(id: DurableObjectId) {
+          const stub = rawRuntime.get(id);
+          return new Proxy(stub, {
+            get(target, prop) {
+              if (prop === "commentsGet") {
+                return (...args: unknown[]) => {
+                  commentsGetCalls += 1;
+                  return (target.commentsGet as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
+              return Reflect.get(target, prop, target);
+            },
+          });
+        },
+      },
+    } as unknown as Env;
+
+    const res = await searchApi(
+      vera.cookie,
+      { scope: "all", limit: "25" },
+      flakyPrefetchEnv,
+    );
+    expect(res.status).toBe(200);
+    const body = InboxSearchResponseSchema.parse(await res.json());
+
+    // Prefetch failed once and Phase 2 retried and succeeded.
+    expect(mentionPrefetchAttempts).toBe(2);
+    // Phase 1 fetched once (pruning to replyCommentId); Phase 2 saw
+    // mentionCommentId missing from prunedIds and fell back to commentsGet.
+    expect(commentsGetCalls).toBe(2);
+
+    const mentionItem = body.items.find(
+      (i) => i.scope === "needs_you" && i.kind === "mention",
+    );
+    expect(mentionItem).toBeTruthy();
+    expect(mentionItem?.excerpt).toContain("Please verify canary metrics");
+    expect(mentionItem?.excerpt).not.toContain("Scout");
+    expect(mentionItem?.excerpt).not.toContain("Live");
+
+    const replyItem = body.items.find((i) => i.kind === "reply");
+    expect(replyItem?.excerpt).toContain("Sibling reply retained in cache");
+
+    expect(body.items.some((i) => i.decision?.commentId === askCommentId)).toBe(
+      true,
+    );
   });
 });
