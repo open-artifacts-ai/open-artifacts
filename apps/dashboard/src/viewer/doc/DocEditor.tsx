@@ -59,6 +59,10 @@ import {
 } from "./useDocRoom";
 
 const EMPTY_AGENTS: readonly ArtifactAgent[] = [];
+const INITIAL_AGENTS_STATE = {
+  agents: EMPTY_AGENTS,
+  ready: false,
+} as const;
 
 /**
  * Isolated React Query subscriber for live artifact agents. Rendered only when
@@ -72,13 +76,14 @@ function ArtifactAgentsLoader({
 }: {
   artifactId: string;
   enabled: boolean;
-  onChange: (agents: readonly ArtifactAgent[]) => void;
+  onChange: (agents: readonly ArtifactAgent[], ready: boolean) => void;
 }) {
   const agentsQ = useArtifactAgents(artifactId, enabled);
-  const data = agentsQ.data ?? EMPTY_AGENTS;
+  const agents = enabled ? (agentsQ.data ?? EMPTY_AGENTS) : EMPTY_AGENTS;
+  const ready = enabled && (agentsQ.isSuccess || agentsQ.isError);
   useEffect(() => {
-    onChange(data);
-  }, [data, onChange]);
+    onChange(agents, ready);
+  }, [agents, ready, onChange]);
   return null;
 }
 
@@ -376,11 +381,25 @@ function Loaded({
   >(null);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [hasAgentChip, setHasAgentChip] = useState(false);
+  const [editorInteracted, setEditorInteracted] = useState(false);
   const hasQueryClient = Boolean(useContext(QueryClientContext));
-  const [loadedAgents, setLoadedAgents] =
-    useState<readonly ArtifactAgent[]>(EMPTY_AGENTS);
+  const [agentsState, setAgentsState] = useState<{
+    agents: readonly ArtifactAgent[];
+    ready: boolean;
+  }>(INITIAL_AGENTS_STATE);
+  const handleAgentsChange = useCallback(
+    (agents: readonly ArtifactAgent[], ready: boolean) => {
+      setAgentsState((prev) =>
+        prev.agents === agents && prev.ready === ready
+          ? prev
+          : { agents, ready },
+      );
+    },
+    [],
+  );
   const liveAgents =
-    suggestingEnabled && hasQueryClient ? loadedAgents : EMPTY_AGENTS;
+    suggestingEnabled && hasQueryClient ? agentsState.agents : EMPTY_AGENTS;
+  const agentsReady = suggestingEnabled && hasQueryClient && agentsState.ready;
   const extensions = useMemo(
     () => [
       ...contentExtensions({ suggestingEnabled }),
@@ -507,6 +526,36 @@ function Loaded({
     dom.addEventListener("keydown", gone, { once: true });
     return () => dom.removeEventListener("keydown", gone);
   }, [editor]);
+  // Prefetch live artifact agents on the user's first pointer/key interaction
+  // in an editable doc so typing `@` has agents ready immediately and
+  // highlights the top agent instead of falling back to Dates (#4142).
+  useEffect(() => {
+    const dom = editor?.view.dom;
+    if (
+      !dom ||
+      editorInteracted ||
+      !suggestingEnabled ||
+      !hasQueryClient ||
+      !editable ||
+      !canMention
+    ) {
+      return;
+    }
+    const prefetch = () => setEditorInteracted(true);
+    dom.addEventListener("pointerdown", prefetch, { once: true });
+    dom.addEventListener("keydown", prefetch, { once: true });
+    return () => {
+      dom.removeEventListener("pointerdown", prefetch);
+      dom.removeEventListener("keydown", prefetch);
+    };
+  }, [
+    editor,
+    editorInteracted,
+    suggestingEnabled,
+    hasQueryClient,
+    editable,
+    canMention,
+  ]);
   const placed = useRef(false);
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
@@ -575,6 +624,7 @@ function Loaded({
       data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
       data-bottom-bar={showBottomBar ? "" : undefined}
       data-ask-open={showBottomBar && askOpen ? "" : undefined}
+      data-agents-ready={agentsReady ? "" : undefined}
     >
       {!suggestingEnabled && directEditing && editor && (
         <Toolbar editor={editor} />
@@ -665,8 +715,10 @@ function Loaded({
           {suggestingEnabled && hasQueryClient && (
             <ArtifactAgentsLoader
               artifactId={artifactId}
-              enabled={canMention && (mentionOpen || hasAgentChip)}
-              onChange={setLoadedAgents}
+              enabled={
+                canMention && (editorInteracted || mentionOpen || hasAgentChip)
+              }
+              onChange={handleAgentsChange}
             />
           )}
           {suggestingEnabled && hasQueryClient && editable && editor && (

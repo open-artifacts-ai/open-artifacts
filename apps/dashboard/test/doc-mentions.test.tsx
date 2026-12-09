@@ -341,6 +341,15 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       },
     });
     const editor = getPmView(container);
+    // Clicking into the editor prefetches live artifact agents so `@` opens
+    // with the top agent selected at index 0.
+    fireEvent.pointerDown(editor.view.dom);
+    await waitFor(() => {
+      expect(
+        container.querySelector(".oa-doc[data-agents-ready]"),
+      ).not.toBeNull();
+    });
+
     act(() => {
       editor.commands.focus("end");
       simulateTypeText(editor, "@");
@@ -362,19 +371,19 @@ describe("Grouped in-doc @-mentions & smart chips (#4142 Slice 3)", () => {
       ).not.toBeNull();
     });
 
-    // ArrowDown moves active selection from the locked initial option to the next option.
-    const selectedBefore = document.querySelector(
-      '[role="option"][aria-selected="true"]',
-    );
-    expect(selectedBefore).not.toBeNull();
-    const startIdx = Number(selectedBefore?.getAttribute("data-mention-idx"));
-    const nextOpt = document.querySelector(
-      `[data-mention-idx="${startIdx + 1}"]`,
-    );
+    // Top agent at index 0 is selected immediately; ArrowDown/ArrowUp navigate cleanly.
+    const firstOpt = document.querySelector('[data-mention-idx="0"]');
+    const secondOpt = document.querySelector('[data-mention-idx="1"]');
+    expect(firstOpt?.getAttribute("data-mention-item")).toBe("agent");
+    expect(firstOpt?.getAttribute("aria-selected")).toBe("true");
     act(() => {
       simulateKey(editor, "ArrowDown");
     });
-    expect(nextOpt?.getAttribute("aria-selected")).toBe("true");
+    expect(secondOpt?.getAttribute("aria-selected")).toBe("true");
+    act(() => {
+      simulateKey(editor, "ArrowUp");
+    });
+    expect(firstOpt?.getAttribute("aria-selected")).toBe("true");
 
     // Escape dismisses cleanly without dropping focus or deleting typed `@`.
     act(() => {

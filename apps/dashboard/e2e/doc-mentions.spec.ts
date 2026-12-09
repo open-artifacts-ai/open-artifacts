@@ -104,8 +104,10 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor).toBeVisible();
       await expect(editor).toContainText("Thursday");
 
-      // Open grouped @-mention popover.
+      // Open grouped @-mention popover (focusing the paragraph prefetches the
+      // artifact agent roster so index 0 is the top agent immediately on `@`).
       await focusEndOfFirstParagraph(page);
+      await expect(page.locator(".oa-doc[data-agents-ready]")).toBeVisible();
       await page.keyboard.type(" @");
       const menu = page.locator("[data-doc-mention-menu]");
       await expect(menu).toBeVisible();
@@ -276,11 +278,16 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor).toContainText("Thursday");
 
       await focusEndOfFirstParagraph(page);
+      await expect(page.locator(".oa-doc[data-agents-ready]")).toBeVisible();
       await page.keyboard.type(" @");
       const menu = page.locator("[data-doc-mention-menu][data-mobile]");
       await expect(menu).toBeVisible();
       await expect(menu.locator('[data-mention-group="agents"]')).toBeVisible();
       await expect(menu.locator('[data-mention-group="dates"]')).toBeVisible();
+      await expect(menu.locator('[data-mention-idx="0"]')).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
 
       // Verify 40px+ touch targets and zero viewport clipping on 390px.
       const firstItem = menu.locator('[data-mention-item="agent"]').first();
