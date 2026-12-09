@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.399.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.1...v0.399.0) (2026-12-09)
+
+
+### Features
+
+* **setup:** preserve OAUTH_STORE across oa:setup --upgrade ([#1008](https://github.com/open-artifacts-ai/open-artifacts/issues/1008)) ([#4209](https://github.com/open-artifacts-ai/open-artifacts/issues/4209)) ([7586e50](https://github.com/open-artifacts-ai/open-artifacts/commit/7586e5036be72f01bcaf671b7919bf2df132f65f))
+
 ## [0.398.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.0...v0.398.1) (2026-12-09)
 
 
