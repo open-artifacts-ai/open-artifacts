@@ -5,11 +5,11 @@ import {
   type ArtifactToShell,
   ASK_SLOT_WHEEL_MAX,
   ASK_SLOTS_MAX,
+  type BridgeInlineEditPatch,
   type Capabilities,
   DataChangeSchema,
   DataDocSchema,
   type ErrorCode,
-  type InlineEditPatch,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
@@ -94,11 +94,13 @@ export interface BridgeOptions {
   /** Whether direct in-place inline editing (`artifacts.inline_edit`) is allowed on this view. */
   inlineEditEnabled?: () => boolean;
   /** Surgical leaf-text patches emitted from the sandboxed content frame (#4143). */
-  onInlineEditPatch?: (patches: InlineEditPatch[]) => void;
+  onInlineEditPatch?: (patches: BridgeInlineEditPatch[]) => void;
   /** Inline edit activation/teardown confirmation from the frame (#4143). */
   onInlineEditState?: (active: boolean, editableCount: number) => void;
   /** Inline edit flush acknowledgement from the frame (#4143). */
-  onInlineEditFlushed?: (requestId: string) => void;
+  onInlineEditFlushed?: (requestId: string, hasError?: boolean) => void;
+  /** Frame-side inline edit validation error (e.g. text > 32,768 chars) (#4143). */
+  onInlineEditError?: (code: string, message: string) => void;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -908,7 +910,11 @@ export function createBridge(opts: BridgeOptions) {
           opts.onInlineEditState?.(m.active, m.editableCount);
         break;
       case "inlineEdit.flushed":
-        if (isInlineEditable()) opts.onInlineEditFlushed?.(m.requestId);
+        if (isInlineEditable())
+          opts.onInlineEditFlushed?.(m.requestId, m.hasError);
+        break;
+      case "inlineEdit.error":
+        if (isInlineEditable()) opts.onInlineEditError?.(m.code, m.message);
         break;
     }
   };

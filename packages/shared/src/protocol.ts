@@ -222,6 +222,13 @@ const nonce = z.string().max(64).optional();
 export const CommentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const COMMENT_THREADS_MAX = 500;
 
+/** #4143: frame-to-shell inline-edit patch with an optional unique leaf/cell discriminator for host coalescing. */
+export const BridgeInlineEditPatchSchema = z.strictObject({
+  ...InlineEditPatchSchema.shape,
+  leafId: z.string().min(1).max(INLINE_EDIT_LIMITS.maxPathChars).optional(),
+});
+export type BridgeInlineEditPatch = z.infer<typeof BridgeInlineEditPatchSchema>;
+
 export const ArtifactToShellSchema = z.union([
   z.strictObject({
     oa: z.literal(1),
@@ -480,7 +487,7 @@ export const ArtifactToShellSchema = z.union([
     nonce,
     type: z.literal("inlineEdit.patch"),
     patches: z
-      .array(InlineEditPatchSchema)
+      .array(BridgeInlineEditPatchSchema)
       .min(1)
       .max(INLINE_EDIT_LIMITS.maxPatches),
   }),
@@ -498,6 +505,15 @@ export const ArtifactToShellSchema = z.union([
     nonce,
     type: z.literal("inlineEdit.flushed"),
     requestId: z.string().min(1).max(64),
+    hasError: z.boolean().optional(),
+  }),
+  /** #4143: frame-side validation error (e.g. text > 32,768 chars) so oversized edits are never silently dropped. */
+  z.strictObject({
+    oa: z.literal(1),
+    nonce,
+    type: z.literal("inlineEdit.error"),
+    code: z.enum(["text_too_long"]),
+    message: z.string().min(1).max(300),
   }),
 ]);
 export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;

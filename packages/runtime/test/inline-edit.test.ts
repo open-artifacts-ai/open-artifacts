@@ -23,27 +23,37 @@ let parent: { postMessage: ReturnType<typeof vi.fn> };
 let ctl: AbortController;
 const realParent = window.parent;
 
+const APP_ORIGIN = "https://app.example.com";
+
 const inlineMsgs = (): ArtifactToShell[] =>
   parent.postMessage.mock.calls
     .map((c) => c[0] as ArtifactToShell)
     .filter((m) => m.type.startsWith("inlineEdit."));
 
-const fromShell = (data: unknown, source: unknown = parent) =>
+const fromShell = (
+  data: unknown,
+  source: unknown = parent,
+  origin: string = APP_ORIGIN,
+) =>
   window.dispatchEvent(
-    new MessageEvent("message", { data, source: source as Window }),
+    new MessageEvent("message", { data, source: source as Window, origin }),
   );
 
-const sendShell = async (data: object) => {
-  fromShell({ oa: 1, ...data });
+const sendShell = async (data: object, origin: string = APP_ORIGIN) => {
+  fromShell({ oa: 1, ...data }, parent, origin);
   await flushMicrotasks();
 };
 
-async function bootRuntime(kind: "html" | "markdown" = "html") {
+async function bootRuntime(
+  kind: "html" | "markdown" = "html",
+  appOrigin: string | null = APP_ORIGIN,
+) {
   document.head.innerHTML =
     kind === "markdown" ? '<meta name="oa-format" content="markdown">' : "";
   createRuntime({
     loadSchemas: () => Promise.resolve(schemas),
     signal: ctl.signal,
+    ...(appOrigin !== null ? { appOrigin } : {}),
   });
   await flushMicrotasks();
   await sendShell({
@@ -275,14 +285,18 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     if (patchMsg && patchMsg.type === "inlineEdit.patch") {
       expect(patchMsg.patches).toEqual([
         {
+          leafId: expect.any(String),
           locator: { kind: "oa_id", oaId: "title-1" },
           beforeText: "Q4 Snapshot",
           afterText: "Q4 Final Snapshot",
         },
       ]);
-      expect(InlineEditPatchSchema.safeParse(patchMsg.patches[0]).success).toBe(
-        true,
-      );
+      const firstPatch = patchMsg.patches[0];
+      expect(firstPatch).toBeDefined();
+      if (firstPatch) {
+        const { leafId: _leafId, ...wirePatch } = firstPatch;
+        expect(InlineEditPatchSchema.safeParse(wirePatch).success).toBe(true);
+      }
     }
     const flushedMsg = inlineMsgs().find(
       (m) => m.type === "inlineEdit.flushed",
@@ -368,11 +382,207 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     if (patchMsg && patchMsg.type === "inlineEdit.patch") {
       expect(patchMsg.patches).toEqual([
         {
+          leafId: expect.any(String),
           locator: { kind: "markdown_block", line: 7, blockKind: "paragraph" },
           beforeText: "Initial summary",
           afterText: "Updated summary",
         },
       ]);
     }
+  });
+
+  it("ignores inlineEdit commands from untrusted event.origin even when source === window.parent", async () => {
+    document.body.innerHTML = `<h1>Protected Title</h1>`;
+    await bootRuntime("html", APP_ORIGIN);
+
+    // Untrusted embedding parent origin (e.g. EMBED_ORIGINS partner), empty origin, and opaque null.
+    for (const badOrigin of [
+      "https://evil-embedder.example.com",
+      "",
+      "null",
+      "http://app.example.com",
+    ]) {
+      await sendShell({ type: "inlineEdit.mode", active: true }, badOrigin);
+      await sendShell(
+        { type: "inlineEdit.flush", requestId: "forged-flush" },
+        badOrigin,
+      );
+    }
+
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(document.querySelector("[data-oa-inline-leaf]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+
+    // Trusted app origin activates edit mode cleanly.
+    await sendShell({ type: "inlineEdit.mode", active: true }, APP_ORIGIN);
+    expect(document.querySelector("h1")?.hasAttribute("contenteditable")).toBe(
+      true,
+    );
+    expect(
+      inlineMsgs().some(
+        (m) => m.type === "inlineEdit.state" && m.active === true,
+      ),
+    ).toBe(true);
+  });
+
+  it("fails closed when no trusted appOrigin is configured", async () => {
+    document.body.innerHTML = `<h1>No Origin</h1>`;
+    await bootRuntime("html", null);
+
+    await sendShell({ type: "inlineEdit.mode", active: true }, APP_ORIGIN);
+    await sendShell({ type: "inlineEdit.mode", active: true }, "");
+    expect(document.querySelector("[contenteditable]")).toBeNull();
+    expect(inlineMsgs()).toEqual([]);
+  });
+
+  it("assigns distinct leafIds to distinct Markdown table cells on the same row", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Red</td>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Blue</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const cells = Array.from(document.querySelectorAll("td"));
+    expect(cells).toHaveLength(2);
+    const redCell = cells[0] as HTMLElement;
+    const blueCell = cells[1] as HTMLElement;
+
+    redCell.textContent = "Pink";
+    redCell.dispatchEvent(new Event("input", { bubbles: true }));
+    blueCell.textContent = "Navy";
+    blueCell.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    expect(parseArtifactMessage(patchMsg)).not.toBeNull();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toHaveLength(2);
+      expect(patchMsg.patches[0]?.beforeText).toBe("Red");
+      expect(patchMsg.patches[0]?.afterText).toBe("Pink");
+      expect(patchMsg.patches[1]?.beforeText).toBe("Blue");
+      expect(patchMsg.patches[1]?.afterText).toBe("Navy");
+      expect(patchMsg.patches[0]?.leafId).toBeTruthy();
+      expect(patchMsg.patches[1]?.leafId).toBeTruthy();
+      expect(patchMsg.patches[0]?.leafId).not.toBe(patchMsg.patches[1]?.leafId);
+    }
+  });
+
+  it("rejects oversized (>32,768 chars) edits with inlineEdit.error without clearing dirty state or advancing lastSentText", async () => {
+    document.body.innerHTML = `<p data-oa-id="body-p">Original</p>`;
+    await bootRuntime("html");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+    p.textContent = "x".repeat(32_769);
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Must NOT emit an oversized inlineEdit.patch that would be silently dropped.
+    expect(inlineMsgs().filter((m) => m.type === "inlineEdit.patch")).toEqual(
+      [],
+    );
+    const errMsg = inlineMsgs().find((m) => m.type === "inlineEdit.error");
+    expect(errMsg).toBeDefined();
+    expect(parseArtifactMessage(errMsg)).not.toBeNull();
+    expect(errMsg).toMatchObject({
+      oa: 1,
+      type: "inlineEdit.error",
+      code: "text_too_long",
+    });
+
+    // Flushing while still oversized keeps dirty state and reports hasError: true.
+    await sendShell({ type: "inlineEdit.flush", requestId: "fl-over" });
+    const flushedOver = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed" && m.requestId === "fl-over",
+    );
+    expect(flushedOver).toMatchObject({
+      type: "inlineEdit.flushed",
+      requestId: "fl-over",
+      hasError: true,
+    });
+
+    // Shortening back within the limit emits a valid patch anchored to "Original".
+    p.textContent = "Shortened replacement";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendShell({ type: "inlineEdit.flush", requestId: "fl-ok" });
+
+    const patchMsg = inlineMsgs().find((m) => m.type === "inlineEdit.patch");
+    expect(patchMsg).toBeDefined();
+    if (patchMsg && patchMsg.type === "inlineEdit.patch") {
+      expect(patchMsg.patches).toEqual([
+        {
+          leafId: expect.any(String),
+          locator: { kind: "oa_id", oaId: "body-p" },
+          beforeText: "Original",
+          afterText: "Shortened replacement",
+        },
+      ]);
+    }
+    const flushedOk = inlineMsgs().find(
+      (m) => m.type === "inlineEdit.flushed" && m.requestId === "fl-ok",
+    );
+    expect(flushedOk).toEqual({
+      oa: 1,
+      type: "inlineEdit.flushed",
+      requestId: "fl-ok",
+    });
+  });
+
+  it("supports editing a Markdown leaf to empty text and back to non-empty text cleanly (Hello -> '' -> Replacement)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <p data-oa-md-line="3" data-oa-md-kind="paragraph">Hello</p>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const p = document.querySelector("p") as HTMLElement;
+
+    // Step 1: Hello -> ""
+    p.textContent = "";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    // Step 2: "" -> "Replacement"
+    p.textContent = "Replacement";
+    p.dispatchEvent(new Event("input", { bubbles: true }));
+    vi.advanceTimersByTime(250);
+    await flushMicrotasks();
+
+    const patchMsgs = inlineMsgs().filter(
+      (m): m is Extract<ArtifactToShell, { type: "inlineEdit.patch" }> =>
+        m.type === "inlineEdit.patch",
+    );
+    expect(patchMsgs).toHaveLength(2);
+    expect(patchMsgs[0]?.patches).toEqual([
+      {
+        leafId: expect.any(String),
+        locator: { kind: "markdown_block", line: 3, blockKind: "paragraph" },
+        beforeText: "Hello",
+        afterText: "",
+      },
+    ]);
+    expect(patchMsgs[1]?.patches).toEqual([
+      {
+        leafId: patchMsgs[0]?.patches[0]?.leafId,
+        locator: { kind: "markdown_block", line: 3, blockKind: "paragraph" },
+        beforeText: "",
+        afterText: "Replacement",
+      },
+    ]);
   });
 });

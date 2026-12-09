@@ -2,6 +2,7 @@
 // bridge security, silent auto-save coalescing, error/409 conflict banners, and Done flush.
 import {
   type ArtifactSummary,
+  type BridgeInlineEditPatch,
   INLINE_EDIT_FLAG,
   type InlineEditPatch,
   PROTOCOL_INLINE_EDIT,
@@ -85,6 +86,7 @@ describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", (
     const onPatch = vi.fn();
     const onState = vi.fn();
     const onFlushed = vi.fn();
+    const onError = vi.fn();
     const b = createBridge({
       iframe,
       url: "https://content.example.com/c/tok/a1/v1/index.html",
@@ -96,6 +98,7 @@ describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", (
       onInlineEditPatch: onPatch,
       onInlineEditState: onState,
       onInlineEditFlushed: onFlushed,
+      onInlineEditError: onError,
       onPdfText: () => {},
       onThumb: () => {},
     });
@@ -193,6 +196,20 @@ describe("bridge two-origin security for inlineEdit messages (#4143 Slice 2)", (
     });
     expect(onPatch).toHaveBeenCalledTimes(1);
     expect(onPatch).toHaveBeenCalledWith([validPatch]);
+
+    // Frame-side validation error (e.g. text_too_long) passes with valid nonce + opaque origin.
+    postFromFrame(contentWindow, {
+      oa: 1,
+      nonce,
+      type: "inlineEdit.error",
+      code: "text_too_long",
+      message: "Edited text exceeds the 32,768-character limit.",
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(
+      "text_too_long",
+      "Edited text exceeds the 32,768-character limit.",
+    );
 
     b.dispose();
     iframe.remove();
@@ -535,5 +552,354 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
     expect(requests.at(-1)?.patches[0]?.afterText).toBe("Q4 Done");
     expect(setInlineEditMode).toHaveBeenCalledWith(false);
     expect(apiRef.active).toBe(false);
+  });
+
+  it("never coalesces distinct Markdown table cells on the same row (Red -> Pink and Blue -> Navy)", () => {
+    const rowLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+      blockKind: "table_cell" as const,
+    };
+
+    // Case 1: With unique leafId discriminator from runtime (including chaining Red -> Blue and Blue -> Navy).
+    const withLeafIds = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(withLeafIds, [
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Pink",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    expect(Array.from(withLeafIds.values())).toEqual([
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Pink",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+    // Subsequent edit to cell 0 still coalesces cleanly with cell 0 only.
+    coalesceInlinePatches(withLeafIds, [
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Pink",
+        afterText: "Crimson",
+      },
+    ]);
+    expect(Array.from(withLeafIds.values())).toEqual([
+      {
+        leafId: "leaf-0",
+        locator: rowLoc,
+        beforeText: "Red",
+        afterText: "Crimson",
+      },
+      {
+        leafId: "leaf-1",
+        locator: rowLoc,
+        beforeText: "Blue",
+        afterText: "Navy",
+      },
+    ]);
+
+    // Case 2: Even without leafId, Red -> Pink and Blue -> Navy on the same row stay two distinct patches.
+    const withoutLeafIds = new Map<string, BridgeInlineEditPatch>();
+    coalesceInlinePatches(withoutLeafIds, [
+      { locator: rowLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    const patches = Array.from(withoutLeafIds.values());
+    expect(patches).toEqual([
+      { locator: rowLoc, beforeText: "Red", afterText: "Pink" },
+      { locator: rowLoc, beforeText: "Blue", afterText: "Navy" },
+    ]);
+    expect(
+      patches.some((p) => p.beforeText === "Red" && p.afterText === "Navy"),
+    ).toBe(false);
+  });
+
+  it("preserves pending edits and shows the conflict banner when a remote version arrives during debounce", async () => {
+    const requests: Array<{
+      editSessionId: string;
+      expectedVersion: number;
+      patches: InlineEditPatch[];
+    }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: body.expectedVersion + 1,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "b".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn(() => true),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness({
+      currentVersion,
+      viewingLatest,
+    }: {
+      currentVersion: number;
+      viewingLatest: boolean;
+    }) {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion,
+        eligible: true,
+        viewingLatest,
+        getBridge: () => fakeBridge,
+        debounceMs: 1_000,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    const { rerender } = render(
+      <Harness currentVersion={2} viewingLatest={true} />,
+    );
+
+    act(() => apiRef.enter());
+    expect(apiRef.active).toBe(true);
+
+    // User types a local edit; autosave debounce (1s) has not fired yet.
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Draft",
+          afterText: "My local edit",
+        },
+      ]);
+    });
+
+    // Live remote publish advances currentVersion 2 -> 3 during debounce!
+    rerender(<Harness currentVersion={3} viewingLatest={false} />);
+
+    // Edit mode MUST stay open and surface the Version Conflict recovery banner!
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
+    const conflictEl = document.querySelector("[data-inline-edit-conflict]");
+    expect(conflictEl).not.toBeNull();
+    expect(conflictEl?.textContent).toContain(
+      "Version v3 was published while you were editing. Your local edits are safe.",
+    );
+    expect(requests).toHaveLength(0);
+
+    // Clicking "Keep my edits (v4)" submits the preserved pending edit against expectedVersion=3!
+    const keepBtn = document.querySelector(
+      "[data-inline-edit-keep]",
+    ) as HTMLButtonElement;
+    expect(keepBtn.textContent).toContain("Keep my edits (v4)");
+    fireEvent.click(keepBtn);
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.expectedVersion).toBe(3);
+    expect(requests[0]?.patches).toEqual([
+      {
+        locator: { kind: "oa_id", oaId: "title-1" },
+        beforeText: "Draft",
+        afterText: "My local edit",
+      },
+    ]);
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-conflict]")).toBeNull(),
+    );
+  });
+
+  it("keeps edit mode open and shows error banner when Done flush acknowledgement times out", async () => {
+    const requests: Array<{ patches: InlineEditPatch[] }> = [];
+    server.use(
+      http.post(`*${R.inlineEdit(LANDING.id)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          editSessionId: string;
+          expectedVersion: number;
+          patches: InlineEditPatch[];
+        };
+        requests.push(body);
+        return HttpResponse.json({
+          id: LANDING.id,
+          version: body.expectedVersion + 1,
+          previousVersion: body.expectedVersion,
+          coalesced: false,
+          editSessionId: body.editSessionId,
+          contentHash: "c".repeat(64),
+          appliedPatches: body.patches.length,
+          url: `/a/${LANDING.id}`,
+        });
+      }),
+    );
+
+    const setInlineEditMode = vi.fn();
+    const flushInlineEdit = vi.fn(() => true);
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit,
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 25,
+        flushAckTimeoutMs: 20,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // Click Done, but frame NEVER sends inlineEdit.flushed -> flush times out.
+    await act(async () => {
+      await apiRef.done();
+    });
+
+    expect(flushInlineEdit).toHaveBeenCalledTimes(1);
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
+    const errEl = document.querySelector("[data-inline-edit-error]");
+    expect(errEl).not.toBeNull();
+    expect(errEl?.textContent).toContain(
+      "Couldn't save your last edit. Keep typing or retry.",
+    );
+
+    // Late patch arriving after timeout is NOT dropped and saves cleanly!
+    act(() => {
+      apiRef.onFramePatches([
+        {
+          leafId: "leaf-0",
+          locator: { kind: "oa_id", oaId: "title-1" },
+          beforeText: "Before",
+          afterText: "Late arrival",
+        },
+      ]);
+    });
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.patches[0]?.afterText).toBe("Late arrival");
+    await waitFor(() =>
+      expect(document.querySelector("[data-inline-edit-error]")).toBeNull(),
+    );
+  });
+
+  it("surfaces frame-side oversized (>32,768 char) inlineEdit.error cleanly and blocks Done exit", async () => {
+    const setInlineEditMode = vi.fn();
+    let lastReqId: string | null = null;
+    const fakeBridge = {
+      setInlineEditMode,
+      flushInlineEdit: vi.fn((reqId: string) => {
+        lastReqId = reqId;
+        return true;
+      }),
+    } as unknown as ReturnType<typeof createBridge>;
+
+    let apiRef!: ReturnType<typeof useInlineEdit>;
+    function Harness() {
+      const ie = useInlineEdit({
+        artifactId: LANDING.id,
+        version: 2,
+        currentVersion: 2,
+        eligible: true,
+        getBridge: () => fakeBridge,
+        debounceMs: 25,
+      });
+      apiRef = ie;
+      return (
+        <InlineEditBanner
+          active={ie.active}
+          flushing={ie.flushing}
+          error={ie.error}
+          onAskAgent={() => {}}
+          onDone={() => void ie.done()}
+          onRetry={() => void ie.retry()}
+          onKeepMine={() => void ie.keepMine()}
+          onReloadLatest={ie.reloadLatest}
+        />
+      );
+    }
+
+    render(<Harness />);
+    act(() => apiRef.enter());
+
+    // Frame reports text_too_long instead of silently dropping >32,768 chars.
+    act(() => {
+      apiRef.onFrameError(
+        "text_too_long",
+        "Edited text exceeds the 32,768-character limit. Shorten it to save.",
+      );
+    });
+
+    const errEl = document.querySelector("[data-inline-edit-error]");
+    expect(errEl).not.toBeNull();
+    expect(errEl?.textContent).toContain("32,768-character limit");
+
+    // Clicking Done while frame still reports hasError keeps edit mode open.
+    await act(async () => {
+      const p = apiRef.done();
+      await Promise.resolve();
+      if (lastReqId) apiRef.onFrameFlushed(lastReqId, true);
+      await p;
+    });
+    expect(apiRef.active).toBe(true);
+    expect(setInlineEditMode).not.toHaveBeenCalledWith(false);
   });
 });

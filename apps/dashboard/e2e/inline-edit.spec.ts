@@ -102,7 +102,7 @@ export const flag = "artifacts.inline_edit";
 \`\`\`
 `;
 
-function renderMarkdownShellHtml(): string {
+function renderMarkdownShellHtml(appOrigin: string): string {
   const entry = RENDER_MANIFEST["src/index.ts"];
   const css = (entry?.css ?? [])
     .map((f) => `<link rel="stylesheet" href="/_oa/${f}">`)
@@ -113,7 +113,7 @@ function renderMarkdownShellHtml(): string {
 <meta name="oa-entry" content="README.md">
 <meta name="oa-format" content="markdown">
 <meta name="oa-language" content="">
-<script src="/_oa/runtime.js"></script>
+<script src="/_oa/runtime.js" data-oa-app-origin="${appOrigin}"></script>
 ${css}<script type="module" src="/_oa/${entry?.file ?? ""}"></script>
 </head><body></body></html>`;
 }
@@ -157,6 +157,12 @@ async function wireContentAndInlineEditApi(
   kind: "html" | "markdown",
   artifactId: string,
 ): Promise<InlineEditApiMock> {
+  const baseUrl = test.info().project.use.baseURL ?? "http://localhost:5199";
+  const appOrigin = new URL(baseUrl).origin;
+  const htmlDoc = SAMPLE_HTML.replace(
+    '<script src="/_oa/runtime.js"></script>',
+    `<script src="/_oa/runtime.js" data-oa-app-origin="${appOrigin}"></script>`,
+  );
   await page.context().route("https://content.example.com/**", async (r) => {
     const u = new URL(r.request().url());
     if (u.pathname.startsWith("/_oa/")) {
@@ -184,7 +190,7 @@ async function wireContentAndInlineEditApi(
     }
     return r.fulfill({
       contentType: "text/html; charset=utf-8",
-      body: kind === "markdown" ? renderMarkdownShellHtml() : SAMPLE_HTML,
+      body: kind === "markdown" ? renderMarkdownShellHtml(appOrigin) : htmlDoc,
     });
   });
 

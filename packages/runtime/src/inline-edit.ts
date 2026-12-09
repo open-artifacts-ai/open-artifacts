@@ -1,11 +1,12 @@
 import {
   BLOCK_ID_RE,
+  type BridgeInlineEditPatch,
   INLINE_EDIT_FORBIDDEN_TAGS,
+  INLINE_EDIT_LIMITS,
   INLINE_EDIT_MARKDOWN_BLOCK_KINDS,
   INLINE_EDIT_SAFE_TAGS,
   type InlineEditLocator,
   type InlineEditMarkdownBlockKind,
-  type InlineEditPatch,
 } from "@oa/shared";
 import { isRuntimeStampedBlockId } from "./block-ids.js";
 import type { Bridge } from "./bridge.js";
@@ -457,6 +458,7 @@ function normalizeLeafPlainText(el: HTMLElement, singleLine: boolean): string {
 
 interface LeafState {
   el: HTMLElement;
+  leafId: string;
   locator: InlineEditLocator;
   lastSentText: string;
   prevContentEditable: string | null;
@@ -471,7 +473,7 @@ export interface InlineEditRuntime {
 }
 
 export function createInlineEdit(
-  bridge: Pick<Bridge, "on" | "send">,
+  bridge: Pick<Bridge, "on" | "send" | "appOrigin">,
   format: "html" | "markdown",
   signal?: AbortSignal,
   theme?: ThemeSource,
@@ -479,6 +481,7 @@ export function createInlineEdit(
   let active = false;
   let disposed = false;
   let plaintextSupported: boolean | null = null;
+  let nextLeafId = 0;
   const leaves = new Map<HTMLElement, LeafState>();
   const protectedEls = new Set<Element>();
   const dirty = new Set<HTMLElement>();
@@ -657,29 +660,60 @@ export function createInlineEdit(
     hintEl = null;
   };
 
-  const emitDirty = () => {
+  const formatLimit = (n: number): string =>
+    String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+  const emitDirty = (): boolean => {
     clearTimeout(localTimer);
     localTimer = undefined;
-    if (dirty.size === 0) return;
-    const patches: InlineEditPatch[] = [];
-    for (const el of dirty) {
+    if (dirty.size === 0) return false;
+    const patches: BridgeInlineEditPatch[] = [];
+    let oversized = false;
+    for (const el of Array.from(dirty)) {
       const state = leaves.get(el);
-      if (!state) continue;
+      if (!state) {
+        dirty.delete(el);
+        continue;
+      }
       const afterText = normalizeLeafPlainText(el, state.singleLine);
-      if (afterText === state.lastSentText) continue;
-      // Markdown Slice 1 rejects empty beforeText; never emit invalid patches.
-      if (format === "markdown" && state.lastSentText.length === 0) continue;
+      if (afterText === state.lastSentText) {
+        dirty.delete(el);
+        continue;
+      }
+      if (
+        afterText.length > INLINE_EDIT_LIMITS.maxPatchTextChars ||
+        state.lastSentText.length > INLINE_EDIT_LIMITS.maxPatchTextChars
+      ) {
+        // Keep dirty state intact and do NOT advance lastSentText so an
+        // oversized paste/edit is never silently dropped or treated as saved.
+        oversized = true;
+        continue;
+      }
+      if (state.lastSentText === undefined || state.lastSentText === null) {
+        dirty.delete(el);
+        continue;
+      }
       patches.push({
+        leafId: state.leafId,
         locator: state.locator,
         beforeText: state.lastSentText,
         afterText,
       });
       state.lastSentText = afterText;
+      dirty.delete(el);
     }
-    dirty.clear();
     if (patches.length > 0) {
       bridge.send({ oa: 1, type: "inlineEdit.patch", patches });
     }
+    if (oversized) {
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.error",
+        code: "text_too_long",
+        message: `Edited text exceeds the ${formatLimit(INLINE_EDIT_LIMITS.maxPatchTextChars)}-character limit. Shorten it to save.`,
+      });
+    }
+    return oversized;
   };
 
   const scheduleEmit = () => {
@@ -894,6 +928,7 @@ export function createInlineEdit(
           SINGLE_LINE_HTML_TAGS.has(el.localName.toLowerCase());
         leaves.set(el, {
           el,
+          leafId: `leaf-${nextLeafId++}`,
           locator,
           lastSentText: beforeText,
           prevContentEditable,
@@ -929,24 +964,33 @@ export function createInlineEdit(
   };
 
   const flush = (requestId?: string) => {
+    let hasError = false;
     if (active) {
       if (activeEditable && leaves.has(activeEditable)) {
         dirty.add(activeEditable);
       }
-      emitDirty();
+      hasError = emitDirty();
     }
     if (requestId) {
-      bridge.send({ oa: 1, type: "inlineEdit.flushed", requestId });
+      bridge.send({
+        oa: 1,
+        type: "inlineEdit.flushed",
+        requestId,
+        ...(hasError ? { hasError: true } : {}),
+      });
     }
   };
 
-  const offBridge = bridge.on((m) => {
+  const offBridge = bridge.on((m, origin) => {
     if (disposed) return;
-    if (m.type === "inlineEdit.mode") {
-      if (m.active) activate();
-      else deactivate(true);
-    } else if (m.type === "inlineEdit.flush") {
-      flush(m.requestId);
+    if (m.type === "inlineEdit.mode" || m.type === "inlineEdit.flush") {
+      if (!bridge.appOrigin || origin !== bridge.appOrigin) return;
+      if (m.type === "inlineEdit.mode") {
+        if (m.active) activate();
+        else deactivate(true);
+      } else {
+        flush(m.requestId);
+      }
     }
   });
 

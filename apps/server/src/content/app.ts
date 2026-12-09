@@ -78,11 +78,17 @@ type ViteEntry = {
 type Oa = {
   /** The render entry (src/index.ts in /_oa/manifest.json), with its CSS. */
   render: { js: string; css: string[] } | null;
-  /** `<script src="/_oa/…">` for the runtime (packages/runtime), or null when not deployed. */
-  runtimeTag: string | null;
+  /** Runtime script filename under `/_oa/` (packages/runtime), or null when not deployed. */
+  runtimeJs: string | null;
   /** Files reachable from either manifest's entry: the only servable /_oa paths. */
   files: Set<string>;
 };
+
+function runtimeTagFor(oa: Oa, origin: string): string | null {
+  return oa.runtimeJs
+    ? `<script src="/_oa/${esc(oa.runtimeJs)}" data-oa-app-origin="${esc(origin)}"></script>`
+    : null;
+}
 const ASSET_ORIGIN = "https://assets.invalid";
 const strs = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
@@ -140,7 +146,7 @@ async function loadOa(env: Env): Promise<Oa> {
   if (!assets)
     return {
       render: null,
-      runtimeTag: null,
+      runtimeJs: null,
       files: new Set(),
     };
   const hit = oaCache.get(assets);
@@ -155,7 +161,7 @@ async function loadOa(env: Env): Promise<Oa> {
   const rt = entryOf(runtime);
   const oa: Oa = {
     render: entryOf(render),
-    runtimeTag: rt ? `<script src="/_oa/${esc(rt.js)}"></script>` : null,
+    runtimeJs: rt ? rt.js : null,
     files,
   };
   oaCache.set(assets, oa);
@@ -315,6 +321,7 @@ function renderPage(
   format: Format,
   language: string | null,
   printCss = false,
+  origin = "",
 ) {
   // An image page names the served type of its one file (the entry).
   const kind = format === "image" ? imageKind(entry) : null;
@@ -326,13 +333,14 @@ function renderPage(
   const css = r.css
     .map((f) => `<link rel="stylesheet" href="/_oa/${esc(f)}">\n`)
     .join("");
+  const runtimeTag = runtimeTagFor(oa, origin) ?? "";
   return `<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${oa.runtimeTag ?? ""}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -415,10 +423,10 @@ async function serveFile(
     // page-read-ok: signed serve checks the token and live viewer access before calling serveFile
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
-    let runtimeTag: string | null;
+    let oa: Oa;
     let printCss: boolean;
     try {
-      [{ runtimeTag }, printCss] = await Promise.all([
+      [oa, printCss] = await Promise.all([
         loadOa(c.env),
         isPrintCssEnabled(c, viewer),
       ]);
@@ -426,6 +434,7 @@ async function serveFile(
       await obj.body?.cancel().catch(() => {});
       throw err;
     }
+    const runtimeTag = runtimeTagFor(oa, appOrigin(c.env));
     const headTag = printCss
       ? `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`
       : runtimeTag;
@@ -600,7 +609,14 @@ async function serve(
       loadOa(c.env),
       isPrintCssEnabled(c, viewer),
     ]);
-    const page = renderPage(oa, data.entry, format, data.language, printCss);
+    const page = renderPage(
+      oa,
+      data.entry,
+      format,
+      data.language,
+      printCss,
+      appOrigin(c.env),
+    );
     return new Response(page ?? RENDERER_MISSING, {
       status: page ? 200 : 503,
       headers: {

@@ -617,7 +617,7 @@ function Viewer({
   const viewingLatestForInlineEdit =
     (!explicitVersion || effectiveVersion >= artifact.currentVersion) &&
     effectiveVersion >= effectiveLatest;
-  const canInlineEdit =
+  const baseCanInlineEdit =
     inlineEditOn &&
     shown &&
     !chromeless &&
@@ -628,13 +628,13 @@ function Viewer({
     !isDocEarly &&
     !slides &&
     !artifact.folderSealed &&
-    (fmt === "html" || fmt === "markdown") &&
-    viewingLatestForInlineEdit;
+    (fmt === "html" || fmt === "markdown");
   const inlineEdit = useInlineEdit({
     artifactId: artifact.id,
     version,
-    currentVersion: artifact.currentVersion,
-    eligible: canInlineEdit,
+    currentVersion: effectiveLatest,
+    eligible: baseCanInlineEdit,
+    viewingLatest: viewingLatestForInlineEdit,
     getBridge,
     onSaved: (res) => {
       setInlineSessionVer((prev) =>
@@ -646,6 +646,8 @@ function Viewer({
       inlineReloadRef.current(targetVersion);
     },
   });
+  const canInlineEdit =
+    baseCanInlineEdit && (viewingLatestForInlineEdit || inlineEdit.active);
   const inlineEditRef = useRef(inlineEdit);
   inlineEditRef.current = inlineEdit;
   const canInlineEditRef = useRef(canInlineEdit);
@@ -1352,8 +1354,10 @@ function Viewer({
         inlineEditRef.current.onFramePatches(patches),
       onInlineEditState: (a, count) =>
         inlineEditRef.current.onFrameState(a, count),
-      onInlineEditFlushed: (reqId) =>
-        inlineEditRef.current.onFrameFlushed(reqId),
+      onInlineEditFlushed: (reqId, hasError) =>
+        inlineEditRef.current.onFrameFlushed(reqId, hasError),
+      onInlineEditError: (code, msg) =>
+        inlineEditRef.current.onFrameError(code, msg),
       onHello: () => {
         onHello();
         cmtRef.current.resync();
