@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { blockIdSchema } from "./anchor.js";
+import { inferFormat, isTextContentType, isTextPath } from "./formats.js";
+import { LIMITS } from "./limits.js";
+import { isBinaryContentType } from "./sniff.js";
 
 /**
  * Surgical inline text editing contract (#4143).
@@ -503,4 +506,133 @@ export const InlineEditServerMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type InlineEditServerMessage = z.infer<
   typeof InlineEditServerMessageSchema
+>;
+
+// ------------------------------------------------------------------ Slice 4: Edit Source Escape Hatch
+
+/** Limits for raw source editing (`POST /api/v1/artifacts/:id/inline-edit/source`, #4143 Slice 4). */
+export const INLINE_EDIT_SOURCE_LIMITS = {
+  /** Max modified text files submitted in a single source save request. */
+  maxFilesPerSave: 32,
+  /** Max UTF-8 bytes for a single edited source file. */
+  maxFileBytes: 256 * 1024,
+  /** Max combined UTF-8 bytes across all files in one source save request. */
+  maxTotalBytes: 256 * 1024,
+} as const;
+
+/** Known binary file extensions that are always shown read-only in Edit Source. */
+const SOURCE_BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "tiff",
+  "tif",
+  "heic",
+  "heif",
+  "pdf",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mp3",
+  "wav",
+  "ogg",
+  "flac",
+  "aac",
+  "m4a",
+  "mp4",
+  "webm",
+  "mov",
+  "avi",
+  "mkv",
+  "wasm",
+  "zip",
+  "gz",
+  "gzip",
+  "tar",
+  "tgz",
+  "7z",
+  "rar",
+  "xz",
+  "bz2",
+  "sqlite",
+  "sqlite3",
+  "db",
+  "bin",
+  "exe",
+  "dll",
+  "so",
+  "dylib",
+  "dmg",
+  "pkg",
+]);
+
+function sourceExtOf(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
+}
+
+/**
+ * Fast metadata heuristic for whether a bundle file is potentially editable as
+ * UTF-8 text in Edit Source. Final authority is always UTF-8 byte sniffing via
+ * `sniff.ts` (`isUtf8Text` + `detectBinary`).
+ */
+export function isSourceEditableMetadata(
+  path: string,
+  contentType: string,
+): boolean {
+  const ext = sourceExtOf(path);
+  if (ext && SOURCE_BINARY_EXTENSIONS.has(ext)) return false;
+  if (isBinaryContentType(contentType)) return false;
+  if (isTextContentType(contentType)) return true;
+  if (ext === "svg") return true;
+  const fmt = inferFormat(path);
+  if (fmt === "html" || fmt === "markdown" || fmt === "code") return true;
+  return isTextPath(path);
+}
+
+/** One edited UTF-8 source file submitted to `POST /api/v1/artifacts/:id/inline-edit/source`. */
+export const InlineEditSourceFileSchema = z.strictObject({
+  path: z.string().min(1).max(LIMITS.pathMaxChars),
+  content: z.string().refine(noNul, "Source file must not contain NUL bytes"),
+});
+export type InlineEditSourceFile = z.infer<typeof InlineEditSourceFileSchema>;
+
+/** Request body for `POST /api/v1/artifacts/:id/inline-edit/source`. */
+export const InlineEditSourceInputSchema = z.strictObject({
+  editSessionId: InlineEditSessionIdSchema,
+  expectedVersion: z.number().int().min(1),
+  files: z
+    .array(InlineEditSourceFileSchema)
+    .min(1)
+    .max(INLINE_EDIT_SOURCE_LIMITS.maxFilesPerSave),
+  message: z
+    .string()
+    .trim()
+    .min(1)
+    .max(INLINE_EDIT_LIMITS.maxMessageChars)
+    .optional(),
+});
+export type InlineEditSourceInput = z.infer<typeof InlineEditSourceInputSchema>;
+
+/** Response payload for `POST /api/v1/artifacts/:id/inline-edit/source`. */
+export const InlineEditSourceResultSchema = z.object({
+  id: z.string(),
+  version: z.number().int().min(1),
+  previousVersion: z.number().int().min(1),
+  coalesced: z.boolean(),
+  editSessionId: InlineEditSessionIdSchema,
+  contentHash: z.string().min(1),
+  updatedFiles: z.array(z.string()).min(1),
+  url: z.string(),
+});
+export type InlineEditSourceResult = z.infer<
+  typeof InlineEditSourceResultSchema
 >;

@@ -465,6 +465,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: INLINE_EDIT_FLAG,
   }),
+  [`POST ${ARTS}/inline-edit/source`]: art("view", {
+    ...signedIn,
+    runtimeFlag: INLINE_EDIT_FLAG,
+  }),
   [`GET ${ARTS}/inline-edit/ws`]: art("view", {
     ...signedIn,
     runtimeFlag: INLINE_EDIT_FLAG,

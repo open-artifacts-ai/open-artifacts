@@ -2,15 +2,24 @@ import {
   bytesHead,
   checkEntry,
   contentTypeFor,
+  detectBinary,
   type Format,
   INLINE_EDIT_FLAG,
   INLINE_EDIT_LIMITS,
+  INLINE_EDIT_SOURCE_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
   type InlineEditInput,
   type InlineEditResult,
+  type InlineEditSourceInput,
+  type InlineEditSourceResult,
+  inferLanguage,
+  isSourceEditableMetadata,
+  isUtf8Text,
   LIMITS,
   type Member,
   newId,
+  normalizePath,
+  SNIFF_BYTES,
   textHead,
   viewerPath,
 } from "@oa/shared";
@@ -527,6 +536,34 @@ export function assertInlineEditEligible(
     throw new ApiError(
       "unsupported_format",
       `Inline editing is only supported for html and markdown artifacts (got ${artifactFormat}).`,
+      { format: artifactFormat },
+    );
+  }
+  return artifactFormat;
+}
+
+/** Validates that a verified artifact proof is eligible for raw Edit Source (HTML/Markdown/code, non-doc, non-slides, non-sealed). */
+export function assertInlineEditSourceEligible(
+  proof: PageProof<"view">,
+): "html" | "markdown" | "code" {
+  const a = proof.artifact;
+  if (proof.sealed) {
+    throw new ApiError(
+      "forbidden",
+      "Inline editing is not supported on memory pages.",
+    );
+  }
+  const artifactFormat = apiFormat(a.format, a.doc, a.slides);
+  if (
+    a.doc === 1 ||
+    a.slides === 1 ||
+    (artifactFormat !== "html" &&
+      artifactFormat !== "markdown" &&
+      artifactFormat !== "code")
+  ) {
+    throw new ApiError(
+      "unsupported_format",
+      `Source editing is only supported for html, markdown, and code artifacts (got ${artifactFormat}).`,
       { format: artifactFormat },
     );
   }
@@ -1110,6 +1147,576 @@ export async function applyInlineEdit(
     editSessionId: input.editSessionId,
     contentHash,
     appliedPatches: outcome.appliedPatches,
+    url: appOrigin(env) + viewerPath(id),
+  };
+}
+
+/**
+ * Applies raw UTF-8 source edits to one or more existing text files in an
+ * HTML (single or multi-file bundle), Markdown, or `code` artifact (#4143 Slice 4).
+ *
+ * Security & correctness guarantees:
+ * - Only updates paths already present in the current version manifest.
+ * - Rejects binary/non-UTF-8 existing assets and binary/non-UTF-8 new content
+ *   via `sniff.ts` (`isUtf8Text`, `detectBinary`, `checkEntry`).
+ * - Reuses session-coalesced versioning (`edit_session_id`), signed-version
+ *   immutability (#4005), deferred R2 GC, and `expectedVersion` 409 conflict checks.
+ * - Quiet by default: re-indexes search and broadcasts viewer version frame,
+ *   with zero unsolicited `oa-bus` pings.
+ */
+export async function applyInlineEditSource(
+  env: Env,
+  proof: PageProof<"view">,
+  user: Member,
+  input: InlineEditSourceInput,
+  ctx?: Ctx,
+): Promise<InlineEditSourceResult> {
+  const id = pageOf(proof, "view");
+  const a = proof.artifact;
+
+  assertInlineEditSourceEligible(proof);
+
+  // Normalize paths, reject duplicates, and bound total UTF-8 size before touching D1/R2.
+  const seenPaths = new Set<string>();
+  const normalizedFiles: Array<{
+    path: string;
+    content: string;
+    bytes: Uint8Array;
+  }> = [];
+  let totalEditBytes = 0;
+
+  for (const file of input.files) {
+    const norm = normalizePath(file.path);
+    if (!norm.ok) {
+      throw new ApiError(
+        "bad_request",
+        `Invalid file path "${file.path}": ${norm.error}`,
+        { path: file.path, reason: norm.error },
+      );
+    }
+    if (seenPaths.has(norm.path)) {
+      throw new ApiError(
+        "bad_request",
+        `Duplicate file path "${norm.path}" in source edit request.`,
+        { path: norm.path, reason: "duplicate_path" },
+      );
+    }
+    seenPaths.add(norm.path);
+
+    if (!isWellFormed(file.content)) {
+      throw new ApiError(
+        "binary_entry",
+        `"${norm.path}" contains invalid UTF-8 sequences and cannot be saved as text.`,
+        { path: norm.path, reason: "not_text" },
+      );
+    }
+    const bytes = utf8Encoder.encode(file.content);
+    if (bytes.byteLength > INLINE_EDIT_SOURCE_LIMITS.maxFileBytes) {
+      throw new ApiError(
+        "too_large",
+        `"${norm.path}" exceeds the ${INLINE_EDIT_SOURCE_LIMITS.maxFileBytes}-byte source edit limit.`,
+        { path: norm.path, reason: "too_large" },
+      );
+    }
+    totalEditBytes += bytes.byteLength;
+    if (totalEditBytes > INLINE_EDIT_SOURCE_LIMITS.maxTotalBytes) {
+      throw new ApiError(
+        "too_large",
+        `Source edit payload exceeds the ${INLINE_EDIT_SOURCE_LIMITS.maxTotalBytes}-byte limit.`,
+        { path: "files", reason: "too_large" },
+      );
+    }
+
+    const sniff = bytesHead(bytes);
+    const binKind = detectBinary(sniff.head);
+    if (binKind) {
+      throw new ApiError(
+        "binary_entry",
+        `"${norm.path}" is ${binKind}, not text, and cannot be saved in Edit Source.`,
+        { path: norm.path, reason: "binary" },
+      );
+    }
+    if (!isUtf8Text(bytes, false)) {
+      throw new ApiError(
+        "binary_entry",
+        `"${norm.path}" is not valid UTF-8 text and cannot be saved in Edit Source.`,
+        { path: norm.path, reason: "not_text" },
+      );
+    }
+    normalizedFiles.push({ path: norm.path, content: file.content, bytes });
+  }
+
+  const expected = input.expectedVersion;
+  if (expected !== a.currentVersion) {
+    throw versionConflict(a.currentVersion, expected);
+  }
+
+  const db = env.DB;
+  const cur = await db
+    .prepare(
+      `select v.entry, v.manifest, v.language, v.slides, v.format,
+              v.created_by, v.agent_name, v.agent_via, v.agent_identity,
+              v.edit_session_id,
+              exists (
+                select 1 from signature_requests sr
+                where sr.artifact_id = v.artifact_id and sr.version = v.version
+              ) as has_signature_request
+       from versions v
+       where v.artifact_id = ?1 and v.version = ?2`,
+    )
+    .bind(id, expected)
+    .first<CurrentVersionRow>();
+  if (!cur) throw notFound();
+
+  const versionFormat: Format =
+    cur.slides === 1 ? "slides" : (cur.format ?? (a.format as Format));
+  if (
+    versionFormat !== "html" &&
+    versionFormat !== "markdown" &&
+    versionFormat !== "code"
+  ) {
+    throw new ApiError(
+      "unsupported_format",
+      `Source editing is only supported for html, markdown, and code artifacts (got ${versionFormat}).`,
+      { format: versionFormat },
+    );
+  }
+
+  const entries = JSON.parse(cur.manifest) as ManifestEntry[];
+  const byPath = new Map(entries.map((m) => [m.path, m]));
+
+  // Verify every targeted file exists in the current bundle and is UTF-8 text (never binary).
+  const staged = new Map<
+    string,
+    {
+      existing: ManifestEntry;
+      content: string;
+      bytes: Uint8Array;
+      contentType: string;
+      digest: string;
+      newKey: string;
+    }
+  >();
+
+  for (const file of normalizedFiles) {
+    const existing = byPath.get(file.path);
+    if (!existing) {
+      throw new ApiError(
+        "bad_request",
+        `File "${file.path}" does not exist in the current artifact bundle.`,
+        { path: file.path, reason: "file_not_found" },
+      );
+    }
+    if (!isSourceEditableMetadata(existing.path, existing.contentType)) {
+      throw new ApiError(
+        "binary_entry",
+        `"${existing.path}" is a binary asset and cannot be edited as text.`,
+        { path: existing.path, reason: "binary" },
+      );
+    }
+    if (existing.size > EDIT_MAX_BYTES) {
+      throw new ApiError(
+        "too_large",
+        `"${existing.path}" exceeds the ${EDIT_MAX_BYTES}-byte source edit limit.`,
+        { path: existing.path, reason: "too_large" },
+      );
+    }
+
+    // Authoritative sniff on the existing R2 bytes so binary files with text extensions stay locked.
+    const existingObj = await env.FILES.get(existing.key, {
+      range: { offset: 0, length: SNIFF_BYTES },
+    });
+    if (!existingObj) {
+      throw new ApiError(
+        "internal",
+        `File "${existing.path}" is missing from storage.`,
+      );
+    }
+    const existingHead = new Uint8Array(await existingObj.arrayBuffer());
+    const existingTruncated = existing.size > existingHead.byteLength;
+    if (
+      detectBinary(existingHead) !== null ||
+      !isUtf8Text(existingHead, existingTruncated)
+    ) {
+      throw new ApiError(
+        "binary_entry",
+        `"${existing.path}" contains binary or non-UTF-8 bytes and cannot be edited as text.`,
+        { path: existing.path, reason: "not_text" },
+      );
+    }
+
+    if (existing.path === cur.entry) {
+      const sniff = bytesHead(file.bytes);
+      const refusal = checkEntry(
+        cur.entry,
+        versionFormat,
+        sniff.head,
+        sniff.truncated,
+      );
+      if (refusal) {
+        throw new ApiError("binary_entry", refusal.message, {
+          path: cur.entry,
+          reason: refusal.reason,
+        });
+      }
+    }
+
+    const digest = await sha256Hex(file.bytes);
+    const contentType = existing.contentType || contentTypeFor(existing.path);
+    staged.set(existing.path, {
+      existing,
+      content: file.content,
+      bytes: file.bytes,
+      contentType,
+      digest,
+      newKey: `files/${id}/${newId()}`,
+    });
+  }
+
+  let totalBundleBytes = 0;
+  for (const m of entries) {
+    const upd = staged.get(m.path);
+    totalBundleBytes += upd ? upd.bytes.byteLength : m.size;
+  }
+  if (totalBundleBytes > LIMITS.publishBytes) {
+    throw new ApiError(
+      "too_large",
+      `Bundle exceeds the ${LIMITS.publishBytes}-byte publish limit.`,
+      { path: "files", reason: "too_large" },
+    );
+  }
+
+  const canCoalesce =
+    cur.edit_session_id === input.editSessionId &&
+    cur.created_by === user.id &&
+    cur.agent_name === null &&
+    cur.agent_via === null &&
+    cur.agent_identity === null &&
+    cur.slides === 0 &&
+    cur.has_signature_request === 0;
+
+  if (!canCoalesce) {
+    await requireFreeStorage(env, 1);
+  }
+
+  const newKeys: string[] = [];
+  try {
+    for (const item of staged.values()) {
+      await putIdempotent(env.FILES, item.newKey, item.content, {
+        httpMetadata: { contentType: item.contentType },
+      });
+      newKeys.push(item.newKey);
+    }
+  } catch (e) {
+    if (newKeys.length > 0) {
+      await env.FILES.delete(newKeys).catch((err) =>
+        logError("inline_edit_source_orphan_delete_failed", err),
+      );
+    }
+    throw e;
+  }
+
+  const cleanupNewKeys = async () => {
+    if (newKeys.length === 0) return;
+    await env.FILES.delete(newKeys).catch((e) =>
+      logError("inline_edit_source_orphan_delete_failed", e),
+    );
+  };
+
+  const now = Date.now();
+  const enqueueUncertainNewKeys = async () => {
+    for (const key of newKeys) {
+      await db
+        .prepare(
+          `insert or ignore into inline_edit_superseded_keys (
+             r2_key, artifact_id, superseded_at
+           ) values (?1, ?2, ?3)`,
+        )
+        .bind(key, id, now)
+        .run()
+        .catch((e) =>
+          logError("inline_edit_source_uncertain_key_enqueue_failed", e),
+        );
+    }
+  };
+
+  const newManifestEntries: ManifestEntry[] = entries.map((m) => {
+    const upd = staged.get(m.path);
+    if (!upd) return m;
+    return {
+      path: m.path,
+      key: upd.newKey,
+      size: upd.bytes.byteLength,
+      contentType: upd.contentType,
+      digest: upd.digest,
+    };
+  });
+  const newManifestJson = JSON.stringify(newManifestEntries);
+  const entryStaged = staged.get(cur.entry);
+  const contentHash =
+    entryStaged?.digest ??
+    (await sha256Hex(utf8Encoder.encode(newManifestJson)));
+  const updatedFiles = normalizedFiles.map((f) => f.path);
+  const message = input.message ?? null;
+  const language =
+    cur.language ??
+    (versionFormat === "code" ? inferLanguage(cur.entry) : null);
+
+  // Path A: Atomic session-coalesced update of the active human session version.
+  if (canCoalesce) {
+    const coalesceStmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `update versions
+           set manifest = ?1,
+               text_indexed = 0,
+               index_failed = 0,
+               created_at = ?2,
+               message = coalesce(?3, message)
+           where artifact_id = ?4
+             and version = ?5
+             and manifest = ?8
+             and edit_session_id = ?6
+             and created_by = ?7
+             and agent_name is null
+             and agent_via is null
+             and agent_identity is null
+             and slides = 0
+             and not exists (
+               select 1 from signature_requests sr
+               where sr.artifact_id = versions.artifact_id
+                 and sr.version = versions.version
+             )
+             and exists (
+               select 1 from artifacts a
+               where a.id = versions.artifact_id
+                 and a.deleted_at is null
+                 and a.current_version = ?5
+                 and a.doc = 0
+                 and a.slides = 0
+             )
+           returning version`,
+        )
+        .bind(
+          newManifestJson,
+          now,
+          message,
+          id,
+          expected,
+          input.editSessionId,
+          user.id,
+          cur.manifest,
+        ),
+      db
+        .prepare(
+          `update artifacts
+           set updated_at = ?1
+           where id = ?2
+             and deleted_at is null
+             and current_version = ?3
+             and exists (
+               select 1 from versions v
+               where v.artifact_id = artifacts.id
+                 and v.version = ?3
+                 and v.edit_session_id = ?4
+                 and v.created_by = ?5
+                 and v.manifest = ?6
+             )`,
+        )
+        .bind(now, id, expected, input.editSessionId, user.id, newManifestJson),
+    ];
+
+    for (const item of staged.values()) {
+      if (item.existing.key !== item.newKey) {
+        coalesceStmts.push(
+          db
+            .prepare(
+              `insert or ignore into inline_edit_superseded_keys (
+                 r2_key, artifact_id, superseded_at
+               )
+               select ?1, ?2, ?3
+               where exists (
+                 select 1 from versions v
+                 where v.artifact_id = ?2
+                   and v.version = ?4
+                   and v.manifest = ?5
+               )`,
+            )
+            .bind(item.existing.key, id, now, expected, newManifestJson),
+        );
+      }
+    }
+
+    let coalescedVersion: number | undefined;
+    let confirmedCasMiss = false;
+    try {
+      const batch = await db.batch<{ version: number }>(coalesceStmts);
+      const first = batch[0];
+      coalescedVersion = first?.results?.[0]?.version;
+      confirmedCasMiss =
+        Array.isArray(first?.results) &&
+        first.results.length === 0 &&
+        first.meta?.changes === 0;
+    } catch (e) {
+      await enqueueUncertainNewKeys();
+      throw e;
+    }
+
+    if (coalescedVersion === expected) {
+      await later(ctx, sweepSupersededInlineEditKeys(env, now));
+      const ev = versionEvent(user, null, now);
+      await later(ctx, enqueueIndex(env, id, coalescedVersion, true, ev));
+      return {
+        id,
+        version: coalescedVersion,
+        previousVersion: expected,
+        coalesced: true,
+        editSessionId: input.editSessionId,
+        contentHash,
+        updatedFiles,
+        url: appOrigin(env) + viewerPath(id),
+      };
+    }
+
+    let fallthroughToPathB = false;
+    try {
+      const live = await db
+        .prepare(
+          `select a.current_version as v,
+                  v.manifest as manifest,
+                  exists (
+                    select 1 from signature_requests sr
+                    where sr.artifact_id = a.id and sr.version = ?2
+                  ) as signed
+           from artifacts a
+           left join versions v on v.artifact_id = a.id and v.version = ?2
+           where a.id = ?1 and a.deleted_at is null`,
+        )
+        .bind(id, expected)
+        .first<{ v: number; manifest: string | null; signed: number }>();
+      if (!live) throw notFound();
+      if (live.v !== expected || live.manifest !== cur.manifest) {
+        throw versionConflict(live.v, expected);
+      }
+      if (live.signed === 0) {
+        throw versionConflict(live.v, expected);
+      }
+      await requireFreeStorage(env, 1);
+      fallthroughToPathB = true;
+    } finally {
+      if (!fallthroughToPathB) {
+        if (confirmedCasMiss) await cleanupNewKeys();
+        else await enqueueUncertainNewKeys();
+      }
+    }
+  }
+
+  // Path B: Atomic allocation of a brand-new human-attributed version vN+1.
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `update artifacts
+         set current_version = current_version + 1,
+             updated_at = ?1,
+             last_agent_name = null,
+             last_agent_version = null
+         where id = ?2
+           and deleted_at is null
+           and current_version = ?3
+           and doc = 0
+           and slides = 0
+           and exists (
+             select 1 from versions v
+             where v.artifact_id = artifacts.id
+               and v.version = ?3
+               and v.manifest = ?4
+           )
+         returning current_version`,
+      )
+      .bind(now, id, expected, cur.manifest),
+    db
+      .prepare(
+        `insert into versions (
+           artifact_id, version, entry, manifest, slides, presenter_notes,
+           language, message, agent_name, agent_version, agent_via,
+           agent_identity, created_by, created_at, format, edit_session_id
+         )
+         select id, current_version, ?1, ?2, 0, null,
+                ?3, ?4, null, null, null,
+                null, ?5, ?6, ?7, ?8
+         from artifacts
+         where id = ?9
+           and deleted_at is null
+           and current_version = ?10`,
+      )
+      .bind(
+        cur.entry,
+        newManifestJson,
+        language,
+        message,
+        user.id,
+        now,
+        storedFormat(versionFormat),
+        input.editSessionId,
+        id,
+        expected + 1,
+      ),
+    seedSearchStmt(db, id),
+  ];
+  const creator = creatorStmt(env, user.id, id, now);
+  if (creator) stmts.push(creator);
+
+  let newVersion: number | undefined;
+  let confirmedCasMiss = false;
+  try {
+    const res = await db.batch<{ current_version: number }>(stmts);
+    const first = res[0];
+    newVersion = first?.results?.[0]?.current_version;
+    confirmedCasMiss =
+      Array.isArray(first?.results) &&
+      first.results.length === 0 &&
+      first.meta?.changes === 0;
+  } catch (e) {
+    await enqueueUncertainNewKeys();
+    const msg = String((e as Error)?.message ?? "");
+    if (msg.includes("UNIQUE constraint failed: versions")) {
+      const row = await db
+        .prepare(
+          "select current_version as v from artifacts where id = ?1 and deleted_at is null",
+        )
+        .bind(id)
+        .first<{ v: number }>();
+      throw row
+        ? versionConflict(Math.max(row.v, expected), expected)
+        : notFound();
+    }
+    throw e;
+  }
+
+  if (newVersion === undefined) {
+    if (confirmedCasMiss) await cleanupNewKeys();
+    else await enqueueUncertainNewKeys();
+    const row = await db
+      .prepare(
+        "select current_version as v from artifacts where id = ?1 and deleted_at is null",
+      )
+      .bind(id)
+      .first<{ v: number }>();
+    if (!row) throw notFound();
+    throw versionConflict(row.v, expected);
+  }
+
+  const ev = versionEvent(user, null, now);
+  await later(ctx, enqueueIndex(env, id, newVersion, true, ev));
+
+  return {
+    id,
+    version: newVersion,
+    previousVersion: expected,
+    coalesced: false,
+    editSessionId: input.editSessionId,
+    contentHash,
+    updatedFiles,
     url: appOrigin(env) + viewerPath(id),
   };
 }
