@@ -516,9 +516,32 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
-  it("toggles Group by Page with collapsible page cards, count badges, and Open page links", async () => {
+  it("toggles Group by Page: singletons render flat, multi-item groups collapse by default, and Q4 away drawer stays active", async () => {
+    const liveAsk1b: InboxSearchItem = {
+      ...LIVE_ASK_1,
+      id: "ask:c_live_1b",
+      text: "Manager asks: Confirm staging smoke checks for v0.42.1?",
+      href: "/a/a_rel?thread=t_rel_2",
+      decision: LIVE_ASK_1.decision
+        ? {
+            ...LIVE_ASK_1.decision,
+            threadId: "t_rel_2",
+            commentId: "c_live_1b",
+            question: "Confirm staging smoke checks for v0.42.1?",
+          }
+        : undefined,
+    };
+    const { searchCalls } = setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const q = url.searchParams.get("q") ?? "";
+        const items = q.includes("agent:live")
+          ? [LIVE_ASK_1, liveAsk1b, LIVE_ASK_2]
+          : [LIVE_ASK_1, liveAsk1b, LIVE_ASK_2, AWAY_ASK_1, AWAY_ASK_2];
+        return HttpResponse.json(makeSearchResponse(url, items));
+      },
+    });
     const router = mount("/inbox");
-    setupMock({ searchV2: true });
     await screen.findByRole("combobox", { name: "Search inbox query" });
 
     const pageGroupBtn = screen.getByRole("button", { name: "Group: Page" });
@@ -528,26 +551,97 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
     expect(pageGroupBtn).toHaveAttribute("aria-pressed", "true");
 
+    // Multi-item live page group is collapsed by default with count badge, Open page, Snooze all & Done all.
+    const relSection = await screen.findByRole("region", {
+      name: "Release Checklist v0.42",
+    });
+    expect(within(relSection).getByText("2 items")).toBeInTheDocument();
+    expect(
+      within(relSection).getByRole("link", { name: "Open page" }),
+    ).toHaveAttribute("href", "/a/a_rel");
+    expect(
+      within(relSection).getByRole("button", { name: /Done all/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(relSection).getByRole("button", { name: /Snooze all/i }),
+    ).toBeInTheDocument();
+
+    const relToggle = within(relSection).getByRole("button", {
+      name: "Release Checklist v0.42",
+    });
+    expect(relToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(relSection).queryByRole("link", {
+        name: "Approve production deploy for v0.42.1?",
+      }),
+    ).toBeNull();
+
+    // Expanding reveals its child items.
+    fireEvent.click(relToggle);
+    expect(relToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(relSection).getByRole("link", {
+        name: "Approve production deploy for v0.42.1?",
+      }),
+    ).toBeInTheDocument();
+
+    // Singleton live page renders as an ordinary flat row with NO group header.
+    expect(
+      screen.getByRole("link", {
+        name: "Pick single Filter popover vs inline dropdowns?",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Library Header Simplification" }),
+    ).toBeNull();
+
+    // Q4 away/stale drawer remains active in Group: Page, folded by default.
+    const awayToggle = screen.getByRole("button", {
+      name: /Away or stale agents \(>7d\) · 2 items/,
+    });
+    expect(awayToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("region", { name: "OAuth store move (#1008)" }),
+    ).toBeNull();
+
+    // Expanding away drawer reveals the grouped away page (also collapsed by default).
+    fireEvent.click(awayToggle);
+    expect(awayToggle).toHaveAttribute("aria-expanded", "true");
     const oauthSection = await screen.findByRole("region", {
       name: "OAuth store move (#1008)",
     });
-    expect(within(oauthSection).getByText("2 items")).toBeInTheDocument();
-    expect(
-      within(oauthSection).getByRole("link", { name: "Open page" }),
-    ).toHaveAttribute("href", "/a/a_oauth");
-
-    // Collapse & expand the page group.
-    const collapseBtn = within(oauthSection).getByRole("button", {
-      name: /OAuth store move/,
+    const oauthToggle = within(oauthSection).getByRole("button", {
+      name: "OAuth store move (#1008)",
     });
-    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(collapseBtn);
-    expect(collapseBtn).toHaveAttribute("aria-expanded", "false");
+    expect(oauthToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(oauthToggle);
+    expect(oauthToggle).toHaveAttribute("aria-expanded", "true");
     expect(
-      within(oauthSection).queryByRole("link", {
+      within(oauthSection).getByRole("link", {
         name: "Migrate legacy OAuth rows lazily?",
       }),
-    ).toBeNull();
+    ).toBeInTheDocument();
+
+    // Clicking "Only live (agent:live)" inside Group: Page filters to live while preserving group=page.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Only live (agent:live)" }),
+    );
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("agent%3Alive"),
+    );
+    expect(router.state.location.searchStr).toContain("group=page");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: /Away or stale agents/ }),
+      ).toBeNull(),
+    );
+    expect(
+      searchCalls.some(
+        (u) =>
+          u.searchParams.get("q") === "agent:live" &&
+          u.searchParams.get("group") === "page",
+      ),
+    ).toBe(true);
   });
 
   it("supports 25/page pagination controls and URL sync", async () => {
@@ -700,10 +794,23 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
           }
         : undefined,
     };
+    const maliciousItem2: InboxSearchItem = {
+      ...maliciousItem,
+      id: "ask:evil_2",
+      decision: maliciousItem.decision
+        ? {
+            ...maliciousItem.decision,
+            commentId: "c_evil_2",
+            question: "Second ask on encoded artifact?",
+          }
+        : undefined,
+    };
     setupMock({
       searchV2: true,
       onSearch: (url) =>
-        HttpResponse.json(makeSearchResponse(url, [maliciousItem])),
+        HttpResponse.json(
+          makeSearchResponse(url, [maliciousItem, maliciousItem2]),
+        ),
     });
     mount("/inbox");
 
@@ -712,7 +819,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
     expect(rowLink).toHaveAttribute("href", "/a/a%2Fevil%3Fx%3D1");
 
-    // Group by Page "Open page" link also encodes artifact IDs.
+    // Group by Page "Open page" link on multi-item group also encodes artifact IDs.
     fireEvent.click(screen.getByRole("button", { name: "Group: Page" }));
     const grp = await screen.findByRole("region", {
       name: "Malicious ID Artifact",
@@ -753,12 +860,14 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(router.state.location.searchStr).not.toContain("OAuth");
   });
 
-  it("preserves autocomplete trailing space across URL sync so the next typed qualifier stays separated", async () => {
+  it("renders selected qualifiers as inline chips inside the funnel bar without duplicating them in input, and supports typing + Backspace-to-remove", async () => {
     setupMock({ searchV2: true });
     const router = mount("/inbox");
     const input = (await screen.findByRole("combobox", {
       name: "Search inbox query",
     })) as HTMLInputElement;
+    const filterBar = input.closest(".oa-ib-filter-bar") as HTMLElement;
+    expect(filterBar).not.toBeNull();
 
     fireEvent.focus(input);
     const listbox = await screen.findByRole("listbox", {
@@ -769,19 +878,42 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     await within(listbox).findByText('page:"OAuth store move (#1008)"');
     fireEvent.keyDown(input, { key: "Enter" });
 
-    // Wait for URL sync to commit the trimmed query.
+    // Wait for URL sync to commit the qualifier.
     await waitFor(() =>
       expect(router.state.location.searchStr).toContain("OAuth"),
     );
 
-    // Trailing space must survive URL sync so typing the next token stays separated.
-    expect(input.value).toBe('page:"OAuth store move (#1008)" ');
+    // Chip lives INSIDE .oa-ib-filter-bar (not duplicated in input.value or a second row below).
+    expect(
+      filterBar.querySelector(
+        "[data-inbox-token='page:\"OAuth store move (#1008)\"']",
+      ),
+    ).not.toBeNull();
+    expect(document.querySelector(".oa-ib-tok-strip")).toBeNull();
+    expect(input.value).toBe("");
 
-    fireEvent.change(input, {
-      target: { value: `${input.value}type:ask` },
-    });
-    expect(input.value).toBe('page:"OAuth store move (#1008)" type:ask');
-    expect(parseInboxQuery(input.value).tokens).toHaveLength(2);
+    // Typing a second qualifier + space promotes it cleanly into a second inline chip.
+    fireEvent.change(input, { target: { value: "type:ask " } });
+    expect(
+      filterBar.querySelector('[data-inbox-token="type:ask"]'),
+    ).not.toBeNull();
+    expect(input.value).toBe("");
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("type%3Aask"),
+    );
+
+    // Pressing Backspace with empty input removes the last chip (type:ask) and keeps the first chip.
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(filterBar.querySelector('[data-inbox-token="type:ask"]')).toBeNull();
+    expect(
+      filterBar.querySelector(
+        "[data-inbox-token='page:\"OAuth store move (#1008)\"']",
+      ),
+    ).not.toBeNull();
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("type%3Aask"),
+    );
+    expect(router.state.location.searchStr).toContain("OAuth");
   });
 
   it("accepts highlighted root qualifier suggestion on ArrowDown + Enter instead of submitting raw query", async () => {
@@ -867,10 +999,23 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     const input = screen.getByRole("combobox", {
       name: "Search inbox query",
     }) as HTMLInputElement;
+    const filterBar = input.closest(".oa-ib-filter-bar") as HTMLElement;
 
-    await waitFor(() => expect(input.value).toBe("type:ask agent:live"));
-    expect(input.value).not.toContain("-agent:live");
-    expect(input.value).not.toContain("-agent:away");
+    await waitFor(() =>
+      expect(
+        filterBar.querySelector('[data-inbox-token="agent:live"]'),
+      ).not.toBeNull(),
+    );
+    expect(
+      filterBar.querySelector('[data-inbox-token="type:ask"]'),
+    ).not.toBeNull();
+    expect(
+      filterBar.querySelector('[data-inbox-token="-agent:live"]'),
+    ).toBeNull();
+    expect(
+      filterBar.querySelector('[data-inbox-token="-agent:away"]'),
+    ).toBeNull();
+    expect(input.value).toBe("");
     await waitFor(() =>
       expect(router.state.location.searchStr).toContain(
         "q=type%3Aask+agent%3Alive",
@@ -1227,5 +1372,58 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(
       screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
     ).toBeNull();
+  });
+
+  it("supports ARIA tablist roving tabIndex and ArrowLeft/ArrowRight/Home/End keyboard switching on Needs you / Updates", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    await screen.findByRole("combobox", { name: "Search inbox query" });
+    const tablist = screen.getByRole("tablist", { name: "Inbox views" });
+    const needsYouTab = within(tablist).getByRole("tab", {
+      name: /Needs you/,
+    });
+    const updatesTab = within(tablist).getByRole("tab", { name: /Updates/ });
+
+    // Initial roving tabIndex: active tab is 0, inactive tab is -1.
+    expect(needsYouTab).toHaveAttribute("aria-selected", "true");
+    expect(needsYouTab).toHaveAttribute("tabindex", "0");
+    expect(updatesTab).toHaveAttribute("aria-selected", "false");
+    expect(updatesTab).toHaveAttribute("tabindex", "-1");
+
+    // ArrowRight moves to Updates, focuses it, and updates roving tabIndex + URL.
+    needsYouTab.focus();
+    fireEvent.keyDown(needsYouTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(updatesTab);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toBe("?scope=updates"),
+    );
+    expect(updatesTab).toHaveAttribute("aria-selected", "true");
+    expect(updatesTab).toHaveAttribute("tabindex", "0");
+    expect(needsYouTab).toHaveAttribute("aria-selected", "false");
+    expect(needsYouTab).toHaveAttribute("tabindex", "-1");
+
+    // ArrowRight wraps back to Needs you.
+    fireEvent.keyDown(updatesTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(needsYouTab);
+    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
+    expect(needsYouTab).toHaveAttribute("tabindex", "0");
+    expect(updatesTab).toHaveAttribute("tabindex", "-1");
+
+    // ArrowLeft wraps to Updates, Home jumps to Needs you, End jumps to Updates.
+    fireEvent.keyDown(needsYouTab, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(updatesTab);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toBe("?scope=updates"),
+    );
+
+    fireEvent.keyDown(updatesTab, { key: "Home" });
+    expect(document.activeElement).toBe(needsYouTab);
+    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
+
+    fireEvent.keyDown(needsYouTab, { key: "End" });
+    expect(document.activeElement).toBe(updatesTab);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toBe("?scope=updates"),
+    );
   });
 });

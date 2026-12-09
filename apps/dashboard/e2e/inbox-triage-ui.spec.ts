@@ -571,12 +571,18 @@ for (const vp of [
         itemIds: ["ask:c_live_1", "ask:c_live_2"],
       });
 
-      // Switch to Group: Page and select the OAuth store group (2 items) via group checkbox.
+      // Switch to Group: Page: Q4 away drawer stays active; expand it to access OAuth store group (collapsed by default) and select via group checkbox.
       await page.locator('[data-inbox-group="page"]').click();
+      const awayToggle = page.locator("[data-inbox-away-toggle]");
+      await expect(awayToggle).toBeVisible();
+      await awayToggle.click();
       const oauthGroupCb = page.locator(
         '[data-inbox-group-checkbox="a_oauth"]',
       );
       await expect(oauthGroupCb).toBeVisible();
+      await expect(
+        page.locator('[data-inbox-page-group="a_oauth"]'),
+      ).toHaveAttribute("data-collapsed", "true");
       await oauthGroupCb.check();
       await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
         "2 selected",

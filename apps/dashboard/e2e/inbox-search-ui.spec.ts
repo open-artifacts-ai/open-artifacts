@@ -635,24 +635,43 @@ for (const vp of [
       ).toBeVisible();
       await saveShot(page, `04-away-expanded-${vp.label}-${theme}`);
 
-      // Toggle Group: Page.
+      // Toggle Group: Page -> multi-item groups collapse by default, singletons render flat, and Q4 away drawer stays active.
       await page.locator('[data-inbox-group="page"]').click();
       await expect(page).toHaveURL(/group=page/);
+      await expect(page.locator("[data-inbox-away-toggle]")).toBeVisible();
       const oauthGroup = page.getByRole("region", {
         name: "OAuth store move (#1008)",
       });
       await expect(oauthGroup).toBeVisible();
+      await expect(oauthGroup).toHaveAttribute("data-collapsed", "true");
       await expect(
         oauthGroup.getByRole("link", { name: "Open page" }),
       ).toBeVisible();
+      await expect(
+        oauthGroup.getByRole("button", { name: /Done all/i }),
+      ).toBeVisible();
+      await expect(
+        oauthGroup.getByRole("button", { name: /Snooze all/i }),
+      ).toBeVisible();
+      // Singleton live pages render as ordinary flat rows with no group header.
+      await expect(page.locator('[data-inbox-page-group="a_rel"]')).toHaveCount(
+        0,
+      );
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `05-group-by-page-${vp.label}-${theme}`);
 
-      // Apply built-in preset ("Blocking now") -> contextual Save filter button appears.
+      // Apply built-in preset ("Blocking now") -> inline chips render INSIDE the funnel bar & contextual Save filter button appears.
       const presetBtn = page.locator('[data-inbox-preset="blocking-now"]');
       await presetBtn.click();
       await expect(presetBtn).toHaveAttribute("aria-pressed", "true");
       await expect(page).toHaveURL(/type%3Aask/);
+      await expect(
+        page.locator('.oa-ib-filter-bar [data-inbox-token="type:ask"]'),
+      ).toBeVisible();
+      await expect(
+        page.locator('.oa-ib-filter-bar [data-inbox-token="agent:live"]'),
+      ).toBeVisible();
+      await expect(searchInput).toHaveValue("");
       await expect(page.locator("[data-inbox-save-query]")).toBeVisible();
       await saveShot(page, `06-preset-blocking-${vp.label}-${theme}`);
     });

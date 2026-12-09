@@ -72,6 +72,7 @@ import {
   applyAutocompleteInsertion,
   applyOnlyLiveQuery,
   type BulkSnoozePreset,
+  composeInboxQuery,
   findActiveSavedFilter,
   formatQualifierToken,
   getAutocompleteContext,
@@ -79,13 +80,15 @@ import {
   harnessDisplayName,
   INBOX_PRESETS,
   INBOX_VIEWS,
+  type InboxQueryChip,
   type InboxSearchState,
   type InboxUrlSearch,
   isEditableTarget,
+  promoteCompletedQualifiers,
   readPinnedSavedFilterIds,
-  removeQueryToken,
   resolveInboxSearchState,
   SNOOZE_PRESET_OPTIONS,
+  splitInboxQuery,
   toInboxUrlSearch,
   writePinnedSavedFilterIds,
 } from "./searchModel";
@@ -207,6 +210,42 @@ function TriCheckbox({
   );
 }
 
+function buildPageGroups(
+  sourceItems: readonly InboxSearchItem[],
+  serverGroups?: readonly InboxSearchPageGroup[],
+): InboxSearchPageGroup[] {
+  const serverByKey = new Map<string, InboxSearchPageGroup>();
+  if (serverGroups) {
+    for (const grp of serverGroups) {
+      serverByKey.set(grp.key, grp);
+    }
+  }
+  const byKey = new Map<string, InboxSearchItem[]>();
+  for (const item of sourceItems) {
+    const key = item.artifact?.id ?? "general";
+    const list = byKey.get(key);
+    if (list) list.push(item);
+    else byKey.set(key, [item]);
+  }
+  return [...byKey.entries()].map(([key, grpItems]) => {
+    const head = grpItems[0] as InboxSearchItem;
+    const serverGrp = serverByKey.get(key);
+    const matchesServerCount =
+      serverGrp !== undefined && serverGrp.items.length === grpItems.length;
+    return {
+      key,
+      artifact: serverGrp?.artifact ?? head.artifact,
+      folder: serverGrp?.folder ?? head.folder,
+      count: grpItems.length,
+      totalInGroup: matchesServerCount
+        ? serverGrp.totalInGroup
+        : grpItems.length,
+      latestAt: serverGrp?.latestAt ?? head.createdAt,
+      items: grpItems,
+    };
+  });
+}
+
 function InboxRow({
   item,
   focused,
@@ -214,7 +253,13 @@ function InboxRow({
   groupedChild,
   selectDisabled,
   foldersEnabled,
+  snoozeMenuOpen,
+  snoozeMenuId,
+  snoozeFirstItemRef,
   onToggleSelect,
+  onDone,
+  onToggleSnooze,
+  onSelectSnooze,
   onOpenHref,
   onMarkRead,
   rowRef,
@@ -225,7 +270,13 @@ function InboxRow({
   groupedChild?: boolean;
   selectDisabled?: boolean;
   foldersEnabled: boolean;
+  snoozeMenuOpen: boolean;
+  snoozeMenuId: string;
+  snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
   onToggleSelect: (id: string) => void;
+  onDone: (id: string) => void;
+  onToggleSnooze: (id: string) => void;
+  onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
   onMarkRead: (id: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
@@ -251,6 +302,7 @@ function InboxRow({
     groupedChild ? "grouped-child" : "",
     selected ? "selected" : "",
     focused ? "focused" : "",
+    snoozeMenuOpen ? "snooze-open" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -366,6 +418,67 @@ function InboxRow({
           </div>
         </div>
       )}
+      <div className="oa-ib-row-actions">
+        <button
+          type="button"
+          data-inbox-row-done={item.id}
+          className="oa-ib-btn oa-ib-btn-xs"
+          disabled={selectDisabled}
+          aria-label={`Done: ${titleText}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDone(item.id);
+          }}
+        >
+          Done
+        </button>
+        <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+          <button
+            type="button"
+            data-inbox-row-snooze={item.id}
+            className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+            disabled={selectDisabled}
+            aria-haspopup="menu"
+            aria-expanded={snoozeMenuOpen}
+            aria-controls={snoozeMenuOpen ? snoozeMenuId : undefined}
+            aria-label={`Snooze: ${titleText}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSnooze(item.id);
+            }}
+          >
+            Snooze
+          </button>
+          {snoozeMenuOpen && (
+            <div
+              id={snoozeMenuId}
+              role="menu"
+              aria-label="Snooze duration"
+              data-inbox-snooze-menu=""
+              className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+            >
+              {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                <button
+                  key={opt.value}
+                  ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                  type="button"
+                  role="menuitem"
+                  data-inbox-snooze-option={opt.value}
+                  className="oa-ib-snooze-item"
+                  disabled={selectDisabled}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectSnooze(opt.value, item.id);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  <span className="oa-ib-snooze-sub">{opt.detail}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </li>
   );
 }
@@ -393,6 +506,21 @@ function facetOption(
   };
 }
 
+type FilterDialogOpener =
+  | { kind: "save-query" }
+  | { kind: "open-save-form" }
+  | { kind: "edit"; id: string };
+
+type FilterDialogState =
+  | null
+  | { mode: "create" }
+  | { mode: "edit"; filter: InboxSavedFilter; initialPin: boolean };
+
+type SnoozeTarget =
+  | { kind: "bulk" }
+  | { kind: "row"; itemId: string }
+  | { kind: "group"; groupKey: string; itemIds: string[] };
+
 export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
@@ -405,27 +533,33 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const state = useMemo(() => resolveInboxSearchState(urlSearch), [urlSearch]);
 
-  const [draftQ, setDraftQ] = useState(state.q);
-  const [cursorPos, setCursorPos] = useState(state.q.length);
+  const [queryChips, setQueryChips] = useState<InboxQueryChip[]>(
+    () => splitInboxQuery(state.q).chips,
+  );
+  const [inputText, setInputText] = useState(
+    () => splitInboxQuery(state.q).freeText,
+  );
+  const [cursorPos, setCursorPos] = useState(
+    () => splitInboxQuery(state.q).freeText.length,
+  );
   const [acOpen, setAcOpen] = useState(false);
   const [acActiveIdx, setAcActiveIdx] = useState(0);
   const [savedOpen, setSavedOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [awayOpen, setAwayOpen] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(),
   );
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [snoozeTarget, setSnoozeTarget] = useState<SnoozeTarget | null>(null);
+  const snoozeOpen = snoozeTarget !== null;
   const [bulkNotice, setBulkNotice] = useState<{
     kind: "error" | "info";
     message: string;
   } | null>(null);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
-  const [filterDialog, setFilterDialog] = useState<
-    null | { mode: "create" } | { mode: "edit"; filter: InboxSavedFilter }
-  >(null);
+  const [filterDialog, setFilterDialog] = useState<FilterDialogState>(null);
   const [filterName, setFilterName] = useState("");
   const [filterQuery, setFilterQuery] = useState("");
   const [filterPin, setFilterPin] = useState(true);
@@ -438,13 +572,33 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const savedWrapRef = useRef<HTMLDivElement>(null);
+  const savedTriggerRef = useRef<HTMLButtonElement>(null);
+  const saveQueryBtnRef = useRef<HTMLButtonElement>(null);
+  const openSaveFormBtnRef = useRef<HTMLButtonElement>(null);
+  const editFilterBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const shortcutsWrapRef = useRef<HTMLDivElement>(null);
   const filterNameInputRef = useRef<HTMLInputElement>(null);
-  const snoozeWrapRef = useRef<HTMLDivElement>(null);
   const snoozeFirstItemRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
-  const draftQRef = useRef(draftQ);
-  draftQRef.current = draftQ;
+  const filterDraftSeqRef = useRef(0);
+  const deleteReqSeqRef = useRef(0);
+  const pinToggleSeqRef = useRef<Map<string, number>>(new Map());
+  const filterDialogOpenerRef = useRef<FilterDialogOpener | null>(null);
+  const pendingFocusRestoreRef = useRef<FilterDialogOpener | null>(null);
+
+  const fullQuery = useMemo(
+    () => composeInboxQuery(queryChips, inputText),
+    [queryChips, inputText],
+  );
+  const queryChipsRef = useRef(queryChips);
+  queryChipsRef.current = queryChips;
+  const inputTextRef = useRef(inputText);
+  inputTextRef.current = inputText;
+  const fullQueryRef = useRef(fullQuery);
+  fullQueryRef.current = fullQuery;
+  const stateQRef = useRef(state.q);
+  stateQRef.current = state.q;
   const focusedRowIdRef = useRef<string | null>(focusedRowId);
   focusedRowIdRef.current = focusedRowId;
   const selectedIdsRef = useRef(selectedIds);
@@ -473,6 +627,10 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const togglePinFilter = useCallback(
     (id: string) => {
+      pinToggleSeqRef.current.set(
+        id,
+        (pinToggleSeqRef.current.get(id) ?? 0) + 1,
+      );
       updatePinnedIds((prev) =>
         prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
       );
@@ -480,13 +638,22 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [updatePinnedIds],
   );
 
-  // Keep draftQ in sync with URL navigation (Back/Forward, presets, views, chip removal),
-  // preserving trailing whitespace when the trimmed query already matches the URL.
+  const setQueryFromRaw = useCallback((raw: string) => {
+    const split = splitInboxQuery(raw);
+    queryChipsRef.current = split.chips;
+    inputTextRef.current = split.freeText;
+    fullQueryRef.current = composeInboxQuery(split.chips, split.freeText);
+    setQueryChips(split.chips);
+    setInputText(split.freeText);
+    setCursorPos(split.freeText.length);
+  }, []);
+
+  // Keep chips + inputText in sync with URL navigation (Back/Forward, presets, views, chip removal),
+  // without disrupting active typing when the composed query already matches the URL.
   useEffect(() => {
-    if (draftQRef.current.trim() === state.q.trim()) return;
-    setDraftQ(state.q);
-    setCursorPos(state.q.length);
-  }, [state.q]);
+    if (fullQueryRef.current.trim() === state.q.trim()) return;
+    setQueryFromRaw(state.q);
+  }, [state.q, setQueryFromRaw]);
 
   const commitState = useCallback(
     (next: Partial<InboxSearchState>, opts?: { replace?: boolean }) => {
@@ -507,12 +674,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   // Debounce free-form typing into URL + search API so rapid typing stays crisp.
   useEffect(() => {
-    if (draftQ.trim() === state.q.trim()) return;
+    if (fullQuery.trim() === state.q.trim()) return;
     const id = window.setTimeout(() => {
-      commitState({ q: draftQ, page: 1 }, { replace: true });
+      commitState({ q: fullQuery, page: 1 }, { replace: true });
     }, 180);
     return () => window.clearTimeout(id);
-  }, [draftQ, state.q, commitState]);
+  }, [fullQuery, state.q, commitState]);
 
   const searchQuery = useInboxSearch(
     {
@@ -540,6 +707,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     () => findActiveSavedFilter(state.q, savedFilters, activeFilterId),
     [state.q, savedFilters, activeFilterId],
   );
+  const activeSavedFilterRef = useRef(activeSavedFilter);
+  activeSavedFilterRef.current = activeSavedFilter;
   const pinnedFilterSet = useMemo(
     () => new Set(pinnedFilterIds),
     [pinnedFilterIds],
@@ -551,8 +720,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   // Contextual autocomplete + live async facets
   const acCtx = useMemo(
-    () => getAutocompleteContext(draftQ, cursorPos, foldersEnabled),
-    [draftQ, cursorPos, foldersEnabled],
+    () => getAutocompleteContext(inputText, cursorPos, foldersEnabled),
+    [inputText, cursorPos, foldersEnabled],
   );
 
   const facetNeedle = acCtx.mode === "value" ? acCtx.valuePrefix : "";
@@ -715,6 +884,9 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         e.target instanceof Node &&
         !savedWrapRef.current.contains(e.target)
       ) {
+        filterDraftSeqRef.current += 1;
+        deleteReqSeqRef.current += 1;
+        pendingFocusRestoreRef.current = null;
         setSavedOpen(false);
         setFilterDialog(null);
         setFilterError(null);
@@ -741,7 +913,26 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [shortcutsOpen]);
 
-  const parsedLocal = useMemo(() => parseInboxQuery(draftQ), [draftQ]);
+  // Focus inline Save filter form on open, and restore focus to its opener button on Escape/Cancel.
+  useEffect(() => {
+    if (filterDialog !== null) {
+      filterNameInputRef.current?.focus();
+      return;
+    }
+    const opener = pendingFocusRestoreRef.current;
+    if (!opener) return;
+    pendingFocusRestoreRef.current = null;
+    const target =
+      opener.kind === "save-query"
+        ? (saveQueryBtnRef.current ?? savedTriggerRef.current)
+        : opener.kind === "open-save-form"
+          ? (openSaveFormBtnRef.current ?? savedTriggerRef.current)
+          : (editFilterBtnRefs.current.get(opener.id) ??
+            savedTriggerRef.current);
+    target?.focus();
+  }, [filterDialog]);
+
+  const parsedLocal = useMemo(() => parseInboxQuery(fullQuery), [fullQuery]);
   const currentPresetId = useMemo(() => activePresetId(state), [state]);
 
   // Auto-open away drawer if the user explicitly filters for agent:away.
@@ -751,7 +942,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const data = searchQuery.data;
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
-  const splitEnabled = state.group === "date" && splitMeta?.enabled === true;
+  const splitEnabled = splitMeta?.enabled === true;
 
   const liveItems = useMemo(
     () =>
@@ -763,36 +954,34 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [items, splitEnabled],
   );
 
-  const pageGroups: InboxSearchPageGroup[] = useMemo(() => {
+  const livePageGroups: InboxSearchPageGroup[] = useMemo(() => {
     if (state.group !== "page") return [];
-    if (data?.groups) return data.groups;
-    const byKey = new Map<string, InboxSearchItem[]>();
-    for (const item of items) {
-      const key = item.artifact?.id ?? "general";
-      const list = byKey.get(key);
-      if (list) list.push(item);
-      else byKey.set(key, [item]);
-    }
-    return [...byKey.entries()].map(([key, grpItems]) => {
-      const head = grpItems[0] as InboxSearchItem;
-      return {
-        key,
-        artifact: head.artifact,
-        folder: head.folder,
-        count: grpItems.length,
-        totalInGroup: grpItems.length,
-        latestAt: head.createdAt,
-        items: grpItems,
-      };
-    });
-  }, [state.group, data?.groups, items]);
+    if (!splitEnabled && data?.groups) return data.groups;
+    return buildPageGroups(liveItems, data?.groups);
+  }, [state.group, splitEnabled, data?.groups, liveItems]);
 
-  // Flat list of currently visible rows for j/k/Enter keyboard navigation.
+  const awayPageGroups: InboxSearchPageGroup[] = useMemo(() => {
+    if (state.group !== "page" || !splitEnabled || awayItems.length === 0) {
+      return [];
+    }
+    return buildPageGroups(awayItems, data?.groups);
+  }, [state.group, splitEnabled, awayItems, data?.groups]);
+
+  // Flat list of currently visible rows for j/k/Enter keyboard navigation and Select-All.
   const visibleRows: InboxSearchItem[] = useMemo(() => {
     if (state.group === "page") {
       const out: InboxSearchItem[] = [];
-      for (const g of pageGroups) {
-        if (!collapsedGroups.has(g.key)) out.push(...g.items);
+      for (const g of livePageGroups) {
+        if (g.items.length === 1 || expandedGroups.has(g.key)) {
+          out.push(...g.items);
+        }
+      }
+      if (splitEnabled && effectiveAwayOpen) {
+        for (const g of awayPageGroups) {
+          if (g.items.length === 1 || expandedGroups.has(g.key)) {
+            out.push(...g.items);
+          }
+        }
       }
       return out;
     }
@@ -802,8 +991,9 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return items;
   }, [
     state.group,
-    pageGroups,
-    collapsedGroups,
+    livePageGroups,
+    awayPageGroups,
+    expandedGroups,
     splitEnabled,
     effectiveAwayOpen,
     liveItems,
@@ -821,7 +1011,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setFocusedRowId(null);
     selectedIdsRef.current = new Set();
     setSelectedIds(new Set());
-    setSnoozeOpen(false);
+    setSnoozeTarget(null);
     setBulkNotice(null);
   }, [state.q, state.scope, state.group, state.page]);
 
@@ -853,25 +1043,26 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     });
   }, [data, isPlaceholder]);
 
-  // Close Snooze popover on outside pointer down or when selection empties.
+  // Close Snooze popover on outside pointer down or when bulk selection empties.
   useEffect(() => {
-    if (!snoozeOpen) return;
-    if (selectedIds.size === 0) {
-      setSnoozeOpen(false);
+    if (!snoozeTarget) return;
+    if (snoozeTarget.kind === "bulk" && selectedIds.size === 0) {
+      setSnoozeTarget(null);
       return;
     }
     const onPointerDown = (e: PointerEvent) => {
       if (
-        snoozeWrapRef.current &&
-        e.target instanceof Node &&
-        !snoozeWrapRef.current.contains(e.target)
+        !(
+          e.target instanceof Element &&
+          e.target.closest("[data-inbox-snooze-wrap]")
+        )
       ) {
-        setSnoozeOpen(false);
+        setSnoozeTarget(null);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [snoozeOpen, selectedIds.size]);
+  }, [snoozeTarget, selectedIds.size]);
 
   const toggleRowSelect = useCallback(
     (id: string) => {
@@ -915,7 +1106,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setBulkNotice(null);
     if (allVisibleSelected) {
       setSelectedIds(new Set());
-      setSnoozeOpen(false);
+      setSnoozeTarget(null);
       return;
     }
     const capped = visibleRowIds.slice(0, INBOX_BULK_MAX_ITEMS);
@@ -996,7 +1187,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
 
       setBulkNotice(null);
-      setSnoozeOpen(false);
+      setSnoozeTarget(null);
       bulkTriage.mutate(body, {
         onSuccess: (res) => {
           setSelectedIds((prev) => {
@@ -1036,38 +1227,97 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [triageDisabled, bulkTriage],
   );
 
-  const openCreateFilter = useCallback(() => {
-    setAcOpen(false);
-    setSnoozeOpen(false);
-    setShortcutsOpen(false);
-    setConfirmDeleteId(null);
-    setSavedOpen(true);
-    setFilterDialog({ mode: "create" });
-    setFilterName("");
-    setFilterQuery(draftQRef.current.trim());
-    setFilterPin(true);
-    setFilterError(null);
-    requestAnimationFrame(() => filterNameInputRef.current?.focus());
-  }, []);
+  const handleRowDone = useCallback(
+    (id: string) => {
+      runBulkAction("done", undefined, [id]);
+    },
+    [runBulkAction],
+  );
 
-  const openEditFilter = useCallback(
-    (filter: InboxSavedFilter) => {
+  const handleToggleRowSnooze = useCallback(
+    (itemId: string) => {
+      if (triageDisabled) return;
       setAcOpen(false);
-      setSnoozeOpen(false);
+      setSavedOpen(false);
+      setShortcutsOpen(false);
+      setSnoozeTarget((curr) =>
+        curr?.kind === "row" && curr.itemId === itemId
+          ? null
+          : { kind: "row", itemId },
+      );
+    },
+    [triageDisabled],
+  );
+
+  const handleSelectRowSnooze = useCallback(
+    (preset: BulkSnoozePreset, itemId: string) => {
+      runBulkAction("snooze", preset, [itemId]);
+    },
+    [runBulkAction],
+  );
+
+  const handleToggleGroupSnooze = useCallback(
+    (groupKey: string, groupItems: readonly InboxSearchItem[]) => {
+      if (triageDisabled) return;
+      setAcOpen(false);
+      setSavedOpen(false);
+      setShortcutsOpen(false);
+      const itemIds = groupItems.map((it) => it.id);
+      setSnoozeTarget((curr) =>
+        curr?.kind === "group" && curr.groupKey === groupKey
+          ? null
+          : { kind: "group", groupKey, itemIds },
+      );
+    },
+    [triageDisabled],
+  );
+
+  const openCreateFilter = useCallback(
+    (opener: "save-query" | "open-save-form") => {
+      filterDraftSeqRef.current += 1;
+      deleteReqSeqRef.current += 1;
+      filterDialogOpenerRef.current = { kind: opener };
+      pendingFocusRestoreRef.current = null;
+      setAcOpen(false);
+      setSnoozeTarget(null);
       setShortcutsOpen(false);
       setConfirmDeleteId(null);
       setSavedOpen(true);
-      setFilterDialog({ mode: "edit", filter });
+      setFilterDialog({ mode: "create" });
+      setFilterName("");
+      setFilterQuery(fullQueryRef.current.trim());
+      setFilterPin(true);
+      setFilterError(null);
+    },
+    [],
+  );
+
+  const openEditFilter = useCallback(
+    (filter: InboxSavedFilter) => {
+      const initialPin = pinnedFilterSet.has(filter.id);
+      filterDraftSeqRef.current += 1;
+      deleteReqSeqRef.current += 1;
+      filterDialogOpenerRef.current = { kind: "edit", id: filter.id };
+      pendingFocusRestoreRef.current = null;
+      setAcOpen(false);
+      setSnoozeTarget(null);
+      setShortcutsOpen(false);
+      setConfirmDeleteId(null);
+      setSavedOpen(true);
+      setFilterDialog({ mode: "edit", filter, initialPin });
       setFilterName(filter.name);
       setFilterQuery(filter.query);
-      setFilterPin(pinnedFilterSet.has(filter.id));
+      setFilterPin(initialPin);
       setFilterError(null);
-      requestAnimationFrame(() => filterNameInputRef.current?.focus());
     },
     [pinnedFilterSet],
   );
 
-  const closeFilterDialog = useCallback(() => {
+  const closeFilterDialog = useCallback((restoreFocus = false) => {
+    filterDraftSeqRef.current += 1;
+    pendingFocusRestoreRef.current = restoreFocus
+      ? filterDialogOpenerRef.current
+      : null;
     setFilterDialog(null);
     setFilterError(null);
   }, []);
@@ -1089,6 +1339,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       return;
     }
 
+    const submitDraftSeq = filterDraftSeqRef.current;
     setFilterError(null);
     if (filterDialog.mode === "create") {
       const shouldPin = filterPin;
@@ -1101,18 +1352,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           }
           if (
             parseInboxQuery(created.query).canonical ===
-            parseInboxQuery(state.q).canonical
+            parseInboxQuery(stateQRef.current).canonical
           ) {
             setActiveFilterId(created.id);
           }
-          setFilterDialog(null);
-          setFilterName("");
-          setFilterError(null);
+          if (filterDraftSeqRef.current === submitDraftSeq) {
+            pendingFocusRestoreRef.current = null;
+            setFilterDialog(null);
+            setFilterName("");
+            setFilterError(null);
+          }
         },
         onError: (err) => {
-          setFilterError(
-            formatFilterError(err, "Couldn't save filter. Try again."),
-          );
+          if (filterDraftSeqRef.current === submitDraftSeq) {
+            setFilterError(
+              formatFilterError(err, "Couldn't save filter. Try again."),
+            );
+          }
         },
       });
       return;
@@ -1132,51 +1388,83 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
     const targetId = filterDialog.filter.id;
     const shouldPin = filterPin;
+    const pinChangedInEdit = shouldPin !== filterDialog.initialPin;
+    const pinSeqAtSubmit = pinToggleSeqRef.current.get(targetId) ?? 0;
     updateFilter.mutate(
       { id: targetId, body: patchParsed.data },
       {
         onSuccess: (updated) => {
-          updatePinnedIds((prev) =>
-            shouldPin
-              ? prev.includes(updated.id)
-                ? prev
-                : [...prev, updated.id]
-              : prev.filter((x) => x !== updated.id),
-          );
           if (
-            activeSavedFilter?.id === updated.id &&
-            updated.query !== state.q.trim()
+            pinChangedInEdit &&
+            (pinToggleSeqRef.current.get(updated.id) ?? 0) === pinSeqAtSubmit
+          ) {
+            updatePinnedIds((prev) =>
+              shouldPin
+                ? prev.includes(updated.id)
+                  ? prev
+                  : [...prev, updated.id]
+                : prev.filter((x) => x !== updated.id),
+            );
+          }
+          if (
+            activeSavedFilterRef.current?.id === updated.id &&
+            updated.query !== stateQRef.current.trim()
           ) {
             setActiveFilterId(updated.id);
-            setDraftQ(updated.query);
+            setQueryFromRaw(updated.query);
             commitState({ q: updated.query, page: 1 });
           }
-          setFilterDialog(null);
-          setFilterError(null);
+          if (filterDraftSeqRef.current === submitDraftSeq) {
+            pendingFocusRestoreRef.current = null;
+            setFilterDialog(null);
+            setFilterError(null);
+          }
         },
         onError: (err) => {
-          setFilterError(
-            formatFilterError(err, "Couldn't update filter. Try again."),
-          );
+          if (filterDraftSeqRef.current === submitDraftSeq) {
+            setFilterError(
+              formatFilterError(err, "Couldn't update filter. Try again."),
+            );
+          }
         },
       },
     );
   };
 
+  const handleOpenDeleteConfirm = (id: string) => {
+    deleteReqSeqRef.current += 1;
+    setConfirmDeleteId(id);
+  };
+
+  const handleCancelDeleteConfirm = () => {
+    deleteReqSeqRef.current += 1;
+    setConfirmDeleteId(null);
+  };
+
   const handleConfirmDeleteFilter = (id: string) => {
     if (deleteFilter.isPending) return;
+    const reqSeq = ++deleteReqSeqRef.current;
     deleteFilter.mutate(id, {
       onSuccess: () => {
-        setConfirmDeleteId(null);
+        setConfirmDeleteId((curr) =>
+          curr === id && deleteReqSeqRef.current === reqSeq ? null : curr,
+        );
         setActiveFilterId((prev) => (prev === id ? null : prev));
         updatePinnedIds((prev) => prev.filter((x) => x !== id));
-        if (filterDialog?.mode === "edit" && filterDialog.filter.id === id) {
-          setFilterDialog(null);
-          setFilterError(null);
-        }
+        setFilterDialog((curr) => {
+          if (curr?.mode === "edit" && curr.filter.id === id) {
+            filterDraftSeqRef.current += 1;
+            pendingFocusRestoreRef.current = null;
+            setFilterError(null);
+            return null;
+          }
+          return curr;
+        });
       },
       onError: (err) => {
-        setConfirmDeleteId(null);
+        setConfirmDeleteId((curr) =>
+          curr === id && deleteReqSeqRef.current === reqSeq ? null : curr,
+        );
         setBulkNotice({
           kind: "error",
           message: formatFilterError(err, "Couldn't delete saved filter."),
@@ -1186,47 +1474,101 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const handleSelectSavedFilter = (filter: InboxSavedFilter) => {
+    filterDraftSeqRef.current += 1;
+    deleteReqSeqRef.current += 1;
+    pendingFocusRestoreRef.current = null;
     setAcOpen(false);
-    setSnoozeOpen(false);
+    setSnoozeTarget(null);
     setShortcutsOpen(false);
     setSavedOpen(false);
     setFilterDialog(null);
     setConfirmDeleteId(null);
     setActiveFilterId(filter.id);
-    setDraftQ(filter.query);
+    setQueryFromRaw(filter.query);
     commitState({ q: filter.query, page: 1 });
   };
 
   const applyOption = useCallback(
     (opt: AutocompleteOption) => {
       const { nextValue, nextCursor } = applyAutocompleteInsertion(
-        draftQ,
+        inputTextRef.current,
         acCtx,
         opt.insertion,
         !opt.keepOpen,
       );
       setActiveFilterId(null);
-      setDraftQ(nextValue);
-      setCursorPos(nextCursor);
       setAcActiveIdx(0);
       if (!opt.keepOpen) {
+        const promoted = promoteCompletedQualifiers(
+          queryChipsRef.current,
+          nextValue,
+          "all",
+        );
+        const nextFull = composeInboxQuery(promoted.chips, promoted.freeText);
+        queryChipsRef.current = promoted.chips;
+        inputTextRef.current = promoted.freeText;
+        fullQueryRef.current = nextFull;
+        setQueryChips(promoted.chips);
+        setInputText(promoted.freeText);
+        setCursorPos(promoted.freeText.length);
         setAcOpen(false);
-        commitState({ q: nextValue, page: 1 });
+        commitState({ q: nextFull, page: 1 });
+        requestAnimationFrame(() => {
+          const el = searchInputRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(
+              promoted.freeText.length,
+              promoted.freeText.length,
+            );
+          }
+        });
       } else {
+        inputTextRef.current = nextValue;
+        fullQueryRef.current = composeInboxQuery(
+          queryChipsRef.current,
+          nextValue,
+        );
+        setInputText(nextValue);
+        setCursorPos(nextCursor);
         setAcOpen(true);
+        requestAnimationFrame(() => {
+          const el = searchInputRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(nextCursor, nextCursor);
+          }
+        });
       }
-      requestAnimationFrame(() => {
-        const el = searchInputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(nextCursor, nextCursor);
-        }
-      });
     },
-    [draftQ, acCtx, commitState],
+    [acCtx, commitState],
+  );
+
+  const handleRemoveChip = useCallback(
+    (idx: number) => {
+      const nextChips = queryChipsRef.current.filter((_, i) => i !== idx);
+      const nextFull = composeInboxQuery(nextChips, inputTextRef.current);
+      queryChipsRef.current = nextChips;
+      fullQueryRef.current = nextFull;
+      setActiveFilterId(null);
+      setQueryChips(nextChips);
+      commitState({ q: nextFull, page: 1 });
+    },
+    [commitState],
   );
 
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (
+      e.key === "Backspace" &&
+      queryChipsRef.current.length > 0 &&
+      (e.currentTarget.selectionStart ?? 0) === 0 &&
+      (e.currentTarget.selectionEnd ?? 0) === 0
+    ) {
+      e.preventDefault();
+      handleRemoveChip(queryChipsRef.current.length - 1);
+      return;
+    }
+
     if (acOpen && allOptions.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -1261,25 +1603,43 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     if (e.key === "Enter") {
       e.preventDefault();
       setAcOpen(false);
+      const promoted = promoteCompletedQualifiers(
+        queryChipsRef.current,
+        inputTextRef.current,
+        "all",
+      );
+      const nextFull = composeInboxQuery(promoted.chips, promoted.freeText);
+      if (promoted.promoted || promoted.freeText !== inputTextRef.current) {
+        queryChipsRef.current = promoted.chips;
+        inputTextRef.current = promoted.freeText;
+        fullQueryRef.current = nextFull;
+        setQueryChips(promoted.chips);
+        setInputText(promoted.freeText);
+        setCursorPos(promoted.freeText.length);
+      }
       if (
-        parseInboxQuery(draftQ).canonical !== parseInboxQuery(state.q).canonical
+        parseInboxQuery(nextFull).canonical !==
+        parseInboxQuery(state.q).canonical
       ) {
         setActiveFilterId(null);
       }
-      commitState({ q: draftQ, page: 1 });
+      commitState({ q: nextFull, page: 1 });
     }
   };
 
   // Global keyboard shortcuts: / focuses search, ? toggles shortcuts popover, j/k moves row focus, x selects, e marks done, h snoozes, Enter opens, Escape clears.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
       if (e.key === "?") {
         e.preventDefault();
+        filterDraftSeqRef.current += 1;
+        pendingFocusRestoreRef.current = null;
         setAcOpen(false);
-        setSnoozeOpen(false);
+        setSnoozeTarget(null);
         setSavedOpen(false);
         setFilterDialog(null);
         setShortcutsOpen((open) => !open);
@@ -1288,7 +1648,9 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "/") {
         e.preventDefault();
-        setSnoozeOpen(false);
+        filterDraftSeqRef.current += 1;
+        pendingFocusRestoreRef.current = null;
+        setSnoozeTarget(null);
         setSavedOpen(false);
         setShortcutsOpen(false);
         setFilterDialog(null);
@@ -1299,7 +1661,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "Escape") {
         if (snoozeOpen) {
-          setSnoozeOpen(false);
+          setSnoozeTarget(null);
           return;
         }
         if (shortcutsOpen) {
@@ -1307,11 +1669,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           return;
         }
         if (filterDialog) {
-          setFilterDialog(null);
-          setFilterError(null);
+          closeFilterDialog(true);
           return;
         }
         if (confirmDeleteId) {
+          deleteReqSeqRef.current += 1;
           setConfirmDeleteId(null);
           return;
         }
@@ -1322,6 +1684,17 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         setAcOpen(false);
         focusedRowIdRef.current = null;
         setFocusedRowId(null);
+        return;
+      }
+
+      // Suppress Inbox row triage & navigation shortcuts whenever a popover or inline form is open.
+      if (
+        savedOpen ||
+        filterDialog !== null ||
+        shortcutsOpen ||
+        snoozeOpen ||
+        acOpen
+      ) {
         return;
       }
 
@@ -1391,7 +1764,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         if (e.repeat || triageDisabled) return;
         if (selectedIdsRef.current.size > 0) {
           e.preventDefault();
-          setSnoozeOpen(true);
+          setSnoozeTarget({ kind: "bulk" });
           requestAnimationFrame(() => snoozeFirstItemRef.current?.focus());
           return;
         }
@@ -1401,7 +1774,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         if (!row) return;
         e.preventDefault();
         setSelectedIds(new Set([row.id]));
-        setSnoozeOpen(true);
+        setSnoozeTarget({ kind: "bulk" });
         requestAnimationFrame(() => snoozeFirstItemRef.current?.focus());
         return;
       }
@@ -1438,8 +1811,10 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     snoozeOpen,
     shortcutsOpen,
     savedOpen,
+    acOpen,
     filterDialog,
     confirmDeleteId,
+    closeFilterDialog,
     toggleRowSelect,
     runBulkAction,
     triageDisabled,
@@ -1449,9 +1824,28 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setAcOpen(false);
     setSavedOpen(false);
     setShortcutsOpen(false);
+    setSnoozeTarget(null);
     setActiveFilterId(null);
-    setDraftQ("");
+    setQueryFromRaw("");
     commitState({ scope, q: "", page: 1 });
+  };
+
+  const handleTabKeyDown = (
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+    idx: number,
+  ) => {
+    const len = INBOX_VIEWS.length;
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % len;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + len) % len;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = len - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextView = INBOX_VIEWS[nextIdx];
+    if (!nextView) return;
+    handleSelectView(nextView.id);
+    tabRefs.current[nextIdx]?.focus();
   };
 
   const handleSelectPreset = (presetId: string) => {
@@ -1460,20 +1854,21 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setAcOpen(false);
     setSavedOpen(false);
     setShortcutsOpen(false);
+    setSnoozeTarget(null);
     setActiveFilterId(null);
-    setDraftQ(preset.query);
+    setQueryFromRaw(preset.query);
     commitState({ scope: preset.scope, q: preset.query, page: 1 });
   };
 
   const handleGroupChange = (group: InboxSearchGroup) => {
     if (group === state.group) return;
-    setCollapsedGroups(new Set());
+    setExpandedGroups(new Set());
     commitState({ group, page: 1 });
   };
 
   const handleClearQuery = () => {
     setActiveFilterId(null);
-    setDraftQ("");
+    setQueryFromRaw("");
     setAcOpen(false);
     commitState({
       q: "",
@@ -1482,23 +1877,16 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     });
   };
 
-  const handleRemoveToken = (idx: number) => {
-    const next = removeQueryToken(draftQ, idx);
-    setActiveFilterId(null);
-    setDraftQ(next);
-    commitState({ q: next, page: 1 });
-  };
-
   const handleOnlyLive = () => {
-    const next = applyOnlyLiveQuery(draftQ);
+    const next = applyOnlyLiveQuery(fullQueryRef.current);
     setActiveFilterId(null);
-    setDraftQ(next);
+    setQueryFromRaw(next);
     setAcOpen(false);
     commitState({ scope: "needs_you", q: next, page: 1 });
   };
 
-  const toggleGroupCollapse = (key: string) => {
-    setCollapsedGroups((prev) => {
+  const toggleGroupExpand = (key: string) => {
+    setExpandedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -1620,12 +2008,227 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const singleColAc = rightOptions.length === 0 && !facetsLoading;
   const hasSelection = selectedIds.size > 0;
-  const hasActiveQuery = draftQ.trim().length > 0;
+  const hasActiveQuery = queryChips.length > 0 || inputText.trim().length > 0;
   const isFilterSaving = createFilter.isPending || updateFilter.isPending;
   const allPresetActive =
     currentPresetId === null &&
     activeSavedFilter === null &&
     state.q.trim().length === 0;
+  const activeTabIndex = INBOX_VIEWS.findIndex((v) => v.id === state.scope);
+  const rovingTabIndex = activeTabIndex >= 0 ? activeTabIndex : 0;
+  const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
+
+  const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
+    const rowSnoozeOpen =
+      snoozeTarget?.kind === "row" && snoozeTarget.itemId === item.id;
+    return (
+      <InboxRow
+        key={item.id}
+        item={item}
+        groupedChild={groupedChild}
+        focused={item.id === focusedRowId}
+        selected={selectedIds.has(item.id)}
+        selectDisabled={triageDisabled}
+        foldersEnabled={foldersEnabled}
+        snoozeMenuOpen={rowSnoozeOpen}
+        snoozeMenuId={`${snoozeMenuId}-row-${item.id}`}
+        snoozeFirstItemRef={(el) => {
+          if (rowSnoozeOpen) snoozeFirstItemRef.current = el;
+        }}
+        onToggleSelect={toggleRowSelect}
+        onDone={handleRowDone}
+        onToggleSnooze={handleToggleRowSnooze}
+        onSelectSnooze={handleSelectRowSnooze}
+        onOpenHref={openHref}
+        onMarkRead={(id) => markRead.mutate([id])}
+        rowRef={(el) => {
+          if (el) rowRefs.current.set(item.id, el);
+          else rowRefs.current.delete(item.id);
+        }}
+      />
+    );
+  };
+
+  const renderPageGroups = (
+    groups: readonly InboxSearchPageGroup[],
+    listAriaLabel: string,
+  ) => {
+    type Segment =
+      | { kind: "singletons"; key: string; items: InboxSearchItem[] }
+      | { kind: "group"; group: InboxSearchPageGroup };
+    const segments: Segment[] = [];
+    for (const grp of groups) {
+      if (grp.items.length === 1) {
+        const single = grp.items[0] as InboxSearchItem;
+        const prev = segments[segments.length - 1];
+        if (prev && prev.kind === "singletons") {
+          prev.items.push(single);
+        } else {
+          segments.push({
+            kind: "singletons",
+            key: `single:${single.id}`,
+            items: [single],
+          });
+        }
+      } else if (grp.items.length > 1) {
+        segments.push({ kind: "group", group: grp });
+      }
+    }
+
+    return segments.map((seg) => {
+      if (seg.kind === "singletons") {
+        return (
+          <ul
+            key={seg.key}
+            className="oa-ib-list oa-ib-grp-flat-list"
+            aria-label={listAriaLabel}
+          >
+            {seg.items.map((item) => renderInboxRow(item, false))}
+          </ul>
+        );
+      }
+      const grp = seg.group;
+      const expanded = expandedGroups.has(grp.key);
+      const collapsed = !expanded;
+      const pageTitle = grp.artifact?.title ?? "General";
+      const allAway = grp.items.every((it) => it.liveBucket === "away");
+      const hasAsks = grp.items.some((it) => it.kind === "ask");
+      const grpSelectedCount = grp.items.filter((it) =>
+        selectedIds.has(it.id),
+      ).length;
+      const grpAllSelected =
+        grp.items.length > 0 && grpSelectedCount === grp.items.length;
+      const grpSomeSelected =
+        grpSelectedCount > 0 && grpSelectedCount < grp.items.length;
+      const grpSnoozeOpen =
+        snoozeTarget?.kind === "group" && snoozeTarget.groupKey === grp.key;
+      const grpSnoozeMenuId = `${snoozeMenuId}-grp-${grp.key}`;
+      const grpItemIds = grp.items.map((it) => it.id);
+      return (
+        <section
+          key={grp.key}
+          data-inbox-page-group={grp.key}
+          data-collapsed={collapsed ? "true" : undefined}
+          className="oa-ib-grp"
+          aria-label={pageTitle}
+        >
+          <div
+            className={`oa-ib-grp-head${grpSnoozeOpen ? " snooze-open" : ""}`}
+          >
+            <TriCheckbox
+              checked={grpAllSelected}
+              indeterminate={grpSomeSelected}
+              disabled={triageDisabled}
+              ariaLabel={`Select all items in ${pageTitle}`}
+              dataAttr={{ "data-inbox-group-checkbox": grp.key }}
+              onChange={() => togglePageGroupSelect(grp.items)}
+            />
+            <button
+              type="button"
+              aria-expanded={expanded}
+              className="oa-ib-grp-toggle"
+              onClick={() => toggleGroupExpand(grp.key)}
+            >
+              <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+              <FileText
+                size={14}
+                aria-hidden="true"
+                className="flex-none text-[var(--oa-accent-fg)]"
+              />
+              <span className="oa-ib-grp-title">{pageTitle}</span>
+            </button>
+            {foldersEnabled && grp.folder && (
+              <span className="oa-ib-pill oa-ib-pill-muted">
+                {grp.folder.name}
+              </span>
+            )}
+            {allAway && splitMeta?.enabled && (
+              <span className="oa-ib-pill oa-ib-pill-muted">
+                Away (&gt;{splitMeta.staleDays}d)
+              </span>
+            )}
+            <span
+              className={`oa-ib-pill ${hasAsks ? "oa-ib-pill-acc" : "oa-ib-pill-muted"}`}
+            >
+              {grp.totalInGroup} {grp.totalInGroup === 1 ? "item" : "items"}
+            </span>
+            <div className="oa-ib-grp-actions">
+              {grp.artifact &&
+                (() => {
+                  const pageHref = `/a/${encodeURIComponent(grp.artifact.id)}`;
+                  return (
+                    <a
+                      href={pageHref}
+                      className="oa-ib-grp-open"
+                      onClick={(e) => openHref(e, pageHref)}
+                    >
+                      Open page
+                    </a>
+                  );
+                })()}
+              <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+                <button
+                  type="button"
+                  data-inbox-group-snooze={grp.key}
+                  className="oa-ib-btn oa-ib-btn-xs"
+                  disabled={triageDisabled}
+                  aria-haspopup="menu"
+                  aria-expanded={grpSnoozeOpen}
+                  aria-controls={grpSnoozeOpen ? grpSnoozeMenuId : undefined}
+                  aria-label={`Snooze all in ${pageTitle}`}
+                  onClick={() => handleToggleGroupSnooze(grp.key, grp.items)}
+                >
+                  Snooze all
+                </button>
+                {grpSnoozeOpen && (
+                  <div
+                    id={grpSnoozeMenuId}
+                    role="menu"
+                    aria-label="Snooze duration"
+                    data-inbox-snooze-menu=""
+                    className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+                  >
+                    {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                      <button
+                        key={opt.value}
+                        ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                        type="button"
+                        role="menuitem"
+                        data-inbox-snooze-option={opt.value}
+                        className="oa-ib-snooze-item"
+                        disabled={triageDisabled}
+                        onClick={() =>
+                          runBulkAction("snooze", opt.value, grpItemIds)
+                        }
+                      >
+                        <span>{opt.label}</span>
+                        <span className="oa-ib-snooze-sub">{opt.detail}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                data-inbox-group-done={grp.key}
+                className="oa-ib-btn oa-ib-btn-xs"
+                disabled={triageDisabled}
+                aria-label={`Done all in ${pageTitle}`}
+                onClick={() => runBulkAction("done", undefined, grpItemIds)}
+              >
+                Done all
+              </button>
+            </div>
+          </div>
+          {expanded && (
+            <ul className="oa-ib-list">
+              {grp.items.map((item) => renderInboxRow(item, true))}
+            </ul>
+          )}
+        </section>
+      );
+    });
+  };
 
   return (
     <div
@@ -1675,7 +2278,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               onClick={() => {
                 setAcOpen(false);
                 setSavedOpen(false);
-                setSnoozeOpen(false);
+                setSnoozeTarget(null);
                 setShortcutsOpen((o) => !o);
               }}
             >
@@ -1743,19 +2346,24 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             aria-label="Inbox views"
             className="oa-ib-tablist"
           >
-            {INBOX_VIEWS.map((v) => {
+            {INBOX_VIEWS.map((v, idx) => {
               const selected = state.scope === v.id;
               const cnt = viewCountFor(v.id);
               return (
                 <button
                   key={v.id}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   id={`${tabIdPrefix}-trigger-${v.id}`}
                   type="button"
                   role="tab"
+                  tabIndex={idx === rovingTabIndex ? 0 : -1}
                   data-inbox-view={v.id}
                   aria-selected={selected}
                   className="oa-ib-tab-btn"
                   onClick={() => handleSelectView(v.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 >
                   <span>{v.label}</span>
                   {cnt !== undefined && cnt > 0 && (
@@ -1769,6 +2377,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
         <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
           <button
+            ref={savedTriggerRef}
             type="button"
             className="oa-ib-saved-trigger"
             data-inbox-saved-trigger=""
@@ -1777,9 +2386,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             onClick={() => {
               setAcOpen(false);
               setShortcutsOpen(false);
-              setSnoozeOpen(false);
+              setSnoozeTarget(null);
               setSavedOpen((open) => {
                 if (open) {
+                  filterDraftSeqRef.current += 1;
+                  deleteReqSeqRef.current += 1;
+                  pendingFocusRestoreRef.current = null;
                   setFilterDialog(null);
                   setFilterError(null);
                   setConfirmDeleteId(null);
@@ -1860,7 +2472,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                               type="button"
                               className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
                               disabled={deleteFilter.isPending}
-                              onClick={() => setConfirmDeleteId(null)}
+                              onClick={handleCancelDeleteConfirm}
                             >
                               Cancel
                             </button>
@@ -1907,6 +2519,10 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                             {pinned ? "★" : "☆"}
                           </button>
                           <button
+                            ref={(el) => {
+                              if (el) editFilterBtnRefs.current.set(f.id, el);
+                              else editFilterBtnRefs.current.delete(f.id);
+                            }}
                             type="button"
                             className="oa-ib-saved-mini-btn"
                             data-inbox-saved-edit={f.id}
@@ -1922,7 +2538,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                             data-inbox-saved-delete={f.id}
                             aria-label={`Delete ${f.name}`}
                             title="Delete saved filter"
-                            onClick={() => setConfirmDeleteId(f.id)}
+                            onClick={() => handleOpenDeleteConfirm(f.id)}
                           >
                             ×
                           </button>
@@ -1948,7 +2564,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                       if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();
-                        closeFilterDialog();
+                        closeFilterDialog(true);
                       }
                     }}
                   >
@@ -2002,7 +2618,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                         data-inbox-save-cancel=""
                         className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
                         disabled={isFilterSaving}
-                        onClick={closeFilterDialog}
+                        onClick={() => closeFilterDialog(true)}
                       >
                         Cancel
                       </button>
@@ -2022,10 +2638,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   </form>
                 ) : (
                   <button
+                    ref={openSaveFormBtnRef}
                     type="button"
                     className="oa-ib-saved-new-btn"
                     data-inbox-open-save-form=""
-                    onClick={openCreateFilter}
+                    onClick={() => openCreateFilter("open-save-form")}
                   >
                     + Save current filter
                   </button>
@@ -2059,6 +2676,37 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               <path d="M2 3.5h12L9.5 8.8v3.7L6.5 11V8.8L2 3.5Z" />
             </svg>
           </span>
+          {queryChips.length > 0 && (
+            <span className="oa-ib-tok-inline" data-inbox-token-strip="">
+              {(() => {
+                const seen = new Map<string, number>();
+                return queryChips.map((chip, i) => {
+                  const count = (seen.get(chip.label) ?? 0) + 1;
+                  seen.set(chip.label, count);
+                  return (
+                    <span
+                      key={`${chip.label}#${count}`}
+                      data-inbox-token={chip.label}
+                      className={`oa-ib-tok${chip.negated ? " neg" : ""}`}
+                    >
+                      <span className="oa-ib-tok-text">{chip.label}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${chip.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveChip(i);
+                          searchInputRef.current?.focus();
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  );
+                });
+              })()}
+            </span>
+          )}
           <input
             ref={searchInputRef}
             type="text"
@@ -2074,28 +2722,65 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             }
             data-inbox-search-input=""
             className="oa-ib-search-input"
-            value={draftQ}
+            value={inputText}
             placeholder={
-              foldersEnabled
-                ? 'Filter inbox: type:ask agent:live folder:"Open Artifacts" -from:"Agent"...'
-                : 'Filter inbox: type:ask agent:live -from:"Agent"...'
+              queryChips.length > 0
+                ? "Add filter or search…"
+                : foldersEnabled
+                  ? 'Filter inbox: type:ask agent:live folder:"Open Artifacts" -from:"Agent"...'
+                  : 'Filter inbox: type:ask agent:live -from:"Agent"...'
             }
             onFocus={(e) => {
               setSavedOpen(false);
               setShortcutsOpen(false);
-              setCursorPos(e.currentTarget.selectionStart ?? draftQ.length);
+              setSnoozeTarget(null);
+              setCursorPos(e.currentTarget.selectionStart ?? inputText.length);
               setAcOpen(true);
+            }}
+            onBlur={(e) => {
+              if (
+                !e.relatedTarget ||
+                !(e.relatedTarget instanceof Node) ||
+                !searchWrapRef.current?.contains(e.relatedTarget)
+              ) {
+                setAcOpen(false);
+              }
             }}
             onChange={(e) => {
               const val = e.currentTarget.value;
               setActiveFilterId(null);
-              setDraftQ(val);
+              const promoted = promoteCompletedQualifiers(
+                queryChipsRef.current,
+                val,
+                "trailing-space",
+              );
+              if (promoted.promoted) {
+                const nextFull = composeInboxQuery(
+                  promoted.chips,
+                  promoted.freeText,
+                );
+                queryChipsRef.current = promoted.chips;
+                inputTextRef.current = promoted.freeText;
+                fullQueryRef.current = nextFull;
+                setQueryChips(promoted.chips);
+                setInputText(promoted.freeText);
+                setCursorPos(promoted.freeText.length);
+                setAcOpen(true);
+                commitState({ q: nextFull, page: 1 }, { replace: true });
+                return;
+              }
+              inputTextRef.current = val;
+              fullQueryRef.current = composeInboxQuery(
+                queryChipsRef.current,
+                val,
+              );
+              setInputText(val);
               setCursorPos(e.currentTarget.selectionStart ?? val.length);
               setAcOpen(true);
             }}
             onClick={(e) => {
               e.stopPropagation();
-              setCursorPos(e.currentTarget.selectionStart ?? draftQ.length);
+              setCursorPos(e.currentTarget.selectionStart ?? inputText.length);
             }}
             onKeyUp={(e) => {
               if (
@@ -2104,7 +2789,9 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 e.key === "Home" ||
                 e.key === "End"
               ) {
-                setCursorPos(e.currentTarget.selectionStart ?? draftQ.length);
+                setCursorPos(
+                  e.currentTarget.selectionStart ?? inputText.length,
+                );
               }
             }}
             onKeyDown={handleInputKeyDown}
@@ -2128,13 +2815,14 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   Clear
                 </button>
                 <button
+                  ref={saveQueryBtnRef}
                   type="button"
                   data-inbox-save-query=""
                   className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
                   title="Save current filter"
                   onClick={(e) => {
                     e.stopPropagation();
-                    openCreateFilter();
+                    openCreateFilter("save-query");
                   }}
                 >
                   Save filter
@@ -2143,47 +2831,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             )}
           </div>
         </div>
-
-        {/* Active Query Token Chips */}
-        {parsedLocal.tokens.length > 0 && (
-          <ul
-            className="oa-ib-tok-strip"
-            data-inbox-token-strip=""
-            aria-label="Active query tokens"
-          >
-            {(() => {
-              const seen = new Map<string, number>();
-              return parsedLocal.tokens.map((tok, i) => {
-                const label =
-                  tok.kind === "qualifier"
-                    ? formatQualifierToken(
-                        tok.qualifier,
-                        tok.value,
-                        tok.negated,
-                      )
-                    : tok.raw;
-                const count = (seen.get(label) ?? 0) + 1;
-                seen.set(label, count);
-                return (
-                  <li
-                    key={`${label}#${count}`}
-                    data-inbox-token={label}
-                    className={`oa-ib-tok${tok.negated ? " neg" : ""}`}
-                  >
-                    <span className="oa-ib-tok-text">{label}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${label}`}
-                      onClick={() => handleRemoveToken(i)}
-                    >
-                      ×
-                    </button>
-                  </li>
-                );
-              });
-            })()}
-          </ul>
-        )}
 
         {/* Parser Warnings */}
         {warnings.length > 0 && (
@@ -2409,25 +3056,27 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 >
                   Mark read
                 </button>
-                <div className="oa-ib-snooze-wrap" ref={snoozeWrapRef}>
+                <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
                   <button
                     type="button"
                     data-inbox-bulk-snooze=""
                     className="oa-ib-btn oa-ib-btn-xs"
                     aria-haspopup="menu"
-                    aria-expanded={snoozeOpen}
-                    aria-controls={snoozeOpen ? snoozeMenuId : undefined}
+                    aria-expanded={bulkSnoozeOpen}
+                    aria-controls={bulkSnoozeOpen ? snoozeMenuId : undefined}
                     disabled={triageDisabled}
                     onClick={() => {
                       if (triageDisabled) return;
-                      setSnoozeOpen((o) => !o);
+                      setSnoozeTarget((curr) =>
+                        curr?.kind === "bulk" ? null : { kind: "bulk" },
+                      );
                     }}
                   >
                     <Clock size={12} aria-hidden="true" />
                     <span>Snooze</span>
                     <ChevronDown size={12} aria-hidden="true" />
                   </button>
-                  {snoozeOpen && (
+                  {bulkSnoozeOpen && (
                     <div
                       id={snoozeMenuId}
                       role="menu"
@@ -2471,7 +3120,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   disabled={triageDisabled}
                   onClick={() => {
                     setSelectedIds(new Set());
-                    setSnoozeOpen(false);
+                    setSnoozeTarget(null);
                     setBulkNotice(null);
                   }}
                 >
@@ -2563,132 +3212,19 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 </p>
               )}
             </div>
-          ) : state.group === "page" ? (
-            pageGroups.map((grp) => {
-              const collapsed = collapsedGroups.has(grp.key);
-              const pageTitle = grp.artifact?.title ?? "General";
-              const allAway = grp.items.every((it) => it.liveBucket === "away");
-              const hasAsks = grp.items.some((it) => it.kind === "ask");
-              const grpSelectedCount = grp.items.filter((it) =>
-                selectedIds.has(it.id),
-              ).length;
-              const grpAllSelected =
-                grp.items.length > 0 && grpSelectedCount === grp.items.length;
-              const grpSomeSelected =
-                grpSelectedCount > 0 && grpSelectedCount < grp.items.length;
-              return (
-                <section
-                  key={grp.key}
-                  data-inbox-page-group={grp.key}
-                  data-collapsed={collapsed ? "true" : undefined}
-                  className="oa-ib-grp"
-                  aria-label={pageTitle}
-                >
-                  <div className="oa-ib-grp-head">
-                    <TriCheckbox
-                      checked={grpAllSelected}
-                      indeterminate={grpSomeSelected}
-                      disabled={triageDisabled}
-                      ariaLabel={`Select all items in ${pageTitle}`}
-                      dataAttr={{ "data-inbox-group-checkbox": grp.key }}
-                      onChange={() => togglePageGroupSelect(grp.items)}
-                    />
-                    <button
-                      type="button"
-                      aria-expanded={!collapsed}
-                      className="oa-ib-grp-toggle"
-                      onClick={() => toggleGroupCollapse(grp.key)}
-                    >
-                      <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
-                      <FileText
-                        size={14}
-                        aria-hidden="true"
-                        className="flex-none text-[var(--oa-accent-fg)]"
-                      />
-                      <span className="oa-ib-grp-title">{pageTitle}</span>
-                    </button>
-                    {foldersEnabled && grp.folder && (
-                      <span className="oa-ib-pill oa-ib-pill-muted">
-                        {grp.folder.name}
-                      </span>
-                    )}
-                    {allAway && splitMeta?.enabled && (
-                      <span className="oa-ib-pill oa-ib-pill-muted">
-                        Away (&gt;{splitMeta.staleDays}d)
-                      </span>
-                    )}
-                    <span
-                      className={`oa-ib-pill ${hasAsks ? "oa-ib-pill-acc" : "oa-ib-pill-muted"}`}
-                    >
-                      {grp.totalInGroup}{" "}
-                      {grp.totalInGroup === 1 ? "item" : "items"}
-                    </span>
-                    {grp.artifact &&
-                      (() => {
-                        const pageHref = `/a/${encodeURIComponent(grp.artifact.id)}`;
-                        return (
-                          <a
-                            href={pageHref}
-                            className="oa-ib-grp-open"
-                            onClick={(e) => openHref(e, pageHref)}
-                          >
-                            Open page
-                          </a>
-                        );
-                      })()}
-                  </div>
-                  {!collapsed && (
-                    <ul className="oa-ib-list">
-                      {grp.items.map((item) => (
-                        <InboxRow
-                          key={item.id}
-                          item={item}
-                          groupedChild
-                          focused={item.id === focusedRowId}
-                          selected={selectedIds.has(item.id)}
-                          selectDisabled={triageDisabled}
-                          foldersEnabled={foldersEnabled}
-                          onToggleSelect={toggleRowSelect}
-                          onOpenHref={openHref}
-                          onMarkRead={(id) => markRead.mutate([id])}
-                          rowRef={(el) => {
-                            if (el) rowRefs.current.set(item.id, el);
-                            else rowRefs.current.delete(item.id);
-                          }}
-                        />
-                      ))}
-                    </ul>
-                  )}
-                </section>
-              );
-            })
           ) : (
             <>
-              {liveItems.length > 0 && (
-                <ul
-                  className="oa-ib-list"
-                  aria-label="Inbox items"
-                  data-inbox-live-list=""
-                >
-                  {liveItems.map((item) => (
-                    <InboxRow
-                      key={item.id}
-                      item={item}
-                      focused={item.id === focusedRowId}
-                      selected={selectedIds.has(item.id)}
-                      selectDisabled={triageDisabled}
-                      foldersEnabled={foldersEnabled}
-                      onToggleSelect={toggleRowSelect}
-                      onOpenHref={openHref}
-                      onMarkRead={(id) => markRead.mutate([id])}
-                      rowRef={(el) => {
-                        if (el) rowRefs.current.set(item.id, el);
-                        else rowRefs.current.delete(item.id);
-                      }}
-                    />
-                  ))}
-                </ul>
-              )}
+              {state.group === "page"
+                ? renderPageGroups(livePageGroups, "Inbox items")
+                : liveItems.length > 0 && (
+                    <ul
+                      className="oa-ib-list"
+                      aria-label="Inbox items"
+                      data-inbox-live-list=""
+                    >
+                      {liveItems.map((item) => renderInboxRow(item, false))}
+                    </ul>
+                  )}
 
               {splitEnabled && awayItems.length > 0 && (
                 <section
@@ -2728,28 +3264,19 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   </div>
                   {effectiveAwayOpen && (
                     <div className="oa-ib-away-body" data-inbox-away-body="">
-                      <ul
-                        className="oa-ib-list"
-                        aria-label="Away or stale agent items"
-                      >
-                        {awayItems.map((item) => (
-                          <InboxRow
-                            key={item.id}
-                            item={item}
-                            focused={item.id === focusedRowId}
-                            selected={selectedIds.has(item.id)}
-                            selectDisabled={triageDisabled}
-                            foldersEnabled={foldersEnabled}
-                            onToggleSelect={toggleRowSelect}
-                            onOpenHref={openHref}
-                            onMarkRead={(id) => markRead.mutate([id])}
-                            rowRef={(el) => {
-                              if (el) rowRefs.current.set(item.id, el);
-                              else rowRefs.current.delete(item.id);
-                            }}
-                          />
-                        ))}
-                      </ul>
+                      {state.group === "page" ? (
+                        renderPageGroups(
+                          awayPageGroups,
+                          "Away or stale agent items",
+                        )
+                      ) : (
+                        <ul
+                          className="oa-ib-list"
+                          aria-label="Away or stale agent items"
+                        >
+                          {awayItems.map((item) => renderInboxRow(item, false))}
+                        </ul>
+                      )}
                     </div>
                   )}
                 </section>
