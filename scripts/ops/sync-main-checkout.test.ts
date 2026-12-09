@@ -672,4 +672,55 @@ exec "${realGit}" "$@"
     expect(r.lines[0]).toContain("timed out after 1s");
     expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
   });
+
+  it("aborts before invoking git fetch when watchdog mktemp -d fails", () => {
+    const realGit = execFileSync("which", ["git"], {
+      encoding: "utf8",
+    }).trim();
+    const { checkout, pushCommit } = setupRepos();
+    const beforeHead = git(checkout, "rev-parse", "HEAD");
+    pushCommit("upstream.txt", "new\n", "upstream");
+
+    const binDir = makeTemp("oa-sync-mktemp-fail-bin-");
+    for (const tool of ["bash", "env", "tr", "sed", "wc", "cat", "rm"]) {
+      const toolPath = execFileSync("which", [tool], {
+        encoding: "utf8",
+      }).trim();
+      symlinkSync(toolPath, join(binDir, tool));
+    }
+
+    const failingMktemp = join(binDir, "mktemp");
+    writeFileSync(failingMktemp, "#!/usr/bin/env bash\nexit 1\n");
+    chmodSync(failingMktemp, 0o755);
+
+    const fetchMarker = join(binDir, "fetch-invoked");
+    const shimGit = join(binDir, "git");
+    writeFileSync(
+      shimGit,
+      `#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  if [ "$arg" = "fetch" ]; then
+    : > "${fetchMarker}"
+    exit 0
+  fi
+done
+exec "${realGit}" "$@"
+`,
+    );
+    chmodSync(shimGit, 0o755);
+
+    const r = runSync(checkout, {
+      PATH: binDir,
+      SYNC_FETCH_TIMEOUT: "1",
+    });
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("");
+    expect(r.lines).toHaveLength(1);
+    expect(r.lines[0]).toContain("skipped");
+    expect(r.lines[0]).toContain("could not fetch");
+    expect(r.lines[0]).toContain("temporary directory");
+    expect(existsSync(fetchMarker)).toBe(false);
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(beforeHead);
+  });
 });

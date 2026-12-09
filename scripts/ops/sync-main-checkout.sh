@@ -166,10 +166,9 @@ run_bounded() {
   local tmp_base tmp_dir err_file timeout_flag cmd_pid watchdog_pid rc=0
   tmp_base="${TMPDIR:-/tmp}"
   tmp_base="${tmp_base%/}"
-  tmp_dir=$(mktemp -d "${tmp_base}/sync-main-checkout.XXXXXX" 2>/dev/null || true)
-  if [ -z "$tmp_dir" ]; then
-    { "$@" >/dev/null; } 2>&1
-    return $?
+  if ! tmp_dir=$(mktemp -d "${tmp_base}/sync-main-checkout.XXXXXX" 2>/dev/null) || [ -z "$tmp_dir" ] || [ ! -d "$tmp_dir" ]; then
+    printf '%s\n' "could not create temporary directory for fetch watchdog" >&2
+    return 1
   fi
   err_file="$tmp_dir/err"
   timeout_flag="$tmp_dir/timed_out"
@@ -222,9 +221,9 @@ configured_ssh_cmd=$(git -C "$repo" config --get core.sshCommand 2>/dev/null || 
 fetch_err=""
 fetch_rc=0
 if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$configured_ssh_cmd" ]; then
-  fetch_err=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" run_bounded "$fetch_timeout" "${fetch_cmd[@]}") || fetch_rc=$?
+  fetch_err=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3" run_bounded "$fetch_timeout" "${fetch_cmd[@]}" 2>&1) || fetch_rc=$?
 else
-  fetch_err=$(GIT_TERMINAL_PROMPT=0 run_bounded "$fetch_timeout" "${fetch_cmd[@]}") || fetch_rc=$?
+  fetch_err=$(GIT_TERMINAL_PROMPT=0 run_bounded "$fetch_timeout" "${fetch_cmd[@]}" 2>&1) || fetch_rc=$?
 fi
 if [ "$fetch_rc" -ne 0 ]; then
   if [ "$fetch_rc" -eq 124 ]; then
