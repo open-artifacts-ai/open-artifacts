@@ -1,7 +1,6 @@
 import { suggestionKey } from "@oa/doc-schema";
 import {
   type ArtifactAgent,
-  type BusAgent,
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
   type CommentAuthor,
@@ -133,10 +132,6 @@ import {
   threadSuggestionId,
 } from "./SuggestionCards";
 import { signInHref } from "./signInHref";
-import {
-  ThreadAgentActivityRow,
-  workingAgentsInThread,
-} from "./threadActivity";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
@@ -2229,15 +2224,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({
-  t,
-  api,
-  busAgents = [],
-}: {
-  t: CommentThread;
-  api: CommentsApi;
-  busAgents?: readonly BusAgent[];
-}) {
+function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -2260,10 +2247,6 @@ function ThreadCard({
   const canAct = api.canComment && !isSending(t.id);
   const [first, ...rest] = t.comments;
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
-  const workingActivities = useMemo(
-    () => workingAgentsInThread(t, busAgents, api.viewerName),
-    [t, busAgents, api.viewerName],
-  );
   // #3939: the thread's followers as who-is-notified recipients (the old
   // "Notifying" row folded into the dropdown).
   const rm = useAgentRemoval(t, api);
@@ -2521,10 +2504,6 @@ function ThreadCard({
             </ul>
           )}
         </div>
-        <ThreadAgentActivityRow
-          activities={workingActivities}
-          indented={!first.ask}
-        />
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {commentError(statusErr, api.capped, errCtx)}
@@ -3016,25 +2995,6 @@ export function CommentsBody({
   const openStandaloneCount = api.threads.filter(
     (t) => t.status === "open" && isStandalone(t),
   ).length;
-  // #3999: poll the viewer's own bus agents only when signed in (not outsider)
-  // and at least one open thread has an @-mentioned agent.
-  const hasOpenMentionedThreads = useMemo(
-    () =>
-      api.threads.some(
-        (t) =>
-          t.status === "open" &&
-          t.comments.some((c) => (c.mentions?.length ?? 0) > 0),
-      ),
-    [api.threads],
-  );
-  const threadBusAgents = useBusAgents(
-    api.enabled &&
-      !api.guest &&
-      !api.outsider &&
-      !api.capped &&
-      hasOpenMentionedThreads,
-  );
-  const liveBusAgents = threadBusAgents.data?.agents ?? [];
   const none =
     api.threads.length === 0 &&
     suggestions.length === 0 &&
@@ -3176,14 +3136,7 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => (
-              <ThreadCard
-                key={t.id}
-                t={t}
-                api={api}
-                busAgents={liveBusAgents}
-              />
-            )}
+            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -3227,12 +3180,7 @@ export function CommentsBody({
             {showComments && ordered.length > 0 && (
               <ul className="m-0 flex list-none flex-col gap-3 p-0">
                 {ordered.map((t) => (
-                  <ThreadCard
-                    key={t.id}
-                    t={t}
-                    api={api}
-                    busAgents={liveBusAgents}
-                  />
+                  <ThreadCard key={t.id} t={t} api={api} />
                 ))}
               </ul>
             )}
@@ -3252,12 +3200,7 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard
-                      key={t.id}
-                      t={t}
-                      api={api}
-                      busAgents={liveBusAgents}
-                    />
+                    <ThreadCard key={t.id} t={t} api={api} />
                   ))}
                 </ul>
               </section>
