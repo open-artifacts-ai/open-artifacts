@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.376.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.6...v0.376.0) (2026-12-09)
+
+
+### Features
+
+* **bus:** add T3 Code harness support with t3_thread_send wakeup ([#4110](https://github.com/open-artifacts-ai/open-artifacts/issues/4110)) ([#4118](https://github.com/open-artifacts-ai/open-artifacts/issues/4118)) ([1e7d30e](https://github.com/open-artifacts-ai/open-artifacts/commit/1e7d30ef33c4473c6432f42dd426594914e4376c))
+
 ## [0.375.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.375.5...v0.375.6) (2026-12-08)
 
 
