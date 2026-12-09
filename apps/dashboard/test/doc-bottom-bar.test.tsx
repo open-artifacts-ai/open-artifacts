@@ -1279,4 +1279,202 @@ describe("Comment-backed Ask Agent composer", () => {
     rafSpy.mockRestore();
     cancelSpy.mockRestore();
   });
+
+  it("clears existing submitError on canMention revocation and sanitizes in-flight rejected POST error", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return {
+        id: "doc-4142",
+        pageAgent: { key: "agent:design", name: "Design", me: true },
+      } as never;
+    });
+
+    let rejectInFlight: ((err: unknown) => void) | null = null;
+    let callCount = 0;
+    vi.spyOn(apiClient, "send").mockImplementation(() => {
+      callCount++;
+      if (callCount === 1) {
+        return Promise.reject(
+          new ApiClientError("forbidden", "Only answers Sam", 403),
+        );
+      }
+      return new Promise<CommentThread>((_resolve, reject) => {
+        rejectInFlight = reject;
+      });
+    });
+
+    const { container, rerenderDoc } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      canMention: true,
+      initialText: "Rejected POST revocation check",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+
+    // Part A: Existing submitError containing owner info disappears immediately when canMention is revoked.
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "Ask private agent" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-error]")).toHaveTextContent(
+        "Only answers Sam",
+      );
+    });
+
+    rerenderDoc({ canMention: false });
+    expect(container.querySelector("[data-ask-error]")).toBeNull();
+    expect(container.textContent).not.toContain("Only answers Sam");
+
+    // Part B: Re-enable canMention, start an in-flight POST, revoke canMention before it rejects.
+    rerenderDoc({ canMention: true });
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+    fireEvent.change(input, {
+      target: { value: "In-flight ask to private agent" },
+    });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(rejectInFlight).not.toBeNull();
+    });
+
+    rerenderDoc({ canMention: false });
+    await act(async () => {
+      rejectInFlight?.(
+        new ApiClientError("forbidden", "Only answers Sam", 403),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-error]")).toHaveTextContent(
+        "Could not post comment",
+      );
+    });
+    expect(container.textContent).not.toContain("Only answers");
+    expect(container.textContent).not.toContain("Sam");
+  });
+
+  it("invalidates stale cached agents on failed background poll, keeps polling, and re-enables agent Send after recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      let agentFetchCount = 0;
+      let shouldFail = false;
+      vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+        if (url.includes("/agents")) {
+          agentFetchCount++;
+          if (shouldFail) {
+            throw new ApiClientError("internal", "Temporary outage", 503);
+          }
+          return LIVE_AGENTS as never;
+        }
+        return { id: "doc-4142", pageAgent: null } as never;
+      });
+      const sendSpy = vi
+        .spyOn(apiClient, "send")
+        .mockImplementation(async (_m, _url, body) =>
+          makeThreadResponse("t-poll-err", (body as { body: string }).body),
+        );
+
+      const { container } = renderDoc({
+        suggestingEnabled: true,
+        docMode: "editing",
+        initialText: "Roster poll outage test",
+      });
+
+      fireEvent.click(
+        container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Product",
+      );
+      expect(agentFetchCount).toBe(1);
+
+      const input = screen.getByLabelText("Ask Agent prompt");
+      fireEvent.change(input, { target: { value: "Draft intro" } });
+      const sendBtn = container.querySelector(
+        "[data-ask-send]",
+      ) as HTMLButtonElement;
+      expect(sendBtn).not.toBeDisabled();
+
+      // Next background poll fails -> stale cached agent must NOT stay online and Send must disable.
+      shouldFail = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BUS_POLL_MS);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(agentFetchCount).toBe(2);
+      expect(container.querySelector("[data-ask-target]")).toBeNull();
+      expect(
+        container.querySelector("[data-ask-agents-error]"),
+      ).toHaveTextContent(
+        /Could not refresh live agents — retry or send to teammates/i,
+      );
+      expect(sendBtn).toBeDisabled();
+      fireEvent.submit(input.closest("form") as HTMLFormElement);
+      expect(sendSpy).not.toHaveBeenCalled();
+
+      // Background polling continues after a transient error and recovers once a subsequent fetch succeeds.
+      shouldFail = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BUS_POLL_MS);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(agentFetchCount).toBeGreaterThanOrEqual(3);
+      expect(container.querySelector("[data-ask-agents-error]")).toBeNull();
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Product",
+      );
+      expect(sendBtn).not.toBeDisabled();
+
+      // Trigger another failure and verify user can explicitly choose "send to teammates" to post without mentions.
+      shouldFail = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BUS_POLL_MS);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(container.querySelector("[data-ask-agents-error]")).not.toBeNull();
+      expect(sendBtn).toBeDisabled();
+
+      fireEvent.click(
+        container.querySelector(
+          "[data-ask-send-teammates]",
+        ) as HTMLButtonElement,
+      );
+      expect(sendBtn).not.toBeDisabled();
+      fireEvent.submit(input.closest("form") as HTMLFormElement);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      const payload = sendSpy.mock.calls[0]?.[2] as {
+        body: string;
+        mentions?: unknown;
+      };
+      expect(payload.body).toBe("Draft intro");
+      expect(payload.mentions).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

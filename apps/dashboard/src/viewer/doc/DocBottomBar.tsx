@@ -504,7 +504,10 @@ function AskAgentComposer({
   const [agentChoice, setAgentChoice] = useState<AgentChoice>({
     kind: "default",
   });
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<{
+    text: string;
+    mayMentionAgent: boolean;
+  } | null>(null);
   const [submitNotice, setSubmitNotice] = useState<{
     text: string;
     mentionsAgent: boolean;
@@ -524,23 +527,25 @@ function AskAgentComposer({
     ? null
     : (artifactQ.data?.pageAgent ?? null);
 
-  // Never expose cached agents once canMention is revoked.
+  const agentsError = mentionAllowed && agentsQ.isError;
+  // Never expose cached agents once canMention is revoked or the latest roster fetch failed.
   const liveAgents = useMemo(
-    () => (mentionAllowed ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsQ.data],
+    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
+    [mentionAllowed, agentsError, agentsQ.data],
   );
   const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  // Clear any selected target and agent-bearing notice immediately when mention access is revoked.
+  // Clear any selected target, agent-bearing notice, and submit error immediately when mention access is revoked.
   useEffect(() => {
     if (!mentionAllowed) {
       setAgentChoice({ kind: "default" });
       setSubmitNotice((prev) => (prev?.mentionsAgent ? null : prev));
+      setSubmitError(null);
     }
   }, [mentionAllowed]);
 
   const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || agentChoice.kind === "teammates") {
+    if (!mentionAllowed || agentChoice.kind === "teammates" || agentsError) {
       return {
         targetAgent: null as ArtifactAgent | null,
         pickedOffline: false,
@@ -558,12 +563,21 @@ function AskAgentComposer({
       targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
       pickedOffline: false,
     };
-  }, [mentionAllowed, agentChoice, liveAgents, agentsSettled, pageAgent?.key]);
+  }, [
+    mentionAllowed,
+    agentChoice,
+    agentsError,
+    liveAgents,
+    agentsSettled,
+    pageAgent?.key,
+  ]);
 
+  const rosterUnavailable = agentsError && agentChoice.kind !== "teammates";
   const explicitTargetMissing =
     mentionAllowed && agentChoice.kind === "agent" && !targetAgent;
   const emptyBus =
     agentsSettled &&
+    !agentsError &&
     liveAgents.length === 0 &&
     !pickedOffline &&
     agentChoice.kind !== "teammates";
@@ -588,14 +602,16 @@ function AskAgentComposer({
       createThread.isPending ||
       !synced ||
       pickedOffline ||
-      explicitTargetMissing
+      explicitTargetMissing ||
+      rosterUnavailable
     ) {
       return;
     }
     if (promptTooLong) {
-      setSubmitError(
-        `Prompt exceeds maximum length by ${overBy} ${overBy === 1 ? "character" : "characters"} (${trimmedPrompt.length.toLocaleString("en")}/${maxPromptLen.toLocaleString("en")}). Shorten it to send.`,
-      );
+      setSubmitError({
+        text: `Prompt exceeds maximum length by ${overBy} ${overBy === 1 ? "character" : "characters"} (${trimmedPrompt.length.toLocaleString("en")}/${maxPromptLen.toLocaleString("en")}). Shorten it to send.`,
+        mayMentionAgent: false,
+      });
       return;
     }
     setSubmitError(null);
@@ -619,9 +635,10 @@ function AskAgentComposer({
     });
     if (body.length > COMMENT_BODY_MAX) {
       const excess = body.length - COMMENT_BODY_MAX;
-      setSubmitError(
-        `Prompt exceeds maximum length by ${excess} ${excess === 1 ? "character" : "characters"}. Shorten it to send.`,
-      );
+      setSubmitError({
+        text: `Prompt exceeds maximum length by ${excess} ${excess === 1 ? "character" : "characters"}. Shorten it to send.`,
+        mayMentionAgent: false,
+      });
       return;
     }
 
@@ -646,9 +663,20 @@ function AskAgentComposer({
         onAskPosted?.(created.id);
       }
     } catch (err) {
-      setSubmitError(errorCopy(err, "Couldn't post comment"));
+      const stillAllowed = mentionAllowedRef.current;
+      setSubmitError({
+        text: stillAllowed
+          ? errorCopy(err, "Couldn't post comment")
+          : "Could not post comment",
+        mayMentionAgent: stillAllowed,
+      });
     }
   };
+
+  const visibleSubmitError =
+    submitError && (mentionAllowed || !submitError.mayMentionAgent)
+      ? submitError.text
+      : null;
 
   const starters = starterPromptsFor(title);
   const submitShortcut = mac ? "⌘↵" : "Ctrl+↵";
@@ -812,6 +840,20 @@ function AskAgentComposer({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        ) : rosterUnavailable ? (
+          <span
+            className="oa-ask-pill oa-ask-pill-warn"
+            data-ask-agents-error-pill=""
+          >
+            Agents unavailable
+          </span>
+        ) : agentChoice.kind === "teammates" ? (
+          <span
+            className="oa-ask-pill oa-ask-pill-muted"
+            data-ask-target-teammates-pill=""
+          >
+            Teammates
+          </span>
         ) : pickedOffline && agentChoice.kind === "agent" ? (
           <span
             className="oa-ask-pill oa-ask-pill-warn"
@@ -860,6 +902,36 @@ function AskAgentComposer({
             </button>
           ))}
         </fieldset>
+      )}
+
+      {rosterUnavailable && (
+        <div className="oa-noagent-bar" data-ask-agents-error="" role="alert">
+          Could not refresh live agents —{" "}
+          <button
+            type="button"
+            className="oa-noagent-btn"
+            data-ask-retry-agents=""
+            disabled={agentsQ.isFetching}
+            onClick={() => {
+              void agentsQ.refetch();
+            }}
+          >
+            retry
+          </button>{" "}
+          or{" "}
+          <button
+            type="button"
+            className="oa-noagent-btn"
+            data-ask-send-teammates=""
+            onClick={() => {
+              setAgentChoice({ kind: "teammates" });
+              setSubmitError(null);
+            }}
+          >
+            send to teammates
+          </button>
+          .
+        </div>
       )}
 
       {pickedOffline && agentChoice.kind === "agent" && (
@@ -943,6 +1015,7 @@ function AskAgentComposer({
             !synced ||
             pickedOffline ||
             explicitTargetMissing ||
+            rosterUnavailable ||
             promptTooLong
           }
         >
@@ -978,14 +1051,14 @@ function AskAgentComposer({
           {maxPromptLen.toLocaleString("en")}). Shorten it to send.
         </p>
       )}
-      {submitError && !promptTooLong && (
+      {visibleSubmitError && !promptTooLong && (
         <p className="oa-ask-error" role="alert" data-ask-error="">
-          {submitError}
+          {visibleSubmitError}
         </p>
       )}
       {submitNotice &&
         (mentionAllowed || !submitNotice.mentionsAgent) &&
-        !submitError &&
+        !visibleSubmitError &&
         !promptTooLong && (
           <p className="oa-ask-status" role="status" data-ask-status="">
             {submitNotice.text}

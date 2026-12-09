@@ -584,12 +584,16 @@ export const useThreadAgent = (id: string, guest = false) =>
     },
   );
 const AgentList = z.array(ArtifactAgentSchema);
+/** A server without the artifact-agents route (404): stop polling/refetching. */
+const agentsRouteMissing = (e: unknown): boolean =>
+  e instanceof ApiClientError && e.status === 404;
+
 /** The agents that follow or publish to the artifact (the @ picker). Owners and editors only; a failure just means no picker. */
 export const useArtifactAgents = (
   id: string,
   enabled: boolean,
   options?: {
-    /** Poll live presence while an open picker/composer is active (stops on error / 404). */
+    /** Poll live presence while an open picker/composer is active (stops on 404). */
     livePollMs?: number | false;
     /** Force a fresh roster read on mount/enable even when cached data is still within staleTime. */
     refetchOnMountAlways?: boolean;
@@ -601,16 +605,24 @@ export const useArtifactAgents = (
     retry: false,
     staleTime: options?.refetchOnMountAlways ? 0 : 30_000,
     // A server without the route (404) stays answered: no refetch on mount, focus, or poll.
+    // Transient errors keep polling when livePollMs is active so an open composer can recover.
     refetchOnMount: (q) =>
       q.state.status === "error"
-        ? false
+        ? options?.refetchOnMountAlways && !agentsRouteMissing(q.state.error)
+          ? "always"
+          : false
         : options?.refetchOnMountAlways
           ? "always"
           : true,
     refetchOnWindowFocus: (q) =>
-      q.state.status === "error" ? false : "always",
+      q.state.status === "error"
+        ? options?.livePollMs && !agentsRouteMissing(q.state.error)
+          ? "always"
+          : false
+        : "always",
     refetchInterval: (q) =>
-      q.state.status === "error" || !options?.livePollMs
+      !options?.livePollMs ||
+      (q.state.status === "error" && agentsRouteMissing(q.state.error))
         ? false
         : options.livePollMs,
     refetchIntervalInBackground: false,
