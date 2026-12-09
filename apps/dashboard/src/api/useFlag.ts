@@ -10,6 +10,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { useContext } from "react";
+import { useMe } from "../auth/useMe";
 import { api } from "./client";
 import { DashboardMeSchema } from "./contract";
 import { qk } from "./queries";
@@ -34,4 +35,19 @@ export function useFlag(key: RuntimeFlagKey): boolean {
     client,
   );
   return q.data?.flags[key] ?? DEFAULT_RUNTIME_FLAGS[key];
+}
+
+/**
+ * Route-safe runtime rollout flag: returns `null` while `/me` is loading so
+ * flag-gated routes do not flash `<NotFound />` or fire premature redirects
+ * before `/me` resolves. Fails closed (`false`) on anonymous (401),
+ * break-glass, error, embed mode, or missing/false flag. Calls `useMe()`
+ * directly so even a standalone route triggers `/me` and never hangs at
+ * `null`. #4189.
+ */
+export function useFlagState(key: RuntimeFlagKey): boolean | null {
+  const state = useMe();
+  if (state.status === "loading") return null;
+  if (state.status !== "authed") return false;
+  return state.me.flags[key] ?? DEFAULT_RUNTIME_FLAGS[key];
 }
