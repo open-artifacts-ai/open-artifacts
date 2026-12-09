@@ -15,7 +15,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useRef } from "react";
-import { overlayPendingAsksOnSlotList } from "./askOptimistic";
+import { overlayPendingAsksOnSlotList, slotBaselineId } from "./askOptimistic";
 import { ApiClientError, api } from "./client";
 
 export { type AskSlot, AskSlotSchema };
@@ -41,13 +41,6 @@ const isLiveAskInfiniteData = (d: unknown): d is LiveAskInfiniteData =>
   "pages" in d &&
   Array.isArray((d as { pages?: unknown }).pages);
 
-const slotEntryId = (
-  queryKey: readonly unknown[],
-  slot: AskSlot,
-  pageIdx?: number,
-): string =>
-  `${JSON.stringify(queryKey)}${pageIdx === undefined ? "" : `::p${pageIdx}`}::${slot.home.artifactId}::${slot.threadId}::${slot.commentId}::${slot.key}`;
-
 /** Visit every cached AskSlot (standard and live ask surfaces) matching `match`, with its per-cache entry id. */
 export function forEachAskSlotInCaches(
   qc: QueryClient,
@@ -59,14 +52,14 @@ export function forEachAskSlotInCaches(
   })) {
     if (Array.isArray(data)) {
       for (const slot of data as AskSlot[]) {
-        if (match(slot)) visit(slot, slotEntryId(queryKey, slot));
+        if (match(slot)) visit(slot, slotBaselineId(queryKey, slot));
       }
     } else if (isLiveAskInfiniteData(data)) {
-      data.pages.forEach((page, pageIdx) => {
+      for (const page of data.pages) {
         for (const slot of page.items) {
-          if (match(slot)) visit(slot, slotEntryId(queryKey, slot, pageIdx));
+          if (match(slot)) visit(slot, slotBaselineId(queryKey, slot));
         }
-      });
+      }
     }
   }
 }
@@ -84,18 +77,18 @@ export function mapAskSlotCaches(
       let changed = false;
       const next = (data as AskSlot[]).map((slot) => {
         if (!match(slot)) return slot;
-        const updated = update(slot, slotEntryId(queryKey, slot));
+        const updated = update(slot, slotBaselineId(queryKey, slot));
         if (updated !== slot) changed = true;
         return updated;
       });
       if (changed) qc.setQueryData(queryKey, next);
     } else if (isLiveAskInfiniteData(data)) {
       let changed = false;
-      const pages = data.pages.map((page, pageIdx) => {
+      const pages = data.pages.map((page) => {
         let pageChanged = false;
         const items = page.items.map((slot) => {
           if (!match(slot)) return slot;
-          const updated = update(slot, slotEntryId(queryKey, slot, pageIdx));
+          const updated = update(slot, slotBaselineId(queryKey, slot));
           if (updated !== slot) pageChanged = true;
           return updated;
         });
@@ -173,7 +166,7 @@ export const useAskSlots = (artifactId: string, enabled = true) => {
             : undefined,
         );
         recordSeen();
-        return overlayPendingAsksOnSlotList(qc, out);
+        return overlayPendingAsksOnSlotList(qc, out, askSlotsKey(artifactId));
       } catch (e) {
         if (e instanceof ApiClientError && e.status === 404) {
           recordSeen();
@@ -214,6 +207,7 @@ export function useLiveAsks(
     queryFn: async ({
       signal,
       pageParam,
+      queryKey,
     }): Promise<{
       items: AskSlot[];
       olderCount: number;
@@ -266,7 +260,7 @@ export function useLiveAsks(
           asOf ??= delta.asOf;
         }
         return {
-          items: overlayPendingAsksOnSlotList(qc, items),
+          items: overlayPendingAsksOnSlotList(qc, items, queryKey),
           olderCount,
           next:
             older !== null || newer !== null
@@ -281,7 +275,7 @@ export function useLiveAsks(
         { cache: "no-store" },
       );
       return {
-        items: overlayPendingAsksOnSlotList(qc, items),
+        items: overlayPendingAsksOnSlotList(qc, items, queryKey),
         olderCount: items.length,
         next: undefined,
       };

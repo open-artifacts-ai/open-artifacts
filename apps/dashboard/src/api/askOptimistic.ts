@@ -25,6 +25,21 @@ export type AskAnswerPatch = Pick<
   "answer" | "picks" | "signoffState" | "answerDelivery"
 >;
 
+export type AskOverlayBaselines = {
+  commentBaseline?: AskAnswerPatch;
+  slotBaselines: Map<string, AskAnswerPatch>;
+  decisionBaseline?: { entry: DecisionEntry; index: number };
+};
+
+export const slotBaselineId = (
+  queryKey: readonly unknown[],
+  slot: AskSlot,
+): string =>
+  `${JSON.stringify(queryKey)}::${slot.home.artifactId}::${slot.threadId}::${slot.commentId}::${slot.key}`;
+
+export const slotFallbackBaselineId = (slot: AskSlot): string =>
+  `*::${slot.home.artifactId}::${slot.threadId}::${slot.commentId}::${slot.key}`;
+
 export function captureAskPatch(ask: CommentAsk): AskAnswerPatch {
   return {
     answer: ask.answer,
@@ -138,7 +153,11 @@ export function applyAskAnswer(
 
   if (v.addToAnswer) {
     const prior = ask.answer;
-    if (!prior || trimmedWords === undefined) return ask;
+    if (!prior || trimmedWords === undefined || trimmedWords === "") return ask;
+    // Server guards addToAnswer on `prior.at === addToAnswer` and advances `answer.at`
+    // when saving; if `prior.at` no longer matches (e.g. a GET already includes the
+    // saved addendum or a newer answer), never append a second time.
+    if (prior.at !== v.addToAnswer) return ask;
     const startedFromOptionId =
       prior.startedFromOptionId ?? (prior.optionId || undefined);
     const combined = prior.ownWords?.text
@@ -277,11 +296,15 @@ export type PendingAskOverlay = {
   artifactId: string;
   threadId: string;
   commentId: string;
-  vars: AnswerAskVars;
-  actor: Comment["author"];
-  now: string;
+  /** Present while a click newer than `confirmedAsk` is still in flight; absent when holding `confirmedAsk` while earlier requests settle. */
+  pending?: {
+    vars: AnswerAskVars;
+    actor: Comment["author"];
+    now: string;
+  };
   confirmedAsk?: CommentAsk;
   optimisticAsk?: CommentAsk;
+  baselines?: AskOverlayBaselines;
 };
 
 const pendingOverlaysByClient = new WeakMap<
@@ -315,17 +338,50 @@ export function deletePendingAskOverlay(qc: QueryClient, askKey: string): void {
   if (map.size === 0) pendingOverlaysByClient.delete(qc);
 }
 
+function askActivityAt(ask: CommentAsk): string {
+  const answerAt = ask.answer?.at ?? "";
+  const myPickAt = myPickOf(ask)?.at ?? "";
+  return answerAt >= myPickAt ? answerAt : myPickAt;
+}
+
 function overlayAsk(
   fetchedAsk: CommentAsk,
   overlay: PendingAskOverlay,
 ): CommentAsk {
   if (fetchedAsk.closed || fetchedAsk.withdrawn || fetchedAsk.replacedBy)
     return fetchedAsk;
-  const base =
-    overlay.confirmedAsk && !fetchedAsk.answer
-      ? applyAskPatch(fetchedAsk, captureAskPatch(overlay.confirmedAsk))
-      : fetchedAsk;
-  return applyAskAnswer(base, overlay.vars, overlay.actor, overlay.now);
+
+  let base = fetchedAsk;
+  if (overlay.confirmedAsk) {
+    const confirmedAt = askActivityAt(overlay.confirmedAsk);
+    const fetchedAt = askActivityAt(fetchedAsk);
+    if (!fetchedAt || (confirmedAt && fetchedAt <= confirmedAt)) {
+      base = applyAskPatch(fetchedAsk, captureAskPatch(overlay.confirmedAsk));
+    }
+  }
+
+  if (!overlay.pending) return base;
+
+  const { vars, actor, now } = overlay.pending;
+  if (vars.addToAnswer) {
+    if (base.answer?.at !== vars.addToAnswer) return base;
+    const expectedText = overlay.optimisticAsk?.answer?.ownWords?.text;
+    const fetchedText = base.answer.ownWords?.text;
+    if (expectedText !== undefined && fetchedText === expectedText) {
+      return base;
+    }
+    const trimmed = vars.ownWords?.text.trim();
+    if (
+      expectedText === undefined &&
+      trimmed &&
+      fetchedText !== undefined &&
+      (fetchedText === trimmed || fetchedText.endsWith(`\n${trimmed}`))
+    ) {
+      return base;
+    }
+  }
+
+  return applyAskAnswer(base, vars, actor, now);
 }
 
 /** Reapply any still-pending ask overlays onto a fetched `CommentList`. */
@@ -345,6 +401,9 @@ export function overlayPendingAsksOnComments(
         makeAskKey(artifactId, thread.id, comment.id),
       );
       if (!overlay) return comment;
+      if (overlay.baselines && !overlay.baselines.commentBaseline) {
+        overlay.baselines.commentBaseline = captureAskPatch(comment.ask);
+      }
       const nextAsk = overlayAsk(comment.ask, overlay);
       if (nextAsk === comment.ask) return comment;
       threadChanged = true;
@@ -361,6 +420,7 @@ export function overlayPendingAsksOnComments(
 export function overlayPendingAsksOnSlotList(
   qc: QueryClient,
   slots: AskSlot[],
+  queryKey?: readonly unknown[],
 ): AskSlot[] {
   const overlays = pendingOverlaysByClient.get(qc);
   if (!overlays || overlays.size === 0) return slots;
@@ -370,6 +430,14 @@ export function overlayPendingAsksOnSlotList(
       makeAskKey(slot.home.artifactId, slot.threadId, slot.commentId),
     );
     if (!overlay) return slot;
+    if (overlay.baselines) {
+      const entryId = queryKey
+        ? slotBaselineId(queryKey, slot)
+        : slotFallbackBaselineId(slot);
+      if (!overlay.baselines.slotBaselines.has(entryId)) {
+        overlay.baselines.slotBaselines.set(entryId, captureAskPatch(slot.ask));
+      }
+    }
     const nextAsk = overlayAsk(slot.ask, overlay);
     if (nextAsk === slot.ask) return slot;
     changed = true;
@@ -387,11 +455,31 @@ export function overlayPendingAsksOnDecisions(
   if (!overlays || overlays.size === 0) return data;
   let changed = false;
   const items: DecisionEntry[] = [];
-  for (const item of data.items) {
+  for (let i = 0; i < data.items.length; i++) {
+    const item = data.items[i] as DecisionEntry;
     const overlay = overlays.get(
       makeAskKey(item.artifact.id, item.threadId, item.commentId),
     );
     if (!overlay?.optimisticAsk) {
+      items.push(item);
+      continue;
+    }
+    if (overlay.baselines && !overlay.baselines.decisionBaseline) {
+      overlay.baselines.decisionBaseline = { entry: item, index: i };
+    }
+    if (
+      overlay.pending?.vars.addToAnswer &&
+      item.at !== overlay.pending.vars.addToAnswer
+    ) {
+      items.push(item);
+      continue;
+    }
+    if (
+      !overlay.pending &&
+      overlay.confirmedAsk &&
+      item.status === "decided" &&
+      item.at > askActivityAt(overlay.confirmedAsk)
+    ) {
       items.push(item);
       continue;
     }

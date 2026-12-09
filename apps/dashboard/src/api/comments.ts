@@ -14,7 +14,6 @@ import {
   CommentSchema,
   type CommentThread,
   CommentThreadSchema,
-  type DecisionEntry,
   type DecisionsList,
   MENTIONS_MAX,
   type Me,
@@ -45,7 +44,7 @@ import {
 import { ownWordsRefusal } from "../viewer/comments/ownWords";
 import {
   type AnswerAskVars,
-  type AskAnswerPatch,
+  type AskOverlayBaselines,
   applyAskAnswer,
   applyAskPatch,
   captureAskPatch,
@@ -54,6 +53,7 @@ import {
   overlayPendingAsksOnComments,
   patchDecisionFromAsk,
   setPendingAskOverlay,
+  slotFallbackBaselineId,
 } from "./askOptimistic";
 import {
   ASK_SLOTS_KEY,
@@ -664,10 +664,27 @@ type AskFlightState = {
   pending: Map<number, PendingClick>;
   confirmedSeq: number;
   confirmedAsk?: CommentAsk;
-  commentBaseline?: AskAnswerPatch;
-  slotBaselines: Map<string, AskAnswerPatch>;
-  decisionBaseline?: { entry: DecisionEntry; index: number };
+  baselines: AskOverlayBaselines;
 };
+
+/**
+ * Cancel in-flight refetches that could overwrite an optimistic or newly confirmed
+ * ask patch, without aborting an uncached initial load (#3504).
+ */
+function cancelCachedAskQueries(qc: QueryClient, id: string): void {
+  void qc.cancelQueries({
+    queryKey: commentsKey(id),
+    predicate: (q) => q.state.data !== undefined,
+  });
+  void qc.cancelQueries({
+    queryKey: ASK_SLOTS_KEY,
+    predicate: (q) => q.state.data !== undefined,
+  });
+  void qc.cancelQueries({
+    queryKey: decisionsKey,
+    predicate: (q) => q.state.data !== undefined,
+  });
+}
 
 const askFlightsByClient = new WeakMap<
   QueryClient,
@@ -752,8 +769,8 @@ function applyStateToCaches(
         if (c.id !== v.comment || !c.ask) return c;
         const baseAsk = flight.confirmedAsk
           ? flight.confirmedAsk
-          : flight.commentBaseline
-            ? applyAskPatch(c.ask, flight.commentBaseline)
+          : flight.baselines.commentBaseline
+            ? applyAskPatch(c.ask, flight.baselines.commentBaseline)
             : c.ask;
         const targetAsk = activePending
           ? applyAskAnswer(
@@ -774,7 +791,9 @@ function applyStateToCaches(
 
   // 2. Ask-slots caches (standard + live infinite): patch ONLY `slot.ask` using each cache entry's own baseline.
   mapAskSlotCaches(qc, matchSlot, (slot, entryId) => {
-    const slotBase = flight.slotBaselines.get(entryId);
+    const slotBase =
+      flight.baselines.slotBaselines.get(entryId) ??
+      flight.baselines.slotBaselines.get(slotFallbackBaselineId(slot));
     const baseAsk = flight.confirmedAsk
       ? flight.confirmedAsk
       : slotBase
@@ -804,7 +823,7 @@ function applyStateToCaches(
         item.commentId === v.comment,
     );
     if (!activePending && !flight.confirmedAsk) {
-      const base = flight.decisionBaseline;
+      const base = flight.baselines.decisionBaseline;
       if (!base) return data;
       if (idx >= 0) {
         if (data.items[idx] === base.entry) return data;
@@ -819,7 +838,7 @@ function applyStateToCaches(
     }
     if (!askForDecisions) return data;
     const sourceEntry =
-      flight.decisionBaseline?.entry ??
+      flight.baselines.decisionBaseline?.entry ??
       (idx >= 0 ? data.items[idx] : undefined);
     if (!sourceEntry) return data;
     const patched = patchDecisionFromAsk(sourceEntry, askForDecisions);
@@ -836,24 +855,37 @@ function applyStateToCaches(
     }
     const items = [...data.items];
     const insertAt = Math.min(
-      flight.decisionBaseline?.index ?? 0,
+      flight.baselines.decisionBaseline?.index ?? 0,
       items.length,
     );
     items.splice(insertAt, 0, patched);
     return { ...data, items };
   });
 
-  // 4. Sync QueryClient-scoped pending overlay so background GETs never erase pending picks.
+  // 4. Sync QueryClient-scoped pending overlay so background GETs never erase pending
+  //    or newly confirmed picks while earlier clicks are still settling.
   if (activePending) {
     setPendingAskOverlay(qc, askKey, {
       artifactId: id,
       threadId: v.thread,
       commentId: v.comment,
-      vars: activePending.vars,
-      actor: activePending.actor,
-      now: activePending.now,
+      pending: {
+        vars: activePending.vars,
+        actor: activePending.actor,
+        now: activePending.now,
+      },
       confirmedAsk: flight.confirmedAsk,
       optimisticAsk: askForDecisions,
+      baselines: flight.baselines,
+    });
+  } else if (flight.pending.size > 0 && flight.confirmedAsk) {
+    setPendingAskOverlay(qc, askKey, {
+      artifactId: id,
+      threadId: v.thread,
+      commentId: v.comment,
+      confirmedAsk: flight.confirmedAsk,
+      optimisticAsk: askForDecisions ?? flight.confirmedAsk,
+      baselines: flight.baselines,
     });
   } else {
     deletePendingAskOverlay(qc, askKey);
@@ -906,26 +938,13 @@ export const useAnswerAsk = (
           nextSeq: 0,
           pending: new Map(),
           confirmedSeq: 0,
-          slotBaselines: new Map(),
+          baselines: { slotBaselines: new Map() },
         };
         flights.set(askKey, flight);
       }
       const seq = ++flight.nextSeq;
 
-      // Cancel in-flight refetches that could overwrite our optimistic patch,
-      // without aborting an uncached initial load (#3504).
-      void qc.cancelQueries({
-        queryKey: commentsKey(id),
-        predicate: (q) => q.state.data !== undefined,
-      });
-      void qc.cancelQueries({
-        queryKey: ASK_SLOTS_KEY,
-        predicate: (q) => q.state.data !== undefined,
-      });
-      void qc.cancelQueries({
-        queryKey: decisionsKey,
-        predicate: (q) => q.state.data !== undefined,
-      });
+      cancelCachedAskQueries(qc, id);
 
       const matchSlot = (s: {
         home: { artifactId: string };
@@ -943,14 +962,17 @@ export const useAnswerAsk = (
       let firstSlotAsk: CommentAsk | undefined;
       forEachAskSlotInCaches(qc, matchSlot, (slot, entryId) => {
         firstSlotAsk ??= slot.ask;
-        if (isFirst && !flight.slotBaselines.has(entryId)) {
-          flight.slotBaselines.set(entryId, captureAskPatch(slot.ask));
+        if (isFirst && !flight.baselines.slotBaselines.has(entryId)) {
+          flight.baselines.slotBaselines.set(
+            entryId,
+            captureAskPatch(slot.ask),
+          );
         }
       });
 
       if (isFirst) {
         if (curComment?.ask) {
-          flight.commentBaseline = captureAskPatch(curComment.ask);
+          flight.baselines.commentBaseline = captureAskPatch(curComment.ask);
         }
         const curDecisions = qc.getQueryData<DecisionsList>(decisionsKey);
         if (curDecisions) {
@@ -962,7 +984,8 @@ export const useAnswerAsk = (
           );
           if (curIdx >= 0) {
             const entry = curDecisions.items[curIdx];
-            if (entry) flight.decisionBaseline = { entry, index: curIdx };
+            if (entry)
+              flight.baselines.decisionBaseline = { entry, index: curIdx };
           }
         }
       }
@@ -990,8 +1013,9 @@ export const useAnswerAsk = (
             pending: new Map(),
             confirmedSeq: ctx.seq,
             confirmedAsk: serverComment.ask,
-            slotBaselines: new Map(),
+            baselines: { slotBaselines: new Map() },
           };
+          cancelCachedAskQueries(qc, id);
           applyStateToCaches(qc, id, ctx.askKey, v, fallbackFlight, undefined);
         }
         return;
@@ -1021,7 +1045,11 @@ export const useAnswerAsk = (
         return;
       }
 
-      // No newer pending click exists: reconcile the highest confirmed state directly into all caches.
+      // No newer pending click exists: cancel in-flight cached refetches so pre-onSuccess
+      // GETs cannot clobber confirmed state, then reconcile directly into all caches.
+      // When earlier clicks are still pending, applyStateToCaches retains `confirmedAsk`
+      // in the overlay until `flight.pending.size === 0`.
+      cancelCachedAskQueries(qc, id);
       applyStateToCaches(qc, id, ctx.askKey, v, flight, undefined);
     },
     onError: (e, v, ctx) => {
