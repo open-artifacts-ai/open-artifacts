@@ -895,6 +895,178 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     });
   });
 
+  it("does not scroll back to a previously revealed paired resolved suggestion card when clicking Show in page on another thread", async () => {
+    viewport(1280);
+    const artifact = fixtures.artifacts.find(
+      (a) => a.id === OWNED,
+    ) as ArtifactSummary;
+    const standaloneOpen = mkThread("t-open", "open", "Open discussion thread");
+    const standaloneResolved = mkThread(
+      "t-resolved",
+      "resolved",
+      "Standalone resolved thread",
+    );
+    const pairedResolved = {
+      ...mkThread("t-paired-resolved", "resolved", "Paired suggestion reply"),
+      anchor: { kind: "note" as const, suggestionId: "s-resolved" },
+    };
+    serveThreadsAndSlots(
+      [],
+      [standaloneOpen, standaloneResolved, pairedResolved],
+    );
+
+    const docSuggestions: DocSuggestionsContextValue = {
+      suggestions: [],
+      resolvedSuggestions: [
+        {
+          suggestion: {
+            suggestionId: "s-resolved",
+            authorId: "author-1",
+            authorName: "Sam",
+            authorKind: "user",
+            createdAt: "2026-11-05T10:00:00Z",
+            kind: "replace",
+            deletedText: "old copy",
+            insertedText: "new copy",
+            from: 1,
+            to: 10,
+          },
+          outcome: "accepted",
+          resolvedThreadIds: ["t-paired-resolved"],
+        },
+      ],
+      canEdit: true,
+      canComment: true,
+      viewerId: "me",
+      activeSuggestionKey: null,
+      selectSuggestion: () => {},
+      accept: () => true,
+      reject: () => true,
+      undo: () => true,
+    };
+
+    let apiRef: CommentsApi | null = null;
+    function Harness() {
+      const api = useCommentsController({
+        artifact,
+        version: 1,
+        pinned: false,
+        authed: true,
+        getBridge: () => null,
+        openSurface: () => {},
+      });
+      apiRef = api;
+      return (
+        <CommentsProvider value={api}>
+          <DocSuggestionsProvider value={docSuggestions}>
+            <CommentsColumn textFormat />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      );
+    }
+
+    const qc = makeQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    const column = await screen.findByRole("complementary", {
+      name: "Comments",
+    });
+    await waitFor(() => expect(apiRef?.threads.length).toBe(3));
+    scrollToSpy.mockClear();
+
+    // Reveal the paired resolved suggestion card (top: 400).
+    act(() => {
+      apiRef?.openThread?.("t-paired-resolved");
+    });
+
+    await waitFor(() => {
+      const sugCard = column.querySelector<HTMLElement>(
+        '[data-suggestion-card="s-resolved"][data-active]',
+      );
+      expect(sugCard).not.toBeNull();
+      expect(document.activeElement).toBe(sugCard);
+    });
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 400,
+      behavior: "smooth",
+    });
+
+    // Click Show in page on the open thread (top: 280): must NOT scroll back to s-resolved (top: 400).
+    scrollToSpy.mockClear();
+    const openThreadEl = column.querySelector<HTMLElement>(
+      '[data-thread="t-open"]',
+    );
+    expect(openThreadEl).not.toBeNull();
+    fireEvent.click(
+      within(openThreadEl as HTMLElement).getByRole("button", {
+        name: /^Show in page:/,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        column.querySelector('[data-thread="t-open"][data-active]'),
+      ).not.toBeNull();
+      expect(
+        column.querySelector(
+          '[data-suggestion-card="s-resolved"][data-active]',
+        ),
+      ).toBeNull();
+    });
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 280,
+      behavior: "auto",
+    });
+
+    // Click Show in page on the standalone resolved thread (top: 440): still no stale scroll to s-resolved.
+    scrollToSpy.mockClear();
+    const resolvedThreadEl = column.querySelector<HTMLElement>(
+      '[data-thread="t-resolved"]',
+    );
+    expect(resolvedThreadEl).not.toBeNull();
+    fireEvent.click(
+      within(resolvedThreadEl as HTMLElement).getByRole("button", {
+        name: /^Show in page:/,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        column.querySelector('[data-thread="t-resolved"][data-active]'),
+      ).not.toBeNull();
+    });
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 440,
+      behavior: "auto",
+    });
+
+    // Re-revealing the paired resolved suggestion card afterwards still scrolls and focuses it.
+    scrollToSpy.mockClear();
+    act(() => {
+      apiRef?.openThread?.("t-paired-resolved");
+    });
+
+    await waitFor(() => {
+      const sugCard = column.querySelector<HTMLElement>(
+        '[data-suggestion-card="s-resolved"][data-active]',
+      );
+      expect(sugCard).not.toBeNull();
+      expect(document.activeElement).toBe(sugCard);
+    });
+    expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    expect(scrollToSpy).toHaveBeenCalledWith({
+      top: 400,
+      behavior: "smooth",
+    });
+  });
+
   it("waits for an in-flight refresh after stale cached threads before dropping ?thread= and jumps once the target thread arrives", async () => {
     viewport(1280);
     let resolveRefresh!: () => void;

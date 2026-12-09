@@ -132,12 +132,19 @@ export function SuggestionCard({
     pairedThreads.some((t) => t.id === api.revealed?.id);
   const revealTick = api.revealed?.tick ?? 0;
   const initialRevealTick = useRef(revealTick);
+  const lastHandledRevealTick = useRef(0);
   const active =
     (!resolvedOutcome && docSuggestions.activeSuggestionKey === cardKey) ||
     hasActiveThread;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revealTick re-fires scroll and focus for an already-active paired card.
   useEffect(() => {
-    if (!hasActiveThread && !revealedHere) return;
+    if (!hasActiveThread || !revealedHere || revealTick <= 0) return;
+    if (revealTick <= lastHandledRevealTick.current) return;
+    if (api.revealDone && revealTick <= api.revealDone.current) {
+      lastHandledRevealTick.current = revealTick;
+      return;
+    }
+    lastHandledRevealTick.current = revealTick;
+    if (api.revealDone) api.revealDone.current = revealTick;
     if (el.current) {
       const inPinSheet = Boolean(
         el.current.closest('[data-sheet-height="pin"]'),
@@ -145,14 +152,11 @@ export function SuggestionCard({
       scrollWithin(
         el.current,
         "nearest",
-        !inPinSheet && revealedHere && revealTick > initialRevealTick.current,
+        !inPinSheet && revealTick > initialRevealTick.current,
       );
     }
-    if (revealedHere && api.revealDone && revealTick > api.revealDone.current) {
-      api.revealDone.current = revealTick;
-      el.current?.focus({ preventScroll: true });
-    }
-  }, [hasActiveThread, revealedHere, revealTick]);
+    el.current?.focus({ preventScroll: true });
+  }, [hasActiveThread, revealedHere, revealTick, api.revealDone]);
   const authorLabel = suggestion.authorName || "Someone";
   const timeLabel = suggestion.createdAt
     ? versionDate(suggestion.createdAt)
