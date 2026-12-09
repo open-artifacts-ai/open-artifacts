@@ -56,8 +56,10 @@ describe("golden round trip", () => {
         return true;
       });
     }
-    const allNodes = Object.keys(docSchema.nodes).filter((n) => n !== "doc");
-    // Tracked suggestion marks live in Yjs CRDT, not Markdown source syntax (#4142).
+    // Smart chips and tracked suggestion marks live in Yjs CRDT, not Markdown source syntax (#4142).
+    const allNodes = Object.keys(docSchema.nodes).filter(
+      (n) => n !== "doc" && n !== "smartChip",
+    );
     const markdownMarks = Object.keys(docSchema.marks).filter(
       (m) => m !== "suggestionInsert" && m !== "suggestionDelete",
     );

@@ -222,25 +222,46 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
-      if (!file) throw notFound();
+      const isLiveDoc =
+        artifact.format === "doc" &&
+        v === artifact.currentVersion &&
+        (path === DOC_ENTRY || path === "doc.json");
+      const virtualLiveDocJson =
+        !file &&
+        isLiveDoc &&
+        path === "doc.json" &&
+        input.includeContent &&
+        docsAvailable(env);
+      if (!file && !virtualLiveDocJson) throw notFound();
       const out: GetArtifactResult = { artifact, version };
       if (
-        input.includeContent &&
-        isTextType(file.contentType) &&
-        file.size <= INLINE_TEXT_BYTES
+        virtualLiveDocJson ||
+        (file &&
+          input.includeContent &&
+          isTextType(file.contentType) &&
+          file.size <= INLINE_TEXT_BYTES)
       ) {
-        const { body } = await readVersionFile(env, caller, input.id, v, path);
-        let raw = await body.text();
-        // A doc's room holds edits newer than its last saved version.
-        if (artifact.format === "doc" && v === artifact.currentVersion) {
+        let raw = file
+          ? await (
+              await readVersionFile(env, caller, input.id, v, path)
+            ).body.text()
+          : "";
+        // A doc's room holds edits newer than its last saved version (and can
+        // materialize live doc.json even when the saved version only has doc.md).
+        if (isLiveDoc) {
           const rooms = env.DOC_ROOM;
-          if (rooms && path === DOC_ENTRY && docsAvailable(env))
-            raw = await rooms
+          if (rooms && docsAvailable(env)) {
+            const live = await rooms
               .get(rooms.idFromName(input.id))
-              .markdown()
-              .catch(() => raw);
+              [path === "doc.json" ? "json" : "markdown"]()
+              .catch(() => (file ? raw : null));
+            if (live === null) throw notFound();
+            raw = live;
+          } else if (!file) {
+            throw notFound();
+          }
         }
-        const html = isHtmlType(file.contentType);
+        const html = file ? isHtmlType(file.contentType) : false;
         // #3165: optional text view, block find, or unified diff from sinceVersion.
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
