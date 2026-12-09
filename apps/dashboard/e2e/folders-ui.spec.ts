@@ -326,12 +326,26 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
     const firstCard = page.locator(".lib-card").first();
     await expect(firstCard).toBeVisible();
-    const cardBox = await firstCard.boundingBox();
+    const cardGrid = firstCard.locator("..");
+    const [cardBox, gridBox, { padLeft, padRight }] = await Promise.all([
+      firstCard.boundingBox(),
+      cardGrid.boundingBox(),
+      cardGrid.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          padLeft: Number.parseFloat(style.paddingLeft) || 0,
+          padRight: Number.parseFloat(style.paddingRight) || 0,
+        };
+      }),
+    ]);
     expect(cardBox).not.toBeNull();
+    expect(gridBox).not.toBeNull();
+    const gridContentWidth = (gridBox?.width ?? 0) - padLeft - padRight;
+    expect(gridContentWidth).toBeGreaterThan(0);
     expect(
-      cardBox?.width ?? 0,
-      "FolderView ArtifactCard spans full-width on 390px phone",
-    ).toBeGreaterThan(300);
+      Math.abs((cardBox?.width ?? 0) - gridContentWidth),
+      "FolderView ArtifactCard spans full parent grid content width on 390px phone",
+    ).toBeLessThanOrEqual(2);
     await noOverflow(page);
     await snap(page, `folder-grid-mobile-390-${scheme}`);
 
