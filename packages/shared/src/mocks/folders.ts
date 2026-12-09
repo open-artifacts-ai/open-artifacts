@@ -902,8 +902,9 @@ export function createFolderMock(d: FolderMockDeps) {
       return childrenPage(o.f, req, true);
     },
     /**
-     * Search by folderId: the folder's whole subtree, or the 404, then the
-     * 400 when `spaceId` names another space.
+     * Search by folderId: the folder's whole live subtree (excluding trashed
+     * subfolders and their descendants), or the 404, then the 400 when
+     * `spaceId` names another space.
      */
     subtreePages: (
       folderId: string,
@@ -913,8 +914,15 @@ export function createFolderMock(d: FolderMockDeps) {
       if (o instanceof Response) return o;
       if (spaceId !== undefined && spaceId !== o.f.spaceId) return mismatch();
       const ids = new Set<string>();
-      for (const x of subtree(o.f.id))
-        if (x.deletedAt === null) for (const a of pagesIn(x.id)) ids.add(a.id);
+      const walkLive = (x: string) => {
+        const f = byId(x);
+        if (!f || f.deletedAt !== null) return;
+        for (const a of pagesIn(f.id)) ids.add(a.id);
+        for (const k of folders) {
+          if (k.parentId === f.id && k.deletedAt === null) walkLive(k.id);
+        }
+      };
+      walkLive(o.f.id);
       return ids;
     },
     /** 409 parent_in_trash when a trashed page's folder is in the trash (a page comes back with its folder). */

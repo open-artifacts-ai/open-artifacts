@@ -447,13 +447,14 @@ export function openedAncestors(
 }
 
 /**
- * The whole subtree under one folder as a set membership: the pages whose
- * folder sits anywhere under `folderId`, in the folder's space. One
- * uncorrelated pass over the closure (its ancestor key) then the pages by
- * `artifacts_folder_live` (search by folderId, #1499).
+ * The whole live subtree under one folder as a set membership: the pages whose
+ * live folder sits anywhere under `folderId`, in the folder's space. One
+ * uncorrelated pass over the closure (its ancestor key), verifying each
+ * descendant folder is live, then the pages by `artifacts_folder_live`
+ * (search by folderId, #1499, #4198).
  */
 export function folderSubtreeSql(folderId: string, spaceId: string): SQL {
-  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${artifacts} fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId})`;
+  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${folders} ff on ff.id = fp.folder_id and ff.deleted_at is null and ff.space_id = ${spaceId} cross join ${artifacts} fa on fa.folder_id = ff.id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId})`;
 }
 
 const MAX_INHERITED_SHARES = 200;
