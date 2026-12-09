@@ -11,6 +11,7 @@ import { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ApiClientError, api as apiClient } from "../src/api/client";
+import { BUS_POLL_MS } from "../src/api/queries";
 import {
   askSubmitNotice,
   buildAskAgentBody,
@@ -835,6 +836,10 @@ describe("Comment-backed Ask Agent composer", () => {
     expect(maxLen).toBeLessThan(COMMENT_BODY_MAX);
 
     const input = screen.getByLabelText("Ask Agent prompt") as HTMLInputElement;
+    // Catch 5: no native maxLength attribute so oversized pastes are never silently clipped.
+    expect(input).not.toHaveAttribute("maxlength");
+    expect(input.maxLength).toBe(-1);
+
     const tooLong = `${"x".repeat(maxLen)}END_KEEP`;
     fireEvent.change(input, { target: { value: tooLong } });
 
@@ -843,7 +848,7 @@ describe("Comment-backed Ask Agent composer", () => {
     );
     expect(
       container.querySelector("[data-ask-length-error]"),
-    ).toHaveTextContent(/too long/i);
+    ).toHaveTextContent(/Prompt exceeds maximum length by 8 characters/i);
     const sendBtn = container.querySelector(
       "[data-ask-send]",
     ) as HTMLButtonElement;
@@ -911,5 +916,367 @@ describe("Comment-backed Ask Agent composer", () => {
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(prose);
     });
+  });
+
+  it("clears already-shown @agent notice and omits @agent when an in-flight POST settles after canMention revocation", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return {
+        id: "doc-4142",
+        pageAgent: { key: "agent:design", name: "Design", me: true },
+      } as never;
+    });
+
+    let resolveInFlight: ((value: CommentThread) => void) | null = null;
+    let callCount = 0;
+    vi.spyOn(apiClient, "send").mockImplementation((_m, _url, body) => {
+      callCount++;
+      const text = (body as { body: string }).body;
+      if (callCount === 1) {
+        return Promise.resolve(makeThreadResponse("t-acl-1", text));
+      }
+      return new Promise<CommentThread>((resolve) => {
+        resolveInFlight = resolve;
+      });
+    });
+
+    const { container, rerenderDoc } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      canMention: true,
+      initialText: "ACL notice check",
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+
+    // Part A: Already-shown @agent notice must disappear immediately on revocation.
+    const input = screen.getByLabelText("Ask Agent prompt");
+    fireEvent.change(input, { target: { value: "First ask" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-status]")).toHaveTextContent(
+        "Posted to Comments · routed to @Design",
+      );
+    });
+
+    rerenderDoc({ canMention: false });
+    expect(container.querySelector("[data-ask-status]")).toBeNull();
+    expect(container.textContent).not.toContain("@Design");
+
+    // Part B: Re-enable canMention, start an in-flight POST, revoke canMention before it resolves.
+    rerenderDoc({ canMention: true });
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+    });
+    fireEvent.change(input, { target: { value: "In-flight ask" } });
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(resolveInFlight).not.toBeNull();
+    });
+
+    rerenderDoc({ canMention: false });
+    await act(async () => {
+      resolveInFlight?.(makeThreadResponse("t-acl-2", "@Design In-flight ask"));
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-ask-status]")).toHaveTextContent(
+        "Posted to Comments",
+      );
+    });
+    expect(
+      container.querySelector("[data-ask-status]")?.textContent,
+    ).not.toContain("@Design");
+  });
+
+  it("polls live agent roster while composer is open and detects selected agent going offline without cache pokes", async () => {
+    vi.useFakeTimers();
+    try {
+      let agentFetchCount = 0;
+      let currentAgents: ArtifactAgent[] = LIVE_AGENTS;
+      vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+        if (url.includes("/agents")) {
+          agentFetchCount++;
+          return currentAgents as never;
+        }
+        return { id: "doc-4142", pageAgent: null } as never;
+      });
+
+      const { container, qc } = renderDoc({
+        suggestingEnabled: true,
+        docMode: "editing",
+        initialText: "Freshness poll test",
+      });
+
+      fireEvent.click(
+        container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+      );
+      // Flush TanStack Query's 0ms notification batch & initial async fetch under fake timers.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Product",
+      );
+      expect(agentFetchCount).toBe(1);
+
+      // Explicitly pick @Design so going offline triggers the offline target warning & disables Send.
+      fireEvent.pointerDown(
+        container.querySelector("[data-ask-target]") as HTMLButtonElement,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const designOpt = container.ownerDocument.querySelector(
+        "[data-ask-agent-opt='agent:design']",
+      ) as HTMLElement;
+      expect(designOpt).not.toBeNull();
+      fireEvent.click(designOpt);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(container.querySelector("[data-ask-target]")).toHaveTextContent(
+        "@Design",
+      );
+
+      const input = screen.getByLabelText("Ask Agent prompt");
+      fireEvent.change(input, { target: { value: "Check spacing" } });
+      const sendBtn = container.querySelector(
+        "[data-ask-send]",
+      ) as HTMLButtonElement;
+      expect(sendBtn).not.toBeDisabled();
+
+      // @Design disconnects on the server; advance one live poll interval (no manual cache poke).
+      expect(agentFetchCount).toBe(1);
+      currentAgents = [LIVE_AGENTS[0] as ArtifactAgent];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BUS_POLL_MS);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(agentFetchCount).toBeGreaterThanOrEqual(2);
+      expect(qc.getQueryData(["comment-agents", "doc-4142"])).toEqual([
+        LIVE_AGENTS[0],
+      ]);
+      expect(
+        container.querySelector("[data-ask-target-offline]"),
+      ).toHaveTextContent(/Selected agent @Design went offline/i);
+      expect(sendBtn).toBeDisabled();
+
+      // Closing composer stops polling cleanly on unmount.
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(container.querySelector("[data-ask-composer]")).toBeNull();
+      const countAtClose = agentFetchCount;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BUS_POLL_MS * 2);
+      });
+      expect(agentFetchCount).toBe(countAtClose);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prioritizes server delivery/requestFacts (lapsed, offline, gone, waiting_owner) over cached askState === held", () => {
+    const heldAgent: ArtifactAgent = {
+      key: "agent:held-1",
+      name: "HeldBot",
+      online: true,
+      state: "online",
+      askState: "held",
+    };
+
+    // Lapsed request must NOT show "Waiting for owner approval".
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-lapsed", "hi", {
+          requestFacts: [{ key: heldAgent.key, status: "lapsed" }],
+        }),
+        heldAgent,
+      ),
+    ).toBe("Posted to Comments · Request lapsed");
+
+    // Server-reported offline overrides cached askState === "held".
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-offline", "hi", {
+          requestFacts: [{ key: heldAgent.key, status: "offline" }],
+        }),
+        heldAgent,
+      ),
+    ).toBe("Posted to Comments · Agent is offline");
+
+    // Server-reported gone delivery overrides cached askState === "held".
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-gone", "hi", {
+          mentions: [
+            { key: heldAgent.key, name: heldAgent.name, delivery: "gone" },
+          ],
+        }),
+        heldAgent,
+      ),
+    ).toBe("Posted to Comments · Agent is offline");
+
+    // Server-reported waiting_owner displays waiting copy.
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-wait", "hi", {
+          requestFacts: [{ key: "agent:product", status: "waiting_owner" }],
+        }),
+        LIVE_AGENTS[0] ?? null,
+      ),
+    ).toBe("Posted to Comments · Waiting for owner approval");
+
+    // Fallback to cached askState === "held" only when server reports no explicit status/delivery.
+    expect(
+      askSubmitNotice(makeThreadResponse("t-fallback", "hi"), heldAgent),
+    ).toBe("Posted to Comments · Waiting for owner approval");
+
+    // Explicit server delivery ("delivered") overrides cached askState === "held".
+    expect(
+      askSubmitNotice(
+        makeThreadResponse("t-delivered", "hi", {
+          mentions: [
+            {
+              key: heldAgent.key,
+              name: heldAgent.name,
+              delivery: "delivered",
+            },
+          ],
+        }),
+        heldAgent,
+      ),
+    ).toBe("Posted to Comments · routed to @HeldBot");
+  });
+
+  it("preserves unsent prompt across a temporary synced true -> false -> true disconnect/reconnect cycle", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, _url, body) =>
+        makeThreadResponse("t-reconn", (body as { body: string }).body),
+      );
+
+    const { container, made } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Reconnect draft safety test",
+      synced: true,
+    });
+
+    fireEvent.click(
+      container.querySelector("[data-ask-trigger]") as HTMLButtonElement,
+    );
+    const input = (await screen.findByLabelText(
+      "Ask Agent prompt",
+    )) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { value: "Keep this unsent draft intact" },
+    });
+    const sendBtn = container.querySelector(
+      "[data-ask-send]",
+    ) as HTMLButtonElement;
+    expect(sendBtn).not.toBeDisabled();
+
+    // Temporary disconnect flips synced -> false: composer MUST stay mounted with draft intact.
+    act(() => {
+      made.last?.disconnect();
+    });
+    expect(container.querySelector("[data-ask-composer]")).not.toBeNull();
+    expect(input.value).toBe("Keep this unsent draft intact");
+    expect(
+      container.querySelector("[data-ask-reconnecting]"),
+    ).toHaveTextContent("Reconnecting document…");
+    expect(sendBtn).toBeDisabled();
+
+    // Submitting while disconnected is blocked.
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    // Room reconnects (synced -> true): reconnecting notice clears, draft survives, Send re-enables.
+    act(() => {
+      made.last?.connect(true);
+    });
+    expect(container.querySelector("[data-ask-reconnecting]")).toBeNull();
+    expect(input.value).toBe("Keep this unsent draft intact");
+    expect(sendBtn).not.toBeDisabled();
+
+    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    await vi.waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      (sendSpy.mock.calls[0]?.[2] as { body: string } | undefined)?.body,
+    ).toContain("Keep this unsent draft intact");
+  });
+
+  it("cancels and guards deferred Escape focus restoration on unmount so destroyed editor throws zero errors", async () => {
+    vi.spyOn(apiClient, "get").mockImplementation(async (url) => {
+      if (url.includes("/agents")) return LIVE_AGENTS as never;
+      return { id: "doc-4142", pageAgent: null } as never;
+    });
+
+    const queued = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        const id = nextId++;
+        queued.set(id, cb);
+        return id;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id) => {
+        queued.delete(id);
+      });
+
+    const { container, unmount } = renderDoc({
+      suggestingEnabled: true,
+      docMode: "editing",
+      initialText: "Unmount after Escape test",
+    });
+
+    // Open via Ctrl+J (so Escape targets editor.commands.focus()).
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    const input = await screen.findByLabelText("Ask Agent prompt");
+    // Flush the open focus RAF.
+    for (const [id, cb] of [...queued]) {
+      queued.delete(id);
+      cb(0);
+    }
+
+    // Press Escape -> schedules deferred editor focus restoration.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(container.querySelector("[data-ask-composer]")).toBeNull();
+    const pendingCallbacks = [...queued.values()];
+    expect(pendingCallbacks.length).toBe(1);
+
+    // Unmount immediately before RAF fires -> must cancel RAF cleanly.
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(queued.size).toBe(0);
+
+    // Even if the captured RAF callback fires after editor destruction, it must not throw.
+    expect(() => {
+      for (const cb of pendingCallbacks) cb(0);
+    }).not.toThrow();
+
+    rafSpy.mockRestore();
+    cancelSpy.mockRestore();
   });
 });

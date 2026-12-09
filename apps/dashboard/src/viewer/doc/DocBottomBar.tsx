@@ -52,7 +52,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
-import { useArtifact } from "../../api/queries";
+import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { AppMark } from "../../bus/AgentApp";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
 import { LINK_REFUSED, toAllowedHref } from "./extensions";
@@ -298,8 +298,9 @@ export function buildAskAgentBody(opts: {
 }
 
 /**
- * Status copy for a submitted Ask Agent thread, honoring held / offline / gone
- * delivery states returned by the server so a held mention never reports "routed".
+ * Status copy for a submitted Ask Agent thread, honoring exact server-reported
+ * requestFacts / mention delivery states first before falling back to cached
+ * askState when the server reported no explicit status.
  */
 export function askSubmitNotice(
   created: CommentThread | CommentRecord,
@@ -307,20 +308,38 @@ export function askSubmitNotice(
 ): string {
   if (!targetAgent) return "Posted to Comments";
   const first = "comments" in created ? created.comments[0] : created;
-  const fact = first?.requestFacts?.find((f) => f.key === targetAgent.key);
+  const factStatus: string | undefined = first?.requestFacts?.find(
+    (f) => f.key === targetAgent.key,
+  )?.status;
+  const mentionDelivery: string | undefined = first?.mentions?.find(
+    (m) => m.key === targetAgent.key,
+  )?.delivery;
+
+  // 1. Inspect exact server-returned requestFacts / delivery state FIRST.
+  if (factStatus === "lapsed") {
+    return "Posted to Comments · Request lapsed";
+  }
   if (
-    fact?.status === "waiting_owner" ||
-    fact?.status === "lapsed" ||
-    targetAgent.askState === "held"
+    factStatus === "offline" ||
+    factStatus === "gone" ||
+    factStatus === "unreachable" ||
+    mentionDelivery === "offline" ||
+    mentionDelivery === "gone" ||
+    mentionDelivery === "unreachable"
   ) {
+    return "Posted to Comments · Agent is offline";
+  }
+  if (factStatus === "waiting_owner" || factStatus === "held") {
     return "Posted to Comments · Waiting for owner approval";
   }
-  if (fact?.status === "offline") {
-    return `Posted to Comments · @${targetAgent.name} is offline and will get it when back`;
+  if (mentionDelivery === "withdrawn") {
+    return "Posted to Comments · Mention withdrawn";
   }
-  const mention = first?.mentions?.find((m) => m.key === targetAgent.key);
-  if (mention?.delivery === "gone") {
-    return `Posted to Comments · @${targetAgent.name} is not on the bus`;
+
+  // 2. Only fall back to cached askState when server response has no explicit status/delivery.
+  const hasExplicitServerState = Boolean(factStatus || mentionDelivery);
+  if (!hasExplicitServerState && targetAgent.askState === "held") {
+    return "Posted to Comments · Waiting for owner approval";
   }
   return `Posted to Comments · routed to @${targetAgent.name}`;
 }
@@ -486,11 +505,20 @@ function AskAgentComposer({
     kind: "default",
   });
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitNotice, setSubmitNotice] = useState<string | null>(null);
+  const [submitNotice, setSubmitNotice] = useState<{
+    text: string;
+    mentionsAgent: boolean;
+  } | null>(null);
 
   // Reuse the comment composer's exact live agent roster & pageAgent data (matching ACL 100%).
+  // Trigger a fresh fetch on open and poll live presence while the composer stays open.
   const mentionAllowed = canMention && !guest;
-  const agentsQ = useArtifactAgents(artifactId, mentionAllowed);
+  const mentionAllowedRef = useRef(mentionAllowed);
+  mentionAllowedRef.current = mentionAllowed;
+  const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
+    livePollMs: BUS_POLL_MS,
+    refetchOnMountAlways: true,
+  });
   const artifactQ = useArtifact(artifactId);
   const pageAgent = !mentionAllowed
     ? null
@@ -503,10 +531,11 @@ function AskAgentComposer({
   );
   const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
 
-  // Clear any selected target immediately when mention access is revoked.
+  // Clear any selected target and agent-bearing notice immediately when mention access is revoked.
   useEffect(() => {
     if (!mentionAllowed) {
       setAgentChoice({ kind: "default" });
+      setSubmitNotice((prev) => (prev?.mentionsAgent ? null : prev));
     }
   }, [mentionAllowed]);
 
@@ -565,7 +594,7 @@ function AskAgentComposer({
     }
     if (promptTooLong) {
       setSubmitError(
-        `Prompt is ${overBy} ${overBy === 1 ? "character" : "characters"} too long (${trimmedPrompt.length.toLocaleString("en")}/${maxPromptLen.toLocaleString("en")}). Shorten it to send.`,
+        `Prompt exceeds maximum length by ${overBy} ${overBy === 1 ? "character" : "characters"} (${trimmedPrompt.length.toLocaleString("en")}/${maxPromptLen.toLocaleString("en")}). Shorten it to send.`,
       );
       return;
     }
@@ -591,7 +620,7 @@ function AskAgentComposer({
     if (body.length > COMMENT_BODY_MAX) {
       const excess = body.length - COMMENT_BODY_MAX;
       setSubmitError(
-        `Prompt is ${excess} ${excess === 1 ? "character" : "characters"} too long. Shorten it to send.`,
+        `Prompt exceeds maximum length by ${excess} ${excess === 1 ? "character" : "characters"}. Shorten it to send.`,
       );
       return;
     }
@@ -607,7 +636,12 @@ function AskAgentComposer({
             : {}),
       });
       setPrompt("");
-      setSubmitNotice(askSubmitNotice(created, targetAgent));
+      const stillAllowed = mentionAllowedRef.current;
+      const noticeTarget = stillAllowed ? targetAgent : null;
+      setSubmitNotice({
+        text: askSubmitNotice(created, noticeTarget),
+        mentionsAgent: Boolean(noticeTarget),
+      });
       if ("id" in created && created.id) {
         onAskPosted?.(created.id);
       }
@@ -866,13 +900,18 @@ function AskAgentComposer({
         </p>
       )}
 
+      {!synced && (
+        <div className="oa-noagent-bar" data-ask-reconnecting="" role="status">
+          Reconnecting document…
+        </div>
+      )}
+
       <form className="oa-ask-input-row" onSubmit={handleSubmit}>
         <input
           ref={askInputRef}
           className="oa-ask-input"
           type="text"
           value={prompt}
-          maxLength={maxPromptLen}
           disabled={createThread.isPending}
           aria-label="Ask Agent prompt"
           aria-invalid={promptTooLong || undefined}
@@ -933,8 +972,9 @@ function AskAgentComposer({
           role="alert"
           data-ask-length-error=""
         >
-          Prompt is {overBy} {overBy === 1 ? "character" : "characters"} too
-          long ({trimmedPrompt.length.toLocaleString("en")}/
+          Prompt exceeds maximum length by {overBy}{" "}
+          {overBy === 1 ? "character" : "characters"} (
+          {trimmedPrompt.length.toLocaleString("en")}/
           {maxPromptLen.toLocaleString("en")}). Shorten it to send.
         </p>
       )}
@@ -943,11 +983,14 @@ function AskAgentComposer({
           {submitError}
         </p>
       )}
-      {submitNotice && !submitError && !promptTooLong && (
-        <p className="oa-ask-status" role="status" data-ask-status="">
-          {submitNotice}
-        </p>
-      )}
+      {submitNotice &&
+        (mentionAllowed || !submitNotice.mentionsAgent) &&
+        !submitError &&
+        !promptTooLong && (
+          <p className="oa-ask-status" role="status" data-ask-status="">
+            {submitNotice.text}
+          </p>
+        )}
     </section>
   );
 }
@@ -977,6 +1020,26 @@ export function DocBottomBar({
   const askTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLElement>(null);
   const openedViaRef = useRef<"button" | "shortcut">("shortcut");
+  const focusRafRef = useRef<number | null>(null);
+
+  const scheduleFocus = useCallback((fn: () => void) => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      fn();
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Track visual viewport so the floating dock lifts cleanly above mobile keyboards (--oa-vv-bottom).
   useEffect(() => trackViewportVar(), []);
@@ -1050,17 +1113,17 @@ export function DocBottomBar({
   const showDock =
     docMode !== "viewing" && (directEditing || editable || canAsk);
 
-  // Close Ask Agent if permission/mode revokes it or the room is not synced.
+  // Close Ask Agent if permission/mode revokes it, but keep it mounted across temporary disconnects.
   useEffect(() => {
-    if (!askReady && askOpen) {
+    if (!canAsk && askOpen) {
       setAskOpen(false);
     }
-  }, [askReady, askOpen]);
+  }, [canAsk, askOpen]);
 
   useEffect(() => {
-    onAskOpenChange?.(askOpen && askReady && showDock);
+    onAskOpenChange?.(askOpen && canAsk && showDock);
     return () => onAskOpenChange?.(false);
-  }, [askOpen, askReady, showDock, onAskOpenChange]);
+  }, [askOpen, canAsk, showDock, onAskOpenChange]);
 
   const openAsk = useCallback(
     (source: "button" | "shortcut") => {
@@ -1068,11 +1131,11 @@ export function DocBottomBar({
       openedViaRef.current = source;
       setCapturedAnchor(extractAskAnchor(editor, isEmptyDoc));
       setAskOpen(true);
-      requestAnimationFrame(() => {
+      scheduleFocus(() => {
         askInputRef.current?.focus();
       });
     },
-    [askReady, editor, isEmptyDoc],
+    [askReady, editor, isEmptyDoc, scheduleFocus],
   );
 
   const closeAsk = useCallback(
@@ -1081,15 +1144,17 @@ export function DocBottomBar({
         restoreFocus ??
         (openedViaRef.current === "button" ? "trigger" : "editor");
       setAskOpen(false);
-      requestAnimationFrame(() => {
+      scheduleFocus(() => {
         if (target === "editor" && editable) {
-          editor.commands.focus();
+          if (editor && !editor.isDestroyed) {
+            editor.commands.focus();
+          }
         } else {
           askTriggerRef.current?.focus();
         }
       });
     },
-    [editable, editor],
+    [editable, editor, scheduleFocus],
   );
 
   const toggleAsk = useCallback(
@@ -1100,9 +1165,9 @@ export function DocBottomBar({
     [askOpen, closeAsk, openAsk],
   );
 
-  // Global Cmd/Ctrl+J shortcut to open/toggle Ask Agent (gated on room sync).
+  // Global Cmd/Ctrl+J shortcut: gated on initial sync to open, always allows closing while open.
   useEffect(() => {
-    if (!askReady) return;
+    if (!canAsk || (!synced && !askOpen)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.metaKey || e.ctrlKey) &&
@@ -1116,7 +1181,7 @@ export function DocBottomBar({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [askReady, toggleAsk]);
+  }, [canAsk, synced, askOpen, toggleAsk]);
 
   if (!showDock) return null;
 
@@ -1138,7 +1203,7 @@ export function DocBottomBar({
         data-keyboard={keyboard ? "" : undefined}
         data-oa-keep-selection=""
       >
-        {askReady && askOpen && (
+        {canAsk && askOpen && (
           <AskAgentComposer
             artifactId={artifactId}
             title={title}
@@ -1687,8 +1752,8 @@ export function DocBottomBar({
                   type="button"
                   className={`oa-ask-trigger${askOpen ? "" : " inactive"}`}
                   data-ask-trigger=""
-                  disabled={!synced}
-                  title={!synced ? "Syncing document…" : undefined}
+                  disabled={!synced && !askOpen}
+                  title={!synced && !askOpen ? "Syncing document…" : undefined}
                   aria-expanded={askOpen}
                   aria-keyshortcuts={ariaShortcut(ASK_KEYS, mac)}
                   onClick={() => toggleAsk("button")}
