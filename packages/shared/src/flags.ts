@@ -9,6 +9,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.page_chat`: page chat is on for the install (off everywhere by
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
@@ -37,9 +38,13 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "agents.consolidated_view": false,
 };
 
-/** Me.flags: every runtime flag, present in full (no secret or rule leaks). */
+/**
+ * Me.flags: every runtime flag, present in full (no secret or rule leaks).
+ * Newly added flags default to `false` so a newer dashboard talking to the
+ * previous server during deploy skew never rejects `/me`.
+ */
 export const RuntimeFlagsSchema = z.object({
-  "slides.enabled": z.boolean(),
+  "slides.enabled": z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),

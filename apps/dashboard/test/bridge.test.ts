@@ -1583,6 +1583,7 @@ it("accepts bounded slide reports only from the active sandboxed load", () => {
     artifact: ART,
     version: 1,
     formatOf: () => "slides",
+    slidesEnabled: () => true,
     viewer: VIEWER,
     theme: "light",
     onPdfText: vi.fn(),
@@ -1642,4 +1643,59 @@ it("accepts bounded slide reports only from the active sandboxed load", () => {
   send(escapeSignal);
   expect(onSlideEscape).toHaveBeenCalledOnce();
   expect(onSlideState).toHaveBeenCalledTimes(1);
+});
+
+it("ignores slide state, escape, and commands when slides.enabled is off", () => {
+  const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
+  let slidesOn = false;
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: { ...ART, format: "slides" },
+    version: 1,
+    formatOf: () => "slides",
+    slidesEnabled: () => slidesOn,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onSlideEscape,
+  });
+  live.push(bridge);
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  };
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  slidesOn = true;
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  });
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+  bridge.dispose();
 });

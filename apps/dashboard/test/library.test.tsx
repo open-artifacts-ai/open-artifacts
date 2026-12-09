@@ -196,10 +196,26 @@ describe("Library", () => {
     );
   });
 
-  it("hides the Slides filter when its runtime flag is off", async () => {
+  it("hides the Slides filter and card/row badge when its runtime flag is off", async () => {
+    const deck = {
+      ...arts[0],
+      title: "Flag-off deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        page([deck, ...arts.slice(1)], null),
+      ),
+    );
     mount("/");
-    await link("Landing page");
+    const card = (await link("Flag-off deck")).closest("article");
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveTextContent("Slides");
     expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const row = (await link("Flag-off deck")).closest("article");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveTextContent("Slides");
   });
 
   it("offers a Slides filter and labels the matching deck", async () => {

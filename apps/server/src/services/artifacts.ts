@@ -1722,9 +1722,13 @@ type ArtifactFilters = Pick<
   | "madeByAgent"
 >;
 
-export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
+export function artifactFilterConditions(
+  caller: Caller,
+  q: ArtifactFilters,
+  slidesEnabled = true,
+) {
   const conds: SQL[] = [];
-  conds.push(...slidesFilterConditions(q.format));
+  conds.push(...slidesFilterConditions(q.format, slidesEnabled));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -1774,7 +1778,12 @@ export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
  * listFilterSql, whose per-branch `deleted_at is null` lets SQLite use the
  * partial live indexes; order is the keyset (updated_at desc, id desc).
  */
-export function listQuery(env: Env, caller: Caller, q: ListQuery) {
+export function listQuery(
+  env: Env,
+  caller: Caller,
+  q: ListQuery,
+  slidesEnabled = true,
+) {
   const db = getDb(env);
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
@@ -1783,7 +1792,7 @@ export function listQuery(env: Env, caller: Caller, q: ListQuery) {
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
-  conds.push(...artifactFilterConditions(caller, q));
+  conds.push(...artifactFilterConditions(caller, q, slidesEnabled));
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
@@ -1865,7 +1874,8 @@ export async function list(
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  if (qIn.format === "slides" && !(await isSlidesEnabled(env, caller)))
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (qIn.format === "slides" && !slidesOn)
     throw new ApiError("not_found", "Not found");
   let q = qIn;
   if (q.folderId !== undefined) {
@@ -1895,7 +1905,7 @@ export async function list(
   const entries: ListEntry[] = [];
   let nextCursor: string | null = null;
   if (q.agent === undefined) {
-    const rows = await listQuery(env, caller, q);
+    const rows = await listQuery(env, caller, q, slidesOn);
     const page = rows.slice(0, q.limit);
     const last = page[page.length - 1];
     // The level comes from SQL (levelSql, decide's twin). Belt and braces with
@@ -1937,11 +1947,16 @@ export async function list(
     let budgetCut = false;
     let scanCursor = q.cursor;
     for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
-      const raw = await listQuery(env, caller, {
-        ...q,
-        cursor: scanCursor,
-        limit: batchLimit,
-      });
+      const raw = await listQuery(
+        env,
+        caller,
+        {
+          ...q,
+          cursor: scanCursor,
+          limit: batchLimit,
+        },
+        slidesOn,
+      );
       const moreInSql = raw.length > batchLimit;
       let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
       if (batch.length === 0) break;

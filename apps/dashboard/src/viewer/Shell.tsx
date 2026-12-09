@@ -621,6 +621,8 @@ function Viewer({
   // Latest values for the effect: the parent's key remounts this on id/version change.
   const formatRef = useRef(vformat);
   formatRef.current = vformat;
+  const slidesOnRef = useRef(slidesOn);
+  slidesOnRef.current = slidesOn;
   const latest = useRef({ artifact, viewer, theme });
   latest.current = { artifact, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
@@ -975,6 +977,7 @@ function Viewer({
       onCapability: noteUse,
       version,
       formatOf: () => formatRef.current,
+      slidesEnabled: () => slidesOnRef.current,
       onHello: () => {
         onHello();
         cmtRef.current.resync();

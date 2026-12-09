@@ -47,6 +47,20 @@ describe("runtime flag registry (#3947)", () => {
         "folders.enabled": "true",
       }).success,
     ).toBe(false);
+    expect(
+      RuntimeFlagsSchema.safeParse({
+        ...DEFAULT_RUNTIME_FLAGS,
+        "slides.enabled": "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("RuntimeFlagsSchema defaults slides.enabled to false when omitted (deploy skew)", () => {
+    const { "slides.enabled": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
   });
 });
 

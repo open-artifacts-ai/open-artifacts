@@ -1,5 +1,5 @@
 import type { Format } from "@oa/shared";
-import { eq, type SQL } from "drizzle-orm";
+import { eq, type SQL, sql } from "drizzle-orm";
 import { artifacts } from "../db/schema.js";
 import {
   type AgentAttr,
@@ -158,18 +158,25 @@ export function allocateVersion(
   ];
 }
 
-export const slidesFilterConditions = (format?: Format): SQL[] =>
+export const slidesFilterConditions = (
+  format?: Format,
+  slidesEnabled = true,
+): SQL[] =>
   format === "doc"
     ? [eq(artifacts.doc, 1)]
     : format === "slides"
-      ? [eq(artifacts.slides, 1)]
+      ? slidesEnabled
+        ? [eq(artifacts.slides, 1)]
+        : [sql`0`]
       : format
         ? [
             eq(artifacts.format, format),
             eq(artifacts.doc, 0),
             eq(artifacts.slides, 0),
           ]
-        : [];
+        : slidesEnabled
+          ? []
+          : [eq(artifacts.slides, 0)];
 /** Runs immediately after inserting a version, before its index job. */
 export const clearPreviousSlidesBodyStmt = (db: D1Database, id: string) =>
   db

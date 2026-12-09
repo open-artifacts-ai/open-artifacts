@@ -145,7 +145,8 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.oa-presenter-controls button {
+.oa-presenter-controls button,
+.oa-presenter-jump button {
   color: #f4f4f4;
   border-color: #5b5b61;
   background: #1b1b1e;

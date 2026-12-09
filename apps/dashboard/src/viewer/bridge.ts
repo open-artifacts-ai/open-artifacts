@@ -76,6 +76,8 @@ export interface BridgeOptions {
   version: number;
   /** This version's format; the artifact's own is only the current version's. */
   formatOf?: () => string | undefined;
+  /** Whether the `slides.enabled` runtime flag is on (read live; fails closed). */
+  slidesEnabled?: () => boolean;
   viewer: Viewer | null;
   /**
    * #2287: whether the viewer is the instance owner (read at each call).
@@ -608,7 +610,8 @@ export function createBridge(opts: BridgeOptions) {
   const format = () =>
     opts.formatOf?.() ??
     (opts.version === artifact.currentVersion ? artifact.format : undefined);
-  const isSlides = () => format() === "slides";
+  const isSlides = () =>
+    (opts.slidesEnabled?.() ?? false) && format() === "slides";
 
   const handle = (e: MessageEvent) => {
     if (disposed) return;

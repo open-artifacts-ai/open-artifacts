@@ -8,6 +8,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../../api/queries";
+import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { useCan, useHosted } from "../../auth/permissions";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
@@ -42,6 +43,7 @@ export function Details({
   const spaces = features.includes("spaces");
   const targets = useMoveTargets(artifact);
   const [moving, setMoving] = useState(false);
+  const slidesOn = useFlag("slides.enabled");
   const info = useVersionInfo(id, version).data;
   const format =
     info?.format ??
@@ -153,7 +155,7 @@ export function Details({
       )}
       <dl className="oa-dl">
         <dt>Format</dt>
-        <dd>{format === "slides" ? "Slides" : format}</dd>
+        <dd>{format === "slides" ? (slidesOn ? "Slides" : "html") : format}</dd>
         <dt>Entry</dt>
         <dd>{info?.entry ?? "…"}</dd>
         <dt>Files</dt>

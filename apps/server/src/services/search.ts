@@ -412,6 +412,7 @@ export async function indexVersionOrThrow(
             : undefined,
         )
       : null;
+  let missingSlidesManifest = false;
   if (row.format === "slides") {
     if (!obj) {
       console.warn(
@@ -421,14 +422,17 @@ export async function indexVersionOrThrow(
           version,
         }),
       );
-      return;
+      // Mark permanently failed below so the daily lost-job sweep does not keep
+      // requeueing a missing manifest and starving later repairs.
+      missingSlidesManifest = true;
+    } else {
+      const deck = await consumeSlidesManifest(obj);
+      body = stripMarks(
+        deck.slides
+          .flatMap(({ title, text, alt }) => [title, text, ...alt])
+          .join("\n"),
+      );
     }
-    const deck = await consumeSlidesManifest(obj);
-    body = stripMarks(
-      deck.slides
-        .flatMap(({ title, text, alt }) => [title, text, ...alt])
-        .join("\n"),
-    );
   } else if (row.format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
@@ -449,21 +453,30 @@ export async function indexVersionOrThrow(
   const guard = [artifactId, version] as const;
   // page-read-ok: system FTS indexing job
   await env.DB.batch([
-    // One FTS write instead of delete + insert (#248: each bills a row), and
-    // none when the row already holds this text and title/description.
-    env.DB.prepare(
-      `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
-       select a.rid, a.id, a.t, a.d, ?1 from (
-         select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
-         from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
-       ) a
-       where not exists (select 1 from artifact_search s
-         where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
-    ).bind(body, ...guard),
+    ...(missingSlidesManifest
+      ? []
+      : [
+          // One FTS write instead of delete + insert (#248: each bills a row), and
+          // none when the row already holds this text and title/description.
+          env.DB.prepare(
+            `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
+             select a.rid, a.id, a.t, a.d, ?1 from (
+               select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
+               from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
+             ) a
+             where not exists (select 1 from artifact_search s
+               where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
+          ).bind(body, ...guard),
+        ]),
     // pdf: text_indexed stays 1 only if its contributed text survived.
     env.DB.prepare(
-      `update versions set text_indexed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
-    ).bind(pdf ? (body ? 1 : 0) : 1, ...guard, ...guard),
+      `update versions set text_indexed = ?, index_failed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
+    ).bind(
+      missingSlidesManifest ? 0 : pdf ? (body ? 1 : 0) : 1,
+      missingSlidesManifest ? 1 : 0,
+      ...guard,
+      ...guard,
+    ),
   ]);
 }
 
@@ -631,6 +644,7 @@ export function searchQuery(
    * the space instead).
    */
   filters: Partial<SearchQuery> & { folderSpaceId?: string } = {},
+  slidesEnabled = true,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -682,7 +696,11 @@ export function searchQuery(
         filters.folderId === undefined
           ? undefined
           : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
-        ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        ...artifactFilterConditions(
+          caller,
+          { ...filters, agentVia },
+          slidesEnabled,
+        ),
       ),
     )
     .orderBy(
@@ -715,7 +733,8 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  if (opts?.format === "slides" && !(await isSlidesEnabled(env, caller)))
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (opts?.format === "slides" && !slidesOn)
     throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
@@ -753,6 +772,7 @@ export async function search(
     spaceId,
     agentVia,
     opts,
+    slidesOn,
   );
   const page = rows.slice(0, pageSize);
   const next = offset + pageSize;

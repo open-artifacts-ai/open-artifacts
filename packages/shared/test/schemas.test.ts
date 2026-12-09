@@ -431,6 +431,13 @@ describe("fix round 3", () => {
     expect(m.MeSchema.safeParse(me).success).toBe(true);
     (inst.update as Record<string, unknown>).breaking = null;
     expect(m.MeSchema.safeParse(me).success).toBe(true);
+    // slides.enabled omitted by previous server during deploy skew → defaults to false.
+    const { "slides.enabled": _omitted, ...olderFlags } = me.flags;
+    const parsedSkew = m.MeSchema.safeParse({ ...me, flags: olderFlags });
+    expect(parsedSkew.success).toBe(true);
+    if (parsedSkew.success) {
+      expect(parsedSkew.data.flags["slides.enabled"]).toBe(false);
+    }
   });
 });
 

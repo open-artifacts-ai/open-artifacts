@@ -10,6 +10,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { publicPrefix, signContent } from "../src/content/signing.js";
+import { REINDEX_MIN_AGE_MS, reindexStale } from "../src/services/artifacts.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { contentCall, ctx, RUNTIME_TAG } from "./assets-stub.js";
 import { api, errOf, login, runIndex } from "./helpers.js";
@@ -531,7 +532,21 @@ it("keeps the current version and staged slots intact until every upload arrives
 });
 
 it("fails closed with Slides off for REST and private notes", async () => {
-  const deck = await publish(R.artifacts, bundle("flag deck"));
+  const slideOnlyToken = `slideonly${tag}`;
+  const deck = await publish(R.artifacts, bundle(slideOnlyToken));
+  await indexVersionOrThrow(env, deck.id, 1);
+  const onSearch = (await (
+    await api(app, `${R.search}?q=${slideOnlyToken}`, owner)
+  ).json()) as { items: { id: string; format: string }[] };
+  expect(onSearch.items).toContainEqual(
+    expect.objectContaining({ id: deck.id, format: "slides" }),
+  );
+  const onList = (await (
+    await api(app, `${R.artifacts}?q=${slideOnlyToken}`, owner)
+  ).json()) as { items: { id: string; format: string }[] };
+  expect(onList.items).toContainEqual(
+    expect.objectContaining({ id: deck.id, format: "slides" }),
+  );
   env.FLAG_OVERRIDES = "slides.enabled=false";
   try {
     expect((await post(R.artifacts, bundle("disabled"))).status).toBe(400);
@@ -544,6 +559,18 @@ it("fails closed with Slides off for REST and private notes", async () => {
     expect((await api(app, R.presenterNotes(deck.id, 1), owner)).status).toBe(
       404,
     );
+    const offSearch = (await (
+      await api(app, `${R.search}?q=${slideOnlyToken}`, owner)
+    ).json()) as { items: { id: string; format: string }[] };
+    expect(offSearch.items.some((item) => item.id === deck.id)).toBe(false);
+    const offList = (await (await api(app, R.artifacts, owner)).json()) as {
+      items: { id: string; format: string }[];
+    };
+    expect(offList.items.some((item) => item.id === deck.id)).toBe(false);
+    const offListQ = (await (
+      await api(app, `${R.artifacts}?q=${slideOnlyToken}`, owner)
+    ).json()) as { items: { id: string; format: string }[] };
+    expect(offListQ.items.some((item) => item.id === deck.id)).toBe(false);
   } finally {
     env.FLAG_OVERRIDES = [originalFlags, "slides.enabled=true"]
       .filter(Boolean)
@@ -551,7 +578,7 @@ it("fails closed with Slides off for REST and private notes", async () => {
   }
 });
 
-it("skips a missing Slides object in background indexing without a publish ApiError", async () => {
+it("marks a missing Slides manifest index_failed so the daily sweep does not requeue it", async () => {
   const { id } = await publish(R.artifacts, bundle("missing index object"));
   const version = await env.DB.prepare(
     "select manifest from versions where artifact_id = ? and version = 1",
@@ -571,11 +598,17 @@ it("skips a missing Slides object in background indexing without a publish ApiEr
     );
     expect(
       await env.DB.prepare(
-        "select text_indexed from versions where artifact_id = ? and version = 1",
+        "select text_indexed, index_failed from versions where artifact_id = ? and version = 1",
       )
         .bind(id)
         .first(),
-    ).toEqual({ text_indexed: 0 });
+    ).toEqual({ text_indexed: 0, index_failed: 1 });
+    // Put only this row in an isolated historical sweep window so the daily
+    // sweep checks it directly and proves it is skipped.
+    await env.DB.prepare("update artifacts set updated_at = 1 where id = ?")
+      .bind(id)
+      .run();
+    expect(await reindexStale(env, REINDEX_MIN_AGE_MS + 10_000)).toBe(0);
   } finally {
     warn.mockRestore();
   }
