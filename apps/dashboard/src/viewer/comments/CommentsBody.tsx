@@ -2089,7 +2089,7 @@ function CommentRow({
             from={false}
             boxed={false}
             body={
-              <div className={`break-words ${CTXT}`} {...roving}>
+              <div className="break-words" {...roving}>
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
