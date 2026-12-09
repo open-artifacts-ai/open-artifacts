@@ -1789,35 +1789,50 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         screen.queryByRole("group", { name: "Selection actions" }),
       ).not.toBeInTheDocument();
 
-      // Clicking Select switches header button to Done and opens Selection actions bar (bottom-docked on <=600px).
+      // Clicking Select switches header button to Done and opens Folder View Selection actions bar above Pages heading.
       fireEvent.click(selectBtn);
       const doneBtn = within(actions).getByRole("button", { name: "Done" });
       expect(doneBtn).toHaveAttribute("aria-pressed", "true");
       expect(doneBtn.className).toContain("libv2-btn-accent-soft");
 
       const bar = screen.getByRole("group", { name: "Selection actions" });
-      expect(bar.className).toContain("max-[600px]:fixed");
+      expect(bar.className).toContain("libv2-folder-sel-bar");
+      const pagesHeading = screen.getByRole("heading", {
+        level: 2,
+        name: "Pages",
+      });
+      // Selection bar renders ABOVE the Pages heading (Section 5 DoR).
+      expect(
+        bar.compareDocumentPosition(pagesHeading) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
       expect(within(bar).getByText("0 selected")).toBeInTheDocument();
       expect(
         within(bar).getByRole("button", { name: "Archive" }),
       ).toBeDisabled();
-      expect(
-        within(bar).getByRole("button", { name: "Delete" }),
-      ).toBeDisabled();
+      const deleteBtn = within(bar).getByRole("button", { name: "Delete" });
+      expect(deleteBtn).toBeDisabled();
+      expect(deleteBtn.className).toContain("libv2-btn-danger-outline");
+      const cancelBtn = within(bar).getByRole("button", { name: "Cancel" });
+      expect(cancelBtn.className).toContain("ml-auto");
 
-      // Selecting a page updates count and enables actions.
+      // Selecting a page via checkbox updates count, outlines card, and enables actions.
       const checkboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
       const manageableBox = checkboxes.find((c) => !c.disabled);
       expect(manageableBox).toBeTruthy();
       fireEvent.click(manageableBox as HTMLInputElement);
       expect(within(bar).getByText("1 selected")).toBeInTheDocument();
+      expect(manageableBox?.closest("article")).toHaveAttribute(
+        "data-selected",
+        "true",
+      );
       expect(
         within(bar).getByRole("button", { name: "Archive" }),
       ).toBeEnabled();
-      expect(within(bar).getByRole("button", { name: "Delete" })).toBeEnabled();
+      expect(deleteBtn).toBeEnabled();
 
       // Clicking Cancel exits selection mode and reverts header button back to Select.
-      fireEvent.click(within(bar).getByRole("button", { name: "Cancel" }));
+      fireEvent.click(cancelBtn);
       expect(
         screen.queryByRole("group", { name: "Selection actions" }),
       ).not.toBeInTheDocument();
@@ -1836,6 +1851,71 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(
         within(actions).getByRole("button", { name: "Select" }),
       ).toHaveAttribute("aria-pressed", "false");
+    });
+
+    it("#4193: clicking a page title in Grid and List while selecting toggles selection once and keeps /f/:folderId URL unchanged", async () => {
+      enableFolders();
+      const router = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-card").length).toBeGreaterThan(
+          0,
+        );
+      });
+
+      const actions = document.querySelector(
+        "[data-folder-actions]",
+      ) as HTMLElement;
+      fireEvent.click(within(actions).getByRole("button", { name: "Select" }));
+      const bar = screen.getByRole("group", { name: "Selection actions" });
+      expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+
+      // Grid view: click the page title link -> toggles selection on, outlines card, URL stays on /f/FldQ4Launch00001.
+      const firstCard = document.querySelector(".lib-card") as HTMLElement;
+      const gridTitleLink = within(firstCard).getByRole("link");
+      fireEvent.click(gridTitleLink);
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+      expect(within(bar).getByText("1 selected")).toBeInTheDocument();
+      expect(firstCard).toHaveAttribute("data-selected", "true");
+
+      // Clicking the same title link again toggles it back off cleanly.
+      fireEvent.click(gridTitleLink);
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+      expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+      expect(firstCard).not.toHaveAttribute("data-selected");
+
+      // Switch to List view and verify clicking the row title link also toggles selection without navigating.
+      fireEvent.click(screen.getByRole("button", { name: "List view" }));
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-row").length).toBeGreaterThan(0);
+      });
+      const firstRow = document.querySelector(".lib-row") as HTMLElement;
+      const listTitleLink = within(firstRow).getByRole("link");
+      fireEvent.click(listTitleLink);
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+      expect(within(bar).getByText("1 selected")).toBeInTheDocument();
+      expect(firstRow).toHaveAttribute("data-selected", "true");
+
+      // Clicking the checkbox directly toggles once (no double-toggle).
+      const rowCheckbox = within(firstRow).getByRole("checkbox");
+      fireEvent.click(rowCheckbox);
+      expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+      expect(firstRow).not.toHaveAttribute("data-selected");
+    });
+
+    it("#4193: root Library selection bar remains untouched (no Folder View bar class, ml-auto Cancel, or outlined Delete)", async () => {
+      enableFolders();
+      mount("/");
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const bar = screen.getByRole("group", { name: "Selection actions" });
+      expect(bar.className).not.toContain("libv2-folder-sel-bar");
+      expect(
+        within(bar).getByRole("button", { name: "Delete" }).className,
+      ).not.toContain("libv2-btn-danger-outline");
+      expect(
+        within(bar).getByRole("button", { name: "Cancel" }).className,
+      ).not.toContain("ml-auto");
     });
 
     it("#4193: hides inline Select button when folder has no manageable pages", async () => {

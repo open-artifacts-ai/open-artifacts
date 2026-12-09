@@ -362,17 +362,15 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {/* Header bar: Folder name + overflow menu (Gap 1) + inline Select/Done + Grid/List picker + New menu (DoR v5 Section 5) */}
       <div
-        className="flex flex-wrap items-center gap-2 max-[520px]:gap-1.5"
+        className="libv2-folder-header flex flex-wrap items-center gap-2"
         data-folder-header=""
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2 max-[520px]:gap-1.5">
+        <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
           <FolderIcon
-            className="size-[18px] flex-none text-muted-foreground max-[520px]:size-4"
+            className="libv2-folder-icon size-[18px] flex-none text-muted-foreground"
             aria-hidden="true"
           />
-          <h1 className={`${H1} truncate max-[520px]:text-[16px]`}>
-            {folder.name}
-          </h1>
+          <h1 className={`${H1} libv2-folder-h1 truncate`}>{folder.name}</h1>
           {hasFolderMenu && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -380,7 +378,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="size-7 flex-none max-[520px]:size-6"
+                  className="libv2-folder-menu-btn size-7 flex-none"
                   aria-label="Folder menu"
                 >
                   <MoreHorizontal className="size-4" aria-hidden="true" />
@@ -432,7 +430,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           )}
         </div>
         <div
-          className="ml-auto flex flex-none items-center gap-2 max-[520px]:gap-1.5"
+          className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
           data-folder-actions=""
         >
           {hasManageablePages && (
@@ -454,27 +452,25 @@ export function FolderView({ folderId }: { folderId: string }) {
           />
           {hasNewMenu &&
             (isMobile ? (
-              <Button
+              <button
                 type="button"
-                size="sm"
-                className="h-[30px] max-[520px]:h-[26px] max-[520px]:px-2 max-[520px]:text-[12px]"
+                className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
                 onClick={() => setMobileNewOpen(true)}
               >
                 <Plus className="size-3.5" aria-hidden="true" />
                 New
-              </Button>
+              </button>
             ) : (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button
+                  <button
                     type="button"
-                    size="sm"
-                    className="h-[30px] max-[520px]:h-[26px] max-[520px]:px-2 max-[520px]:text-[12px]"
+                    className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
                     disabled={creatingDoc}
                   >
                     <Plus className="size-3.5" aria-hidden="true" />
                     New
-                  </Button>
+                  </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {canCreateFolder && (
@@ -687,25 +683,25 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {pages.length > 0 && (
-        <div className="flex flex-col gap-[var(--oa-space-2)]">
-          {subfolders.length > 0 && (
-            <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
-              Pages
-            </h2>
-          )}
-          <LibraryItems
-            key={folder.id}
-            items={pages}
-            view={view}
-            meId={meId}
-            showSpace={false}
-            currentFolderId={folder.id}
-            folderSealed={folder.kind === "sealed"}
-            mobileSingleColumn
-            selecting={effectiveSelecting}
-            onSelectingChange={setSelecting}
-          />
-        </div>
+        <LibraryItems
+          key={folder.id}
+          items={pages}
+          view={view}
+          meId={meId}
+          showSpace={false}
+          currentFolderId={folder.id}
+          folderSealed={folder.kind === "sealed"}
+          mobileSingleColumn
+          selecting={effectiveSelecting}
+          onSelectingChange={setSelecting}
+          heading={
+            subfolders.length > 0 ? (
+              <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
+                Pages
+              </h2>
+            ) : undefined
+          }
+        />
       )}
 
       {childrenQ.hasNextPage && (
