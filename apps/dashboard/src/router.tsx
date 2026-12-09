@@ -260,6 +260,7 @@ const search = createRoute({
     updatedBefore: str(s.updatedBefore),
     sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
     ...(str(s.space) && { space: str(s.space) }),
+    ...(str(s.folderId) && { folderId: str(s.folderId) }),
   }),
   component: SearchPage,
 });

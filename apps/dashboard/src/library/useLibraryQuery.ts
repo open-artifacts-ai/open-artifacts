@@ -31,11 +31,15 @@ export type LibraryFilters = {
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
 
-export const useLibraryQuery = (f: LibraryFilters) => {
+export const useLibraryQuery = (
+  f: LibraryFilters,
+  opts: { enabled?: boolean } = {},
+) => {
   const { personalSpaceId } = useHosted();
   return useInfiniteQuery({
     // qk.artifacts parses the core list query, which drops `space`: add it.
     queryKey: [...qk.artifacts(f), f.space ?? "", "pages"],
+    enabled: opts.enabled ?? true,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => {
       const mine = f.space !== undefined && f.space === personalSpaceId;
