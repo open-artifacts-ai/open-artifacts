@@ -3,7 +3,9 @@ import {
   CopyArtifactInputSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
+  INLINE_EDIT_LIMITS,
   INLINE_TOO_LARGE_MESSAGE,
+  InlineEditInputSchema,
   isId,
   LIMITS,
   ListQuerySchema,
@@ -32,10 +34,14 @@ import {
   publicPrefix,
   signContent,
 } from "../content/signing.js";
-import { jsonBody, readCapped } from "../http/body.js";
+import { cappedJson, jsonBody, readCapped } from "../http/body.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
-import { readPresenterNotes } from "../page-reads/index.js";
+import {
+  applyInlineEdit,
+  authorizeInlineEdit,
+  readPresenterNotes,
+} from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
@@ -84,6 +90,8 @@ import type { AppType } from "./index.js";
 // parsed, so an oversize burst costs no JSON.parse. (Text of control
 // characters, escaped 6×, can be refused under the limit; uploads take it.)
 const MAX_BODY = 2 * LIMITS.inlineBytes + 64 * 1024;
+const MAX_INLINE_EDIT_BODY =
+  2 * INLINE_EDIT_LIMITS.maxRequestTextBytes + 64 * 1024;
 const ARTIFACT = "/api/v1/artifacts/:id";
 const VERSIONS = `${ARTIFACT}/versions`;
 const VERSION_FILE = `${VERSIONS}/:v/files/*`;
@@ -527,6 +535,30 @@ export function mountArtifacts(app: AppType): void {
       await restoreVersion(c.env, user, id, v, agentOf(c), execCtx(c)),
       201,
     );
+  });
+
+  // #4143: surgical inline text editing behind Quonfig `artifacts.inline_edit`.
+  // Interactive human owner/editor only (404 when flag off or non-viewable;
+  // 403 human_session_required for PAT / OAuth agent tokens; 403 forbidden for
+  // viewers/commenters/guests).
+  app.post(`${ARTIFACT}/inline-edit`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeInlineEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Inline editing requires an interactive human browser session. Agents and API tokens cannot use inline edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      InlineEditInputSchema,
+      MAX_INLINE_EDIT_BODY,
+    );
+    const result = await applyInlineEdit(c.env, proof, user, body, execCtx(c));
+    return c.json(result, result.coalesced ? 200 : 201);
   });
 
   // #1100: agent edits to a doc, through its room (the REST twin of edit_doc).

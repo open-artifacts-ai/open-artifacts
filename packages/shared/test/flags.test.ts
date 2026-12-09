@@ -23,6 +23,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.esigning",
       "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
+      "artifacts.inline_edit",
       "library.header_v2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
@@ -64,10 +65,11 @@ describe("runtime flag registry (#3947)", () => {
     ).toBe(false);
   });
 
-  it("RuntimeFlagsSchema defaults slides.enabled and inbox.search_v2 to false when omitted (deploy skew)", () => {
+  it("RuntimeFlagsSchema defaults slides.enabled, inbox.search_v2, and artifacts.inline_edit to false when omitted (deploy skew)", () => {
     const {
       "slides.enabled": _omittedSlides,
       "inbox.search_v2": _omittedInbox,
+      "artifacts.inline_edit": _omittedInlineEdit,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(

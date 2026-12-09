@@ -149,6 +149,8 @@ export type RoomEnd =
 
 export interface DocSnapshot {
   status: DocStatus;
+  /** True once y-websocket has completed initial room sync with the server. */
+  synced: boolean;
   /** The server's last error code ({type:"error", code}), if any. */
   error: string | null;
   /** The role the server gave in its hello frame; null before it. Server only. */
@@ -346,6 +348,7 @@ export function createDocRoom(
   const listeners = new Set<() => void>();
   let snapshot: DocSnapshot = {
     status: "connecting",
+    synced: !!provider.synced,
     error: opts.error ?? null,
     role: null,
     reason: null,
@@ -423,6 +426,7 @@ export function createDocRoom(
   const publish = () => {
     const next: DocSnapshot = {
       status: compute(),
+      synced,
       error,
       role,
       reason,
@@ -844,6 +848,7 @@ export function createDocRoom(
 
 const IDLE: DocSnapshot = {
   status: "connecting",
+  synced: false,
   error: null,
   role: null,
   reason: null,

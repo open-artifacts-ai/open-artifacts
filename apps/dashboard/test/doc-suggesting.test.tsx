@@ -577,7 +577,12 @@ describe("DocEditor flag-off vs flag-on behavior", () => {
     const root = container.querySelector(".oa-doc");
     expect(root).toHaveAttribute("data-doc-mode", "suggesting");
     expect(root).toHaveAttribute("data-editable", "");
-    expect(screen.queryByRole("toolbar")).toBeNull();
+    expect(screen.queryByRole("toolbar", { name: "Formatting" })).toBeNull();
+    const bottomBar = screen.getByRole("toolbar", {
+      name: "Floating bottom bar",
+    });
+    expect(bottomBar).toHaveAttribute("data-bar-mode", "suggesting");
+    expect(container.querySelector("[data-tool='bold']")).toBeNull();
     expect(statuses.at(-1)).not.toBe("view");
   });
 });

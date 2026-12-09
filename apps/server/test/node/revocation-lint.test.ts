@@ -243,8 +243,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
   "services/mention-candidates.ts:mentionCandidates":
     "a read: filters restricted members from the all-members candidate scan",
-  // #4005: e-signing request/party workflow status columns, never user/artifact access.
-  "esigning/service.ts:createSignatureRequest":
+  // #4005, #4143: e-signing request/party workflow status columns, never user/artifact access.
+  "page-reads/inline-edit.ts:buildSignatureRequestCreateStmts":
     "updates superseded signature request status, not access",
   "esigning/service.ts:signSignatureRequest":
     "updates signature party/request status on sign, not access",

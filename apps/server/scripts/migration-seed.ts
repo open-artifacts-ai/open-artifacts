@@ -66,6 +66,7 @@ export const SHAPE = {
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
   folder_move_confirms: 50, // #1499: MCP move confirmation Ask card bindings
+  inline_edit_superseded_keys: 200, // #4143: deferred R2 GC keys from coalesced inline edits
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -1616,6 +1617,18 @@ export const RULES: Record<string, Rule> = {
         status: "pending",
         created_at: now,
         expires_at: now + 10 * 60_000,
+      };
+    },
+  },
+  inline_edit_superseded_keys: {
+    rows: (c) => c.count("inline_edit_superseded_keys"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        r2_key: `files/${a.id}/${c.id("ie")}`,
+        artifact_id: a.id,
+        superseded_at: c.time(),
       };
     },
   },

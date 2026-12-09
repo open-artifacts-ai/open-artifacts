@@ -2,6 +2,8 @@ import {
   AgentViaSchema,
   AudienceFilterSchema,
   FormatSchema,
+  InboxSearchGroupSchema,
+  InboxSearchScopeSchema,
   OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
@@ -27,6 +29,7 @@ import { Machines } from "./bus/Machines";
 import { DecisionsPage } from "./decisions/DecisionsPage";
 import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
+import { type InboxUrlSearch, normalizePageParam } from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Archived } from "./library/Archived";
@@ -194,13 +197,22 @@ const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
   getParentRoute: () => root,
   path: "/inbox",
-  validateSearch: (s: Record<string, unknown>) => ({
-    ...(typeof s.tab === "string" &&
-      INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
-  }),
+  validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
+    const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const group = InboxSearchGroupSchema.safeParse(s.group);
+    const page = normalizePageParam(s.page);
+    return {
+      ...(typeof s.tab === "string" &&
+        INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
+      ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
+      ...(scope.success && { scope: scope.data }),
+      ...(group.success && { group: group.data }),
+      ...(page !== undefined && { page }),
+    };
+  },
   component: function InboxRoute() {
-    const { tab } = useSearch({ strict: false }) as { tab?: InboxTab };
-    return <InboxPage tab={tab} />;
+    const search = useSearch({ strict: false }) as InboxUrlSearch;
+    return <InboxPage tab={search.tab} urlSearch={search} />;
   },
 });
 

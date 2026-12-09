@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.386.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.385.0...v0.386.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add Searchable Inbox UI behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 3A) ([#4162](https://github.com/open-artifacts-ai/open-artifacts/issues/4162)) ([05f0628](https://github.com/open-artifacts-ai/open-artifacts/commit/05f06281ef6371ba4ba305100de1438e76682dc2))
+
+## [0.385.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.384.0...v0.385.0) (2026-12-09)
+
+
+### Features
+
+* **inline-edit:** surgical HTML/Markdown patch engine & session-coalesced versioning ([#4143](https://github.com/open-artifacts-ai/open-artifacts/issues/4143) slice 1) ([#4155](https://github.com/open-artifacts-ai/open-artifacts/issues/4155)) ([1b56487](https://github.com/open-artifacts-ai/open-artifacts/commit/1b56487c5406977848b10cc93674d84aba561a99))
+
+## [0.384.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.1...v0.384.0) (2026-12-09)
+
+
+### Features
+
+* **docs:** add floating bottom bar and comment-backed Ask Agent behind docs.suggesting_and_ask_bar ([#4142](https://github.com/open-artifacts-ai/open-artifacts/issues/4142)) ([#4159](https://github.com/open-artifacts-ai/open-artifacts/issues/4159)) ([f256a8f](https://github.com/open-artifacts-ai/open-artifacts/commit/f256a8faaf6e4199cb9b4b873f302148f0f04d3a))
+
 ## [0.383.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.383.0...v0.383.1) (2026-12-09)
 
 

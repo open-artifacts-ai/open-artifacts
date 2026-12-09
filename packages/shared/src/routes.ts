@@ -60,6 +60,8 @@ export const R = {
   artifact: (id: string) => `${A}/${seg(id)}`,
   /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
+  /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */
+  inlineEdit: (id: string) => `${A}/${seg(id)}/inline-edit`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
