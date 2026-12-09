@@ -1578,4 +1578,209 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     sCheck.ws.close();
     await Promise.all([sB.closed, sCheck.closed]);
   });
+
+  it("seeds unseeded legacy suggestion ownership before an editor relay claims suggestion IDs, while keeping normal editor relays zero-doc-load", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // 1. Author A creates "legacy-id", then compact into snapshot.
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Legacy ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-id",
+          authorId: commenter.userId,
+          authorName: "Author A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    let ownerDoc!: Y.Doc;
+    await vi.waitFor(async () => {
+      ownerDoc = await syncClientDoc(sOwner);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+
+    // Reset to unseeded legacy state with docLoads = 0.
+    await runInDurableObject(roomOf(id), (r) => {
+      r.compact();
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+      };
+      internal.sql.exec("DELETE FROM suggestion_authors");
+      internal.sql.exec(
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+      );
+      internal.suggestionAuthorMap = null;
+      r.docLoads = 0;
+    });
+
+    // Keep a peer editor open to observe relayed frames without triggering autosave.
+    const sPeer = await openSock(id, editor.cookie);
+    await sPeer.hello;
+
+    // 2. Editor relay with normal text (no suggestion format structs) stays zero-doc-load.
+    const peerFramesBeforeNormal = sPeer.binaryFrames.length;
+    const bNormal = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " normal");
+    });
+    sOwner.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, bNormal)));
+    await vi.waitFor(() => {
+      expect(sPeer.binaryFrames.length).toBeGreaterThan(peerFramesBeforeNormal);
+    });
+
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as { sql: SqlStorage };
+      expect(r.docLoads).toBe(0);
+      expect(
+        internal.sql
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .toArray(),
+      ).toHaveLength(0);
+    });
+
+    // 3. Editor relay containing "legacy-id" by Author B triggers legacy seeding
+    // FIRST so Author A retains ownership of "legacy-id".
+    const peerFramesBeforeClaim = sPeer.binaryFrames.length;
+    const bClaim = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " hijacked", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-id",
+          authorId: commenterB.userId,
+          authorName: "Author B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:05:00.000Z",
+        },
+      });
+    });
+    sOwner.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, bClaim)));
+    await vi.waitFor(() => {
+      expect(sPeer.binaryFrames.length).toBeGreaterThan(peerFramesBeforeClaim);
+    });
+
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as { sql: SqlStorage };
+      expect(r.docLoads).toBe(1);
+      expect(
+        internal.sql
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .toArray(),
+      ).toHaveLength(1);
+      const row = internal.sql
+        .exec<{ author_id: string }>(
+          "SELECT author_id FROM suggestion_authors WHERE suggestion_id = ?",
+          "legacy-id",
+        )
+        .toArray()[0];
+      expect(row?.author_id).toBe(commenter.userId);
+    });
+
+    sOwner.ws.close();
+    sPeer.ws.close();
+  });
+
+  it("rejects known suggestion ownership conflict in a seeded room with zero doc loads", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Seeded conflict.\n" });
+
+    // 1. Commenter A creates "seeded-owned-id" in an already-seeded room.
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Owned ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "seeded-owned-id",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sOwner);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+
+    // 2. Commenter B connects and syncs, then clear the in-memory cache and
+    // zero docLoads to prove a seeded room rejects conflicts via table lookup
+    // without replaying the Y.Doc.
+    const sB = await openSock(id, commenterB.cookie);
+    expect((await sB.hello).role).toBe("suggest");
+    const docB = await syncClientDoc(sB);
+
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+      };
+      expect(
+        internal.sql
+          .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+          .toArray(),
+      ).toHaveLength(1);
+      internal.suggestionAuthorMap = null;
+      r.docLoads = 0;
+    });
+
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Conflict", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "seeded-owned-id",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:02:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+
+    const closed = await sB.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Must have rejected before calling loadDoc()!
+    await runInDurableObject(roomOf(id), (r) => {
+      expect(r.docLoads).toBe(0);
+    });
+
+    sOwner.ws.close();
+  });
 });

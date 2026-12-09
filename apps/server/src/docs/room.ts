@@ -859,11 +859,12 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /**
-   * Once per room (lazily on commenter validation or doc-loading paths, never
-   * on the pure editor relay path): a room with pre-upgrade snapshot/update
-   * state may hold suggestion marks written before `suggestion_authors`
-   * existed. Extracts pairs before Yjs GC clears deleted format items and
-   * populates `authors` only after the SQL transaction commits.
+   * Once per room (lazily on commenter validation, suggestion-claiming editor
+   * relays, or doc-loading paths — never on normal editor relays without
+   * suggestion marks): a room with pre-upgrade snapshot/update state may hold
+   * suggestion marks written before `suggestion_authors` existed. Extracts
+   * pairs before Yjs GC clears deleted format items and populates `authors`
+   * only after the SQL transaction commits.
    */
   private seedLegacySuggestionAuthors(authors: Map<string, string>): void {
     if (this.isSuggestionAuthorsSeeded()) return;
@@ -1098,6 +1099,15 @@ export class DocRoom extends DurableObject<Env> {
         }
         return;
       }
+    } else if (
+      updateSuggestionAuthors.length > 0 &&
+      !this.isSuggestionAuthorsSeeded()
+    ) {
+      // Seed pre-upgrade suggestion ownership from existing stored state before
+      // claiming any suggestion IDs from this update, so an editor relay cannot
+      // claim an existing legacy suggestion ID before lazy seeding runs. Normal
+      // editor updates without suggestion format structs stay zero-doc-load.
+      this.suggestionAuthors({ seedLegacy: true });
     }
     // Advance a client's clock only across structs that continue what we
     // hold: a gap or a Skip struct (a merged update with a hole) must not
@@ -1724,6 +1734,19 @@ export class DocRoom extends DurableObject<Env> {
         }
       }
     }
+    // Fast-path ownership check in already-seeded rooms: reject known
+    // suggestionId conflicts via map lookup before replaying the full Y.Doc.
+    const alreadySeeded = this.isSuggestionAuthorsSeeded();
+    let knownAuthors: Map<string, string> | null = null;
+    if (alreadySeeded) {
+      knownAuthors = this.suggestionAuthors();
+      for (const sid of candidateSuggestionIds) {
+        const owner = knownAuthors.get(sid);
+        if (owner !== undefined && owner !== expectedAuthorId) {
+          return { ok: false, reason: "suggestion_id_already_owned" };
+        }
+      }
+    }
     let doc: Y.Doc;
     try {
       doc = this.loadDoc();
@@ -1731,11 +1754,13 @@ export class DocRoom extends DurableObject<Env> {
       return { ok: false, reason: "unreadable_update" };
     }
     try {
-      const knownAuthors = this.suggestionAuthors({ seedLegacy: true });
-      for (const sid of candidateSuggestionIds) {
-        const owner = knownAuthors.get(sid);
-        if (owner !== undefined && owner !== expectedAuthorId) {
-          return { ok: false, reason: "suggestion_id_already_owned" };
+      if (!knownAuthors) {
+        knownAuthors = this.suggestionAuthors({ seedLegacy: true });
+        for (const sid of candidateSuggestionIds) {
+          const owner = knownAuthors.get(sid);
+          if (owner !== undefined && owner !== expectedAuthorId) {
+            return { ok: false, reason: "suggestion_id_already_owned" };
+          }
         }
       }
       // Fail closed if the room's own store already holds unresolved state.
