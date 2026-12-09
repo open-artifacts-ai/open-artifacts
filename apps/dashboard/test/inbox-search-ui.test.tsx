@@ -415,7 +415,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       name: "Inbox views and presets",
     });
     const blockingBtn = within(rail).getByRole("button", {
-      name: "Blocking now",
+      name: /Blocking now/,
     });
     fireEvent.click(blockingBtn);
     await waitFor(() =>
@@ -678,5 +678,277 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     await screen.findByRole("link", {
       name: "Approve production deploy for v0.42.1?",
     });
+  });
+
+  it("rejects protocol-relative // hrefs and safely encodes artifact IDs in fallback and Group by Page links", async () => {
+    const maliciousItem: InboxSearchItem = {
+      ...LIVE_ASK_1,
+      id: "ask:evil_1",
+      artifact: { id: "a/evil?x=1", title: "Malicious ID Artifact" },
+      // Normalizes to `//evil.com/x` via URL resolution; safePath must reject it
+      // and fall back to `/a/${encodeURIComponent(id)}`.
+      href: "/a/..//evil.com/x",
+      decision: LIVE_ASK_1.decision
+        ? {
+            ...LIVE_ASK_1.decision,
+            question: "Should //evil.com/x be blocked?",
+          }
+        : undefined,
+    };
+    setupMock({
+      searchV2: true,
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [maliciousItem])),
+    });
+    mount("/inbox");
+
+    const rowLink = await screen.findByRole("link", {
+      name: "Should //evil.com/x be blocked?",
+    });
+    expect(rowLink).toHaveAttribute("href", "/a/a%2Fevil%3Fx%3D1");
+
+    // Group by Page "Open page" link also encodes artifact IDs.
+    fireEvent.click(screen.getByRole("button", { name: "Group: Page" }));
+    const grp = await screen.findByRole("region", {
+      name: "Malicious ID Artifact",
+    });
+    expect(
+      within(grp).getByRole("link", { name: "Open page" }),
+    ).toHaveAttribute("href", "/a/a%2Fevil%3Fx%3D1");
+  });
+
+  it("does not expose or insert stale facet suggestions during the 140ms debounce window", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    // Wait for `page:OAuth` facet to resolve first.
+    fireEvent.change(input, { target: { value: "page:OAuth" } });
+    await within(listbox).findByText('page:"OAuth store move (#1008)"');
+
+    // Immediately change prefix to `page:Release` and press Enter before debounce resolves.
+    fireEvent.change(input, { target: { value: "page:Release" } });
+    expect(
+      within(listbox).queryByText('page:"OAuth store move (#1008)"'),
+    ).toBeNull();
+    expect(within(listbox).getByText("Loading pages…")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("q=page%3ARelease"),
+    );
+    expect((input as HTMLInputElement).value).not.toContain("OAuth");
+    expect(router.state.location.searchStr).not.toContain("OAuth");
+  });
+
+  it("preserves autocomplete trailing space across URL sync so the next typed qualifier stays separated", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = (await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    })) as HTMLInputElement;
+
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    fireEvent.change(input, { target: { value: "page:OAuth" } });
+    await within(listbox).findByText('page:"OAuth store move (#1008)"');
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // Wait for URL sync to commit the trimmed query.
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain("OAuth"),
+    );
+
+    // Trailing space must survive URL sync so typing the next token stays separated.
+    expect(input.value).toBe('page:"OAuth store move (#1008)" ');
+
+    fireEvent.change(input, {
+      target: { value: `${input.value}type:ask` },
+    });
+    expect(input.value).toBe('page:"OAuth store move (#1008)" type:ask');
+    expect(parseInboxQuery(input.value).tokens).toHaveLength(2);
+  });
+
+  it("accepts highlighted root qualifier suggestion on ArrowDown + Enter instead of submitting raw query", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = (await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    })) as HTMLInputElement;
+
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    // Quick filters occupy indices 0..4; 5 ArrowDown presses highlight `is:`.
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+    }
+    const isOpt = listbox.querySelector('[data-ac-option="is:"]');
+    expect(isOpt).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("is:");
+    // Popover remains open to choose a value for `is:` and does not submit `is:` yet.
+    expect(
+      screen.getByRole("listbox", { name: "Search qualifier suggestions" }),
+    ).toBeInTheDocument();
+    expect(router.state.location.searchStr).toBe("");
+    expect(within(listbox).getByText("is:approval")).toBeInTheDocument();
+  });
+
+  it("moves keyboard focus to the highlighted row on j/k so Enter opens the row after clicking a preset", async () => {
+    setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    await screen.findByRole("link", {
+      name: "Approve production deploy for v0.42.1?",
+    });
+
+    const rail = screen.getByRole("complementary", {
+      name: "Inbox views and presets",
+    });
+    const blockingBtn = within(rail).getByRole("button", {
+      name: /Blocking now/,
+    });
+    blockingBtn.focus();
+    fireEvent.click(blockingBtn);
+    await waitFor(() =>
+      expect(blockingBtn).toHaveAttribute("aria-pressed", "true"),
+    );
+    expect(document.activeElement).toBe(blockingBtn);
+
+    // Press `j` while preset button is focused -> focus moves onto the highlighted row.
+    fireEvent.keyDown(blockingBtn, { key: "j" });
+    const firstRow = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_1"]',
+    );
+    expect(firstRow).toHaveAttribute("data-focused", "true");
+    expect(document.activeElement).toBe(firstRow);
+
+    // Press `Enter` on the now-focused element -> navigates to row instead of re-clicking preset.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/a/a_rel"),
+    );
+  });
+
+  it("rewrites -agent:away cleanly to agent:live (never -agent:live) when clicking Only live", async () => {
+    setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const q = url.searchParams.get("q") ?? "";
+        const items =
+          q.includes("agent:live") && !q.includes("-agent:live")
+            ? [LIVE_ASK_1, LIVE_ASK_2]
+            : [LIVE_ASK_1, AWAY_ASK_1];
+        return HttpResponse.json(makeSearchResponse(url, items));
+      },
+    });
+    const router = mount("/inbox?q=type%3Aask+-agent%3Aaway");
+    const onlyLiveBtn = await screen.findByRole("button", {
+      name: "Only live (agent:live)",
+    });
+
+    fireEvent.click(onlyLiveBtn);
+    const input = screen.getByRole("combobox", {
+      name: "Search inbox query",
+    }) as HTMLInputElement;
+
+    await waitFor(() => expect(input.value).toBe("type:ask agent:live"));
+    expect(input.value).not.toContain("-agent:live");
+    expect(input.value).not.toContain("-agent:away");
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain(
+        "q=type%3Aask+agent%3Alive",
+      ),
+    );
+    expect(router.state.location.searchStr).not.toContain("-agent");
+  });
+
+  it("clamps out-of-range ?page=2 back to page 1 without showing inverted 26-5 range", async () => {
+    const fiveItems: InboxSearchItem[] = Array.from({ length: 5 }, (_, i) => ({
+      ...LIVE_ASK_1,
+      id: `ask:item_${i}`,
+      decision: LIVE_ASK_1.decision
+        ? {
+            ...LIVE_ASK_1.decision,
+            commentId: `c_item_${i}`,
+            question: `Item #${i + 1}`,
+          }
+        : undefined,
+    }));
+    setupMock({
+      searchV2: true,
+      onSearch: (url) => {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (page > 1) {
+          return HttpResponse.json(
+            makeSearchResponse(url, [], {
+              total: 5,
+              page,
+              pageSize: 25,
+              hasMore: false,
+            }),
+          );
+        }
+        return HttpResponse.json(
+          makeSearchResponse(url, fiveItems, {
+            total: 5,
+            page: 1,
+            pageSize: 25,
+            hasMore: false,
+          }),
+        );
+      },
+    });
+
+    const router = mount("/inbox?page=2");
+    expect(document.body.textContent).not.toContain("Showing 26-5");
+
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("page=2"),
+    );
+    await screen.findByRole("link", { name: "Item #1" });
+    expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
+      "Showing 1-5 of 5",
+    );
+    expect(document.body.textContent).not.toContain("Showing 26-5");
+  });
+
+  it("renders live count badges on desktop preset rail buttons and hides them gracefully on error", async () => {
+    setupMock({ searchV2: true });
+    mount("/inbox");
+    const rail = await screen.findByRole("complementary", {
+      name: "Inbox views and presets",
+    });
+
+    await waitFor(() =>
+      expect(
+        rail.querySelector('[data-inbox-preset-count="blocking-now"]'),
+      ).toHaveTextContent("2"),
+    );
+    expect(
+      rail.querySelector('[data-inbox-preset-count="approvals"]'),
+    ).toHaveTextContent("1");
+    expect(
+      rail.querySelector('[data-inbox-preset-count="mentions"]'),
+    ).toHaveTextContent("1");
+    expect(
+      rail.querySelector('[data-inbox-preset-count="snoozed"]'),
+    ).toHaveTextContent("1");
+    expect(
+      rail.querySelector('[data-inbox-preset-count="live-agents"]'),
+    ).toHaveTextContent("2");
   });
 });

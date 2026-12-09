@@ -344,6 +344,8 @@ function buildSearchPayload(
     items = [DECISION_1];
   } else if (q.includes("is:approval")) {
     items = [LIVE_1];
+  } else if (q.includes("is:snoozed")) {
+    items = [];
   } else if (q.includes("type:mention")) {
     items = [LIVE_3];
   } else if (q.includes("type:ask") && q.includes("agent:live")) {
@@ -566,6 +568,21 @@ for (const vp of [
           .boundingBox();
         expect(groupBtnBox?.height ?? 0).toBeGreaterThanOrEqual(40);
       } else {
+        await expect(
+          page.locator('[data-inbox-preset-count="blocking-now"]'),
+        ).toHaveText("2");
+        await expect(
+          page.locator('[data-inbox-preset-count="approvals"]'),
+        ).toHaveText("1");
+        await expect(
+          page.locator('[data-inbox-preset-count="mentions"]'),
+        ).toHaveText("1");
+        await expect(
+          page.locator('[data-inbox-preset-count="snoozed"]'),
+        ).toHaveText("0");
+        await expect(
+          page.locator('[data-inbox-preset-count="live-agents"]'),
+        ).toHaveText("3");
         await checkAxe(page);
       }
       await saveShot(page, `02-default-live-away-${vp.label}-${theme}`);
@@ -632,12 +649,27 @@ test("pagination, empty zero-match, and error states at desktop 1280 light & dar
     await mockInboxEnv(page, { searchV2: true, paginate: true });
 
     await page.goto("/inbox?mock=off");
+    await expect(
+      page.getByRole("link", {
+        name: "Release gate #1: verify staging flag?",
+      }),
+    ).toBeVisible();
     await expect(page.locator("[data-inbox-summary]")).toContainText(
       "Showing 1-25 of 35",
     );
     await saveShot(page, `07-pagination-p1-desktop-1280-${theme}`);
     await page.locator("[data-inbox-next]").click();
     await expect(page).toHaveURL(/page=2/);
+    await expect(
+      page.getByRole("link", {
+        name: "Release gate #26: verify staging flag?",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", {
+        name: "Release gate #1: verify staging flag?",
+      }),
+    ).toBeHidden();
     await expect(page.locator("[data-inbox-summary]")).toContainText(
       "Showing 26-35 of 35",
     );

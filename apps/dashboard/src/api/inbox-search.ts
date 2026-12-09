@@ -9,7 +9,7 @@ import {
   type InboxSearchScope,
   R,
 } from "@oa/shared";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import { ApiClientError, api } from "./client";
 
 export type InboxSearchParams = {
@@ -84,4 +84,43 @@ export function useInboxFacets(params: InboxFacetsParams, enabled: boolean) {
     staleTime: 15_000,
     retry: false,
   });
+}
+
+/**
+ * Live count badges for desktop rail built-in presets (#4145 Slice 3A).
+ * Fetches `limit=1` totals via `/api/v1/inbox/search`; returns `undefined`
+ * while loading or on error so badges degrade gracefully.
+ */
+export function useInboxPresetCounts(
+  presets: readonly { id: string; query: string; scope: InboxSearchScope }[],
+  enabled: boolean,
+): Record<string, number | undefined> {
+  const results = useQueries({
+    queries: presets.map((preset) => {
+      const params: InboxSearchParams = {
+        q: preset.query,
+        scope: preset.scope,
+        group: "date",
+        page: 1,
+        limit: 1,
+      };
+      return {
+        queryKey: inboxSearchKeys.search(params),
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          api.get(
+            buildInboxSearchUrl(params),
+            InboxSearchResponseSchema,
+            signal,
+          ),
+        enabled,
+        staleTime: 30_000,
+        retry: false,
+      };
+    }),
+  });
+  const counts: Record<string, number | undefined> = {};
+  presets.forEach((preset, idx) => {
+    counts[preset.id] = results[idx]?.data?.total;
+  });
+  return counts;
 }

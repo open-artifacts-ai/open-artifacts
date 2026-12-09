@@ -156,6 +156,19 @@ export function removeQueryToken(raw: string, index: number): string {
   return formatInboxQuery({ tokens: next });
 }
 
+/**
+ * Remove any positive or negated `agent:` tokens and append `agent:live`.
+ * Prevents `-agent:away` from being rewritten into `-agent:live`.
+ */
+export function applyOnlyLiveQuery(raw: string): string {
+  const parsed = parseInboxQuery(raw);
+  const kept = parsed.tokens.filter(
+    (tok) => !(tok.kind === "qualifier" && tok.qualifier === "agent"),
+  );
+  const base = formatInboxQuery({ tokens: kept });
+  return base ? `${base} agent:live` : "agent:live";
+}
+
 // --------------------------------------------------------------- autocomplete
 
 export type AutocompleteContext =

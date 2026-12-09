@@ -56,18 +56,46 @@ export const waitMs = (x: InboxItem, now = Date.now()) => {
   return Number.isNaN(t) ? undefined : Math.max(0, now - t);
 };
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * The same-origin path for an item's href, or null. The contract already
  * refuses others; this re-checks before any navigation (a tab or newline is
- * stripped by URL parsers, so "/\t/evil.example" resolves off-site).
+ * stripped by URL parsers, so "/\t/evil.example" resolves off-site, and
+ * normalized paths starting with "//" act as protocol-relative off-origin URLs).
  */
 export function safePath(
   href: string,
   origin = location.origin,
 ): string | null {
+  if (
+    !href ||
+    hasControlChar(href) ||
+    !href.startsWith("/") ||
+    href.startsWith("//") ||
+    href.startsWith("/\\") ||
+    href.includes("\\")
+  ) {
+    return null;
+  }
   try {
     const u = new URL(href, origin);
     if (u.origin !== origin) return null;
+    if (
+      !u.pathname.startsWith("/") ||
+      u.pathname.startsWith("//") ||
+      u.pathname.startsWith("/\\") ||
+      u.pathname.includes("\\") ||
+      hasControlChar(u.pathname)
+    ) {
+      return null;
+    }
     return `${u.pathname}${u.search}${u.hash}`;
   } catch {
     return null;

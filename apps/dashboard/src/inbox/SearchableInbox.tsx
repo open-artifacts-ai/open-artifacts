@@ -20,7 +20,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { useInboxFacets, useInboxSearch } from "../api/inbox-search";
+import {
+  useInboxFacets,
+  useInboxPresetCounts,
+  useInboxSearch,
+} from "../api/inbox-search";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AppMark } from "../bus/AgentApp";
@@ -40,6 +44,7 @@ import {
   type AutocompleteOption,
   activePresetId,
   applyAutocompleteInsertion,
+  applyOnlyLiveQuery,
   formatQualifierToken,
   getAutocompleteContext,
   getStaticSuggestions,
@@ -105,6 +110,13 @@ function RowAvatar({ item }: { item: InboxSearchItem }) {
   );
 }
 
+function resolveItemHref(item: InboxSearchItem): string {
+  const fallback = item.artifact
+    ? `/a/${encodeURIComponent(item.artifact.id)}`
+    : "/";
+  return safePath(item.href) ?? fallback;
+}
+
 function InboxRow({
   item,
   focused,
@@ -120,7 +132,7 @@ function InboxRow({
   onMarkRead: (id: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
-  const href = safePath(item.href) ?? "/";
+  const href = resolveItemHref(item);
   const isUnread =
     item.scope === "updates" && item.readAt === null && item.kind !== "away";
   const isAway = item.liveBucket === "away";
@@ -146,6 +158,7 @@ function InboxRow({
   return (
     <li
       ref={rowRef}
+      tabIndex={-1}
       data-inbox-search-row={item.id}
       data-focused={focused ? "true" : undefined}
       className={rowClass}
@@ -168,7 +181,7 @@ function InboxRow({
               className="oa-ib-row-link"
               onClick={(e) => {
                 if (isUnread) onMarkRead(item.id);
-                onOpenHref(e, item.href);
+                onOpenHref(e, href);
               }}
             >
               <span>{titleText}</span>
@@ -289,10 +302,16 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
+  const draftQRef = useRef(draftQ);
+  draftQRef.current = draftQ;
+  const focusedRowIdxRef = useRef(focusedRowIdx);
+  focusedRowIdxRef.current = focusedRowIdx;
   const listboxId = useId();
 
-  // Keep draftQ in sync with URL navigation (Back/Forward, presets, views, chip removal).
+  // Keep draftQ in sync with URL navigation (Back/Forward, presets, views, chip removal),
+  // preserving trailing whitespace when the trimmed query already matches the URL.
   useEffect(() => {
+    if (draftQRef.current.trim() === state.q.trim()) return;
     setDraftQ(state.q);
     setCursorPos(state.q.length);
   }, [state.q]);
@@ -333,6 +352,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     },
     true,
   );
+  const presetCounts = useInboxPresetCounts(INBOX_PRESETS, true);
 
   // Contextual autocomplete + live async facets
   const acCtx = useMemo(
@@ -345,6 +365,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const activeFacetKind =
     acCtx.mode === "value" && acCtx.facetKind ? acCtx.facetKind : null;
+  const isFacetDebouncing =
+    activeFacetKind !== null && facetNeedle !== debouncedFacetNeedle;
 
   const fromFacets = useInboxFacets(
     {
@@ -393,36 +415,45 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
 
       if (activeFacetKind === "from") {
-        const dyn = (fromFacets.data?.facets ?? []).map((f) =>
-          facetOption("from", f, acCtx.negated, "right"),
-        );
+        const pending = isFacetDebouncing || fromFacets.isFetching;
+        const dyn = pending
+          ? []
+          : (fromFacets.data?.facets ?? []).map((f) =>
+              facetOption("from", f, acCtx.negated, "right"),
+            );
         return {
           leftOptions: staticOpts,
           rightOptions: dyn,
           allOptions: [...staticOpts, ...dyn],
-          facetsLoading: fromFacets.isFetching,
+          facetsLoading: pending,
         };
       }
       if (activeFacetKind === "page") {
-        const dyn = (pageFacets.data?.facets ?? []).map((f) =>
-          facetOption("page", f, acCtx.negated, "left"),
-        );
+        const pending = isFacetDebouncing || pageFacets.isFetching;
+        const dyn = pending
+          ? []
+          : (pageFacets.data?.facets ?? []).map((f) =>
+              facetOption("page", f, acCtx.negated, "left"),
+            );
         return {
           leftOptions: dyn,
           rightOptions: [] as AutocompleteOption[],
           allOptions: dyn,
-          facetsLoading: pageFacets.isFetching,
+          facetsLoading: pending,
         };
       }
       if (activeFacetKind === "folder") {
-        const dyn = (folderFacets.data?.facets ?? [])
-          .filter((f) => f.value !== "none")
-          .map((f) => facetOption("folder", f, acCtx.negated, "right"));
+        const pending = isFacetDebouncing || folderFacets.isFetching;
+        const dyn = pending
+          ? []
+          : (folderFacets.data?.facets ?? [])
+              .filter((f) => f.value !== "none")
+              .map((f) => facetOption("folder", f, acCtx.negated, "right"));
         return {
           leftOptions: staticOpts,
           rightOptions: dyn,
           allOptions: [...staticOpts, ...dyn],
-          facetsLoading: folderFacets.isFetching,
+          facetsLoading: pending,
         };
       }
       return {
@@ -435,6 +466,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       acCtx,
       activeFacetKind,
       foldersEnabled,
+      isFacetDebouncing,
       fromFacets.data,
       fromFacets.isFetching,
       pageFacets.data,
@@ -443,12 +475,25 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       folderFacets.isFetching,
     ]);
 
-  // Keep active autocomplete index in range whenever suggestions change.
+  const autoHighlightFirst =
+    acCtx.mode === "value" || !acCtx.prefix || leftOptions.length > 0;
+  const acCtxKey =
+    acCtx.mode === "root"
+      ? `root:${acCtx.negated ? "-" : ""}${acCtx.prefix}`
+      : `val:${acCtx.negated ? "-" : ""}${acCtx.qualifier}:${acCtx.valuePrefix}`;
+  const prevAcCtxKeyRef = useRef(acCtxKey);
+
+  // Keep active autocomplete index in range and reset appropriately when context changes.
   useEffect(() => {
-    setAcActiveIdx((idx) =>
-      allOptions.length === 0 ? 0 : Math.min(idx, allOptions.length - 1),
-    );
-  }, [allOptions.length]);
+    const ctxChanged = prevAcCtxKeyRef.current !== acCtxKey;
+    prevAcCtxKeyRef.current = acCtxKey;
+    setAcActiveIdx((idx) => {
+      if (allOptions.length === 0) return -1;
+      if (ctxChanged) return autoHighlightFirst ? 0 : -1;
+      if (idx < 0) return autoHighlightFirst ? 0 : -1;
+      return Math.min(idx, allOptions.length - 1);
+    });
+  }, [acCtxKey, allOptions.length, autoHighlightFirst]);
 
   // Close autocomplete on outside pointer down.
   useEffect(() => {
@@ -539,6 +584,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   // Reset focused row when query/scope/page/group changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset when inbox search state changes
   useEffect(() => {
+    focusedRowIdxRef.current = -1;
     setFocusedRowIdx(-1);
   }, [state.q, state.scope, state.group, state.page]);
 
@@ -574,24 +620,16 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     if (acOpen && allOptions.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setAcActiveIdx((i) => (i + 1) % allOptions.length);
+        setAcActiveIdx((i) => (i < 0 ? 0 : (i + 1) % allOptions.length));
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        setAcActiveIdx((i) => (i - 1 + allOptions.length) % allOptions.length);
+        setAcActiveIdx((i) => (i <= 0 ? allOptions.length - 1 : i - 1));
         return;
       }
-      if (e.key === "Tab") {
-        const picked = allOptions[acActiveIdx];
-        if (picked) {
-          e.preventDefault();
-          applyOption(picked);
-          return;
-        }
-      }
-      if (e.key === "Enter" && acCtx.mode === "value") {
-        const picked = allOptions[acActiveIdx];
+      if (e.key === "Tab" || e.key === "Enter") {
+        const picked = acActiveIdx >= 0 ? allOptions[acActiveIdx] : undefined;
         if (picked) {
           e.preventDefault();
           applyOption(picked);
@@ -632,6 +670,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "Escape") {
         setAcOpen(false);
+        focusedRowIdxRef.current = -1;
         setFocusedRowIdx(-1);
         return;
       }
@@ -640,21 +679,27 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       if (e.key === "j") {
         e.preventDefault();
-        setFocusedRowIdx((prev) => {
-          const next = Math.min(prev + 1, visibleRows.length - 1);
-          rowRefs.current.get(next)?.scrollIntoView({ block: "nearest" });
-          return next;
-        });
+        const next = Math.min(
+          focusedRowIdxRef.current + 1,
+          visibleRows.length - 1,
+        );
+        focusedRowIdxRef.current = next;
+        setFocusedRowIdx(next);
+        const el = rowRefs.current.get(next);
+        el?.scrollIntoView({ block: "nearest" });
+        el?.focus({ preventScroll: true });
         return;
       }
 
       if (e.key === "k") {
         e.preventDefault();
-        setFocusedRowIdx((prev) => {
-          const next = prev <= 0 ? 0 : prev - 1;
-          rowRefs.current.get(next)?.scrollIntoView({ block: "nearest" });
-          return next;
-        });
+        const next =
+          focusedRowIdxRef.current <= 0 ? 0 : focusedRowIdxRef.current - 1;
+        focusedRowIdxRef.current = next;
+        setFocusedRowIdx(next);
+        const el = rowRefs.current.get(next);
+        el?.scrollIntoView({ block: "nearest" });
+        el?.focus({ preventScroll: true });
         return;
       }
 
@@ -669,7 +714,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         const row = visibleRows[focusedRowIdx];
         if (!row) return;
         e.preventDefault();
-        const to = safePath(row.href);
+        const to = resolveItemHref(row);
         if (
           row.scope === "updates" &&
           row.readAt === null &&
@@ -677,7 +722,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         ) {
           markRead.mutate([row.id]);
         }
-        if (to) void navigate({ href: to });
+        void navigate({ href: to });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -717,11 +762,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const handleOnlyLive = () => {
-    const next = draftQ.trim()
-      ? /\bagent:(live|away)\b/i.test(draftQ)
-        ? draftQ.replace(/\bagent:(live|away)\b/gi, "agent:live")
-        : `${draftQ.trim()} agent:live`
-      : "agent:live";
+    const next = applyOnlyLiveQuery(draftQ);
     setDraftQ(next);
     setAcOpen(false);
     commitState({ scope: "needs_you", q: next, page: 1 });
@@ -738,16 +779,34 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const total = data?.total ?? 0;
   const pageSize = data?.pageSize ?? INBOX_SEARCH_DEFAULT_LIMIT;
-  const startIdx = total === 0 ? 0 : (state.page - 1) * pageSize + 1;
-  const endIdx =
-    total === 0
+  const maxValidPage = Math.max(1, Math.ceil(total / pageSize));
+  const isOutOfRangePage =
+    !searchQuery.isPlaceholderData &&
+    data !== undefined &&
+    data.page === state.page &&
+    state.page > 1 &&
+    total > 0 &&
+    (state.page - 1) * pageSize >= total;
+
+  useEffect(() => {
+    if (!isOutOfRangePage) return;
+    commitState({ page: maxValidPage }, { replace: true });
+  }, [isOutOfRangePage, maxValidPage, commitState]);
+
+  const displayPage = data?.page ?? state.page;
+  const rawStartIdx =
+    total === 0 || items.length === 0 ? 0 : (displayPage - 1) * pageSize + 1;
+  const rawEndIdx =
+    total === 0 || items.length === 0
       ? 0
-      : Math.min(total, (state.page - 1) * pageSize + items.length);
+      : Math.min(total, (displayPage - 1) * pageSize + items.length);
+  const startIdx = rawStartIdx > rawEndIdx ? rawEndIdx : rawStartIdx;
+  const endIdx = rawEndIdx;
   const canPrev = state.page > 1;
   const canNext = data?.hasMore === true;
 
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
-  const isInitialLoading = searchQuery.isPending && !data;
+  const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
 
   // Build index map for row refs so keyboard focus works across live, away, and grouped views.
   const rowIndexMap = useMemo(() => {
@@ -765,6 +824,26 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       return me.inbox.unreadUpdates;
     }
     return undefined;
+  };
+
+  const presetCountFor = (presetId: string): number | undefined => {
+    if (
+      currentPresetId === presetId &&
+      data &&
+      !searchQuery.isPlaceholderData
+    ) {
+      return data.total;
+    }
+    if (
+      presetId === "live-agents" &&
+      state.scope === "needs_you" &&
+      !state.q.trim() &&
+      data?.splitLiveAway?.enabled &&
+      !searchQuery.isPlaceholderData
+    ) {
+      return data.splitLiveAway.liveCount;
+    }
+    return presetCounts[presetId];
   };
 
   const renderAcOption = (opt: AutocompleteOption) => {
@@ -871,6 +950,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </div>
             {INBOX_PRESETS.map((preset) => {
               const active = currentPresetId === preset.id;
+              const cnt = presetCountFor(preset.id);
               return (
                 <button
                   key={preset.id}
@@ -881,6 +961,14 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   onClick={() => handleSelectPreset(preset.id)}
                 >
                   <span className="lbl">{preset.label}</span>
+                  {cnt !== undefined && (
+                    <span
+                      className="oa-ib-rail-cnt"
+                      data-inbox-preset-count={preset.id}
+                    >
+                      {cnt}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -947,7 +1035,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 aria-expanded={acOpen}
                 aria-controls={acOpen ? listboxId : undefined}
                 aria-activedescendant={
-                  acOpen && allOptions[acActiveIdx]
+                  acOpen && acActiveIdx >= 0 && allOptions[acActiveIdx]
                     ? `${listboxId}-opt-${acActiveIdx}`
                     : undefined
                 }
@@ -964,7 +1052,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   setDraftQ(val);
                   setCursorPos(e.currentTarget.selectionStart ?? val.length);
                   setAcOpen(true);
-                  setAcActiveIdx(0);
                 }}
                 onClick={(e) => {
                   setCursorPos(e.currentTarget.selectionStart ?? draftQ.length);
@@ -1160,7 +1247,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
               <nav className="oa-ib-pager" aria-label="Pagination controls">
                 <span className="oa-ib-mono" data-inbox-page-label="">
-                  {total === 0 ? "0 of 0" : `${startIdx}-${endIdx} of ${total}`}
+                  {isInitialLoading
+                    ? "…"
+                    : total === 0 || startIdx === 0
+                      ? `0 of ${total}`
+                      : `${startIdx}-${endIdx} of ${total}`}
                 </span>
                 <button
                   type="button"
@@ -1289,7 +1380,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                       </span>
                       {grp.artifact &&
                         (() => {
-                          const pageHref = `/a/${grp.artifact.id}`;
+                          const pageHref = `/a/${encodeURIComponent(grp.artifact.id)}`;
                           return (
                             <a
                               href={pageHref}
@@ -1425,37 +1516,40 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             )}
 
             {/* Bottom Pagination Bar when multiple pages exist */}
-            {!searchQuery.isError && total > 0 && (canPrev || canNext) && (
-              <nav
-                className="oa-ib-footer-pager"
-                aria-label="Inbox pagination"
-                data-inbox-footer-pager=""
-              >
-                <span className="oa-ib-mono">
-                  Showing {startIdx}-{endIdx} of {total}
-                </span>
-                <div className="oa-ib-footer-pager-btns">
-                  <button
-                    type="button"
-                    className="oa-ib-btn oa-ib-btn-xs"
-                    disabled={!canPrev}
-                    onClick={() =>
-                      commitState({ page: Math.max(1, state.page - 1) })
-                    }
-                  >
-                    Previous
-                  </button>
-                  <button
-                    type="button"
-                    className="oa-ib-btn oa-ib-btn-xs"
-                    disabled={!canNext}
-                    onClick={() => commitState({ page: state.page + 1 })}
-                  >
-                    Next
-                  </button>
-                </div>
-              </nav>
-            )}
+            {!searchQuery.isError &&
+              !isInitialLoading &&
+              total > 0 &&
+              (canPrev || canNext) && (
+                <nav
+                  className="oa-ib-footer-pager"
+                  aria-label="Inbox pagination"
+                  data-inbox-footer-pager=""
+                >
+                  <span className="oa-ib-mono">
+                    Showing {startIdx}-{endIdx} of {total}
+                  </span>
+                  <div className="oa-ib-footer-pager-btns">
+                    <button
+                      type="button"
+                      className="oa-ib-btn oa-ib-btn-xs"
+                      disabled={!canPrev}
+                      onClick={() =>
+                        commitState({ page: Math.max(1, state.page - 1) })
+                      }
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      className="oa-ib-btn oa-ib-btn-xs"
+                      disabled={!canNext}
+                      onClick={() => commitState({ page: state.page + 1 })}
+                    >
+                      Next
+                    </button>
+                  </div>
+                </nav>
+              )}
           </div>
         </div>
       </div>
