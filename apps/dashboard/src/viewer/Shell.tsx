@@ -889,11 +889,7 @@ function Viewer({
     suggestionActionsRef.current?.focus(id, authorId ?? match?.authorId);
   }, []);
   const acceptDocSuggestion = useCallback(
-    (
-      id: string,
-      authorId?: string,
-      resolvedThreadIds: readonly string[] = [],
-    ): boolean => {
+    (id: string, authorId?: string): boolean => {
       const item = docSuggestionsRef.current.find(
         (s) =>
           s.suggestionId === id &&
@@ -915,7 +911,7 @@ function Viewer({
           {
             suggestion: item,
             outcome: "accepted",
-            resolvedThreadIds: [...resolvedThreadIds],
+            resolvedThreadIds: [],
           },
         ]);
       }
@@ -924,11 +920,7 @@ function Viewer({
     [docCanAcceptReject],
   );
   const rejectDocSuggestion = useCallback(
-    (
-      id: string,
-      authorId?: string,
-      resolvedThreadIds: readonly string[] = [],
-    ): boolean => {
+    (id: string, authorId?: string): boolean => {
       const item = docSuggestionsRef.current.find(
         (s) =>
           s.suggestionId === id &&
@@ -950,13 +942,34 @@ function Viewer({
           {
             suggestion: item,
             outcome: "rejected",
-            resolvedThreadIds: [...resolvedThreadIds],
+            resolvedThreadIds: [],
           },
         ]);
       }
       return ok;
     },
     [docCanAcceptReject],
+  );
+  const recordResolvedThread = useCallback(
+    (id: string, authorId: string, threadId: string) => {
+      const key = suggestionKey(id, authorId);
+      setResolvedSuggestions((prev) =>
+        prev.map((r) => {
+          if (
+            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
+            key
+          ) {
+            return r;
+          }
+          if (r.resolvedThreadIds.includes(threadId)) return r;
+          return {
+            ...r,
+            resolvedThreadIds: [...r.resolvedThreadIds, threadId],
+          };
+        }),
+      );
+    },
+    [],
   );
   const undoDocSuggestion = useCallback(
     (id: string, authorId?: string): boolean => {
@@ -1005,6 +1018,7 @@ function Viewer({
             selectSuggestion,
             accept: acceptDocSuggestion,
             reject: rejectDocSuggestion,
+            recordResolvedThread,
             undo: undoDocSuggestion,
           }
         : null,
@@ -1021,6 +1035,7 @@ function Viewer({
       selectSuggestion,
       acceptDocSuggestion,
       rejectDocSuggestion,
+      recordResolvedThread,
       undoDocSuggestion,
     ],
   );

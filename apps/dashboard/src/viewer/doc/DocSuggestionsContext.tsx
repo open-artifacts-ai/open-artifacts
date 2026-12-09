@@ -23,16 +23,14 @@ export interface DocSuggestionsContextValue {
   viewerId: string | null;
   activeSuggestionKey: string | null;
   selectSuggestion: (suggestionId: string, authorId?: string) => void;
-  accept: (
+  accept: (suggestionId: string, authorId?: string) => boolean;
+  reject: (suggestionId: string, authorId?: string) => boolean;
+  /** Record a thread ID onto the active resolved session card ONLY after its async resolve write actually transitioned open -> resolved. */
+  recordResolvedThread?: (
     suggestionId: string,
-    authorId?: string,
-    resolvedThreadIds?: readonly string[],
-  ) => boolean;
-  reject: (
-    suggestionId: string,
-    authorId?: string,
-    resolvedThreadIds?: readonly string[],
-  ) => boolean;
+    authorId: string,
+    threadId: string,
+  ) => void;
   undo: (suggestionId: string, authorId?: string) => boolean;
 }
 

@@ -5,6 +5,7 @@ import {
   ASK_SLOT_HOMES_MAX,
   type AskSlot,
   COMMENT_KEY_RE,
+  COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
   isId,
   LIVE_ASK_SEEN_MAX,
@@ -839,6 +840,7 @@ export function mountComments(app: AppType): void {
         rate: guestRate(c),
       };
     }
+    let changed = false;
     const out = await setStatus(
       c.env,
       proof,
@@ -846,7 +848,11 @@ export function mountComments(app: AppType): void {
       who,
       { ...viewer, owner: level === "owner" },
       raw.data.status,
+      (v) => {
+        changed = v;
+      },
     );
+    c.header(COMMENT_STATUS_CHANGED_HEADER, changed ? "1" : "0");
     return c.json(out);
   });
 

@@ -3707,7 +3707,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     actor: StoredActor;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
-  }): StoredThread {
+  }): { thread: StoredThread; changed: boolean } {
     this.ensureSchema();
     let changed = false;
     const out = this.ctx.storage.transactionSync(() => {
@@ -3739,7 +3739,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return getThread(this.sql, a.threadId) as StoredThread;
     });
     if (changed) this.broadcastComments();
-    return out;
+    return { thread: out, changed };
   }
 
   /** Edits a comment: its author only (forbidden otherwise). Sets editedAt. */

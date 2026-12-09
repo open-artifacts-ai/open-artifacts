@@ -74,11 +74,11 @@ export async function setThreadStatus<T>(
     actor: StoredActor;
     rate?: string;
   },
-  present: (thread: StoredThread) => Promise<T>,
+  present: (thread: StoredThread, changed: boolean) => Promise<T>,
 ): Promise<T> {
   const page = pageOf(proof, "comments.write");
-  const t = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
-  return release(env, page, proof, t, present);
+  const out = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
+  return release(env, page, proof, out.thread, (t) => present(t, out.changed));
 }
 
 /** #3999: toggle a comment reaction (comments.write) and release the updated comment after rechecks. */

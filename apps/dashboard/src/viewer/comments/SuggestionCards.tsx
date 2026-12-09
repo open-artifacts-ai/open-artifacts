@@ -3,6 +3,7 @@ import type { CommentThread } from "@oa/shared";
 import { Bot } from "lucide-react";
 import { useState } from "react";
 import {
+  isSending,
   useCreateThread,
   useReply,
   useSetThreadStatus,
@@ -126,12 +127,26 @@ export function SuggestionCard({
   const openPairedThreadIds = () =>
     api.outsider
       ? []
-      : pairedThreads.filter((t) => t.status === "open").map((t) => t.id);
+      : pairedThreads
+          .filter((t) => t.status === "open" && !isSending(t.id))
+          .map((t) => t.id);
 
   const resolveThreads = (ids: readonly string[]) => {
-    if (api.outsider) return;
+    if (api.outsider || ids.length === 0) return;
+    const sid = suggestion.suggestionId;
+    const authorId = suggestion.authorId;
     for (const id of ids) {
-      setStatus.mutate({ thread: id, status: "resolved" });
+      void setStatus
+        .mutateAsync({ thread: id, status: "resolved" })
+        .then(({ changed }) => {
+          if (changed) {
+            docSuggestions.recordResolvedThread?.(sid, authorId, id);
+          }
+        })
+        .catch(() => {
+          // Failed write: intentionally do not record in resolvedThreadIds so
+          // a later Undo never reopens a thread this action didn't resolve.
+        });
     }
   };
 
@@ -148,7 +163,6 @@ export function SuggestionCard({
     const ok = docSuggestions.accept(
       suggestion.suggestionId,
       suggestion.authorId,
-      toResolve,
     );
     if (!ok) return;
     resolveThreads(toResolve);
@@ -160,7 +174,6 @@ export function SuggestionCard({
     const ok = docSuggestions.reject(
       suggestion.suggestionId,
       suggestion.authorId,
-      toResolve,
     );
     if (!ok) return;
     resolveThreads(toResolve);

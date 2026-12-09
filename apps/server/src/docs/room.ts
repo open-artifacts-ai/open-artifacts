@@ -306,6 +306,38 @@ function extractUpdateSuggestionAuthors(
   return out;
 }
 
+/**
+ * Extracts `(suggestionId, authorId)` pairs from all suggestion format items
+ * in a loaded Y.Doc (active items first, then any un-GC'd deleted items) so
+ * pre-upgrade snapshots seed `suggestion_authors` before any edit or resolve.
+ */
+function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
+  const active: [string, string][] = [];
+  const deleted: [string, string][] = [];
+  for (const structs of doc.store.clients.values()) {
+    for (const st of structs) {
+      if (!(st instanceof Y.Item)) continue;
+      if (!(st.content instanceof Y.ContentFormat)) continue;
+      if (
+        st.content.key !== SUGGESTION_INSERT_MARK &&
+        st.content.key !== SUGGESTION_DELETE_MARK
+      ) {
+        continue;
+      }
+      const val = st.content.value;
+      if (!val || typeof val !== "object") continue;
+      const rec = val as Record<string, unknown>;
+      if (
+        isAllowedSuggestionId(rec.suggestionId) &&
+        isAllowedAuthorId(rec.authorId)
+      ) {
+        (st.deleted ? deleted : active).push([rec.suggestionId, rec.authorId]);
+      }
+    }
+  }
+  return [...active, ...deleted];
+}
+
 export class DocRoom extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private buffer: Uint8Array[] = [];
@@ -737,8 +769,63 @@ export class DocRoom extends DurableObject<Env> {
           .toArray()
           .map((r) => [r.suggestion_id, r.author_id]),
       );
+      this.seedLegacySuggestionAuthors(this.suggestionAuthorMap);
     }
     return this.suggestionAuthorMap;
+  }
+
+  private isSuggestionAuthorsSeeded(): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM meta WHERE k = 'suggestion_authors_seeded'")
+        .toArray().length > 0
+    );
+  }
+
+  /**
+   * Walks suggestion format items in an already-loaded Y.Doc and durably binds
+   * any unrecorded suggestionId -> authorId (idempotent INSERT OR IGNORE).
+   */
+  private seedSuggestionAuthorsFromDoc(
+    doc: Y.Doc,
+    authors?: Map<string, string>,
+  ): void {
+    const map = authors ?? this.suggestionAuthorMap;
+    for (const [sid, authorId] of extractDocSuggestionAuthors(doc)) {
+      if (map?.has(sid)) continue;
+      this.sql.exec(
+        "INSERT OR IGNORE INTO suggestion_authors (suggestion_id, author_id) VALUES (?, ?)",
+        sid,
+        authorId,
+      );
+      map?.set(sid, authorId);
+    }
+    this.sql.exec(
+      "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+      this.now(),
+    );
+  }
+
+  /**
+   * Once per room: a room with pre-upgrade snapshot/update state may hold
+   * suggestion marks that were written before `suggestion_authors` existed.
+   * Seed their ownership before any edit or resolution can clear those marks.
+   */
+  private seedLegacySuggestionAuthors(authors: Map<string, string>) {
+    if (this.isSuggestionAuthorsSeeded()) return;
+    if (this.storedBytes() > 0) {
+      const doc = this.loadDoc();
+      try {
+        this.seedSuggestionAuthorsFromDoc(doc, authors);
+      } finally {
+        doc.destroy();
+      }
+      return;
+    }
+    this.sql.exec(
+      "INSERT OR REPLACE INTO meta (k, v) VALUES ('suggestion_authors_seeded', ?)",
+      this.now(),
+    );
   }
 
   /** Records each newly seen suggestionId -> authorId durably (first owner wins). */
@@ -921,6 +1008,10 @@ export class DocRoom extends DurableObject<Env> {
       return;
     }
     const fresh = this.checkClients(ws, att, update, structs);
+    // Ensure pre-upgrade snapshot suggestion authors are seeded BEFORE this
+    // update is buffered (an editor's first update might resolve a pre-upgrade
+    // suggestion and clear its mark from the doc).
+    this.suggestionAuthors();
     // Server-side Commenter ACL enforcement (#4142): a "suggest" socket may
     // ONLY add/edit/withdraw its own suggestionInsert / suggestionDelete marks
     // and may never mutate committed prose, formatting, block structure, other
@@ -1383,6 +1474,9 @@ export class DocRoom extends DurableObject<Env> {
       const sv = Y.encodeStateVector(doc);
       this.sv = Y.decodeStateVector(sv);
       this.ctx.storage.transactionSync(() => {
+        if (!this.isSuggestionAuthorsSeeded()) {
+          this.seedSuggestionAuthorsFromDoc(doc);
+        }
         this.sql.exec(
           "INSERT OR REPLACE INTO snapshot (id, state, sv, bytes) VALUES (1, ?, ?, ?)",
           state,
@@ -1614,6 +1708,22 @@ export class DocRoom extends DurableObject<Env> {
           return { ok: false, reason: "new_root_created" };
         }
       }
+      // Reject any integrated Y.Item that inherited a non-null parentSub
+      // (map/attribute key) during Yjs integration even if parentSub was null
+      // on the wire (origin/rightOrigin pointing to an existing map item).
+      for (const st of decoded.structs) {
+        if (!(st instanceof Y.Item)) continue;
+        const structs = doc.store.clients.get(st.id.client);
+        if (!structs) continue;
+        const stEnd = st.id.clock + st.length;
+        for (const s of structs) {
+          if (s.id.clock >= stEnd) break;
+          if (s.id.clock + s.length <= st.id.clock) continue;
+          if (s instanceof Y.Item && s.parentSub !== null) {
+            return { ok: false, reason: "disallowed_parent_sub" };
+          }
+        }
+      }
       // Every newly created Y.XmlText must be a direct, non-map child of an
       // existing non-code textblock element (e.g. empty paragraph or heading).
       for (const st of xmlTextStructs) {
@@ -1626,12 +1736,13 @@ export class DocRoom extends DurableObject<Env> {
         );
         if (
           !found ||
+          found.parentSub !== null ||
           !(found.content instanceof Y.ContentType) ||
           !(found.content.type instanceof Y.XmlText) ||
           !(found.parent instanceof Y.XmlElement) ||
           found.parent._item?.deleted ||
           !docSchema.nodes[found.parent.nodeName]?.isTextblock ||
-          Boolean(docSchema.nodes[found.parent.nodeName]?.spec.code) ||
+          docSchema.nodes[found.parent.nodeName]?.spec.code ||
           found.content.type._map.size > 0
         ) {
           return { ok: false, reason: "disallowed_xml_text_parent" };
@@ -1895,12 +2006,16 @@ export class DocRoom extends DurableObject<Env> {
           : markdownToDoc(md ?? "").doc;
       const doc = this.serverDoc();
       try {
+        if (!this.isSuggestionAuthorsSeeded()) {
+          this.seedSuggestionAuthorsFromDoc(doc);
+        }
         const before = Y.encodeStateVector(doc);
         doc.transact(() => {
           const frag = docFragment(doc);
           frag.delete(0, frag.length);
           docToYXmlFragment(node, frag);
         });
+        this.claimSuggestionAuthors(extractDocSuggestionAuthors(doc));
         const update = Y.encodeStateAsUpdate(doc, before);
         // Rows and the buffer overcount what a compacted doc holds: squeeze
         // once (this is a serialized call, not a socket message) and recheck,
@@ -1998,6 +2113,9 @@ export class DocRoom extends DurableObject<Env> {
       let applied: number;
       let changes: OpImportChange[];
       try {
+        if (!this.isSuggestionAuthorsSeeded()) {
+          this.seedSuggestionAuthorsFromDoc(doc);
+        }
         const before = Y.encodeStateVector(doc);
         const r = applyDocOps(doc, o.ops, {
           maxBytes: DOC_MAX_BYTES,
@@ -2136,6 +2254,7 @@ export class DocRoom extends DurableObject<Env> {
         doc.clientID = this.serverClientId();
         try {
           docToYXmlFragment(node, docFragment(doc));
+          this.seedSuggestionAuthorsFromDoc(doc);
           const update = Y.encodeStateAsUpdate(doc);
           this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
           this.buffer.push(update);

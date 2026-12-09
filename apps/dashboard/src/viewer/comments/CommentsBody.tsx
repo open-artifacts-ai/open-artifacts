@@ -2955,23 +2955,13 @@ export function CommentsBody({
       else byCard.set(cardKey, [t]);
     };
 
-    // 1. Resolved session cards first claim the exact threads they resolved.
+    // 1. Resolved session cards strictly claim only the exact threads they resolved.
     for (const r of resolvedSuggestions) {
       const sid = r.suggestion.suggestionId;
       const cardKey = suggestionKey(sid, r.suggestion.authorId);
       for (const tid of r.resolvedThreadIds) {
         const t = threadById.get(tid);
         if (t && threadSuggestionId(t) === sid) attach(cardKey, t);
-      }
-      // If this resolved card is the sole card for `sid`, also keep its
-      // pre-existing resolved threads visible on the card (never stealing open
-      // threads from an active card or threads from another author).
-      const totalCardsForSid =
-        (activeCountBySid.get(sid) ?? 0) + (resolvedCountBySid.get(sid) ?? 0);
-      if (totalCardsForSid === 1) {
-        for (const t of threadsBySid.get(sid) ?? []) {
-          attach(cardKey, t);
-        }
       }
     }
 

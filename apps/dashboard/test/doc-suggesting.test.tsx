@@ -5,11 +5,13 @@ import {
   SUGGESTION_INSERT_MARK,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
-import type { CommentThread } from "@oa/shared";
+import { COMMENT_STATUS_CHANGED_HEADER, type CommentThread } from "@oa/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { Editor } from "@tiptap/core";
+import { Editor, Extension } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
+import { Plugin } from "@tiptap/pm/state";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { api as apiClient } from "../src/api/client";
@@ -313,6 +315,80 @@ describe("Suggesting mode extension (Tiptap / Yjs)", () => {
     expect(editor.state.doc.textContent).toBe("Hello bra newve world");
   });
 
+  it("refuses Undo when a plugin-appended transaction replaces the resolved span with identical text", () => {
+    const ydoc = new Y.Doc();
+    const author = {
+      authorId: "user-1",
+      authorName: "Alice",
+      authorKind: "user" as const,
+    };
+    const stateRef: { current: SuggestingRuntimeState } = {
+      current: { mode: "editing", author },
+    };
+    const appendReplacePlugin = Extension.create({
+      name: "testAppendReplaceIdentical",
+      addProseMirrorPlugins() {
+        return [
+          new Plugin({
+            appendTransaction(transactions, _oldState, newState) {
+              for (const tr of transactions) {
+                const payload = tr.getMeta("replace-identical") as
+                  | { from: number; to: number; text: string }
+                  | undefined;
+                if (payload) {
+                  return newState.tr.insertText(
+                    payload.text,
+                    payload.from,
+                    payload.to,
+                  );
+                }
+              }
+              return null;
+            },
+          }),
+        ];
+      },
+    });
+    const editor = new Editor({
+      extensions: [
+        ...contentExtensions(),
+        Collaboration.configure({ document: ydoc, field: "default" }),
+        createSuggestingExtension(() => stateRef.current),
+        appendReplacePlugin,
+      ],
+    });
+    editors.push(editor);
+    editor.commands.setContent("<p>Hello world</p>");
+    stateRef.current = { mode: "suggesting", author };
+
+    // Insert " brave" after "Hello", then accept it.
+    typeText(editor, 6, 6, " brave");
+    const sug = extractSuggestions(editor.state.doc)[0];
+    if (!sug) throw new Error("expected suggestion");
+    expect(acceptSuggestion(editor, sug.suggestionId, sug.authorId)).toBe(true);
+    expect(editor.state.doc.textContent).toBe("Hello brave world");
+
+    // Primary transaction has docChanged === false, but the plugin appends a
+    // transaction that replaces " brave" with the exact same text " brave".
+    stateRef.current = { mode: "editing", author };
+    const start = editor.state.doc.textContent.indexOf(" brave") + 1;
+    const primaryTr = editor.state.tr.setMeta("replace-identical", {
+      from: start,
+      to: start + " brave".length,
+      text: " brave",
+    });
+    expect(primaryTr.docChanged).toBe(false);
+    editor.view.dispatch(primaryTr);
+    expect(editor.state.doc.textContent).toBe("Hello brave world");
+
+    // Because the appended transaction replaced the resolved span, Undo MUST
+    // treat the record as tainted and refuse to remark the replacement text.
+    expect(
+      undoSuggestionResolution(editor, sug.suggestionId, sug.authorId),
+    ).toBe(false);
+    expect(extractSuggestions(editor.state.doc)).toEqual([]);
+  });
+
   it("blocks untracked direct formatting (e.g. Bold) while in Suggesting mode", () => {
     const { editor } = createSuggestEditor("<p>Hello world</p>");
     editor.commands.setTextSelection({ from: 1, to: 6 });
@@ -550,6 +626,7 @@ describe("SuggestionCard ACL and rendering", () => {
       selectSuggestion: vi.fn(),
       accept: vi.fn(() => true),
       reject: vi.fn(() => true),
+      recordResolvedThread: vi.fn(),
       undo: vi.fn(() => true),
       ...docSuggestions,
     };
@@ -575,9 +652,9 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.getByText("legacy PDF flow")).toBeTruthy();
     expect(screen.getByText("unified e-signing flow")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(ctx.accept).toHaveBeenCalledWith("s-1", "commenter-1", []);
+    expect(ctx.accept).toHaveBeenCalledWith("s-1", "commenter-1");
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1", []);
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
   });
 
   it("hides Accept/Reject for Commenter viewing another author's suggestion", () => {
@@ -600,7 +677,7 @@ describe("SuggestionCard ACL and rendering", () => {
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     const withdraw = screen.getByRole("button", { name: "Withdraw" });
     fireEvent.click(withdraw);
-    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1", []);
+    expect(ctx.reject).toHaveBeenCalledWith("s-1", "commenter-1");
   });
 
   it("renders Accepted / Rejected resolved pill and Undo button matching the mock", () => {
@@ -623,7 +700,31 @@ describe("SuggestionCard ACL and rendering", () => {
   });
 
   it("keeps pre-existing resolved threads resolved on Undo and only reopens threads resolved by Accept", async () => {
-    const sendSpy = vi.spyOn(apiClient, "send").mockResolvedValue({} as never);
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, url, body, _s, _sig, extra) => {
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        if (status === "resolved") {
+          extra?.onResponse?.(
+            new Response(null, {
+              headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+            }),
+          );
+        }
+        return {
+          id: url.split("/").pop() ?? "t-open",
+          version: 1,
+          anchor: { kind: "note", suggestionId: "s-1" },
+          status: status ?? "resolved",
+          resolvedBy:
+            status === "resolved"
+              ? { kind: "user", id: "owner-1", name: "Leo", me: true }
+              : null,
+          resolvedAt: status === "resolved" ? "2026-12-09T04:00:00.000Z" : null,
+          createdAt: "2026-12-09T03:30:00.000Z",
+          comments: [],
+        } as never;
+      });
     try {
       const preResolved: CommentThread = {
         id: "t-pre-resolved",
@@ -646,7 +747,7 @@ describe("SuggestionCard ACL and rendering", () => {
         comments: [],
       };
 
-      // Step 1: Accept only resolves openThread and records ["t-open"].
+      // Step 1: Accept resolves openThread and records "t-open" ONLY after the write succeeds.
       const ctxAccept = renderCard(
         { canEdit: true, viewerId: "owner-1" },
         true,
@@ -655,10 +756,15 @@ describe("SuggestionCard ACL and rendering", () => {
         },
       );
       fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-      expect(ctxAccept.accept).toHaveBeenCalledWith("s-1", "commenter-1", [
-        "t-open",
-      ]);
-      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(ctxAccept.accept).toHaveBeenCalledWith("s-1", "commenter-1");
+      await vi.waitFor(() =>
+        expect(ctxAccept.recordResolvedThread).toHaveBeenCalledWith(
+          "s-1",
+          "commenter-1",
+          "t-open",
+        ),
+      );
+      expect(sendSpy).toHaveBeenCalledTimes(1);
       expect(sendSpy.mock.calls[0]?.[1]).toContain("t-open");
       expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "resolved" });
 
@@ -677,6 +783,167 @@ describe("SuggestionCard ACL and rendering", () => {
       fireEvent.click(screen.getByRole("button", { name: "Undo" }));
       await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
       expect(sendSpy.mock.calls[0]?.[1]).toContain("t-open");
+      expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "open" });
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("does not record or reopen threads whose resolve write failed or was already resolved concurrently", async () => {
+    let releaseOk!: () => void;
+    const okGate = new Promise<void>((resolve) => {
+      releaseOk = resolve;
+    });
+    const sendSpy = vi
+      .spyOn(apiClient, "send")
+      .mockImplementation(async (_m, url, body, _s, _sig, extra) => {
+        const status = (body as { status?: "open" | "resolved" })?.status;
+        if (status === "resolved") {
+          if (url.includes("t-fail")) {
+            throw new Error("network_failure");
+          }
+          if (url.includes("t-concurrent")) {
+            extra?.onResponse?.(
+              new Response(null, {
+                headers: { [COMMENT_STATUS_CHANGED_HEADER]: "0" },
+              }),
+            );
+            return {
+              id: "t-concurrent",
+              version: 1,
+              anchor: { kind: "note", suggestionId: "s-1" },
+              status: "resolved",
+              resolvedBy: {
+                kind: "user",
+                id: "other-u",
+                name: "Bob",
+                me: false,
+              },
+              resolvedAt: "2026-12-09T03:59:00.000Z",
+              createdAt: "2026-12-09T03:30:00.000Z",
+              comments: [],
+            } as never;
+          }
+          await okGate;
+          extra?.onResponse?.(
+            new Response(null, {
+              headers: { [COMMENT_STATUS_CHANGED_HEADER]: "1" },
+            }),
+          );
+          return {
+            id: "t-ok",
+            version: 1,
+            anchor: { kind: "note", suggestionId: "s-1" },
+            status: "resolved",
+            resolvedBy: { kind: "user", id: "owner-1", name: "Leo", me: true },
+            resolvedAt: "2026-12-09T04:00:00.000Z",
+            createdAt: "2026-12-09T03:30:00.000Z",
+            comments: [],
+          } as never;
+        }
+        return {
+          id: url.split("/").pop() ?? "t-ok",
+          version: 1,
+          anchor: { kind: "note", suggestionId: "s-1" },
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt: "2026-12-09T03:30:00.000Z",
+          comments: [],
+        } as never;
+      });
+    try {
+      const mkOpen = (id: string): CommentThread => ({
+        id,
+        version: 1,
+        anchor: { kind: "note", suggestionId: "s-1" },
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: "2026-12-09T03:30:00.000Z",
+        comments: [],
+      });
+      const threads = [
+        mkOpen("t-ok"),
+        mkOpen("t-fail"),
+        mkOpen("t-concurrent"),
+      ];
+      const recordedRef = { current: [] as string[] };
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      function StatefulHarness() {
+        const [outcome, setOutcome] = useState<"accepted" | undefined>();
+        const [resolvedIds, setResolvedIds] = useState<string[]>([]);
+        recordedRef.current = resolvedIds;
+        const ctx: DocSuggestionsContextValue = {
+          suggestions: outcome ? [] : [sampleSuggestion],
+          resolvedSuggestions: outcome
+            ? [
+                {
+                  suggestion: sampleSuggestion,
+                  outcome,
+                  resolvedThreadIds: resolvedIds,
+                },
+              ]
+            : [],
+          canEdit: true,
+          canComment: true,
+          viewerId: "owner-1",
+          activeSuggestionKey: null,
+          selectSuggestion: vi.fn(),
+          accept: () => {
+            setOutcome("accepted");
+            setResolvedIds([]);
+            return true;
+          },
+          reject: vi.fn(() => true),
+          recordResolvedThread: (_sid, _aid, tid) => {
+            setResolvedIds((prev) =>
+              prev.includes(tid) ? prev : [...prev, tid],
+            );
+          },
+          undo: () => {
+            setOutcome(undefined);
+            setResolvedIds([]);
+            return true;
+          },
+        };
+        return (
+          <QueryClientProvider client={qc}>
+            <ul>
+              <SuggestionCard
+                suggestion={sampleSuggestion}
+                pairedThreads={threads}
+                resolvedOutcome={outcome}
+                resolvedThreadIds={resolvedIds}
+                api={mkApi(true)}
+                docSuggestions={ctx}
+              />
+            </ul>
+          </QueryClientProvider>
+        );
+      }
+
+      render(<StatefulHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+      // Before t-ok settles, ZERO thread IDs are recorded (even after t-fail & t-concurrent settle).
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+      expect(recordedRef.current).toEqual([]);
+
+      // Let t-ok succeed; ONLY t-ok is added to resolvedThreadIds.
+      await act(async () => {
+        releaseOk();
+      });
+      await vi.waitFor(() => expect(recordedRef.current).toEqual(["t-ok"]));
+
+      // Click Undo: ONLY t-ok is reopened; t-fail and t-concurrent are NEVER reopened.
+      sendSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(sendSpy.mock.calls[0]?.[1]).toContain("t-ok");
       expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "open" });
     } finally {
       sendSpy.mockRestore();
@@ -941,7 +1208,7 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
     expect(screen.getByText("Bob text")).toBeTruthy();
   });
 
-  it("does not let a resolved session card or colliding author steal another author's threads", () => {
+  it("does not let a resolved session card or colliding author steal another author's threads", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -1025,12 +1292,96 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
     expect(cardB?.textContent).toContain("Bob open discussion");
     expect(cardB?.textContent).not.toContain("Alice resolved discussion");
 
-    // Accepting Bob's card only passes ["t-b"], never touching Alice's thread.
-    const acceptBtn = cardB?.querySelector<HTMLButtonElement>(
-      "button[data-accept='shared-sid']",
+    // Accepting Bob's card triggers accept with Bob's authorId and resolves ONLY "t-b", never touching Alice's thread.
+    const sendSpy = vi.spyOn(apiClient, "send").mockResolvedValue({
+      ...threadB,
+      status: "resolved",
+      resolvedBy: { kind: "user", id: "owner-1", name: "Leo", me: true },
+    } as never);
+    try {
+      const acceptBtn = cardB?.querySelector<HTMLButtonElement>(
+        "button[data-accept='shared-sid']",
+      );
+      expect(acceptBtn).not.toBeNull();
+      if (acceptBtn) fireEvent.click(acceptBtn);
+      expect(accept).toHaveBeenCalledWith("shared-sid", "author-b");
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      expect(sendSpy.mock.calls[0]?.[1]).toContain("t-b");
+      expect(sendSpy.mock.calls[0]?.[2]).toEqual({ status: "resolved" });
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it("restricts a sole resolved card strictly to its resolvedThreadIds and leaves other open threads standalone", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const resolvedThread: CommentThread = {
+      ...makeThread(
+        "t-resolved",
+        "sole-sid",
+        "Resolved with suggestion",
+        "Alice",
+        "2026-12-09T04:00:01.000Z",
+      ),
+      status: "resolved",
+    };
+    const openOtherThread = makeThread(
+      "t-open-other",
+      "sole-sid",
+      "Open unrelated thread",
+      "Bob",
+      "2026-12-09T04:05:00.000Z",
     );
-    expect(acceptBtn).not.toBeNull();
-    if (acceptBtn) fireEvent.click(acceptBtn);
-    expect(accept).toHaveBeenCalledWith("shared-sid", "author-b", ["t-b"]);
+    const ctx: DocSuggestionsContextValue = {
+      suggestions: [],
+      resolvedSuggestions: [
+        {
+          suggestion: {
+            suggestionId: "sole-sid",
+            authorId: "author-a",
+            authorName: "Alice",
+            authorKind: "user",
+            createdAt: "2026-12-09T04:00:00.000Z",
+            kind: "insert",
+            deletedText: "",
+            insertedText: "Alice text",
+            from: 1,
+            to: 11,
+          },
+          outcome: "accepted",
+          resolvedThreadIds: ["t-resolved"],
+        },
+      ],
+      canEdit: true,
+      canComment: true,
+      viewerId: "owner-1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      recordResolvedThread: vi.fn(),
+      undo: vi.fn(() => true),
+    };
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider
+          value={makeCommentsApi([resolvedThread, openOtherThread])}
+        >
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    const resolvedCard = container.querySelector(
+      "[data-suggestion-card='sole-sid'][data-suggestion-resolved='accepted']",
+    );
+    expect(resolvedCard).not.toBeNull();
+    expect(resolvedCard?.textContent).toContain("Resolved with suggestion");
+    expect(resolvedCard?.textContent).not.toContain("Open unrelated thread");
+    // The open thread absent from resolvedThreadIds remains visible as a standalone thread.
+    expect(screen.getByText("Open unrelated thread")).toBeTruthy();
   });
 });

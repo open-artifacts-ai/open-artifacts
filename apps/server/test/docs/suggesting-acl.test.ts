@@ -1,5 +1,7 @@
 // #4142 Slice 1: Server-side Commenter ACL enforcement in DocRoom & R.doc,
 // behind Quonfig flag `docs.suggesting_and_ask_bar`.
+
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   docFragment,
@@ -11,7 +13,13 @@ import {
   SUGGESTION_INSERT_MARK,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
-import { DOCS_SUGGESTING_FLAG, type Member, newId, R } from "@oa/shared";
+import {
+  COMMENT_STATUS_CHANGED_HEADER,
+  DOCS_SUGGESTING_FLAG,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import * as encoding from "lib0/encoding";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -827,6 +835,186 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     });
     s2.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(doc2, b2)));
     expect((await s2.closed).code).toBe(1007);
+  });
+
+  it("rejects Commenter Y.XmlText item that inherits a non-null parentSub (map key) during integration", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    // A heading textblock has an existing "level" map attribute (parentSub="level").
+    const id = await mkDoc({ content: "# Heading\n" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    const cDoc = await syncClientDoc(sCommenter);
+
+    const before = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const heading = docFragment(cDoc).get(0) as Y.XmlElement;
+      // Overwriting an existing map key links `origin` to the prior map item,
+      // so Yjs omits parentSub on the wire (decoded.parentSub === null) and
+      // inherits parentSub = "level" during integration.
+      heading.setAttribute("level", new Y.XmlText() as unknown as string);
+    });
+    const attackUpdate = Y.encodeStateAsUpdate(cDoc, before);
+    // Prove the crafted update bypasses the pre-integration decoded.parentSub check.
+    const decoded = Y.decodeUpdate(attackUpdate);
+    expect(
+      decoded.structs.some(
+        (st) =>
+          st instanceof Y.Item &&
+          st.parentSub === null &&
+          st.content instanceof Y.ContentType &&
+          st.content.type instanceof Y.XmlText,
+      ),
+    ).toBe(true);
+
+    sCommenter.ws.send(syncUpdateFrame(attackUpdate));
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Heading attribute on server must remain intact.
+    const sVerify = await openSock(id, owner.cookie);
+    await sVerify.hello;
+    const vDoc = await syncClientDoc(sVerify);
+    const heading = docFragment(vDoc).get(0) as Y.XmlElement;
+    expect(heading.getAttribute("level")).toBe(1);
+    sVerify.ws.close();
+  });
+
+  it("seeds suggestion_authors from a pre-upgrade snapshot so resolved legacy IDs cannot be reused", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // 1. Commenter A creates a suggestion, then compact it into `snapshot`.
+    const sA = await openSock(id, commenter.cookie);
+    await sA.hello;
+    const docA = await syncClientDoc(sA);
+    const bA = Y.encodeStateVector(docA);
+    docA.transact(() => {
+      const para = docFragment(docA).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Legacy ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-snap-sug",
+          authorId: commenter.userId,
+          authorName: "Commenter A",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sA.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docA, bA)));
+
+    const sSync = await openSock(id, owner.cookie);
+    await sSync.hello;
+    let ownerDoc!: Y.Doc;
+    await vi.waitFor(async () => {
+      ownerDoc = await syncClientDoc(sSync);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc))),
+      ).toHaveLength(1);
+    });
+    sA.ws.close();
+
+    // Compact into snapshot, then wipe suggestion_authors + seed marker + cache
+    // to simulate a pre-upgrade room snapshot loaded after upgrade.
+    await runInDurableObject(roomOf(id), (r) => {
+      r.compact();
+      const internal = r as unknown as {
+        sql: SqlStorage;
+        suggestionAuthorMap: Map<string, string> | null;
+      };
+      internal.sql.exec("DELETE FROM suggestion_authors");
+      internal.sql.exec(
+        "DELETE FROM meta WHERE k = 'suggestion_authors_seeded'",
+      );
+      internal.suggestionAuthorMap = null;
+      const count = internal.sql
+        .exec<{ n: number }>("SELECT count(*) AS n FROM suggestion_authors")
+        .one().n;
+      expect(count).toBe(0);
+    });
+
+    // 2. Owner resolves the pre-upgrade suggestion (strips its mark completely).
+    const bAccept = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 7, { [SUGGESTION_INSERT_MARK]: null });
+    });
+    sSync.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, bAccept)));
+    await vi.waitFor(async () => {
+      expect(await roomOf(id).markdown()).toBe("Legacy Alpha beta.\n");
+    });
+    sSync.ws.close();
+
+    // Verify ownership was seeded from the snapshot before the resolve cleared it.
+    await runInDurableObject(roomOf(id), (r) => {
+      const internal = r as unknown as { sql: SqlStorage };
+      const row = internal.sql
+        .exec<{ author_id: string }>(
+          "SELECT author_id FROM suggestion_authors WHERE suggestion_id = ?",
+          "legacy-snap-sug",
+        )
+        .toArray()[0];
+      expect(row?.author_id).toBe(commenter.userId);
+    });
+
+    // 3. Commenter B tries to reuse "legacy-snap-sug" -> must be rejected!
+    const sB = await openSock(id, commenterB.cookie);
+    await sB.hello;
+    const docB = await syncClientDoc(sB);
+    const bB = Y.encodeStateVector(docB);
+    docB.transact(() => {
+      const para = docFragment(docB).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(ytext.length, " Reused", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "legacy-snap-sug",
+          authorId: commenterB.userId,
+          authorName: "Commenter B",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:05:00.000Z",
+        },
+      });
+    });
+    sB.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(docB, bB)));
+    const closed = await sB.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sB.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+  });
+
+  it("reports X-OA-Status-Changed header accurately on thread resolution transitions", async () => {
+    const id = await mkDoc({ content: "Hello.\n" });
+    const create = await api(app, R.comments(id), owner.cookie, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note", suggestionId: "sug-hdr" },
+        body: "Discuss",
+      },
+    });
+    expect(create.status).toBe(201);
+    const threadId = ((await create.json()) as { id: string }).id;
+
+    // First resolve: transitions open -> resolved ("1").
+    const r1 = await api(app, R.commentThread(id, threadId), owner.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get(COMMENT_STATUS_CHANGED_HEADER)).toBe("1");
+
+    // Second resolve (already resolved concurrently): no transition ("0").
+    const r2 = await api(app, R.commentThread(id, threadId), editor.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(r2.status).toBe(200);
+    expect(r2.headers.get(COMMENT_STATUS_CHANGED_HEADER)).toBe("0");
   });
 
   it("rejects Commenter B reusing Commenter A's suggestionId even AFTER A's suggestion is resolved", async () => {

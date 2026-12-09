@@ -523,70 +523,94 @@ interface ResolutionUndoRecord {
   tainted: boolean;
 }
 
+type TrackedTx = { docChanged: boolean; mapping: Mapping };
+
+function applyTxToUndoRecord(rec: ResolutionUndoRecord, tx: TrackedTx): void {
+  if (!tx.docChanged) return;
+  for (const stepMap of tx.mapping.maps) {
+    if (!rec.tainted) {
+      for (const target of rec.targets) {
+        stepMap.forEach((oldStart, oldEnd) => {
+          if (target.kind === "range") {
+            // Inserting strictly inside the resolved span or deleting/replacing
+            // any part of it makes rebased Undo unsafe (would mark or delete later edits).
+            const insideInsert =
+              oldStart === oldEnd &&
+              oldStart > target.from &&
+              oldStart < target.to;
+            const overlaps =
+              oldStart < oldEnd && oldStart < target.to && oldEnd > target.from;
+            if (insideInsert || overlaps) rec.tainted = true;
+          } else if (oldStart < target.pos && oldEnd > target.pos) {
+            rec.tainted = true;
+          }
+        });
+      }
+    }
+    for (const target of rec.targets) {
+      if (target.kind === "range") {
+        const fromRes = stepMap.mapResult(target.from, 1);
+        const toRes = stepMap.mapResult(target.to, -1);
+        if (fromRes.deleted || toRes.deleted || fromRes.pos >= toRes.pos) {
+          rec.tainted = true;
+        }
+        target.from = fromRes.pos;
+        target.to = toRes.pos;
+      } else {
+        const posRes = stepMap.mapResult(target.pos, -1);
+        if (posRes.deleted) rec.tainted = true;
+        target.pos = posRes.pos;
+      }
+    }
+  }
+  rec.afterMapping.appendMapping(tx.mapping);
+}
+
 const resolutionUndoStore = new WeakMap<
   Editor,
-  { records: Map<string, ResolutionUndoRecord>; attached: boolean }
+  {
+    records: Map<string, ResolutionUndoRecord>;
+    attached: boolean;
+    dispatchingTr: unknown | null;
+    dispatchAppended: readonly TrackedTx[];
+  }
 >();
 
-function undoRecordsFor(editor: Editor): Map<string, ResolutionUndoRecord> {
+function undoSlotFor(editor: Editor) {
   let slot = resolutionUndoStore.get(editor);
   if (!slot) {
-    slot = { records: new Map(), attached: false };
+    slot = {
+      records: new Map(),
+      attached: false,
+      dispatchingTr: null,
+      dispatchAppended: [],
+    };
     resolutionUndoStore.set(editor, slot);
   }
   if (!slot.attached) {
     slot.attached = true;
-    const records = slot.records;
+    const currentSlot = slot;
+    const records = currentSlot.records;
     const onTx = ({
       transaction,
+      appendedTransactions = [],
     }: {
-      transaction: { docChanged: boolean; mapping: Mapping };
+      transaction: TrackedTx;
+      appendedTransactions?: readonly TrackedTx[];
     }) => {
-      if (!transaction.docChanged || records.size === 0) return;
-      for (const rec of records.values()) {
-        for (const stepMap of transaction.mapping.maps) {
-          if (!rec.tainted) {
-            for (const target of rec.targets) {
-              stepMap.forEach((oldStart, oldEnd) => {
-                if (target.kind === "range") {
-                  // Inserting strictly inside the resolved span or deleting/replacing
-                  // any part of it makes rebased Undo unsafe (would mark or delete later edits).
-                  const insideInsert =
-                    oldStart === oldEnd &&
-                    oldStart > target.from &&
-                    oldStart < target.to;
-                  const overlaps =
-                    oldStart < oldEnd &&
-                    oldStart < target.to &&
-                    oldEnd > target.from;
-                  if (insideInsert || overlaps) rec.tainted = true;
-                } else if (oldStart < target.pos && oldEnd > target.pos) {
-                  rec.tainted = true;
-                }
-              });
-            }
-          }
-          for (const target of rec.targets) {
-            if (target.kind === "range") {
-              const fromRes = stepMap.mapResult(target.from, 1);
-              const toRes = stepMap.mapResult(target.to, -1);
-              if (
-                fromRes.deleted ||
-                toRes.deleted ||
-                fromRes.pos >= toRes.pos
-              ) {
-                rec.tainted = true;
-              }
-              target.from = fromRes.pos;
-              target.to = toRes.pos;
-            } else {
-              const posRes = stepMap.mapResult(target.pos, -1);
-              if (posRes.deleted) rec.tainted = true;
-              target.pos = posRes.pos;
-            }
-          }
+      if (transaction === currentSlot.dispatchingTr) {
+        currentSlot.dispatchAppended = appendedTransactions;
+      }
+      if (records.size === 0) return;
+      const allTxs: readonly TrackedTx[] = [
+        transaction,
+        ...appendedTransactions,
+      ];
+      for (const tx of allTxs) {
+        if (!tx.docChanged) continue;
+        for (const rec of records.values()) {
+          applyTxToUndoRecord(rec, tx);
         }
-        rec.afterMapping.appendMapping(transaction.mapping);
       }
     };
     editor.on("transaction", onTx);
@@ -595,7 +619,11 @@ function undoRecordsFor(editor: Editor): Map<string, ResolutionUndoRecord> {
       editor.off("transaction", onTx);
     });
   }
-  return slot.records;
+  return slot;
+}
+
+function undoRecordsFor(editor: Editor): Map<string, ResolutionUndoRecord> {
+  return undoSlotFor(editor).records;
 }
 
 function recordAndDispatchResolution(
@@ -637,20 +665,32 @@ function recordAndDispatchResolution(
       });
     }
   }
-  const records = undoRecordsFor(editor);
+  const slot = undoSlotFor(editor);
+  const records = slot.records;
   stopUndoCapturing(editor);
-  editor.view.dispatch(tr);
+  slot.dispatchingTr = tr;
+  slot.dispatchAppended = [];
+  try {
+    editor.view.dispatch(tr);
+  } finally {
+    slot.dispatchingTr = null;
+  }
   stopUndoCapturing(editor);
   const stack = getUndoManager(editor)?.undoStack;
   const stackItem =
     Array.isArray(stack) && stack.length > 0 ? stack[stack.length - 1] : null;
-  records.set(key, {
+  const rec: ResolutionUndoRecord = {
     stackItem,
     entries,
     afterMapping: new Mapping(),
     targets,
     tainted: false,
-  });
+  };
+  for (const appended of slot.dispatchAppended) {
+    applyTxToUndoRecord(rec, appended);
+  }
+  slot.dispatchAppended = [];
+  records.set(key, rec);
 }
 
 /** Accept a suggestion in ONE atomic ProseMirror/Yjs transaction. */
