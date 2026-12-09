@@ -196,6 +196,61 @@ describe("Library", () => {
     );
   });
 
+  it("hides the Slides filter and card/row badge when its runtime flag is off", async () => {
+    const deck = {
+      ...arts[0],
+      title: "Flag-off deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        page([deck, ...arts.slice(1)], null),
+      ),
+    );
+    mount("/");
+    const card = (await link("Flag-off deck")).closest("article");
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveTextContent("Slides");
+    expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const row = (await link("Flag-off deck")).closest("article");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveTextContent("Slides");
+  });
+
+  it("offers a Slides filter and labels the matching deck", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...fixtures.me.flags, "slides.enabled": true },
+        }),
+      ),
+    );
+    const deck = {
+      ...arts[0],
+      title: "Demo deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", ({ request }) => {
+        const format = new URL(request.url).searchParams.get("format");
+        return page(
+          format === "slides" ? [deck] : [deck, ...arts.slice(1)],
+          null,
+        );
+      }),
+    );
+    const router = mount("/");
+    fireEvent.click(await screen.findByRole("radio", { name: "Slides" }));
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ format: "slides" }),
+    );
+    const card = (await link("Demo deck")).closest("article");
+    expect(card).toHaveTextContent("Slides");
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
+  });
+
   it("loads the next page when the sentinel is reached", async () => {
     const [first, ...rest] = arts as [ArtifactSummary, ...ArtifactSummary[]];
     server.use(

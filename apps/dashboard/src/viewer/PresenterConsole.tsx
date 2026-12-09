@@ -1,0 +1,453 @@
+import {
+  type ArtifactSummary,
+  PresenterNotesSchema,
+  R,
+  type SlidesManifest,
+  viewerPath,
+} from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import { useEffect, useRef, useState } from "react";
+import { z } from "zod";
+import { api } from "../api/client";
+import { useArtifact, useVersionInfo } from "../api/queries";
+import { useCan } from "../auth/permissions";
+import { useMe } from "../auth/useMe";
+import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { NotFound } from "../pages/NotFound";
+import { frameLoad, loadArtifactFrame, SANDBOX, safeContentUrl } from "./frame";
+import { noteForSlide } from "./presenterNotes";
+import {
+  connectSlidesPresenterChannel,
+  fetchSlides,
+  parseSlideState,
+  postSlideFrameCommand,
+  type SlideState,
+} from "./slides";
+import { useContentUrl } from "./useContentUrl";
+import "./presenter.css";
+
+type Blank = "black" | "white" | null;
+
+/** A second, sandboxed rendering of the same signed deck, positioned by the
+ *  shell's nonce-bound slide protocol. It never receives speaker notes. */
+export function PreviewFrame({
+  url,
+  target,
+  title,
+  onReady,
+}: {
+  url: string | null;
+  target: { index: number; step: number } | null;
+  title: string;
+  onReady: () => void;
+}) {
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+  const [ready, setReady] = useState(false);
+  const nonce = useRef<string | null>(null);
+  const readyCallback = useRef(onReady);
+  readyCallback.current = onReady;
+  const targetIndex = target?.index;
+  const targetStep = target?.step;
+
+  useEffect(() => {
+    if (!frame || !url) return;
+    setReady(false);
+    const load = loadArtifactFrame(frame, url);
+    nonce.current = load.nonce;
+    let disposed = false;
+    const onLoad = () => {
+      if (disposed) return;
+      if (frameLoad(frame) !== load || !load.expected) {
+        // A different document never receives this load's nonce or commands.
+        disposed = true;
+        nonce.current = null;
+        setReady(false);
+        frame.removeEventListener("load", onLoad);
+        window.removeEventListener("message", onMessage);
+        return;
+      }
+      load.expected = false;
+      postSlideFrameCommand(frame, "state");
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (
+        disposed ||
+        frameLoad(frame) !== load ||
+        event.source !== frame.contentWindow ||
+        event.origin !== "null"
+      )
+        return;
+      const state = parseSlideState(event.data, load.nonce);
+      if (!state) return;
+      setReady(true);
+      readyCallback.current();
+    };
+    frame.addEventListener("load", onLoad);
+    window.addEventListener("message", onMessage);
+    return () => {
+      disposed = true;
+      frame.removeEventListener("load", onLoad);
+      window.removeEventListener("message", onMessage);
+      nonce.current = null;
+      frame.removeAttribute("src");
+    };
+  }, [frame, url]);
+
+  useEffect(() => {
+    if (frame && ready && targetIndex !== undefined && nonce.current)
+      postSlideFrameCommand(frame, "goto", {
+        index: targetIndex,
+        step: targetStep,
+      });
+  }, [frame, ready, targetIndex, targetStep]);
+
+  return (
+    <div className="oa-presenter-preview">
+      {url ? (
+        <iframe
+          ref={setFrame}
+          title={title}
+          sandbox={SANDBOX}
+          referrerPolicy="no-referrer"
+          tabIndex={-1}
+          aria-hidden="true"
+        />
+      ) : (
+        <p>Loading slide preview…</p>
+      )}
+    </div>
+  );
+}
+
+const time = (seconds: number) =>
+  `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+
+function PresenterContent({
+  artifact,
+  version,
+  session,
+}: {
+  artifact: ArtifactSummary;
+  version: number;
+  session: string;
+}) {
+  const can = useCan(artifact);
+  const me = useMe();
+  const info = useVersionInfo(artifact.id, version);
+  const format =
+    version === artifact.currentVersion ? artifact.format : info.data?.format;
+  const content = useContentUrl(artifact.id, version);
+  const url = safeContentUrl(content.url);
+  const [deck, setDeck] = useState<SlidesManifest | null>(null);
+  const [deckFailed, setDeckFailed] = useState(false);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [notesFailed, setNotesFailed] = useState(false);
+  const [state, setState] = useState<SlideState | null>(null);
+  const [blank, setBlank] = useState<Blank>(null);
+  const [connected, setConnected] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const startedAt = useRef(Date.now());
+  const [clock, setClock] = useState("");
+  const [jump, setJump] = useState("");
+  const lastAudienceState = useRef(0);
+  const channel = useRef<ReturnType<
+    typeof connectSlidesPresenterChannel
+  > | null>(null);
+  useDocumentTitle(`${artifact.title} — Presenter`);
+
+  useEffect(() => {
+    const tick = () => {
+      setSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
+      setClock(
+        new Date().toLocaleTimeString("en-US", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      );
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!can.edit || me.status !== "authed" || format !== "slides") return;
+    const abort = new AbortController();
+    void fetchSlides(artifact.id, version, abort.signal).then(
+      (result) => {
+        if (!abort.signal.aborted) setDeck(result);
+      },
+      () => {
+        if (!abort.signal.aborted) setDeckFailed(true);
+      },
+    );
+    void api
+      .get(
+        R.presenterNotes(artifact.id, version),
+        z.object({ notes: PresenterNotesSchema }),
+        abort.signal,
+      )
+      .then(
+        (result) => {
+          if (!abort.signal.aborted) setNotes(result.notes);
+        },
+        () => {
+          if (!abort.signal.aborted) setNotesFailed(true);
+        },
+      );
+    return () => abort.abort();
+  }, [artifact.id, version, can.edit, me.status, format]);
+
+  useEffect(() => {
+    if (!can.edit || me.status !== "authed" || format !== "slides") return;
+    const connection = connectSlidesPresenterChannel(
+      artifact.id,
+      version,
+      session,
+      "presenter",
+      (message) => {
+        if (message.type === "state") {
+          lastAudienceState.current = Date.now();
+          setState(message.state);
+          setBlank(message.blank);
+          setConnected(true);
+        }
+      },
+    );
+    channel.current = connection;
+    connection.send({ type: "ready" });
+    const ping = setInterval(() => {
+      connection.send({ type: "ready" });
+      if (Date.now() - lastAudienceState.current > 4_000) {
+        setConnected(false);
+        setBlank(null);
+      }
+    }, 1000);
+    return () => {
+      clearInterval(ping);
+      connection.close();
+      channel.current = null;
+    };
+  }, [artifact.id, version, session, can.edit, me.status, format]);
+
+  if (
+    version !== artifact.currentVersion &&
+    (info.data === null || info.isError)
+  )
+    return <NotFound />;
+  if (format !== undefined && format !== "slides") return <NotFound />;
+  if (me.status === "loading")
+    return (
+      <main className="oa-presenter-loading">Loading presenter view…</main>
+    );
+  if (!can.edit || me.status !== "authed") return <NotFound />;
+
+  const current =
+    connected && deck && state && deck.slides.length === state.count
+      ? state
+      : null;
+  const now = current ? deck?.slides[current.index] : null;
+  const nextTarget =
+    current &&
+    (current.step < current.steps
+      ? { index: current.index, step: current.step + 1 }
+      : current.index + 1 < current.count
+        ? { index: current.index + 1, step: 0 }
+        : null);
+  const next = nextTarget ? deck?.slides[nextTarget.index] : null;
+  const send = (
+    command: "next" | "previous" | "first" | "last" | "goto",
+    index?: number,
+  ) =>
+    channel.current?.send({
+      type: "command",
+      command,
+      ...(index !== undefined && { target: { index, step: 0 } }),
+    });
+  const setAudienceBlank = (color: Blank) =>
+    channel.current?.send({ type: "blank", color });
+  const resetStage = () => {
+    startedAt.current = Date.now();
+    setSeconds(0);
+    setAudienceBlank(null);
+  };
+  const submitJump = (event: React.FormEvent) => {
+    event.preventDefault();
+    const page = Number(jump);
+    if (
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > (deck?.slides.length ?? 0)
+    )
+      return;
+    send("goto", page - 1);
+    setJump("");
+  };
+
+  return (
+    <main className="oa-presenter" aria-label="Presenter view">
+      <header className="oa-presenter-head">
+        <span className="oa-presenter-kicker">PRESENTER</span>
+        <strong>{artifact.title}</strong>
+        <span title="Current time">{clock}</span>
+        <time title="Elapsed time">{time(seconds)}</time>
+        <span>
+          {current ? `${current.index + 1} / ${current.count}` : "— / —"}
+        </span>
+      </header>
+      {!connected && (
+        <p role="status" className="oa-presenter-connection">
+          {state
+            ? "Audience window disconnected."
+            : "Waiting for the audience window…"}
+        </p>
+      )}
+      {deckFailed && (
+        <p role="alert" className="oa-presenter-connection">
+          Slide information is unavailable.
+        </p>
+      )}
+      {deck && state && deck.slides.length !== state.count && (
+        <p role="alert" className="oa-presenter-connection">
+          This version’s slide information does not match its player.
+        </p>
+      )}
+      {notesFailed && (
+        <p role="alert" className="oa-presenter-connection">
+          Speaker notes are unavailable.
+        </p>
+      )}
+      <div className="oa-presenter-grid">
+        <section className="oa-presenter-current" aria-label="Now showing">
+          <h2>NOW SHOWING</h2>
+          <PreviewFrame
+            onReady={content.onLoad}
+            url={url}
+            target={
+              current ? { index: current.index, step: current.step } : null
+            }
+            title="Current slide preview"
+          />
+        </section>
+        <div className="oa-presenter-side">
+          <section aria-label="Up next">
+            <h2>UP NEXT</h2>
+            <div hidden={!nextTarget}>
+              <PreviewFrame
+                onReady={content.onLoad}
+                url={url}
+                target={nextTarget}
+                title="Next slide preview"
+              />
+            </div>
+            {!nextTarget && <div className="oa-presenter-end">End of deck</div>}
+            {next && <p className="oa-presenter-next-title">{next.title}</p>}
+          </section>
+          <section className="oa-presenter-notes" aria-label="Speaker notes">
+            <h2>SPEAKER NOTES</h2>
+            <div>
+              {now ? noteForSlide(notes, now.id) : "Waiting for slide…"}
+            </div>
+          </section>
+          <form className="oa-presenter-jump" onSubmit={submitJump}>
+            <label htmlFor="oa-presenter-page">JUMP</label>
+            <input
+              id="oa-presenter-page"
+              type="number"
+              min="1"
+              max={deck?.slides.length}
+              value={jump}
+              onChange={(event) => setJump(event.target.value)}
+            />
+            <span>/ {deck?.slides.length ?? "—"}</span>
+            <Button type="submit" variant="outline" disabled={!current}>
+              Go
+            </Button>
+          </form>
+        </div>
+      </div>
+      <nav className="oa-presenter-controls" aria-label="Presentation controls">
+        <div>
+          <Button
+            variant="outline"
+            onClick={() => send("previous")}
+            disabled={!current}
+          >
+            Previous
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => send("next")}
+            disabled={!current}
+          >
+            Next
+          </Button>
+        </div>
+        <div>
+          <Button
+            variant="outline"
+            aria-pressed={blank === "black"}
+            onClick={() => setAudienceBlank(blank === "black" ? null : "black")}
+          >
+            Black
+          </Button>
+          <Button
+            variant="outline"
+            aria-pressed={blank === "white"}
+            onClick={() => setAudienceBlank(blank === "white" ? null : "white")}
+          >
+            White
+          </Button>
+          <Button variant="outline" onClick={resetStage}>
+            Reset
+          </Button>
+          <a
+            href={viewerPath(artifact.id, version)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open deck
+          </a>
+        </div>
+      </nav>
+    </main>
+  );
+}
+
+/** Losing editor access ends the loaded content lifecycle, so a later grant
+ * starts with fresh signed URLs rather than remounting expired previews. */
+function EditablePresenter(props: {
+  artifact: ArtifactSummary;
+  version: number;
+  session: string;
+}) {
+  const can = useCan(props.artifact);
+  return can.edit ? <PresenterContent {...props} /> : <NotFound />;
+}
+
+export function PresenterConsole({
+  id,
+  version,
+  session,
+}: {
+  id: string;
+  version: number;
+  session: string;
+}) {
+  const me = useMe();
+  const artifact = useArtifact(id);
+  if (artifact.isLoading || me.status === "loading")
+    return (
+      <main className="oa-presenter-loading">Loading presenter view…</main>
+    );
+  if (!artifact.data || artifact.error || me.status !== "authed")
+    return <NotFound />;
+  return (
+    <EditablePresenter
+      key={`${me.me.user.id}:${id}:${version}:${session}`}
+      artifact={artifact.data}
+      version={version}
+      session={session}
+    />
+  );
+}

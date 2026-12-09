@@ -264,6 +264,7 @@ export function useCommentsController({
   readOnly = false,
   pinFormat: requestedFormat = null,
   contentHash = null,
+  notesOnly = false,
   getBridge,
   openSurface,
   besideOk = false,
@@ -300,6 +301,7 @@ export function useCommentsController({
   authed: boolean;
   /** The caller is capped (Me.auth.readOnly): no comment writes. */
   readOnly?: boolean;
+  notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: () => void;
@@ -322,13 +324,13 @@ export function useCommentsController({
   const older = pinned && version !== artifact.currentVersion;
   const threads = useMemo(
     () =>
-      older
-        ? (all ?? []).filter(
-            // A whole-page note isn't tied to a version: it shows on every one.
-            (t) => t.version === version || t.anchor.kind === "note",
-          )
-        : (all ?? []),
-    [all, older, version],
+      !notesOnly && !older
+        ? (all ?? [])
+        : (all ?? []).filter(
+            (t) =>
+              t.anchor.kind === "note" || (!notesOnly && t.version === version),
+          ),
+    [all, notesOnly, older, version],
   );
   const live = useLiveReplies(id, all, !q.isFetching);
   const [positions, setPositions] = useState<Positions>(new Map());

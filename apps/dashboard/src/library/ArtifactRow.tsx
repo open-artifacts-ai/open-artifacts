@@ -1,6 +1,7 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import type { ReactNode } from "react";
+import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
@@ -70,10 +71,14 @@ export function ArtifactRow({
   showSpace?: boolean;
   meId?: string;
 }) {
+  const slidesOn = useFlag("slides.enabled");
+  const isSlides = a.format === "slides" && slidesOn;
+  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <article className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}`}>
       <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
-        <FormatIcon format={a.format} />
+        <FormatIcon format={displayFormat} decorative={isSlides} />
+        {isSlides && <span>Slides</span>}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
             <AppLink

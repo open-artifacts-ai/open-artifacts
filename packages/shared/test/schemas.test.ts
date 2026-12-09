@@ -36,6 +36,38 @@ import {
 const ok = (v: unknown) => PublishInputSchema.safeParse(v).success;
 
 describe("PublishInputSchema", () => {
+  it("keeps bounded presenter notes separate from Slides files", () => {
+    const slides = {
+      title: "Deck",
+      format: "slides",
+      entry: "index.html",
+      files: { "index.html": "<html></html>", "slides.json": "{}" },
+    };
+    expect(ok({ ...slides, presenterNotes: { cover: "Private cue" } })).toBe(
+      true,
+    );
+    expect(
+      ok({ ...slides, presenterNotes: { cover: "x".repeat(8_001) } }),
+    ).toBe(false);
+    expect(
+      ok({
+        ...slides,
+        presenterNotes: {
+          cover: "😀".repeat(6_000),
+          middle: "😀".repeat(6_000),
+          closing: "😀".repeat(6_000),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      ok({
+        title: "Page",
+        format: "html",
+        content: "<html></html>",
+        presenterNotes: { cover: "Private cue" },
+      }),
+    ).toBe(false);
+  });
   it("rejects invalid combos", () => {
     expect(
       ok({
@@ -375,6 +407,7 @@ describe("fix round 3", () => {
         "comments.page_chat": false,
         "comments.ask_cards_v2": false,
         "agents.consolidated_view": false,
+        "slides.enabled": false,
         "auth.readonly_tokens": false,
         "artifacts.pdf_export": false,
         "artifacts.streams": false,
@@ -404,6 +437,13 @@ describe("fix round 3", () => {
     expect(m.MeSchema.safeParse(me).success).toBe(true);
     (inst.update as Record<string, unknown>).breaking = null;
     expect(m.MeSchema.safeParse(me).success).toBe(true);
+    // slides.enabled omitted by previous server during deploy skew → defaults to false.
+    const { "slides.enabled": _omitted, ...olderFlags } = me.flags;
+    const parsedSkew = m.MeSchema.safeParse({ ...me, flags: olderFlags });
+    expect(parsedSkew.success).toBe(true);
+    if (parsedSkew.success) {
+      expect(parsedSkew.data.flags["slides.enabled"]).toBe(false);
+    }
   });
 });
 

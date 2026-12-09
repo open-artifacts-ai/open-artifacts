@@ -412,6 +412,8 @@ export const artifacts = sqliteTable(
      * COLUMN, as for comments.
      */
     doc: integer("doc").notNull().default(0),
+    /** Current Slides identity; its stored format remains HTML. */
+    slides: integer("slides").notNull().default(0),
     hasThumbnail: integer("has_thumbnail").notNull().default(0),
     /** The version thumbs/{id}.webp depicts; null = unknown (pre-0005) or none. */
     thumbnailVersion: integer("thumbnail_version"),
@@ -496,6 +498,10 @@ export const versions = sqliteTable(
     entry: text("entry").notNull(),
     // JSON: [{path,key,size,contentType}]
     manifest: text("manifest").notNull().default("[]"),
+    /** Per-version identity, independent of the artifact's current format. */
+    slides: integer("slides").notNull().default(0),
+    /** Editor-only Slides notes, never listed in the downloadable manifest. */
+    presenterNotes: text("presenter_notes"),
     language: text("language"),
     message: text("message"),
     agentName: text("agent_name"),

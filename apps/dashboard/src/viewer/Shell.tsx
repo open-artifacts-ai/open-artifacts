@@ -81,7 +81,7 @@ import {
 import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
-import { frameLoad, SANDBOX, safeContentUrl } from "./frame";
+import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
 import {
@@ -94,7 +94,15 @@ import { OlderBanner } from "./OlderBanner";
 import { isPanelTab, type PanelTab, SidePanel } from "./panels/SidePanel";
 import { RenavNotice } from "./RenavNotice";
 import { SignupNudge } from "./SignupNudge";
+import { SlidesControls } from "./SlidesControls";
 import { SlowNotice } from "./SlowNotice";
+import {
+  connectSlidesPresenterChannel,
+  type SlideBlank,
+  type SlideCommand,
+  type SlideState,
+  type SlideTarget,
+} from "./slides";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
@@ -103,7 +111,7 @@ import { useTheme } from "./useTheme";
 import "./viewer.css";
 import { toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
-import { fullPath } from "./paths";
+import { fullPath, presenterPath } from "./paths";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -319,6 +327,247 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
+  const versionInfo = useVersionInfo(artifact.id, version).data;
+  const vformat = versionInfo?.format;
+  const fmt =
+    vformat ??
+    (version === artifact.currentVersion ? artifact.format : undefined);
+  const slidesOn = useFlag("slides.enabled");
+  const slides = fmt === "slides" && slidesOn;
+  const can = useCan(artifact);
+  const [readingSlides, setReadingSlides] = useState(false);
+  const [presentingSlides, setPresentingSlides] = useState(false);
+  const [presenterToken, setPresenterToken] = useState<string | null>(null);
+  const [presenterConnected, setPresenterConnected] = useState(false);
+  const presenterTokenRef = useRef<string | null>(null);
+  const [presenterError, setPresenterError] = useState<string | null>(null);
+  const [slideBlank, setSlideBlank] = useState<SlideBlank>(null);
+  const presenterChannel = useRef<ReturnType<
+    typeof connectSlidesPresenterChannel
+  > | null>(null);
+  const viewerElement = useRef<HTMLDivElement>(null);
+  const [slideReport, setSlideReport] = useState<{
+    frame: HTMLIFrameElement;
+    state: SlideState;
+  }>();
+  const latestPresenterState = useRef<{
+    state?: SlideState;
+    blank: SlideBlank;
+  }>({ blank: null });
+  latestPresenterState.current = {
+    state: slideReport?.state,
+    blank: slideBlank,
+  };
+  const sendSlideCommand = useCallback(
+    (command: SlideCommand, target?: SlideTarget) => {
+      bridge.current?.slide(command, target);
+    },
+    [],
+  );
+  const slidesRef = useRef(slides);
+  slidesRef.current = slides;
+  const presentingSlidesRef = useRef(false);
+  const stopPresentation = useCallback(() => {
+    presentingSlidesRef.current = false;
+    setPresentingSlides(false);
+    presenterTokenRef.current = null;
+    setPresenterToken(null);
+    setPresenterConnected(false);
+    setPresenterError(null);
+    setSlideBlank(null);
+    if (document.fullscreenElement === viewerElement.current)
+      void document.exitFullscreen?.()?.catch(() => {});
+  }, []);
+  useEffect(() => {
+    return () => {
+      presentingSlidesRef.current = false;
+    };
+  }, []);
+  const slideEscape = useRef<() => void>(() => {});
+  slideEscape.current = () => {
+    if (slides && presentingSlides) stopPresentation();
+  };
+  const togglePresentation = useCallback(() => {
+    if (presentingSlides) {
+      stopPresentation();
+      return;
+    }
+    if (!slides) return;
+    presentingSlidesRef.current = true;
+    setReadingSlides(false);
+    setPresentingSlides(true);
+    const viewerEl = viewerElement.current;
+    viewerEl?.focus();
+    // The fixed-viewport layout remains usable when fullscreen is unavailable.
+    void viewerEl
+      ?.requestFullscreen?.()
+      ?.then(() => {
+        if (
+          (!slidesRef.current || !presentingSlidesRef.current) &&
+          document.fullscreenElement === viewerEl
+        ) {
+          void document.exitFullscreen?.()?.catch(() => {});
+        }
+      })
+      ?.catch(() => {});
+  }, [slides, presentingSlides, stopPresentation]);
+  useEffect(() => {
+    if (!slides && presentingSlides) stopPresentation();
+  }, [slides, presentingSlides, stopPresentation]);
+  const wasSlides = useRef(slides);
+  useEffect(() => {
+    if (!slides && wasSlides.current) {
+      setReadingSlides(false);
+      setSlideReport(undefined);
+      bridge.current?.disableSlides?.();
+    }
+    wasSlides.current = slides;
+  }, [slides]);
+  useEffect(() => {
+    if (!slides || !presentingSlides) return;
+    const onFullscreenChange = () => {
+      if (
+        document.fullscreenElement !== viewerElement.current &&
+        !presenterTokenRef.current
+      )
+        stopPresentation();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        stopPresentation();
+        return;
+      }
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) ||
+          (event.key === " " && /^(BUTTON|A)$/.test(event.target.tagName)))
+      )
+        return;
+      const command: SlideCommand | null =
+        event.key === "ArrowRight" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageDown" ||
+        event.key === " "
+          ? "next"
+          : event.key === "ArrowLeft" ||
+              event.key === "ArrowUp" ||
+              event.key === "PageUp"
+            ? "previous"
+            : event.key === "Home"
+              ? "first"
+              : event.key === "End"
+                ? "last"
+                : null;
+      if (!command) return;
+      event.preventDefault();
+      sendSlideCommand(command);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
+
+  useEffect(() => {
+    if (!slides || !presentingSlides || !presenterToken) return;
+    let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    const channel = connectSlidesPresenterChannel(
+      artifact.id,
+      version,
+      presenterToken,
+      "audience",
+      (message) => {
+        if (message.type === "ready") {
+          setPresenterConnected(true);
+          clearTimeout(presenterSilence);
+          presenterSilence = setTimeout(() => {
+            setPresenterConnected(false);
+            setSlideBlank(null);
+          }, 3_000);
+          const { state, blank } = latestPresenterState.current;
+          if (state) channel.send({ type: "state", state, blank });
+        } else if (message.type === "command") {
+          sendSlideCommand(message.command, message.target);
+        } else if (message.type === "blank") {
+          setSlideBlank(message.color);
+        }
+      },
+    );
+    presenterChannel.current = channel;
+    return () => {
+      clearTimeout(presenterSilence);
+      setPresenterConnected(false);
+      channel.close();
+      presenterChannel.current = null;
+    };
+  }, [
+    slides,
+    presentingSlides,
+    presenterToken,
+    artifact.id,
+    version,
+    sendSlideCommand,
+  ]);
+
+  useEffect(() => {
+    if (slideReport?.state)
+      presenterChannel.current?.send({
+        type: "state",
+        state: slideReport.state,
+        blank: slideBlank,
+      });
+  }, [slideReport, slideBlank]);
+
+  const openPresenter = useCallback(() => {
+    if (
+      !slides ||
+      !presentingSlides ||
+      !can.edit ||
+      typeof BroadcastChannel === "undefined"
+    )
+      return;
+    const token = presenterToken ?? newNonce();
+    presenterTokenRef.current = token;
+    setPresenterToken(token);
+    const popup = window.open(
+      new URL(
+        `${presenterPath(artifact.id, version)}#session=${token}`,
+        location.origin,
+      ).href,
+      "_blank",
+    );
+    if (!popup) {
+      presenterTokenRef.current = null;
+      setPresenterToken(null);
+      setPresenterError("Allow pop-ups to open Presenter view.");
+      return;
+    }
+    try {
+      popup.opener = null;
+    } catch {
+      // A browser may sever the opener before the window becomes scriptable.
+    }
+    popup.focus();
+    setPresenterError(null);
+  }, [
+    slides,
+    presentingSlides,
+    can.edit,
+    presenterToken,
+    artifact.id,
+    version,
+  ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
   const surface = useSurface(chromeless);
@@ -326,7 +575,6 @@ function Viewer({
   const [dialogOpen, setDialogOpen] = useState(false);
   const openSurface = useRef(() => {});
   const getBridge = useCallback(() => bridge.current, []);
-  const versionInfo = useVersionInfo(artifact.id, version).data;
   const esigningOn = useEsigningFlag();
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
@@ -336,6 +584,7 @@ function Viewer({
     artifact,
     version,
     pinned: explicitVersion,
+    notesOnly: slides,
     authed,
     readOnly,
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
@@ -384,7 +633,7 @@ function Viewer({
   // isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = commentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = viewerElement;
   useCommentsWidthVar(rootRef);
   const tab: PanelTab = !authed
     ? "comments"
@@ -418,9 +667,10 @@ function Viewer({
     wasShown.current = listShown;
   }, [listShown, dropDraft]);
   // Latest values for the effect: the parent's key remounts this on id/version change.
-  const vformat = versionInfo?.format;
   const formatRef = useRef(vformat);
   formatRef.current = vformat;
+  const slidesOnRef = useRef(slidesOn);
+  slidesOnRef.current = slidesOn;
   const latest = useRef({ artifact, viewer, theme });
   latest.current = { artifact, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
@@ -503,6 +753,7 @@ function Viewer({
   // Never white (#693): the frame stays hidden over the theme background until
   // its artifact has loaded (or said hello); a reload hides the new frame again.
   const [paintedKey, setPaintedKey] = useState(-1);
+  const [loadedKey, setLoadedKey] = useState(-1);
   const painted = paintedKey === frame.key;
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
@@ -532,7 +783,6 @@ function Viewer({
   // that frame is another navigation and brings a dismissed notice back.
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
-  const can = useCan(artifact);
   // #1100: a collaborative doc is edited in place of the frame. An older
   // version of it (opened from Versions) shows what was saved, read-only, in
   // the frame like any version.
@@ -600,6 +850,7 @@ function Viewer({
     // runs just before the bridge reports the same load): nothing to flag.
     if (reloading.current) return;
     renavigated.current = true;
+    setSlideReport(undefined);
     // The viewer followed a link inside the artifact.
     touch();
     // No bridge, so no hello: the slow notice would be wrong.
@@ -641,6 +892,7 @@ function Viewer({
         setRenav(live);
         return;
       }
+      setLoadedKey(frameKey);
       contentLoaded();
       cbs.current.onReady?.();
       reloading.current = false;
@@ -774,6 +1026,7 @@ function Viewer({
       onCapability: noteUse,
       version,
       formatOf: () => formatRef.current,
+      slidesEnabled: () => slidesOnRef.current,
       onHello: () => {
         onHello();
         cmtRef.current.resync();
@@ -804,6 +1057,8 @@ function Viewer({
       onNavigate: onArtifactNavigate,
       onOpen: onArtifactOpen,
       onInteracted: touch,
+      onSlideState: (state) => setSlideReport({ frame: el, state }),
+      onSlideEscape: () => slideEscape.current(),
     });
     bridge.current = b;
     return () => {
@@ -932,10 +1187,7 @@ function Viewer({
       }}
     />
   );
-  const fmt =
-    vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
-  const textFormat = fmt !== "pdf" && fmt !== "image";
+  const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
   const listButton = commentsOn
     ? surface === "column"
       ? {
@@ -986,7 +1238,15 @@ function Viewer({
       : undefined;
   return (
     <CommentsProvider value={cmt}>
-      <div ref={rootRef} className="oa-viewer">
+      <div
+        ref={viewerElement}
+        className="oa-viewer"
+        tabIndex={-1}
+        data-presenting={slides && presentingSlides ? "" : undefined}
+        data-presenter-connected={
+          slides && presentingSlides && presenterConnected ? "" : undefined
+        }
+      >
         <p className="oa-print-hint">
           {chromeless || !authed
             ? "To print the entire artifact, press Ctrl+P or Command+P in the viewer."
@@ -1212,6 +1472,7 @@ function Viewer({
                 ref={setEl}
                 className="oa-vframe"
                 data-painted={painted ? "" : undefined}
+                hidden={slides && readingSlides}
                 onLoad={onFrameLoad}
                 title={artifact.title}
                 sandbox={SANDBOX}
@@ -1227,6 +1488,38 @@ function Viewer({
                 setSize={setAskSlotSize}
                 enabled={authed}
               />
+              {slides && !gone && (
+                <SlidesControls
+                  key={`slides-${frame.key}`}
+                  id={artifact.id}
+                  version={version}
+                  loaded={loadedKey === frame.key && !renav}
+                  state={
+                    !renav && slideReport?.frame === el
+                      ? slideReport?.state
+                      : undefined
+                  }
+                  reading={readingSlides}
+                  setReading={setReadingSlides}
+                  send={sendSlideCommand}
+                  onInteract={touch}
+                  presenting={presentingSlides}
+                  onPresent={togglePresentation}
+                  canPresenter={
+                    can.edit && typeof BroadcastChannel !== "undefined"
+                  }
+                  onOpenPresenter={openPresenter}
+                  presenterError={presenterError}
+                />
+              )}
+              {slides && presentingSlides && slideBlank && (
+                <div
+                  className="oa-slide-blank"
+                  data-color={slideBlank}
+                  role="img"
+                  aria-label={`${slideBlank} presentation screen`}
+                />
+              )}
             </div>
           )}
           {((commentsOn && surface === "column" && columnShown && !panelOpen) ||

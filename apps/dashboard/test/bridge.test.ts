@@ -1689,6 +1689,7 @@ describe("the frame can't change the bridge's artifact", () => {
       [
         "clearSelection",
         "commentOnSelection",
+        "disableSlides",
         "dispose",
         "focusComment",
         "print",
@@ -1700,7 +1701,172 @@ describe("the frame can't change the bridge's artifact", () => {
         "setComments",
         "setCommentsMode",
         "setTheme",
+        "slide",
       ].sort(),
     );
   });
+});
+
+it("accepts bounded slide reports only from the active sandboxed load", () => {
+  const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
+  const onCommentPositions = vi.fn();
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    version: 1,
+    formatOf: () => "slides",
+    slidesEnabled: () => true,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onSlideEscape,
+    onCommentPositions,
+  });
+  live.push(bridge);
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+  send(escapeSignal, { source: window });
+  send(escapeSignal, { origin: "https://content.test" });
+  send({ ...escapeSignal, nonce: "stale" }, { raw: true });
+  send({ ...escapeSignal, protocol: 2 });
+  send({ ...escapeSignal, extra: true });
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  };
+  send(state, { source: window });
+  send(state, { origin: "https://content.test" });
+  send({ ...state, nonce: "stale" }, { raw: true });
+  send({ ...state, protocol: 2 });
+  send({ ...state, index: 4 });
+  send({ ...state, step: 1 });
+  send({ ...state, href: "https://example.test" });
+  expect(onSlideState).not.toHaveBeenCalled();
+  send(state);
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  });
+  bridge.slide("next");
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+  send({ oa: 1, type: "comment.positions", positions: [] });
+  expect(onCommentPositions).not.toHaveBeenCalled();
+  bridge.setCommentsMode("select");
+  expect(post).toHaveBeenLastCalledWith(
+    { oa: 1, type: "comments.mode", mode: "off" },
+    "*",
+  );
+  bridge.dispose();
+  send(state);
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  expect(onSlideState).toHaveBeenCalledTimes(1);
+});
+
+it("ignores slide state, escape, and commands when slides.enabled is off", () => {
+  const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
+  let slidesOn = false;
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: { ...ART, format: "slides" },
+    version: 1,
+    formatOf: () => "slides",
+    slidesEnabled: () => slidesOn,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onSlideEscape,
+  });
+  live.push(bridge);
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  };
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  bridge.disableSlides();
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  slidesOn = true;
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  });
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+
+  // Mid-session true -> false: proactive disableSlides sends slides.disable once,
+  // and subsequent slide commands/messages are dropped without posting.
+  post.mockClear();
+  onSlideState.mockClear();
+  onSlideEscape.mockClear();
+  slidesOn = false;
+  bridge.disableSlides();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  bridge.disableSlides();
+  bridge.slide("next");
+  send(state);
+  send(escapeSignal);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  // Re-activating then flipping off without calling disableSlides directly:
+  // a late slides.state is dropped AND triggers one slides.disable teardown.
+  slidesOn = true;
+  bridge.slide("state");
+  post.mockClear();
+  slidesOn = false;
+  send(state);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  send(state);
+  expect(post).not.toHaveBeenCalled();
+  bridge.dispose();
 });

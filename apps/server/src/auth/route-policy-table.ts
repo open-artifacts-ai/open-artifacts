@@ -372,6 +372,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/versions`]: art("versions"),
   [`POST ${ARTS}/versions`]: art("publish", signedIn),
   [`GET ${ARTS}/versions/:v/files/*`]: art("version.file"),
+  [`GET ${ARTS}/versions/:v/presenter-notes`]: art("presenter.notes"),
   [`POST ${ARTS}/versions/:v/restore`]: art("restore", signedIn),
   [`PUT ${ARTS}/versions/:v/text`]: art("version.text", signedIn),
   [`GET ${ARTS}/thumbnail`]: art("thumbnail.read"),
