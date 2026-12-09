@@ -1207,4 +1207,595 @@ ${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")
       await cleanupAlarm(id);
     });
   });
+
+  it("rechecks socket liveness and accessChangedAt after awaiting a size-triggered pre-flush before mutating leaves or broadcasting (Codex v2 #1)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    let nowMs = 20_000;
+    let accessChanged: number | null = null;
+    let persistGate: Promise<void> | null = null;
+    let resolvePersist!: () => void;
+    let persistedVersion = 1;
+
+    const makeMockCtx = () =>
+      ({
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      }) as unknown as DurableObjectState;
+
+    const host: InlineEditRoomHost = {
+      ctx: makeMockCtx(),
+      artifactId: () => "art-post-await-revoke",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => accessChanged,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => {
+        if (persistGate) await persistGate;
+        persistedVersion += 1;
+        return {
+          id: "art-post-await-revoke",
+          version: persistedVersion,
+          previousVersion: input.expectedVersion,
+          coalesced: false,
+          editSessionId: input.editSessionId,
+          contentHash: "a".repeat(64),
+          appliedPatches: input.patches.length,
+          url: "/a/art-post-await-revoke",
+        };
+      },
+    };
+
+    const room = new InlineEditRoom(host);
+    const makeUpgradeReq = (userId: string, name: string, initials: string) =>
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: String(persistedVersion),
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId,
+            displayName: name,
+            initials,
+          }),
+        },
+      });
+
+    // Admit Editor A and Editor B.
+    const resA = await room.handleFetch(
+      makeUpgradeReq("u-a", "Alice Owner", "AO"),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    const sockA = wrapSocket(
+      (resA as Response & { webSocket: WebSocket }).webSocket,
+    );
+    await sockA.waitFor("hello");
+    const serverWsA = accepted[0]?.ws as WebSocket;
+
+    const resB = await room.handleFetch(
+      makeUpgradeReq("u-b", "Bob Peer", "BP"),
+      "u:u-b",
+      "u-b",
+      nowMs,
+      true,
+    );
+    const sockB = wrapSocket(
+      (resB as Response & { webSocket: WebSocket }).webSocket,
+    );
+    await sockB.waitFor("hello");
+    await sockA.waitFor("presence");
+
+    // 72 KiB (24,000 3-byte UTF-8 chars) -> "x" -> 72 KiB triggers size-limit pre-flush!
+    const large1 = "あ".repeat(24_000);
+    const large2 = "い".repeat(24_000);
+
+    // Part A: socket closed/revoked via onSocketsClosed while awaiting pre-flush.
+    await room.handleMessage(
+      serverWsA,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:p1:0",
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: large1,
+        afterText: "x",
+        clientSeq: 1,
+      }),
+    );
+    await sockB.waitFor("patch");
+
+    persistGate = new Promise<void>((resolve) => {
+      resolvePersist = resolve;
+    });
+    const patch2Promise = room.handleMessage(
+      serverWsA,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:p1:0",
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: "x",
+        afterText: large2,
+        clientSeq: 2,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Revoke A while size-triggered pre-flush is awaiting persist().
+    room.onSocketsClosed([serverWsA]);
+    resolvePersist();
+    await patch2Promise;
+
+    // Dirty leaves MUST be empty (A's post-revocation patch was NOT written),
+    // and B MUST NOT receive a patch broadcast for seq 2!
+    expect(kv.get("ie:leaves")).toBeUndefined();
+    expect(
+      sockB.frames.filter((f) => f.type === "patch" && f.clientSeq === 2),
+    ).toEqual([]);
+
+    // Part B: accessChangedAt() advances during pre-flush await without onSocketsClosed.
+    nowMs += 10_000;
+    const resC = await room.handleFetch(
+      makeUpgradeReq("u-c", "Carol Editor", "CE"),
+      "u:u-c",
+      "u-c",
+      nowMs,
+      true,
+    );
+    const sockC = wrapSocket(
+      (resC as Response & { webSocket: WebSocket }).webSocket,
+    );
+    await sockC.waitFor("hello");
+    const serverWsC = accepted.at(-1)?.ws as WebSocket;
+
+    persistGate = null;
+    await room.handleMessage(
+      serverWsC,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:p1:0",
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: large1,
+        afterText: "y",
+        clientSeq: 1,
+      }),
+    );
+    await sockB.waitFor("patch");
+
+    persistGate = new Promise<void>((resolve) => {
+      resolvePersist = resolve;
+    });
+    const patchC2Promise = room.handleMessage(
+      serverWsC,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:p1:0",
+        locator: { kind: "oa_id", oaId: "p1" },
+        beforeText: "y",
+        afterText: large2,
+        clientSeq: 2,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Advance accessChangedAt() to invalidate Carol's authzAt while persist is awaiting.
+    accessChanged = nowMs;
+    resolvePersist();
+    await patchC2Promise;
+
+    expect((await sockC.closed).code).toBe(4403);
+    expect(kv.get("ie:leaves")).toBeUndefined();
+    expect(
+      sockB.frames.filter(
+        (f) => f.type === "patch" && f.userId === "u-c" && f.clientSeq === 2,
+      ),
+    ).toEqual([]);
+
+    sockA.close();
+    sockB.close();
+  });
+
+  it("coalesces Markdown table_cell empty-refill under one canonical key in room.ts when occurrence changes (Codex v2 #2)", async () => {
+    const mdTable = `# Table Doc
+
+| ColA | ColB |
+| --- | --- |
+| Alpha | Alpha |
+`;
+    const id = await createArtifact("markdown", mdTable);
+
+    await withFlagOn(async () => {
+      const sock = await openRoom(id, owner.cookie);
+      await sock.waitFor("hello");
+
+      // Step 1: Clear col 1 (occurrence: 1) -> "".
+      sock.send({
+        type: "patch",
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+          occurrence: 1,
+        },
+        beforeText: "Alpha",
+        afterText: "",
+        clientSeq: 1,
+      });
+      // Step 2: Refill col 1 ("" -> "Gamma") with occurrence omitted (shifted to 0).
+      sock.send({
+        type: "patch",
+        leafId: "markdown_block:5:table_cell:c1",
+        locator: {
+          kind: "markdown_block",
+          line: 5,
+          blockKind: "table_cell",
+        },
+        beforeText: "",
+        afterText: "Gamma",
+        clientSeq: 2,
+      });
+      sock.send({ type: "ping" });
+      await sock.waitFor("pong");
+
+      // Inspect DO KV: MUST contain ONLY 1 dirty leaf key for col 1 (never 2!).
+      const stub = runtimeStub(
+        env,
+        id,
+      ) as unknown as DurableObjectStub<ArtifactRuntime>;
+      await runInDurableObject(stub, async (_rt: ArtifactRuntime, state) => {
+        const stored =
+          state.storage.kv.get<Record<string, unknown>>("ie:leaves");
+        expect(stored).toBeDefined();
+        expect(Object.keys(stored ?? {})).toHaveLength(1);
+      });
+
+      // Flush -> persists "| Alpha | Gamma |" cleanly without touching col 0!
+      sock.send({ type: "flush", requestId: "fl-md-cell" });
+      const flushed = await sock.waitFor("flushed");
+      expect(flushed).toMatchObject({ ok: true, version: 2 });
+
+      const v2Res = await sendReq(
+        env,
+        R.versionFile(id, 2, "README.md"),
+        owner.cookie,
+      );
+      expect(await v2Res.text()).toContain("| Alpha | Gamma |");
+
+      sock.close();
+      await sock.closed;
+      await cleanupAlarm(id);
+    });
+  });
+
+  it("keeps A -> B -> A revert dirty while A -> B flush is in flight so a follow-up flush reverts storage back to A (Codex v2 #3)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    let nowMs = 30_000;
+    let persistedVersion = 1;
+    let persistedText = "A";
+    const persistCalls: Array<{
+      expectedVersion: number;
+      beforeText: string;
+      afterText: string;
+    }> = [];
+    let firstPersistGate!: Promise<void>;
+    let resolveFirstPersist!: () => void;
+    let armedDue: number | null = null;
+
+    firstPersistGate = new Promise<void>((resolve) => {
+      resolveFirstPersist = resolve;
+    });
+
+    const host: InlineEditRoomHost = {
+      ctx: {
+        acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+          ws.accept();
+          accepted.push({ ws, tags });
+        },
+        getWebSockets(tag?: string) {
+          return accepted
+            .filter((entry) => !tag || entry.tags.includes(tag))
+            .map((entry) => entry.ws);
+        },
+        storage: {
+          kv: {
+            get: <T>(k: string) => kv.get(k) as T | undefined,
+            put: (k: string, v: unknown) => {
+              kv.set(k, v);
+            },
+            delete: (k: string) => kv.delete(k),
+          },
+        },
+      } as unknown as DurableObjectState,
+      artifactId: () => "art-revert-inflight",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async (t) => {
+        armedDue = t;
+      },
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => {
+        const patch = input.patches[0];
+        if (!patch) throw new Error("expected patch");
+        persistCalls.push({
+          expectedVersion: input.expectedVersion,
+          beforeText: patch.beforeText,
+          afterText: patch.afterText,
+        });
+        if (persistCalls.length === 1) {
+          await firstPersistGate;
+        }
+        expect(patch.beforeText).toBe(persistedText);
+        persistedText = patch.afterText;
+        persistedVersion += 1;
+        return {
+          id: "art-revert-inflight",
+          version: persistedVersion,
+          previousVersion: input.expectedVersion,
+          coalesced: false,
+          editSessionId: input.editSessionId,
+          contentHash: "b".repeat(64),
+          appliedPatches: input.patches.length,
+          url: "/a/art-revert-inflight",
+        };
+      },
+    };
+
+    const room = new InlineEditRoom(host);
+    const res = await room.handleFetch(
+      new Request("https://runtime.invalid/inline-edit", {
+        headers: {
+          Upgrade: "websocket",
+          [INLINE_EDIT_VERSION_HEADER]: "1",
+          [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+            userId: "u-a",
+            displayName: "Alice",
+            initials: "AL",
+          }),
+        },
+      }),
+      "u:u-a",
+      "u-a",
+      nowMs,
+      true,
+    );
+    const sock = wrapSocket(
+      (res as Response & { webSocket: WebSocket }).webSocket,
+    );
+    const hello = await sock.waitFor("hello");
+    const serverWs = accepted[0]?.ws as WebSocket;
+
+    // 1. User edits A -> B (seq 1) and triggers flush (paused in flight).
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "A",
+        afterText: "B",
+        clientSeq: 1,
+      }),
+    );
+    const flush1Promise = room.handleMessage(
+      serverWs,
+      JSON.stringify({ type: "flush", requestId: "fl-1" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(persistCalls).toHaveLength(1);
+
+    // 2. While A -> B is flushing to storage, user reverts B -> A (seq 2)!
+    await room.handleMessage(
+      serverWs,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "B",
+        afterText: "A",
+        clientSeq: 2,
+      }),
+    );
+    // Leaf MUST NOT be deleted while in-flight flush is running!
+    const midLeaves = kv.get("ie:leaves") as Record<string, { text: string }>;
+    expect(midLeaves?.["oa_id:h1:0"]?.text).toBe("A");
+
+    // 3. Complete Flush 1 (A -> B): storage now has B, room rebases leaf to baseText=B, text=A and arms follow-up flush!
+    resolveFirstPersist();
+    await flush1Promise;
+    const saved1 = await sock.waitFor("saved");
+    expect(saved1.ackedSeqs).toEqual({ [hello.editorKey]: [1] });
+    expect(saved1.persistedLeaves).toEqual({ "oa_id:h1:0": "B" });
+    expect(saved1.hasMoreDirty).toBe(true);
+    expect(persistedText).toBe("B");
+    expect(armedDue).not.toBeNull();
+
+    // 4. Alarm fires -> follow-up flush reverts storage from B back to A and acks seq 2!
+    const nextDue: number | null = armedDue;
+    expect(nextDue).not.toBeNull();
+    nowMs = (nextDue ?? nowMs) + 1;
+    await room.onAlarm(nowMs);
+    const saved2 = await sock.waitFor("saved");
+    expect(saved2.ackedSeqs).toEqual({ [hello.editorKey]: [2] });
+    expect(saved2.persistedLeaves).toEqual({ "oa_id:h1:0": "A" });
+    expect(saved2.hasMoreDirty).toBeUndefined();
+    expect(persistedText).toBe("A");
+    expect(kv.get("ie:leaves")).toBeUndefined();
+    expect(persistCalls).toEqual([
+      { expectedVersion: 1, beforeText: "A", afterText: "B" },
+      { expectedVersion: 2, beforeText: "B", afterText: "A" },
+    ]);
+
+    sock.close();
+  });
+
+  it("includes actual persistedLeaves in saved broadcast when a second editor overwrites the first before persistence (Codex v2 #4)", async () => {
+    const id = await createArtifact("html");
+    await shareAllRoles(id);
+
+    await withFlagOn(async () => {
+      const sockA = await openRoom(id, owner.cookie);
+      const helloA = await sockA.waitFor("hello");
+      const sockB = await openRoom(id, editor.cookie);
+      const helloB = await sockB.waitFor("hello");
+      await sockA.waitFor("presence");
+
+      // Editor A writes "Edit A1" (seq 1), then Editor B overwrites the same leaf with "Edit B1" (seq 1).
+      sockA.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Initial Title",
+        afterText: "Edit A1",
+        clientSeq: 1,
+      });
+      await sockB.waitFor("patch");
+
+      sockB.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Edit A1",
+        afterText: "Edit B1",
+        clientSeq: 1,
+      });
+      await sockA.waitFor("patch");
+
+      sockB.send({ type: "flush", requestId: "fl-cross" });
+      const savedA = await sockA.waitFor("saved");
+      expect(savedA.ackedSeqs).toEqual({
+        [helloA.editorKey]: [1],
+        [helloB.editorKey]: [1],
+      });
+      // `saved.persistedLeaves` carries the ACTUAL persisted text ("Edit B1"), NOT "Edit A1"!
+      expect(savedA.persistedLeaves).toEqual({ "oa_id:h1:0": "Edit B1" });
+
+      sockA.close();
+      sockB.close();
+      await Promise.all([sockA.closed, sockB.closed]);
+      await cleanupAlarm(id);
+    });
+  });
+
+  it("resets stale conflicted room state when any editor reloads to a newer version even while another editor is still connected (Codex v2 #5)", async () => {
+    const id = await createArtifact("html");
+    await shareAllRoles(id);
+
+    await withFlagOn(async () => {
+      const sockA = await openRoom(id, owner.cookie);
+      await sockA.waitFor("hello");
+      const sockB = await openRoom(id, editor.cookie);
+      await sockB.waitFor("hello");
+      await sockA.waitFor("presence");
+
+      // Editor A creates a dirty draft in v1.
+      sockA.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Initial Title",
+        afterText: "Stale v1 Draft",
+        clientSeq: 1,
+      });
+      await sockB.waitFor("patch");
+
+      // External agent publishes v2 -> both A and B receive conflict!
+      const agentPub = await sendReq(env, R.versions(id), ownerFullPat, {
+        method: "POST",
+        body: {
+          format: "html",
+          content: SAMPLE_HTML.replace("Initial Title", "Agent v2 Title"),
+        },
+      });
+      expect(agentPub.status).toBe(201);
+      expect((await sockA.waitFor("conflict")).currentVersion).toBe(2);
+      expect((await sockB.waitFor("conflict")).currentVersion).toBe(2);
+
+      // Editor A clicks "Reload latest" (disconnects & reconnects at v2)
+      // WHILE Editor B is STILL connected on stale v1!
+      sockA.close(1000, "reload_latest");
+      await sockA.closed;
+      await sockB.waitFor("presence");
+
+      const sockA2 = await openRoom(id, owner.cookie);
+      const helloA2 = await sockA2.waitFor("hello");
+      // Editor A2 MUST start cleanly on v2 with zero stale conflicted leaves and ZERO conflict frame!
+      expect(helloA2.baseVersion).toBe(2);
+      expect(helloA2.liveLeaves).toEqual([]);
+      sockA2.send({ type: "ping" });
+      await sockA2.waitFor("pong");
+      expect(sockA2.frames.filter((f) => f.type === "conflict")).toEqual([]);
+
+      // Still-connected Editor B receives explicit `reset` for v2!
+      const resetB = await sockB.waitFor("reset");
+      expect(resetB).toEqual({
+        type: "reset",
+        baseVersion: 2,
+        editSessionId: helloA2.editSessionId,
+      });
+
+      // Stale Editor B attempting to send a v1 patch MUST NOT corrupt the reset v2 room!
+      sockB.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Initial Title",
+        afterText: "Stale Corrupt Attempt",
+        clientSeq: 9,
+      });
+      const rejectedConflictB = await sockB.waitFor("conflict");
+      expect(rejectedConflictB.currentVersion).toBe(2);
+
+      // Editor A2 edits v2 cleanly and persists into v3!
+      sockA2.send({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Agent v2 Title",
+        afterText: "Clean v3 After Reload",
+        clientSeq: 1,
+      });
+      sockA2.send({ type: "flush", requestId: "fl-v3-clean" });
+      const savedA2 = await sockA2.waitFor("saved");
+      const flushedA2 = await sockA2.waitFor("flushed");
+      expect(savedA2.version).toBe(3);
+      expect(flushedA2).toMatchObject({ ok: true, version: 3 });
+
+      const v3Res = await sendReq(
+        env,
+        R.versionFile(id, 3, "index.html"),
+        owner.cookie,
+      );
+      expect(await v3Res.text()).toContain("Clean v3 After Reload");
+
+      sockA2.close();
+      sockB.close();
+      await Promise.all([sockA2.closed, sockB.closed]);
+      await cleanupAlarm(id);
+    });
+  });
 });

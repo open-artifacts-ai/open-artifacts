@@ -109,22 +109,37 @@ function singleLeafMarkdownKey(
   return `markdown_block:${locator.line}:${locator.blockKind ?? ""}`;
 }
 
+function findLatestByBaseKey(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+): { key: string; entry: BridgeInlineEditPatch } | undefined {
+  const seqPrefix = `${baseKey}:seq:`;
+  let found: { key: string; entry: BridgeInlineEditPatch } | undefined;
+  for (const [k, v] of target) {
+    if (k === baseKey || k.startsWith(seqPrefix)) {
+      found = { key: k, entry: v };
+    }
+  }
+  return found;
+}
+
 function findChainingEntry(
   target: ReadonlyMap<string, BridgeInlineEditPatch>,
   baseKey: string,
   beforeText: string,
 ): { key: string; entry: BridgeInlineEditPatch } | undefined {
-  const direct = target.get(baseKey);
-  if (direct && direct.afterText === beforeText) {
-    return { key: baseKey, entry: direct };
-  }
   const anonPrefix = `${baseKey}:anon:`;
+  const seqPrefix = `${baseKey}:seq:`;
+  let found: { key: string; entry: BridgeInlineEditPatch } | undefined;
   for (const [k, v] of target) {
-    if (k.startsWith(anonPrefix) && v.afterText === beforeText) {
-      return { key: k, entry: v };
+    if (
+      (k === baseKey || k.startsWith(anonPrefix) || k.startsWith(seqPrefix)) &&
+      v.afterText === beforeText
+    ) {
+      found = { key: k, entry: v };
     }
   }
-  return undefined;
+  return found;
 }
 
 function nextAnonKey(
@@ -141,11 +156,51 @@ function nextAnonKey(
   return candidate;
 }
 
+function nextSeqKey(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  baseKey: string,
+): string {
+  const prefix = `${baseKey}:seq:`;
+  let suffix = 1;
+  let candidate = `${prefix}${suffix}`;
+  while (target.has(candidate)) {
+    suffix++;
+    candidate = `${prefix}${suffix}`;
+  }
+  return candidate;
+}
+
+function findExistingTailKey(
+  target: ReadonlyMap<string, BridgeInlineEditPatch>,
+  patch: BridgeInlineEditPatch,
+): string | undefined {
+  const key = locatorKey(patch.locator, patch.leafId);
+  if (patch.leafId && patch.leafId.length > 0) {
+    return findLatestByBaseKey(target, key)?.key;
+  }
+  if (
+    isWholeElementHtmlLocator(patch.locator) ||
+    isSingleLeafMarkdownLocator(patch.locator)
+  ) {
+    const baseKey =
+      patch.locator.kind === "markdown_block"
+        ? singleLeafMarkdownKey(patch.locator)
+        : key;
+    return findChainingEntry(target, baseKey, patch.beforeText)?.key;
+  }
+  return undefined;
+}
+
 /**
  * Coalesces incoming leaf patches into an existing pending map:
  * - Preserves the original `beforeText` anchored to the last confirmed version.
  * - Updates `afterText` to the latest edit.
- * - Drops no-op entries where `afterText === beforeText`.
+ * - Drops no-op entries where `afterText === beforeText` unless `preserveNoOp` is set
+ *   (used while an earlier WS edit for this leaf is still unacked / may be flushing).
+ * - If coalescing `prev.beforeText` + `next.afterText` would exceed the 128 KiB
+ *   single-request text limit (e.g. 72 KiB -> 1 char -> 72 KiB), keeps the earlier
+ *   entry and appends `next` as a sequential queue entry so HTTP fallback flushes
+ *   each step sequentially within 128 KiB.
  * - Coalesces when both patches share the same explicit `leafId`, OR when a
  *   whole-element HTML locator (`oa_id` / `element_path` without `occurrence`)
  *   or explicit single-leaf Markdown block (`markdown_block` with `line`,
@@ -158,11 +213,17 @@ function nextAnonKey(
 function coalesceSingleInlinePatch(
   target: Map<string, BridgeInlineEditPatch>,
   patch: BridgeInlineEditPatch,
+  opts?: { preserveNoOp?: boolean },
 ): string {
   let key = locatorKey(patch.locator, patch.leafId);
+  let seqBaseKey = key;
   let existing: BridgeInlineEditPatch | undefined;
   if (patch.leafId && patch.leafId.length > 0) {
-    existing = target.get(key);
+    const latest = findLatestByBaseKey(target, key);
+    if (latest) {
+      key = latest.key;
+      existing = latest.entry;
+    }
   } else if (
     isWholeElementHtmlLocator(patch.locator) ||
     isSingleLeafMarkdownLocator(patch.locator)
@@ -171,6 +232,7 @@ function coalesceSingleInlinePatch(
       patch.locator.kind === "markdown_block"
         ? singleLeafMarkdownKey(patch.locator)
         : key;
+    seqBaseKey = baseKey;
     const chained = findChainingEntry(target, baseKey, patch.beforeText);
     if (chained) {
       key = chained.key;
@@ -184,7 +246,25 @@ function coalesceSingleInlinePatch(
     key = nextAnonKey(target, key);
   }
   const beforeText = existing ? existing.beforeText : patch.beforeText;
-  if (patch.afterText === beforeText) {
+  if (
+    existing &&
+    patch.afterText !== beforeText &&
+    patchTextBytes(beforeText, patch.afterText) >
+      INLINE_EDIT_LIMITS.maxRequestTextBytes
+  ) {
+    // Keep earlier step and queue this edit sequentially so each HTTP request
+    // stays within the 128 KiB single-request byte budget.
+    const seqKey = nextSeqKey(target, seqBaseKey);
+    const leafId = existing.leafId ?? patch.leafId;
+    target.set(seqKey, {
+      ...(leafId ? { leafId } : {}),
+      locator: patch.locator,
+      beforeText: patch.beforeText,
+      afterText: patch.afterText,
+    });
+    return seqKey;
+  }
+  if (patch.afterText === beforeText && !opts?.preserveNoOp) {
     target.delete(key);
   } else {
     const leafId = existing?.leafId ?? patch.leafId;
@@ -537,6 +617,22 @@ export function useInlineEdit({
       ) {
         return false;
       }
+      // Prune any preserved no-op revert entries (beforeText === afterText) before
+      // constructing HTTP requests so we never POST an identity patch.
+      for (const [key, patch] of Array.from(pendingRef.current.entries())) {
+        if (patch.beforeText === patch.afterText) {
+          pendingRef.current.delete(key);
+          pendingWsHistoryRef.current.delete(key);
+          if (patch.leafId) {
+            const hasOther = Array.from(pendingRef.current.values()).some(
+              (entry) => entry.leafId === patch.leafId,
+            );
+            if (!hasOther) {
+              pendingLeafSeqRef.current.delete(patch.leafId);
+            }
+          }
+        }
+      }
       if (pendingRef.current.size === 0) {
         if (
           overrideExpectedVersion !== undefined &&
@@ -838,6 +934,10 @@ export function useInlineEdit({
         }
 
         if (msg.type === "patch") {
+          // Never clobber a conflicted editor's local DOM with patches from a newer version.
+          if (errorRef.current?.kind === "conflict") {
+            return;
+          }
           // Update cached live leaves keyed by canonical locator so an iframe
           // reload/resync keeps remote edits without duplicating mismatched leafIds.
           const incomingRoomKey = inlineEditRoomLeafKey(
@@ -878,11 +978,20 @@ export function useInlineEdit({
           setSessionVersion(nextSessionVer);
           if (!msg.hasMoreDirty) {
             liveLeavesRef.current = [];
+          } else if (msg.persistedLeaves) {
+            const persistedMap = msg.persistedLeaves;
+            liveLeavesRef.current = liveLeavesRef.current.filter((l) => {
+              const rk = inlineEditRoomLeafKey(l.locator, l.leafId);
+              return (
+                !Object.hasOwn(persistedMap, rk) || l.text !== persistedMap[rk]
+              );
+            });
           }
 
           // Clear/rebase ONLY pending patches whose clientSeq was actually
-          // persisted in this batch; preserve newer or rate-limited unpersisted
-          // edits in pendingRef so HTTP fallback never silently drops them.
+          // persisted in this batch; preserve newer, reverted-in-flight, or
+          // rate-limited unpersisted edits in pendingRef and rebase `beforeText`
+          // onto the ACTUAL persisted leaf text from `msg.persistedLeaves`.
           const selfKey = selfEditorKeyRef.current;
           const myAcked = selfKey ? msg.ackedSeqs?.[selfKey] : undefined;
           if (myAcked && myAcked.length > 0) {
@@ -907,21 +1016,56 @@ export function useInlineEdit({
                 pendingWsHistoryRef.current.delete(key);
                 continue;
               }
-              if (cur.afterText === ackedItem.afterText) {
+              const roomKey = inlineEditRoomLeafKey(cur.locator, cur.leafId);
+              const persistedText =
+                msg.persistedLeaves &&
+                Object.hasOwn(msg.persistedLeaves, roomKey)
+                  ? (msg.persistedLeaves[roomKey] as string)
+                  : ackedItem.afterText;
+              if (
+                remainingHistory.length === 0 &&
+                cur.afterText === ackedItem.afterText
+              ) {
                 pendingRef.current.delete(key);
                 pendingWsHistoryRef.current.delete(key);
                 if (cur.leafId) {
-                  pendingLeafSeqRef.current.delete(cur.leafId);
+                  const hasOther = Array.from(pendingRef.current.values()).some(
+                    (entry) => entry.leafId === cur.leafId,
+                  );
+                  if (!hasOther) {
+                    pendingLeafSeqRef.current.delete(cur.leafId);
+                  }
                 }
               } else {
                 pendingRef.current.set(key, {
                   ...cur,
-                  beforeText: ackedItem.afterText,
+                  beforeText: persistedText,
                 });
                 if (remainingHistory.length > 0) {
                   pendingWsHistoryRef.current.set(key, remainingHistory);
                 } else {
                   pendingWsHistoryRef.current.delete(key);
+                }
+              }
+            }
+          }
+
+          // Also rebase the head pending entry for any leaf persisted by another
+          // editor in this batch so HTTP fallback always carries the actual
+          // persisted `beforeText` for `msg.version`.
+          if (msg.persistedLeaves) {
+            const rebasedRoomKeys = new Set<string>();
+            for (const [key, cur] of Array.from(pendingRef.current.entries())) {
+              const roomKey = inlineEditRoomLeafKey(cur.locator, cur.leafId);
+              if (rebasedRoomKeys.has(roomKey)) continue;
+              rebasedRoomKeys.add(roomKey);
+              if (Object.hasOwn(msg.persistedLeaves, roomKey)) {
+                const persistedText = msg.persistedLeaves[roomKey] as string;
+                if (cur.beforeText !== persistedText) {
+                  pendingRef.current.set(key, {
+                    ...cur,
+                    beforeText: persistedText,
+                  });
                 }
               }
             }
@@ -948,6 +1092,23 @@ export function useInlineEdit({
             appliedPatches: 1,
             url: "",
           });
+          return;
+        }
+
+        if (msg.type === "reset") {
+          liveLeavesRef.current = [];
+          if (msg.baseVersion > expectedVersionRef.current) {
+            clearTimeout(debounceTimerRef.current);
+            debounceTimerRef.current = undefined;
+            setErrorSync(
+              {
+                kind: "conflict",
+                currentVersion: msg.baseVersion,
+                message: `Version v${msg.baseVersion} was published while you were editing. Your local edits are safe.`,
+              },
+              "conflict",
+            );
+          }
           return;
         }
 
@@ -1079,7 +1240,13 @@ export function useInlineEdit({
         [];
       let clearedCancelledError = false;
       for (const p of patches) {
-        const key = coalesceSingleInlinePatch(pendingRef.current, p);
+        const existingTailKey = findExistingTailKey(pendingRef.current, p);
+        const hasUnackedWs =
+          existingTailKey !== undefined &&
+          pendingWsHistoryRef.current.has(existingTailKey);
+        const key = coalesceSingleInlinePatch(pendingRef.current, p, {
+          preserveNoOp: hasUnackedWs,
+        });
         keyedPatches.push({ key, patch: p });
         if (!pendingRef.current.has(key)) {
           pendingWsHistoryRef.current.delete(key);
@@ -1088,11 +1255,16 @@ export function useInlineEdit({
         if (pendingRef.current.has(key)) {
           pendingLeafSeqRef.current.set(p.leafId, patchSeq);
         } else {
-          pendingLeafSeqRef.current.delete(p.leafId);
-          const leafErr = frameLeafErrorsRef.current.get(p.leafId);
-          if (leafErr && leafErr.seq < patchSeq) {
-            frameLeafErrorsRef.current.delete(p.leafId);
-            clearedCancelledError = true;
+          const hasOther = Array.from(pendingRef.current.values()).some(
+            (entry) => entry.leafId === p.leafId,
+          );
+          if (!hasOther) {
+            pendingLeafSeqRef.current.delete(p.leafId);
+            const leafErr = frameLeafErrorsRef.current.get(p.leafId);
+            if (leafErr && leafErr.seq < patchSeq) {
+              frameLeafErrorsRef.current.delete(p.leafId);
+              clearedCancelledError = true;
+            }
           }
         }
       }
@@ -1325,6 +1497,23 @@ export function useInlineEdit({
       wsFlushWaitersRef.current.set(reqId, finish);
     });
     if (res.ok) {
+      // Server confirmed all in-flight and queued flushes completed with zero
+      // dirty leaves remaining: safe to clear any locally-preserved no-op
+      // reverts (A -> B -> A cancelled on the room before any flush ran).
+      for (const [key, patch] of Array.from(pendingRef.current.entries())) {
+        if (patch.beforeText === patch.afterText) {
+          pendingRef.current.delete(key);
+          pendingWsHistoryRef.current.delete(key);
+          if (patch.leafId) {
+            const hasOther = Array.from(pendingRef.current.values()).some(
+              (entry) => entry.leafId === patch.leafId,
+            );
+            if (!hasOther) {
+              pendingLeafSeqRef.current.delete(patch.leafId);
+            }
+          }
+        }
+      }
       return true;
     }
     return false;

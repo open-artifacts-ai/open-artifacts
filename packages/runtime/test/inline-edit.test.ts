@@ -996,4 +996,92 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     });
     expect(h1.textContent).toBe("Heading One");
   });
+
+  it("matches Markdown table_cell remote refills by stable row/column leafId even when occurrence changes (Codex v2 #2)", async () => {
+    document.body.innerHTML = `
+      <article class="oa-doc">
+        <table>
+          <tbody>
+            <tr>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+              <td data-oa-md-line="5" data-oa-md-kind="table_cell">Alpha</td>
+            </tr>
+          </tbody>
+        </table>
+      </article>
+    `;
+    await bootRuntime("markdown");
+    await sendShell({ type: "inlineEdit.mode", active: true });
+
+    const cells = Array.from(
+      document.querySelectorAll('td[data-oa-md-line="5"]'),
+    ) as HTMLElement[];
+    const [col0, col1] = cells as [HTMLElement, HTMLElement];
+
+    // Focus col 0 and col 1 to verify stable occurrence-independent column leafIds.
+    col0.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    await flushMicrotasks();
+    col1.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await flushMicrotasks();
+
+    const focusLeafIds = inlineMsgs()
+      .filter(
+        (m): m is Extract<ArtifactToShell, { type: "inlineEdit.focus" }> =>
+          m.type === "inlineEdit.focus" && m.leafId !== null,
+      )
+      .map((m) => m.leafId);
+    expect(focusLeafIds).toEqual([
+      "markdown_block:5:table_cell:c0",
+      "markdown_block:5:table_cell:c1",
+    ]);
+
+    // Peer empties col 1 ("Alpha" -> "", occurrence: 1) then refills it
+    // ("" -> "Gamma", occurrence omitted -> 0, which matches col 0's locatorKey!).
+    // Runtime MUST update col 1 via its stable row/column leafId and leave col 0 untouched!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+        occurrence: 1,
+      },
+      afterText: "",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("");
+
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c1",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Gamma",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+
+    // A non-existent column leafId on the same row MUST NOT fall back to mutating col 0!
+    await sendShell({
+      type: "inlineEdit.remotePatch",
+      leafId: "markdown_block:5:table_cell:c9",
+      locator: {
+        kind: "markdown_block",
+        line: 5,
+        blockKind: "table_cell",
+      },
+      afterText: "Should Not Clobber Col 0",
+      editorKey: "ed-peer",
+    });
+    expect(col0.textContent).toBe("Alpha");
+    expect(col1.textContent).toBe("Gamma");
+  });
 });

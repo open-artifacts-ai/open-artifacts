@@ -473,16 +473,27 @@ interface LeafState {
   singleLine: boolean;
 }
 
-function tableCellColumnIndex(el: Element): number | null {
-  const row = el.parentElement;
-  if (row?.localName.toLowerCase() !== "tr") return null;
+function tableCellCoordinates(
+  el: Element,
+): { row: number; col: number } | null {
+  const rowEl = el.parentElement;
+  if (rowEl?.localName.toLowerCase() !== "tr") return null;
   let col = 0;
-  for (let sib = row.firstElementChild; sib; sib = sib.nextElementSibling) {
-    if (sib === el) return col;
+  let foundCol = false;
+  for (let sib = rowEl.firstElementChild; sib; sib = sib.nextElementSibling) {
+    if (sib === el) {
+      foundCol = true;
+      break;
+    }
     const tag = sib.localName.toLowerCase();
     if (tag === "td" || tag === "th") col++;
   }
-  return null;
+  if (!foundCol) return null;
+  const table = rowEl.closest("table");
+  if (!table) return { row: 0, col };
+  const rows: Element[] = Array.from(table.querySelectorAll("tr"));
+  const row = rows.indexOf(rowEl);
+  return { row: row >= 0 ? row : 0, col };
 }
 
 function canonicalLeafId(
@@ -493,9 +504,12 @@ function canonicalLeafId(
 ): string {
   let id = baseKey;
   if (locator.kind === "markdown_block" && locator.blockKind === "table_cell") {
-    const col = tableCellColumnIndex(el);
-    if (col !== null) {
-      id = `${baseKey}:c${col}`;
+    const coords = tableCellCoordinates(el);
+    if (coords !== null) {
+      id =
+        locator.line !== undefined
+          ? `markdown_block:${locator.line}:table_cell:c${coords.col}`
+          : `markdown_block::table_cell:r${coords.row}:c${coords.col}`;
     }
   }
   if (seen.has(id)) {
@@ -715,17 +729,10 @@ export function createInlineEdit(
     locator?: InlineEditLocator | null,
   ): LeafState | undefined => {
     if (locator) {
-      const targetKey = inlineEditLocatorKey(locator);
-      const candidates = leavesByLocatorKey.get(targetKey);
-      if (candidates && candidates.length === 1) {
-        return candidates[0];
-      }
-      if (candidates && candidates.length > 1) {
-        return candidates.find((state) => state.leafId === leafId);
-      }
-      // For dynamically-disambiguated empty Markdown table-cell refills whose
-      // patch locator carries a transient occurrence index, allow matching by
-      // canonical leafId ONLY within the same table row & blockKind.
+      // Markdown table_cell occurrence depends on cell text and can change when
+      // refilling an empty cell. Prefer exact row/column leafId identity within
+      // the same row before falling back to locator-key matching so refilling an
+      // empty cell never targets a sibling cell.
       if (
         locator.kind === "markdown_block" &&
         locator.blockKind === "table_cell"
@@ -739,6 +746,24 @@ export function createInlineEdit(
         ) {
           return byId;
         }
+        // Only fall back to locator-key matching for non-canonical caller IDs;
+        // never remap a canonical column-specific leafId onto a sibling cell.
+        if (!leafId.startsWith("markdown_block:")) {
+          const targetKey = inlineEditLocatorKey(locator);
+          const candidates = leavesByLocatorKey.get(targetKey);
+          if (candidates && candidates.length === 1) {
+            return candidates[0];
+          }
+        }
+        return undefined;
+      }
+      const targetKey = inlineEditLocatorKey(locator);
+      const candidates = leavesByLocatorKey.get(targetKey);
+      if (candidates && candidates.length === 1) {
+        return candidates[0];
+      }
+      if (candidates && candidates.length > 1) {
+        return candidates.find((state) => state.leafId === leafId);
       }
       return undefined;
     }

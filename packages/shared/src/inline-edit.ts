@@ -197,18 +197,28 @@ export function inlineEditLocatorKey(locator: InlineEditLocator): string {
  * Uses `inlineEditLocatorKey(locator)` directly for unambiguous locators (`oa_id`,
  * `element_path`, and line-addressed non-table-cell `markdown_block`) so two editors
  * never collide or duplicate even with different iframe-local `leafId`s.
- * For `table_cell` or line-less `markdown_block` (where distinct cells on one row can
- * share the same locator when their text differs), appends the deterministic `leafId`
- * when provided so sibling cells never overwrite one another.
+ * For `table_cell` with a `leafId`, keys by stable row (`line`) + `leafId` WITHOUT
+ * mutable `occurrence` so refilling an empty cell never creates two keys for the same
+ * cell when its occurrence index shifts.
+ * For line-less `markdown_block` with a `leafId`, appends `leafId` so distinct blocks
+ * without line numbers never collide.
  */
 export function inlineEditRoomLeafKey(
   locator: InlineEditLocator,
   leafId?: string,
 ): string {
+  if (
+    locator.kind === "markdown_block" &&
+    locator.blockKind === "table_cell" &&
+    leafId &&
+    leafId.length > 0
+  ) {
+    return `markdown_block:${locator.line ?? ""}:table_cell:${leafId}`;
+  }
   const base = inlineEditLocatorKey(locator);
   if (
     locator.kind === "markdown_block" &&
-    (locator.blockKind === "table_cell" || locator.line === undefined) &&
+    locator.line === undefined &&
     leafId &&
     leafId.length > 0
   ) {
@@ -452,8 +462,23 @@ export const InlineEditServerMessageSchema = z.discriminatedUnion("type", [
         z.array(z.number().int().min(0).max(1_000_000_000)),
       )
       .optional(),
+    /** Last persisted text per canonical room leaf key (`inlineEditRoomLeafKey`) in this batch. */
+    persistedLeaves: z
+      .record(
+        z
+          .string()
+          .min(1)
+          .max(INLINE_EDIT_LIMITS.maxPathChars + 256),
+        patchTextSchema,
+      )
+      .optional(),
     /** True when additional dirty leaves remain queued in the room after this chunk saved. */
     hasMoreDirty: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("reset"),
+    baseVersion: z.number().int().min(1),
+    editSessionId: InlineEditSessionIdSchema,
   }),
   z.strictObject({
     type: z.literal("conflict"),
