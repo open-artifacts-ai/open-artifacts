@@ -129,6 +129,73 @@ function validateLanguage(language: unknown): void {
   }
 }
 
+const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const AUTHOR_ID_RE = /^[\x21-\x7e]{1,128}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** Valid suggestionId for suggestionInsert / suggestionDelete marks (#4142). */
+export function isAllowedSuggestionId(value: unknown): value is string {
+  return typeof value === "string" && SUGGESTION_ID_RE.test(value);
+}
+
+/** Valid authorId for suggestion marks (#4142). */
+export function isAllowedAuthorId(value: unknown): value is string {
+  return typeof value === "string" && AUTHOR_ID_RE.test(value);
+}
+
+/** Valid authorName for suggestion marks (#4142). */
+export function isAllowedAuthorName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 120 &&
+    !CONTROL_CHARS_RE.test(value)
+  );
+}
+
+/** Valid authorKind for suggestion marks (#4142). */
+export function isAllowedAuthorKind(value: unknown): value is "user" | "agent" {
+  return value === "user" || value === "agent";
+}
+
+/** Valid createdAt ISO timestamp string for suggestion marks (#4142). */
+export function isAllowedCreatedAt(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 40 &&
+    !CONTROL_CHARS_RE.test(value)
+  );
+}
+
+function validateSuggestionId(value: unknown): void {
+  if (!isAllowedSuggestionId(value))
+    throw new RangeError("Invalid suggestionId");
+}
+
+function validateAuthorId(value: unknown): void {
+  if (!isAllowedAuthorId(value)) throw new RangeError("Invalid authorId");
+}
+
+function validateAuthorName(value: unknown): void {
+  if (!isAllowedAuthorName(value)) throw new RangeError("Invalid authorName");
+}
+
+function validateAuthorKind(value: unknown): void {
+  if (!isAllowedAuthorKind(value)) throw new RangeError("Invalid authorKind");
+}
+
+function validateCreatedAt(value: unknown): void {
+  if (!isAllowedCreatedAt(value)) throw new RangeError("Invalid createdAt");
+}
+
+const suggestionMarkAttrs = {
+  suggestionId: { validate: validateSuggestionId },
+  authorId: { validate: validateAuthorId },
+  authorName: { default: "", validate: validateAuthorName },
+  authorKind: { default: "user", validate: validateAuthorKind },
+  createdAt: { default: "", validate: validateCreatedAt },
+};
+
 const marks: Record<string, MarkSpec> = {
   link: {
     attrs: {
@@ -141,6 +208,16 @@ const marks: Record<string, MarkSpec> = {
   italic: {},
   strike: {},
   code: { excludes: "code" },
+  suggestionInsert: {
+    attrs: suggestionMarkAttrs,
+    inclusive: false,
+    excludes: "suggestionInsert suggestionDelete",
+  },
+  suggestionDelete: {
+    attrs: suggestionMarkAttrs,
+    inclusive: false,
+    excludes: "suggestionDelete suggestionInsert",
+  },
 };
 
 export const docSchema = new Schema({ nodes, marks });

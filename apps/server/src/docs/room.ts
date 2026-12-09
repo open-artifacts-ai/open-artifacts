@@ -23,6 +23,8 @@ import {
   docFromJSON,
   docToYXmlFragment,
   markdownToDoc,
+  validateCommenterDocChange,
+  yXmlFragmentToDoc,
 } from "@oa/doc-schema";
 import {
   accessChangedCloseReason,
@@ -52,7 +54,7 @@ import {
   writeDocVersion,
 } from "./versions.js";
 
-/** Trusted headers from the route: the socket's role ("edit" | "read"). */
+/** Trusted headers from the route: the socket's role ("edit" | "suggest" | "read"). */
 export const DOC_ROLE_HEADER = "X-OA-Doc-Role";
 /** Trusted header from the route: the artifact's current version (hello frame). */
 export const DOC_VERSION_HEADER = "X-OA-Doc-Version";
@@ -146,12 +148,16 @@ const RATE_LIMITED_FRAME =
   '{"type":"error","code":"rate_limited","message":"Too many reconnects. Try again shortly."}';
 const BAD_UPDATE_FRAME =
   '{"type":"error","code":"bad_update","message":"That update could not be read."}';
+export const FORBIDDEN_EDIT_FRAME =
+  '{"type":"error","code":"forbidden_edit","message":"Commenters can only make tracked suggestions."}';
 
-export type DocRole = "edit" | "read";
+export type DocRole = "edit" | "suggest" | "read";
 
 interface Attachment {
   /** May write (set once at accept from the trusted route header). */
   write: boolean;
+  /** Granted room role (absent on pre-#4142 hibernated sockets -> write ? edit : read). */
+  role?: DocRole;
   actor: string;
   /** Display name of an agent socket (trusted header, optional). */
   name?: string;
@@ -347,7 +353,7 @@ export class DocRoom extends DurableObject<Env> {
     if (actor === null || !ACTOR_RE.test(actor))
       return new Response("Missing actor", { status: 400 });
     const role = req.headers.get(DOC_ROLE_HEADER);
-    if (role !== "edit" && role !== "read")
+    if (role !== "edit" && role !== "suggest" && role !== "read")
       return new Response("Invalid role", { status: 400 });
     const rawAt = req.headers.get(AUTHZ_AT_HEADER);
     const authzAt = Number(rawAt ?? Number.NaN);
@@ -357,11 +363,13 @@ export class DocRoom extends DurableObject<Env> {
 
     const anon = actor.startsWith("ip:");
     const version = Number(req.headers.get(DOC_VERSION_HEADER));
-    // A full room (MAX_EDIT_SOCKETS) joins read-only; a viewer reads by access.
-    const full =
-      role === "edit" &&
-      this.ctx.getWebSockets("role:edit").length >= MAX_EDIT_SOCKETS;
-    const granted: DocRole = role === "edit" && !full ? "edit" : "read";
+    // A full room (MAX_EDIT_SOCKETS writers) joins read-only; a viewer reads by access.
+    const wantsWrite = role === "edit" || role === "suggest";
+    const activeWriters =
+      this.ctx.getWebSockets("role:edit").length +
+      this.ctx.getWebSockets("role:suggest").length;
+    const full = wantsWrite && activeWriters >= MAX_EDIT_SOCKETS;
+    const granted: DocRole = wantsWrite && !full ? role : "read";
     const reason = full ? "room_full" : role === "read" ? "access" : undefined;
     if (
       granted === "read" &&
@@ -392,7 +400,8 @@ export class DocRoom extends DurableObject<Env> {
     const rawName = req.headers.get(DOC_NAME_HEADER);
     const t = this.now();
     server.serializeAttachment({
-      write: granted === "edit",
+      write: granted !== "read",
+      role: granted,
       actor,
       ...(rawName ? { name: rawName.slice(0, 80) } : {}),
       t,
@@ -750,6 +759,23 @@ export class DocRoom extends DurableObject<Env> {
       return;
     }
     const fresh = this.checkClients(ws, att, update, structs);
+    // Server-side Commenter ACL enforcement (#4142): a "suggest" socket may
+    // ONLY add/edit/withdraw its own suggestionInsert / suggestionDelete marks
+    // and may never mutate committed prose, formatting, block structure, other
+    // roots, or another author's marks.
+    const effectiveRole: DocRole = att.role ?? (att.write ? "edit" : "read");
+    if (effectiveRole === "suggest") {
+      const check = this.validateSuggestUpdate(att, update);
+      if (!check.ok) {
+        try {
+          ws.send(FORBIDDEN_EDIT_FRAME);
+          ws.close(1007, "forbidden_edit");
+        } catch {
+          // closing
+        }
+        return;
+      }
+    }
     // Advance a client's clock only across structs that continue what we
     // hold: a gap or a Skip struct (a merged update with a hole) must not
     // claim the clocks in between, or the real author's missing edits would
@@ -1289,12 +1315,78 @@ export class DocRoom extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Validates that a Commenter ("suggest" role) Yjs update ONLY modifies the
+   * caller's own `suggestionInsert`/`suggestionDelete` marks in the `default`
+   * fragment and never alters committed prose, structure, or other marks.
+   */
+  private validateSuggestUpdate(
+    att: Attachment,
+    update: Uint8Array,
+  ): { ok: true } | { ok: false; reason: string } {
+    let expectedAuthorId: string;
+    let expectedAuthorKind: "user" | "agent";
+    if (att.actor.startsWith("u:")) {
+      expectedAuthorId = att.actor.slice(2);
+      expectedAuthorKind = "user";
+    } else if (att.actor.startsWith("agent:")) {
+      expectedAuthorId = att.actor;
+      expectedAuthorKind = "agent";
+    } else {
+      return { ok: false, reason: "anonymous_cannot_suggest" };
+    }
+    const doc = this.loadDoc();
+    try {
+      const fragment = docFragment(doc);
+      const beforeKeys = new Set(doc.share.keys());
+      const beforePM = yXmlFragmentToDoc(fragment);
+      let touchedOtherRoot = false;
+      const onAfter = (tr: Y.Transaction) => {
+        for (const parent of tr.changedParentTypes.keys()) {
+          // Walk up to top-level shared type.
+          let top = parent;
+          while (top._item && top._item.parent instanceof Y.AbstractType) {
+            top = top._item.parent;
+          }
+          if ((top as unknown) !== (fragment as unknown))
+            touchedOtherRoot = true;
+        }
+      };
+      doc.on("afterTransaction", onAfter);
+      try {
+        Y.applyUpdate(doc, update);
+      } finally {
+        doc.off("afterTransaction", onAfter);
+      }
+      if (touchedOtherRoot) {
+        return { ok: false, reason: "other_root_modified" };
+      }
+      for (const k of doc.share.keys()) {
+        if (!beforeKeys.has(k) && k !== "default") {
+          return { ok: false, reason: "new_root_created" };
+        }
+      }
+      const afterPM = yXmlFragmentToDoc(fragment);
+      return validateCommenterDocChange(
+        beforePM,
+        afterPM,
+        expectedAuthorId,
+        expectedAuthorKind,
+      );
+    } catch {
+      return { ok: false, reason: "unreadable_update" };
+    } finally {
+      doc.destroy();
+    }
+  }
+
   /** The last editor socket closed with unsaved edits: save now. */
   private async lastEditorLeft(ws: WebSocket) {
     if (!this.vs.dirty) return;
-    const others = this.ctx
-      .getWebSockets("role:edit")
-      .some((s) => s !== ws && s.readyState === WebSocket.OPEN);
+    const others = [
+      ...this.ctx.getWebSockets("role:edit"),
+      ...this.ctx.getWebSockets("role:suggest"),
+    ].some((s) => s !== ws && s.readyState === WebSocket.OPEN);
     if (others) return;
     try {
       await this.save({ name: null, by: null, frame: "saved" });

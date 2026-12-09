@@ -1,0 +1,599 @@
+// #4142 Slice 1: Server-side Commenter ACL enforcement in DocRoom & R.doc,
+// behind Quonfig flag `docs.suggesting_and_ask_bar`.
+import { env } from "cloudflare:workers";
+import {
+  docFragment,
+  docSchema,
+  docToMarkdown,
+  docToYXmlFragment,
+  extractSuggestions,
+  SUGGESTION_DELETE_MARK,
+  SUGGESTION_INSERT_MARK,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
+import { DOCS_SUGGESTING_FLAG, type Member, newId, R } from "@oa/shared";
+import * as encoding from "lib0/encoding";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { createApp } from "../../src/app.js";
+import { DOC_SWITCH } from "../../src/services/doc-switch.js";
+import { putShare } from "../../src/services/shares.js";
+import { getUser } from "../../src/services/users.js";
+import { api, login } from "../helpers.js";
+
+const app = createApp();
+const tag = newId().slice(0, 6).toLowerCase();
+
+type U = { cookie: string; userId: string; member: Member; email: string };
+let owner: U;
+let editor: U;
+let commenter: U;
+let viewer: U;
+let guestCommenter: U;
+let guestViewer: U;
+
+const savedPlan = (env as { PLAN?: string }).PLAN;
+const savedFlagOverrides = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
+DOC_SWITCH.creation = true;
+
+async function mk(prefix: string, role: Member["role"]): Promise<U> {
+  const email = `${prefix}-${tag}@x.com`;
+  const l = await login(email, role);
+  const m = await getUser(env, l.userId);
+  if (!m) throw new Error("no user");
+  return { ...l, member: m, email };
+}
+
+beforeAll(async () => {
+  (env as { PLAN?: string }).PLAN = "paid";
+  owner = await mk("sug-owner", "member");
+  editor = await mk("sug-editor", "member");
+  commenter = await mk("sug-commenter", "member");
+  viewer = await mk("sug-viewer", "member");
+  guestCommenter = await mk("sug-gcomm", "guest");
+  guestViewer = await mk("sug-gview", "guest");
+});
+
+afterAll(() => {
+  (env as { PLAN?: string }).PLAN = savedPlan;
+  (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = savedFlagOverrides;
+  DOC_SWITCH.creation = false;
+});
+
+async function mkDoc(
+  opts: {
+    visibility?: "private" | "team" | "public";
+    comments?: boolean;
+    content?: string;
+  } = {},
+) {
+  const r = await api(app, R.artifacts, owner.cookie, {
+    method: "POST",
+    body: {
+      title: "Launch Plan",
+      format: "doc",
+      content: opts.content ?? "Hello world today.\n",
+      visibility: opts.visibility ?? "private",
+      ...(opts.comments === false ? { comments: false } : {}),
+    },
+  });
+  expect(r.status).toBe(201);
+  const id = ((await r.json()) as { id: string }).id;
+  await putShare(env, owner.member, id, {
+    email: editor.email,
+    role: "editor",
+  });
+  await putShare(env, owner.member, id, {
+    email: commenter.email,
+    role: "commenter",
+  });
+  await putShare(env, owner.member, id, {
+    email: viewer.email,
+    role: "viewer",
+  });
+  await putShare(env, owner.member, id, {
+    email: guestCommenter.email,
+    role: "commenter",
+  });
+  await putShare(env, owner.member, id, {
+    email: guestViewer.email,
+    role: "viewer",
+  });
+  return id;
+}
+
+type Hello = {
+  type: string;
+  role: string;
+  reason?: string;
+  bytes: number;
+  cap: number;
+  version: number;
+};
+
+type Sock = {
+  ws: WebSocket;
+  hello: Promise<Hello>;
+  textFrames: string[];
+  binaryFrames: Uint8Array[];
+  closed: Promise<{ code: number; reason: string }>;
+};
+
+function wrap(ws: WebSocket): Sock {
+  const textFrames: string[] = [];
+  const binaryFrames: Uint8Array[] = [];
+  let resolveHello: (h: Hello) => void = () => {};
+  const hello = new Promise<Hello>((r) => {
+    resolveHello = r;
+  });
+  ws.addEventListener("message", (e) => {
+    if (typeof e.data === "string") {
+      textFrames.push(e.data);
+      if (textFrames.length === 1) resolveHello(JSON.parse(e.data) as Hello);
+    } else if (e.data instanceof ArrayBuffer) {
+      binaryFrames.push(new Uint8Array(e.data));
+    }
+  });
+  const closed = new Promise<{ code: number; reason: string }>((res) =>
+    ws.addEventListener("close", (e) => {
+      const ev = e as CloseEvent;
+      res({ code: ev.code, reason: ev.reason });
+    }),
+  );
+  ws.accept();
+  return { ws, hello, textFrames, binaryFrames, closed };
+}
+
+let ipSeq = 0;
+const ip = () => `198.51.101.${(++ipSeq % 250) + 1}`;
+
+function roomOf(id: string) {
+  if (!env.DOC_ROOM) throw new Error("no DOC_ROOM binding");
+  return env.DOC_ROOM.get(env.DOC_ROOM.idFromName(id));
+}
+
+async function openSock(
+  id: string,
+  auth: string | null,
+  headers: Record<string, string> = {},
+): Promise<Sock> {
+  const r = await api(app, R.doc(id), auth, {
+    headers: { upgrade: "websocket", "cf-connecting-ip": ip(), ...headers },
+  });
+  if (!r.webSocket) throw new Error(`expected websocket, got ${r.status}`);
+  return wrap(r.webSocket);
+}
+
+function syncUpdateFrame(update: Uint8Array, sub = 2): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 0); // MSG_SYNC
+  encoding.writeVarUint(enc, sub); // SYNC_UPDATE=2 or SYNC_STEP2=1
+  encoding.writeVarUint8Array(enc, update);
+  return encoding.toUint8Array(enc);
+}
+
+function syncStep1Frame(ydoc: Y.Doc): Uint8Array {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, 0);
+  encoding.writeVarUint(enc, 0);
+  encoding.writeVarUint8Array(enc, Y.encodeStateVector(ydoc));
+  return encoding.toUint8Array(enc);
+}
+
+async function syncClientDoc(sock: Sock): Promise<Y.Doc> {
+  const ydoc = new Y.Doc();
+  sock.ws.send(syncStep1Frame(ydoc));
+  await vi.waitFor(() =>
+    expect(sock.binaryFrames.length).toBeGreaterThanOrEqual(2),
+  );
+  for (const frame of sock.binaryFrames) {
+    // Frame 0 is server's SYNC_STEP1; subsequent frames are SYNC_UPDATE / SYNC_STEP2
+    if (frame[0] === 0 && (frame[1] === 1 || frame[1] === 2)) {
+      // Decode varUint8Array payload from lib0
+      const lenOff = 2;
+      let len = 0;
+      let shift = 0;
+      let i = lenOff;
+      while (i < frame.length) {
+        const b = frame[i++] as number;
+        len |= (b & 0x7f) << shift;
+        if ((b & 0x80) === 0) break;
+        shift += 7;
+      }
+      const payload = frame.slice(i, i + len);
+      if (payload.byteLength > 0) Y.applyUpdate(ydoc, payload);
+    }
+  }
+  return ydoc;
+}
+
+describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
+  it("fails closed when docs.suggesting_and_ask_bar is OFF (Commenter stays read-only)", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = undefined;
+    const id = await mkDoc();
+    const s = await openSock(id, commenter.cookie);
+    const h = await s.hello;
+    expect(h.role).toBe("read");
+    expect(h.reason).toBe("access");
+    s.ws.close();
+  });
+
+  it("grants edit / suggest / read roles accurately when flag is ON", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc();
+
+    const sOwner = await openSock(id, owner.cookie);
+    expect((await sOwner.hello).role).toBe("edit");
+    sOwner.ws.close();
+
+    const sEditor = await openSock(id, editor.cookie);
+    expect((await sEditor.hello).role).toBe("edit");
+    sEditor.ws.close();
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    sCommenter.ws.close();
+
+    const sGuestCommenter = await openSock(id, guestCommenter.cookie);
+    expect((await sGuestCommenter.hello).role).toBe("suggest");
+    sGuestCommenter.ws.close();
+
+    const sViewer = await openSock(id, viewer.cookie);
+    expect((await sViewer.hello).role).toBe("read");
+    sViewer.ws.close();
+
+    const sGuestViewer = await openSock(id, guestViewer.cookie);
+    expect((await sGuestViewer.hello).role).toBe("read");
+    sGuestViewer.ws.close();
+
+    // Anonymous and embed callers are always read-only even on public docs.
+    const pub = await mkDoc({ visibility: "public" });
+    const sAnon = await openSock(pub, null);
+    expect((await sAnon.hello).role).toBe("read");
+    sAnon.ws.close();
+
+    const sEmbed = await openSock(pub, commenter.cookie, { "x-oa-embed": "1" });
+    expect((await sEmbed.hello).role).toBe("read");
+    sEmbed.ws.close();
+
+    // Comments disabled on doc: Commenter falls back to read.
+    const noComments = await mkDoc({ comments: false });
+    const sNoComm = await openSock(noComments, commenter.cookie);
+    expect((await sNoComm.hello).role).toBe("read");
+    sNoComm.ws.close();
+  });
+
+  it("allows a Commenter to create and withdraw their own tracked suggestion", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Hello world.\n" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    const ydoc = await syncClientDoc(sCommenter);
+
+    // Build a legitimate Replace suggestion owned by commenter.userId.
+    const before = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const frag = docFragment(ydoc);
+      const para = frag.get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      const attrs = {
+        suggestionId: "sug-c1",
+        authorId: commenter.userId,
+        authorName: "Commenter",
+        authorKind: "user",
+        createdAt: "2026-12-09T04:00:00.000Z",
+      };
+      // Mark "Hello" as suggestionDelete, insert "Goodbye" as suggestionInsert.
+      ytext.format(0, 5, { [SUGGESTION_DELETE_MARK]: attrs });
+      ytext.insert(5, "Goodbye", { [SUGGESTION_INSERT_MARK]: attrs });
+    });
+    const update = Y.encodeStateAsUpdate(ydoc, before);
+    sCommenter.ws.send(syncUpdateFrame(update));
+
+    // Verify stored doc on server has the suggestion.
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    const ownerDoc = await syncClientDoc(sOwner);
+    const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(ownerDoc)));
+    expect(sugs).toHaveLength(1);
+    expect(sugs[0]).toMatchObject({
+      suggestionId: "sug-c1",
+      authorId: commenter.userId,
+      kind: "replace",
+      deletedText: "Hello",
+      insertedText: "Goodbye",
+    });
+
+    // Now Commenter withdraws their own suggestion (unwraps delete, removes insert).
+    const beforeWithdraw = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const frag = docFragment(ydoc);
+      const para = frag.get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 5, { [SUGGESTION_DELETE_MARK]: null });
+      ytext.delete(5, 7);
+    });
+    sCommenter.ws.send(
+      syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, beforeWithdraw)),
+    );
+
+    // Verify room reflects withdrawal cleanly.
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    const checkDoc = await syncClientDoc(sCheck);
+    expect(
+      extractSuggestions(yXmlFragmentToDoc(docFragment(checkDoc))),
+    ).toEqual([]);
+    expect(docToMarkdown(yXmlFragmentToDoc(docFragment(checkDoc)))).toBe(
+      "Hello world.\n",
+    );
+
+    sCommenter.ws.close();
+    sOwner.ws.close();
+    sCheck.ws.close();
+  });
+
+  it("rejects forged direct edit (unmarked text) from a Commenter socket", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Committed prose.\n" });
+    const sCommenter = await openSock(id, commenter.cookie);
+    expect((await sCommenter.hello).role).toBe("suggest");
+    const ydoc = await syncClientDoc(sCommenter);
+
+    const before = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const para = docFragment(ydoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "FORGED ");
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, before)));
+
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(
+      sCommenter.textFrames.some((f) => f.includes('"code":"forbidden_edit"')),
+    ).toBe(true);
+
+    // Committed doc on server must remain untouched.
+    expect(await roomOf(id).markdown()).toBe("Committed prose.\n");
+  });
+
+  it("rejects forged direct edit sent via SYNC_STEP2 from a Commenter socket", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Committed prose.\n" });
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const ydoc = await syncClientDoc(sCommenter);
+
+    const before = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const para = docFragment(ydoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.delete(0, 9);
+    });
+    // Send as SYNC_STEP2 (sub=1) instead of SYNC_UPDATE (sub=2).
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc, before), 1));
+
+    const closed = await sCommenter.closed;
+    expect(closed.code).toBe(1007);
+    expect(await roomOf(id).markdown()).toBe("Committed prose.\n");
+  });
+
+  it("rejects authorId spoofing and authorKind spoofing from a Commenter socket", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Committed prose.\n" });
+
+    // Spoof owner's userId.
+    const s1 = await openSock(id, commenter.cookie);
+    await s1.hello;
+    const ydoc1 = await syncClientDoc(s1);
+    const b1 = Y.encodeStateVector(ydoc1);
+    ydoc1.transact(() => {
+      const para = docFragment(ydoc1).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Spoof ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "spoof-1",
+          authorId: owner.userId,
+          authorName: "Owner",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    s1.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc1, b1)));
+    expect((await s1.closed).code).toBe(1007);
+
+    // Spoof authorKind: "agent".
+    const s2 = await openSock(id, commenter.cookie);
+    await s2.hello;
+    const ydoc2 = await syncClientDoc(s2);
+    const b2 = Y.encodeStateVector(ydoc2);
+    ydoc2.transact(() => {
+      const para = docFragment(ydoc2).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Bot ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "spoof-2",
+          authorId: commenter.userId,
+          authorName: "Fake Bot",
+          authorKind: "agent",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    s2.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ydoc2, b2)));
+    expect((await s2.closed).code).toBe(1007);
+
+    expect(await roomOf(id).markdown()).toBe("Committed prose.\n");
+  });
+
+  it("rejects Commenter attempting to accept or strip another author's suggestion marks", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Alpha beta.\n" });
+
+    // Owner writes a suggestion first.
+    const sOwner = await openSock(id, owner.cookie);
+    await sOwner.hello;
+    const ownerDoc = await syncClientDoc(sOwner);
+    const b0 = Y.encodeStateVector(ownerDoc);
+    ownerDoc.transact(() => {
+      const para = docFragment(ownerDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Intro ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "owner-sug",
+          authorId: owner.userId,
+          authorName: "Owner",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sOwner.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(ownerDoc, b0)));
+    sOwner.ws.close();
+
+    // Commenter connects and attempts to forge an Accept (strip owner's mark).
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const cDoc = await syncClientDoc(sCommenter);
+    const b1 = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 6, { [SUGGESTION_INSERT_MARK]: null });
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b1)));
+    expect((await sCommenter.closed).code).toBe(1007);
+
+    // Owner's suggestion must still be intact.
+    const sVerify = await openSock(id, owner.cookie);
+    await sVerify.hello;
+    const vDoc = await syncClientDoc(sVerify);
+    const sugs = extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc)));
+    expect(sugs).toHaveLength(1);
+    expect(sugs[0]?.suggestionId).toBe("owner-sug");
+    sVerify.ws.close();
+  });
+
+  it("rejects Commenter attempting to write to another Y.Doc root outside default", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Safe text.\n" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const cDoc = await syncClientDoc(sCommenter);
+    const b = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      cDoc.getMap("evil").set("pwn", true);
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b)));
+    expect((await sCommenter.closed).code).toBe(1007);
+  });
+
+  it("rejects Commenter attempting to self-accept their own suggestion", async () => {
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    const id = await mkDoc({ content: "Base text.\n" });
+
+    const sCommenter = await openSock(id, commenter.cookie);
+    await sCommenter.hello;
+    const cDoc = await syncClientDoc(sCommenter);
+
+    // Legitimately add own insertion.
+    const b1 = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.insert(0, "Suggested ", {
+        [SUGGESTION_INSERT_MARK]: {
+          suggestionId: "self-sug",
+          authorId: commenter.userId,
+          authorName: "Commenter",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+        },
+      });
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b1)));
+
+    // Wait for server to hold it.
+    const sCheck = await openSock(id, owner.cookie);
+    await sCheck.hello;
+    await vi.waitFor(async () => {
+      const d = await syncClientDoc(sCheck);
+      expect(
+        extractSuggestions(yXmlFragmentToDoc(docFragment(d))),
+      ).toHaveLength(1);
+    });
+    sCheck.ws.close();
+
+    // Now Commenter tries to self-accept (strip own suggestionInsert mark).
+    const b2 = Y.encodeStateVector(cDoc);
+    cDoc.transact(() => {
+      const para = docFragment(cDoc).get(0) as Y.XmlElement;
+      const ytext = para.get(0) as Y.XmlText;
+      ytext.format(0, 10, { [SUGGESTION_INSERT_MARK]: null });
+    });
+    sCommenter.ws.send(syncUpdateFrame(Y.encodeStateAsUpdate(cDoc, b2)));
+    expect((await sCommenter.closed).code).toBe(1007);
+
+    // Verify suggestion is still pending (not committed).
+    const sVerify = await openSock(id, owner.cookie);
+    await sVerify.hello;
+    const vDoc = await syncClientDoc(sVerify);
+    expect(
+      extractSuggestions(yXmlFragmentToDoc(docFragment(vDoc))),
+    ).toHaveLength(1);
+    sVerify.ws.close();
+  });
+
+  it("keeps docToYXmlFragment / yXmlFragmentToDoc compatible when seeding and saving with suggestions", () => {
+    const doc = docSchema.nodeFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "old",
+              marks: [
+                {
+                  type: SUGGESTION_DELETE_MARK,
+                  attrs: {
+                    suggestionId: "s1",
+                    authorId: "u1",
+                    authorName: "A",
+                    authorKind: "user",
+                    createdAt: "2026-12-09T00:00:00Z",
+                  },
+                },
+              ],
+            },
+            {
+              type: "text",
+              text: "new",
+              marks: [
+                {
+                  type: SUGGESTION_INSERT_MARK,
+                  attrs: {
+                    suggestionId: "s1",
+                    authorId: "u1",
+                    authorName: "A",
+                    authorKind: "user",
+                    createdAt: "2026-12-09T00:00:00Z",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const ydoc = new Y.Doc();
+    docToYXmlFragment(doc, docFragment(ydoc));
+    const read = yXmlFragmentToDoc(docFragment(ydoc));
+    expect(read.eq(doc)).toBe(true);
+  });
+});

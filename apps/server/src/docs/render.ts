@@ -41,6 +41,10 @@ function wrapMark(m: Mark, inner: string): string {
         : "";
       return `<a href="${href}"${title} rel="noopener noreferrer">${inner}</a>`;
     }
+    case "suggestionInsert":
+      return `<ins class="oa-sug-ins">${inner}</ins>`;
+    case "suggestionDelete":
+      return `<del class="oa-sug-del">${inner}</del>`;
     default:
       return inner;
   }
@@ -86,7 +90,7 @@ function node(n: DocJSON): string {
 }
 
 const CSS =
-  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}";
+  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}";
 
 /** The doc as one standalone HTML page. */
 export function docToHtml(json: DocJSON, title: string): string {

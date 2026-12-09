@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
+import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
   collabExtensions,
   contentExtensions,
@@ -18,6 +19,15 @@ import {
 } from "./extensions";
 import { clearFresh, NEW_DOC_TOAST } from "./fresh";
 import { SelectionComment } from "./SelectionComment";
+import {
+  acceptSuggestion,
+  type DocMode,
+  extractSuggestions,
+  focusSuggestion,
+  rejectSuggestion,
+  type SuggestingRuntimeState,
+  type SuggestionItem,
+} from "./suggestions";
 import { TitleField } from "./TitleField";
 import { Toolbar } from "./Toolbar";
 import {
@@ -134,10 +144,26 @@ export interface DocEditorProps {
   title: string;
   /** artifact.can.edit: read-only viewers get no toolbar and no edits. */
   canEdit: boolean;
+  /** artifact.can.comment: when suggesting is enabled, Commenters may suggest (#4142). */
+  canComment?: boolean;
+  /** Signed-in viewer's user id, used for suggestion authorship (#4142). */
+  viewerId?: string | null;
   /** The signed-in viewer, or null (signed out). */
   viewer: { name: string | null; email?: string } | null;
   /** Signed-out or guest viewers never see agent details. */
   outsider: boolean;
+  /** Quonfig `docs.suggesting_and_ask_bar` flag (#4142). */
+  suggestingEnabled?: boolean;
+  /** Current document mode when `suggestingEnabled` is true (#4142). */
+  docMode?: DocMode;
+  /** Reports the server-granted room role (`edit` | `suggest` | `read` | null). */
+  onDocRole?: (role: DocSnapshot["role"]) => void;
+  /** Reports active suggestions extracted from the live Yjs doc (#4142). */
+  onSuggestionsChange?: (suggestions: SuggestionItem[]) => void;
+  /** Click on an inline tracked suggestion mark in the doc body (#4142). */
+  onSuggestionClick?: (suggestionId: string) => void;
+  /** Imperative accept / reject / focus handle for sidebar suggestion cards (#4142). */
+  suggestionActionsRef?: React.MutableRefObject<DocSuggestionActions | null>;
   /** Reports the saved/saving text for the title bar; null on unmount. */
   onStatus?: (status: DocLabel | null) => void;
   /** A version was saved or restored (the room says so; no polling). */
@@ -174,11 +200,19 @@ export function DocEditor(props: DocEditorProps) {
     () => (room && onVersion ? room.onVersion(onVersion) : undefined),
     [room, onVersion],
   );
-  const { onCurrentVersion } = props;
+  const { onCurrentVersion, onDocRole } = props;
   const { version, role, ended } = snap;
   useEffect(() => {
     if (version !== null) onCurrentVersion?.(version);
   }, [onCurrentVersion, version]);
+  useEffect(() => {
+    onDocRole?.(role);
+  }, [onDocRole, role]);
+  const suggestingEnabled = props.suggestingEnabled === true;
+  const canSuggest = suggestingEnabled && props.canComment === true;
+  const canWrite =
+    (props.canEdit && role !== "read") ||
+    (canSuggest && (role === "suggest" || role === "edit"));
   // The state belongs to editing. Design: a doc that ended (deleted, access
   // removed, logged out) shows none, since "Offline" would be false and its
   // notice says it all; any reader (the page says so, or the room's hello, by
@@ -189,7 +223,7 @@ export function DocEditor(props: DocEditorProps) {
     ended === "signed_out" ||
     ended === "save_failed"
       ? null
-      : !props.canEdit || role === "read"
+      : !canWrite
         ? "view"
         : snap.reconnecting
           ? "reconnecting"
@@ -240,8 +274,15 @@ function Loaded({
   artifactId,
   title,
   canEdit,
+  canComment = false,
+  viewerId = null,
   viewer,
   outsider,
+  suggestingEnabled = false,
+  docMode,
+  onSuggestionsChange,
+  onSuggestionClick,
+  suggestionActionsRef,
   onRename,
   fullActions,
   fresh = false,
@@ -264,16 +305,50 @@ function Loaded({
   );
   // At the size limit the server refuses edits: read-only until it is under.
   const tooLarge = error === DOC_TOO_LARGE_CODE;
+  const effectiveMode: DocMode = !suggestingEnabled
+    ? "editing"
+    : snap.role === "read" || (!canEdit && !canComment)
+      ? "viewing"
+      : !canEdit || snap.role === "suggest"
+        ? docMode === "viewing"
+          ? "viewing"
+          : "suggesting"
+        : (docMode ?? "editing");
   // Only the server's hello grants editing (#2490): never before it, and a
   // read hello (a viewer, or a full room) wins over what the page thinks. A
   // closed socket (access gone, doc deleted) takes no edits.
+  const roleAllowsWrite =
+    (canEdit && snap.role === "edit") ||
+    (suggestingEnabled &&
+      canComment &&
+      (snap.role === "suggest" || snap.role === "edit"));
   const editable =
-    canEdit &&
+    roleAllowsWrite &&
+    (!suggestingEnabled || effectiveMode !== "viewing") &&
     !tooLarge &&
-    snap.role === "edit" &&
     snap.ended === null &&
     // "You can read, and editing comes back when it reconnects."
     !snap.reconnecting;
+  const directEditing =
+    editable &&
+    (!suggestingEnabled || (canEdit && effectiveMode === "editing"));
+  const suggestingStateRef = useRef<SuggestingRuntimeState>({
+    mode: effectiveMode,
+    author: {
+      authorId: viewerId || "anon",
+      authorName: name,
+      authorKind: "user",
+    },
+  });
+  suggestingStateRef.current = {
+    mode: effectiveMode,
+    author: {
+      authorId: viewerId || "anon",
+      authorName: name,
+      authorKind: "user",
+    },
+  };
+  const getSuggestingState = useCallback(() => suggestingStateRef.current, []);
   const extensions = useMemo(
     () => [
       ...contentExtensions(),
@@ -283,9 +358,10 @@ function Loaded({
         user,
         outsider,
         root: () => page.current,
+        ...(suggestingEnabled ? { suggesting: getSuggestingState } : {}),
       }),
     ],
-    [room, user, outsider],
+    [room, user, outsider, suggestingEnabled, getSuggestingState],
   );
   const editor = useEditor(
     {
@@ -310,6 +386,58 @@ function Loaded({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  // Sync live suggestions extracted from the Yjs/ProseMirror doc to the sidebar (#4142).
+  const lastSugKey = useRef("");
+  const onSuggestionsChangeRef = useRef(onSuggestionsChange);
+  onSuggestionsChangeRef.current = onSuggestionsChange;
+  useEffect(() => {
+    if (!suggestingEnabled || !editor) {
+      if (lastSugKey.current !== "") {
+        lastSugKey.current = "";
+        onSuggestionsChangeRef.current?.([]);
+      }
+      return;
+    }
+    const emit = () => {
+      const items = extractSuggestions(editor.state.doc);
+      const key = JSON.stringify(items);
+      if (key === lastSugKey.current) return;
+      lastSugKey.current = key;
+      onSuggestionsChangeRef.current?.(items);
+    };
+    emit();
+    editor.on("update", emit);
+    return () => {
+      editor.off("update", emit);
+    };
+  }, [editor, suggestingEnabled]);
+  useEffect(() => {
+    if (!suggestionActionsRef) return;
+    if (!editor || !suggestingEnabled) {
+      suggestionActionsRef.current = null;
+      return;
+    }
+    suggestionActionsRef.current = {
+      accept: (id) => acceptSuggestion(editor, id),
+      reject: (id) => rejectSuggestion(editor, id),
+      focus: (id) => focusSuggestion(editor, id),
+    };
+    return () => {
+      suggestionActionsRef.current = null;
+    };
+  }, [editor, suggestingEnabled, suggestionActionsRef]);
+  useEffect(() => {
+    const dom = editor?.view.dom;
+    if (!dom || !suggestingEnabled || !onSuggestionClick) return;
+    const onClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const markEl = target?.closest<HTMLElement>("[data-suggestion-id]");
+      const id = markEl?.getAttribute("data-suggestion-id");
+      if (id) onSuggestionClick(id);
+    };
+    dom.addEventListener("click", onClick);
+    return () => dom.removeEventListener("click", onClick);
+  }, [editor, suggestingEnabled, onSuggestionClick]);
   // Once the server has said what the doc holds: a new doc puts the cursor in
   // the title (selected), any other doc in the body.
   const titleInput = useRef<HTMLInputElement>(null);
@@ -325,10 +453,11 @@ function Loaded({
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
     placed.current = true;
-    // Already typing in the title: the cursor stays where the person put it.
+    // Already typing in the title or body: the cursor stays where the person put it.
     const input = titleInput.current;
     if (input && (document.activeElement === input || input.value !== title))
       return;
+    if (editor.isFocused) return;
     if (fresh) {
       titleInput.current?.focus();
       titleInput.current?.select();
@@ -338,8 +467,12 @@ function Loaded({
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
   return (
-    <div className="oa-doc" data-editable={editable ? "" : undefined}>
-      {editable && editor && <Toolbar editor={editor} />}
+    <div
+      className="oa-doc"
+      data-editable={editable ? "" : undefined}
+      data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
+    >
+      {directEditing && editor && <Toolbar editor={editor} />}
       {message && (
         <div className="oa-doc-error">
           <p role="alert">{message}</p>
@@ -412,7 +545,7 @@ function Loaded({
           )}
           <TitleField
             title={title}
-            editable={editable}
+            editable={directEditing}
             onSave={(t) => onRename?.(t)}
             onEnter={() => {
               dismissToast(NEW_DOC_TOAST);

@@ -1,4 +1,4 @@
-import { getSchema } from "@tiptap/core";
+import { getSchema, Mark } from "@tiptap/core";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import StarterKit from "@tiptap/starter-kit";
 import { describe, expect, it } from "vitest";
@@ -15,6 +15,14 @@ import {
   yXmlFragmentToDoc,
 } from "../src/index.ts";
 import { GOLDEN } from "./golden.ts";
+
+const suggestionAttrs = {
+  suggestionId: { default: null },
+  authorId: { default: null },
+  authorName: { default: "" },
+  authorKind: { default: "user" },
+  createdAt: { default: "" },
+};
 
 // The Tiptap setup the editor must use to read and write the same docs. Kept
 // here so a Tiptap upgrade that drifts from the schema fails this test.
@@ -35,6 +43,18 @@ const tiptapSchema = getSchema([
   }),
   TaskList,
   TaskItem.configure({ nested: true }),
+  Mark.create({
+    name: "suggestionInsert",
+    inclusive: false,
+    excludes: "suggestionInsert suggestionDelete",
+    addAttributes: () => suggestionAttrs,
+  }),
+  Mark.create({
+    name: "suggestionDelete",
+    inclusive: false,
+    excludes: "suggestionDelete suggestionInsert",
+    addAttributes: () => suggestionAttrs,
+  }),
 ]);
 
 describe("Tiptap compatibility", () => {

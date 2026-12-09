@@ -8,10 +8,31 @@ export {
 } from "./markdown.ts";
 export {
   docSchema,
+  isAllowedAuthorId,
+  isAllowedAuthorKind,
+  isAllowedAuthorName,
+  isAllowedCreatedAt,
   isAllowedHref,
   isAllowedLanguage,
+  isAllowedSuggestionId,
   isAllowedTitle,
 } from "./schema.ts";
+export {
+  applyAcceptSuggestion,
+  applyRejectSuggestion,
+  type CommenterValidationResult,
+  extractSuggestions,
+  isSuggestionMark,
+  projectDocWithoutAuthor,
+  SUGGESTION_DELETE_MARK,
+  SUGGESTION_INSERT_MARK,
+  type SuggestionAttrs,
+  type SuggestionAuthorKind,
+  type SuggestionItem,
+  type SuggestionKind,
+  suggestionAttrsOf,
+  validateCommenterDocChange,
+} from "./suggestions.ts";
 export {
   DOC_FRAGMENT,
   docFragment,

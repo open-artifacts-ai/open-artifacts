@@ -15,6 +15,12 @@ import {
   renderCaret,
   renderSelection,
 } from "./cursors";
+import {
+  createSuggestingExtension,
+  type SuggestingRuntimeState,
+  SuggestionDelete,
+  SuggestionInsert,
+} from "./suggestions";
 
 /** The one message for a link the doc would refuse. */
 export const LINK_REFUSED =
@@ -240,6 +246,8 @@ export function contentExtensions(): Extensions {
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    SuggestionInsert,
+    SuggestionDelete,
     LinkGuard,
   ];
 }
@@ -253,6 +261,8 @@ export function collabExtensions(opts: {
   outsider: boolean;
   /** Where the carets live, for the flag timers; the editor's DOM. */
   root?: () => ParentNode | null;
+  /** Live Suggesting mode state getter (#4142). */
+  suggesting?: () => SuggestingRuntimeState;
 }): Extensions {
   const activity = new CaretActivity(opts.root ?? (() => document));
   return [
@@ -265,5 +275,6 @@ export function collabExtensions(opts: {
       selectionRender: (u) => renderSelection(u, opts.outsider),
     }),
     caretFlags(opts.provider, activity),
+    ...(opts.suggesting ? [createSuggestingExtension(opts.suggesting)] : []),
   ];
 }

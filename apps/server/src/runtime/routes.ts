@@ -2,6 +2,7 @@ import {
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
+  DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
   dataResetLimit,
@@ -44,6 +45,7 @@ import {
   DOC_VERSION_HEADER,
   type DocRole,
 } from "../docs/room.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -640,10 +642,21 @@ export function mountRuntime(app: AppType): void {
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
-    const role: DocRole =
-      who.kind === "user" && can(r.level, "publish", accessCtx(who, r, null))
-        ? "edit"
-        : "read";
+    const ctx = accessCtx(who, r, null);
+    let role: DocRole = "read";
+    if (who.kind === "user") {
+      if (can(r.level, "publish", ctx)) {
+        role = "edit";
+      } else if (
+        r.artifact.comments === 1 &&
+        can(r.level, "comments.write", ctx) &&
+        (await runtimeFlags(c.env, flagUserOf(who), execCtx(c)))[
+          DOCS_SUGGESTING_FLAG
+        ]
+      ) {
+        role = "suggest";
+      }
+    }
     return rooms
       .get(rooms.idFromName(artifactId))
       .fetch("https://runtime.invalid/doc", {
