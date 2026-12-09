@@ -788,19 +788,18 @@ export class InlineEditRoom {
       (connectVersion > room.baseVersion || isSameVersionHashUpgrade);
 
     if (!room || isEmptyRoomReset || isConflictedUpgradeReset) {
-      const sameVersionStillBehindConflict =
-        isConflictedUpgradeReset &&
-        room !== null &&
-        room.conflictVersion !== null &&
-        connectVersion === room.conflictVersion &&
-        room.conflictContentHash != null &&
-        connectContentHash !== room.conflictContentHash;
+      // Only preserve a higher conflictVersion when a strictly older version
+      // reconnects (`connectVersion < room.conflictVersion`). On the same
+      // version, content hashes are unordered: a client connecting with a new
+      // persisted hash from D1/R2 (`connectContentHash !== room.baseContentHash`)
+      // may already be ahead of `room.conflictContentHash` (e.g. a second
+      // coalesced save committed before its notification arrived), so never
+      // carry forward an old conflict hash when advancing `baseContentHash`.
       const nextConflictVersion =
         isConflictedUpgradeReset &&
         room !== null &&
         room.conflictVersion !== null &&
-        (connectVersion < room.conflictVersion ||
-          sameVersionStillBehindConflict)
+        connectVersion < room.conflictVersion
           ? room.conflictVersion
           : null;
       const nextConflictContentHash =

@@ -3256,4 +3256,196 @@ ${initialBlocks.map((txt, i) => `  <p data-oa-id="p${i}">${txt}</p>`).join("\n")
       await cleanupAlarm(id);
     });
   });
+
+  it("clears conflict cleanly when reloading onto a newer coalesced hash (H2) before its delayed notification arrives while another editor stays connected (Codex v3 P2)", async () => {
+    const kv = new Map<string, unknown>();
+    const accepted: Array<{ ws: WebSocket; tags: string[] }> = [];
+    const nowMs = 7_000_000;
+    const h0 = "0".repeat(64);
+    const h1 = "1".repeat(64);
+    const h2 = "2".repeat(64);
+    const h3 = "3".repeat(64);
+
+    const mockCtx = {
+      acceptWebSocket(ws: WebSocket, tags: string[] = []) {
+        let attachment: unknown = null;
+        Object.defineProperty(ws, "serializeAttachment", {
+          configurable: true,
+          value: (v: unknown) => {
+            attachment = v;
+          },
+        });
+        Object.defineProperty(ws, "deserializeAttachment", {
+          configurable: true,
+          value: () => attachment,
+        });
+        ws.accept();
+        accepted.push({ ws, tags });
+      },
+      getWebSockets(tag?: string) {
+        return accepted
+          .filter((entry) => !tag || entry.tags.includes(tag))
+          .map((entry) => entry.ws);
+      },
+      storage: {
+        kv: {
+          get: <T>(k: string) => kv.get(k) as T | undefined,
+          put: (k: string, v: unknown) => {
+            kv.set(k, v);
+          },
+          delete: (k: string) => kv.delete(k),
+        },
+      },
+    } as unknown as DurableObjectState;
+
+    const host: InlineEditRoomHost = {
+      ctx: mockCtx,
+      artifactId: () => "art-codex-v3-h2-reload",
+      now: () => nowMs,
+      socketTtlMs: 600_000,
+      armAt: async () => {},
+      accessChangedAt: () => null,
+      touchPresence: async () => true,
+      reportToIndex: async () => {},
+      persist: async (_userId, input) => ({
+        id: "art-codex-v3-h2-reload",
+        version: 3,
+        previousVersion: input.expectedVersion,
+        coalesced: false,
+        editSessionId: input.editSessionId,
+        contentHash: h3,
+        roomStateHash: h3,
+        appliedPatches: input.patches.length,
+        url: "/a/art-codex-v3-h2-reload",
+      }),
+    };
+
+    const room = new InlineEditRoom(host);
+
+    const connectEditor = async (
+      userId: string,
+      displayName: string,
+      initials: string,
+      contentHash: string,
+    ) => {
+      const res = await room.handleFetch(
+        new Request("https://runtime.invalid/inline-edit", {
+          headers: {
+            Upgrade: "websocket",
+            [INLINE_EDIT_VERSION_HEADER]: "2",
+            [INLINE_EDIT_CONTENT_HASH_HEADER]: contentHash,
+            [INLINE_EDIT_USER_HEADER]: JSON.stringify({
+              userId,
+              displayName,
+              initials,
+            }),
+          },
+        }),
+        `u:${userId}`,
+        userId,
+        nowMs,
+        true,
+      );
+      expect(res.status).toBe(101);
+      const serverWs = accepted[accepted.length - 1]?.ws as WebSocket;
+      const sock = wrapSocket(
+        (res as Response & { webSocket: WebSocket }).webSocket,
+      );
+      return { sock, serverWs };
+    };
+
+    // 1. Editors A and B both connect on v2 with initial hash H0.
+    const { sock: sockA, serverWs: serverWsA } = await connectEditor(
+      "u-a",
+      "Editor A",
+      "EA",
+      h0,
+    );
+    expect((await sockA.waitFor("hello")).baseVersion).toBe(2);
+
+    const { sock: sockB } = await connectEditor("u-b", "Editor B", "EB", h0);
+    expect((await sockB.waitFor("hello")).baseVersion).toBe(2);
+    await sockA.waitFor("presence");
+
+    // 2. CSS save #1 commits H1 and notifies the room -> room becomes conflicted
+    //    with baseContentHash = H0 and conflictContentHash = H1.
+    room.onExternalVersion(2, { contentHash: h1, coalesced: true });
+    expect((await sockA.waitFor("conflict")).currentVersion).toBe(2);
+    expect((await sockB.waitFor("conflict")).currentVersion).toBe(2);
+    expect(kv.get("ie:room")).toMatchObject({
+      baseVersion: 2,
+      baseContentHash: h0,
+      conflictVersion: 2,
+      conflictContentHash: h1,
+    });
+
+    // 3. CSS save #2 commits H2 to storage BEFORE its onExternalVersion(2, H2)
+    //    notification arrives. Editor A reloads from storage at H2 while Editor B
+    //    remains connected on stale H0.
+    await room.handleClose(serverWsA, 1000);
+    sockA.close();
+    await sockB.waitFor("presence");
+
+    const { sock: sockA2, serverWs: serverWsA2 } = await connectEditor(
+      "u-a",
+      "Editor A",
+      "EA",
+      h2,
+    );
+    const helloA2 = await sockA2.waitFor("hello");
+    expect(helloA2.baseVersion).toBe(2);
+
+    // Pre-reset Editor B receives reset, and room advances cleanly to H2 with
+    // conflict cleared (NOT preserving stale conflictContentHash = H1).
+    const resetB = await sockB.waitFor("reset");
+    expect(resetB.baseVersion).toBe(2);
+    expect(kv.get("ie:room")).toMatchObject({
+      baseVersion: 2,
+      baseContentHash: h2,
+      conflictVersion: null,
+      conflictContentHash: null,
+    });
+
+    // 4. Delayed notification for CSS save #2 (H2) now arrives -> matches
+    //    baseContentHash (H2) and is ignored; room MUST remain clean!
+    room.onExternalVersion(2, { contentHash: h2, coalesced: true });
+    expect(kv.get("ie:room")).toMatchObject({
+      baseVersion: 2,
+      baseContentHash: h2,
+      conflictVersion: null,
+      conflictContentHash: null,
+    });
+
+    // Round-trip ping/pong to confirm Editor A2 received zero conflict frames.
+    await room.handleMessage(serverWsA2, JSON.stringify({ type: "ping" }));
+    await sockA2.waitFor("pong");
+    expect(sockA2.frames.filter((f) => f.type === "conflict")).toHaveLength(0);
+
+    // 5. Editor A2 can edit and flush cleanly without hitting a stuck conflict.
+    await room.handleMessage(
+      serverWsA2,
+      JSON.stringify({
+        type: "patch",
+        leafId: "oa_id:h1:0",
+        locator: { kind: "oa_id", oaId: "h1" },
+        beforeText: "Before",
+        afterText: "After H2 Reload",
+        clientSeq: 1,
+      }),
+    );
+    await room.handleMessage(
+      serverWsA2,
+      JSON.stringify({ type: "flush", requestId: "fl-codex-v3-h2" }),
+    );
+    const flushed = await sockA2.waitFor("flushed");
+    expect(flushed).toMatchObject({
+      type: "flushed",
+      requestId: "fl-codex-v3-h2",
+      ok: true,
+      version: 3,
+    });
+
+    sockA2.close();
+    sockB.close();
+  });
 });
