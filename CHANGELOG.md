@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.388.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.387.0...v0.388.0) (2026-12-09)
+
+
+### Features
+
+* **inbox:** add D1 saved filters CRUD and bulk triage API behind inbox.search_v2 ([#4145](https://github.com/open-artifacts-ai/open-artifacts/issues/4145) Slice 2) ([#4169](https://github.com/open-artifacts-ai/open-artifacts/issues/4169)) ([8471efa](https://github.com/open-artifacts-ai/open-artifacts/commit/8471efa4e32842f72ce4543fce741979e5491363))
+
 ## [0.387.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.386.0...v0.387.0) (2026-12-09)
 
 
