@@ -30,6 +30,7 @@ import {
   SMART_CHIP_NODE,
   SUGGESTION_DELETE_MARK,
   SUGGESTION_INSERT_MARK,
+  type SuggestionItem,
   validateCommenterDocChange,
   yXmlFragmentToDoc,
 } from "@oa/doc-schema";
@@ -39,6 +40,7 @@ import {
   type DocFrameActor,
   type DocRoomTextFrame,
   LIMITS,
+  newId,
   RoleSchema,
 } from "@oa/shared";
 import * as decoding from "lib0/decoding";
@@ -240,6 +242,23 @@ const freshVs = (): VsState => ({
 
 const str = (v: unknown, max: number): string | null =>
   typeof v === "string" && v.length > 0 ? v.slice(0, max) : null;
+
+function sanitizeSuggestionAuthorId(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[^\x21-\x7e]/g, "_").slice(0, 128);
+  return isAllowedAuthorId(cleaned) ? cleaned : fallback;
+}
+
+function sanitizeSuggestionAuthorName(
+  raw: string | null | undefined,
+  fallback: string,
+): string {
+  const cleaned = (raw ?? "")
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip disallowed control characters
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .trim()
+    .slice(0, 120);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
 
 /** A contributor from an RPC argument (the caller is trusted code; shape is checked). */
 function parseContributor(x: unknown): Contributor {
@@ -2432,14 +2451,22 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   /**
-   * edit_doc: applies agent operations to the live doc (#1100). People's
-   * unsaved edits get a version first, so history holds their text before the
-   * agent changes it. The operations run on a copy in one Yjs transaction
-   * (doc-ops), so an invalid anchor or an over-cap result applies nothing;
-   * the resulting update is stored and broadcast to every socket as a socket
-   * update would be.
+   * edit_doc: applies agent operations to the live doc (#1100), or writes
+   * tracked `suggestionInsert` / `suggestionDelete` marks when `suggest: true`
+   * (#4142, gated behind `docs.suggesting_and_ask_bar`). People's unsaved
+   * edits get a version first on direct edits, so history holds their text
+   * before the agent changes it. The operations run on a copy in one Yjs
+   * transaction (doc-ops), so an invalid anchor or an over-cap result applies
+   * nothing; the resulting update is stored and broadcast to every socket as a
+   * socket update would be.
    */
-  async applyOps(o: { ops: unknown; by: Contributor }): Promise<
+  async applyOps(o: {
+    ops: unknown;
+    by: Contributor;
+    suggest?: boolean;
+    authorName?: string;
+    flagUser?: FlagUser;
+  }): Promise<
     | {
         ok: true;
         version: number;
@@ -2447,11 +2474,35 @@ export class DocRoom extends DurableObject<Env> {
         applied: number;
         savedVersion?: number;
         changes: OpImportChange[];
+        suggested?: boolean;
+        suggestionIds?: string[];
+        suggestions?: SuggestionItem[];
       }
     | { ok: false; error: DocOpError }
     | { ok: false; error: { code: "rate_limited"; message: string } }
+    | { ok: false; error: { code: "feature_disabled"; message: string } }
   > {
     const by = parseContributor(o?.by);
+    const suggestMode = o?.suggest === true;
+    if (suggestMode) {
+      const flagUser: FlagUser = o.flagUser ?? {
+        id: by.userId ?? by.key,
+        role: "member",
+        email: "",
+      };
+      const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+        allowStale: false,
+      });
+      if (!flags[DOCS_SUGGESTING_FLAG]) {
+        return {
+          ok: false as const,
+          error: {
+            code: "feature_disabled" as const,
+            message: "Suggesting mode is disabled on this instance.",
+          },
+        };
+      }
+    }
     if (this.overEditRate(by))
       return {
         ok: false as const,
@@ -2462,7 +2513,10 @@ export class DocRoom extends DurableObject<Env> {
       };
     return this.serial(async () => {
       let savedVersion: number | undefined;
-      if ([...this.vs.who.values()].some((w) => w.c.kind === "person")) {
+      if (
+        !suggestMode &&
+        [...this.vs.who.values()].some((w) => w.c.kind === "person")
+      ) {
         const saved = await this.doSave({
           name: null,
           by: null,
@@ -2477,11 +2531,64 @@ export class DocRoom extends DurableObject<Env> {
       let update: Uint8Array;
       let applied: number;
       let changes: OpImportChange[];
+      let suggestionIds: string[] | undefined;
+      let suggestions: SuggestionItem[] | undefined;
+      let suggestAuthorId: string | undefined;
       try {
         const before = Y.encodeStateVector(doc);
+        let suggestOpts:
+          | {
+              authorId: string;
+              authorName: string;
+              authorKind: "user" | "agent";
+              createdAt: string;
+              newSuggestionId: () => string;
+            }
+          | undefined;
+        if (suggestMode) {
+          const knownAuthors = this.suggestionAuthors({ seedLegacy: true });
+          const generatedIds = new Set<string>();
+          const authorKind = by.kind === "agent" ? "agent" : "user";
+          const authorId =
+            by.kind === "agent"
+              ? sanitizeSuggestionAuthorId(
+                  by.key,
+                  sanitizeSuggestionAuthorId(
+                    `agent:${by.userId ?? "unknown"}`,
+                    "agent:unknown",
+                  ),
+                )
+              : sanitizeSuggestionAuthorId(by.userId ?? by.key, "user:unknown");
+          const authorName =
+            by.kind === "agent"
+              ? sanitizeSuggestionAuthorName(
+                  by.agentName ?? o.authorName,
+                  "Agent",
+                )
+              : sanitizeSuggestionAuthorName(
+                  o.authorName ?? by.userId,
+                  "Someone",
+                );
+          suggestAuthorId = authorId;
+          suggestOpts = {
+            authorId,
+            authorName,
+            authorKind,
+            createdAt: new Date(this.now()).toISOString(),
+            newSuggestionId: () => {
+              let sid = newId();
+              while (knownAuthors.has(sid) || generatedIds.has(sid)) {
+                sid = newId();
+              }
+              generatedIds.add(sid);
+              return sid;
+            },
+          };
+        }
         const r = applyDocOps(doc, o.ops, {
           maxBytes: DOC_MAX_BYTES,
           origin: "edit_doc",
+          ...(suggestOpts ? { suggest: suggestOpts } : {}),
         });
         if (!r.ok) return r;
         update = Y.encodeStateAsUpdate(doc, before);
@@ -2498,9 +2605,23 @@ export class DocRoom extends DurableObject<Env> {
             },
           };
         }
+        if (
+          suggestMode &&
+          suggestAuthorId &&
+          r.suggestionIds &&
+          r.suggestionIds.length > 0
+        ) {
+          this.claimSuggestionAuthors(
+            r.suggestionIds.map(
+              (sid) => [sid, suggestAuthorId as string] as [string, string],
+            ),
+          );
+        }
         this.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
         applied = r.applied;
         changes = r.changes;
+        suggestionIds = r.suggestionIds;
+        suggestions = r.suggestions;
       } finally {
         doc.destroy();
       }
@@ -2528,6 +2649,13 @@ export class DocRoom extends DurableObject<Env> {
         applied,
         ...(savedVersion === undefined ? {} : { savedVersion }),
         changes,
+        ...(suggestMode
+          ? {
+              suggested: true,
+              suggestionIds: suggestionIds ?? [],
+              suggestions: suggestions ?? [],
+            }
+          : {}),
       };
     });
   }

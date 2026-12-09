@@ -1,0 +1,242 @@
+import {
+  applyAcceptSuggestion,
+  applyRejectSuggestion,
+  docFragment,
+  docToMarkdown,
+  docToYXmlFragment,
+  extractSuggestions,
+  markdownToDoc,
+  yXmlFragmentToDoc,
+} from "@oa/doc-schema";
+import { Transform } from "prosemirror-transform";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  applyDocOps,
+  applyOpsToDoc,
+  readDoc,
+  type SuggestOptions,
+} from "../src/index.ts";
+
+function mkSuggest(
+  overrides: Partial<SuggestOptions> = {},
+): SuggestOptions & { ids: string[] } {
+  let seq = 0;
+  const ids: string[] = [];
+  return {
+    authorId: "agent:t:tok_1",
+    authorName: "Claude Code",
+    authorKind: "agent",
+    createdAt: "2026-12-09T12:00:00.000Z",
+    newSuggestionId: () => {
+      const id = `sug_${++seq}`;
+      ids.push(id);
+      return id;
+    },
+    ids,
+    ...overrides,
+  };
+}
+
+function makeYDoc(md: string): Y.Doc {
+  const ydoc = new Y.Doc();
+  docToYXmlFragment(markdownToDoc(md).doc, docFragment(ydoc));
+  return ydoc;
+}
+
+describe("doc-ops suggesting mode (#4142 Slice 4)", () => {
+  it("applies inline replace as paired suggestionDelete + suggestionInsert under one suggestionId", () => {
+    const original = "# Plan\n\nShip **Friday** morning.\n";
+    const ydoc = makeYDoc(original);
+    const suggest = mkSuggest();
+
+    const r = applyDocOps(
+      ydoc,
+      [{ op: "replace", quote: "Friday", with: "Monday" }],
+      { suggest },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.applied).toBe(1);
+    expect(r.suggestionIds).toEqual(["sug_1"]);
+    expect(r.suggestions).toHaveLength(1);
+    expect(r.suggestions?.[0]).toMatchObject({
+      suggestionId: "sug_1",
+      authorId: "agent:t:tok_1",
+      authorName: "Claude Code",
+      authorKind: "agent",
+      createdAt: "2026-12-09T12:00:00.000Z",
+      kind: "replace",
+      deletedText: "Friday",
+      insertedText: "Monday",
+    });
+
+    const liveDoc = yXmlFragmentToDoc(docFragment(ydoc));
+    expect(extractSuggestions(liveDoc)).toHaveLength(1);
+
+    // Accepting applies the replacement and preserves bold formatting.
+    const acceptTr = new Transform(liveDoc);
+    expect(applyAcceptSuggestion(acceptTr, "sug_1")).toBe(true);
+    expect(extractSuggestions(acceptTr.doc)).toHaveLength(0);
+    expect(docToMarkdown(acceptTr.doc)).toBe(
+      "# Plan\n\nShip **Monday** morning.\n",
+    );
+
+    // Rejecting restores the original text verbatim.
+    const rejectTr = new Transform(liveDoc);
+    expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
+    expect(extractSuggestions(rejectTr.doc)).toHaveLength(0);
+    expect(docToMarkdown(rejectTr.doc)).toBe(original);
+  });
+
+  it("applies inline and block insertions with clean accept and reject", () => {
+    const original = "# Plan\n\nShip it on Friday.\n";
+    const ydoc = makeYDoc(original);
+    const suggest = mkSuggest();
+
+    const r = applyDocOps(
+      ydoc,
+      [
+        { op: "insert", after: "Friday", markdown: " morning" },
+        { op: "insert", at: "end", markdown: "Costs held flat." },
+      ],
+      { suggest },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.suggestionIds).toEqual(["sug_1", "sug_2"]);
+    expect(r.suggestions?.map((s) => [s.suggestionId, s.kind])).toEqual([
+      ["sug_1", "insert"],
+      ["sug_2", "insert"],
+    ]);
+
+    const liveDoc = yXmlFragmentToDoc(docFragment(ydoc));
+
+    // Accept both -> matches direct edits.
+    const acceptTr = new Transform(liveDoc);
+    expect(applyAcceptSuggestion(acceptTr, "sug_1")).toBe(true);
+    expect(applyAcceptSuggestion(acceptTr, "sug_2")).toBe(true);
+    expect(docToMarkdown(acceptTr.doc)).toBe(
+      "# Plan\n\nShip it on Friday morning.\n\nCosts held flat.\n",
+    );
+
+    // Reject both -> restores original doc verbatim with no empty paragraph.
+    const rejectTr = new Transform(liveDoc);
+    expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
+    expect(applyRejectSuggestion(rejectTr, "sug_2")).toBe(true);
+    expect(rejectTr.doc.childCount).toBe(2);
+    expect(docToMarkdown(rejectTr.doc)).toBe(original);
+  });
+
+  it("applies inline and whole-paragraph delete as suggestionDelete", () => {
+    const original = "# Plan\n\nShip it on Friday.\n\nDrop this line.\n";
+    const ydoc = makeYDoc(original);
+    const suggest = mkSuggest();
+
+    const r = applyDocOps(
+      ydoc,
+      [
+        { op: "delete", quote: " on Friday" },
+        { op: "delete", quote: "Drop this line." },
+      ],
+      { suggest },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.suggestionIds).toEqual(["sug_1", "sug_2"]);
+
+    const liveDoc = yXmlFragmentToDoc(docFragment(ydoc));
+
+    const acceptTr = new Transform(liveDoc);
+    expect(applyAcceptSuggestion(acceptTr, "sug_1")).toBe(true);
+    expect(applyAcceptSuggestion(acceptTr, "sug_2")).toBe(true);
+    expect(docToMarkdown(acceptTr.doc)).toBe("# Plan\n\nShip it.\n");
+
+    const rejectTr = new Transform(liveDoc);
+    expect(applyRejectSuggestion(rejectTr, "sug_1")).toBe(true);
+    expect(applyRejectSuggestion(rejectTr, "sug_2")).toBe(true);
+    expect(docToMarkdown(rejectTr.doc)).toBe(original);
+  });
+
+  it("handles replace with empty string as pure suggestionDelete", () => {
+    const original = "Hello old world.\n";
+    const ydoc = makeYDoc(original);
+    const r = applyDocOps(ydoc, [{ op: "replace", quote: " old", with: "" }], {
+      suggest: mkSuggest(),
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.suggestions?.[0]).toMatchObject({
+      kind: "delete",
+      deletedText: " old",
+      insertedText: "",
+    });
+
+    const liveDoc = yXmlFragmentToDoc(docFragment(ydoc));
+    const acceptTr = new Transform(liveDoc);
+    applyAcceptSuggestion(acceptTr, "sug_1");
+    expect(docToMarkdown(acceptTr.doc)).toBe("Hello world.\n");
+
+    const rejectTr = new Transform(liveDoc);
+    applyRejectSuggestion(rejectTr, "sug_1");
+    expect(docToMarkdown(rejectTr.doc)).toBe(original);
+  });
+
+  it("refuses format ops, code blocks, horizontal rules, and overlapping pending suggestions atomically", () => {
+    const base = markdownToDoc(
+      "# Plan\n\nProse line.\n\n```ts\nconst x = 1;\n```\n",
+    ).doc;
+
+    const fmt = applyOpsToDoc(
+      base,
+      [{ op: "format", quote: "Prose", mark: "bold" }],
+      { suggest: mkSuggest() },
+    );
+    expect(fmt.ok).toBe(false);
+    if (!fmt.ok) expect(fmt.error.code).toBe("invalid_op");
+
+    const codeTarget = applyOpsToDoc(
+      base,
+      [{ op: "replace", quote: "const x = 1;", with: "const x = 2;" }],
+      { suggest: mkSuggest() },
+    );
+    expect(codeTarget.ok).toBe(false);
+    if (!codeTarget.ok) expect(codeTarget.error.code).toBe("invalid_op");
+
+    const codeInsert = applyOpsToDoc(
+      base,
+      [{ op: "insert", at: "end", markdown: "```js\n1\n```" }],
+      { suggest: mkSuggest() },
+    );
+    expect(codeInsert.ok).toBe(false);
+    if (!codeInsert.ok) expect(codeInsert.error.code).toBe("invalid_op");
+
+    const hrInsert = applyOpsToDoc(
+      base,
+      [{ op: "insert", at: "end", markdown: "---" }],
+      { suggest: mkSuggest() },
+    );
+    expect(hrInsert.ok).toBe(false);
+    if (!hrInsert.ok) expect(hrInsert.error.code).toBe("invalid_op");
+
+    // Overlapping second op fails the whole batch cleanly (nothing applied to ydoc).
+    const ydoc = makeYDoc("Hello world.\n");
+    const overlap = applyDocOps(
+      ydoc,
+      [
+        { op: "replace", quote: "world", with: "team" },
+        { op: "delete", quote: "world" },
+      ],
+      { suggest: mkSuggest() },
+    );
+    expect(overlap.ok).toBe(false);
+    if (!overlap.ok) {
+      expect(overlap.error.code).toBe("invalid_op");
+      expect(overlap.error.opIndex).toBe(1);
+    }
+    expect(readDoc(ydoc)).toBe("Hello world.\n");
+    expect(
+      extractSuggestions(yXmlFragmentToDoc(docFragment(ydoc))),
+    ).toHaveLength(0);
+  });
+});

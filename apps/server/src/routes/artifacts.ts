@@ -561,12 +561,12 @@ export function mountArtifacts(app: AppType): void {
     return c.json(result, result.coalesced ? 200 : 201);
   });
 
-  // #1100: agent edits to a doc, through its room (the REST twin of edit_doc).
+  // #1100, #4142: agent edits and tracked suggestions to a doc, through its room (the REST twin of edit_doc).
   app.post(`${ARTIFACT}/doc/ops`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
     const body = await jsonBody(c, EditDocBodySchema);
-    return c.json(await editDoc(c.env, user, agentOf(c), id, body));
+    return c.json(await editDoc(c.env, user, agentOf(c), id, body, execCtx(c)));
   });
 
   // #1100, #2496: "Save version" on a doc, through its room.

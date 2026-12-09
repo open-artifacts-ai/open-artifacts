@@ -226,6 +226,67 @@ describe("suggestion marks & Yjs round-trip", () => {
       "delete:10-17",
     ]);
   });
+
+  it("removes whole inserted/deleted paragraphs cleanly on reject/accept when other blocks remain", () => {
+    const doc = docSchema.nodeFromJSON({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Keep me." }] },
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Suggested paragraph.",
+              marks: [
+                { type: SUGGESTION_INSERT_MARK, attrs: mkAttrs("s-blk") },
+              ],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Remove me.",
+              marks: [
+                { type: SUGGESTION_DELETE_MARK, attrs: mkAttrs("s-del") },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const rejectDeletes: [number, number][] = [];
+    expect(
+      applyRejectSuggestion(
+        {
+          doc,
+          removeMark: () => {},
+          delete: (from, to) => rejectDeletes.push([from, to]),
+        },
+        "s-blk",
+      ),
+    ).toBe(true);
+    // Deletes the entire second paragraph node (pos 10..32), not just its text.
+    expect(rejectDeletes).toEqual([[10, 32]]);
+
+    const acceptDeletes: [number, number][] = [];
+    expect(
+      applyAcceptSuggestion(
+        {
+          doc,
+          removeMark: () => {},
+          delete: (from, to) => acceptDeletes.push([from, to]),
+        },
+        "s-del",
+      ),
+    ).toBe(true);
+    // Deletes the entire third paragraph node (pos 32..44), not just its text.
+    expect(acceptDeletes).toEqual([[32, 44]]);
+  });
 });
 
 describe("validateCommenterDocChange (server Commenter ACL)", () => {

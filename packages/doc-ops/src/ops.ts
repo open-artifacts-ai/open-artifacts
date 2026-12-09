@@ -4,7 +4,13 @@ import {
   isAllowedHref,
   isAllowedLanguage,
   isAllowedTitle,
+  isSuggestionMark,
   markdownToDoc,
+  SMART_CHIP_NODE,
+  SUGGESTION_DELETE_MARK,
+  SUGGESTION_INSERT_MARK,
+  type SuggestionAttrs,
+  type SuggestionAuthorKind,
 } from "@oa/doc-schema";
 import {
   Fragment,
@@ -106,8 +112,27 @@ export interface OpImportChange extends ImportChange {
   opIndex: number;
 }
 
+/** Author and ID generator for tracked suggestion ops (`edit_doc({ suggest: true })`, #4142). */
+export interface SuggestOptions {
+  authorId: string;
+  authorName: string;
+  authorKind: SuggestionAuthorKind;
+  createdAt: string;
+  newSuggestionId: () => string;
+}
+
+export interface ApplyOpsOptions {
+  suggest?: SuggestOptions;
+}
+
 export type PlanResult =
-  | { ok: true; doc: PMNode; changes: OpImportChange[] }
+  | {
+      ok: true;
+      doc: PMNode;
+      changes: OpImportChange[];
+      /** Suggestion IDs created when `options.suggest` was set (#4142). */
+      suggestionIds?: string[];
+    }
   | { ok: false; error: DocOpError };
 
 class OpFailure extends Error {
@@ -180,7 +205,11 @@ function isItem(node: PMNode): boolean {
  * it left it. Returns the new doc, or the first failure and no doc: all apply
  * or none do.
  */
-export function applyOpsToDoc(doc: PMNode, ops: unknown): PlanResult {
+export function applyOpsToDoc(
+  doc: PMNode,
+  ops: unknown,
+  options: ApplyOpsOptions = {},
+): PlanResult {
   if (!Array.isArray(ops) || ops.length === 0) {
     return {
       ok: false,
@@ -202,6 +231,7 @@ export function applyOpsToDoc(doc: PMNode, ops: unknown): PlanResult {
   }
   const tr = new Transform(doc);
   const changes: OpImportChange[] = [];
+  const suggestionIds: string[] = [];
   for (let i = 0; i < ops.length; i++) {
     try {
       const op = validate(ops[i]);
@@ -213,6 +243,7 @@ export function applyOpsToDoc(doc: PMNode, ops: unknown): PlanResult {
           for (const c of parsed.changes) changes.push({ ...c, opIndex: i });
           return parsed.doc;
         },
+        ...(options.suggest ? { suggest: options.suggest, suggestionIds } : {}),
       };
       applyOp(ctx, op);
     } catch (e) {
@@ -240,7 +271,12 @@ export function applyOpsToDoc(doc: PMNode, ops: unknown): PlanResult {
       },
     };
   }
-  return { ok: true, doc: tr.doc, changes };
+  return {
+    ok: true,
+    doc: tr.doc,
+    changes,
+    ...(options.suggest ? { suggestionIds } : {}),
+  };
 }
 
 // --- validation -------------------------------------------------------------
@@ -371,6 +407,8 @@ interface OpContext {
   tr: Transform;
   /** Parse Markdown with the doc schema, recording what the import changed. */
   md: (src: string) => PMNode;
+  suggest?: SuggestOptions;
+  suggestionIds?: string[];
 }
 
 function locate(
@@ -414,6 +452,24 @@ function locate(
 }
 
 function applyOp(ctx: OpContext, op: DocOp): void {
+  if (ctx.suggest) {
+    switch (op.op) {
+      case "replace":
+        suggestReplace(ctx, op);
+        break;
+      case "delete":
+        suggestDelete(ctx, op);
+        break;
+      case "insert":
+        suggestInsert(ctx, op);
+        break;
+      case "format":
+        throw invalid(
+          "Format operations cannot be tracked as suggestions. Use replace, insert, or delete with suggest: true, or omit suggest for direct formatting.",
+        );
+    }
+    return;
+  }
   switch (op.op) {
     case "replace":
       replace(ctx, op);
@@ -428,6 +484,226 @@ function applyOp(ctx: OpContext, op: DocOp): void {
       format(ctx, op);
       break;
   }
+}
+
+function makeSuggestionMarks(suggest: SuggestOptions): {
+  attrs: SuggestionAttrs;
+  insMark: Mark;
+  delMark: Mark;
+} {
+  const attrs: SuggestionAttrs = {
+    suggestionId: suggest.newSuggestionId(),
+    authorId: suggest.authorId,
+    authorName: suggest.authorName,
+    authorKind: suggest.authorKind,
+    createdAt: suggest.createdAt,
+  };
+  const insMark = docSchema.marks[SUGGESTION_INSERT_MARK].create(attrs);
+  const delMark = docSchema.marks[SUGGESTION_DELETE_MARK].create(attrs);
+  return { attrs, insMark, delMark };
+}
+
+function assertSuggestTargetClean(doc: PMNode, from: number, to: number): void {
+  const $from = doc.resolve(from);
+  const $to = doc.resolve(to);
+  if ($from.parent.type.spec.code || $to.parent.type.spec.code) {
+    throw invalid(
+      "Tracked suggestions are not supported inside code blocks. Target prose outside code blocks, or edit directly when you have edit access.",
+    );
+  }
+  doc.nodesBetween(from, to, (node) => {
+    if (node.type.spec.code) {
+      throw invalid(
+        "Tracked suggestions are not supported inside code blocks. Target prose outside code blocks, or edit directly when you have edit access.",
+      );
+    }
+    if (node.type.name === SMART_CHIP_NODE) {
+      const st = node.attrs.suggestionType;
+      if (st === "insert" || st === "delete") {
+        throw invalid(
+          "The quoted text overlaps an existing pending suggestion. Target prose outside pending suggestions.",
+        );
+      }
+      return true;
+    }
+    if (node.isText && node.marks.some(isSuggestionMark)) {
+      throw invalid(
+        "The quoted text overlaps an existing pending suggestion. Target prose outside pending suggestions.",
+      );
+    }
+    return true;
+  });
+}
+
+function markRangeDelete(
+  tr: Transform,
+  from: number,
+  to: number,
+  delMark: Mark,
+  attrs: SuggestionAttrs,
+): void {
+  const textRuns: [number, number][] = [];
+  const chips: { pos: number; attrs: Record<string, unknown> }[] = [];
+  tr.doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === SMART_CHIP_NODE) {
+      if (pos >= from && pos + node.nodeSize <= to) {
+        chips.push({
+          pos,
+          attrs: { ...node.attrs, suggestionType: "delete", ...attrs },
+        });
+      }
+      return true;
+    }
+    if (node.isText) {
+      textRuns.push([Math.max(pos, from), Math.min(pos + node.nodeSize, to)]);
+    }
+    return true;
+  });
+  for (const [a, b] of textRuns) tr.addMark(a, b, delMark);
+  for (const c of chips) tr.setNodeMarkup(c.pos, null, c.attrs);
+}
+
+function markFragmentInsert(
+  fragment: Fragment,
+  insMark: Mark,
+  attrs: SuggestionAttrs,
+): Fragment {
+  const out: PMNode[] = [];
+  fragment.forEach((node) => {
+    if (node.isText) {
+      out.push(node.mark(insMark.addToSet(node.marks)));
+      return;
+    }
+    if (node.type.name === SMART_CHIP_NODE) {
+      out.push(
+        node.type.create({
+          ...node.attrs,
+          suggestionType: "insert",
+          ...attrs,
+        }),
+      );
+      return;
+    }
+    if (node.type === nodes.codeBlock) {
+      throw invalid("Tracked suggestions are not supported for code blocks.");
+    }
+    if (node.type === nodes.horizontalRule) {
+      throw invalid("Tracked suggestions cannot insert horizontal rules.");
+    }
+    if (node.isLeaf) {
+      out.push(node);
+      return;
+    }
+    out.push(node.copy(markFragmentInsert(node.content, insMark, attrs)));
+  });
+  return Fragment.fromArray(out);
+}
+
+function suggestReplace(
+  { tr, md, suggest, suggestionIds }: OpContext,
+  op: Extract<DocOp, { op: "replace" }>,
+): void {
+  if (!suggest || !suggestionIds) return;
+  const { from, to } = locate(tr, op.quote, op);
+  assertSuggestTargetClean(tr.doc, from, to);
+  const $to = tr.doc.resolve(to);
+  const { attrs, insMark, delMark } = makeSuggestionMarks(suggest);
+  const inherited = commonMarks(tr.doc, from, to).filter(
+    (m) => !isSuggestionMark(m),
+  );
+
+  if (op.with === "") {
+    markRangeDelete(tr, from, to, delMark, attrs);
+    suggestionIds.push(attrs.suggestionId);
+    return;
+  }
+
+  const parsed = md(op.with);
+  const inline = inlineOf(parsed, op.with);
+  if (inline !== null) {
+    if (inline.size === 0) {
+      markRangeDelete(tr, from, to, delMark, attrs);
+      suggestionIds.push(attrs.suggestionId);
+      return;
+    }
+    checkBreaks($to.parent, inline);
+    const marked = markFragmentInsert(
+      withMarks(inline, inherited),
+      insMark,
+      attrs,
+    );
+    markRangeDelete(tr, from, to, delMark, attrs);
+    tr.insert(to, marked);
+    suggestionIds.push(attrs.suggestionId);
+    return;
+  }
+
+  const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
+  markRangeDelete(tr, from, to, delMark, attrs);
+  insertBlocks(tr, tr.doc.resolve(to), "after", markedBlocks);
+  suggestionIds.push(attrs.suggestionId);
+}
+
+function suggestDelete(
+  { tr, suggest, suggestionIds }: OpContext,
+  op: Extract<DocOp, { op: "delete" }>,
+): void {
+  if (!suggest || !suggestionIds) return;
+  const { from, to } = locate(tr, op.quote, op);
+  assertSuggestTargetClean(tr.doc, from, to);
+  const { attrs, delMark } = makeSuggestionMarks(suggest);
+  markRangeDelete(tr, from, to, delMark, attrs);
+  suggestionIds.push(attrs.suggestionId);
+}
+
+function suggestInsert(
+  { tr, md, suggest, suggestionIds }: OpContext,
+  op: Extract<DocOp, { op: "insert" }>,
+): void {
+  if (!suggest || !suggestionIds) return;
+  const { attrs, insMark } = makeSuggestionMarks(suggest);
+  if ("at" in op) {
+    const parsed = md(op.markdown);
+    const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
+    const doc = tr.doc;
+    const blank =
+      doc.childCount === 1 &&
+      doc.firstChild?.type === nodes.paragraph &&
+      doc.firstChild.content.size === 0;
+    if (blank) tr.replaceWith(0, doc.content.size, markedBlocks);
+    else tr.insert(op.at === "start" ? 0 : doc.content.size, markedBlocks);
+    suggestionIds.push(attrs.suggestionId);
+    return;
+  }
+  const after = "after" in op;
+  const { from, to } = locate(tr, after ? op.after : op.before, op);
+  const at = after ? to : from;
+  const $at = tr.doc.resolve(at);
+  if ($at.parent.type.spec.code === true) {
+    throw invalid(
+      "Tracked suggestions are not supported inside code blocks. Target prose outside code blocks, or edit directly when you have edit access.",
+    );
+  }
+  const parsed = md(op.markdown);
+  const inline = inlineOf(parsed, op.markdown);
+  const mid =
+    $at.parentOffset > 0 && $at.parentOffset < $at.parent.content.size;
+  if (mid && inline !== null) {
+    checkBreaks($at.parent, inline);
+    const inherited = ($at.marks() ?? []).filter((m) => !isSuggestionMark(m));
+    const marked = markFragmentInsert(
+      withMarks(inline, inherited),
+      insMark,
+      attrs,
+    );
+    tr.insert(at, marked);
+    suggestionIds.push(attrs.suggestionId);
+    return;
+  }
+  const markedBlocks = markFragmentInsert(parsed.content, insMark, attrs);
+  if (mid) insertBlocks(tr, $at, after ? "after" : "before", markedBlocks);
+  else placeBlocks(tr, at, markedBlocks);
+  suggestionIds.push(attrs.suggestionId);
 }
 
 // A one-paragraph Markdown parse is inline content; anything else is blocks.

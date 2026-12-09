@@ -59,8 +59,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [ad28dd2f6405] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [87a78578946f] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
+      "ROUTE_POLICY [0b1f31eab57f] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "TOOL_POLICY [d096743553cf] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -326,8 +326,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [0e285174bcf8] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [034e66c37143] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [23bb63e4b74f] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [66e81ad1bd8b] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [d0dcce3074ea] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [f4146a840591] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -393,7 +393,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
-      'TOOL_DEFS [c7cc24b403b4] export const TOOL_DEFS = [ { name: "publish_artifact"...': 16,
+      'TOOL_DEFS [3cd562c3f638] export const TOOL_DEFS = [ { name: "publish_artifact"...': 16,
     },
   },
   "mcp/tools/artifacts.ts": {

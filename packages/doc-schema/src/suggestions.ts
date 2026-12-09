@@ -242,10 +242,62 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
   return out;
 }
 
+function isFullyMarkedSubtree(
+  node: PMNode,
+  kind: "insert" | "delete",
+  suggestionId: string,
+  authorId?: string,
+): boolean {
+  const targetMark =
+    kind === "insert" ? SUGGESTION_INSERT_MARK : SUGGESTION_DELETE_MARK;
+  let matched = false;
+  let allMatch = true;
+  node.descendants((child) => {
+    if (!allMatch) return false;
+    if (child.type.name === SMART_CHIP_NODE) {
+      const chipSug = chipSuggestionOf(child);
+      if (
+        chipSug &&
+        chipSug.type === kind &&
+        chipSug.attrs.suggestionId === suggestionId &&
+        (authorId === undefined || chipSug.attrs.authorId === authorId)
+      ) {
+        matched = true;
+        return true;
+      }
+      allMatch = false;
+      return false;
+    }
+    if (child.isText) {
+      const hasMark = child.marks.some(
+        (m) =>
+          m.type.name === targetMark &&
+          m.attrs.suggestionId === suggestionId &&
+          (authorId === undefined || m.attrs.authorId === authorId),
+      );
+      if (hasMark) {
+        matched = true;
+        return true;
+      }
+      allMatch = false;
+      return false;
+    }
+    if ((child.isBlock && child.isLeaf) || child.type.spec.code) {
+      allMatch = false;
+      return false;
+    }
+    return true;
+  });
+  return matched && allMatch;
+}
+
+const LIST_NODE_NAMES = new Set(["bulletList", "orderedList", "taskList"]);
+
 /**
  * Accept a suggestion inside ONE ProseMirror transform:
  * - removes `suggestionInsert` marks matching `suggestionId` (commits text)
  * - deletes all `suggestionDelete` ranges matching `suggestionId`
+ *   (and removes whole top-level blocks / list items that become empty)
  * Returns true if any change was made.
  */
 export function applyAcceptSuggestion(
@@ -261,8 +313,30 @@ export function applyAcceptSuggestion(
   const insRanges: { from: number; to: number; mark: Mark }[] = [];
   const insChips: { pos: number; attrs: Record<string, unknown> }[] = [];
   const delRanges: { from: number; to: number }[] = [];
+  let remainingTopBlocks = tr.doc.childCount;
+  const listRemaining = new Map<PMNode, number>();
 
-  tr.doc.descendants((node, pos) => {
+  tr.doc.descendants((node, pos, parent) => {
+    if (
+      parent === tr.doc &&
+      remainingTopBlocks > 1 &&
+      isFullyMarkedSubtree(node, "delete", suggestionId, authorId)
+    ) {
+      delRanges.push({ from: pos, to: pos + node.nodeSize });
+      remainingTopBlocks--;
+      return false;
+    }
+    if (parent && LIST_NODE_NAMES.has(parent.type.name)) {
+      const rem = listRemaining.get(parent) ?? parent.childCount;
+      if (
+        rem > 1 &&
+        isFullyMarkedSubtree(node, "delete", suggestionId, authorId)
+      ) {
+        delRanges.push({ from: pos, to: pos + node.nodeSize });
+        listRemaining.set(parent, rem - 1);
+        return false;
+      }
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
@@ -316,6 +390,7 @@ export function applyAcceptSuggestion(
  * Reject (or withdraw) a suggestion inside ONE ProseMirror transform:
  * - removes `suggestionDelete` marks matching `suggestionId` (restores prose)
  * - deletes all `suggestionInsert` ranges matching `suggestionId`
+ *   (and removes whole top-level blocks / list items that become empty)
  * Returns true if any change was made.
  */
 export function applyRejectSuggestion(
@@ -331,8 +406,30 @@ export function applyRejectSuggestion(
   const delRanges: { from: number; to: number; mark: Mark }[] = [];
   const delChips: { pos: number; attrs: Record<string, unknown> }[] = [];
   const insRanges: { from: number; to: number }[] = [];
+  let remainingTopBlocks = tr.doc.childCount;
+  const listRemaining = new Map<PMNode, number>();
 
-  tr.doc.descendants((node, pos) => {
+  tr.doc.descendants((node, pos, parent) => {
+    if (
+      parent === tr.doc &&
+      remainingTopBlocks > 1 &&
+      isFullyMarkedSubtree(node, "insert", suggestionId, authorId)
+    ) {
+      insRanges.push({ from: pos, to: pos + node.nodeSize });
+      remainingTopBlocks--;
+      return false;
+    }
+    if (parent && LIST_NODE_NAMES.has(parent.type.name)) {
+      const rem = listRemaining.get(parent) ?? parent.childCount;
+      if (
+        rem > 1 &&
+        isFullyMarkedSubtree(node, "insert", suggestionId, authorId)
+      ) {
+        insRanges.push({ from: pos, to: pos + node.nodeSize });
+        listRemaining.set(parent, rem - 1);
+        return false;
+      }
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
