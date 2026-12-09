@@ -158,6 +158,15 @@ export {
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+
+export { readPresenterNotes } from "./slides.js";
+
+export {
+  allocateVersion,
+  PIN_CHAT,
+  PIN_CHAT_SQL,
+  slidesFilterConditions,
+} from "./slide-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
   isWideningShareChange,

@@ -6,6 +6,7 @@ import {
   type Page,
   type SearchHit,
   type SearchQuery,
+  SLIDES_MANIFEST_PATH,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { and, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
@@ -46,6 +47,7 @@ import {
 import { isPageChatEnabled } from "./chat.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import type { ManifestEntry } from "./manifest.js";
+import { consumeSlidesManifest, isSlidesEnabled } from "./slides.js";
 import { imageThumbnail } from "./thumbs.js";
 
 /**
@@ -366,7 +368,7 @@ const CURRENT =
  * enqueueIndex, and the artifact's DO runs indexVersionOrThrow from its alarm.
  * Until then the FTS row matches on title/description only (seedSearchStmt
  * gives a new or undeleted artifact a row with an empty body; a new version
- * keeps the previous version's body).
+ * keeps the previous version's body except on Slides version changes).
  */
 
 /**
@@ -383,7 +385,7 @@ export async function indexVersionOrThrow(
 ): Promise<void> {
   // page-read-ok: system FTS indexing job
   const row = await env.DB.prepare(
-    `select a.rowid as rid, coalesce(v.format, a.format) as format, a.current_version as cv,
+    `select a.rowid as rid, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format, a.current_version as cv,
             v.entry, v.manifest, v.text_indexed
      from artifacts a join versions v on v.artifact_id = a.id and v.version = ?
      where a.id = ? and a.deleted_at is null`,
@@ -393,10 +395,46 @@ export async function indexVersionOrThrow(
   if (!row || row.cv !== version) return;
   let body = "";
   const pdf = row.format === "pdf";
-  const entry = (JSON.parse(row.manifest) as ManifestEntry[]).find(
-    (e) => e.path === row.entry,
-  );
-  if (row.format === "image") {
+  const files = JSON.parse(row.manifest) as ManifestEntry[];
+  const entry = files.find((e) => e.path === row.entry);
+  const textEntry =
+    row.format === "slides"
+      ? files.find((file) => file.path === SLIDES_MANIFEST_PATH)
+      : entry;
+  // System indexing reads only the key from this artifact/version's DB
+  // manifest. Ordinary text is range-bounded; Slides has its own size check.
+  // page-read-ok: system FTS indexing job
+  const obj =
+    !pdf && row.format !== "image" && textEntry
+      ? await env.FILES.get(
+          textEntry.key,
+          row.format !== "slides" && textEntry.size > INDEX_INPUT_BYTES
+            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
+            : undefined,
+        )
+      : null;
+  let missingSlidesManifest = false;
+  if (row.format === "slides") {
+    if (!obj) {
+      console.warn(
+        JSON.stringify({
+          evt: "slides_index_missing_manifest",
+          artifactId,
+          version,
+        }),
+      );
+      // Mark permanently failed below so the daily lost-job sweep does not keep
+      // requeueing a missing manifest and starving later repairs.
+      missingSlidesManifest = true;
+    } else {
+      const deck = await consumeSlidesManifest(obj);
+      body = stripMarks(
+        deck.slides
+          .flatMap(({ title, text, alt }) => [title, text, ...alt])
+          .join("\n"),
+      );
+    }
+  } else if (row.format === "image") {
     // Title and description only: the bytes are never read as text. The
     // thumbnail comes from the image itself (bounded, best-effort).
     if (entry) await imageThumbnail(env, artifactId, version, entry);
@@ -411,36 +449,35 @@ export async function indexVersionOrThrow(
       body = old?.body ?? "";
     }
   } else {
-    // Only the first INDEX_INPUT_BYTES are read: ask R2 for no more.
-    // page-read-ok: system FTS indexing job
-    const obj = entry
-      ? await env.FILES.get(
-          entry.key,
-          entry.size > INDEX_INPUT_BYTES
-            ? { range: { offset: 0, length: INDEX_INPUT_BYTES } }
-            : undefined,
-        )
-      : null;
     if (obj) body = await extractText(row.format, obj.body);
   }
   const guard = [artifactId, version] as const;
   // page-read-ok: system FTS indexing job
   await env.DB.batch([
-    // One FTS write instead of delete + insert (#248: each bills a row), and
-    // none when the row already holds this text and title/description.
-    env.DB.prepare(
-      `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
-       select a.rid, a.id, a.t, a.d, ?1 from (
-         select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
-         from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
-       ) a
-       where not exists (select 1 from artifact_search s
-         where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
-    ).bind(body, ...guard),
+    ...(missingSlidesManifest
+      ? []
+      : [
+          // One FTS write instead of delete + insert (#248: each bills a row), and
+          // none when the row already holds this text and title/description.
+          env.DB.prepare(
+            `insert or replace into artifact_search (rowid, artifact_id, title, description, body)
+             select a.rid, a.id, a.t, a.d, ?1 from (
+               select rowid as rid, id, ${unmarkSql("title")} as t, ${unmarkSql("description")} as d
+               from artifacts where id = ?2 and current_version = ?3 and deleted_at is null
+             ) a
+             where not exists (select 1 from artifact_search s
+               where s.rowid = a.rid and s.body = ?1 and s.title is a.t and s.description is a.d)`,
+          ).bind(body, ...guard),
+        ]),
     // pdf: text_indexed stays 1 only if its contributed text survived.
     env.DB.prepare(
-      `update versions set text_indexed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
-    ).bind(pdf ? (body ? 1 : 0) : 1, ...guard, ...guard),
+      `update versions set text_indexed = ?, index_failed = ? where artifact_id = ? and version = ? and ${CURRENT}`,
+    ).bind(
+      missingSlidesManifest ? 0 : pdf ? (body ? 1 : 0) : 1,
+      missingSlidesManifest ? 1 : 0,
+      ...guard,
+      ...guard,
+    ),
   ]);
 }
 
@@ -613,6 +650,7 @@ export function searchQuery(
     folderSpaceId?: string;
     excludeMemory?: boolean;
   } = {},
+  slidesEnabled = true,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -664,7 +702,11 @@ export function searchQuery(
         filters.folderId === undefined
           ? undefined
           : folderSubtreeSql(filters.folderId, filters.folderSpaceId ?? ""),
-        ...artifactFilterConditions(caller, { ...filters, agentVia }),
+        ...artifactFilterConditions(
+          caller,
+          { ...filters, agentVia },
+          slidesEnabled,
+        ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
     )
@@ -702,6 +744,9 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (opts?.format === "slides" && !slidesOn)
+    throw new ApiError("not_found", "Not found");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
@@ -740,6 +785,7 @@ export async function search(
     spaceId,
     agentVia,
     opts,
+    slidesOn,
   );
   const page = rows.slice(0, pageSize);
   const next = offset + pageSize;

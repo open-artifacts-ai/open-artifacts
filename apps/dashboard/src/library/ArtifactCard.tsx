@@ -1,6 +1,7 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import type { ReactNode } from "react";
+import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
 import { UserAvatar } from "../layout/UserAvatar";
 import { SpaceMarker } from "../spaces/SpaceMarker";
@@ -17,12 +18,20 @@ export type CardProps = {
   showSpace?: boolean;
 };
 
-function Meta({ artifact: a, meId, showSpace }: CardProps) {
+function Meta({
+  artifact: a,
+  meId,
+  showSpace,
+  slidesOn,
+}: CardProps & { slidesOn: boolean }) {
+  const isSlides = a.format === "slides" && slidesOn;
+  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
-      <FormatIcon format={a.format} size={14} />
+      <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+      {isSlides && <span>Slides</span>}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />
@@ -44,6 +53,8 @@ const CARD = `lib-card ${STRETCH} flex flex-col gap-[var(--oa-space-2)] rounded-
 
 export function ArtifactCard(p: CardProps) {
   const a = p.artifact;
+  const slidesOn = useFlag("slides.enabled");
+  const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <article className={CARD}>
       {/* The format tile is always there; a thumbnail covers it, so a missing,
@@ -53,7 +64,7 @@ export function ArtifactCard(p: CardProps) {
           className="flex h-full flex-col gap-[var(--oa-space-2)] overflow-hidden p-[var(--oa-space-3)] text-muted-foreground"
           aria-hidden={a.thumbnailUrl ? true : undefined}
         >
-          <FormatIcon format={a.format} size={20} decorative />
+          <FormatIcon format={displayFormat} size={20} decorative />
           <span className="line-clamp-3 text-[length:var(--oa-text-md)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-foreground">
             {a.title}
           </span>
@@ -75,7 +86,7 @@ export function ArtifactCard(p: CardProps) {
           {a.title}
         </AppLink>
       </h3>
-      <Meta {...p} />
+      <Meta {...p} slidesOn={slidesOn} />
       {p.controls && (
         <div className="absolute top-2 right-2 z-[1]">{p.controls}</div>
       )}

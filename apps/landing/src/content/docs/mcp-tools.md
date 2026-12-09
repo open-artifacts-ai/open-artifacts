@@ -15,12 +15,13 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | `id` | The artifact to publish a new version of, or to change settings on. Leave it out to create one, or pass an id reserved by `create_upload`. |
 | `title` | Required when creating (no `id`). Up to 200 characters. |
 | `description` | Optional. Up to 2,000 characters. |
-| `format` | `html`, `markdown`, `code`, `pdf`, or `image`. With `content`, pass `format` or `entry`; when it's left out, it's taken from the entry file's extension (`.html`, `.md` and `.pdf`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` are `image`; a known text file such as source code, `.txt`, `.csv`, `.tsv`, `.log`, `.env`, `.conf` or `.cfg` is `code`). Any other file publishes as `code` when it is UTF-8 text (a `LICENSE` or `.gitignore`), and otherwise, such as an archive, fails with the error code `"unsupported_format"`; so does a HEIC photo (save it as JPEG first). An `image` artifact is one file, the image. The entry's content must fit its format: `code`, `markdown` and `html` are UTF-8 text, a `pdf` starts with `%PDF`, an image starts with its extension's signature (an `.svg` is UTF-8 text with an `<svg>` root), and an uploaded image's `contentType` matches its extension; otherwise the publish fails with the error code `"binary_entry"`. |
+| `format` | `html`, `markdown`, `code`, `pdf`, `image`, or `slides`. Slides require an explicit `format`, an HTML `entry`, and `files` containing a root `slides.json`; see [Publishing Slides](#publishing-slides). With other formats, when `format` is left out, it's taken from the entry file's extension (`.html`, `.md` and `.pdf`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` are `image`; a known text file such as source code, `.txt`, `.csv`, `.tsv`, `.log`, `.env`, `.conf` or `.cfg` is `code`). Any other file publishes as `code` when it is UTF-8 text (a `LICENSE` or `.gitignore`), and otherwise, such as an archive, fails with the error code `"unsupported_format"`; so does a HEIC photo (save it as JPEG first). An `image` artifact is one file, the image. The entry's content must fit its format: `code`, `markdown` and `html` are UTF-8 text, a `pdf` starts with `%PDF`, an image starts with its extension's signature (an `.svg` is UTF-8 text with an `<svg>` root), and an uploaded image's `contentType` matches its extension; otherwise the publish fails with the error code `"binary_entry"`. |
 | `content` | A single file as a string. Needs `format` or `entry`. |
 | `files` | Instead of `content`: a map of path to file, for an HTML page with its CSS, JS, and images. Each file is a string, `{ "base64": "…" }` for binary, or `{ "uploadId": "…" }` from `create_upload`. |
 | `entry` | The file to open first. With `files`, it defaults to `index.html`, then `README.md`, then the first file. |
 | `language` | Optional, for `code`. Taken from the entry file's extension when it's left out. |
 | `message` | Optional change note for this version. Up to 500 characters. |
+| `presenterNotes` | Optional for explicit `format: "slides"` with a complete files bundle. Maps IDs in the same version's `slides.json` to editor-only speaker notes. Notes stay outside downloadable files and search; see [Publishing Slides](#publishing-slides). |
 | `expectedVersion` | Optional, with `id`. Publish only if this is still the artifact's current version; otherwise nothing is published and the call fails with version_conflict, naming the current version. Read the artifact again and re-apply your change. A settings-only publish with it is refused with bad_request, since it creates no version. |
 | `edits` | Optional, with `id` instead of `content` or `files`: 1 to 64 `{ "old": "...", "new": "..." }` changes to the entry file of an html, markdown or code artifact. The server applies them in order to the current version and publishes the next one, reusing every other file. Each `old` must occur exactly once in the text at its step, or nothing is published and the call fails with edit_failed, naming the edit's index. Not with `entry`, `format` or `language`. It checks the version it read, as `expectedVersion` does; a stated `expectedVersion` must match it. |
 | `spaceId` | Optional, new artifacts only. Publishes into a shared space where you're an editor or manager. Leave it out to publish to your personal space. On an existing artifact it fails with use_move; move it instead. |
@@ -37,6 +38,32 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 Only the artifact's creator can change `visibility`, `capabilities`, or `dataWriters` when publishing a new version; editors can publish the rest.
 
 It returns the artifact's `id`, the new `version` (the current one for a settings-only update), and its view URL.
+
+### Publishing Slides
+
+Slides are a bundle published by an agent through MCP or REST. The dashboard lists them under **Slides** and provides a **Present** mode, playback controls, and a text reader; it does not import a deck or build the bundle. Present opens a distraction-free audience stage. Use arrows, Space, or Page Up/Down to step through the deck, Home/End to jump to its ends, and Escape to return to the viewer. Editors can open **Presenter view** in a second window for current and next slide previews, private notes, a timer, page jump, and black or white audience screens. For the first release, use the HTML and asset files from an [Open Slide](https://github.com/open-slide/open-slide) toolbar export. Its page and step markup is what the viewer controls recognize. A Vite application build is not a supported Slides bundle.
+
+Extract the export and publish its HTML entry and relative assets as individual files. Add `slides.json` at the bundle root. Write one item per page in presentation order, with the visible title, reading text, and meaningful image alt text. Use stable, unique IDs if the deck has them. For example:
+
+```json
+{
+  "title": "Project update",
+  "format": "slides",
+  "entry": "index.html",
+  "presenterNotes": { "overview": "Pause here and explain the revenue chart." },
+  "files": {
+    "index.html": "<!doctype html><html>…Open Slide toolbar export…</html>",
+    "assets/chart.png": { "uploadId": "<chart uploadId>" },
+    "slides.json": "{\"schemaVersion\":1,\"assets\":[\"assets/chart.png\"],\"slides\":[{\"id\":\"overview\",\"title\":\"Overview\",\"text\":\"Revenue grew this quarter.\",\"alt\":[\"Quarterly revenue chart\"]}]}"
+  }
+}
+```
+
+The example shows the publishing shape; use the actual exported HTML, files, and page list for a playable deck. Stage a file with `create_upload` when the bundle exceeds the inline limit, then use its `uploadId` in `files` as shown above. A ZIP file itself is not a Slides entry.
+
+`slides.json` must be valid UTF-8 JSON with exactly `schemaVersion`, `assets`, and `slides`. Each slide has exactly `id`, `title`, `text`, and `alt`. IDs use letters, digits, `_`, or `-`, start with a letter or digit, and are at most 128 characters. Asset paths are unique normalized relative paths and every listed asset must be in `files`. The deck allows 1–250 slides, a 64 KiB manifest, and at most 48,000 characters across titles, text, and alt text. The manifest supplies the text reader and search; include all pages, not only the cover.
+
+Anyone who can view the deck can download its bundle files. Keep speaker notes out of the HTML, assets, and `slides.json`; check the export for hidden content, credentials, and other private data before publishing. To add private speaker notes, pass optional top-level `presenterNotes` as a map from `slides.json` slide IDs to text, as shown above. Note IDs must match slides in the same publish. Notes are stored with that version, can be read only by editors through the presenter-notes API, and are excluded from the audience bundle and search. Each note is limited to 8,000 characters, and all notes together to 64 KiB of JSON. Comments on Slides are whole-deck notes. Publishing a new version requires the complete HTML, manifest, and asset bundle again; pass `id` and `expectedVersion` to avoid overwriting another edit.
 
 ## Large files
 
@@ -65,7 +92,7 @@ On Workers Free, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused bef
 
 ## Search freshness
 
-Search indexes each publish asynchronously, so a new version becomes searchable with `search_artifacts` within about {LIMIT_INDEX_LAG} of being published. Until then, search matches the previous version's text. Only the first {LIMIT_INDEX_TEXT} of an artifact's entry file is indexed; text past that isn't searchable. To find something you just published, use `get_artifact` or `list_artifacts`.
+Search indexes each publish asynchronously, so a new version becomes searchable with `search_artifacts` within about {LIMIT_INDEX_LAG} of being published. For Slides, search uses the current version's `slides.json` text. Publishing or restoring to or from Slides clears the previous version's searchable body immediately; until indexing finishes, only the title and description match. Other formats keep the previous version's searchable text until indexing finishes. For other text formats, only the first {LIMIT_INDEX_TEXT} of the entry file is indexed; text past that isn't searchable. To find something you just published, use `get_artifact` or `list_artifacts`.
 
 ## Reading
 

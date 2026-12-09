@@ -112,6 +112,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     );
     expect(calls).toBe(0);
     expect(out).toEqual({
+      "slides.enabled": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
@@ -130,6 +131,7 @@ describe("finalizeFlags / offlineFlags", () => {
   it("keeps FLAG_OVERRIDES above the evaluation and ORs in legacy page_chat", () => {
     const out = finalizeFlags(E({ FLAG_OVERRIDES: "folders.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
+      "slides.enabled": false,
       "folders.enabled": true,
     });
     expect(out["folders.enabled"]).toBe(false);
@@ -550,6 +552,7 @@ describe("GET /api/v1/me flags payload", () => {
     const raw = (await r.json()) as unknown;
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
+      "slides.enabled": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,

@@ -9,6 +9,7 @@ import {
   SheetTrigger,
 } from "@oa/ui/shadcn";
 import { type ReactNode, useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import {
@@ -109,9 +110,13 @@ export function SearchFilters({
   const ownerLabel =
     owners.map((p) => p.label).join(", ") ||
     (value.owner === "me" ? "Me" : value.owner);
-  const types = selectedTypes(value.format, value.formats);
+  const slidesOn = useFlag("slides.enabled");
+  const visibleTypes = filterTypes.filter((t) => t !== "slides" || slidesOn);
+  const types = selectedTypes(value.format, value.formats).filter(
+    (t) => t !== "slides" || slidesOn,
+  );
   function toggleType(type: FilterType) {
-    const next = filterTypes.filter((t) =>
+    const next = visibleTypes.filter((t) =>
       t === type ? !types.includes(t) : types.includes(t),
     );
     change({
@@ -270,7 +275,7 @@ export function SearchFilters({
             label={types.map((t) => typeLabels[t]).join(", ")}
             remove={() => change({ format: undefined, formats: undefined })}
           >
-            {filterTypes.map((t) =>
+            {visibleTypes.map((t) =>
               option(
                 typeLabels[t],
                 types.includes(t),
@@ -379,7 +384,7 @@ export function SearchFilters({
               </div>
               <h4>Type</h4>
               <div className="sf-flex">
-                {filterTypes.map((t) => (
+                {visibleTypes.map((t) => (
                   <button
                     key={t}
                     type="button"

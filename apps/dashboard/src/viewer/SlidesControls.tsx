@@ -1,0 +1,240 @@
+import type { SlidesManifest } from "@oa/shared";
+import { Button } from "@oa/ui/shadcn";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Minimize2,
+  PanelsTopLeft,
+} from "lucide-react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { fetchSlides, type SlideCommand, type SlideState } from "./slides";
+
+const CONTROL = "min-h-11 shrink-0";
+const HANDSHAKE_TIMEOUT_MS = 3_000;
+
+export function SlidesControls({
+  id,
+  version,
+  loaded,
+  state,
+  reading,
+  setReading,
+  send,
+  onInteract,
+  presenting,
+  onPresent,
+  canPresenter,
+  onOpenPresenter,
+  presenterError,
+}: {
+  id: string;
+  version: number;
+  loaded: boolean;
+  state?: SlideState;
+  reading: boolean;
+  setReading: (reading: boolean) => void;
+  send: (command: SlideCommand) => void;
+  onInteract: () => void;
+  presenting: boolean;
+  onPresent: () => void;
+  canPresenter?: boolean;
+  onOpenPresenter?: () => void;
+  presenterError?: string | null;
+}) {
+  const [deck, setDeck] = useState<SlidesManifest | null>(null);
+  const [manifestFailed, setManifestFailed] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const readingButton = useRef<HTMLButtonElement>(null);
+  const presentButton = useRef<HTMLButtonElement>(null);
+  const wasPresenting = useRef(false);
+
+  useEffect(() => {
+    if (!presenting && wasPresenting.current) presentButton.current?.focus();
+    wasPresenting.current = presenting;
+  }, [presenting]);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void fetchSlides(id, version, abort.signal).then(
+      (manifest) => {
+        if (!abort.signal.aborted) setDeck(manifest);
+      },
+      () => {
+        if (!abort.signal.aborted) setManifestFailed(true);
+      },
+    );
+    return () => abort.abort();
+  }, [id, version]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    send("state");
+    const timeout = setTimeout(() => setTimedOut(true), HANDSHAKE_TIMEOUT_MS);
+    return () => clearTimeout(timeout);
+  }, [loaded, send]);
+
+  useEffect(() => {
+    if (reading && deck) heading.current?.focus();
+  }, [reading, deck]);
+
+  const closeReading = () => {
+    setReading(false);
+    readingButton.current?.focus();
+  };
+  const current =
+    state && state.count === deck?.slides.length ? state : undefined;
+  const canPrevious = !!current && (current.index > 0 || current.step > 0);
+  const canNext =
+    !!current &&
+    (current.index < current.count - 1 || current.step < current.steps);
+  const move = (command: "previous" | "next") => {
+    if (reading || !(command === "next" ? canNext : canPrevious)) return;
+    onInteract();
+    send(command);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    if (reading && event.key === "Escape") {
+      event.preventDefault();
+      closeReading();
+    } else if (
+      !reading &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight")
+    ) {
+      event.preventDefault();
+      move(event.key === "ArrowLeft" ? "previous" : "next");
+    }
+  };
+  const problem = manifestFailed
+    ? "This version’s slide information couldn’t be read."
+    : deck && !current && (timedOut || state)
+      ? "This deck’s player is incompatible with Open Artifacts."
+      : null;
+
+  return (
+    <>
+      {reading && deck && (
+        <section
+          className="oa-slide-reader"
+          aria-labelledby="oa-slide-reader-title"
+          onKeyDown={onKey}
+        >
+          <h2 id="oa-slide-reader-title" ref={heading} tabIndex={-1}>
+            Slide text
+          </h2>
+          <ol>
+            {deck.slides.map((slide) => (
+              <li key={slide.id}>
+                <h3>{slide.title || "Untitled slide"}</h3>
+                {slide.text && <p>{slide.text}</p>}
+                {slide.alt.filter(Boolean).length > 0 && (
+                  <ul aria-label="Image descriptions">
+                    {slide.alt.filter(Boolean).map((alt, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: static manifest order, repeated alt is valid.
+                      <li key={index}>{alt}</li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      <nav className="oa-slide-controls" aria-label="Slides" onKeyDown={onKey}>
+        {!reading && problem && (
+          <p className="oa-slide-problem" role="status">
+            {problem}
+          </p>
+        )}
+        {!reading && (
+          <>
+            <Button
+              variant="outline"
+              className={CONTROL}
+              aria-disabled={!canPrevious}
+              onClick={() => move("previous")}
+            >
+              <ChevronLeft aria-hidden="true" /> Previous
+            </Button>
+            <Button
+              variant="outline"
+              className={CONTROL}
+              aria-disabled={!canNext}
+              onClick={() => move("next")}
+            >
+              Next <ChevronRight aria-hidden="true" />
+            </Button>
+            {!problem && (
+              <span className="oa-slide-position" role="status">
+                {current
+                  ? `Slide ${current.index + 1} of ${current.count}${current.steps ? `, step ${current.step} of ${current.steps}` : ""}`
+                  : "Loading slides…"}
+              </span>
+            )}
+          </>
+        )}
+        {deck && !presenting && (
+          <Button
+            ref={readingButton}
+            variant="ghost"
+            className={CONTROL}
+            aria-expanded={reading}
+            onClick={() => {
+              onInteract();
+              if (reading) closeReading();
+              else setReading(true);
+            }}
+          >
+            {reading ? "Back to slides" : "Read slide text"}
+          </Button>
+        )}
+        {!reading && current && (
+          <Button
+            ref={presentButton}
+            variant={presenting ? "secondary" : "default"}
+            className={CONTROL}
+            onClick={() => {
+              onInteract();
+              onPresent();
+            }}
+          >
+            {presenting ? (
+              <Minimize2 aria-hidden="true" />
+            ) : (
+              <Maximize2 aria-hidden="true" />
+            )}
+            {presenting ? "Exit presentation" : "Present"}
+          </Button>
+        )}
+        {presenting && canPresenter && (
+          <Button
+            variant="outline"
+            className={CONTROL}
+            onClick={onOpenPresenter}
+          >
+            <PanelsTopLeft aria-hidden="true" /> Presenter view
+          </Button>
+        )}
+        {presenting && presenterError && (
+          <span className="oa-slide-problem" role="alert">
+            {presenterError}
+          </span>
+        )}
+        {presenting && current && !canNext && (
+          <span className="oa-slide-end" role="status">
+            End of presentation
+          </span>
+        )}
+      </nav>
+    </>
+  );
+}

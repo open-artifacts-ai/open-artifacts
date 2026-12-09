@@ -45,13 +45,14 @@ import {
   versionEvent,
 } from "./artifacts.js";
 import { audit, userActor } from "./audit.js";
-import { docsNeedPaid, docsUnavailable } from "./doc-format.js";
+import { docsNeedPaid, docsUnavailable, storedFormat } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
 import { docsAvailable } from "./docs-available.js";
 import type { ManifestEntry } from "./manifest.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { seedSearchStmt } from "./search.js";
 import { MAX_SHARES } from "./shares.js";
+import { isSlidesEnabled } from "./slides.js";
 import { assignArtifactSlug, isSlugUrlsEnabled } from "./slugs.js";
 import { requireSpaces } from "./spaces.js";
 import { thumbnailType } from "./thumbs.js";
@@ -168,13 +169,15 @@ export async function copyArtifact(
   const srcVersionNum = input.version ?? orig.currentVersion;
   // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
   const srcVersion = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+    `select v.entry, v.manifest, v.language, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
     .bind(orig.id, srcVersionNum)
     .first<SrcVersionRow>();
   if (!srcVersion) throw notFound();
+  if (srcVersion.format === "slides" && !(await isSlidesEnabled(env, who, ctx)))
+    throw new ApiError("bad_request", "Slides are disabled on this install.");
 
   // Resolve target space (default: caller's personal space).
   let spaceId = user.id;
@@ -392,7 +395,7 @@ export async function copyArtifact(
         spaceId,
         title,
         orig.id,
-        asDoc ? "markdown" : srcVersion.format,
+        asDoc ? "markdown" : storedFormat(srcVersion.format),
         visibility,
         asDoc
           ? '{"db":false,"viewer":false,"storage":false}'

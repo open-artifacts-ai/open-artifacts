@@ -29,6 +29,9 @@ const hashOf = (t: string) =>
 // A template literal keeps the file readable and stable under the formatter.
 const literal = (t: string) =>
   t.replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${");
+// Match the formatter's object keys so a fresh gen is already lint-stable.
+const property = (key: string) =>
+  /^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key);
 
 // #3169: on-demand skill parts, both spaces variants.
 const emitPartMap = (spaces: boolean) => {
@@ -37,10 +40,10 @@ const emitPartMap = (spaces: boolean) => {
     return [p, body, hashOf(body)] as const;
   });
   const hashes = entries
-    .map(([p, , h]) => `  ${JSON.stringify(p)}: "${h}",`)
+    .map(([p, , h]) => `  ${property(p)}: "${h}",`)
     .join("\n");
   const templates = entries
-    .map(([p, body]) => `  ${JSON.stringify(p)}: \`${literal(body)}\`,`)
+    .map(([p, body]) => `  ${property(p)}: \`${literal(body)}\`,`)
     .join("\n");
   return { hashes, templates };
 };

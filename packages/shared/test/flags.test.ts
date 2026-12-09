@@ -10,6 +10,7 @@ import {
 describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
+      "slides.enabled",
       "folders.enabled",
       "comments.page_chat",
       "comments.ask_cards_v2",
@@ -52,6 +53,20 @@ describe("runtime flag registry (#3947)", () => {
         "folders.enabled": "true",
       }).success,
     ).toBe(false);
+    expect(
+      RuntimeFlagsSchema.safeParse({
+        ...DEFAULT_RUNTIME_FLAGS,
+        "slides.enabled": "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("RuntimeFlagsSchema defaults slides.enabled to false when omitted (deploy skew)", () => {
+    const { "slides.enabled": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
   });
 });
 

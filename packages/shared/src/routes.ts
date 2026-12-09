@@ -118,6 +118,9 @@ export const R = {
   /** GET raw file bytes (auth), for diff */
   versionFile: (id: string, v: number, path: string) =>
     `${A}/${seg(id)}/versions/${v}/files/${path.split("/").map(seg).join("/")}`,
+  /** GET editor-only, versioned speaker notes. Never part of bundle files. */
+  presenterNotes: (id: string, v: number) =>
+    `${A}/${seg(id)}/versions/${v}/presenter-notes`,
   /** POST -> PublishResult */
   restoreVersion: (id: string, v: number) =>
     `${A}/${seg(id)}/versions/${v}/restore`,
@@ -164,10 +167,11 @@ export const R = {
    * Body text is indexed asynchronously after publish, restore and undelete
    * (C3), within ~10 s (LIMITS.indexDebounceMs; a burst of versions indexes
    * only the newest; longer while retrying). Until then a new or undeleted
-   * artifact matches on title/description only, and a new version still
-   * matches the previous version's body. Title/description changes (PATCH)
-   * apply immediately. Only the first 64 KB (LIMITS.indexTextBytes) of a
-   * document's entry file is indexed: text past that never matches.
+   * artifact matches on title/description only. New versions can still match
+   * the previous version's body until re-indexed. A version change involving
+   * Slides clears the old body immediately. Title/description changes (PATCH)
+   * apply immediately. Entry-based indexing reads the first 64 KiB
+   * (LIMITS.indexTextBytes). Slides index the current version's slides.json.
    */
   search: "/api/v1/search",
   searchOwners: "/api/v1/search/owners",

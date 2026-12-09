@@ -4379,6 +4379,35 @@ describe("#2344 the comment body on an ask", () => {
       q.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+  it("keeps the same text size and line-height classes when toggling More and Less", async () => {
+    serveThreads(() => [withBody(STEPS)]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText(/Open the page/);
+    const body = c.querySelector("[data-ask-body]") as HTMLElement;
+    const row = body.parentElement as HTMLElement;
+    const toggle = within(c).getByRole("button", { name: "More" });
+    expect(row.className).toContain("text-[length:var(--oa-text-sm)]");
+    expect(row.className).toContain("leading-[1.45]");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Less");
+    expect(body.querySelector("p")).not.toBeNull();
+    // Expanded ask context must inherit AskContext's 13px text token instead of
+    // overriding it with regular comment text's 14px (--oa-text-md) token.
+    for (const el of [body, ...body.querySelectorAll("*")]) {
+      expect(el.className).not.toContain("--oa-text-md");
+    }
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveTextContent("More");
+    expect(body.querySelector("p")).toBeNull();
+    expect(row.className).toContain("text-[length:var(--oa-text-sm)]");
+    expect(row.className).toContain("leading-[1.45]");
+  });
   it("renders markdown in the ask body, links allowed, hostile text inert, option buttons link-free", async () => {
     const hostile = [
       "Plan:",

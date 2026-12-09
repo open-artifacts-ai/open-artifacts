@@ -1,0 +1,211 @@
+.oa-presenter {
+  --presenter-bg: #111112;
+  --presenter-edge: #303034;
+  --presenter-muted: #a0a0a7;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  gap: 18px;
+  padding: 20px 24px;
+  color: #f4f4f4;
+  background: var(--presenter-bg);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.oa-presenter-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 50px;
+  border-bottom: 1px solid var(--presenter-edge);
+}
+.oa-presenter-head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oa-presenter-head time,
+.oa-presenter-head > span:last-child {
+  font-variant-numeric: tabular-nums;
+  font-size: 1.3rem;
+}
+.oa-presenter-kicker,
+.oa-presenter h2,
+.oa-presenter-jump label {
+  color: var(--presenter-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.oa-presenter-connection {
+  margin: 0;
+  color: #f4c56d;
+}
+.oa-presenter-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 0.9fr);
+  flex: 1;
+  min-height: 0;
+  gap: 20px;
+}
+.oa-presenter-grid section {
+  min-width: 0;
+}
+.oa-presenter h2 {
+  margin: 0 0 10px;
+}
+.oa-presenter-current {
+  display: flex;
+  flex-direction: column;
+}
+.oa-presenter-side {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+}
+.oa-presenter-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--presenter-edge);
+  border-radius: 9px;
+  background: #050505;
+}
+.oa-presenter-current .oa-presenter-preview {
+  flex: 1;
+  min-height: 300px;
+}
+.oa-presenter-side > section:first-child .oa-presenter-preview {
+  aspect-ratio: 16 / 9;
+}
+.oa-presenter-preview iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+  background: #050505;
+}
+.oa-presenter-preview p,
+.oa-presenter-end {
+  color: var(--presenter-muted);
+}
+.oa-presenter-end {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--presenter-edge);
+  border-radius: 9px;
+}
+.oa-presenter-next-title {
+  margin: 8px 0 0;
+  font-size: 0.85rem;
+}
+.oa-presenter-notes {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 160px;
+}
+.oa-presenter-notes > div {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  border: 1px solid var(--presenter-edge);
+  border-radius: 9px;
+  padding: 16px;
+}
+.oa-presenter-jump {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.oa-presenter-jump input {
+  width: 72px;
+  padding: 7px 9px;
+  color: #fff;
+  background: #1b1b1e;
+  border: 1px solid #5b5b61;
+  border-radius: 6px;
+}
+.oa-presenter-controls {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-top: 1px solid var(--presenter-edge);
+  padding-top: 15px;
+}
+.oa-presenter-controls > div {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-presenter-controls button,
+.oa-presenter-jump button {
+  color: #f4f4f4;
+  border-color: #5b5b61;
+  background: #1b1b1e;
+}
+.oa-presenter-controls button[aria-pressed="true"] {
+  color: #111;
+  background: #fff;
+}
+.oa-presenter-controls a {
+  align-self: center;
+  color: #e0e0e0;
+  text-underline-offset: 3px;
+}
+.oa-presenter-loading {
+  min-height: 100dvh;
+  padding: 32px;
+  color: #fff;
+  background: #111;
+}
+
+@media (max-width: 900px) {
+  .oa-presenter {
+    padding: 14px;
+    flex: none;
+  }
+  .oa-presenter-grid {
+    grid-template-columns: 1fr;
+    /* Stacked panels must size the page, rather than overflowing a grid
+       compressed into the remaining viewport height over the controls. */
+    flex: none;
+    min-height: auto;
+  }
+  .oa-presenter-current .oa-presenter-preview {
+    flex: none;
+    aspect-ratio: 16 / 9;
+    min-height: 42vw;
+  }
+  .oa-presenter-side {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    min-height: auto;
+  }
+  .oa-presenter-jump {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 560px) {
+  .oa-presenter-head {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .oa-presenter-head strong {
+    flex-basis: 100%;
+    order: -1;
+  }
+  .oa-presenter-side {
+    display: flex;
+  }
+  .oa-presenter-controls {
+    flex-direction: column;
+  }
+}

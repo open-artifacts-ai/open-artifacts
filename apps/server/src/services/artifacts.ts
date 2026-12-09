@@ -1,3 +1,12 @@
+import {
+  allocateVersion,
+  PIN_CHAT,
+  PIN_CHAT_SQL,
+  slidesFilterConditions,
+} from "../page-reads/index.js";
+
+export { allocateVersion } from "../page-reads/index.js";
+
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
@@ -113,12 +122,7 @@ import {
   NAMES_OWNERS_MAX,
   ownerScopedKey,
 } from "./agent-faces.js";
-import {
-  type AgentAttr,
-  countVersionStmt,
-  lateVersion,
-  viaKey,
-} from "./agent-usage.js";
+import { type AgentAttr, lateVersion, viaKey } from "./agent-usage.js";
 import { noteMemberFirst } from "./analytics.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
@@ -138,6 +142,7 @@ import {
   docsUnavailable,
   notConvertible,
   refuseDocSettings,
+  storedFormat,
   useEditDoc,
 } from "./doc-format.js";
 import { docCreationOpen } from "./doc-switch.js";
@@ -153,6 +158,7 @@ import {
 } from "./manifest.js";
 import { getSettings } from "./members.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
+import { isSlidesEnabled } from "./slides.js";
 import {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
@@ -167,16 +173,6 @@ import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
-/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
-const PIN_CHAT = Symbol("pin-chat");
-/**
- * The pin itself, run in the same UPDATE as the comments change: only a chat
- * still unset on a page whose STORED comments are on (an on-to-off change)
- * takes its effective value (on). An off-to-off update leaves chat unset, so
- * it keeps following comments. SET reads the row's old values.
- */
-const PIN_CHAT_SQL =
-  "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
 
 /** The one file of a memory page (#1218): its only file, its entry. */
@@ -346,6 +342,11 @@ export async function publish(
     sealedFolderId?: string;
   } = {},
 ): Promise<PublishResult> {
+  if (
+    (input.format === "slides" || input.presenterNotes !== undefined) &&
+    !(await isSlidesEnabled(env, callerOf(user), ctx))
+  )
+    throw new ApiError("bad_request", "Slides are disabled on this install.");
   // #1499: `folderId`, `folderPath` or `autoFile` on a create (or a stale
   // use_move on an existing id) is the folders surface. Off (the runtime flag)
   // it is the same 404 as a folder that does not exist; non-folder publishes
@@ -471,6 +472,11 @@ export async function publish(
           "folderId is only for a new page. Leave folderId out to publish a new version.",
           { path: "folderId", reason: "use_move" },
         );
+      if (a.slides === 1 && !(await isSlidesEnabled(env, who, ctx)))
+        throw new ApiError(
+          "bad_request",
+          "Slides are disabled on this install.",
+        );
       create = false;
       prevOwnerId = a.ownerId;
       prevTitle = a.title;
@@ -584,7 +590,7 @@ export async function publish(
     // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
     const cur = await db
       .prepare(
-        `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+        `select v.entry, v.manifest, v.language, case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
          from versions v join artifacts a on a.id = v.artifact_id
          where v.artifact_id = ? and v.version = ?`,
       )
@@ -718,7 +724,7 @@ export async function publish(
     id,
     user.id,
     plan,
-    { digest: true },
+    { digest: true, presenterNotes: input.presenterNotes },
   );
   mark();
   // The inline content is in R2 now: drop the plan's copies so they don't
@@ -769,7 +775,7 @@ export async function publish(
           spaceId,
           input.title,
           input.description ?? null,
-          plan.format,
+          storedFormat(plan.format),
           visibility,
           caps,
           dataWriters,
@@ -842,7 +848,8 @@ export async function publish(
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
     if (input.description !== undefined) extra.push(["copied_from_id", null]);
   }
-  const bump = stmts.length;
+  const pinLegacy = !create;
+  const bump = stmts.length + (pinLegacy ? 1 : 0);
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -852,6 +859,10 @@ export async function publish(
       format: plan.format,
       entry: plan.entry,
       manifest: JSON.stringify(manifest),
+      presenterNotes:
+        plan.format === "slides"
+          ? JSON.stringify(input.presenterNotes ?? {})
+          : null,
       language: plan.language,
       message: input.message ?? null,
       extra,
@@ -863,11 +874,12 @@ export async function publish(
         guardArgs,
       ),
       cas,
+      pinLegacy,
+      versionAudit: visAudit ?? undefined,
     }),
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  if (visAudit) stmts.push(visAudit);
   // #1218: a sealed memory scope's cap is checked in this same batch.
   stmts.push(seedSearchStmt(db, id), ...scopeCapStatements(db, id));
   // Hosted billing: the publisher is this month's creator once the version
@@ -1082,112 +1094,6 @@ const DAY = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const asUser = (user: Member): Caller => callerOf(user);
 
-type Alloc = {
-  id: string;
-  now: number;
-  /** Its `via` (grant or token) is stored on the version and counted. */
-  agent: AgentAttr | null;
-  userId: string;
-  /** The new version's format; also becomes the artifact's format. */
-  format: Format;
-  entry: string;
-  /** JSON of ManifestEntry[] */
-  manifest: string;
-  language: string | null;
-  message: string | null;
-  /** Further `col = ?` assignments on the artifact row. */
-  extra?: [string, unknown][];
-  /** Extra guard appended to both WHEREs (e.g. the publish uploads guard). */
-  guard?: string;
-  guardArgs?: unknown[];
-  /** Compare-and-set: `before` on the bump, `after` on the version insert. */
-  cas?: { before: Guard; after: Guard } | null;
-};
-
-/**
- * The race-safe version allocation shared by publish and restore: two
- * statements for one D1 batch. The first bumps `current_version` (RETURNING
- * it; no row → artifact gone), the second inserts the version row reading that
- * same number via INSERT … SELECT, so concurrent writers never collide. With
- * a grant or token behind the agent, a third statement counts the version
- * for it (countVersionStmt: only if the version row was written).
- */
-export function allocateVersion(
-  db: D1Database,
-  a: Alloc,
-): [D1PreparedStatement, D1PreparedStatement, ...D1PreparedStatement[]] {
-  const guard = a.guard ?? "";
-  const guardArgs = a.guardArgs ?? [];
-  const [before, beforeArgs] = a.cas?.before ?? ["", []];
-  const [after, afterArgs] = a.cas?.after ?? ["", []];
-  const sets = [
-    "current_version = current_version + 1",
-    "updated_at = ?",
-    "last_agent_name = ?",
-    "last_agent_version = ?",
-  ];
-  const vals: unknown[] = [
-    a.now,
-    a.agent?.name ?? null,
-    a.agent?.version ?? null,
-  ];
-  const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
-  for (const [col, v] of extra) {
-    if (v === PIN_CHAT) {
-      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
-      sets.push(PIN_CHAT_SQL);
-      continue;
-    }
-    sets.push(`${col} = ?`);
-    vals.push(v);
-  }
-  const via = a.agent?.via;
-  return [
-    db
-      .prepare(
-        `update artifacts set ${sets.join(", ")}
-         where id = ? and deleted_at is null${before}${guard} returning current_version`,
-      )
-      .bind(...vals, a.id, ...beforeArgs, ...guardArgs),
-    db
-      .prepare(
-        `insert into versions (artifact_id, version, entry, manifest, language, message,
-           agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
-         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
-         where id = ? and deleted_at is null${after}${guard}`,
-      )
-      .bind(
-        a.entry,
-        a.manifest,
-        a.language,
-        a.message,
-        a.agent?.name ?? null,
-        a.agent?.version ?? null,
-        via ? viaKey(via) : null,
-        a.agent?.identity
-          ? JSON.stringify({
-              identityId: a.agent.identity.identityId,
-              namespace: a.agent.identity.namespace,
-              name: a.agent.identity.name,
-              kind: a.agent.identity.kind,
-            })
-          : a.agent?.[lateVersion]
-            ? JSON.stringify({
-                reason: "timeout",
-                ticket: a.agent[lateVersion].ticket,
-              })
-            : null,
-        a.userId,
-        a.now,
-        a.format,
-        a.id,
-        ...afterArgs,
-        ...guardArgs,
-      ),
-    ...countVersionStmt(db, via, a.userId, a.id, a.now),
-  ];
-}
-
 // ---------------------------------------------------------------- summaries
 
 export function toSummary(
@@ -1201,7 +1107,7 @@ export function toSummary(
     id: a.id,
     title: a.title,
     description: a.description,
-    format: apiFormat(a.format, a.doc),
+    format: apiFormat(a.format, a.doc, a.slides),
     visibility: a.visibility as ArtifactSummary["visibility"],
     owner,
     currentVersion: a.currentVersion,
@@ -2005,12 +1911,13 @@ type ArtifactFilters = Pick<
   | "madeByAgent"
 >;
 
-export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
+export function artifactFilterConditions(
+  caller: Caller,
+  q: ArtifactFilters,
+  slidesEnabled = true,
+) {
   const conds: SQL[] = [];
-  // #1100: a doc is stored as markdown with doc = 1.
-  if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
-  else if (q.format)
-    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+  conds.push(...slidesFilterConditions(q.format, slidesEnabled));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -2064,7 +1971,7 @@ export function listQuery(
   env: Env,
   caller: Caller,
   q: ListQuery,
-  opts?: { excludeMemory?: boolean },
+  opts?: { excludeMemory?: boolean; slidesEnabled?: boolean },
 ) {
   const db = getDb(env);
   const email =
@@ -2076,7 +1983,9 @@ export function listQuery(
     opts?.excludeMemory ? notSealedPageSql() : undefined,
   ];
   const me = caller.kind === "user" ? caller.user.id : "";
-  conds.push(...artifactFilterConditions(caller, q));
+  conds.push(
+    ...artifactFilterConditions(caller, q, opts?.slidesEnabled ?? true),
+  );
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
@@ -2158,6 +2067,9 @@ export async function list(
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  const slidesOn = await isSlidesEnabled(env, caller);
+  if (qIn.format === "slides" && !slidesOn)
+    throw new ApiError("not_found", "Not found");
   let q = qIn;
   if (q.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
@@ -2192,6 +2104,7 @@ export async function list(
   if (q.agent === undefined) {
     const rows = await listQuery(env, caller, q, {
       excludeMemory: opts?.excludeMemory,
+      slidesEnabled: slidesOn,
     });
     const page = rows.slice(0, q.limit);
     const last = page[page.length - 1];
@@ -2238,7 +2151,7 @@ export async function list(
         env,
         caller,
         { ...q, cursor: scanCursor, limit: batchLimit },
-        { excludeMemory: opts?.excludeMemory },
+        { excludeMemory: opts?.excludeMemory, slidesEnabled: slidesOn },
       );
       const moreInSql = raw.length > batchLimit;
       let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
@@ -2555,7 +2468,7 @@ export async function listVersions(
      select v.version, v.entry, v.manifest, v.language, v.message, v.agent_name,
        v.agent_version, v.agent_via, v.agent_identity, v.doc_save, v.created_by,
        v.created_at, v.text_indexed,
-       case when a.doc = 1 then 'doc' else coalesce(v.format, a.format) end as format,
+       case when a.doc = 1 then 'doc' else case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end end as format,
        u.email, u.name, u.display_name as displayName
      from cut
      join versions v on v.artifact_id = ?1 and v.version = cut.version
@@ -2781,7 +2694,8 @@ export async function restoreVersion(
   }
   // page-read-ok: writer copies a version after authorize(restore)
   const src = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
+    `select v.entry, v.manifest, v.presenter_notes as presenterNotes, v.language,
+       case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end as format
      from versions v join artifacts a on a.id = v.artifact_id
      where v.artifact_id = ? and v.version = ?`,
   )
@@ -2789,10 +2703,16 @@ export async function restoreVersion(
     .first<{
       entry: string;
       manifest: string;
+      presenterNotes: string | null;
       language: string | null;
       format: Format;
     }>();
   if (!src) throw notFound();
+  if (
+    (src.format === "slides" || artifact.slides === 1) &&
+    !(await isSlidesEnabled(env, asUser(user), ctx))
+  )
+    throw new ApiError("bad_request", "Slides are disabled on this install.");
   if (sealed) {
     refuseMemoryShape({
       format: src.format,
@@ -2817,8 +2737,10 @@ export async function restoreVersion(
         format: src.format,
         entry: src.entry,
         manifest: src.manifest,
+        presenterNotes: src.format === "slides" ? src.presenterNotes : null,
         language: src.language,
         message: `Restored v${v}`,
+        pinLegacy: true,
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
       seedSearchStmt(env.DB, id),
@@ -2828,7 +2750,7 @@ export async function restoreVersion(
     if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
     throw e;
   }
-  const version = res[0]?.results[0]?.current_version;
+  const version = res[1]?.results[0]?.current_version;
   if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
@@ -3416,8 +3338,8 @@ const sweepSql = (kind: "text" | "thumb") =>
    where a.deleted_at is null and a.visibility in (${LIVE_VIS})
      and a.updated_at >= ?1 and a.updated_at < ?2 and ${
        kind === "text"
-         ? "v.text_indexed = 0 and v.index_failed = 0 and coalesce(v.format, a.format) <> 'pdf'"
-         : "v.thumb_failed = 0 and coalesce(v.format, a.format) = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
+         ? "v.text_indexed = 0 and v.index_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end <> 'pdf'"
+         : "v.thumb_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
      }
    order by a.updated_at limit ?3`;
 

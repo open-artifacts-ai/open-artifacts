@@ -81,8 +81,11 @@ const isBudgetError = (e: unknown) =>
  * page's canvas; html is ready once loaded with the runtime installed (the
  * capture renders top level, with no shell, so the runtime sends no hello).
  */
+const HTML_READY =
+  'document.readyState === "complete" && "openArtifacts" in window';
 const READY: Record<string, string> = {
-  html: 'document.readyState === "complete" && "openArtifacts" in window',
+  html: HTML_READY,
+  slides: HTML_READY,
   markdown: 'document.documentElement.hasAttribute("data-oa-rendered")',
   code: 'document.documentElement.hasAttribute("data-oa-rendered")',
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',
@@ -234,7 +237,7 @@ export async function captureThumbnail(
   if (!binding || !serverThumbnails(env)) return "skipped";
   const now = o.now ?? Date.now();
   const row = await env.DB.prepare(
-    "select current_version v, thumbnail_version t, format f from artifacts where id = ? and deleted_at is null",
+    "select current_version v, thumbnail_version t, case when slides = 1 then 'slides' else format end f from artifacts where id = ? and deleted_at is null",
   )
     .bind(id)
     .first<{ v: number; t: number | null; f: string }>();

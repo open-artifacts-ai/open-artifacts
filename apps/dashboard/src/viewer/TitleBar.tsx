@@ -463,10 +463,12 @@ export function TitleBar({
       : v1
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
+  const slidesOn = useFlag("slides.enabled");
   const entry = info?.entry;
-  const iconFormat =
+  const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.
@@ -655,7 +657,13 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && <FormatIcon format={iconFormat} />}
+        {iconFormat && (
+          <FormatIcon
+            format={iconFormat}
+            decorative={iconFormat === "slides"}
+          />
+        )}
+        {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
         {titleInDoc ? (
           // #2756: the doc shows (and edits) its title in the page; the bar
           // keeps the h1 for screen readers and the page's name.
