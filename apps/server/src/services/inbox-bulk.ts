@@ -189,6 +189,8 @@ export async function bulkTriageInbox(
       body.artifactId,
       {
         action: body.action,
+        muteKind:
+          body.action === "mute_source" ? (body.muteKind ?? "page") : undefined,
         limit: INBOX_BULK_MAX_ITEMS,
         excludeMemory: opts?.excludeMemory,
         nowMs,

@@ -1556,6 +1556,160 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     });
   });
 
+  it("artifact mute_source (muteKind: agent) prioritizes unsnoozed unmuted asks so 50 older snoozed/already-muted asks cannot displace an active ask's agent", async () => {
+    const muteUser = await mk("s2-mute50");
+    const mutePage = await mkPage(muteUser, "50 Snoozed Asks + Active Agent");
+    const now = Date.now();
+    const laterUntilMs = now + 4 * 3_600_000;
+
+    const snoozedAgentId = `ag-snz50-${tag}`;
+    const activeAgentId = `ag-act50-${tag}`;
+    const thirdAgentId = `ag-third50-${tag}`;
+
+    const mkAskerJson = (identityId: string, name: string) =>
+      JSON.stringify({
+        kind: "user",
+        ref: alice.userId,
+        name: "Alice",
+        agent: {
+          name,
+          version: null,
+          identity: {
+            identityId,
+            namespace: "ns",
+            kind: "claude-code",
+            name,
+          },
+        },
+      });
+
+    // Seed 50 OLDER snoozed asks on mutePage from snoozedAgentId
+    const snoozedAskerJson = mkAskerJson(snoozedAgentId, "Snoozed Bot");
+    for (let i = 0; i < INBOX_BULK_MAX_ITEMS; i++) {
+      const cid = `mute50_snz_${tag}_${String(i).padStart(2, "0")}`;
+      await E.DB.prepare(
+        `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+         values (?1, ?2, ?3, ?4, 1, 0, ?5, ?6, ?7)`,
+      )
+        .bind(
+          mutePage,
+          `thr_${cid}`,
+          cid,
+          muteUser.userId,
+          `Older snoozed ask #${i}`,
+          snoozedAskerJson,
+          new Date(now - (200 - i) * 1000).toISOString(),
+        )
+        .run();
+      await E.DB.prepare(
+        "insert into inbox_later (user_id, item_id, until, used, created_at) values (?1, ?2, ?3, 1, ?4)",
+      )
+        .bind(muteUser.userId, `ask:${cid}`, laterUntilMs, now - 5000)
+        .run();
+    }
+
+    // Seed 1 NEWER unsnoozed ask from activeAgentId
+    const activeCid = `mute50_act_${tag}`;
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+       values (?1, ?2, ?3, ?4, 1, 0, ?5, ?6, ?7)`,
+    )
+      .bind(
+        mutePage,
+        `thr_${activeCid}`,
+        activeCid,
+        muteUser.userId,
+        "Active unsnoozed ask",
+        mkAskerJson(activeAgentId, "Active Bot"),
+        new Date(now - 1000).toISOString(),
+      )
+      .run();
+
+    // Artifact-wide mute_source (muteKind: "agent") MUST mute activeAgentId instead of being displaced by the 50 older snoozed asks
+    const muteRes = await api(
+      app,
+      R.inboxBulk,
+      muteUser.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "mute_source",
+          muteKind: "agent",
+          artifactId: mutePage,
+        },
+      },
+      E_ON,
+    );
+    expect(muteRes.status).toBe(200);
+    const muteBody = InboxBulkResponseSchema.parse(await muteRes.json());
+    expect(muteBody.ok).toBe(true);
+    expect(muteBody.action).toBe("mute_source");
+    expect(muteBody.updated).toBe(2);
+
+    const mutesAfter1 = await listMutes(E_ON, muteUser.member);
+    expect(
+      mutesAfter1.items.some(
+        (m) => m.kind === "agent" && m.id === activeAgentId,
+      ),
+    ).toBe(true);
+    expect(
+      mutesAfter1.items.some(
+        (m) => m.kind === "agent" && m.id === snoozedAgentId,
+      ),
+    ).toBe(true);
+
+    // Now seed an even older snoozed ask from thirdAgentId; the 51 already-muted asks MUST NOT displace it
+    const thirdCid = `mute50_third_${tag}`;
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, question, asker, asked_at)
+       values (?1, ?2, ?3, ?4, 1, 0, ?5, ?6, ?7)`,
+    )
+      .bind(
+        mutePage,
+        `thr_${thirdCid}`,
+        thirdCid,
+        muteUser.userId,
+        "Older unmuted agent ask",
+        mkAskerJson(thirdAgentId, "Third Bot"),
+        new Date(now - 500_000).toISOString(),
+      )
+      .run();
+    await E.DB.prepare(
+      "insert into inbox_later (user_id, item_id, until, used, created_at) values (?1, ?2, ?3, 1, ?4)",
+    )
+      .bind(muteUser.userId, `ask:${thirdCid}`, laterUntilMs, now - 5000)
+      .run();
+
+    const muteRes2 = await api(
+      app,
+      R.inboxBulk,
+      muteUser.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "mute_source",
+          muteKind: "agent",
+          artifactId: mutePage,
+        },
+      },
+      E_ON,
+    );
+    expect(muteRes2.status).toBe(200);
+    expect(InboxBulkResponseSchema.parse(await muteRes2.json())).toEqual({
+      ok: true,
+      action: "mute_source",
+      updated: 1,
+      skipped: 0,
+    });
+
+    const mutesAfter2 = await listMutes(E_ON, muteUser.member);
+    expect(
+      mutesAfter2.items.some(
+        (m) => m.kind === "agent" && m.id === thirdAgentId,
+      ),
+    ).toBe(true);
+  });
+
   it("formats multi-day snooze dates accurately without labeling next_week or +5d timestamps as 'tomorrow'", () => {
     // Wednesday 2026-12-09 15:00 UTC (10:00 America/New_York)
     const wed = Date.UTC(2026, 11, 9, 15, 0);

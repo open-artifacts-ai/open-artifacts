@@ -501,7 +501,12 @@ export async function readInboxBulkTargetsByArtifact(
   env: Env,
   who: UserCaller,
   artifactId: string,
-  opts: ReadOpts & { action: InboxBulkAction; limit: number; nowMs?: number },
+  opts: ReadOpts & {
+    action: InboxBulkAction;
+    muteKind?: "page" | "agent";
+    limit: number;
+    nowMs?: number;
+  },
 ): Promise<{ readable: boolean; items: InboxBulkTarget[] }> {
   requestCallerOf(who);
   const db = pageDb(env);
@@ -570,6 +575,9 @@ export async function readInboxBulkTargetsByArtifact(
     };
   }
 
+  const isMuteAgent =
+    opts.action === "mute_source" && opts.muteKind === "agent";
+
   const [askRows, reqRows, itemRows] = await Promise.all([
     visiblePage.comments === 1
       ? db
@@ -591,9 +599,19 @@ export async function readInboxBulkTargetsByArtifact(
               opts.action === "snooze"
                 ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
                 : undefined,
+              isMuteAgent
+                ? sql`json_valid(${artifactAsks.asker}) and json_type(${artifactAsks.asker}, '$.agent.identity.identityId') = 'text' and length(json_extract(${artifactAsks.asker}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${artifactAsks.asker}, '$.agent.identity.identityId'))`
+                : undefined,
             ),
           )
-          .orderBy(artifactAsks.askedAt)
+          .orderBy(
+            ...(opts.action === "snooze"
+              ? [artifactAsks.askedAt]
+              : [
+                  sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId}) then 1 else 0 end asc`,
+                  desc(artifactAsks.askedAt),
+                ]),
+          )
           .limit(limit)
       : Promise.resolve([]),
     opts.action === "snooze"
@@ -635,10 +653,25 @@ export async function readInboxBulkTargetsByArtifact(
                 isNull(inboxItems.readAt),
                 sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
               ]
-            : [inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])]),
+            : [
+                inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+                ...(isMuteAgent
+                  ? [
+                      sql`json_valid(${inboxItems.actor}) and json_type(${inboxItems.actor}, '$.agent.identity.identityId') = 'text' and length(json_extract(${inboxItems.actor}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${inboxItems.actor}, '$.agent.identity.identityId'))`,
+                    ]
+                  : []),
+              ]),
         ),
       )
-      .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+      .orderBy(
+        ...(opts.action === "snooze"
+          ? [desc(inboxItems.createdAt), desc(inboxItems.id)]
+          : [
+              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id}) then 1 else 0 end asc`,
+              desc(inboxItems.createdAt),
+              desc(inboxItems.id),
+            ]),
+      )
       .limit(limit),
   ]);
 
