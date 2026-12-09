@@ -68,6 +68,7 @@ export function SelectionComment({
         type="button"
         size="sm"
         variant="outline"
+        className="bg-[var(--oa-surface)] text-[var(--oa-text)] hover:bg-[var(--oa-surface-2)] hover:text-[var(--oa-text)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]"
         // Keep the selection: the click reads it.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
