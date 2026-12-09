@@ -7,7 +7,7 @@ import {
   DropdownMenuTrigger,
 } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import {
   artifactPermissions,
@@ -63,6 +63,8 @@ export function LibraryItems({
   currentFolderId,
   folderSealed = false,
   mobileSingleColumn = false,
+  selecting,
+  onSelectingChange,
 }: {
   items: ArtifactSummary[];
   meId?: string;
@@ -71,13 +73,40 @@ export function LibraryItems({
   currentFolderId?: string | null;
   folderSealed?: boolean;
   mobileSingleColumn?: boolean;
+  /** When provided, selection mode is controlled externally (e.g. FolderView header Select/Done) with zero standalone Select row at rest. */
+  selecting?: boolean;
+  onSelectingChange?: (next: boolean) => void;
 }) {
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
   const archive = useArchive(true);
   const navigate = useNavigate();
-  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const controlled = selecting !== undefined;
+  const [internalSelected, setInternalSelected] = useState<Set<string> | null>(
+    null,
+  );
+  const [prevSelecting, setPrevSelecting] = useState(selecting);
+  if (controlled && selecting !== prevSelecting) {
+    setPrevSelecting(selecting);
+    setInternalSelected(selecting ? new Set() : null);
+  }
   const anchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (controlled && !selecting) {
+      anchor.current = null;
+    }
+  }, [controlled, selecting]);
+  const selected = controlled
+    ? selecting
+      ? (internalSelected ?? new Set<string>())
+      : null
+    : internalSelected;
+  const setSelection = (next: Set<string> | null) => {
+    setInternalSelected(next);
+    if (controlled && next === null) {
+      onSelectingChange?.(false);
+    }
+  };
   const [targets, setTargets] = useState<ArtifactSummary[]>([]);
   const [moving, setMoving] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
@@ -96,7 +125,7 @@ export function LibraryItems({
       else next.delete(row.id);
     }
     anchor.current = id;
-    setSelected(next);
+    setSelection(next);
   }
   return (
     <>
@@ -104,9 +133,14 @@ export function LibraryItems({
         (selected ? (
           <fieldset
             aria-label="Selection actions"
-            className="z-10 flex items-center gap-2 rounded-md border bg-card p-2 max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))]"
+            className="z-10 flex flex-wrap items-center gap-2 rounded-md border bg-card p-2 shadow-[var(--oa-shadow-1)] max-[600px]:fixed max-[600px]:inset-x-2 max-[600px]:bottom-[max(.5rem,env(safe-area-inset-bottom))] max-[600px]:z-20 max-[600px]:shadow-[var(--oa-shadow-2)]"
           >
-            <span aria-live="polite">{picked.length} selected</span>
+            <span
+              aria-live="polite"
+              className="text-[length:var(--oa-text-sm)] font-medium"
+            >
+              {picked.length} selected
+            </span>
             <Button
               size="sm"
               variant="outline"
@@ -114,7 +148,7 @@ export function LibraryItems({
               onClick={() =>
                 archive.mutate(picked, {
                   onSuccess: (failed) =>
-                    setSelected(
+                    setSelection(
                       failed.length ? new Set(failed.map((a) => a.id)) : null,
                     ),
                 })
@@ -130,23 +164,28 @@ export function LibraryItems({
             >
               Delete
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto"
+              onClick={() => setSelection(null)}
+            >
               Cancel
             </Button>
           </fieldset>
-        ) : (
+        ) : !controlled ? (
           <Button
             className="self-end"
             variant="outline"
             size="sm"
             onClick={() => {
               anchor.current = null;
-              setSelected(new Set());
+              setSelection(new Set());
             }}
           >
             Select
           </Button>
-        ))}
+        ) : null)}
       <div
         className={
           (view === "grid"
@@ -241,12 +280,10 @@ export function LibraryItems({
           artifacts={targets}
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
-            setSelected((current) => {
-              if (!current) return null;
-              const next = new Set(current);
-              for (const id of ids) next.delete(id);
-              return next.size ? next : null;
-            });
+            if (!selected) return;
+            const next = new Set(selected);
+            for (const id of ids) next.delete(id);
+            setSelection(next.size ? next : null);
           }}
         />
       )}

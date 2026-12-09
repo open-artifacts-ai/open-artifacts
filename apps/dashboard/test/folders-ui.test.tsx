@@ -1668,5 +1668,205 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
       resolveChildren();
     });
+
+    it("#4193: renders compact 38px subfolder chips with size-6 overflow menu and long-name truncation matching Library", async () => {
+      enableFolders();
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
+          HttpResponse.json({
+            folders: [
+              {
+                id: "FldSubChip000001",
+                spaceId: "usr_demo",
+                parentId: "FldQ4Launch00001",
+                name: "M3 Specs",
+                kind: "normal",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+              {
+                id: "FldSubChip000002",
+                spaceId: "usr_demo",
+                parentId: "FldQ4Launch00001",
+                name: "A very long nested folder title that must truncate cleanly inside the compact chip",
+                kind: "normal",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+              {
+                id: "FldSubSealed0003",
+                spaceId: "usr_demo",
+                parentId: "FldQ4Launch00001",
+                name: "Memory",
+                kind: "sealed",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            items: [arts[0]],
+            nextCursor: null,
+          }),
+        ),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const list = await screen.findByRole("list", { name: "Subfolders" });
+      expect(list.className).toContain(
+        "grid-cols-[repeat(auto-fill,minmax(180px,1fr))]",
+      );
+      expect(list.className).toContain("gap-[var(--oa-space-2)]");
+      expect(list.className).not.toContain("divide-y");
+
+      const chip = list.querySelector(
+        '[data-folder-chip="FldSubChip000001"]',
+      ) as HTMLElement;
+      expect(chip).toBeTruthy();
+      expect(chip.className).toContain("h-[38px]");
+      expect(chip.className).toContain("rounded-md");
+      expect(chip.className).toContain("border");
+
+      // Long name truncates inside min-w-0 chip.
+      const longLink = within(list).getByRole("link", {
+        name: /A very long nested folder title/,
+      });
+      expect(longLink.querySelector("span")?.className).toContain("truncate");
+
+      // Editable subfolder chip keeps compact size-6 ghost overflow menu; sealed omits it.
+      const menuBtn = within(chip).getByRole("button", {
+        name: "Actions for M3 Specs",
+      });
+      expect(menuBtn.className).toContain("size-6");
+      expect(
+        within(list).queryByRole("button", { name: "Actions for Memory" }),
+      ).not.toBeInTheDocument();
+
+      // Clicking overflow menu opens Rename/Move/Merge/Share/Trash actions.
+      openDropdown(menuBtn);
+      expect(
+        await screen.findByRole("menuitem", { name: "Rename" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Move…" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Merge into…" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Share…" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Move to trash" }),
+      ).toBeInTheDocument();
+    });
+
+    it("#4193: folds Select inline into FolderView header with zero extra row at rest and toggles Done + Selection actions bar", async () => {
+      enableFolders();
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await waitFor(() => {
+        expect(document.querySelectorAll(".lib-card").length).toBeGreaterThan(
+          0,
+        );
+      });
+
+      // Exactly one Select button exists and it sits inline inside [data-folder-actions] with zero extra row at rest.
+      const actions = document.querySelector(
+        "[data-folder-actions]",
+      ) as HTMLElement;
+      expect(actions).toBeTruthy();
+      const allSelectBtns = screen.getAllByRole("button", { name: "Select" });
+      expect(allSelectBtns).toHaveLength(1);
+      const selectBtn = within(actions).getByRole("button", { name: "Select" });
+      expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).not.toBeInTheDocument();
+
+      // Clicking Select switches header button to Done and opens Selection actions bar (bottom-docked on <=600px).
+      fireEvent.click(selectBtn);
+      const doneBtn = within(actions).getByRole("button", { name: "Done" });
+      expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+      expect(doneBtn.className).toContain("libv2-btn-accent-soft");
+
+      const bar = screen.getByRole("group", { name: "Selection actions" });
+      expect(bar.className).toContain("max-[600px]:fixed");
+      expect(within(bar).getByText("0 selected")).toBeInTheDocument();
+      expect(
+        within(bar).getByRole("button", { name: "Archive" }),
+      ).toBeDisabled();
+      expect(
+        within(bar).getByRole("button", { name: "Delete" }),
+      ).toBeDisabled();
+
+      // Selecting a page updates count and enables actions.
+      const checkboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+      const manageableBox = checkboxes.find((c) => !c.disabled);
+      expect(manageableBox).toBeTruthy();
+      fireEvent.click(manageableBox as HTMLInputElement);
+      expect(within(bar).getByText("1 selected")).toBeInTheDocument();
+      expect(
+        within(bar).getByRole("button", { name: "Archive" }),
+      ).toBeEnabled();
+      expect(within(bar).getByRole("button", { name: "Delete" })).toBeEnabled();
+
+      // Clicking Cancel exits selection mode and reverts header button back to Select.
+      fireEvent.click(within(bar).getByRole("button", { name: "Cancel" }));
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(actions).getByRole("button", { name: "Select" }),
+      ).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+
+      // Re-entering Select starts fresh at 0 selected, and clicking Done exits cleanly.
+      fireEvent.click(within(actions).getByRole("button", { name: "Select" }));
+      expect(screen.getByText("0 selected")).toBeInTheDocument();
+      fireEvent.click(within(actions).getByRole("button", { name: "Done" }));
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(actions).getByRole("button", { name: "Select" }),
+      ).toHaveAttribute("aria-pressed", "false");
+    });
+
+    it("#4193: hides inline Select button when folder has no manageable pages", async () => {
+      enableFolders();
+      server.use(
+        http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
+          HttpResponse.json({
+            folders: [
+              {
+                id: "FldSubOnly000001",
+                spaceId: "usr_demo",
+                parentId: "FldQ4Launch00001",
+                name: "Only Subfolder",
+                kind: "normal",
+                depth: 2,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                deletedAt: null,
+              },
+            ],
+            items: [],
+            nextCursor: null,
+          }),
+        ),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+      await screen.findByRole("link", { name: "Only Subfolder" });
+      expect(
+        screen.queryByRole("button", { name: "Select" }),
+      ).not.toBeInTheDocument();
+    });
   });
 });

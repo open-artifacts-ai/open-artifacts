@@ -29,7 +29,7 @@ import {
   useTrashFolder,
 } from "../api/folders";
 import { useFlag } from "../api/useFlag";
-import { useHosted } from "../auth/permissions";
+import { artifactPermissions, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
@@ -69,7 +69,8 @@ type ActiveDialog =
 
 export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
-  const { spaces, personalSpaceId, soloPaused } = useHosted();
+  const hosted = useHosted();
+  const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as { view?: LibraryView };
@@ -96,6 +97,12 @@ export function FolderView({ folderId }: { folderId: string }) {
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
   const [mobileNewOpen, setMobileNewOpen] = useState(false);
   const [creatingDoc, setCreatingDoc] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [prevFolderId, setPrevFolderId] = useState(folderId);
+  if (folderId !== prevFolderId) {
+    setPrevFolderId(folderId);
+    if (selecting) setSelecting(false);
+  }
 
   const folder = folderQ.data;
   useDocumentTitle(folder?.name ?? "Folder");
@@ -307,6 +314,10 @@ export function FolderView({ folderId }: { folderId: string }) {
   })();
   const isEmpty =
     childrenQ.isSuccess && subfolders.length === 0 && pages.length === 0;
+  const hasManageablePages = pages.some(
+    (a) => artifactPermissions(a, hosted).delete,
+  );
+  const effectiveSelecting = selecting && hasManageablePages;
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>
@@ -349,14 +360,19 @@ export function FolderView({ folderId }: { folderId: string }) {
         })}
       </nav>
 
-      {/* Header bar: Folder name + overflow menu (Gap 1 as-drawn) + Grid/List picker + New menu (DoR Section 5) */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* Header bar: Folder name + overflow menu (Gap 1) + inline Select/Done + Grid/List picker + New menu (DoR v5 Section 5) */}
+      <div
+        className="flex flex-wrap items-center gap-2 max-[520px]:gap-1.5"
+        data-folder-header=""
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2 max-[520px]:gap-1.5">
           <FolderIcon
-            className="size-5 flex-none text-muted-foreground"
+            className="size-[18px] flex-none text-muted-foreground max-[520px]:size-4"
             aria-hidden="true"
           />
-          <h1 className={`${H1} truncate`}>{folder.name}</h1>
+          <h1 className={`${H1} truncate max-[520px]:text-[16px]`}>
+            {folder.name}
+          </h1>
           {hasFolderMenu && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -364,7 +380,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="size-8 flex-none"
+                  className="size-7 flex-none max-[520px]:size-6"
                   aria-label="Folder menu"
                 >
                   <MoreHorizontal className="size-4" aria-hidden="true" />
@@ -415,7 +431,20 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        <div className="ml-auto flex flex-none items-center gap-2">
+        <div
+          className="ml-auto flex flex-none items-center gap-2 max-[520px]:gap-1.5"
+          data-folder-actions=""
+        >
+          {hasManageablePages && (
+            <button
+              type="button"
+              className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
+              aria-pressed={effectiveSelecting}
+              onClick={() => setSelecting((prev) => !prev)}
+            >
+              {effectiveSelecting ? "Done" : "Select"}
+            </button>
+          )}
           <ViewToggle
             view={view}
             onView={setView}
@@ -428,16 +457,22 @@ export function FolderView({ folderId }: { folderId: string }) {
               <Button
                 type="button"
                 size="sm"
+                className="h-[30px] max-[520px]:h-[26px] max-[520px]:px-2 max-[520px]:text-[12px]"
                 onClick={() => setMobileNewOpen(true)}
               >
-                <Plus className="size-4" aria-hidden="true" />
+                <Plus className="size-3.5" aria-hidden="true" />
                 New
               </Button>
             ) : (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" size="sm" disabled={creatingDoc}>
-                    <Plus className="size-4" aria-hidden="true" />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-[30px] max-[520px]:h-[26px] max-[520px]:px-2 max-[520px]:text-[12px]"
+                    disabled={creatingDoc}
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
                     New
                   </Button>
                 </DropdownMenuTrigger>
@@ -550,23 +585,24 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {subfolders.length > 0 && (
-        <div className="grid gap-[var(--oa-space-2)]">
+        <div className="grid gap-[var(--oa-space-2)]" data-nested-folders="">
           <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
             Folders
           </h2>
           <ul
             aria-label="Subfolders"
-            className="m-0 list-none divide-y divide-[var(--oa-divider)] overflow-hidden rounded-md bg-card p-0 text-card-foreground shadow-[var(--oa-shadow-1)]"
+            className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[var(--oa-space-2)] p-0 max-[860px]:grid-cols-[repeat(auto-fill,minmax(150px,1fr))]"
           >
             {subfolders.map((sub) => (
               <li
                 key={sub.id}
                 data-folder-row={sub.id}
-                className="flex items-center gap-[var(--oa-space-3)] px-[var(--oa-space-3)] py-[10px] hover:bg-[var(--oa-surface-2)]"
+                data-folder-chip={sub.id}
+                className="group flex h-[38px] min-w-0 items-center gap-[var(--oa-space-2)] rounded-md border border-border bg-card pr-[10px] pl-[var(--oa-space-3)] text-card-foreground shadow-[var(--oa-shadow-1)] hover:bg-[var(--oa-surface-2)] has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-[var(--oa-focus)] has-[a:focus-visible]:outline-solid"
               >
                 <AppLink
                   href={`/f/${encodeURIComponent(sub.id)}`}
-                  className="flex min-w-0 flex-1 items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-foreground no-underline"
+                  className="flex h-full min-w-0 flex-1 items-center gap-[var(--oa-space-2)] text-[length:var(--oa-text-sm)] font-medium text-foreground no-underline focus-visible:outline-none"
                 >
                   <FolderIcon
                     className="size-4 flex-none text-muted-foreground"
@@ -581,10 +617,13 @@ export function FolderView({ folderId }: { folderId: string }) {
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="size-8 flex-none"
+                        className="-mr-1 size-6 flex-none opacity-75 group-focus-within:opacity-100 group-hover:opacity-100"
                         aria-label={`Actions for ${sub.name}`}
                       >
-                        <MoreHorizontal className="size-4" aria-hidden="true" />
+                        <MoreHorizontal
+                          className="size-3.5"
+                          aria-hidden="true"
+                        />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
@@ -655,6 +694,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             </h2>
           )}
           <LibraryItems
+            key={folder.id}
             items={pages}
             view={view}
             meId={meId}
@@ -662,6 +702,8 @@ export function FolderView({ folderId }: { folderId: string }) {
             currentFolderId={folder.id}
             folderSealed={folder.kind === "sealed"}
             mobileSingleColumn
+            selecting={effectiveSelecting}
+            onSelectingChange={setSelecting}
           />
         </div>
       )}
