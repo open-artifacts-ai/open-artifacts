@@ -232,17 +232,22 @@ function extractMarkdownBlockLeafText(
   }
 }
 
-function actualTextMatchesRevertTarget(
+export function actualTextMatchesRevertTarget(
   actualText: string,
   target: string,
   locator: InlineEditLocator,
 ): boolean {
-  if (actualText === target) return true;
-  if (locator.kind !== "markdown_block") return false;
+  if (locator.kind !== "markdown_block") {
+    return actualText === target;
+  }
   const leafText = extractMarkdownBlockLeafText(actualText, locator.blockKind);
   if (leafText === null) return false;
   if (leafText === target) return true;
-  if (locator.blockKind === "heading" || locator.blockKind === undefined) {
+  if (
+    locator.blockKind === "heading" ||
+    (locator.blockKind === undefined &&
+      /^[ \t]{0,3}#{1,6}(?:[ \t]+|$)/.test(actualText))
+  ) {
     return leafText.replace(/[ \t]+#+[ \t]*$/, "") === target;
   }
   return false;

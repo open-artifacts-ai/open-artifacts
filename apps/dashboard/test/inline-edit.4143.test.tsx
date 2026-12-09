@@ -23,6 +23,7 @@ import { createBridge } from "../src/viewer/bridge";
 import { frameLoad } from "../src/viewer/frame";
 import { InlineEditBanner } from "../src/viewer/InlineEditBanner";
 import {
+  actualTextMatchesRevertTarget,
   coalesceInlinePatches,
   useInlineEdit,
 } from "../src/viewer/useInlineEdit";
@@ -3613,5 +3614,79 @@ describe("useInlineEdit silent auto-save, coalescing, error/409 conflict, and Do
       afterText: "LocalShort",
     });
     expect(apiRef.error).toBeNull();
+  });
+
+  it("strictly compares extracted leaf text for prefixed markdown_block 409 actualText (Codex v5 #2)", () => {
+    const headingLoc = {
+      kind: "markdown_block" as const,
+      line: 1,
+      blockKind: "heading" as const,
+    };
+    // Heading source `# A` has leaf text `A`, NOT `# A`.
+    expect(actualTextMatchesRevertTarget("# A", "A", headingLoc)).toBe(true);
+    expect(actualTextMatchesRevertTarget("# A", "# A", headingLoc)).toBe(false);
+    expect(actualTextMatchesRevertTarget("# # A", "# A", headingLoc)).toBe(
+      true,
+    );
+    expect(actualTextMatchesRevertTarget("## A ##", "A", headingLoc)).toBe(
+      true,
+    );
+    expect(
+      actualTextMatchesRevertTarget("## A ##", "## A ##", headingLoc),
+    ).toBe(false);
+
+    // Blockquote and list_item prefixes also compare only extracted leaf text.
+    const quoteLoc = {
+      kind: "markdown_block" as const,
+      line: 3,
+      blockKind: "blockquote" as const,
+    };
+    expect(actualTextMatchesRevertTarget("> Quote", "Quote", quoteLoc)).toBe(
+      true,
+    );
+    expect(actualTextMatchesRevertTarget("> Quote", "> Quote", quoteLoc)).toBe(
+      false,
+    );
+
+    const listLoc = {
+      kind: "markdown_block" as const,
+      line: 5,
+      blockKind: "list_item" as const,
+    };
+    expect(actualTextMatchesRevertTarget("- Item", "Item", listLoc)).toBe(true);
+    expect(actualTextMatchesRevertTarget("- Item", "- Item", listLoc)).toBe(
+      false,
+    );
+    expect(actualTextMatchesRevertTarget("1. Item", "Item", listLoc)).toBe(
+      true,
+    );
+    expect(actualTextMatchesRevertTarget("1. Item", "1. Item", listLoc)).toBe(
+      false,
+    );
+
+    // Omitted blockKind strips detected prefix and never falls back to raw prefixed source.
+    const untypedMdLoc = { kind: "markdown_block" as const, line: 1 };
+    expect(actualTextMatchesRevertTarget("# A", "A", untypedMdLoc)).toBe(true);
+    expect(actualTextMatchesRevertTarget("# A", "# A", untypedMdLoc)).toBe(
+      false,
+    );
+    expect(
+      actualTextMatchesRevertTarget("Plain text", "Plain text", untypedMdLoc),
+    ).toBe(true);
+
+    // Paragraph (no prefix) and HTML locators match exact text.
+    expect(
+      actualTextMatchesRevertTarget("Para", "Para", {
+        kind: "markdown_block",
+        line: 7,
+        blockKind: "paragraph",
+      }),
+    ).toBe(true);
+    expect(
+      actualTextMatchesRevertTarget("# A", "# A", {
+        kind: "oa_id",
+        oaId: "h1",
+      }),
+    ).toBe(true);
   });
 });

@@ -88,6 +88,112 @@ function mergeLeafClientSeqs(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function orderEqualTimestampLeaves(
+  bucket: readonly StoredLiveLeaf[],
+  prevText?: string,
+): StoredLiveLeaf[] {
+  if (bucket.length <= 1) return [...bucket];
+  const used = new Array<boolean>(bucket.length).fill(false);
+  const ordered: StoredLiveLeaf[] = [];
+
+  const hasUnusedFrom = (text: string, excludeIdx: number): boolean => {
+    for (let i = 0; i < bucket.length; i++) {
+      if (i !== excludeIdx && !used[i] && bucket[i]?.baseText === text) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const findNextIndex = (fromText: string): number => {
+    let nonTerminal = -1;
+    let fallback = -1;
+    for (let i = 0; i < bucket.length; i++) {
+      if (used[i]) continue;
+      const entry = bucket[i] as StoredLiveLeaf;
+      if (entry.baseText !== fromText) continue;
+      if (entry.text === fromText) return i;
+      if (nonTerminal === -1 && hasUnusedFrom(entry.text, i)) {
+        nonTerminal = i;
+      }
+      if (fallback === -1) fallback = i;
+    }
+    return nonTerminal !== -1 ? nonTerminal : fallback;
+  };
+
+  const findHeadIndex = (): number => {
+    const inDeg = new Map<string, number>();
+    const outDeg = new Map<string, number>();
+    let firstUnused = -1;
+    for (let i = 0; i < bucket.length; i++) {
+      if (used[i]) continue;
+      if (firstUnused === -1) firstUnused = i;
+      const entry = bucket[i] as StoredLiveLeaf;
+      if (entry.baseText === entry.text) continue;
+      outDeg.set(entry.baseText, (outDeg.get(entry.baseText) ?? 0) + 1);
+      inDeg.set(entry.text, (inDeg.get(entry.text) ?? 0) + 1);
+    }
+
+    // Prefer an unused entry whose baseText does not equal any other unused
+    // non-noop entry's text; tie-break toward prevText and self-loops first.
+    let bestZeroIn = -1;
+    let bestZeroInRank = -1;
+    for (let i = 0; i < bucket.length; i++) {
+      if (used[i]) continue;
+      const entry = bucket[i] as StoredLiveLeaf;
+      if ((inDeg.get(entry.baseText) ?? 0) !== 0) continue;
+      const matchesPrev = prevText !== undefined && entry.baseText === prevText;
+      const isSelfLoop = entry.baseText === entry.text;
+      const rank = (matchesPrev ? 2 : 0) + (isSelfLoop ? 1 : 0);
+      if (rank > bestZeroInRank) {
+        bestZeroInRank = rank;
+        bestZeroIn = i;
+      }
+    }
+    if (bestZeroIn !== -1) return bestZeroIn;
+
+    // For a cycle with an exit (e.g. A->B, B->A, A->C), start at the surplus node.
+    let bestSurplus = -1;
+    for (let i = 0; i < bucket.length; i++) {
+      if (used[i]) continue;
+      const entry = bucket[i] as StoredLiveLeaf;
+      if (entry.baseText === entry.text) continue;
+      const incoming = inDeg.get(entry.baseText) ?? 0;
+      const outgoing = outDeg.get(entry.baseText) ?? 0;
+      if (outgoing > incoming) {
+        if (
+          bestSurplus === -1 ||
+          (hasUnusedFrom(entry.text, i) &&
+            !hasUnusedFrom(
+              (bucket[bestSurplus] as StoredLiveLeaf).text,
+              bestSurplus,
+            ))
+        ) {
+          bestSurplus = i;
+        }
+      }
+    }
+    if (bestSurplus !== -1) return bestSurplus;
+
+    if (prevText !== undefined) {
+      const cont = findNextIndex(prevText);
+      if (cont !== -1) return cont;
+    }
+    return firstUnused;
+  };
+
+  while (ordered.length < bucket.length) {
+    let idx = findHeadIndex();
+    while (idx !== -1) {
+      used[idx] = true;
+      const cur = bucket[idx] as StoredLiveLeaf;
+      ordered.push(cur);
+      idx = findNextIndex(cur.text);
+    }
+  }
+  return ordered;
+}
+
 function mergeStoredLiveLeaves(
   first: StoredLiveLeaf,
   second: StoredLiveLeaf,
@@ -392,17 +498,29 @@ export class InlineEditRoom {
         normalized[canonicalKey] = group[0] as StoredLiveLeaf;
         continue;
       }
-      group.sort((a, b) => {
-        const aTime = a.updatedAt ?? Number.NEGATIVE_INFINITY;
-        const bTime = b.updatedAt ?? Number.NEGATIVE_INFINITY;
-        if (aTime !== bTime) return aTime - bTime;
-        if (a.text === b.baseText && b.text !== a.baseText) return -1;
-        if (b.text === a.baseText && a.text !== b.baseText) return 1;
-        return 0;
-      });
-      let merged = group[0] as StoredLiveLeaf;
-      for (let i = 1; i < group.length; i++) {
-        merged = mergeStoredLiveLeaves(merged, group[i] as StoredLiveLeaf);
+      const bucketsByTime = new Map<number, StoredLiveLeaf[]>();
+      for (const leaf of group) {
+        const ts = leaf.updatedAt ?? Number.NEGATIVE_INFINITY;
+        let bucket = bucketsByTime.get(ts);
+        if (!bucket) {
+          bucket = [leaf];
+          bucketsByTime.set(ts, bucket);
+        } else {
+          bucket.push(leaf);
+        }
+      }
+      const sortedTimes = Array.from(bucketsByTime.keys()).sort(
+        (a, b) => a - b,
+      );
+      const ordered: StoredLiveLeaf[] = [];
+      for (const ts of sortedTimes) {
+        const bucket = bucketsByTime.get(ts) as StoredLiveLeaf[];
+        const prevText = ordered.at(-1)?.text;
+        ordered.push(...orderEqualTimestampLeaves(bucket, prevText));
+      }
+      let merged = ordered[0] as StoredLiveLeaf;
+      for (let i = 1; i < ordered.length; i++) {
+        merged = mergeStoredLiveLeaves(merged, ordered[i] as StoredLiveLeaf);
       }
       normalized[canonicalKey] = merged;
     }
