@@ -416,7 +416,7 @@ export async function copyArtifact(
       ),
     ];
 
-    const bump = stmts.length + 1;
+    const bump = stmts.length;
     stmts.push(
       ...allocateVersion(env.DB, {
         id: newArtifactId,

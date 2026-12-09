@@ -848,7 +848,8 @@ export async function publish(
     for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
     if (input.description !== undefined) extra.push(["copied_from_id", null]);
   }
-  const bump = stmts.length + 1;
+  const pinLegacy = !create;
+  const bump = stmts.length + (pinLegacy ? 1 : 0);
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -873,6 +874,7 @@ export async function publish(
         guardArgs,
       ),
       cas,
+      pinLegacy,
       versionAudit: visAudit ?? undefined,
     }),
   );
@@ -2738,6 +2740,7 @@ export async function restoreVersion(
         presenterNotes: src.format === "slides" ? src.presenterNotes : null,
         language: src.language,
         message: `Restored v${v}`,
+        pinLegacy: true,
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
       seedSearchStmt(env.DB, id),

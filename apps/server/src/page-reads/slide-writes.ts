@@ -44,17 +44,52 @@ type Alloc = {
   guardArgs?: unknown[];
   /** Compare-and-set: `before` on the bump, `after` on the version insert. */
   cas?: { before: Guard; after: Guard } | null;
+  /** Pin legacy NULL version formats before a Slides format switch; shifts the RETURNING statement to index 1. */
+  pinLegacy?: boolean;
 };
 
 /**
+ * Pins legacy NULL version formats before a Slides format switch so
+ * overwriting `artifacts.format` does not retroactively change older
+ * versions' resolved format. Shares the allocation's CAS/guard predicates.
+ */
+function pinLegacySlidesFormatsStmt(
+  db: D1Database,
+  a: Pick<Alloc, "id" | "format" | "guard" | "guardArgs" | "cas">,
+): D1PreparedStatement {
+  const guard = a.guard ?? "";
+  const guardArgs = a.guardArgs ?? [];
+  const [before, beforeArgs] = a.cas?.before ?? ["", []];
+  return db
+    .prepare(
+      `update versions set format = (select format from artifacts where id = ?)
+       where artifact_id = ? and format is null and exists (
+         select 1 from artifacts where id = ? and format <> ?
+           and (slides = 1 or ? = 1)
+           and deleted_at is null${before}${guard}
+       )`,
+    )
+    .bind(
+      a.id,
+      a.id,
+      a.id,
+      storedFormat(a.format),
+      a.format === "slides" ? 1 : 0,
+      ...beforeArgs,
+      ...guardArgs,
+    );
+}
+
+/**
  * The race-safe version allocation shared by publish and restore.
- * The first pins legacy NULL version formats only when entering/leaving
- * Slides, whose stored format is HTML. Other format switches retain their
- * existing behavior. The second bumps `current_version` (RETURNING
- * it; no row → artifact gone), the third inserts the version row reading that
- * same number via INSERT … SELECT, so concurrent writers never collide. With
- * a grant or token behind the agent, an additional statement counts the version
- * for it (countVersionStmt: only if the version row was written).
+ * By default the first statement bumps `current_version` (RETURNING it; no row
+ * → artifact gone), and the second inserts the version row reading that same
+ * number via INSERT … SELECT, so concurrent writers never collide. When
+ * `pinLegacy` is set (updates/restores that may enter or leave Slides), a
+ * leading statement pins legacy NULL version formats before the bump, shifting
+ * the RETURNING statement to index 1. With a grant or token behind the agent,
+ * an additional statement counts the version for it (countVersionStmt: only if
+ * the version row was written).
  */
 export function allocateVersion(
   db: D1Database,
@@ -90,25 +125,11 @@ export function allocateVersion(
     vals.push(v);
   }
   const via = a.agent?.via;
-  return [
-    db
-      .prepare(
-        `update versions set format = (select format from artifacts where id = ?)
-         where artifact_id = ? and format is null and exists (
-           select 1 from artifacts where id = ? and format <> ?
-             and (slides = 1 or ? = 1)
-             and deleted_at is null${before}${guard}
-         )`,
-      )
-      .bind(
-        a.id,
-        a.id,
-        a.id,
-        storedFormat(a.format),
-        a.format === "slides" ? 1 : 0,
-        ...beforeArgs,
-        ...guardArgs,
-      ),
+  const core: [
+    D1PreparedStatement,
+    D1PreparedStatement,
+    ...D1PreparedStatement[],
+  ] = [
     db
       .prepare(
         `update artifacts set ${sets.join(", ")}
@@ -156,6 +177,7 @@ export function allocateVersion(
     clearPreviousSlidesBodyStmt(db, a.id),
     ...countVersionStmt(db, via, a.userId, a.id, a.now),
   ];
+  return a.pinLegacy ? [pinLegacySlidesFormatsStmt(db, a), ...core] : core;
 }
 
 export const slidesFilterConditions = (

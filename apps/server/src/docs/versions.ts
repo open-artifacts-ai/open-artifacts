@@ -197,7 +197,7 @@ export async function writeDocVersion(
       ),
       seedSearchStmt(env.DB, o.artifactId),
     ]);
-    version = res[1]?.results[0]?.current_version;
+    version = res[0]?.results[0]?.current_version;
   } catch (e) {
     await cleanup();
     throw e;
