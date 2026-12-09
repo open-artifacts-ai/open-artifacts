@@ -242,10 +242,14 @@ describe("GET /llms.txt", () => {
     expect(steps).toContain("Open Artifacts is connected, but the bus isn't");
   });
 
-  it("chat-app guard sits above 'Do every step below yourself', checks host environment, bans jargon, and orders Code tab before connector", async () => {
+  it("chat-app guard sits above 'Do every step below yourself', checks host environment, bans jargon, separates Claude/ChatGPT paths, and conditions auto-replies on bus", async () => {
     const origin = skillOrigin(HOST);
     const mcpUrl = `${origin}/mcp`;
-    for (const e of [E({ BUS_HUB: undefined }), E({ HOSTED: undefined })]) {
+    for (const [busEnabled, e] of [
+      [false, E({ BUS_HUB: undefined })],
+      [false, E({ HOSTED: "1", FEATURES: "" })],
+      [true, E({ HOSTED: undefined })],
+    ] as const) {
       const txt = await guide(e);
       const guardHeading = `## ${CHAT_APPS_TITLE}`;
       const doEveryStep = "Do every step below yourself.";
@@ -273,30 +277,49 @@ describe("GET /llms.txt", () => {
       );
 
       // Two plain-language options in priority order: Code tab first, connector second.
-      const opt1 = chat.indexOf(
-        "1. Best option (full setup with live comment auto-replies):",
-      );
-      const opt2 = chat.indexOf(
-        "2. Or connect this chat in 60 seconds (no auto-replies):",
-      );
+      const opt1Heading = busEnabled
+        ? "1. Best option (full setup with live comment auto-replies):"
+        : "1. Best option (full local setup):";
+      const opt2Heading = busEnabled
+        ? "2. Or connect this chat in 60 seconds (no auto-replies), using the path for the app you are in:"
+        : "2. Or connect this chat in 60 seconds, using the path for the app you are in:";
+      const opt1 = chat.indexOf(opt1Heading);
+      const opt2 = chat.indexOf(opt2Heading);
       expect(opt1).toBeGreaterThan(-1);
       expect(opt2).toBeGreaterThan(opt1);
+      if (!busEnabled) {
+        expect(chat).not.toMatch(/auto-replies|live comment/i);
+      }
       expect(chat).toContain(
         "Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.",
       );
+      // Separate Claude and ChatGPT connector paths.
       expect(chat).toContain(
-        `open Settings -> Connectors -> Add custom connector, name it Open Artifacts, paste ${mcpUrl}, sign in, and reply "Connected".`,
+        `- In Claude: open Settings -> Connectors -> Add custom connector, name it Open Artifacts, paste ${mcpUrl}, sign in, and reply "Connected".`,
+      );
+      expect(chat).toContain(
+        `- In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it Open Artifacts, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).`,
       );
       expect(chat).toContain(CHAT_APPS_DOCS);
 
-      // Chat-only finish steps when choosing option 2.
+      // Chat-only finish steps when choosing option 2, checking write access first.
       expect(chat).toContain('If they choose option 2 and reply "Connected":');
-      expect(chat).toContain("skip all naming and bus steps below.");
-      expect(chat).toContain("Verify your access to Open Artifacts");
+      expect(chat).toContain(
+        busEnabled
+          ? "skip all naming and bus steps below."
+          : "skip the coding-agent setup steps below.",
+      );
+      expect(chat).toContain(
+        "First check whether publish/write tools are available before promising to publish a starter page.",
+      );
+      expect(chat).toContain("verify your access to Open Artifacts");
       expect(chat).toContain(
         "publish one private starter page with a quick ask",
       );
       expect(chat).toContain(`share the link (along with ${origin})`);
+      expect(chat).toContain(
+        `confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.`,
+      );
       expect(chat).not.toMatch(/token|\u2014/i);
 
       // Coding-agent section keeps setup rules and adds plain-language outcome guidance.
@@ -307,7 +330,12 @@ describe("GET /llms.txt", () => {
         "Keep your replies to the person in plain language",
       );
       expect(coding).toContain("connecting your workspace");
-      expect(coding).toContain("live comment notifications");
+      if (busEnabled) {
+        expect(coding).toContain("live comment notifications");
+      } else {
+        expect(coding).toContain("publishing pages");
+        expect(coding).not.toContain("live comment notifications");
+      }
       expect(coding).toContain(
         "not npm packages, checksums, or tool names unless troubleshooting an error",
       );

@@ -215,7 +215,7 @@ export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
   "https://open-artifacts.com/docs/claude-and-chatgpt/";
-const chatAppsBlock = (mcpUrl: string, origin: string) =>
+const chatAppsBlock = (mcpUrl: string, origin: string, bus: boolean) =>
   `## ${CHAT_APPS_TITLE}
 
 If you are in a chat app (claude.ai, Claude Desktop's Chat or Cowork tab, ChatGPT, or mobile chat), you cannot run the setup steps below, even if you have a sandboxed Linux VM or linked-computer shell. STOP HERE and ignore the rest of this file.
@@ -224,12 +224,14 @@ In your reply to the person, do NOT mention npm, checksums, skills, tool names, 
 
 Give them these two options in plain language:
 
-1. Best option (full setup with live comment auto-replies): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
-2. Or connect this chat in 60 seconds (no auto-replies): open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
+1. Best option (${bus ? "full setup with live comment auto-replies" : "full local setup"}): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
+2. Or connect this chat in 60 seconds${bus ? " (no auto-replies)" : ""}, using the path for the app you are in:
+   - In Claude: open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
+   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).
 
 Let them know the connector belongs to their account so they only add it once, and that in a regular chat you only see new comments or answers when they ask you to look. Guide: ${CHAT_APPS_DOCS}
 
-If they choose option 2 and reply "Connected": skip all naming and bus steps below. Verify your access to ${PRODUCT_NAME}, publish one private starter page with a quick ask, and share the link (along with ${origin}).
+If they choose option 2 and reply "Connected": skip ${bus ? "all naming and bus steps" : "the coding-agent setup steps"} below. First check whether publish/write tools are available before promising to publish a starter page. If publish/write tools are available, verify your access to ${PRODUCT_NAME}, publish one private starter page with a quick ask, and share the link (along with ${origin}). If this chat only has read-only access, confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.
 
 `;
 
@@ -267,11 +269,11 @@ export function renderLlms(
   ];
   return `# ${PRODUCT_NAME} at ${host}
 
-${chatAppsBlock(mcpUrl, origin)}## ${CODING_AGENTS_TITLE}
+${chatAppsBlock(mcpUrl, origin, bus)}## ${CODING_AGENTS_TITLE}
 
 You are setting up ${PRODUCT_NAME} for the person you're working with. Do every step below yourself. Never ask them to paste a token, password or secret into this chat. Sign-in happens in their browser.
 
-Keep your replies to the person in plain language: describe outcomes (such as connecting your workspace and enabling live comment notifications), not npm packages, checksums, or tool names unless troubleshooting an error.
+Keep your replies to the person in plain language: describe outcomes (such as ${bus ? "connecting your workspace and enabling live comment notifications" : "connecting your workspace and publishing pages"}), not npm packages, checksums, or tool names unless troubleshooting an error.
 
 Server address (MCP, streamable HTTP): ${mcpUrl}
 
