@@ -30,9 +30,12 @@ import {
   detectMcpClientProduct,
   errorCodeFromThrown,
   errorCodeFromToolResult,
+  instrumentMcpServer,
+  trackPreDispatchMcpRejection,
 } from "../src/mcp/analytics.js";
 import * as analyticsService from "../src/services/analytics.js";
 import {
+  isTrackableMember,
   MCP_CLIENT_PRODUCTS,
   MCP_ERROR_CODES,
   mcpTrackingOn,
@@ -674,6 +677,75 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     expect(held).toHaveLength(3);
     await flushFakeCtx();
     expect(mcpEvents()).toHaveLength(3);
+  });
+
+  it("unknown role returns immediately in instrumentMcpServer (no tools/call wrap) and trackPreDispatchMcpRejection (no req.clone().json())", async () => {
+    const onFlags = {
+      ...DEFAULT_RUNTIME_FLAGS,
+      [ANALYTICS_MCP_TRACKING_FLAG]: true,
+    };
+    const unknownRole = "custom" as never;
+    expect(isTrackableMember("user-custom-1", unknownRole)).toBe(false);
+    expect(isTrackableMember("user-member-1", "member")).toBe(true);
+
+    const origCall = vi.fn(async () => ({ content: [] }));
+    const origInit = vi.fn(async () => ({}));
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>([
+      ["tools/call", origCall],
+      ["initialize", origInit],
+    ]);
+    const setSpy = vi.spyOn(handlers, "set");
+    const fakeServer = {
+      server: { _requestHandlers: handlers },
+    } as unknown as Parameters<typeof instrumentMcpServer>[0];
+
+    instrumentMcpServer(fakeServer, {
+      env: hostedEnv(),
+      flags: onFlags,
+      endpoint: MCP_PATH,
+      user: { id: "user-custom-1", role: unknownRole },
+      agent: null,
+      exec: fakeCtx,
+    });
+
+    expect(handlers.get("tools/call")).toBe(origCall);
+    expect(handlers.get("initialize")).toBe(origInit);
+    expect(setSpy).not.toHaveBeenCalled();
+
+    const jsonSpy = vi.fn(async () => ({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "publish_artifact", arguments: {} },
+    }));
+    const cloneSpy = vi.fn(() => ({ json: jsonSpy }));
+    const req = {
+      method: "POST",
+      headers: new Headers(),
+      clone: cloneSpy,
+    };
+
+    await trackPreDispatchMcpRejection(req, 403, {
+      env: hostedEnv(),
+      flags: onFlags,
+      endpoint: MCP_PATH,
+      user: { id: "user-custom-1", role: unknownRole },
+      agent: null,
+      exec: fakeCtx,
+    });
+    await trackPreDispatchMcpRejection(req, 400, {
+      env: hostedEnv(),
+      flags: onFlags,
+      endpoint: MCP_PATH,
+      user: { id: "user-custom-1", role: unknownRole },
+      agent: null,
+      exec: fakeCtx,
+    });
+
+    expect(cloneSpy).not.toHaveBeenCalled();
+    expect(jsonSpy).not.toHaveBeenCalled();
+    expect(held).toHaveLength(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

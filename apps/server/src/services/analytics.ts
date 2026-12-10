@@ -586,7 +586,7 @@ const TRACKABLE_MEMBER_ROLES: ReadonlySet<string> = new Set([
   "member",
 ]);
 
-const isTrackableMember = (
+export const isTrackableMember = (
   userId: string | null | undefined,
   userRole: Member["role"] | null | undefined,
 ): userId is string =>

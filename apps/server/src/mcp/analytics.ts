@@ -12,11 +12,11 @@ import {
   PROTOCOL_VERSION_META_KEY,
 } from "@modelcontextprotocol/server";
 import type { Member, RuntimeFlags } from "@oa/shared";
-import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
+  isTrackableMember,
   type McpAnalyticsEndpoint,
   type McpAnalyticsErrorCode,
   type McpAuthKind,
@@ -199,7 +199,7 @@ export function instrumentMcpServer(
 ): void {
   if (!mcpTrackingOn(opts.env, opts.flags)) return;
   if (!opts.exec || typeof opts.exec.waitUntil !== "function") return;
-  if (!opts.user.id.trim() || isGuestRole(opts.user.role)) return;
+  if (!isTrackableMember(opts.user.id, opts.user.role)) return;
 
   const authKind = authKindOf(opts.credential, opts.agent);
   const handlers = (server.server as unknown as ServerInternals)
@@ -354,7 +354,7 @@ export async function trackPreDispatchMcpRejection(
   if (opts.state?.handled) return;
   if (!mcpTrackingOn(opts.env, opts.flags)) return;
   if (!opts.exec || typeof opts.exec.waitUntil !== "function") return;
-  if (!opts.user.id.trim() || isGuestRole(opts.user.role)) return;
+  if (!isTrackableMember(opts.user.id, opts.user.role)) return;
   if (req.method.toUpperCase() !== "POST") return;
   let parsed: unknown;
   try {
