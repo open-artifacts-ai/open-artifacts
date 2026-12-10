@@ -118,6 +118,11 @@ export function ArtifactRow({
     (draggable ? " oa-dnd-draggable" : "") +
     (dragging ? " oa-dnd-dragging-src" : "") +
     (contextMenuOpen ? " oa-ctx-target" : "");
+  const hasSubtitle = Boolean(
+    (a.asksForYou ?? 0) > 0 ||
+      (a.waiting && a.waiting.count > 0 && a.waiting.oldestSince) ||
+      a.lastAgent,
+  );
   return (
     <article
       className={`${ROW_BASE} ${desktopGrid(showSpace, controlsSlot)}${extraClass}`}
@@ -136,37 +141,74 @@ export function ArtifactRow({
       onPointerCancel={onPointerCancel}
       onClickCapture={onClickCapture}
     >
-      <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
-        <FormatIcon format={displayFormat} decorative={isSlides} />
-        {isSlides && <span>Slides</span>}
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
+      {selecting ? (
+        <div
+          className="flex min-w-0 flex-col gap-[2px] overflow-hidden max-[600px]:order-1 max-[600px]:flex-1"
+          data-row-title-cell=""
+        >
+          <div
+            className="flex min-w-0 items-center gap-[7px]"
+            data-row-title-line=""
+          >
+            {controls}
+            <FormatIcon format={displayFormat} decorative={isSlides} />
+            {isSlides && <span className="shrink-0">Slides</span>}
             <AppLink
-              className={`${TITLE_LINK} min-w-0 truncate`}
+              className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
               href={`/a/${a.id}`}
-              onClick={
-                selecting
-                  ? (e) => {
-                      e.preventDefault();
-                      onToggleSelect?.(e.shiftKey);
-                    }
-                  : undefined
-              }
+              onClick={(e) => {
+                e.preventDefault();
+                onToggleSelect?.(e.shiftKey);
+              }}
             >
               {a.title}
             </AppLink>
-            <LibraryAsks a={a} />
-            {a.lastAgent && (
-              <span className={`truncate ${META}`}>{a.lastAgent.name}</span>
-            )}
           </div>
+          {hasSubtitle && (
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px] pl-[calc(16px+7px+16px+7px)]"
+              data-row-subtitle-line=""
+            >
+              <LibraryAsks a={a} />
+              {a.lastAgent && (
+                <span className={`truncate ${META}`}>{a.lastAgent.name}</span>
+              )}
+            </div>
+          )}
           {snippet && (
-            <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
+            <p className="mt-[var(--oa-space-1)] mb-0 pl-[calc(16px+7px+16px+7px)] text-muted-foreground">
               <Snippet text={snippet} />
             </p>
           )}
         </div>
-      </div>
+      ) : (
+        <div
+          className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1"
+          data-row-title-cell=""
+        >
+          <FormatIcon format={displayFormat} decorative={isSlides} />
+          {isSlides && <span>Slides</span>}
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
+              <AppLink
+                className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
+                href={`/a/${a.id}`}
+              >
+                {a.title}
+              </AppLink>
+              <LibraryAsks a={a} />
+              {a.lastAgent && (
+                <span className={`truncate ${META}`}>{a.lastAgent.name}</span>
+              )}
+            </div>
+            {snippet && (
+              <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
+                <Snippet text={snippet} />
+              </p>
+            )}
+          </div>
+        </div>
+      )}
       {/* Who can see column; on phones sits directly beneath the title on its own line. */}
       <div className="min-w-0 max-[600px]:order-3 max-[600px]:basis-full max-[600px]:pl-[calc(16px+var(--oa-space-3))]">
         <WhoCanSeeBadge artifact={a} meId={meId} />
@@ -182,11 +224,17 @@ export function ArtifactRow({
           {relativeTime(a.updatedAt)}
         </time>
       </div>
-      {controlsSlot !== "none" && (
-        <div className="flex items-center justify-end min-[601px]:min-h-8 max-[600px]:order-2">
-          {controls}
-        </div>
-      )}
+      {controlsSlot !== "none" &&
+        (selecting ? (
+          <div
+            className="hidden min-[601px]:block min-[601px]:min-h-8"
+            aria-hidden="true"
+          />
+        ) : (
+          <div className="flex items-center justify-end min-[601px]:min-h-8 max-[600px]:order-2">
+            {controls}
+          </div>
+        ))}
     </article>
   );
 }

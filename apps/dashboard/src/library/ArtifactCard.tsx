@@ -26,6 +26,8 @@ export type CardProps = {
   selecting?: boolean;
   /** Renders the selected accent outline (Section 5 DoR). */
   selected?: boolean;
+  /** Root Library DoR v7 Phone 2 styling: trailing mobile checkbox and mobile "Selected" cue underneath the title row. */
+  showSelectedCue?: boolean;
   /** Called when the card/title is clicked while selecting. */
   onToggleSelect?: (range: boolean) => void;
   /** #4194: drag-and-drop & context menu interaction props (only active when library.dnd_context_menu is ON). */
@@ -48,14 +50,17 @@ function Meta({
   meId,
   showSpace,
   slidesOn,
-}: CardProps & { slidesOn: boolean }) {
+  hideFormatIcon = false,
+}: CardProps & { slidesOn: boolean; hideFormatIcon?: boolean }) {
   const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
-      <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+      {!hideFormatIcon && (
+        <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+      )}
       {isSlides && <span>Slides</span>}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
@@ -74,11 +79,12 @@ function Meta({
 
 /** Lifts 1px with the stronger shadow on hover and keyboard focus; presses
     back down. The 1px edge is the ring in --oa-shadow-1/-2. */
-const CARD = `lib-card ${STRETCH} flex flex-col gap-[var(--oa-space-2)] rounded-lg bg-card p-[var(--oa-space-3)] text-card-foreground shadow-[var(--oa-shadow-1)] transition-[box-shadow,transform] duration-(--oa-duration-fast) ease-(--oa-ease) hover:-translate-y-px hover:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:-translate-y-px has-[a:focus-visible]:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:outline-offset-2 active:translate-y-0 active:bg-[var(--oa-surface-2)] active:shadow-[var(--oa-shadow-1)] motion-reduce:hover:translate-y-0 motion-reduce:has-[a:focus-visible]:translate-y-0`;
+const CARD = `lib-card ${STRETCH} flex min-w-0 flex-col gap-[var(--oa-space-2)] rounded-lg bg-card p-[var(--oa-space-3)] text-card-foreground shadow-[var(--oa-shadow-1)] transition-[box-shadow,transform] duration-(--oa-duration-fast) ease-(--oa-ease) hover:-translate-y-px hover:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:-translate-y-px has-[a:focus-visible]:shadow-[var(--oa-shadow-2)] has-[a:focus-visible]:outline-offset-2 active:translate-y-0 active:bg-[var(--oa-surface-2)] active:shadow-[var(--oa-shadow-1)] motion-reduce:hover:translate-y-0 motion-reduce:has-[a:focus-visible]:translate-y-0`;
 
 export function ArtifactCard(p: CardProps) {
   const a = p.artifact;
   const slidesOn = useFlag("slides.enabled");
+  const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   const extraClass =
     (p.draggable ? " oa-dnd-draggable" : "") +
@@ -126,24 +132,53 @@ export function ArtifactCard(p: CardProps) {
           />
         )}
       </div>
-      <h3 className="text-[length:var(--oa-text-sm)] font-semibold max-[600px]:line-clamp-2">
-        <AppLink
-          className={TITLE_LINK}
-          href={`/a/${a.id}`}
-          onClick={
-            p.selecting
-              ? (e) => {
+      {p.selecting ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="libv2-card-title-row" data-card-title-row="">
+            {p.controls && (
+              <span
+                className={`flex flex-none items-center${p.showSelectedCue ? " max-[600px]:order-last max-[600px]:ml-auto" : ""}`}
+                data-card-select-control=""
+              >
+                {p.controls}
+              </span>
+            )}
+            <FormatIcon
+              format={displayFormat}
+              size={14}
+              decorative={isSlides}
+            />
+            <h3 className="min-w-0 flex-1 overflow-hidden text-[length:var(--oa-text-sm)] font-semibold">
+              <AppLink
+                className={`${TITLE_LINK} block min-w-0 truncate [overflow-wrap:anywhere] max-[600px]:line-clamp-2 max-[600px]:whitespace-normal`}
+                href={`/a/${a.id}`}
+                onClick={(e) => {
                   e.preventDefault();
                   p.onToggleSelect?.(e.shiftKey);
-                }
-              : undefined
-          }
-        >
-          {a.title}
-        </AppLink>
-      </h3>
-      <Meta {...p} slidesOn={slidesOn} />
-      {p.controls && (
+                }}
+              >
+                {a.title}
+              </AppLink>
+            </h3>
+          </div>
+          {p.selected && p.showSelectedCue && (
+            <span className="libv2-card-selected-cue" data-card-selected-cue="">
+              Selected
+            </span>
+          )}
+        </div>
+      ) : (
+        <h3 className="min-w-0 overflow-hidden text-[length:var(--oa-text-sm)] font-semibold">
+          <AppLink
+            className={`${TITLE_LINK} block min-w-0 overflow-hidden [overflow-wrap:anywhere] max-[600px]:line-clamp-2`}
+            href={`/a/${a.id}`}
+          >
+            {a.title}
+          </AppLink>
+        </h3>
+      )}
+      <Meta {...p} slidesOn={slidesOn} hideFormatIcon={Boolean(p.selecting)} />
+      {!p.selecting && p.controls && (
         <div className="absolute top-2 right-2 z-[1]">{p.controls}</div>
       )}
     </article>

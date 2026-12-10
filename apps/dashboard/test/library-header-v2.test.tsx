@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   type ArtifactSummary,
   type BusAgent,
@@ -872,5 +874,406 @@ describe("Library header v2 flag ON (#4163)", () => {
       screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
     ).toEqual(["Alpha Spec", "Beta Spec", "Zeta Spec"]);
     expect(seenSorts.filter(Boolean)).toEqual(["title", "title"]);
+  });
+
+  it("#4252: places Select inline in toolbar beside Filter with zero orphaned row below Folders and runs active selection mode", async () => {
+    withHeaderV2({ "folders.enabled": true }, {}, [
+      http.get(`*${R.folders}`, () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: "FldTop0000000001",
+              spaceId: fixtures.me.user.id,
+              parentId: null,
+              name: "Open Artifacts",
+              kind: "normal",
+              depth: 1,
+              createdAt: "2026-12-09T08:00:00Z",
+              updatedAt: "2026-12-09T09:00:00Z",
+              deletedAt: null,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    ]);
+
+    const router = mount("/");
+    const firstTitle = arts[0]?.title ?? "";
+    await screen.findByRole("link", { name: firstTitle });
+    await screen.findByRole("link", { name: "Open Artifacts" });
+
+    // Exactly one Select button exists, sitting inline inside the v2 toolbar beside Filter.
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    expect(toolbar).toBeTruthy();
+    const allSelectBtns = screen.getAllByRole("button", { name: "Select" });
+    expect(allSelectBtns).toHaveLength(1);
+    const selectBtn = within(toolbar).getByRole("button", { name: "Select" });
+    const filterBtn = toolbar.querySelector(
+      "[data-library-filter-trigger]",
+    ) as HTMLElement;
+    expect(filterBtn).toBeTruthy();
+    expect(
+      selectBtn.compareDocumentPosition(filterBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Zero Selection actions bar at rest, and zero Select button inside the tabpanel below Folders.
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    const tabpanel = screen.getByRole("tabpanel");
+    expect(
+      within(tabpanel).queryByRole("button", { name: "Select" }),
+    ).toBeNull();
+
+    // Clicking Select switches toolbar trigger to Done and shows Library selection bar with Move / Archive / Delete / Cancel.
+    fireEvent.click(selectBtn);
+    const doneBtn = within(toolbar).getByRole("button", { name: "Done" });
+    expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+    expect(doneBtn.className).toContain("libv2-btn-accent-soft");
+
+    const bar = screen.getByRole("group", { name: "Selection actions" });
+    expect(bar.className).toContain("libv2-lib-sel-bar");
+    expect(within(bar).getByText("0 selected")).toBeVisible();
+    const moveBtn = within(bar).getByRole("button", { name: "Move" });
+    const archiveBtn = within(bar).getByRole("button", { name: "Archive" });
+    const deleteBtn = within(bar).getByRole("button", { name: "Delete" });
+    const cancelBtn = within(bar).getByRole("button", { name: "Cancel" });
+    expect(moveBtn).toBeDisabled();
+    expect(archiveBtn).toBeDisabled();
+    expect(deleteBtn).toBeDisabled();
+    expect(deleteBtn.className).toContain("libv2-btn-danger-outline");
+
+    // Clicking a card title while selecting toggles selection once without navigating away.
+    const firstCard = document.querySelector(".lib-card") as HTMLElement;
+    fireEvent.click(within(firstCard).getByRole("link"));
+    expect(router.state.location.pathname).toBe("/");
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    expect(firstCard).toHaveAttribute("data-selected", "true");
+    expect(moveBtn).toBeEnabled();
+    expect(archiveBtn).toBeEnabled();
+    expect(deleteBtn).toBeEnabled();
+
+    // Clicking Cancel exits selection mode and reverts toolbar button to Select.
+    fireEvent.click(cancelBtn);
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    expect(
+      within(toolbar).getByRole("button", { name: "Select" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    // Re-entering Select starts fresh at 0 selected, and Done exits cleanly.
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+    expect(screen.getByText("0 selected")).toBeVisible();
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Done" }));
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    expect(
+      within(toolbar).getByRole("button", { name: "Select" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("#4252: hides inline Select when Library is empty", async () => {
+    withHeaderV2({}, {}, [http.get(`*${R.artifacts}`, () => page([], null))]);
+    mount("/");
+    await screen.findByText("No artifacts yet");
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  });
+
+  it("#4252: hides inline Select when all artifacts are read-only", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    const readOnlyArt: ArtifactSummary = {
+      ...base,
+      id: "Ro12345678901234",
+      title: "Read-only Team Spec",
+      access: "viewer",
+      owner: { id: "u_other", name: "Other Owner", email: "other@example.com" },
+    };
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, () => page([readOnlyArt], null)),
+    ]);
+    mount("/");
+    await screen.findByRole("link", { name: "Read-only Team Spec" });
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  });
+
+  it("#4252: exits active selection mode cleanly when a filter changes", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    withHeaderV2();
+    mount("/");
+    await screen.findByRole("link", { name: base.title });
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+    expect(
+      screen.getByRole("group", { name: "Selection actions" }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    fireEvent.click(within(pop).getByRole("button", { name: "HTML" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).toBeNull();
+    });
+  });
+
+  it("#4252 P1: context-menu archiving a selected card drops count to 0 and disables bulk Delete", async () => {
+    const first = arts[0];
+    const second = arts[1];
+    if (!first || !second) throw new Error("Missing artifact fixtures");
+    let live: ArtifactSummary[] = [first, second];
+    const archivedIds: string[] = [];
+
+    withHeaderV2({ "library.dnd_context_menu": true }, {}, [
+      http.get(`*${R.artifacts}`, () => page(live, null)),
+      http.patch("*/api/v1/artifacts/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { archived?: boolean };
+        if (body.archived && typeof params.id === "string") {
+          archivedIds.push(params.id);
+          live = live.filter((a) => a.id !== params.id);
+        }
+        return HttpResponse.json({ ok: true });
+      }),
+    ]);
+
+    mount("/");
+    await screen.findByRole("link", { name: first.title });
+    await screen.findByRole("link", { name: second.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const bar = screen.getByRole("group", { name: "Selection actions" });
+    const firstCard = document.querySelector(
+      `[data-artifact-id="${first.id}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(firstCard).getByRole("checkbox"));
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    const deleteBtn = within(bar).getByRole("button", { name: "Delete" });
+    const archiveBtn = within(bar).getByRole("button", { name: "Archive" });
+    expect(deleteBtn).toBeEnabled();
+    expect(archiveBtn).toBeEnabled();
+
+    // Right-click the selected card and click Archive from its context menu.
+    fireEvent.contextMenu(firstCard, { clientX: 120, clientY: 160 });
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Archive" }));
+
+    await waitFor(() => {
+      expect(archivedIds).toEqual([first.id]);
+      expect(
+        document.querySelector(`[data-artifact-id="${first.id}"]`),
+      ).toBeNull();
+      expect(within(bar).getByText("0 selected")).toBeVisible();
+      expect(deleteBtn).toBeDisabled();
+      expect(archiveBtn).toBeDisabled();
+    });
+
+    // Archiving the last remaining manageable card exits selection mode and hides Select.
+    const secondCard = document.querySelector(
+      `[data-artifact-id="${second.id}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(secondCard).getByRole("checkbox"));
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    fireEvent.contextMenu(secondCard, { clientX: 120, clientY: 160 });
+    const secondMenu = await screen.findByRole("menu");
+    fireEvent.click(
+      within(secondMenu).getByRole("menuitem", { name: "Archive" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    });
+  });
+
+  it("#4252 P2: renders 16px inline checkbox before format icon and title with Selected cue when checked", async () => {
+    const first = arts[0];
+    if (!first) throw new Error("Missing artifact fixture");
+    withHeaderV2();
+    mount("/");
+    await screen.findByRole("link", { name: first.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const firstCard = document.querySelector(
+      `[data-artifact-id="${first.id}"]`,
+    ) as HTMLElement;
+    // No top-right thumbnail overlay wrapper while selecting.
+    expect(firstCard.querySelector(".absolute.top-2.right-2")).toBeNull();
+
+    // Checkbox sits inline inside [data-card-title-row] BEFORE the format icon and title heading
+    // on desktop (> 600px), wrapped in a mobile-trailing control slot (<= 600px order-last ml-auto).
+    const titleRow = firstCard.querySelector(
+      "[data-card-title-row]",
+    ) as HTMLElement;
+    expect(titleRow).toBeTruthy();
+    const selectControl = titleRow.querySelector(
+      "[data-card-select-control]",
+    ) as HTMLElement;
+    expect(selectControl).toBeTruthy();
+    expect(selectControl.className).toContain("max-[600px]:order-last");
+    expect(selectControl.className).toContain("max-[600px]:ml-auto");
+    const checkbox = within(selectControl).getByRole("checkbox");
+    expect(checkbox.className).toBe("libv2-sel-chk");
+    const formatIcon = titleRow.querySelector("svg") as SVGElement;
+    expect(formatIcon).toBeTruthy();
+    const heading = within(titleRow).getByRole("heading", { level: 3 });
+    expect(heading).toHaveTextContent(first.title);
+    expect(
+      checkbox.compareDocumentPosition(formatIcon) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      formatIcon.compareDocumentPosition(heading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Selected cue renders underneath only while the card is checked.
+    expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+    fireEvent.click(checkbox);
+    const cue = firstCard.querySelector(
+      "[data-card-selected-cue]",
+    ) as HTMLElement;
+    expect(cue).toBeTruthy();
+    expect(cue).toHaveTextContent("Selected");
+    expect(
+      titleRow.compareDocumentPosition(cue) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Unchecking removes the Selected cue cleanly.
+    fireEvent.click(checkbox);
+    expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+
+    // #4252 P2: card & title enforce strict desktop truncate containment + <= 600px 2-line clamp.
+    expect(firstCard.className).toContain("min-w-0");
+    expect(heading.className).toContain("min-w-0");
+    expect(heading.className).toContain("flex-1");
+    expect(heading.className).toContain("overflow-hidden");
+    const titleLink = within(heading).getByRole("link");
+    expect(titleLink.className).toContain("min-w-0");
+    expect(titleLink.className).toContain("truncate");
+    expect(titleLink.className).toContain("[overflow-wrap:anywhere]");
+    expect(titleLink.className).toContain("max-[600px]:whitespace-normal");
+    expect(titleLink.className).toContain("max-[600px]:line-clamp-2");
+  });
+
+  it("#4252 P2: List view places 16px selection checkbox, format icon, and title in one 7px-gap top row above agent subtitle", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    const withAgent: ArtifactSummary = {
+      ...base,
+      lastAgent: { name: "Claude Code", version: "2.0" },
+    };
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, () => page([withAgent], null)),
+    ]);
+    mount("/?view=list");
+    await screen.findByRole("link", { name: withAgent.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const firstRow = document.querySelector(
+      `article.lib-row[data-artifact-id="${withAgent.id}"]`,
+    ) as HTMLElement;
+    expect(firstRow).toBeTruthy();
+
+    const titleCell = firstRow.querySelector(
+      "[data-row-title-cell]",
+    ) as HTMLElement;
+    expect(titleCell).toBeTruthy();
+    expect(within(firstRow).getAllByRole("checkbox")).toHaveLength(1);
+    const titleLine = titleCell.querySelector(
+      "[data-row-title-line]",
+    ) as HTMLElement;
+    expect(titleLine).toBeTruthy();
+    expect(titleLine.className).toContain("items-center");
+    expect(titleLine.className).toContain("gap-[7px]");
+    expect(titleLine.className).toContain("min-w-0");
+
+    const checkbox = within(titleLine).getByRole("checkbox");
+    expect(checkbox.className).toBe("libv2-sel-chk");
+    const formatIcon = titleLine.querySelector("svg") as SVGElement;
+    expect(formatIcon).toBeTruthy();
+    const titleLink = within(titleLine).getByRole("link", {
+      name: withAgent.title,
+    });
+    expect(titleLink.className).toContain("min-w-0");
+    expect(titleLink.className).toContain("truncate");
+    expect(
+      checkbox.compareDocumentPosition(formatIcon) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      formatIcon.compareDocumentPosition(titleLink) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const subtitleLine = titleCell.querySelector(
+      "[data-row-subtitle-line]",
+    ) as HTMLElement;
+    expect(subtitleLine).toBeTruthy();
+    expect(subtitleLine).toHaveTextContent("Claude Code");
+    expect(titleLine.contains(subtitleLine)).toBe(false);
+    expect(
+      titleLine.compareDocumentPosition(subtitleLine) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("#4252 P3: scopes full var(--oa-danger) Delete border to root Library and desktop Done font-weight 500 vs <=640px 600", () => {
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, "../src/library/libraryHeaderV2.css"),
+      "utf8",
+    );
+    // FolderView / base .libv2-btn-danger-outline keeps PR-base / DoR v7:606 color-mix border.
+    const baseDanger = css.match(
+      /(?:^|\n)\.libv2-btn-danger-outline\s*\{([^}]+)\}/,
+    );
+    expect(baseDanger).not.toBeNull();
+    expect(baseDanger?.[1]).toContain(
+      "border-color: color-mix(in srgb, var(--oa-danger) 40%, var(--oa-border));",
+    );
+    // Root Library selection bar scopes full var(--oa-danger) border.
+    const libDanger = css.match(
+      /\.libv2-lib-sel-bar\s+\.libv2-btn-danger-outline\s*\{([^}]+)\}/,
+    );
+    expect(libDanger).not.toBeNull();
+    expect(libDanger?.[1]).toContain("border-color: var(--oa-danger);");
+
+    // Desktop Done button uses font-weight: 500 (#s-hero), while <= 640px mobile Done uses 600.
+    const desktopDone = css.match(/(?:^|\n)\.libv2-select-done\s*\{([^}]+)\}/);
+    expect(desktopDone).not.toBeNull();
+    expect(desktopDone?.[1]).toContain("font-weight: 500;");
+    const mobile640 = css.match(
+      /@media\s*\(max-width:\s*640px\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(mobile640).not.toBeNull();
+    expect(mobile640?.[1]).toMatch(
+      /\.libv2-select-done\s*\{[^}]*font-weight:\s*600;/,
+    );
   });
 });

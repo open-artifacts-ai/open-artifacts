@@ -28,7 +28,7 @@ import {
 } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
 import { useFlag } from "../api/useFlag";
-import { useFrozen, useHosted } from "../auth/permissions";
+import { artifactPermissions, useFrozen, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { FolderChip } from "../folders/FolderChip";
@@ -364,6 +364,31 @@ export function Library({ scope }: { scope: Scope }) {
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
+  const selectionResetKey = JSON.stringify([
+    scope,
+    spaceId,
+    s.format,
+    agent,
+    agentVia,
+    audience,
+    filter,
+    headerV2 ? sort : undefined,
+  ]);
+  const [selecting, setSelecting] = useState(false);
+  const [prevSelectionResetKey, setPrevSelectionResetKey] =
+    useState(selectionResetKey);
+  if (selectionResetKey !== prevSelectionResetKey) {
+    setPrevSelectionResetKey(selectionResetKey);
+    if (selecting) setSelecting(false);
+  }
+  const hasManageableItems =
+    !showRevoked && items.some((a) => artifactPermissions(a, hosted).delete);
+  const effectiveSelecting = headerV2 && selecting && hasManageableItems;
+  useEffect(() => {
+    if (selecting && !hasManageableItems) {
+      setSelecting(false);
+    }
+  }, [selecting, hasManageableItems]);
 
   const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =
@@ -559,7 +584,10 @@ export function Library({ scope }: { scope: Scope }) {
           />
         ))}
       {topFolders.length > 0 && (
-        <div className="grid gap-[var(--oa-space-2)]" data-library-folders="">
+        <div
+          className={`grid gap-[var(--oa-space-2)]${effectiveSelecting ? " libv2-folders-selecting" : ""}`}
+          data-library-folders=""
+        >
           <h2 className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase">
             Folders
           </h2>
@@ -657,20 +685,14 @@ export function Library({ scope }: { scope: Scope }) {
       )}
       {items.length > 0 && (
         <LibraryItems
-          key={JSON.stringify([
-            scope,
-            spaceId,
-            s.format,
-            agent,
-            agentVia,
-            audience,
-            filter,
-            headerV2 ? sort : undefined,
-          ])}
+          key={selectionResetKey}
           items={items}
           view={view}
           meId={meId}
           showSpace={!space}
+          selecting={headerV2 ? effectiveSelecting : undefined}
+          onSelectingChange={headerV2 ? setSelecting : undefined}
+          selectionVariant={headerV2 ? "library" : undefined}
         />
       )}
       <div ref={sentinel} className="h-px" />
@@ -843,6 +865,9 @@ export function Library({ scope }: { scope: Scope }) {
               writeStoredLibraryView(v);
               set({ view: v });
             }}
+            canSelect={hasManageableItems}
+            selecting={effectiveSelecting}
+            onSelectingChange={setSelecting}
           />
         ) : (
           /* The strip scrolls, so the hairline is an inset shadow, the

@@ -25,7 +25,7 @@ import {
   Plus,
   Upload,
 } from "lucide-react";
-import { type DragEvent, useRef, useState } from "react";
+import { type DragEvent, useEffect, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   useFolder,
@@ -193,6 +193,15 @@ export function FolderView({ folderId }: { folderId: string }) {
     setPrevFolderId(folderId);
     if (selecting) setSelecting(false);
   }
+  const hasManageableChildren =
+    childrenQ.data?.pages.some((p) =>
+      p.items.some((a) => artifactPermissions(a, hosted).delete),
+    ) ?? false;
+  useEffect(() => {
+    if (selecting && childrenQ.isSuccess && !hasManageableChildren) {
+      setSelecting(false);
+    }
+  }, [selecting, childrenQ.isSuccess, hasManageableChildren]);
 
   useDocumentTitle(hiddenSealedFolder ? "Folder" : (folder?.name ?? "Folder"));
 

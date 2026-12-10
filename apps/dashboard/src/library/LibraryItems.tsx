@@ -95,6 +95,7 @@ function InteractiveArtifactItem({
   meId,
   selecting,
   selected,
+  showSelectedCue,
   onToggleSelect,
   draggable,
   dragging,
@@ -112,6 +113,7 @@ function InteractiveArtifactItem({
   meId?: string;
   selecting?: boolean;
   selected?: boolean;
+  showSelectedCue?: boolean;
   onToggleSelect?: (range: boolean) => void;
   draggable: boolean;
   dragging: boolean;
@@ -144,7 +146,7 @@ function InteractiveArtifactItem({
     ...longPress,
   };
   return view === "grid" ? (
-    <ArtifactCard {...props} />
+    <ArtifactCard {...props} showSelectedCue={showSelectedCue} />
   ) : (
     <ArtifactRow {...props} />
   );
@@ -161,6 +163,7 @@ export function LibraryItems({
   mobileSingleColumn = false,
   selecting,
   onSelectingChange,
+  selectionVariant = "folder",
   heading,
 }: {
   items: ArtifactSummary[];
@@ -171,9 +174,11 @@ export function LibraryItems({
   currentFolderName?: string | null;
   folderSealed?: boolean;
   mobileSingleColumn?: boolean;
-  /** When provided, selection mode is controlled externally (e.g. FolderView header Select/Done) with zero standalone Select row at rest. */
+  /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
+  /** Selection action bar styling/actions when `selecting` is controlled: "folder" (FolderView) or "library" (Root Library DoR v7). */
+  selectionVariant?: "folder" | "library";
   /** Optional heading rendered below the desktop selection bar and above the items list/grid (FolderView "Pages"). */
   heading?: ReactNode;
 }) {
@@ -219,12 +224,33 @@ export function LibraryItems({
   const [renaming, setRenaming] = useState<ArtifactSummary | null>(null);
   const [copying, setCopying] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
-  const manageableById = new Map(manageable.map((a) => [a.id, a]));
-  const picked = controlled
-    ? selected
-      ? [...selected.values()].map((a) => manageableById.get(a.id) ?? a)
-      : []
-    : manageable.filter((a) => selected?.has(a.id));
+  const manageableKey = manageable.map((a) => a.id).join("\0");
+  const manageableIds = useMemo(
+    () => new Set(manageableKey ? manageableKey.split("\0") : []),
+    [manageableKey],
+  );
+  useEffect(() => {
+    if (anchor.current && !manageableIds.has(anchor.current)) {
+      anchor.current = null;
+    }
+    setInternalSelected((prev) => {
+      if (!prev || prev.size === 0) return prev;
+      let stale = false;
+      for (const id of prev.keys()) {
+        if (!manageableIds.has(id)) {
+          stale = true;
+          break;
+        }
+      }
+      if (!stale) return prev;
+      const next = new Map<string, ArtifactSummary>();
+      for (const [id, item] of prev) {
+        if (manageableIds.has(id)) next.set(id, item);
+      }
+      return next;
+    });
+  }, [manageableIds]);
+  const picked = selected ? manageable.filter((a) => selected.has(a.id)) : [];
   const authed = me.status === "authed";
   const draggedIds = useMemo(
     () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
@@ -314,7 +340,18 @@ export function LibraryItems({
         } as never),
       onCopyLink: () => copyArtifactLink(a.id),
       onDuplicate: canDuplicate ? () => setCopying(a) : undefined,
-      onArchive: () => archive.mutate([a]),
+      onArchive: () =>
+        archive.mutate([a], {
+          onSuccess: (failed) => {
+            if (!selected || failed.some((f) => f.id === a.id)) return;
+            setInternalSelected((prev) => {
+              if (!prev || !prev.has(a.id)) return prev;
+              const next = new Map(prev);
+              next.delete(a.id);
+              return next;
+            });
+          },
+        }),
       onDelete: () => setTargets([a]),
     });
     const visLabel =
@@ -336,7 +373,12 @@ export function LibraryItems({
     });
   };
   function toggle(id: string, range: boolean) {
-    const next = new Map(selected);
+    const next = new Map<string, ArtifactSummary>();
+    if (selected) {
+      for (const [key, val] of selected) {
+        if (manageableIds.has(key)) next.set(key, val);
+      }
+    }
     const start = manageable.findIndex((a) => a.id === anchor.current);
     const end = manageable.findIndex((a) => a.id === id);
     const rows =
@@ -383,7 +425,7 @@ export function LibraryItems({
             type="checkbox"
             className={
               controlled
-                ? "relative z-[1] size-5 cursor-pointer accent-[var(--oa-accent)]"
+                ? "libv2-sel-chk"
                 : "relative z-[1] size-5 accent-primary"
             }
             aria-label={`Select ${a.title}`}
@@ -463,7 +505,20 @@ export function LibraryItems({
                 {can.delete && (
                   <DropdownMenuItem
                     disabled={archive.isPending}
-                    onSelect={() => archive.mutate([a])}
+                    onSelect={() =>
+                      archive.mutate([a], {
+                        onSuccess: (failed) => {
+                          if (!selected || failed.some((f) => f.id === a.id))
+                            return;
+                          setInternalSelected((prev) => {
+                            if (!prev || !prev.has(a.id)) return prev;
+                            const next = new Map(prev);
+                            next.delete(a.id);
+                            return next;
+                          });
+                        },
+                      })
+                    }
                   >
                     Archive
                   </DropdownMenuItem>
@@ -491,6 +546,9 @@ export function LibraryItems({
               meId={meId}
               selecting={controlled ? Boolean(selected) : undefined}
               selected={controlled ? isSelected : undefined}
+              showSelectedCue={
+                controlled ? selectionVariant === "library" : undefined
+              }
               onToggleSelect={
                 controlled && can.delete
                   ? (range: boolean) => toggle(a.id, range)
@@ -515,8 +573,12 @@ export function LibraryItems({
                   sourceFolderId: currentFolderId ?? null,
                   onMoved: (movedIds) => {
                     if (!selected) return;
-                    const next = new Map(selected);
-                    for (const id of movedIds) next.delete(id);
+                    const next = new Map<string, ArtifactSummary>();
+                    for (const [id, item] of selected) {
+                      if (manageableIds.has(id) && !movedIds.includes(id)) {
+                        next.set(id, item);
+                      }
+                    }
                     setSelection(next.size ? next : null);
                   },
                 });
@@ -598,7 +660,13 @@ export function LibraryItems({
             : {}),
         };
         return view === "grid" ? (
-          <ArtifactCard key={a.id} {...props} />
+          <ArtifactCard
+            key={a.id}
+            {...props}
+            showSelectedCue={
+              controlled ? selectionVariant === "library" : undefined
+            }
+          />
         ) : (
           <ArtifactRow key={a.id} {...props} />
         );
@@ -611,49 +679,108 @@ export function LibraryItems({
       {(controlled ? Boolean(selected) : manageable.length > 0) &&
         (selected ? (
           controlled ? (
-            <fieldset
-              aria-label="Selection actions"
-              className="libv2-folder-sel-bar"
-            >
-              <span
-                aria-live="polite"
-                className="font-semibold text-foreground"
+            selectionVariant === "library" ? (
+              <fieldset
+                aria-label="Selection actions"
+                className="libv2-lib-sel-bar"
+                data-library-selection-bar=""
               >
-                {picked.length} selected
-              </span>
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-xs"
-                disabled={!picked.length || archive.isPending}
-                onClick={() =>
-                  archive.mutate(picked, {
-                    onSuccess: (failed) =>
-                      setSelection(
-                        failed.length
-                          ? new Map(failed.map((a) => [a.id, a]))
-                          : null,
-                      ),
-                  })
-                }
+                <span
+                  aria-live="polite"
+                  className="font-semibold whitespace-nowrap text-foreground"
+                >
+                  {picked.length} selected
+                </span>
+                <div className="libv2-lib-sel-actions">
+                  {foldersEnabled && (
+                    <button
+                      type="button"
+                      className="libv2-btn libv2-btn-xs"
+                      disabled={!canMoveBatch(picked) || archive.isPending}
+                      onClick={() => setMovingMany(picked)}
+                    >
+                      Move
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="libv2-btn libv2-btn-xs"
+                    disabled={!picked.length || archive.isPending}
+                    onClick={() =>
+                      archive.mutate(picked, {
+                        onSuccess: (failed) =>
+                          setSelection(
+                            failed.length
+                              ? new Map(failed.map((a) => [a.id, a]))
+                              : null,
+                          ),
+                      })
+                    }
+                  >
+                    Archive
+                  </button>
+                  <button
+                    type="button"
+                    className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
+                    disabled={!picked.length || archive.isPending}
+                    onClick={() => setTargets(picked)}
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    className="libv2-btn libv2-btn-ghost libv2-btn-xs libv2-mob-hide"
+                    onClick={() => setSelection(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </fieldset>
+            ) : (
+              <fieldset
+                aria-label="Selection actions"
+                className="libv2-folder-sel-bar"
               >
-                Archive
-              </button>
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
-                disabled={!picked.length || archive.isPending}
-                onClick={() => setTargets(picked)}
-              >
-                Delete
-              </button>
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
-                onClick={() => setSelection(null)}
-              >
-                Cancel
-              </button>
-            </fieldset>
+                <span
+                  aria-live="polite"
+                  className="font-semibold text-foreground"
+                >
+                  {picked.length} selected
+                </span>
+                <button
+                  type="button"
+                  className="libv2-btn libv2-btn-xs"
+                  disabled={!picked.length || archive.isPending}
+                  onClick={() =>
+                    archive.mutate(picked, {
+                      onSuccess: (failed) =>
+                        setSelection(
+                          failed.length
+                            ? new Map(failed.map((a) => [a.id, a]))
+                            : null,
+                        ),
+                    })
+                  }
+                >
+                  Archive
+                </button>
+                <button
+                  type="button"
+                  className="libv2-btn libv2-btn-xs libv2-btn-danger-outline"
+                  disabled={!picked.length || archive.isPending}
+                  onClick={() => setTargets(picked)}
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  className="libv2-btn libv2-btn-ghost libv2-btn-xs ml-auto"
+                  onClick={() => setSelection(null)}
+                >
+                  Cancel
+                </button>
+              </fieldset>
+            )
           ) : (
             <fieldset
               aria-label="Selection actions"
@@ -722,8 +849,12 @@ export function LibraryItems({
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
             if (!selected) return;
-            const next = new Map(selected);
-            for (const id of ids) next.delete(id);
+            const next = new Map<string, ArtifactSummary>();
+            for (const [id, item] of selected) {
+              if (manageableIds.has(id) && !ids.includes(id)) {
+                next.set(id, item);
+              }
+            }
             setSelection(next.size ? next : null);
           }}
         />
@@ -765,8 +896,12 @@ export function LibraryItems({
               setSelection(null);
               return;
             }
-            const next = new Map(selected);
-            for (const id of movedIds) next.delete(id);
+            const next = new Map<string, ArtifactSummary>();
+            for (const [id, item] of selected) {
+              if (manageableIds.has(id) && !movedIds.includes(id)) {
+                next.set(id, item);
+              }
+            }
             setSelection(next.size ? next : null);
           }}
           onClose={() => setMovingMany(null)}
