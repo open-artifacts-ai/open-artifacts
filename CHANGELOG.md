@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.417.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.1...v0.417.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add Electron host runtime, app://desktop protocol & host IPC (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4300](https://github.com/open-artifacts-ai/open-artifacts/issues/4300)) ([1b5394b](https://github.com/open-artifacts-ai/open-artifacts/commit/1b5394b4619a5e717d0e2b121cddcc1d0e9c4f19))
+
 ## [0.416.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.0...v0.416.1) (2026-12-10)
 
 
