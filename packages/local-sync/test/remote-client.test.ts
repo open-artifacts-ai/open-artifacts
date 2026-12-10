@@ -40,6 +40,13 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
                   currentVersion: 1,
                   deletedAt: null,
                 },
+                {
+                  id: "art_renamed",
+                  title: "Q3 Plan",
+                  format: "markdown",
+                  currentVersion: 3,
+                  deletedAt: null,
+                },
               ],
               nextCursor: "cur_2",
             }),
@@ -89,6 +96,33 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         format: "doc",
         remoteFormat: "markdown",
         version: 4,
+        contentHash: null,
+        deleted: undefined,
+      },
+      {
+        artifactId: "art_evil",
+        relPath: null,
+        format: "doc",
+        remoteFormat: "markdown",
+        version: 1,
+        contentHash: null,
+        deleted: undefined,
+      },
+      {
+        artifactId: "art_secret",
+        relPath: null,
+        format: "text",
+        remoteFormat: "code",
+        version: 1,
+        contentHash: null,
+        deleted: undefined,
+      },
+      {
+        artifactId: "art_renamed",
+        relPath: null,
+        format: "doc",
+        remoteFormat: "markdown",
+        version: 3,
         contentHash: null,
         deleted: undefined,
       },
@@ -256,7 +290,14 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
           url.endsWith("/api/v1/artifacts/art_409/versions")
         ) {
           return new Response(
-            JSON.stringify({ error: "version_conflict", currentVersion: 5 }),
+            JSON.stringify({
+              error: {
+                code: "version_conflict",
+                message:
+                  "Version 7 is current. Read it with get_artifact and apply your change to it.",
+                details: { currentVersion: 7 },
+              },
+            }),
             { status: 409, headers: { "content-type": "application/json" } },
           );
         }
@@ -344,9 +385,9 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       }),
     ).rejects.toThrow(/WebSocket Yjs sync/i);
 
-    // 5. 409 maps to VersionConflictError.
-    await expect(
-      client.publishFile({
+    // 5. 409 nested server error shape maps to VersionConflictError with exact currentVersion.
+    const conflictErr = await client
+      .publishFile({
         instanceOrigin: "https://artifacts.example.com",
         remoteFolderId: "fld_1",
         artifactId: "art_409",
@@ -354,8 +395,10 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         format: "doc",
         bytes: Buffer.from("x"),
         expectedVersion: 1,
-      }),
-    ).rejects.toThrow(VersionConflictError);
+      })
+      .catch((e) => e);
+    expect(conflictErr).toBeInstanceOf(VersionConflictError);
+    expect((conflictErr as VersionConflictError).currentVersion).toBe(7);
 
     // 6. Redirect errors are NOT misclassified as OfflineSyncError.
     const redirectClient = createHttpRemoteSyncClient({

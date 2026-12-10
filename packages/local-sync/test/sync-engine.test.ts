@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { buildConflictCopyName } from "../src/conflict-policy.ts";
 import { openSyncStateStore, type SyncStateStore } from "../src/state-store.ts";
 import {
   createFolderSyncEngine,
@@ -510,5 +511,326 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
 
     engine.stopAll();
     engine2.stopAll();
+  });
+
+  it("publishes Yjs merge before writing disk so failed publish retries never duplicate remote text, and handles concurrent local edit during publish", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+
+    writeFileSync(join(root, "collab.md"), "Intro\nFooter\n", "utf8");
+    await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+
+    // Diverge both sides: remote adds REMOTE LINE, local adds LOCAL LINE.
+    const baseRecord = store.getFile(origin, "fld_main", "collab.md");
+    const remoteDoc = new Y.Doc();
+    if (baseRecord?.yjsState) Y.applyUpdate(remoteDoc, baseRecord.yjsState);
+    applyMarkdownToYDoc(remoteDoc, "Intro\nREMOTE LINE\nFooter\n");
+    remote.putRemote(
+      "collab.md",
+      "doc",
+      Buffer.from("Intro\nREMOTE LINE\nFooter\n", "utf8"),
+      Y.encodeStateAsUpdate(remoteDoc),
+    );
+    writeFileSync(
+      join(root, "collab.md"),
+      "Intro\nFooter\nLOCAL LINE\n",
+      "utf8",
+    );
+
+    // Fail the first publish attempt (simulating 500 / doc refusal / transient error).
+    let failOnce = true;
+    const flakyRemote: RemoteSyncClient = {
+      ...remote.client,
+      async publishFile(p) {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("Simulated publish 500");
+        }
+        return remote.client.publishFile(p);
+      },
+    };
+
+    const failPass = await syncFolderOnce({
+      store,
+      remote: flakyRemote,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(failPass.status).toBe("error");
+    // Disk MUST still have the untouched local text (merged bytes NOT written before publish).
+    expect(readFileSync(join(root, "collab.md"), "utf8")).toBe(
+      "Intro\nFooter\nLOCAL LINE\n",
+    );
+
+    // Retry succeeds cleanly with REMOTE LINE and LOCAL LINE appearing EXACTLY once!
+    const retryPass = await syncFolderOnce({
+      store,
+      remote: flakyRemote,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(retryPass.status).toBe("synced");
+    expect(retryPass.merged).toBe(1);
+    const mergedDisk = readFileSync(join(root, "collab.md"), "utf8");
+    expect(mergedDisk.match(/REMOTE LINE/g)?.length).toBe(1);
+    expect(mergedDisk.match(/LOCAL LINE/g)?.length).toBe(1);
+    const mergedServer = Buffer.from(
+      remote.byPath.get("collab.md")?.bytes ?? new Uint8Array(),
+    ).toString("utf8");
+    expect(mergedServer.match(/REMOTE LINE/g)?.length).toBe(1);
+    expect(mergedServer.match(/LOCAL LINE/g)?.length).toBe(1);
+
+    // Concurrent local edit WHILE merge publish is in flight: preserve user edit, advance base, and merge cleanly on rescan.
+    const midRecord = store.getFile(origin, "fld_main", "collab.md");
+    const remoteDoc2 = new Y.Doc();
+    if (midRecord?.yjsState) Y.applyUpdate(remoteDoc2, midRecord.yjsState);
+    applyMarkdownToYDoc(remoteDoc2, `${mergedDisk}REMOTE2\n`);
+    remote.putRemote(
+      "collab.md",
+      "doc",
+      Buffer.from(`${mergedDisk}REMOTE2\n`, "utf8"),
+      Y.encodeStateAsUpdate(remoteDoc2),
+    );
+    writeFileSync(join(root, "collab.md"), `LOCAL2\n${mergedDisk}`, "utf8");
+
+    let editDuringPublish = true;
+    const racingRemote: RemoteSyncClient = {
+      ...remote.client,
+      async publishFile(p) {
+        const res = await remote.client.publishFile(p);
+        if (editDuringPublish) {
+          editDuringPublish = false;
+          writeFileSync(
+            join(root, "collab.md"),
+            `LOCAL2\n${mergedDisk}USER_INFLIGHT\n`,
+            "utf8",
+          );
+        }
+        return res;
+      },
+    };
+
+    const racePass = await syncFolderOnce({
+      store,
+      remote: racingRemote,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(racePass.needsRescan).toBe(true);
+    expect(readFileSync(join(root, "collab.md"), "utf8")).toContain(
+      "USER_INFLIGHT",
+    );
+
+    const followUp = await syncFolderOnce({
+      store,
+      remote: racingRemote,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(followUp.status).toBe("synced");
+    const finalText = readFileSync(join(root, "collab.md"), "utf8");
+    expect(finalText.match(/REMOTE2/g)?.length).toBe(1);
+    expect(finalText.match(/LOCAL2/g)?.length).toBe(1);
+    expect(finalText.match(/USER_INFLIGHT/g)?.length).toBe(1);
+  });
+
+  it("keeps tracked local files when renamed to extensionless web titles, ignores untracked null relPaths, and handles duplicate remote titles deterministically", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+
+    writeFileSync(join(root, "plan.md"), "# Plan v1\n", "utf8");
+    await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    const trackedId = store.getFile(origin, "fld_main", "plan.md")?.artifactId;
+    expect(trackedId).toBeTruthy();
+
+    // Web renames "plan.md" -> "Q3 Plan" (relPath: null) and updates content to v2.
+    // Also include an untracked extensionless artifact ("Untitled") and a duplicate title collision.
+    const v2Bytes = Buffer.from("# Q3 Plan v2\n", "utf8");
+    const collidingBytes = Buffer.from("# Colliding Untracked\n", "utf8");
+    const renamedRemote: RemoteSyncClient = {
+      async listRemoteFiles() {
+        return [
+          {
+            artifactId: trackedId as string,
+            relPath: null,
+            format: "doc",
+            remoteFormat: "markdown",
+            version: 2,
+            contentHash: sha256(v2Bytes),
+          },
+          {
+            artifactId: "art_untracked_untitled",
+            relPath: null,
+            format: "doc",
+            remoteFormat: "markdown",
+            version: 1,
+            contentHash: sha256(Buffer.from("# Untracked\n")),
+          },
+          {
+            artifactId: "art_colliding_untracked",
+            relPath: "plan.md",
+            format: "doc",
+            remoteFormat: "markdown",
+            version: 1,
+            contentHash: sha256(collidingBytes),
+          },
+        ];
+      },
+      async fetchRemoteContent({ artifactId }) {
+        if (artifactId === trackedId) {
+          return {
+            artifactId,
+            version: 2,
+            contentHash: sha256(v2Bytes),
+            bytes: v2Bytes,
+          };
+        }
+        return {
+          artifactId,
+          version: 1,
+          contentHash: sha256(collidingBytes),
+          bytes: collidingBytes,
+        };
+      },
+      publishFile: remote.client.publishFile,
+    };
+
+    const res = await syncFolderOnce({
+      store,
+      remote: renamedRemote,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(res.status).toBe("synced");
+    expect(res.deletedLocal).toBe(0);
+    expect(existsSync(join(root, "plan.md"))).toBe(true);
+    expect(readFileSync(join(root, "plan.md"), "utf8")).toBe("# Q3 Plan v2\n");
+    expect(readdirSync(root)).toEqual(["plan.md"]);
+  });
+
+  it("writes non-Yjs conflict copy before overwriting canonical file so copy failure never loses local bytes", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+    const fixedNow = Date.UTC(2026, 11, 10, 18, 30, 0);
+
+    writeFileSync(join(root, "budget.pdf"), Buffer.from("%PDF-v1"));
+    await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      now: () => fixedNow,
+    });
+
+    // Diverge both sides on PDF.
+    remote.putRemote("budget.pdf", "pdf", Buffer.from("%PDF-remote-v2"));
+    writeFileSync(join(root, "budget.pdf"), Buffer.from("%PDF-local-v2"));
+
+    // Plant a symlink at the exact expected conflict copy name so writeConflictCopySafe throws.
+    const outside = mkdtempSync(join(tmpdir(), "oa-conflict-fail-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "target.pdf"), "nope");
+    const conflictName = buildConflictCopyName(
+      "budget.pdf",
+      new Date(fixedNow),
+    );
+    symlinkSync(join(outside, "target.pdf"), join(root, conflictName));
+
+    const res = await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      now: () => fixedNow,
+    });
+    expect(res.status).toBe("error");
+    expect(res.conflictCopies).toBe(0);
+    // Canonical local file MUST remain untouched because conflict copy failed BEFORE overwrite!
+    expect(readFileSync(join(root, "budget.pdf"), "utf8")).toBe(
+      "%PDF-local-v2",
+    );
+  });
+
+  it("runs a fresh sync pass on pauseFolder -> resumeFolder mid-pass, polls remote edits periodically, and isolates onSnapshot throws", async () => {
+    vi.useFakeTimers();
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+
+    let listCalls = 0;
+    let firstPassBlocked = true;
+    const controllableRemote: RemoteSyncClient = {
+      async listRemoteFiles({ signal }) {
+        listCalls += 1;
+        if (firstPassBlocked) {
+          firstPassBlocked = false;
+          await new Promise<void>((resolve) => {
+            signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+        return remote.client.listRemoteFiles({
+          instanceOrigin: origin,
+          remoteFolderId: null,
+          signal,
+        });
+      },
+      fetchRemoteContent: remote.client.fetchRemoteContent,
+      publishFile: remote.client.publishFile,
+    };
+
+    const engine = createFolderSyncEngine({
+      store,
+      remote: controllableRemote,
+      instanceOrigin: origin,
+      remotePollIntervalMs: 10_000,
+      onSnapshot: (snap) => {
+        if (snap.status === "error") {
+          throw new Error("UI listener exploded");
+        }
+      },
+      watchFn: (): NativeWatcherLike => ({ close: vi.fn(), on: vi.fn() }),
+    });
+
+    writeFileSync(join(root, "resume.md"), "# After Resume\n", "utf8");
+    const p1 = engine.startFolder("fld_main");
+    engine.pauseFolder("fld_main");
+    expect(engine.getSnapshot("fld_main")?.status).toBe("paused");
+
+    // Immediately resume while pass 1 is still settling -> MUST NOT stay stuck paused!
+    const resumed = await engine.resumeFolder("fld_main");
+    await p1;
+    expect(resumed.status).toBe("synced");
+    expect(engine.getSnapshot("fld_main")?.status).toBe("synced");
+    expect(listCalls).toBe(2);
+    expect(remote.byPath.has("resume.md")).toBe(true);
+
+    // Periodic remote polling pulls web edits with zero local FS events.
+    remote.putRemote("web-edit.md", "doc", Buffer.from("# From Web\n", "utf8"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(readFileSync(join(root, "web-edit.md"), "utf8")).toBe(
+      "# From Web\n",
+    );
+
+    // Pausing stops periodic remote polling.
+    engine.pauseFolder("fld_main");
+    const callsBeforePauseWait = listCalls;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(listCalls).toBe(callsBeforePauseWait);
+
+    // Throwing onSnapshot listener on error pass does NOT cause an unhandled rejection.
+    remote.setFailListWithError(new Error("500 Boom"));
+    const errSnap = await engine.resumeFolder("fld_main");
+    expect(errSnap.status).toBe("error");
+
+    engine.stopAll();
   });
 });

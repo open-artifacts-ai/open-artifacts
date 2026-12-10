@@ -13,8 +13,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LIMITS } from "@oa/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_ATOMIC_MAX_FILE_BYTES,
   deleteLocalFileSafe,
   LocalConcurrentEditError,
   writeLocalFileAtomic,
@@ -100,8 +102,12 @@ describe("atomic local file write & safe deletion", () => {
     );
     expect(readdirSync(root)).toEqual(["doc.md"]);
 
-    // Retries transient Windows EBUSY/EPERM rename errors cleanly.
+    // Default atomic file cap matches LIMITS.fileBytes (25 MB).
+    expect(DEFAULT_ATOMIC_MAX_FILE_BYTES).toBe(LIMITS.fileBytes);
+
+    // Retries transient Windows EBUSY/EPERM rename errors with bounded backoff.
     let attempts = 0;
+    const waitDelays: number[] = [];
     const flakyRename = vi.fn((oldPath: string, newPath: string) => {
       attempts += 1;
       if (attempts < 3) {
@@ -111,8 +117,10 @@ describe("atomic local file write & safe deletion", () => {
     });
     writeLocalFileAtomic(root, "win.md", Buffer.from("ok", "utf8"), {
       renameFn: flakyRename,
+      waitMsFn: (ms) => waitDelays.push(ms),
     });
     expect(flakyRename).toHaveBeenCalledTimes(3);
+    expect(waitDelays).toEqual([25, 75]);
     expect(readFileSync(join(root, "win.md"), "utf8")).toBe("ok");
   });
 

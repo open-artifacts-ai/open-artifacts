@@ -26,7 +26,8 @@ import { applyMarkdownToYDoc, mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export interface RemoteArtifactEntry {
   readonly artifactId: string;
-  readonly relPath: string;
+  /** Valid local relative path, or `null` if the web title is extensionless or unsafe as a local path. */
+  readonly relPath: string | null;
   readonly format: SyncFileKind;
   readonly remoteFormat?: string;
   readonly version: number;
@@ -442,22 +443,44 @@ export async function syncFolderOnce(
 
   throwIfAborted(opts.signal);
 
-  const remoteByPath = new Map<string, RemoteArtifactEntry>();
+  const remoteByPath = new Map<
+    string,
+    RemoteArtifactEntry & { readonly relPath: string }
+  >();
+  // Pass 1: Bind all tracked artifacts by artifactId first so web renames (including
+  // extensionless or unsafe titles like "Q3 Plan" where entry.relPath === null) stay bound
+  // to their stored local relPath and NEVER cause a false `remote-deleted` unlink.
+  const boundArtifactIds = new Set<string>();
   for (const entry of remoteEntries) {
     if (entry.deleted) continue;
-    // Bind by artifactId when a previously tracked local file still exists under its
-    // local path so a web title rename does not delete & recreate the local file.
     const existingById = storedByArtifactId.get(entry.artifactId);
+    if (!existingById) continue;
+    boundArtifactIds.add(entry.artifactId);
     const effectivePath =
-      existingById &&
-      existingById.relPath !== entry.relPath &&
-      localByPath.has(existingById.relPath)
+      entry.relPath === null ||
+      (existingById.relPath !== entry.relPath &&
+        localByPath.has(existingById.relPath))
         ? existingById.relPath
         : entry.relPath;
     remoteByPath.set(effectivePath, {
       ...entry,
       relPath: effectivePath,
     });
+  }
+  // Pass 2: Map remaining untracked remote artifacts with valid local relPaths, sorted
+  // deterministically by artifactId so duplicate remote titles never silently clobber
+  // a tracked binding or an earlier entry.
+  const untrackedRemote = remoteEntries
+    .filter(
+      (entry): entry is RemoteArtifactEntry & { readonly relPath: string } =>
+        !entry.deleted &&
+        !boundArtifactIds.has(entry.artifactId) &&
+        entry.relPath !== null,
+    )
+    .sort((a, b) => a.artifactId.localeCompare(b.artifactId));
+  for (const entry of untrackedRemote) {
+    if (remoteByPath.has(entry.relPath)) continue;
+    remoteByPath.set(entry.relPath, entry);
   }
 
   const allPaths = new Set<string>([
@@ -581,17 +604,9 @@ export async function syncFolderOnce(
 
     const converged = mergeYjsUpdates(updates);
     const mergedBytes = Buffer.from(converged.markdown, "utf8");
-    const written = writeLocalFileAtomic(
-      folder.rootPath,
-      relPath,
-      mergedBytes,
-      {
-        platform: opts.platform,
-        maxFileBytes: opts.maxFileBytes,
-        expectedPreWriteSha256: localSha,
-      },
-    );
 
+    // Publish FIRST before mutating local disk so any publish failure (500, offline, 409,
+    // doc-format refusal) leaves disk and base untouched and retries never duplicate text.
     const published = await opts.remote.publishFile({
       instanceOrigin: opts.instanceOrigin,
       remoteFolderId: folder.remoteFolderId,
@@ -605,21 +620,59 @@ export async function syncFolderOnce(
       signal: opts.signal,
     });
 
-    opts.store.upsertFile(opts.instanceOrigin, {
-      folderId: folder.folderId,
-      relPath,
-      artifactId: published.artifactId,
-      format: "doc",
-      baseVersion: published.version,
-      baseHash: written.sha256,
-      localHash: written.sha256,
-      localMtimeMs: written.mtimeMs,
-      yjsState: converged.state,
-      syncState: "synced",
-      lastError: null,
-      updatedAt: now(),
-    });
-    merged += 1;
+    try {
+      const written = writeLocalFileAtomic(
+        folder.rootPath,
+        relPath,
+        mergedBytes,
+        {
+          platform: opts.platform,
+          maxFileBytes: opts.maxFileBytes,
+          expectedPreWriteSha256: localSha,
+        },
+      );
+
+      opts.store.upsertFile(opts.instanceOrigin, {
+        folderId: folder.folderId,
+        relPath,
+        artifactId: published.artifactId,
+        format: "doc",
+        baseVersion: published.version,
+        baseHash: written.sha256,
+        localHash: written.sha256,
+        localMtimeMs: written.mtimeMs,
+        yjsState: converged.state,
+        syncState: "synced",
+        lastError: null,
+        updatedAt: now(),
+      });
+      merged += 1;
+    } catch (writeErr) {
+      if (writeErr instanceof LocalConcurrentEditError) {
+        // Publish already succeeded on the server, while the user edited the disk copy
+        // starting from `localSha` (`localBuilt.state`). Record `localSha` / `localBuilt.state`
+        // as the common ancestor between the new disk edit and the newly published server
+        // version so the immediate rescan performs a clean Yjs merge with zero duplication
+        // and zero overwritten remote edits.
+        opts.store.upsertFile(opts.instanceOrigin, {
+          folderId: folder.folderId,
+          relPath,
+          artifactId: published.artifactId,
+          format: "doc",
+          baseVersion: stored?.baseVersion ?? null,
+          baseHash: localSha,
+          localHash: localSha,
+          localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
+          yjsState: localBuilt.state,
+          syncState: "pending",
+          lastError: null,
+          updatedAt: now(),
+        });
+        needsRescan = true;
+        return;
+      }
+      throw writeErr;
+    }
   };
 
   const runQuietSiblingCopy = async (
@@ -639,19 +692,16 @@ export async function syncFolderOnce(
       }));
     throwIfAborted(opts.signal);
 
-    // Check TOCTOU BEFORE writing sibling copy & replacing canonical path.
-    const written = writeLocalFileAtomic(
-      folder.rootPath,
-      relPath,
-      remoteContent.bytes,
-      {
-        platform: opts.platform,
-        maxFileBytes: opts.maxFileBytes,
-        expectedPreWriteSha256: localSha,
-      },
-    );
+    // Verify TOCTOU before creating the sibling copy so we do not emit a stale copy
+    // if the user edited the local file while the remote download was in flight.
+    const currentLocalBytes = readContainedBytes(relPath);
+    if (sha256Hex(currentLocalBytes) !== localSha) {
+      throw new LocalConcurrentEditError(relPath);
+    }
 
-    writeConflictCopySafe(
+    // Write the conflict copy BEFORE overwriting the canonical file so an ENOSPC/EACCES
+    // or symlink refusal on the sibling copy can never lose the user's local bytes.
+    const conflictRelPath = writeConflictCopySafe(
       folder.rootPath,
       relPath,
       localBytes,
@@ -660,6 +710,31 @@ export async function syncFolderOnce(
         platform: opts.platform,
       },
     );
+
+    let written: ReturnType<typeof writeLocalFileAtomic>;
+    try {
+      written = writeLocalFileAtomic(
+        folder.rootPath,
+        relPath,
+        remoteContent.bytes,
+        {
+          platform: opts.platform,
+          maxFileBytes: opts.maxFileBytes,
+          expectedPreWriteSha256: localSha,
+        },
+      );
+    } catch (writeErr) {
+      if (writeErr instanceof LocalConcurrentEditError) {
+        try {
+          deleteLocalFileSafe(folder.rootPath, conflictRelPath, localSha, {
+            platform: opts.platform,
+          });
+        } catch {
+          // Best-effort cleanup of orphan sibling copy on concurrent edit abort.
+        }
+      }
+      throw writeErr;
+    }
     conflictCopies += 1;
 
     opts.store.upsertFile(opts.instanceOrigin, {
@@ -1075,6 +1150,8 @@ export interface FolderSyncEngineOptions {
   readonly instanceOrigin: string;
   readonly debounceMs?: number;
   readonly pollIntervalMs?: number;
+  /** Periodic remote reconciliation interval after a synced pass (defaults to 30_000 ms; 0 disables). */
+  readonly remotePollIntervalMs?: number;
   readonly baseRetryMs?: number;
   readonly maxRetryMs?: number;
   readonly platform?: NodeJS.Platform;
@@ -1100,10 +1177,12 @@ export interface FolderSyncEngine {
 
 const DEFAULT_BASE_RETRY_MS = 5_000;
 const DEFAULT_MAX_RETRY_MS = 60_000;
+const DEFAULT_REMOTE_POLL_INTERVAL_MS = 30_000;
 
 interface ManagedFolderState {
   watcher: FolderWatchHandle | null;
   retryTimer: unknown;
+  remotePollTimer: unknown;
   retryAttempt: number;
   generation: number;
   abortController: AbortController | null;
@@ -1114,7 +1193,8 @@ interface ManagedFolderState {
 
 /**
  * Live folder sync engine coordinating `watchWithFallback`, per-folder serialized
- * and abortable reconciliation passes, pause/resume controls, and exponential backoff retry.
+ * and abortable reconciliation passes, pause/resume controls, periodic remote polling,
+ * and exponential backoff retry.
  */
 export function createFolderSyncEngine(
   opts: FolderSyncEngineOptions,
@@ -1122,14 +1202,16 @@ export function createFolderSyncEngine(
   const now = opts.now ?? Date.now;
   const baseRetryMs = opts.baseRetryMs ?? DEFAULT_BASE_RETRY_MS;
   const maxRetryMs = opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS;
+  const remotePollIntervalMs =
+    opts.remotePollIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS;
   const scheduleTimer = opts.scheduleTimer ?? setTimeout;
   const clearTimer =
     opts.clearTimer ??
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   const managed = new Map<string, ManagedFolderState>();
-  // Tracks the latest active promise per folderId across stopFolder -> startFolder cycles
-  // so two sync passes can NEVER overlap for the same folder.
+  // Tracks the latest active promise per folderId across stopFolder -> startFolder
+  // and pauseFolder -> resumeFolder cycles so two sync passes can NEVER overlap.
   const activeRunByFolder = new Map<string, Promise<unknown>>();
   let stopped = false;
 
@@ -1141,7 +1223,11 @@ export function createFolderSyncEngine(
     !stopped && managed.get(folderId) === state && state.generation === runGen;
 
   const emitSnapshot = (state: ManagedFolderState): FolderSyncSnapshot => {
-    opts.onSnapshot?.(state.snapshot);
+    try {
+      opts.onSnapshot?.(state.snapshot);
+    } catch {
+      // Isolate listener errors so background passes never leak unhandled rejections.
+    }
     return state.snapshot;
   };
 
@@ -1152,12 +1238,20 @@ export function createFolderSyncEngine(
     }
   };
 
+  const clearRemotePoll = (state: ManagedFolderState): void => {
+    if (state.remotePollTimer !== undefined) {
+      clearTimer(state.remotePollTimer);
+      state.remotePollTimer = undefined;
+    }
+  };
+
   const ensureState = (folderId: string): ManagedFolderState => {
     const existing = managed.get(folderId);
     if (existing) return existing;
     const created: ManagedFolderState = {
       watcher: null,
       retryTimer: undefined,
+      remotePollTimer: undefined,
       retryAttempt: 0,
       generation: 0,
       abortController: null,
@@ -1177,6 +1271,20 @@ export function createFolderSyncEngine(
     return created;
   };
 
+  const scheduleRemotePoll = (
+    folderId: string,
+    state: ManagedFolderState,
+    runGen: number,
+  ): void => {
+    clearRemotePoll(state);
+    if (remotePollIntervalMs <= 0 || !isLive(folderId, state, runGen)) return;
+    state.remotePollTimer = scheduleTimer(() => {
+      state.remotePollTimer = undefined;
+      if (!isLive(folderId, state, runGen) || state.inFlight) return;
+      void runSerializedSync(folderId);
+    }, remotePollIntervalMs);
+  };
+
   const scheduleRetry = (
     folderId: string,
     state: ManagedFolderState,
@@ -1184,6 +1292,7 @@ export function createFolderSyncEngine(
   ): void => {
     if (!isLive(folderId, state, runGen)) return;
     clearRetry(state);
+    clearRemotePoll(state);
     const delay = Math.min(
       maxRetryMs,
       baseRetryMs * 2 ** Math.min(state.retryAttempt, 10),
@@ -1208,13 +1317,13 @@ export function createFolderSyncEngine(
     }
 
     const runGen = state.generation;
+    const prior = activeRunByFolder.get(folderId);
     const controller = new AbortController();
     state.abortController = controller;
 
     const execute = async (): Promise<FolderSyncSnapshot> => {
       try {
         // Wait for any previous aborted pass on this folderId to finish settling before starting.
-        const prior = activeRunByFolder.get(folderId);
         if (prior) {
           await prior.catch(() => undefined);
         }
@@ -1223,6 +1332,7 @@ export function createFolderSyncEngine(
         }
 
         clearRetry(state);
+        clearRemotePoll(state);
         const folderRec = opts.store.getFolder(opts.instanceOrigin, folderId);
         if (folderRec && !folderRec.paused) {
           state.snapshot = {
@@ -1266,9 +1376,14 @@ export function createFolderSyncEngine(
           state.rerunRequested = true;
         }
 
-        if (result.status === "synced" || result.status === "paused") {
+        if (result.status === "synced") {
           state.retryAttempt = 0;
           clearRetry(state);
+          scheduleRemotePoll(folderId, state, runGen);
+        } else if (result.status === "paused") {
+          state.retryAttempt = 0;
+          clearRetry(state);
+          clearRemotePoll(state);
         } else if (result.status === "offline" || result.status === "error") {
           scheduleRetry(folderId, state, runGen);
         }
@@ -1307,7 +1422,11 @@ export function createFolderSyncEngine(
       if (activeRunByFolder.get(folderId) === promise) {
         activeRunByFolder.delete(folderId);
       }
-      if (state.rerunRequested && isLive(folderId, state, runGen)) {
+      if (
+        state.rerunRequested &&
+        state.inFlight === null &&
+        isLive(folderId, state, runGen)
+      ) {
         state.rerunRequested = false;
         void runSerializedSync(folderId);
       }
@@ -1389,7 +1508,9 @@ export function createFolderSyncEngine(
       state.generation += 1;
       state.abortController?.abort("stopped");
       state.abortController = null;
+      state.inFlight = null;
       clearRetry(state);
+      clearRemotePoll(state);
       state.watcher?.close();
       state.watcher = null;
       state.rerunRequested = false;
@@ -1400,6 +1521,7 @@ export function createFolderSyncEngine(
       const state = ensureState(folderId);
       state.retryAttempt = 0;
       clearRetry(state);
+      clearRemotePoll(state);
       return runSerializedSync(folderId);
     },
 
@@ -1409,7 +1531,9 @@ export function createFolderSyncEngine(
       state.generation += 1;
       state.abortController?.abort("paused");
       state.abortController = null;
+      state.inFlight = null;
       clearRetry(state);
+      clearRemotePoll(state);
       state.watcher?.close();
       state.watcher = null;
       state.rerunRequested = false;
@@ -1426,6 +1550,7 @@ export function createFolderSyncEngine(
       const state = ensureState(folderId);
       state.retryAttempt = 0;
       clearRetry(state);
+      clearRemotePoll(state);
       attachWatcher(folderId, state);
       return runSerializedSync(folderId);
     },
@@ -1441,7 +1566,9 @@ export function createFolderSyncEngine(
         state.generation += 1;
         state.abortController?.abort("stopped");
         state.abortController = null;
+        state.inFlight = null;
         clearRetry(state);
+        clearRemotePoll(state);
         state.watcher?.close();
         state.watcher = null;
         state.rerunRequested = false;

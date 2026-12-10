@@ -109,10 +109,12 @@ function mapFormatToRemote(
 
 function mapRemoteFormatToKind(
   format: unknown,
-  relPath: string,
+  relPath: string | null,
 ): SyncFileKind | null {
-  const classified = classifyLocalPath(relPath);
-  if (classified.allowed) return classified.kind;
+  if (relPath !== null) {
+    const classified = classifyLocalPath(relPath);
+    if (classified.allowed) return classified.kind;
+  }
   if (format === "doc" || format === "markdown") return "doc";
   if (format === "html") return "html";
   if (format === "pdf") return "pdf";
@@ -403,10 +405,10 @@ export function createHttpRemoteSyncClient(
         const items = Array.isArray(body.items) ? body.items : [];
         for (const item of items) {
           const id = typeof item.id === "string" ? item.id : null;
+          if (!id) continue;
           const relPath = safeRemoteRelPath(item.title, opts.platform);
-          if (!id || !relPath) continue;
           const kind = mapRemoteFormatToKind(item.format, relPath);
-          if (!kind) continue;
+          if (!kind && relPath !== null) continue;
           const version =
             typeof item.currentVersion === "number" ? item.currentVersion : 1;
           const remoteFormat =
@@ -414,7 +416,7 @@ export function createHttpRemoteSyncClient(
           out.push({
             artifactId: id,
             relPath,
-            format: kind,
+            format: kind ?? "text",
             remoteFormat,
             version,
             contentHash: null,
@@ -599,9 +601,21 @@ export function createHttpRemoteSyncClient(
       if (pubRes.status === 409) {
         let currentVersion: number | null = null;
         try {
-          const errBody = (await pubRes.json()) as Record<string, unknown>;
-          if (typeof errBody.currentVersion === "number") {
-            currentVersion = errBody.currentVersion;
+          const errBody = (await pubRes.json()) as {
+            error?: { details?: { currentVersion?: unknown } };
+            details?: { currentVersion?: unknown };
+            currentVersion?: unknown;
+          };
+          const candidate =
+            errBody.error?.details?.currentVersion ??
+            errBody.details?.currentVersion ??
+            errBody.currentVersion;
+          if (
+            typeof candidate === "number" &&
+            Number.isInteger(candidate) &&
+            candidate > 0
+          ) {
+            currentVersion = candidate;
           }
         } catch {
           // Ignore non-JSON 409 response body.

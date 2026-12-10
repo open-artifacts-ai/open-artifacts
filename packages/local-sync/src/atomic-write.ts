@@ -16,6 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { LIMITS } from "@oa/shared";
 import { isStrictlyInside } from "./path-utils.ts";
 import {
   assertContainedLocalFile,
@@ -25,11 +26,12 @@ import {
   parseSafeRelativeSegments,
 } from "./safety.ts";
 
-export const DEFAULT_ATOMIC_MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_ATOMIC_MAX_FILE_BYTES = LIMITS.fileBytes;
 export const ATOMIC_TEMP_PREFIX = ".oa-tmp-";
 const DEFAULT_NEW_FILE_MODE = 0o644;
 const WINDOWS_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const MAX_RENAME_ATTEMPTS = 3;
+const RENAME_RETRY_DELAYS_MS = [25, 75] as const;
 
 export class LocalConcurrentEditError extends Error {
   constructor(
@@ -53,6 +55,7 @@ export interface WriteLocalFileAtomicOptions {
   readonly expectedPreWriteSha256?: string | null;
   readonly renameFn?: (oldPath: string, newPath: string) => void;
   readonly fsyncDirFn?: (dirPath: string) => void;
+  readonly waitMsFn?: (ms: number) => void;
 }
 
 export interface WriteLocalFileAtomicResult {
@@ -108,10 +111,20 @@ function defaultFsyncDir(dirPath: string): void {
   }
 }
 
+function defaultWaitMs(ms: number): void {
+  if (ms <= 0 || typeof SharedArrayBuffer !== "function") return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // Ignore environments that disallow Atomics.wait on the calling thread.
+  }
+}
+
 function renameWithRetry(
   renameFn: (oldPath: string, newPath: string) => void,
   oldPath: string,
   newPath: string,
+  waitMsFn: (ms: number) => void,
 ): void {
   for (let attempt = 1; attempt <= MAX_RENAME_ATTEMPTS; attempt += 1) {
     try {
@@ -124,6 +137,7 @@ function renameWithRetry(
         typeof code === "string" &&
         WINDOWS_RETRY_CODES.has(code)
       ) {
+        waitMsFn(RENAME_RETRY_DELAYS_MS[attempt - 1] ?? 75);
         continue;
       }
       throw err;
@@ -247,6 +261,7 @@ export function writeLocalFileAtomic(
     fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow;
   const doRename = opts.renameFn ?? renameSync;
   const doFsyncDir = opts.fsyncDirFn ?? defaultFsyncDir;
+  const doWaitMs = opts.waitMsFn ?? defaultWaitMs;
 
   let fd: number | null = null;
   let renamed = false;
@@ -295,7 +310,7 @@ export function writeLocalFileAtomic(
       }
     }
 
-    renameWithRetry(doRename, tmpPath, targetPath);
+    renameWithRetry(doRename, tmpPath, targetPath, doWaitMs);
     renamed = true;
     doFsyncDir(currentDir);
 
