@@ -1,4 +1,9 @@
-import { type ArtifactSummary, SNIPPET_MARK } from "@oa/shared";
+import {
+  type ArtifactSummary,
+  DEFAULT_RUNTIME_FLAGS,
+  SNIPPET_MARK,
+} from "@oa/shared";
+import { createHandlers } from "@oa/shared/mocks";
 import {
   act,
   fireEvent,
@@ -216,5 +221,74 @@ describe("Search", () => {
     expect(
       await screen.findByRole("heading", { name: "Library", level: 1 }),
     ).toBeVisible();
+  });
+
+  it("debounced typing from /f/:folderId navigates to /search?q=...&folderId=... and clearing returns to the folder (#4223)", async () => {
+    server.use(
+      ...createHandlers({
+        hosted: false,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    const router = mount("/f/FldQ4Launch00001");
+    const input = await screen.findByRole("searchbox", {
+      name: "Search in Q4 Launch",
+    });
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+    input.focus();
+    fireEvent.change(input, { target: { value: "Meeting" } });
+    await wait(300);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/search");
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting",
+        folderId: "FldQ4Launch00001",
+      });
+    });
+    expect(
+      await screen.findByRole("link", { name: "Meeting notes" }),
+    ).toBeVisible();
+
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001"),
+    );
+    expect(
+      await screen.findByRole("searchbox", { name: "Search in Q4 Launch" }),
+    ).toHaveFocus();
+  });
+
+  it("folder scope chip supersedes space chip on /search and falls back to space on removal (#4223)", async () => {
+    const space = "SpEngNpQrSt2uVwX";
+    server.use(
+      ...createHandlers({
+        hosted: true,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    const router = mount(
+      `/search?q=Meeting&folderId=FldQ4Launch00001&space=${space}`,
+    );
+    const input = await screen.findByRole("searchbox", {
+      name: "Search in Q4 Launch",
+    });
+    expect(input).toBeVisible();
+    const chip = document.querySelector("[data-scope-chip]") as HTMLElement;
+    expect(chip).toHaveAttribute("data-scope-kind", "folder");
+    expect(chip).toHaveTextContent("in Q4 Launch");
+
+    fireEvent.click(screen.getByRole("button", { name: "Search everywhere" }));
+    await waitFor(() => {
+      expect(router.state.location.searchStr).not.toContain("folderId=");
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting",
+        space,
+      });
+    });
+    await waitFor(() => {
+      const nextChip = document.querySelector("[data-scope-chip]");
+      expect(nextChip).toHaveAttribute("data-scope-kind", "space");
+      expect(nextChip).toHaveTextContent("in Engineering");
+    });
   });
 });
