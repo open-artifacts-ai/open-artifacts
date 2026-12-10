@@ -15,6 +15,7 @@ import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
+import { runtimeFlags } from "./flags/index.js";
 import { errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
@@ -153,6 +154,10 @@ async function mcpWithPatUnguarded(
     ...(verdict === "must" ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
+  const flags =
+    endpoint === MEMORY_MCP_PATH
+      ? undefined
+      : await runtimeFlags(env, user, ctx, { allowStale: false });
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(
@@ -167,6 +172,7 @@ async function mcpWithPatUnguarded(
               agent,
               exec: ctx,
               tokenScope: pat.scope,
+              flags,
             }),
       endpoint,
     ).fetch(link.req, {
@@ -240,9 +246,10 @@ async function mcpWithMachineUnguarded(
     ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
+  const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   return withCred({ kind: "machine", id: machine.id }, () =>
     mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
+      createServer({ env, user, sessionEpoch, agent, exec: ctx, flags }),
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
