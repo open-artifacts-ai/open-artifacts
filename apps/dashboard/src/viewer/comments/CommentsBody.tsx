@@ -2879,11 +2879,14 @@ export function CommentsBody({
   short = false,
   /** The "Comments" heading with the open count; the phone sheet has its own row. */
   heading: headingProp = true,
+  /** Reports the exact comment threads currently displayed in the rail. */
+  onDisplayedThreads,
 }: {
   heading?: boolean;
   textFormat?: boolean;
   grow?: boolean;
   short?: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
 }) {
   const api = useCommentsApi();
   const docSuggestions = useDocSuggestions();
@@ -2978,6 +2981,76 @@ export function CommentsBody({
     suggestions.length === 0 &&
     resolvedSuggestions.length === 0;
   const decisions = api.view === "decisions";
+  const displayedThreads = useMemo<readonly CommentThread[]>(() => {
+    if (
+      api.loading ||
+      (api.error != null && !api.threads.length) ||
+      api.view === "chat"
+    ) {
+      return [];
+    }
+    if (api.view === "decisions") {
+      const open = api.openDecision
+        ? api.decisions.find((d) => d.thread.id === api.openDecision)?.thread
+        : undefined;
+      return open ? [open] : [];
+    }
+    if (none) return [];
+    const seen = new Set<string>();
+    const out: CommentThread[] = [];
+    const add = (t: CommentThread) => {
+      if (seen.has(t.id)) return;
+      seen.add(t.id);
+      out.push(t);
+    };
+    if (showSuggestions) {
+      for (const { suggestion: s } of suggestionCards) {
+        const cardKey = suggestionKey(s.suggestionId, s.authorId);
+        for (const t of pairedThreadsByCardKey.get(cardKey) ?? []) {
+          add(t);
+        }
+      }
+    }
+    if (showComments) {
+      for (const t of api.ordered) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+      for (const t of api.orphans) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+    }
+    return out;
+  }, [
+    api.loading,
+    api.error,
+    api.threads.length,
+    api.view,
+    api.openDecision,
+    api.decisions,
+    api.ordered,
+    api.orphans,
+    api.showResolved,
+    none,
+    showSuggestions,
+    showComments,
+    suggestionCards,
+    pairedThreadsByCardKey,
+    pairedThreadIds,
+  ]);
+  useEffect(() => {
+    onDisplayedThreads?.(displayedThreads);
+  }, [onDisplayedThreads, displayedThreads]);
+  useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
   const forMe = asksForMe([...api.ordered, ...api.orphans]);
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);

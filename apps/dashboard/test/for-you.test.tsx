@@ -12,12 +12,14 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { inboxKey, inboxUnreadKey } from "../src/foryou/api";
 import type { List as Inbox, Item as InboxItem } from "../src/foryou/contract";
 import {
   calls,
   events,
   findVisibleToast,
   installHarness,
+  lastClient,
   mount,
   server,
 } from "./harness";
@@ -123,9 +125,13 @@ describe("For you", () => {
     expect(
       reply?.querySelector('[data-avatar="agent"][data-linked="true"]'),
     ).toHaveAttribute("data-animal", "fox");
-    const decided = panel.querySelector('[data-for-you-item="itm:decided1"]');
-    expect(decided?.querySelector('[data-avatar="agent"]')).toBeNull();
-    expect(decided).toHaveTextContent(/^SR/);
+    const mention = panel.querySelector('[data-for-you-item="itm:mention1"]');
+    expect(mention?.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(mention).toHaveTextContent(/^SR/);
+    // Already-read updates do not appear in the bell popover's unread Updates list.
+    expect(
+      panel.querySelector('[data-for-you-item="itm:decided1"]'),
+    ).toBeNull();
   });
 
   it("an opened ask shows the agent's tile before its name, only here", async () => {
@@ -237,7 +243,7 @@ describe("For you", () => {
     expect(ids).toEqual(["ask:short", "ask:long"]);
   });
 
-  it("an update's menu offers Mark as read, Stop following, Mute; Mark as read clears the dot and Mark all read", async () => {
+  it("an update's menu offers Mark as read, Stop following, Mute; Mark as read clears the row and Mark all read", async () => {
     forYou("mixed");
     mount("/");
     const panel = await openPanel();
@@ -259,11 +265,14 @@ describe("For you", () => {
       within(menu).getByRole("menuitem", { name: "Mark as read" }),
     );
     await waitFor(() =>
-      expect(row.querySelector("[data-unread-dot]")).toBeNull(),
+      expect(
+        panel.querySelector('[data-for-you-item="itm:reply1"]'),
+      ).toBeNull(),
     );
     expect(
       within(panel).queryByRole("button", { name: "Mark all read" }),
     ).toBeNull();
+    expect(within(panel).getByText("No updates yet.")).toBeInTheDocument();
   });
 
   it("a mute keeps the row and says so quietly", async () => {
@@ -436,14 +445,14 @@ describe("Show more", () => {
     text: `Reply ${id}`,
     href: "/a/De6gHjKmNp7qRsTu",
     createdAt: new Date().toISOString(),
-    readAt: new Date().toISOString(),
+    readAt: null,
   });
   const page = (updates: InboxItem[], cursor: string | null): Inbox => ({
     needsYou: [],
     later: [],
     updates,
     cursor,
-    counts: { needsYou: 0, unreadUpdates: 0 },
+    counts: { needsYou: 0, unreadUpdates: 2 },
   });
 
   it("loads the next page of Updates while there is a cursor", async () => {
@@ -465,11 +474,16 @@ describe("Show more", () => {
       within(ups)
         .getAllByRole("link")
         .map((a) => a.textContent),
-    ).toEqual(["Reply itm:u1"]);
+    ).toEqual(["Reply itm:u1, unread"]);
     fireEvent.click(within(ups).getByRole("button", { name: "Show more" }));
-    await within(ups).findByRole("link", { name: "Reply itm:u2" });
+    await within(ups).findByRole("link", { name: "Reply itm:u2, unread" });
     expect(
-      gets.some((c) => c.path === R.meInbox && c.search.get("cursor") === "p2"),
+      gets.some(
+        (c) =>
+          c.path === R.meInbox &&
+          c.search.get("unread") === "1" &&
+          c.search.get("cursor") === "p2",
+      ),
     ).toBe(true);
     // The last page has no cursor: no more to show.
     expect(within(ups).queryByRole("button", { name: "Show more" })).toBeNull();
@@ -525,7 +539,7 @@ async function openAsk(
   const ids = await seeded(question);
   let answered = false;
   const other: InboxItem = {
-    id: "itm:read1",
+    id: "itm:unread1",
     level: "update",
     kind: "reply",
     artifact: { id: LANDING, title: "Landing page" },
@@ -533,7 +547,7 @@ async function openAsk(
     text: "Sam replied",
     href: `/a/${LANDING}`,
     createdAt: new Date().toISOString(),
-    readAt: new Date().toISOString(),
+    readAt: null,
   };
   const item: InboxItem = {
     id: `ask:${ids.comment}`,
@@ -596,7 +610,9 @@ describe("an ask opened in the panel", () => {
     );
     // The row is gone: focus goes to the next row, never <body>.
     await waitFor(() =>
-      expect(document.activeElement).toHaveAccessibleName("Sam replied"),
+      expect(document.activeElement).toHaveAccessibleName(
+        "Sam replied, unread",
+      ),
     );
   });
 
@@ -1051,5 +1067,887 @@ describe("the handover card in For you (#3132)", () => {
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([{ decision: "reject" }]),
     );
+  });
+});
+
+describe("comment updates clear from bell popover after marking read or viewing", () => {
+  const mkGuestUpdate = (
+    id: string,
+    threadId: string,
+    excerpt: string,
+  ): InboxItem => ({
+    id,
+    level: "update",
+    kind: "comment",
+    artifact: { id: LANDING_ID, title: "Landing page" },
+    actor: { kind: "guest", name: "Guest", me: false },
+    text: `Guest commented: ${excerpt}`,
+    excerpt,
+    href: `/a/${LANDING_ID}?thread=${threadId}`,
+    createdAt: "2026-12-09T20:00:00.000Z",
+    readAt: null,
+  });
+
+  it("guest comment row clears immediately from bell popover UPDATES on Mark as read and Mark all read", async () => {
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:guest1", "th-g1", "Can we tweak the hero?"),
+      mkGuestUpdate("itm:guest2", "th-g2", "Looks great on mobile"),
+    ];
+    const posts = calls("POST");
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        const body = (await request.json()) as { ids?: string[] };
+        const ids = new Set(body.ids ?? []);
+        let read = 0;
+        items = items.map((x) => {
+          if (ids.has(x.id) && x.readAt === null) {
+            read += 1;
+            return { ...x, readAt: "2026-12-09T20:05:00.000Z" };
+          }
+          return x;
+        });
+        return HttpResponse.json({ read });
+      }),
+      http.post(`*${R.meInboxReadAll}`, () => {
+        let read = 0;
+        items = items.map((x) => {
+          if (x.readAt === null) {
+            read += 1;
+            return { ...x, readAt: "2026-12-09T20:05:00.000Z" };
+          }
+          return x;
+        });
+        return HttpResponse.json({ read });
+      }),
+    );
+
+    mount("/");
+    const b = await bell();
+    expect(b).toHaveAccessibleName("For you, new updates");
+    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+
+    const panel = await openPanel();
+    const row1 = panel.querySelector(
+      '[data-for-you-item="itm:guest1"]',
+    ) as HTMLElement;
+    expect(row1).toHaveTextContent("Guest commented: Can we tweak the hero?");
+    expect(
+      panel.querySelector('[data-for-you-item="itm:guest2"]'),
+    ).toHaveTextContent("Guest commented: Looks great on mobile");
+
+    // Mark the first guest comment as read via its row menu -> clears immediately.
+    fireEvent.pointerDown(
+      within(row1).getByRole("button", { name: "More actions" }),
+      { button: 0, pointerType: "mouse" },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() =>
+      expect(
+        panel.querySelector('[data-for-you-item="itm:guest1"]'),
+      ).toBeNull(),
+    );
+    expect(
+      panel.querySelector('[data-for-you-item="itm:guest2"]'),
+    ).not.toBeNull();
+    expect(posts.some((c) => c.path === R.meInboxRead)).toBe(true);
+    // Still one unread guest comment -> bell dot stays lit.
+    expect(b).toHaveAccessibleName("For you, new updates");
+
+    // Mark all read -> clears remaining guest comment, shows all-caught-up, clears bell dot.
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Mark all read" }),
+    );
+    expect(
+      await within(panel).findByText("You're all caught up."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+  });
+
+  it("viewing a guest comment thread on the artifact page marks it read and clears the bell badge and popover", async () => {
+    const guestThreadId = "th-guest-view";
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:guest-view", guestThreadId, "Please check pricing"),
+    ];
+    const posts = calls("POST");
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: guestThreadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-09T20:00:00.000Z",
+              comments: [
+                {
+                  id: "c-guest-view",
+                  body: "Please check pricing",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: "2026-12-09T20:00:00.000Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          artifactId?: string;
+          threadIds?: string[];
+        };
+        let read = 0;
+        if (
+          body.artifactId === LANDING_ID &&
+          body.threadIds?.includes(guestThreadId)
+        ) {
+          items = items.map((x) => {
+            if (x.readAt === null) {
+              read += 1;
+              return { ...x, readAt: "2026-12-09T20:10:00.000Z" };
+            }
+            return x;
+          });
+        }
+        return HttpResponse.json({ read });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}?thread=${guestThreadId}`);
+    // Opening the thread on the artifact page marks the guest comment update read
+    // with a seenThrough watermark matching the rendered thread.
+    await waitFor(() =>
+      expect(
+        posts.find(
+          (c) =>
+            c.path === R.meInboxRead &&
+            (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
+        )?.body,
+      ).toEqual({
+        artifactId: LANDING_ID,
+        threadIds: [guestThreadId],
+        seenThrough: "2026-12-09T20:00:00.000Z",
+      }),
+    );
+
+    // Bell badge dot clears and opening the bell popover shows all caught up.
+    const b = await bell();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    fireEvent.click(b);
+    const panel = await screen.findByRole("dialog", { name: "For you" });
+    expect(
+      await within(panel).findByText("You're all caught up."),
+    ).toBeInTheDocument();
+  });
+
+  it("retries marking threads read cleanly when reopening comments after a failed POST", async () => {
+    const guestThreadId = "th-retry-post";
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:retry-1", guestThreadId, "Retry this update"),
+    ];
+    let attempts = 0;
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: guestThreadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-09T20:00:00.000Z",
+              comments: [
+                {
+                  id: "c-retry-1",
+                  body: "Retry this update",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: "2026-12-09T20:00:00.000Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.meInboxRead}`, async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { error: "internal", message: "transient failure" },
+            { status: 500 },
+          );
+        }
+        items = items.map((x) => ({
+          ...x,
+          readAt: "2026-12-09T20:10:00.000Z",
+        }));
+        return HttpResponse.json({ read: 1 });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}?thread=${guestThreadId}`);
+    // First POST fails; bell rolls back to showing unread dot and does not tight-loop.
+    await waitFor(() => expect(attempts).toBe(1));
+    const b = await bell();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you, new updates"));
+    expect(attempts).toBe(1);
+
+    // Close and reopen the comments rail -> retries cleanly and clears the bell dot.
+    const toggle = screen.getByRole("button", { name: /^Comments/ });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("complementary", { name: "Comments" }),
+      ).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+  });
+
+  it("marks >200 displayed threads read without truncating and prioritizes the target thread first", async () => {
+    const total = 260;
+    const targetId = "th-250";
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:th-250", targetId, "Comment on thread 250"),
+    ];
+    const posts = calls("POST");
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+    const threads = Array.from({ length: total }, (_, i) => {
+      const id = `th-${i + 1}`;
+      const ts = new Date(
+        Date.parse("2026-12-09T20:00:00.000Z") + i * 1_000,
+      ).toISOString();
+      return {
+        id,
+        anchor: { kind: "note" as const },
+        version: 1,
+        status: "open" as const,
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: ts,
+        comments: [
+          {
+            id: `c-${i + 1}`,
+            body: `Note ${i + 1}`,
+            author: { kind: "guest" as const, name: "Guest", me: false },
+            createdAt: ts,
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+          },
+        ],
+      };
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads,
+          open: total,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          artifactId?: string;
+          threadIds?: string[];
+        };
+        let read = 0;
+        if (
+          body.artifactId === LANDING_ID &&
+          body.threadIds?.includes(targetId)
+        ) {
+          items = items.map((x) => {
+            if (x.readAt === null) {
+              read += 1;
+              return { ...x, readAt: "2026-12-09T20:10:00.000Z" };
+            }
+            return x;
+          });
+        }
+        return HttpResponse.json({ read });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}?thread=${targetId}`);
+    await waitFor(() => {
+      const req = posts.find(
+        (c) =>
+          c.path === R.meInboxRead &&
+          (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
+      );
+      expect(req).toBeDefined();
+      const body = req?.body as {
+        artifactId: string;
+        threadIds: string[];
+        seenThrough: string;
+      };
+      expect(body.threadIds).toHaveLength(total);
+      expect(body.threadIds[0]).toBe(targetId);
+      expect(body.threadIds).toContain("th-260");
+      expect(body.seenThrough).toBe(threads[total - 1]?.createdAt);
+    });
+
+    const b = await bell();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+  });
+
+  it("optimistically decrements the bell badge when marking an older unread item only cached in unreadOnly popover", async () => {
+    const olderUnread = mkGuestUpdate(
+      "itm:older-unread",
+      "th-older",
+      "Older unread comment",
+    );
+    const newerRead: InboxItem = {
+      ...mkGuestUpdate("itm:newer-read", "th-newer", "Already read comment"),
+      createdAt: "2026-12-09T21:00:00.000Z",
+      readAt: "2026-12-09T21:01:00.000Z",
+    };
+    const deferred: { resolve: (() => void) | null } = { resolve: null };
+    let items: InboxItem[] = [newerRead, olderUnread];
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? [olderUnread] : [newerRead],
+          cursor: unreadOnly ? null : "page-2",
+          counts: counts(),
+        });
+      }),
+      http.post(`*${R.meInboxRead}`, async () => {
+        await new Promise<void>((r) => {
+          deferred.resolve = r;
+        });
+        items = items.map((x) =>
+          x.id === olderUnread.id
+            ? { ...x, readAt: "2026-12-09T21:05:00.000Z" }
+            : x,
+        );
+        return HttpResponse.json({ read: 1 });
+      }),
+    );
+
+    mount("/");
+    const b = await bell();
+    expect(b).toHaveAccessibleName("For you, new updates");
+    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+
+    // Seed the default full-list cache (`["inbox"]`) first, containing ONLY the
+    // newer read page (without `olderUnread`), so `["inbox"]` precedes
+    // `["inbox", "unread"]` in TanStack Query's cache map.
+    lastClient.setQueryData(inboxKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [newerRead],
+          cursor: "page-2",
+          counts: { needsYou: 0, unreadUpdates: 1 },
+        },
+      ],
+      pageParams: [null],
+    });
+
+    const panel = await openPanel();
+    const row = panel.querySelector(
+      `[data-for-you-item="${olderUnread.id}"]`,
+    ) as HTMLElement;
+    expect(row).not.toBeNull();
+
+    fireEvent.pointerDown(
+      within(row).getByRole("button", { name: "More actions" }),
+      { button: 0, pointerType: "mouse" },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+
+    // Before the POST resolves (zero refetch yet), the bell badge dot MUST
+    // already be cleared optimistically!
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(deferred.resolve).not.toBeNull();
+
+    // Finish the in-flight POST and confirm settled state stays caught up.
+    deferred.resolve?.();
+    expect(
+      await within(panel).findByText("You're all caught up."),
+    ).toBeInTheDocument();
+  });
+
+  it("retries cleanly when rail closes and reopens while an earlier POST is still in flight and then fails", async () => {
+    const guestThreadId = "th-delayed-race";
+    let items: InboxItem[] = [
+      mkGuestUpdate("itm:delayed-1", guestThreadId, "Delayed POST race"),
+    ];
+    let attempts = 0;
+    const firstPost: { resolve: (() => void) | null } = { resolve: null };
+    const counts = () => ({
+      needsYou: 0,
+      unreadUpdates: items.filter((x) => x.readAt === null).length,
+    });
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({ ...fixtures.me, inbox: counts() }),
+      ),
+      http.get(`*${R.meInbox}`, ({ request }) => {
+        const unreadOnly =
+          new URL(request.url).searchParams.get("unread") === "1";
+        return HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: unreadOnly ? items.filter((x) => x.readAt === null) : items,
+          cursor: null,
+          counts: counts(),
+        });
+      }),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: guestThreadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-09T20:00:00.000Z",
+              comments: [
+                {
+                  id: "c-delayed-1",
+                  body: "Delayed POST race",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: "2026-12-09T20:00:00.000Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.meInboxRead}`, async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          await new Promise<void>((r) => {
+            firstPost.resolve = r;
+          });
+          return HttpResponse.json(
+            { error: "internal", message: "delayed failure" },
+            { status: 500 },
+          );
+        }
+        items = items.map((x) => ({
+          ...x,
+          readAt: "2026-12-09T20:10:00.000Z",
+        }));
+        return HttpResponse.json({ read: 1 });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}?thread=${guestThreadId}`);
+    // First POST starts and stays in flight while the thread is displayed.
+    await screen.findByText(
+      "Delayed POST race",
+      {},
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(firstPost.resolve).not.toBeNull());
+    expect(attempts).toBe(1);
+
+    // Close and reopen the comments rail BEFORE the first POST settles.
+    fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+    await waitFor(() =>
+      expect(screen.queryByText("Delayed POST race")).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+    await screen.findByText("Delayed POST race");
+    expect(attempts).toBe(1);
+
+    // Now the earlier POST from the older openSeq fails -> must NOT block the
+    // reopened session; it retries cleanly and clears the bell dot.
+    firstPost.resolve?.();
+
+    await waitFor(() => expect(attempts).toBe(2));
+    const b = await bell();
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+  });
+
+  it("excludes optimistic pending local comments from seenThrough so browser clock never advances the watermark", async () => {
+    const threadId = "th-pending-clock";
+    const serverTs = "2026-12-09T20:00:00.000Z";
+    const replyDeferred: { resolve: (() => void) | null } = { resolve: null };
+    const posts = calls("POST");
+    let unreadUpdates = 0;
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          inbox: { needsYou: 0, unreadUpdates },
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: [],
+          cursor: null,
+          counts: { needsYou: 0, unreadUpdates },
+        }),
+      ),
+      http.get(`*${R.comments(LANDING_ID)}`, () =>
+        HttpResponse.json({
+          threads: [
+            {
+              id: threadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: serverTs,
+              comments: [
+                {
+                  id: "c-server-1",
+                  body: "Server comment",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: serverTs,
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        }),
+      ),
+      http.post(`*${R.commentReplies(LANDING_ID, threadId)}`, async () => {
+        await new Promise<void>((r) => {
+          replyDeferred.resolve = r;
+        });
+        return HttpResponse.json({
+          id: "c-server-2",
+          body: "Local optimistic reply",
+          author: {
+            kind: "user",
+            id: fixtures.me.user.id,
+            name: fixtures.me.user.name ?? "Ada",
+            me: true,
+          },
+          createdAt: "2026-12-09T20:01:00.000Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: true, delete: true },
+        });
+      }),
+      http.post(`*${R.meInboxRead}`, () => {
+        unreadUpdates = 0;
+        return HttpResponse.json({ read: 1 });
+      }),
+    );
+
+    mount(`/a/${LANDING_ID}`);
+    const toggle = await screen.findByRole(
+      "button",
+      { name: /^Comments/ },
+      { timeout: FIRST_LOAD_MS },
+    );
+    fireEvent.click(toggle);
+    await screen.findByText("Server comment");
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
+
+    // Submit a reply and hold it in flight so a `tmp-*` pending comment with
+    // browser clock `new Date().toISOString()` (far ahead of `serverTs`) is overlaid.
+    const replyBox = await screen.findByRole("textbox", { name: "Reply" });
+    fireEvent.change(replyBox, { target: { value: "Local optimistic reply" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Reply$/ }));
+    await waitFor(() => expect(replyDeferred.resolve).not.toBeNull());
+    await screen.findByText("Local optimistic reply");
+
+    // Close the rail, simulate a new unread update arriving on the server, and
+    // reopen the rail while the local optimistic reply is still pending.
+    fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+    await waitFor(() =>
+      expect(screen.queryByText("Server comment")).toBeNull(),
+    );
+    unreadUpdates = 1;
+    lastClient.setQueryData(["me"], {
+      ...fixtures.me,
+      inbox: { needsYou: 0, unreadUpdates: 1 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+    await screen.findByText("Local optimistic reply");
+
+    // seenThrough MUST remain the real server comment timestamp, NOT the pending
+    // local reply's browser clock timestamp.
+    await waitFor(() =>
+      expect(
+        posts.find(
+          (c) =>
+            c.path === R.meInboxRead &&
+            (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
+        )?.body,
+      ).toEqual({
+        artifactId: LANDING_ID,
+        threadIds: [threadId],
+        seenThrough: serverTs,
+      }),
+    );
+
+    replyDeferred.resolve?.();
+  });
+
+  it("reconciles qk.me and inbox queries when optimistic decrement from stale cache gets read: 0 from server", async () => {
+    const staleThreadId = "th-already-read-elsewhere";
+    const staleItem = mkGuestUpdate(
+      "itm:stale-read-elsewhere",
+      staleThreadId,
+      "Already read on phone",
+    );
+    const otherUnread: InboxItem = {
+      id: "itm:still-unread-other-page",
+      level: "update",
+      kind: "comment",
+      artifact: { id: "De6gHjKmNp7qRsTu", title: "Meeting notes" },
+      actor: { kind: "guest", name: "Guest", me: false },
+      text: "Guest commented: Still unread on another page",
+      excerpt: "Still unread on another page",
+      href: "/a/De6gHjKmNp7qRsTu?thread=th-other",
+      createdAt: "2026-12-09T20:05:00.000Z",
+      readAt: null,
+    };
+    const commentsDeferred: { resolve: (() => void) | null } = {
+      resolve: null,
+    };
+    const readDeferred: { resolve: (() => void) | null } = { resolve: null };
+    const gets = calls("GET");
+
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          // Server truly still has 1 unread update (otherUnread on another page).
+          inbox: { needsYou: 0, unreadUpdates: 1 },
+        }),
+      ),
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json<Inbox>({
+          needsYou: [],
+          later: [],
+          updates: [otherUnread],
+          cursor: null,
+          counts: { needsYou: 0, unreadUpdates: 1 },
+        }),
+      ),
+      http.get(`*${R.comments(LANDING_ID)}`, async () => {
+        await new Promise<void>((r) => {
+          commentsDeferred.resolve = r;
+        });
+        return HttpResponse.json({
+          threads: [
+            {
+              id: staleThreadId,
+              anchor: { kind: "note" },
+              version: 1,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: "2026-12-09T20:00:00.000Z",
+              comments: [
+                {
+                  id: "c-stale-1",
+                  body: "Already read on phone",
+                  author: { kind: "guest", name: "Guest", me: false },
+                  createdAt: "2026-12-09T20:00:00.000Z",
+                  editedAt: null,
+                  typed: false,
+                  can: { edit: false, delete: false },
+                },
+              ],
+            },
+          ],
+          open: 1,
+          truncated: false,
+        });
+      }),
+      http.post(`*${R.meInboxRead}`, async () => {
+        await new Promise<void>((r) => {
+          readDeferred.resolve = r;
+        });
+        // Item was already marked read elsewhere -> server returns read: 0.
+        return HttpResponse.json({ read: 0 });
+      }),
+    );
+
+    // Mount the artifact thread while comments are still loading, then seed the
+    // stale unread popover cache containing staleItem (already read elsewhere).
+    mount(`/a/${LANDING_ID}?thread=${staleThreadId}`);
+    const b = await bell();
+    expect(b).toHaveAccessibleName("For you, new updates");
+    await waitFor(() => expect(commentsDeferred.resolve).not.toBeNull());
+    lastClient.setQueryData(inboxUnreadKey, {
+      pages: [
+        {
+          needsYou: [],
+          later: [],
+          updates: [staleItem],
+          cursor: null,
+          counts: { needsYou: 0, unreadUpdates: 1 },
+        },
+      ],
+      pageParams: [null],
+    });
+
+    // Release comments so Shell triggers useMarkArtifactUpdatesRead, which
+    // optimistically decrements qk.me from 1 -> 0 using the stale cache.
+    commentsDeferred.resolve?.();
+    await waitFor(() => expect(readDeferred.resolve).not.toBeNull());
+    await waitFor(() => expect(b).toHaveAccessibleName("For you"));
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+
+    const meGetsBefore = gets.filter((c) => c.path === R.me).length;
+
+    // Server responds { read: 0 }: client MUST invalidate/reconcile qk.me and
+    // inbox queries so the bell badge returns to showing the remaining unread update.
+    readDeferred.resolve?.();
+
+    await waitFor(() =>
+      expect(gets.filter((c) => c.path === R.me).length).toBeGreaterThan(
+        meGetsBefore,
+      ),
+    );
+    await waitFor(() => expect(b).toHaveAccessibleName("For you, new updates"));
+    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+
+    // Opening the bell popover now reflects the reconciled server list (otherUnread).
+    fireEvent.click(b);
+    const panel = await screen.findByRole("dialog", { name: "For you" });
+    expect(
+      await within(panel).findByRole("link", {
+        name: "Guest commented: Still unread on another page, unread",
+      }),
+    ).toBeInTheDocument();
   });
 });

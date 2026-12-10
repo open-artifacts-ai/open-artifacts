@@ -33,9 +33,14 @@ import {
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
+import {
+  type AlwaysOnProposalChoice,
+  MemoryAlwaysOnAskCard,
+} from "../../folders/MemoryAlwaysOnAskCard";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
+import { relativeTime } from "../../library/time";
 import { TXT } from "../ui";
 import { clockTime, exactDate, versionDate } from "../versionDate";
 import {
@@ -279,6 +284,75 @@ export function SignoffRows({
 /** A risky ask: any option with an `action`. It is only answered in the pane. A passkey is never asked for (#2864). */
 export const isRiskyAsk = (ask: AskT): boolean =>
   ask.options.some((o) => !!o.action);
+
+/** #3846: True only for asks carrying structured always-on memory proposal metadata. */
+export const isAlwaysOnMemoryAsk = (ask: AskT): boolean =>
+  ask.memoryProposal?.kind === "always_on_memory";
+
+const ALWAYS_ON_CHOICES: readonly AlwaysOnProposalChoice[] = [
+  "always",
+  "regular",
+  "discard",
+];
+
+/**
+ * Resolve option IDs for the three always-on memory proposal choices without
+ * ever allowing two displayed choices to collide on the same option ID.
+ * Priority: explicit mapping -> canonical choice id -> unused positional fallback.
+ */
+export function resolveAlwaysOnProposalOptionIds(ask: {
+  options: readonly { id: string }[];
+  memoryProposal?: {
+    options?: Partial<Record<AlwaysOnProposalChoice, string>>;
+  };
+}): Record<AlwaysOnProposalChoice, string | undefined> {
+  const mapped = ask.memoryProposal?.options;
+  const validIds = new Set(ask.options.map((o) => o.id));
+  const used = new Set<string>();
+  const resolved: Record<AlwaysOnProposalChoice, string | undefined> = {
+    always: undefined,
+    regular: undefined,
+    discard: undefined,
+  };
+
+  // Pass 1: honor explicit option mappings first (must exist in ask.options and stay distinct).
+  for (const choice of ALWAYS_ON_CHOICES) {
+    const explicit = mapped?.[choice];
+    if (
+      explicit !== undefined &&
+      validIds.has(explicit) &&
+      !used.has(explicit)
+    ) {
+      resolved[choice] = explicit;
+      used.add(explicit);
+    }
+  }
+
+  // Pass 2: for omitted mappings, prefer exact canonical IDs if not already claimed.
+  for (const choice of ALWAYS_ON_CHOICES) {
+    if (mapped?.[choice] !== undefined || resolved[choice] !== undefined) {
+      continue;
+    }
+    if (validIds.has(choice) && !used.has(choice)) {
+      resolved[choice] = choice;
+      used.add(choice);
+    }
+  }
+
+  // Pass 3: for remaining omitted mappings, fall back positionally only if that option ID is still unused.
+  ALWAYS_ON_CHOICES.forEach((choice, idx) => {
+    if (mapped?.[choice] !== undefined || resolved[choice] !== undefined) {
+      return;
+    }
+    const positional = ask.options[idx]?.id;
+    if (positional !== undefined && !used.has(positional)) {
+      resolved[choice] = positional;
+      used.add(positional);
+    }
+  });
+
+  return resolved;
+}
 
 /** Open asks addressed to the viewer that nobody has answered, in the given order. */
 export function asksForMe(threads: readonly CommentThread[]): string[] {
@@ -1359,6 +1433,7 @@ export function AskBlock({
   });
   const takeBack = useTakeBackAsk(artifactId);
   const askCardsV2 = useFlag("comments.ask_cards_v2");
+  const memoryEnabled = useFlag("memory.enabled");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
   // server still marks the ask `confirm: "passkey"`.
   const answer = plain;
@@ -1634,6 +1709,56 @@ export function AskBlock({
         )}
       </section>
     );
+  if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
+    const proposal = ask.memoryProposal;
+    const optIds = resolveAlwaysOnProposalOptionIds(ask);
+    const unavailableChoices = ALWAYS_ON_CHOICES.filter(
+      (choice) => optIds[choice] === undefined,
+    );
+    const initialPick: AlwaysOnProposalChoice | null =
+      picked !== undefined && picked === optIds.always
+        ? "always"
+        : picked !== undefined && picked === optIds.regular
+          ? "regular"
+          : picked !== undefined && picked === optIds.discard
+            ? "discard"
+            : null;
+    const canAnswerProposal =
+      (ask.to.some((a) => a.me) || ask.role !== undefined) && !ask.closed;
+    return (
+      <MemoryAlwaysOnAskCard
+        agentName={c.author.name}
+        when={relativeTime(c.createdAt) || "just now"}
+        decidedWhen={ask.answer ? clockTime(ask.answer.at) : undefined}
+        question={ask.question}
+        ruleText={proposal.ruleText}
+        ruleChars={proposal.ruleChars}
+        currentAlwaysOnChars={proposal.currentAlwaysOnChars}
+        maxAlwaysOnChars={proposal.maxAlwaysOnChars}
+        initialPick={initialPick}
+        disabled={!canAnswerProposal}
+        sending={answer.isPending || isSendingAnswer(ask.answer)}
+        unavailableChoices={unavailableChoices}
+        onPick={async (choice) => {
+          if (choice === null) return;
+          const optionId = optIds[choice];
+          if (!optionId) {
+            throw new Error("This option is no longer available.");
+          }
+          onAnswerErrorRef.current?.(null);
+          try {
+            await answer.mutateAsync({
+              thread: thread.id,
+              comment: c.id,
+              optionId,
+            });
+          } catch (e) {
+            throw new Error(answerError(e, errCtxRef.current));
+          }
+        }}
+      />
+    );
+  }
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
   // Addressed agents with identity fields; legacy ones add no line, and the
   // server sends none to a signed-out, guest or restricted viewer (#1890).

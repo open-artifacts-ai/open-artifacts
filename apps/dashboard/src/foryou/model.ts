@@ -23,7 +23,8 @@ export function bellName({ count, dot }: BellState): string {
 /** The counts as the list stands (after a change made here, before the server answers). */
 export const countsOf = (i: Pick<Inbox, "needsYou" | "updates">) => ({
   needsYou: i.needsYou.length,
-  unreadUpdates: i.updates.filter((x) => x.readAt === null).length,
+  unreadUpdates: i.updates.filter((x) => x.kind !== "away" && x.readAt === null)
+    .length,
 });
 
 /** Only an item with one obvious action (a button on its row) may be put off, and only once. */

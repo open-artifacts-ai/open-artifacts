@@ -2651,4 +2651,139 @@ describe("CommentsBody suggestion sidebar edge cases (#4142)", () => {
       sendSpy.mockRestore();
     }
   });
+
+  it("reports only actually displayed threads when the Suggestions-only rail filter hides regular comments", () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const pairedThread = makeThread(
+      "th-paired",
+      "s-filter",
+      "Paired suggestion comment",
+      "Sam",
+      "2026-12-09T04:00:01.000Z",
+    );
+    const regularThread: CommentThread = {
+      id: "th-regular",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-09T04:00:02.000Z",
+      comments: [
+        {
+          id: "c-regular",
+          body: "Regular standalone comment",
+          author: { kind: "user", id: "u-2", name: "Bob", me: false },
+          createdAt: "2026-12-09T04:00:02.000Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: false, delete: false },
+        },
+      ],
+    };
+    const lateRegularThread: CommentThread = {
+      id: "th-regular-late",
+      anchor: { kind: "note" },
+      version: 1,
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-09T04:00:05.000Z",
+      comments: [
+        {
+          id: "c-regular-late",
+          body: "Late regular comment",
+          author: { kind: "user", id: "u-2", name: "Bob", me: false },
+          createdAt: "2026-12-09T04:00:05.000Z",
+          editedAt: null,
+          typed: true,
+          can: { edit: false, delete: false },
+        },
+      ],
+    };
+    const ctx: DocSuggestionsContextValue = {
+      suggestions: [
+        {
+          suggestionId: "s-filter",
+          authorId: "author-1",
+          authorName: "Sam",
+          authorKind: "user",
+          createdAt: "2026-12-09T04:00:00.000Z",
+          kind: "insert",
+          deletedText: "",
+          insertedText: "Suggested text",
+          from: 1,
+          to: 15,
+        },
+      ],
+      resolvedSuggestions: [],
+      canEdit: true,
+      canComment: true,
+      viewerId: "owner-1",
+      activeSuggestionKey: null,
+      selectSuggestion: vi.fn(),
+      accept: vi.fn(() => true),
+      reject: vi.fn(() => true),
+      undo: vi.fn(() => true),
+    };
+    const onDisplayed = vi.fn<(threads: readonly CommentThread[]) => void>();
+    const lastDisplayedIds = () => {
+      const last = onDisplayed.mock.calls.at(-1)?.[0] ?? [];
+      return last.map((t) => t.id);
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider
+          value={makeCommentsApi([pairedThread, regularThread])}
+        >
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} onDisplayedThreads={onDisplayed} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+
+    // Default "All" filter displays both paired and regular threads.
+    expect(lastDisplayedIds()).toEqual(["th-paired", "th-regular"]);
+
+    // Switching to "Suggestions" hides regular comments and excludes them from displayedThreads.
+    fireEvent.click(screen.getByRole("tab", { name: /Suggestions/i }));
+    expect(screen.queryByText("Regular standalone comment")).toBeNull();
+    expect(lastDisplayedIds()).toEqual(["th-paired"]);
+
+    // A newly arrived regular comment while on "Suggestions" filter is NOT reported as displayed.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <CommentsProvider
+          value={makeCommentsApi([
+            pairedThread,
+            regularThread,
+            lateRegularThread,
+          ])}
+        >
+          <DocSuggestionsProvider value={ctx}>
+            <CommentsBody heading={false} onDisplayedThreads={onDisplayed} />
+          </DocSuggestionsProvider>
+        </CommentsProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("Late regular comment")).toBeNull();
+    expect(lastDisplayedIds()).toEqual(["th-paired"]);
+
+    // Switching to "Comments" displays only standalone regular comments (not paired suggestion thread).
+    fireEvent.click(screen.getByRole("tab", { name: /^Comments$/i }));
+    expect(screen.getByText("Late regular comment")).toBeTruthy();
+    expect(lastDisplayedIds()).toEqual(["th-regular", "th-regular-late"]);
+
+    // Switching back to "All" displays everything.
+    fireEvent.click(screen.getByRole("tab", { name: /^All/i }));
+    expect(lastDisplayedIds()).toEqual([
+      "th-paired",
+      "th-regular",
+      "th-regular-late",
+    ]);
+  });
 });

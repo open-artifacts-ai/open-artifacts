@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MCP_PATH, MEMORY_MCP_PATH } from "./routes.js";
 import { IdSchema } from "./schemas.js";
 
 /**
@@ -17,9 +18,42 @@ export const MEMORY_LIMITS = {
   projectBytes: 25600,
   /** UTF-8 bytes of all global items. */
   globalBytes: 25600,
+  /** Maximum items in one memory scope (global or one project; Leo's Dec 5 pick). */
+  scopeItems: 100,
   titleMax: 80,
   summaryMax: 200,
 } as const;
+
+/** Extracts the normalized pathname of an OAuth resource URI or path. */
+function resourcePath(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  if (s.startsWith("/")) return s.replace(/\/+$/, "") || "/";
+  try {
+    return new URL(s).pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return s.replace(/\/+$/, "");
+  }
+}
+
+/** True when an OAuth grant resource (URI, path, or list) targets `/memory/mcp` (#3846). */
+export function isMemoryResource(
+  resource: string | readonly string[] | undefined | null,
+): boolean {
+  if (!resource) return false;
+  const list = typeof resource === "string" ? [resource] : resource;
+  return list.some((r) => {
+    const p = resourcePath(r);
+    return p === MEMORY_MCP_PATH || p.startsWith(`${MEMORY_MCP_PATH}/`);
+  });
+}
+
+/** Canonical MCP endpoint path (`"/mcp"` or `"/memory/mcp"`) for an OAuth grant resource (#3846). */
+export function resourceEndpointPath(
+  resource: string | readonly string[] | undefined | null,
+): typeof MCP_PATH | typeof MEMORY_MCP_PATH {
+  return isMemoryResource(resource) ? MEMORY_MCP_PATH : MCP_PATH;
+}
 
 const KEY_MAX_CHARS = 200;
 const KEY_MAX_SEGMENTS = 5;

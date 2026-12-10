@@ -580,13 +580,13 @@ describe("the memory connection (#1217): metadata", () => {
 
 const MEMORY_PATH_SLASH = `${MEMORY_MCP_PATH}/`;
 
-describe("the memory connection (#1217): consent is not open yet", () => {
+describe("the memory connection (#1217, #3846): consent screen gating", () => {
   const fresh = async (email: string) => {
     const m = await login(email);
     return { m, clientId: await register("Memory Asker") };
   };
 
-  it("a memory authorization request is refused before consent: invalid_target, redirected to the client", async () => {
+  it("when memory.enabled=true, a memory authorization request renders the #3846 memory consent screen", async () => {
     const { m, clientId } = await fresh(`mem-consent-${tag}@x.com`);
     const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
       encodeURIComponent(MCP_URL),
@@ -594,15 +594,13 @@ describe("the memory connection (#1217): consent is not open yet", () => {
     );
     expect(url).toContain(encodeURIComponent(MEMORY_URL));
     const page = await consentPage(url, m.cookie, memEnv());
-    expect(page.r.status).toBe(302);
-    const loc = new URL(page.r.headers.get("location") ?? "");
-    expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
-    expect(loc.searchParams.get("error")).toBe("invalid_target");
-    expect(loc.searchParams.get("error_description")).toBe(
-      "The memory connection is not open yet.",
+    expect(page.r.status).toBe(200);
+    expect(page.body).toContain(
+      "Memory Asker wants to read and change your shared memory",
     );
-    expect(loc.searchParams.get("state")).toBe("st4te");
-    expect(page.csrf).toBe("");
+    expect(page.body).toContain("/memory/mcp");
+    expect(page.body).toContain("What it reaches");
+    expect(page.csrf).not.toBe("");
   });
 
   it("no resource means /mcp (consent shows); an unknown resource is invalid_target", async () => {

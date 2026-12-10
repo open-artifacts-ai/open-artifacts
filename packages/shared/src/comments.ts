@@ -186,11 +186,30 @@ export const AskPickSchema = z.object({
 });
 export type AskPick = z.infer<typeof AskPickSchema>;
 
+/** #3846: structured metadata on an agent-proposed always-on global memory rule ask. */
+export const MemoryProposalMetaSchema = z.object({
+  kind: z.literal("always_on_memory"),
+  ruleText: z.string().min(1),
+  ruleChars: z.number().int().min(0),
+  currentAlwaysOnChars: z.number().int().min(0),
+  maxAlwaysOnChars: z.number().int().min(1).optional(),
+  options: z
+    .object({
+      always: z.string().min(1),
+      regular: z.string().min(1),
+      discard: z.string().min(1),
+    })
+    .optional(),
+});
+export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
+
 /** An ask on a comment (#1535). `closed` means the thread is resolved. */
 export const CommentAskSchema = z
   .object({
     question: z.string().min(1).max(ASK_QUESTION_MAX),
     shape: z.literal("signoff").optional(),
+    /** #3846: present only on structured agent-proposed always-on global memory rule asks. */
+    memoryProposal: MemoryProposalMetaSchema.optional(),
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),

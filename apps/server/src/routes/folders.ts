@@ -3,6 +3,7 @@ import {
   FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
+  type Member,
   MergeFolderInputSchema,
   MoveFolderInputSchema,
   R,
@@ -13,9 +14,11 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
+import { isSealedKind } from "../auth/sealed.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
+import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import { toFolder } from "../services/folder-access.js";
 import {
   getFolder,
@@ -37,6 +40,7 @@ import {
   trashFolder,
   undoMergeFolder,
 } from "../services/folders.js";
+import { memoryFolderMeta } from "../services/memory.js";
 import type { AppType } from "./index.js";
 
 // The folders API (#1499 slice 1, PR 3). Literal paths so Hono infers the
@@ -48,6 +52,13 @@ import type { AppType } from "./index.js";
 const FOLDER = "/api/v1/folders/:id";
 
 const notFound = () => new ApiError("not_found", "Not found");
+
+/** Hide sealed memory folders from non-interactive callers AND whenever memory.enabled is off (#3846). */
+const excludeMemory = async (
+  c: Context<AppEnv>,
+  user: Member,
+): Promise<boolean> =>
+  !interactiveSession(c) || !(await isMemoryEnabled(c.env, execCtx(c), user));
 
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
@@ -88,7 +99,7 @@ export function mountFolders(app: AppType): void {
           cursor: q.cursor,
           limit: q.limit,
         },
-        { excludeMemory: !interactiveSession(c) },
+        { excludeMemory: await excludeMemory(c, user) },
       ),
     );
   });
@@ -132,11 +143,13 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
-    return c.json(
-      await getFolder(c.env, callerOf(user), idParam(c), {
-        excludeMemory: !interactiveSession(c),
-      }),
-    );
+    const detail = await getFolder(c.env, callerOf(user), idParam(c), {
+      excludeMemory: await excludeMemory(c, user),
+    });
+    if (isSealedKind(detail.kind)) {
+      detail.memory = await memoryFolderMeta(c.env, user.id, detail);
+    }
+    return c.json(detail);
   });
 
   app.patch(FOLDER, async (c) => {
@@ -155,7 +168,7 @@ export function mountFolders(app: AppType): void {
     const q = query(c, FolderChildrenQuerySchema);
     return c.json(
       await listFolderChildren(c.env, callerOf(user), idParam(c), q, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: await excludeMemory(c, user),
       }),
     );
   });
@@ -225,6 +238,7 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
+    const opts = { excludeMemory: await excludeMemory(c, user) };
     if (c.req.query("inherited") === "1") {
       return c.json(
         await listFolderInheritedShares(
@@ -232,10 +246,11 @@ export function mountFolders(app: AppType): void {
           user,
           idParam(c),
           c.req.query("cursor") || undefined,
+          opts,
         ),
       );
     }
-    return c.json(await listFolderShares(c.env, user, idParam(c)));
+    return c.json(await listFolderShares(c.env, user, idParam(c), opts));
   });
 
   app.put(`${FOLDER}/shares`, async (c) => {
