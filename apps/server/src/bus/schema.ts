@@ -997,35 +997,60 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
  * once (every reader checks expires_at > now), and #armOnWake arms the
  * alarm, whose sweeps purge the rows and expire the mail, each sender told.
  *
- * Idempotent and cheap on every wake, with no marker row: only a row ending
- * past now + AWAY_RETAIN_MS can be an old one (a new away row ends by
- * away_since + 1 h), found by the *_due indexes. An away row whose agent
+ * One time: a meta marker (AWAY_RETAIN_DONE), written after the three
+ * updates in the same wake once the hub holds any agent or name, so later
+ * wakes skip the scan of live agents' pending mail, and every unexpired row
+ * is checked (an agent gone 6 d 23 h has an old end within the hour, too). Rerunning it is harmless: each
+ * update only lowers an end to away_since + 1 h. An away row whose agent
  * has no away_since (reopened, or purged) ends 1 h after its old base.
  */
+const AWAY_RETAIN_DONE = "away_retain_1h_done";
 function capAwayRetention(sql: SqlStorage, now: number): void {
-  const horizon = now + AWAY_RETAIN_MS;
+  if (
+    sql
+      .exec<{ x: number }>(
+        "select 1 as x from meta where org_id = ? and key = ?",
+        OWNER_ORG_ID,
+        AWAY_RETAIN_DONE,
+      )
+      .toArray().length > 0
+  )
+    return;
   const since = (col: string) =>
     `(select a.away_since from agents a where a.id = ${col} and a.live = 0)`;
   sql.exec(
     `update former_names set expires_at = coalesce(${since("former_names.agent_id")} + ?1, expires_at - ?2 + ?1)
-      where kind = 'away' and expires_at > ?3`,
+      where kind = 'away' and expires_at > ?3
+        and expires_at > coalesce(${since("former_names.agent_id")} + ?1, expires_at - ?2 + ?1)`,
     AWAY_RETAIN_MS,
     MAILBOX_RETAIN_MS,
-    horizon,
+    now,
   );
   sql.exec(
     `update receipts set expires_at = ${since("receipts.to_agent")} + ?1
       where state = 'pending' and expires_at > ?2
         and expires_at > ${since("receipts.to_agent")} + ?1`,
     AWAY_RETAIN_MS,
-    horizon,
+    now,
   );
   sql.exec(
     `update mail set expires_at = ${since("mail.to_agent")} + ?1
       where expires_at > ?2 and expires_at > ${since("mail.to_agent")} + ?1`,
     AWAY_RETAIN_MS,
-    horizon,
+    now,
   );
+  // An empty hub (new, or just erased) has nothing to cut and stays empty;
+  // the scan runs again, on empty tables, until it holds anything.
+  if (
+    sql
+      .exec("select 1 from agents union all select 1 from former_names limit 1")
+      .toArray().length > 0
+  )
+    sql.exec(
+      "insert or ignore into meta (org_id, key, value) values (?, ?, '1')",
+      OWNER_ORG_ID,
+      AWAY_RETAIN_DONE,
+    );
 }
 
 /**

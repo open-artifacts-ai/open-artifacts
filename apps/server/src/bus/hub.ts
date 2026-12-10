@@ -1530,7 +1530,8 @@ type Assigned = {
 
 /**
  * #3132: another session in scope that holds `lname` as its name (live, or
- * away under its kept reservation), or null.
+ * away under its kept reservation), or null. #4280: an away row past its
+ * expires_at holds nothing, even before the alarm sweeps it.
  */
 function nameHolder(
   sql: SqlStorage,
@@ -1538,6 +1539,7 @@ function nameHolder(
   lname: string,
   global: boolean,
   selfId: string,
+  now: number,
 ): string | null {
   if (!global) {
     const role = one<{ holder: string | null }>(
@@ -1556,12 +1558,13 @@ function nameHolder(
       `select id from agents where org_id = ? and lower(name) = ? and id <> ?
          ${global ? "" : "and namespace = ? and global = 0"}
          and (live = 1 or exists (select 1 from former_names f where f.agent_id = agents.id
-           and f.kind = 'away' and f.lname = lower(agents.name)))
+           and f.kind = 'away' and f.lname = lower(agents.name) and f.expires_at > ?))
        order by live desc limit 1`,
       OWNER_ORG_ID,
       lname,
       selfId,
       ...(global ? [] : [namespace]),
+      now,
     )?.id ?? null
   );
 }
@@ -1636,7 +1639,7 @@ function assignName(
       !droppedRefusedChars(proposed, { harness }) &&
       !isFallbackName(asked, reclaim.kind) &&
       !isDefaultAgentName(asked, reclaim.kind, false)
-        ? nameHolder(sql, namespace, asked.toLowerCase(), global, selfId)
+        ? nameHolder(sql, namespace, asked.toLowerCase(), global, selfId, now)
         : null;
     if (holder !== null)
       for (let n = 2; n <= MAX_NAME_SUFFIX; n++) {
@@ -2953,7 +2956,7 @@ function roster(
       ))
         if (r.t !== null) awaySince.set(r.id, r.t);
     if (withWaiting && ids.length > 0)
-      for (const [id, n] of waitingCounts(sql, ids)) waiting.set(id, n);
+      for (const [id, n] of waitingCounts(sql, ids, now)) waiting.set(id, n);
   }
   const online = new Map<string, boolean>();
   const stateOf = (machineId: string): "live" | "queued" => {
@@ -3004,10 +3007,15 @@ function roster(
 /** #2029: the most pending mail a roster away row counts. */
 const WAITING_CAP = 100;
 
-/** Pending mail per agent id, each counted up to WAITING_CAP; ids with none are absent. */
+/**
+ * Pending mail per agent id, each counted up to WAITING_CAP; ids with none are
+ * absent. #4280: mail past its expires_at is not waiting, even before the
+ * alarm expires it.
+ */
 function waitingCounts(
   sql: SqlStorage,
   ids: readonly string[],
+  now: number,
 ): Map<string, number> {
   const out = new Map<string, number>();
   if (ids.length === 0) return out;
@@ -3017,9 +3025,10 @@ function waitingCounts(
        select r.to_agent, row_number() over (partition by r.to_agent order by r.rowid) as rn
          from receipts r indexed by receipts_to
         where r.to_agent in (select value from json_each(?)) and r.state = 'pending'
-          and ${NOT_GONE_QUEUED_SQL}
+          and r.expires_at > ? and ${NOT_GONE_QUEUED_SQL}
      ) where rn <= ? group by to_agent`,
     JSON.stringify(ids),
+    now,
     ...GONE_DRAIN_BINDS,
     WAITING_CAP,
   ))
@@ -3030,24 +3039,32 @@ function waitingCounts(
 /**
  * #2079: pending mail for `refs`, only those that are away agents of
  * `machineId` (a ref of another machine, unknown or live is left out).
+ * #4280: an agent whose away reservation has expired is no longer away (a
+ * reopen would start a new session), so it counts nothing, even before the
+ * alarm sweeps it.
  */
 function waitingByRef(
   sql: SqlStorage,
   machineId: string,
   refs: readonly string[],
+  now: number,
 ): Record<string, number> {
   const rows = all<{ id: string; ref: string }>(
     sql,
     `select id, native_ref as ref from agents
       where org_id = ? and machine_id = ? and live = 0
-        and native_ref in (select value from json_each(?))`,
+        and native_ref in (select value from json_each(?))
+        and exists (select 1 from former_names f indexed by former_names_agent
+          where f.agent_id = agents.id and f.kind = 'away' and f.expires_at > ?)`,
     OWNER_ORG_ID,
     machineId,
     JSON.stringify(refs),
+    now,
   );
   const counts = waitingCounts(
     sql,
     rows.map((r) => r.id),
+    now,
   );
   const out: Record<string, number> = {};
   for (const r of rows) {
@@ -8741,7 +8758,7 @@ export class BusHub extends DurableObject<Env> {
           v: 1,
           id: f.id,
           type: "waiting_counts",
-          counts: waitingByRef(sql, machineId, f.agent_refs),
+          counts: waitingByRef(sql, machineId, f.agent_refs, this.#now()),
         });
         return;
       case "codex_call_checked": {
@@ -10601,6 +10618,21 @@ export class BusHub extends DurableObject<Env> {
       ids,
       AWAY_RETAIN_MS,
     );
+    // #4280: a pushed body not yet acked carries its send-time expiry; cap it
+    // too, so the ack-timeout spill (alarm step 1) writes the capped one to mail.
+    if (this.#held.size > 0) {
+      const ends = new Map<string, number>();
+      for (const a of all<{ id: string; t: number | null }>(
+        sql,
+        "select id, away_since as t from agents where id in (select value from json_each(?))",
+        ids,
+      ))
+        if (a.t !== null) ends.set(a.id, a.t + AWAY_RETAIN_MS);
+      for (const h of this.#held.values()) {
+        const end = ends.get(h.toAgent);
+        if (end !== undefined && h.expiresAt > end) h.expiresAt = end;
+      }
+    }
     if (capMail) this.#arm(closedAt + 1);
     // M1: the closed rows' purge deadline.
     this.#arm(closedAt + CLOSED_AGENT_RETAIN_MS);

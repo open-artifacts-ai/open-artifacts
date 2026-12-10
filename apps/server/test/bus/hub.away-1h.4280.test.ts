@@ -7,6 +7,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import {
   AWAY_RETAIN_MS,
+  BUS_CAPS,
   type ClientFrame,
   LIMITS,
   MAILBOX_RETAIN_MS,
@@ -256,6 +257,27 @@ describe("away agents are booted after 1 h (#4280)", () => {
     p.snd.close();
   });
 
+  it("a pushed body not yet acked at the close spills to mail with the capped end, not its 7 d one", async () => {
+    const t0 = base();
+    const p = await pair(t0);
+    // Pushed inline to the live agent and never acked: held in memory.
+    const r = await send(p.snd, "snd", p.name);
+    expect(await inHub((i) => BusHub.heldStats(i).ids.includes(r.msg_id))).toBe(
+      true,
+    );
+    await close(p.rcv, p.ref);
+    // The ack is late: the alarm moves the body to mail.
+    await setClock(t0 + LIMITS.ackTimeoutMs + 1);
+    await runAlarm();
+    const m = await sqlOf<{ e: number }>(
+      "select expires_at as e from mail where id = ?",
+      r.msg_id,
+    );
+    expect(m).toEqual([{ e: t0 + AWAY_RETAIN_MS }]);
+    p.rcv.close();
+    p.snd.close();
+  });
+
   it("a reopen within the hour takes the name back and gets the queued mail", async () => {
     const t0 = base();
     const p = await pair(t0);
@@ -363,11 +385,28 @@ describe("rows from the 7 d rule are cut on the next wake (#4280)", () => {
     );
     const liveEnd = now + MAILBOX_RETAIN_MS;
 
+    // Gone 6 d 23 h 30 min: its old end is within the next hour.
+    const edgeName = uniq("Edge");
+    const edge = await seedAway(edgeName, n, now - 7 * DAY + 30 * MIN);
+
     // Before the deploy: the 7 d rows still reserve the stale name.
     expect(await awayNames()).toContain(staleName);
+    expect(await awayNames()).toContain(edgeName);
 
-    // The wake that deploys #4280.
+    // The wake that deploys #4280 (this test hub woke before: clear its marker).
+    await sqlOf("delete from meta where key = 'away_retain_1h_done'");
     await inHub((_, s) => migrateHub(s.storage.sql, now));
+    expect(
+      await sqlOf("select 1 as x from meta where key = 'away_retain_1h_done'"),
+    ).toEqual([{ x: 1 }]);
+    expect(await ends(edge.agentId, edge.msgId)).toEqual([
+      {
+        f: now - 7 * DAY + 30 * MIN + AWAY_RETAIN_MS,
+        r: now - 7 * DAY + 30 * MIN + AWAY_RETAIN_MS,
+        m: now - 7 * DAY + 30 * MIN + AWAY_RETAIN_MS,
+      },
+    ]);
+    expect(await awayNames()).not.toContain(edgeName);
     expect(await ends(stale.agentId, stale.msgId)).toEqual([
       {
         f: now - 6 * DAY + AWAY_RETAIN_MS,
@@ -399,6 +438,15 @@ describe("rows from the 7 d rule are cut on the next wake (#4280)", () => {
     expect((await ends(recent.agentId, recent.msgId))[0]?.f).toBe(
       now - 10 * MIN + AWAY_RETAIN_MS,
     );
+    // One time: a later wake skips the scan entirely (the marker is set).
+    const late = await seedAway(uniq("Late"), n, now - 3 * DAY);
+    await inHub((_, s) => migrateHub(s.storage.sql, now));
+    expect((await ends(late.agentId, late.msgId))[0]?.f).toBe(
+      now - 3 * DAY + MAILBOX_RETAIN_MS,
+    );
+    await sqlOf("delete from former_names where agent_id = ?", late.agentId);
+    await sqlOf("delete from receipts where id = ?", late.msgId);
+    await sqlOf("delete from mail where id = ?", late.msgId);
 
     // Before any alarm: the stale agent is off the away list and its name
     // is free for a new session, exactly; the recent one still holds its.
@@ -431,5 +479,121 @@ describe("rows from the 7 d rule are cut on the next wake (#4280)", () => {
     o.close();
     p.rcv.close();
     p.snd.close();
+  });
+});
+
+describe("an expired away row counts for nothing before the alarm sweeps it (#4280)", () => {
+  it("waiting_query and the roster's waiting count leave out an agent whose hour has passed", async () => {
+    const t0 = base();
+    await setClock(t0);
+    const caps = [BUS_CAPS.mailbox, "waiting", BUS_CAPS.waitingQuery];
+    const hi = async (token: string) => {
+      const d = await daemon(token);
+      d.send({
+        v: 1,
+        id: id("h"),
+        type: "hello",
+        machine_label: "Mac",
+        client_version: "0.0.0",
+        caps,
+      });
+      await waitFor(d, "hello_ok");
+      return d;
+    };
+    const rm = await machine("Rcv");
+    const sm = await machine("Snd");
+    const rcv = await hi(rm.token);
+    const snd = await hi(sm.token);
+    const n = ns("wq4280");
+    const ref = uniq("r");
+    const name = await reg(rcv, ref, uniq("Rcv"), n);
+    await reg(snd, "snd", uniq("Snd"), n);
+    await close(rcv, ref);
+    await send(snd, "snd", name);
+    const ask = async () => {
+      const fid = id("q");
+      rcv.send({ v: 1, id: fid, type: "waiting_query", agent_refs: [ref] });
+      for (;;) {
+        const f = await rcv.next();
+        if (f.type === "waiting_counts" && f.id === fid)
+          return (f as { counts: Record<string, number> }).counts;
+      }
+    };
+    const rosterWaiting = async () => {
+      const fid = id("l");
+      snd.send({ v: 1, id: fid, type: "list", from_ref: "snd" });
+      for (;;) {
+        const f = await snd.next();
+        if (f.type === "roster" && f.id === fid)
+          return (
+            f as { agents: { bus_name: string; waiting?: number }[] }
+          ).agents.find((a) => a.bus_name === name)?.waiting;
+      }
+    };
+    expect(await ask()).toEqual({ [ref]: 1 });
+    expect(await rosterWaiting()).toBe(1);
+    // Past the hour, no alarm yet: the row and the mail are still stored,
+    // but nothing waits, so the daemon wakes no one for it.
+    await setClock(t0 + AWAY_RETAIN_MS + 1);
+    expect(await awayRows(name)).toHaveLength(1);
+    expect(await ask()).toEqual({});
+    expect(await rosterWaiting()).toBeUndefined();
+    rcv.close();
+    snd.close();
+  });
+
+  it("an expired away agent is no #3132 holder: a newcomer asking its name gets a plain suffix with its session name, no pending takeover", async () => {
+    const now = base();
+    await setClock(now);
+    const n = ns("holder4280");
+    const name = uniq("Lead");
+    // A closed agent whose away hour ended an hour ago, not yet swept, and
+    // another reason the name is taken: a `held` row left by a move.
+    await inHub((_, s) => {
+      const sql = s.storage.sql;
+      const agentId = newId();
+      sql.exec(
+        "insert or ignore into machines (id, org_id, label, created_at) values ('m4280h', ?, 'Mac', 0)",
+        OWNER_ORG_ID,
+      );
+      sql.exec(
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, away_since, name_chosen)
+         values (?, ?, ?, ?, 'claude-code', 'm4280h', ?, 0, 0, ?, ?, 1)`,
+        agentId,
+        OWNER_ORG_ID,
+        n,
+        name,
+        `ref_${agentId}`,
+        now - 2 * HOUR,
+        now - 2 * HOUR,
+      );
+      for (const [who, kind, end] of [
+        [agentId, "away", now - 2 * HOUR + AWAY_RETAIN_MS],
+        ["ghost", "held", now + HOUR],
+      ] as const)
+        sql.exec(
+          `insert into former_names (agent_id, org_id, name, lname, kind, expires_at, namespace, global)
+           values (?, ?, ?, lower(?), ?, ?, ?, 0)`,
+          who,
+          OWNER_ORG_ID,
+          name,
+          name,
+          kind,
+          end,
+          n,
+        );
+    });
+    const m = await machine("New");
+    const d = await connect(m.token);
+    const ref = uniq("new");
+    expect(await reg(d, ref, name, n)).toBe(`${name}-2`);
+    // A pending takeover would have cleared the session name.
+    expect(
+      await sqlOf<{ s: string | null }>(
+        "select session_name as s from agents where native_ref = ?",
+        ref,
+      ),
+    ).toEqual([{ s: name }]);
+    d.close();
   });
 });
