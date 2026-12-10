@@ -535,6 +535,96 @@ function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
   });
 }
 
+/** Canonical T3 Code refusal messages logged under stable event keys. */
+export const T3CODE_REFUSALS = {
+  t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
+  t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",
+  t3code_session_id_mismatch: "T3 Code hello session_id mismatch",
+  t3code_missing_codex_meta:
+    "T3 Code Codex hello is missing Codex identity metadata",
+  t3code_not_running:
+    "T3 Code server is not running (missing server-runtime.json)",
+  t3code_not_running_short: "T3 Code server is not running",
+  t3code_not_descendant:
+    "caller is not a descendant of the T3 Code server process",
+  t3code_env_unreadable:
+    "could not verify caller process T3CODE_THREAD_ID environment",
+  t3code_thread_mismatch:
+    "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+  t3code_token_missing:
+    "T3 Code session token is missing; run 'oa-bus install'",
+  t3code_token_rejected:
+    "T3 Code session token was rejected; run 'oa-bus install'",
+  t3code_thread_not_found: "T3 Code thread was not found",
+  t3code_cwd_mismatch:
+    "caller working directory does not match T3 Code thread workspace",
+  t3code_proc_cwd_mismatch:
+    "caller process cwd does not match T3 Code thread workspace",
+} as const;
+
+/** Maps a T3 Code attestation refusal message to a safe, secret-free event key. */
+export function t3codeRefusalKey(reason: string): string | undefined {
+  for (const [key, text] of Object.entries(T3CODE_REFUSALS)) {
+    if (text === reason) {
+      if (key === "t3code_not_running_short") return "t3code_not_running";
+      if (key === "t3code_proc_cwd_mismatch") return "t3code_cwd_mismatch";
+      return key;
+    }
+  }
+  if (
+    reason ===
+    "t3code-token.json is not bound to a verified T3 Code origin or instance; run 'oa-bus install'"
+  ) {
+    return "t3code_token_unbound";
+  }
+  if (
+    reason ===
+    "t3code-token.json origin does not match running T3 Code server; run 'oa-bus install'"
+  ) {
+    return "t3code_token_origin_mismatch";
+  }
+  if (
+    reason ===
+    "t3code-token.json instance home does not match T3CODE_HOME; run 'oa-bus install'"
+  ) {
+    return "t3code_token_home_mismatch";
+  }
+  if (reason === "t3code-token.json must have mode 0600 (run chmod 600)") {
+    return "t3code_token_open";
+  }
+  if (reason.startsWith("t3code-token.json ")) {
+    return "t3code_token_invalid";
+  }
+  if (/^T3 Code server process \d+ is not running$/.test(reason)) {
+    return "t3code_not_running";
+  }
+  if (
+    /^T3 Code server process \d+ is not listening /.test(reason) ||
+    /^could not verify that T3 Code server process \d+ is listening /.test(
+      reason,
+    )
+  ) {
+    return "t3code_not_listening";
+  }
+  if (
+    reason.startsWith("server-runtime.json ") ||
+    reason.startsWith("T3 Code userdata ") ||
+    reason.startsWith("T3 Code server process ") ||
+    reason.startsWith("unsupported server-runtime.json")
+  ) {
+    return "t3code_runtime_invalid";
+  }
+  if (
+    reason.startsWith("could not verify T3 Code thread via t3_thread_read (")
+  ) {
+    return "t3code_read_failed";
+  }
+  if (reason.startsWith("T3 Code thread is ")) {
+    return "t3code_thread_closed";
+  }
+  return undefined;
+}
+
 /**
  * Synchronous pre-check for T3 Code attestation: verifies `agent_ref` shape
  * (`t3code:<threadId>`), optional metadata consistency, a live verified
@@ -546,26 +636,26 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   if (!threadId) {
     return {
       ok: false,
-      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+      reason: T3CODE_REFUSALS.t3code_bad_ref,
     };
   }
   if (
     hello.t3code?.thread_id !== undefined &&
     hello.t3code.thread_id !== threadId
   ) {
-    return { ok: false, reason: "T3 Code hello thread_id mismatch" };
+    return { ok: false, reason: T3CODE_REFUSALS.t3code_thread_id_mismatch };
   }
   if (
     hello.attest.session_id !== undefined &&
     hello.attest.session_id !== threadId &&
     hello.attest.session_id !== hello.agent_ref
   ) {
-    return { ok: false, reason: "T3 Code hello session_id mismatch" };
+    return { ok: false, reason: T3CODE_REFUSALS.t3code_session_id_mismatch };
   }
   if (hello.t3code?.provider === "codex" && !hello.codex) {
     return {
       ok: false,
-      reason: "T3 Code Codex hello is missing Codex identity metadata",
+      reason: T3CODE_REFUSALS.t3code_missing_codex_meta,
     };
   }
   if (
@@ -579,7 +669,7 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   if (runtime.state === "none") {
     return {
       ok: false,
-      reason: "T3 Code server is not running (missing server-runtime.json)",
+      reason: T3CODE_REFUSALS.t3code_not_running,
     };
   }
   if (runtime.state === "dead_pid") {
@@ -596,7 +686,7 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   if (!chain.includes(runtime.runtime.pid)) {
     return {
       ok: false,
-      reason: "caller is not a descendant of the T3 Code server process",
+      reason: T3CODE_REFUSALS.t3code_not_descendant,
     };
   }
 
@@ -608,14 +698,13 @@ export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
   if (callerEnv === null) {
     return {
       ok: false,
-      reason: "could not verify caller process T3CODE_THREAD_ID environment",
+      reason: T3CODE_REFUSALS.t3code_env_unreadable,
     };
   }
   if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
     return {
       ok: false,
-      reason:
-        "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+      reason: T3CODE_REFUSALS.t3code_thread_mismatch,
     };
   }
 
@@ -640,7 +729,7 @@ export async function attestT3Code(
   if (!threadId) {
     return {
       ok: false,
-      reason: "T3 Code hello agent_ref must be t3code:<threadId>",
+      reason: T3CODE_REFUSALS.t3code_bad_ref,
     };
   }
 
@@ -652,7 +741,7 @@ export async function attestT3Code(
       reason:
         runtime.state === "invalid"
           ? runtime.reason
-          : "T3 Code server is not running",
+          : T3CODE_REFUSALS.t3code_not_running_short,
     };
   }
 
@@ -661,7 +750,7 @@ export async function attestT3Code(
     if (!hello.codex) {
       return {
         ok: false,
-        reason: "T3 Code Codex hello is missing Codex identity metadata",
+        reason: T3CODE_REFUSALS.t3code_missing_codex_meta,
       };
     }
     let codexCheck = deps.codex;
@@ -686,7 +775,7 @@ export async function attestT3Code(
       ok: false,
       reason:
         tokenInfo.state === "none"
-          ? "T3 Code session token is missing; run 'oa-bus install'"
+          ? T3CODE_REFUSALS.t3code_token_missing
           : tokenInfo.reason,
     };
   }
@@ -711,11 +800,11 @@ export async function attestT3Code(
     if (read.kind === "unauthorized") {
       return {
         ok: false,
-        reason: "T3 Code session token was rejected; run 'oa-bus install'",
+        reason: T3CODE_REFUSALS.t3code_token_rejected,
       };
     }
     if (read.kind === "not_found") {
-      return { ok: false, reason: "T3 Code thread was not found" };
+      return { ok: false, reason: T3CODE_REFUSALS.t3code_thread_not_found };
     }
     return {
       ok: false,
@@ -737,15 +826,14 @@ export async function attestT3Code(
     if (hello.cwd && !isSameOrSubdir(hello.cwd, read.thread.cwd)) {
       return {
         ok: false,
-        reason:
-          "caller working directory does not match T3 Code thread workspace",
+        reason: T3CODE_REFUSALS.t3code_cwd_mismatch,
       };
     }
     const osCwd = (deps.t3codeProcCwd ?? cwdOfPid)(hello.pid);
     if (osCwd !== null && !isSameOrSubdir(osCwd, read.thread.cwd)) {
       return {
         ok: false,
-        reason: "caller process cwd does not match T3 Code thread workspace",
+        reason: T3CODE_REFUSALS.t3code_proc_cwd_mismatch,
       };
     }
   }

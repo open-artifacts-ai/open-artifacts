@@ -22,6 +22,7 @@ export type Command = (
       habits?: "yes" | "no" | "show";
       menubar?: boolean;
       ssh?: string[];
+      t3codeOauth?: boolean;
       json?: boolean;
     }
   | { cmd: "login"; hub?: string; noOpen: boolean }
@@ -168,6 +169,7 @@ const FLAGS: Record<string, string[]> = {
     "menubar",
     "no-menubar",
     "ssh",
+    "t3code-oauth",
     "json",
   ],
   login: ["instance", "no-open"],
@@ -226,6 +228,7 @@ export function parse(argv: string[]): Command {
       "show-habits": { type: "boolean", default: false },
       menubar: { type: "boolean", default: false },
       "no-menubar": { type: "boolean", default: false },
+      "t3code-oauth": { type: "boolean", default: false },
       agents: { type: "boolean", default: false },
       messages: { type: "boolean", default: false },
       instances: { type: "boolean", default: false },
@@ -411,6 +414,7 @@ type Values = {
   "show-habits": boolean;
   menubar: boolean;
   "no-menubar": boolean;
+  "t3code-oauth": boolean;
   agents: boolean;
   messages: boolean;
   instances: boolean;
@@ -545,6 +549,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         ...(values.ssh !== undefined
           ? { ssh: parseSshTargets(values.ssh) }
           : {}),
+        ...(values["t3code-oauth"] ? { t3codeOauth: true } : {}),
         ...(values.json ? { json: true } : {}),
       };
     case "status":

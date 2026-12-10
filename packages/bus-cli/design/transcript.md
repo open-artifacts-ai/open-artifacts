@@ -1,6 +1,6 @@
-# `npx @open-artifacts/bus` transcript
+# `oa-bus` transcript
 
-This is the exact output of `npx @open-artifacts/bus` (the `install` command), line by line.
+This is the exact output of `oa-bus` (the `install` command), line by line.
 The client track implements it verbatim; change it here first. Rules and
 colours are in `PALETTE.md`.
 
@@ -51,7 +51,7 @@ hub answers, the line is erased and replaced by:
 [[muted]]Mail to a queued agent waits up to 7 days for its machine to reconnect;[[/muted]]
 [[muted]]then the sender is told.[[/muted]]
 
-[[muted]]Check this machine anytime with npx @open-artifacts/bus status.[[/muted]]
+[[muted]]Check this machine anytime with oa-bus status.[[/muted]]
 ```
 
 Variants inside state 1:
@@ -68,25 +68,25 @@ Variants inside state 1:
   up: the daemon answers on `~/.oa-bus/daemon.sock` and reports its pid. It
   waits at most 10 s; if the daemon has not answered by then, the line is
   `[[danger]]×[[/danger]]  The daemon did not start within 10 seconds.` and, indented 3,
-  `Run npx @open-artifacts/bus doctor to see why.` Nothing is printed after that. Exit code 1.
+  `Run oa-bus doctor to see why.` Nothing is printed after that. Exit code 1.
 - On Linux the service line reads `Daemon running as a systemd user service`.
-- No service manages the daemon (it runs in a terminal, `npx @open-artifacts/bus daemon`):
+- No service manages the daemon (it runs in a terminal, `oa-bus daemon`):
   the daemon line is a warning, not a step, and the install still succeeds:
   `[[warning]]![[/warning]]  Daemon running, but no service will restart it after a reboot.`
-  then, indented 3, `Run npx @open-artifacts/bus install.` status and doctor print the
+  then, indented 3, `Run oa-bus install.` status and doctor print the
   same two lines (doctor counts it as a warning).
 - The service manager cannot run the daemon at all (Linux with no systemd
   user session, as in WSL or a container; launchd refusing the service): the
   install starts the daemon itself and still succeeds, and running install
   again would not help, so the line reads
   `[[warning]]![[/warning]]  Daemon running without a service, so it won't restart after a reboot.`
-  then, indented 3, `After a reboot, start it again with npx @open-artifacts/bus daemon.`
+  then, indented 3, `After a reboot, start it again with oa-bus daemon.`
   status and doctor print the same two lines (doctor counts it as a warning).
 - Another daemon holds the socket and does not stop (not ours, or it ignored
   SIGTERM for 5 seconds): nothing is started, nothing is printed after it,
   exit code 1. The path is cut in the middle if long:
   `[[danger]]×[[/danger]]  Another daemon is still running (pid 48213) on ~/.oa-bus/daemon.sock.`
-  then, indented 3, `Stop it with kill 48213, then run npx @open-artifacts/bus install again.`
+  then, indented 3, `Stop it with kill 48213, then run oa-bus install again.`
 - `Restarted the OpenCode service to load the plugin` prints only when OpenCode
   was configured (`installAdapters` ran `opencode service restart`). If OpenCode
   is configured but its service is not running, it reads
@@ -98,13 +98,13 @@ Variants inside state 1:
   configured line is followed by, indented 3 and `muted`:
   `Pi and oh-my-pi share one extension folder, so one file serves both.` None found:
   `!  No Claude Code, OpenCode, Pi, oh-my-pi, Codex or Hermes found` and, indented 3,
-  `Install one, then run npx @open-artifacts/bus again.` (`warning`, the install still
+  `Install one, then run oa-bus again.` (`warning`, the install still
   succeeds).
 - Codex is found by `codex` on PATH, `${CODEX_HOME:-~/.codex}`, or
   the Codex desktop app. When Codex was configured but no `codex` binary was
   found (PATH, then the app), the configured line is followed by
   `[[warning]]![[/warning]]  No codex binary found, so the bus can't wake an idle Codex thread.`
-  then, indented 3, `Install the Codex CLI, then run npx @open-artifacts/bus again.`
+  then, indented 3, `Install the Codex CLI, then run oa-bus again.`
   The install still succeeds; messages wait until the thread next runs a turn.
   Install owns the `[mcp_servers.oa_bus]` table in `config.toml` whole: it
   rewrites that table on every install and uninstall removes it, so keys added
@@ -112,7 +112,7 @@ Variants inside state 1:
   A `config.toml` that is not valid TOML is left untouched and reported like
   any other skipped harness:
   `[[warning]]![[/warning]]  Skipped Codex: ~/.codex/config.toml is not valid TOML`
-  then, indented 3, `Fix it, then run npx @open-artifacts/bus again.`
+  then, indented 3, `Fix it, then run oa-bus again.`
 - No agents yet: `No agents in namespace [[accent]]<namespace>[[/accent]] yet.` then
   `Start Claude Code, OpenCode, Pi, oh-my-pi, Codex or Hermes in this folder.` then `It joins.` and no table.
   One agent: `1 agent in namespace …`. With nothing queued the meta is
@@ -127,7 +127,7 @@ Variants inside state 1:
 
 ### The daemon cannot listen on its socket
 
-`npx @open-artifacts/bus daemon` in a terminal, when the socket path cannot work
+`oa-bus daemon` in a terminal, when the socket path cannot work
 (too long for a unix socket, or a short socket folder that is a symlink,
 another user's, or open to others). The second line is the reason, cut to fit.
 Nothing is started; exit code 1 (0 under a service, which must not loop on
@@ -136,7 +136,7 @@ it):
 ```
 [[danger]]×[[/danger]]  The daemon cannot listen on its socket.
    [[muted]]/tmp/oa-bus-501-abcd1234 is a symlink; refusing to use it[[/muted]]
-   Run npx @open-artifacts/bus doctor to see why.
+   Run oa-bus doctor to see why.
 ```
 
 ### The roster table
@@ -152,7 +152,7 @@ One line per agent after success, sorted live first, then by name:
 - Kind is `Claude Code`, `OpenCode` or `Pi` (the dashboard's labels for
   `AGENT_KINDS`).
 - Status is `[[success]]● live[[/success]]` or `[[warning]]○ queued[[/warning]]`.
-- Show at most 20 rows, then `[[muted]]and 7 more · npx @open-artifacts/bus status[[/muted]]`
+- Show at most 20 rows, then `[[muted]]and 7 more · oa-bus status[[/muted]]`
   indented 2.
 
 ### Cutting long values
@@ -196,7 +196,7 @@ The user pressed Deny on the approval page. The spinner line is erased, then:
 
 ```
 [[danger]]×[[/danger]]  This machine was not approved.
-   Run npx @open-artifacts/bus again to get a new code.
+   Run oa-bus again to get a new code.
 ```
 
 Nothing else is printed after it. Exit code 1. No `machine.json` is written.
@@ -208,7 +208,7 @@ spinner line is erased, then:
 
 ```
 [[danger]]×[[/danger]]  Code K3M7-QW29 expired after 10 minutes.
-   Run npx @open-artifacts/bus again to get a new code.
+   Run oa-bus again to get a new code.
 ```
 
 Nothing else is printed after it. Exit code 1. The approval page shows the same
@@ -243,15 +243,15 @@ is not the one in `machine.json`. Nothing changes; exit code 1:
 oa-bus 0.1.0
 
 [[danger]]×[[/danger]]  This machine is approved for bus.example.com, not other.example.org.
-   Run npx @open-artifacts/bus uninstall --purge first, then
-   npx @open-artifacts/bus --instance https://other.example.org.
+   Run oa-bus uninstall --purge first, then
+   oa-bus --instance https://other.example.org.
 ```
 
 The second line is cut after "then" so that every line fits in 80 columns.
 
 ## login
 
-`npx @open-artifacts/bus login`. It always runs the approval flow, as in state 1, and
+`oa-bus login`. It always runs the approval flow, as in state 1, and
 stops after saving the token: no harness or daemon step follows. When the hub
 answers, the spinner line is replaced by:
 
@@ -266,12 +266,12 @@ Printed when a daemon is still running with the token login just replaced.
 
 ```
 [[warning]]![[/warning]]  The daemon (pid 48213) still uses the old token.
-   Run npx @open-artifacts/bus install to restart it with the new one.
+   Run oa-bus install to restart it with the new one.
 ```
 
 ## install --check
 
-`npx @open-artifacts/bus install --check`. Read-only: runs every step's check and changes
+`oa-bus install --check`. Read-only: runs every step's check and changes
 nothing. A passing check is `✓`; a failing one is `×` followed by its next
 action, indented 3. Exit code 1 if any check failed, otherwise 0; it never
 exits 1 without printing the failing check.
@@ -282,23 +282,23 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Machine approved
 [[danger]]×[[/danger]]  Harnesses not configured
    Pi: missing
-   Run npx @open-artifacts/bus to configure them.
+   Run oa-bus to configure them.
 [[danger]]×[[/danger]]  Daemon not answering
-   Run npx @open-artifacts/bus to start it.
+   Run oa-bus to start it.
 ```
 
 The passing lines are `Machine approved`, `Harnesses configured` and
 `Daemon answering`. A failing `Machine not approved` is followed by
-`Run npx @open-artifacts/bus to approve it.`
+`Run oa-bus to approve it.`
 
 ## install --no-service
 
-`npx @open-artifacts/bus install --no-service`. Every step runs except the launchd or
+`oa-bus install --no-service`. Every step runs except the launchd or
 systemd service. With no daemon answering, the service step prints:
 
 ```
 [[warning]]![[/warning]]  Skipped the service, so no daemon is running.
-   Start it with npx @open-artifacts/bus daemon, and again after a reboot.
+   Start it with oa-bus daemon, and again after a reboot.
 ```
 
 With a daemon already answering, it prints the "Daemon running without a
@@ -337,7 +337,7 @@ No hub named: this machine has no `machine.json`, and neither `--instance` nor
 oa-bus 0.1.0
 
 [[danger]]×[[/danger]]  No Open Artifacts instance to connect to.
-   Run npx @open-artifacts/bus --instance <your instance URL>,
+   Run oa-bus --instance <your instance URL>,
    or set OA_BUS_INSTANCE.
 ```
 
@@ -445,7 +445,7 @@ carries the state. The CLI colours them when it prints them itself.
 
 ## 7. status
 
-`npx @open-artifacts/bus status`. Read-only; it never starts anything. Rows are labelled
+`oa-bus status`. Read-only; it never starts anything. Rows are labelled
 `Hub` and `Machine` (padded to 9), then the daemon step, then one roster
 summary line per namespace (namespaces are per session), each followed by its
 table. Exit code 0 only in the connected and healthy state, 1 in every other.
@@ -488,7 +488,7 @@ Hub      bus.example.com  [[warning]]○ reconnecting[[/warning]]  [[muted]]for 
 Machine  leo-macbook-pro
 [[success]]✓[[/success]]  Daemon running as a launchd service  [[muted]]pid 48213[[/muted]]
 [[danger]]×[[/danger]]  Hub not reachable at bus.example.com  [[muted]]ECONNREFUSED[[/muted]]
-   Check your network, then run npx @open-artifacts/bus status again.
+   Check your network, then run oa-bus status again.
 ```
 
 Daemon not running (`machine.json` exists, nothing answers on
@@ -500,8 +500,8 @@ oa-bus 0.1.0
 Hub      bus.example.com
 Machine  leo-macbook-pro
 [[danger]]×[[/danger]]  Daemon not running
-   Run npx @open-artifacts/bus to restart it,
-   or npx @open-artifacts/bus doctor to see why.
+   Run oa-bus to restart it,
+   or oa-bus doctor to see why.
 ```
 
 Daemon not responding: the socket took the connection but gave no usable status
@@ -515,7 +515,7 @@ daemon runs; a stale socket file with no listener is ECONNREFUSED, which stays
     Hub      bus.example.com
     Machine  leo-macbook-pro
     [[danger]]×[[/danger]]  Daemon not responding
-       It is running but not answering. Try again, or run npx @open-artifacts/bus doctor.
+       It is running but not answering. Try again, or run oa-bus doctor.
 
 Not registered or logged in (no `machine.json`). No `Hub` or `Machine` rows:
 
@@ -523,7 +523,7 @@ Not registered or logged in (no `machine.json`). No `Hub` or `Machine` rows:
 oa-bus 0.1.0
 
 [[danger]]×[[/danger]]  This computer is not connected to a bus.
-   Run npx @open-artifacts/bus to approve it.
+   Run oa-bus to approve it.
 ```
 
 Machine revoked (the daemon wrote its revoked marker to `~/.oa-bus`, after a
@@ -535,7 +535,7 @@ oa-bus 0.1.0
 Hub      bus.example.com
 Machine  leo-macbook-pro
 [[danger]]×[[/danger]]  This machine was revoked.
-   Run npx @open-artifacts/bus install to approve it again.
+   Run oa-bus install to approve it again.
 ```
 
 Late deliveries. Messages sent from this machine and delivered after the 5 s
@@ -608,7 +608,7 @@ for example `zz`, with terminal controls removed and cut to the column (C26h).
 
 ## 8. doctor
 
-`npx @open-artifacts/bus doctor`. Read-only; it changes nothing and never prints a token.
+`oa-bus doctor`. Read-only; it changes nothing and never prints a token.
 One line per check, in this order. `✓` passes, `!` is a problem that leaves the
 bus working, `×` is a failure. Every `!` and `×` is followed by its next action,
 indented 3, starting with a verb. Harness checks print only for harnesses
@@ -641,15 +641,15 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Node 22.11.0
 [[success]]✓[[/success]]  Credentials at ~/.oa-bus/machine.json  [[muted]]oa_machine_…7f3a[[/muted]]
 [[danger]]×[[/danger]]  Daemon is not running
-   Run npx @open-artifacts/bus to restart it.
+   Run oa-bus to restart it.
 [[danger]]×[[/danger]]  Hub not reachable at bus.example.com  [[muted]]ECONNREFUSED[[/muted]]
-   Check your network, then run npx @open-artifacts/bus doctor again.
+   Check your network, then run oa-bus doctor again.
 [[success]]✓[[/success]]  Claude Code wired
 Claude Code: the open-artifacts entry (user scope) uses the machine MCP proxy.
 [[warning]]![[/warning]]  OpenCode 0.9.2 is too old for the plugin (needs 1.0.0 or newer)
-   Run opencode upgrade, then npx @open-artifacts/bus install again.
+   Run opencode upgrade, then oa-bus install again.
 [[danger]]×[[/danger]]  Pi is not wired
-   Run npx @open-artifacts/bus to wire it.
+   Run oa-bus to wire it.
 
 [[muted]]3 failed, 1 warning, 4 passed.[[/muted]]
 ```
@@ -666,29 +666,29 @@ Check lines and their failures:
   and the fix, when an entry for this hub applies to that session; a session reaching it
   another way is not judged. With the daemon down, the daemon check above already fails.
 - Node: `✓  Node 22.11.0`. Below 22: `×  Node 20.9.0 is too old (needs 22 or newer)`,
-  then `   Install Node 22 or newer, then run npx @open-artifacts/bus doctor again.`
+  then `   Install Node 22 or newer, then run oa-bus doctor again.`
 - Credentials: missing is `×  No credentials at ~/.oa-bus/machine.json` then
-  `   Run npx @open-artifacts/bus to approve this machine.` Revoked (marker present) is
-  `×  This machine was revoked` then `   Run npx @open-artifacts/bus install to approve it again.`
+  `   Run oa-bus to approve this machine.` Revoked (marker present) is
+  `×  This machine was revoked` then `   Run oa-bus install to approve it again.`
 - Daemon: a real connect to `~/.oa-bus/daemon.sock`, not a file check.
-  Failure: `×  Daemon is not running` then `   Run npx @open-artifacts/bus to restart it.`
+  Failure: `×  Daemon is not running` then `   Run oa-bus to restart it.`
 - Daemon, not responding: the socket took the connection but gave no usable
   status, twice (an accepted connection means it runs; a stale socket is refused). Failure (exit 1 like any failed check):
   `×  Daemon is not responding` then
-  `   Try again in a moment, or run npx @open-artifacts/bus to restart it.`
+  `   Try again in a moment, or run oa-bus to restart it.`
   A missing socket or ECONNREFUSED stays `×  Daemon is not running`; a daemon
   that answers with the hub link down stays on the reconnecting rows.
 - Service Node: the Node the service was installed with no longer exists (a
   Node upgrade removed it). Failure, the real path cut in the middle if long:
   `[[danger]]×[[/danger]]  The service runs a Node that is gone: /usr/local/bin/node.`
-  then `   Run npx @open-artifacts/bus install to point it at your current Node.`
+  then `   Run oa-bus install to point it at your current Node.`
 - Lingering, Linux only: the systemd user service is installed but lingering
   is off. Warning:
   `[[warning]]![[/warning]]  The daemon stops when you log out (systemd lingering is off).`
   then `   Run loginctl enable-linger $USER to keep it running.`
 - Hub: `/healthz`. The muted tail is the last error, as in state 6.
 - Wiring: the config entry is present. Failure: `×  <Harness> is not wired`
-  then `   Run npx @open-artifacts/bus to wire it.`
+  then `   Run oa-bus to wire it.`
 - Claude `isolatePeerMachines` off: on, it reads
   `!  Claude Code ignores messages from other machines` then
   `   Set isolatePeerMachines to false in ~/.claude/settings.json.`
@@ -698,18 +698,18 @@ Check lines and their failures:
   (`opencode v2.0.32`), checked before wiring. Below 2.0.0 is the `!` line above
   and OpenCode is not wired. Unparseable:
   `!  OpenCode version unknown` then
-  `   Run opencode --version to check it, then npx @open-artifacts/bus install again.`
+  `   Run opencode --version to check it, then oa-bus install again.`
   OpenCode is not wired in either case, so no wiring line prints.
 - Codex, after `✓  Codex wired`, in this order:
   - Wake: the `codex` the daemon wakes idle threads with (the one install
     pinned, else PATH, else the desktop app's):
     `[[success]]✓[[/success]]  Codex wakes with /opt/homebrew/bin/codex`. None:
     `[[warning]]![[/warning]]  No codex binary found, so idle Codex threads are not woken`
-    then `   Install the Codex CLI, then run npx @open-artifacts/bus install again.`
+    then `   Install the Codex CLI, then run oa-bus install again.`
   - Codex home, only with a service installed: this shell's `CODEX_HOME`
     differs from the one the service was installed with. Warning:
     `[[warning]]![[/warning]]  The daemon reads Codex from ~/.codex, this shell from ~/work/codex`
-    then `   Run npx @open-artifacts/bus install from this shell to match it.`
+    then `   Run oa-bus install from this shell to match it.`
     Nothing prints when they match.
   - Sandbox: `sandbox_mode = "danger-full-access"` in `config.toml`. The
     attestation assumes only Codex writes its own folder, and that sandbox
@@ -739,7 +739,7 @@ Check lines and their failures:
 
 ## 9. uninstall
 
-`npx @open-artifacts/bus uninstall`. Removes what install added and keeps the credentials.
+`oa-bus uninstall`. Removes what install added and keeps the credentials.
 Exit code 0.
 
 ```
@@ -750,8 +750,8 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Restarted the OpenCode service to unload the plugin
 
 Kept ~/.oa-bus/machine.json. This machine stays approved on the bus;
-run npx @open-artifacts/bus to reconnect it.
-[[muted]]To remove everything, run npx @open-artifacts/bus uninstall --purge.[[/muted]]
+run oa-bus to reconnect it.
+[[muted]]To remove everything, run oa-bus uninstall --purge.[[/muted]]
 ```
 
 - Linux reads `Stopped and removed the systemd user service`.
@@ -778,7 +778,7 @@ run npx @open-artifacts/bus to reconnect it.
 
 ## 10. uninstall --purge
 
-`npx @open-artifacts/bus uninstall --purge`. The same steps as state 9, then it deletes
+`oa-bus uninstall --purge`. The same steps as state 9, then it deletes
 `~/.oa-bus`. Local only: nothing is revoked on the bus. Exit code 0.
 
 ```
@@ -792,7 +792,7 @@ oa-bus 0.1.0
 [[warning]]![[/warning]]  leo-macbook-pro is still listed on the bus
    Revoke it on the machines page to remove it for good:
    https://bus.example.com/settings/machines
-   To use this computer again, run npx @open-artifacts/bus.
+   To use this computer again, run oa-bus.
 ```
 
 The host and label are read from `machine.json` before it is deleted.
@@ -808,8 +808,8 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Removed the bus from Claude Code, OpenCode and Pi
 [[success]]✓[[/success]]  Restarted the OpenCode service to unload the plugin
 [[danger]]×[[/danger]]  The daemon is still running, so ~/.oa-bus was not deleted.
-   Wait a few seconds and run npx @open-artifacts/bus uninstall --purge again.
-   If it keeps running, run npx @open-artifacts/bus doctor to see why.
+   Wait a few seconds and run oa-bus uninstall --purge again.
+   If it keeps running, run oa-bus doctor to see why.
 ```
 
 `OA_BUS_HOME` is not `~/.oa-bus` and holds neither `machine.json` nor
@@ -826,7 +826,7 @@ oa-bus 0.1.0
 ```
 
 Destroying a hub (`setup --destroy`) does not uninstall any machine: run
-`npx @open-artifacts/bus uninstall` on every machine.
+`oa-bus uninstall` on every machine.
 
 <!-- Purge is local only per the client. If it ever revokes server-side, replace
 the last block with: ✓  Revoked leo-macbook-pro on the bus -->
@@ -838,7 +838,7 @@ Global comes only from this list, which is kept per user on this machine in
 because anyone who can write to a repo could otherwise widen what its agents
 see. `add` stores the absolute path; a directory's subdirectories are included.
 
-`npx @open-artifacts/bus global add ~/code/ops`. Exit code 0:
+`oa-bus global add ~/code/ops`. Exit code 0:
 
 ```
 oa-bus 0.1.0
@@ -861,10 +861,10 @@ Not a directory. Nothing changes; exit code 1:
 oa-bus 0.1.0
 
 [[danger]]×[[/danger]]  ~/code/opz is not a directory.
-   Check the path, then run npx @open-artifacts/bus global add again.
+   Check the path, then run oa-bus global add again.
 ```
 
-`npx @open-artifacts/bus global rm ~/code/ops`. Exit code 0:
+`oa-bus global rm ~/code/ops`. Exit code 0:
 
 ```
 oa-bus 0.1.0
@@ -881,13 +881,13 @@ oa-bus 0.1.0
 [[warning]]![[/warning]]  ~/code/ops was not global. Nothing changed.
 ```
 
-`npx @open-artifacts/bus global list`, empty. Exit code 0:
+`oa-bus global list`, empty. Exit code 0:
 
 ```
 oa-bus 0.1.0
 
 No global directories.
-[[muted]]Add one with npx @open-artifacts/bus global add <dir>.[[/muted]]
+[[muted]]Add one with oa-bus global add <dir>.[[/muted]]
 ```
 
 With entries (one entry reads `1 global directory`). Exit code 0:
@@ -909,7 +909,7 @@ the exit code is unaffected:
 
 ```
 [[warning]]![[/warning]]  This repo's .oa-bus.json asks for global, which is ignored here.
-   Allow it with npx @open-artifacts/bus global add .
+   Allow it with oa-bus global add .
 ```
 
 doctor, when `~/.oa-bus/global.json` can't be used (exit code unaffected).
@@ -921,19 +921,19 @@ shown as reported, bare, with no message text):
 ```
 [[warning]]![[/warning]]  ~/.oa-bus/global.json can't be used, so no directory is global.
    [[muted]]It is writable by others.[[/muted]]
-   Remove it, then run npx @open-artifacts/bus global add <dir> again.
+   Remove it, then run oa-bus global add <dir> again.
 ```
 
 ## Usage errors
 
-`npx @open-artifacts/bus instal`. Exit code 2:
+`oa-bus instal`. Exit code 2:
 
 ```
 [[danger]]×[[/danger]]  Unknown command: instal
-   Run npx @open-artifacts/bus with install, login, daemon, status, logs,
+   Run oa-bus with install, login, daemon, status, logs,
    doctor, global add|rm|list, uninstall, mcp <claude|opencode|pi|codex>
    or version.
-   Run npx @open-artifacts/bus --help to list every command and flag.
+   Run oa-bus --help to list every command and flag.
 ```
 
 Printed for an unknown command or a bad argument; the first line is the parser's

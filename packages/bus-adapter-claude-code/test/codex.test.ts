@@ -119,7 +119,7 @@ describe("the codex MCP adapter", () => {
       content: [{ text: RESTART_REFUSAL }],
     });
     expect(RESTART_REFUSAL).toBe(
-      "Open Artifacts bus did not accept this thread: the update is half done. Ask the user to run npx @open-artifacts/bus install.",
+      "Open Artifacts bus did not accept this thread: the update is half done. Ask the user to run oa-bus install.",
     );
   });
 

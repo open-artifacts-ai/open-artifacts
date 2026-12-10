@@ -871,7 +871,10 @@ export function systemService(d: ServiceDeps): Service {
           }
         })();
         if (!st?.isFile()) out.push({ kind: "rescue-missing", path: r });
-        else if ((st.mode & 0o077) !== 0 || (me !== undefined && st.uid !== me))
+        else if (
+          (d.platform !== "win32" && (st.mode & 0o077) !== 0) ||
+          (me !== undefined && st.uid !== me)
+        )
           out.push({ kind: "rescue-open", path: r });
       }
       return out;

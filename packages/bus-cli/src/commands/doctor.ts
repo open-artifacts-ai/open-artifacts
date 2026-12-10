@@ -90,7 +90,11 @@ import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
-import { inspectT3Code } from "../steps/t3code.ts";
+import {
+  formatT3CodeCeilingWarning,
+  formatT3CodeWrongSubjectDetail,
+  inspectT3Code,
+} from "../steps/t3code.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
@@ -607,10 +611,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
         which: ctx.which,
       });
       if (t3.token.state === "ok") {
-        if (t3Agy.problems.length === 0) {
-          pass(c.wired(h));
-        } else {
+        if (t3Agy.problems.length > 0) {
           fail(c.notWired(h));
+        } else if (t3.mcpAuth?.state !== "unauthorized") {
+          pass(c.wired(h));
         }
       } else if (t3.token.state === "open") {
         fail([
@@ -642,16 +646,49 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ]);
       }
 
+      const originLabel =
+        t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code";
       if (t3.mcpAuth?.state === "ok") {
-        pass(
-          `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
-        );
+        if (t3.tokenCeiling?.state === "limited") {
+          pass(
+            `T3 Code MCP read/list auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
+          );
+        } else {
+          pass(
+            `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
+          );
+        }
       } else if (t3.mcpAuth?.state === "unauthorized") {
-        fail([
-          `T3 Code bearer token was rejected by ${t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code"}. Run ${ctx.busCmd} install to re-issue.`,
-        ]);
+        if (t3.mcpAuth.cause === "binding") {
+          fail([
+            `T3 Code bearer token is not bound to ${originLabel}: ${t3.mcpAuth.message}`,
+          ]);
+        } else if (t3.mcpAuth.cause === "subject") {
+          const subjectDetail = formatT3CodeWrongSubjectDetail(
+            t3.mcpAuth.tokenSubject,
+          );
+          fail([
+            `T3 Code bearer token was rejected by ${originLabel} (${subjectDetail}). Run ${ctx.busCmd} install to issue an mcp-client token.`,
+          ]);
+        } else {
+          fail([
+            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install to re-issue; if ${originLabel} still rejects the new token, check T3CODE_HOME and restart T3 Code.`,
+          ]);
+        }
       } else if (t3.mcpAuth?.state === "unreachable") {
         warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
+      }
+      if (
+        t3.token.state === "ok" &&
+        t3.mcpAuth?.state !== "unauthorized" &&
+        t3.tokenCeiling?.state === "limited"
+      ) {
+        const ceilingWarn = formatT3CodeCeilingWarning(
+          t3.tokenCeiling,
+          t3.token.record.source,
+          ctx.busCmd,
+        );
+        if (ceilingWarn) warn([ceilingWarn]);
       }
       continue;
     }

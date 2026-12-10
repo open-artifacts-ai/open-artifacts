@@ -13,7 +13,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { home } from "./config.ts";
 import { sameDir } from "./global.ts";
 import { MAIN_INSTANCE, nameProblem } from "./instances.ts";
-import { readOwnFile } from "./own-file.ts";
+import { type OwnFileOpts, readOwnFile } from "./own-file.ts";
 
 /**
  * The user's namespace approvals, `<OA_BUS_HOME>/namespaces.json`:
@@ -47,8 +47,11 @@ export type Approvals = { entries: Approval[]; error?: string };
  * unreadable, malformed, or not safely ours (read strictly, as global.json:
  * a group-writable file is refused).
  */
-export function readApprovals(file = namespacesFile()): Approvals {
-  const own = readOwnFile(file);
+export function readApprovals(
+  file = namespacesFile(),
+  opts?: Pick<OwnFileOpts, "platform" | "checkWinAcl">,
+): Approvals {
+  const own = readOwnFile(file, undefined, opts);
   if (own.state === "none") return { entries: [] };
   if (own.state === "unsafe") return { entries: [], error: own.why };
   try {
@@ -105,8 +108,11 @@ export function writeApprovals(
 export const remotesFile = (h = home()): string => join(h, "remotes.json");
 
 /** The recorded namespaces; none (with `error`) when the file is unusable, as the approvals. */
-export function readRemotes(file = remotesFile()): Approvals {
-  const own = readOwnFile(file);
+export function readRemotes(
+  file = remotesFile(),
+  opts?: Pick<OwnFileOpts, "platform" | "checkWinAcl">,
+): Approvals {
+  const own = readOwnFile(file, undefined, opts);
   if (own.state === "none") return { entries: [] };
   if (own.state === "unsafe") return { entries: [], error: own.why };
   try {

@@ -28,7 +28,7 @@ import {
 import {
   BUS_CHECK_STOP,
   type BusPin,
-  busInstallBlock,
+  busInstallBlocks,
   busNoPin,
   pinHasSkillCommand,
 } from "./bus-install.js";
@@ -148,7 +148,7 @@ const skillStep = (
   const installCmd = `skill --instance ${origin}`;
   const bySkill =
     pin && pinHasSkillCommand(pin.version, skillMin)
-      ? `Run this. Like the bus step, it downloads a checked copy of the bus and runs from that. It prints one line per harness with where the skill is saved, and exits 0 only if it is saved for all of them:\n\n${busInstallBlock(origin, pin, checkCmd)}\n\nIf it exits non-zero, save the skill with this, which changes nothing about the bus, then run the check again:\n\n${busInstallBlock(origin, pin, installCmd)}\n\nIf a command fails or prints MISMATCH, don't try another way to run the bus: ${manual}`
+      ? `Run this. Like the bus step, it downloads a checked copy of the bus and runs from that. It prints one line per harness with where the skill is saved, and exits 0 only if it is saved for all of them:\n\n${busInstallBlocks(origin, pin, checkCmd)}\n\nIf it exits non-zero, save the skill with this, which changes nothing about the bus, then run the check again:\n\n${busInstallBlocks(origin, pin, installCmd)}\n\nIf a command fails or prints MISMATCH, don't try another way to run the bus: ${manual}`
       : pin
         ? `This instance's pinned bus (version ${pin.version}) has no \`skill\` command, so there is no command to run for this. ${saveByHand}`
         : `This build has no checked bus release, so there is no command to run from a checked copy. If \`oa-bus\` is already on this machine, \`oa-bus ${checkCmd}\` prints where the skill is saved and \`oa-bus ${installCmd}\` saves it. Otherwise, ${saveByHand.charAt(0).toLowerCase()}${saveByHand.slice(1)}`;
@@ -172,7 +172,7 @@ const setupSteps = (
   `**Connect.** Add the MCP server at \`${mcpUrl}\` to your agent tool and log in through the person's browser. Never ask them to paste a token into the chat.`,
   `**Install the bus.** ${
     pin
-      ? `Run these in a shell, in order. They download one copy of the bus (version ${pin.version}), check it against this instance's pin, and run the installer from that checked copy. Never run \`npx @open-artifacts/bus\` instead: it would download a second copy that nobody checked.\n\n${busInstallBlock(origin, pin)}\n\n${BUS_CHECK_STOP}`
+      ? `Run these in a shell, in order. They download one copy of the bus (version ${pin.version}), check it against this instance's pin, and run the installer from that checked copy. Never run \`npx @open-artifacts/bus\` instead: it would download a second copy that nobody checked.\n\n${busInstallBlocks(origin, pin)}\n\n${BUS_CHECK_STOP}`
       : busNoPin(pinWhy)
   } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. That approval is the one thing they have to do.`,
   ...(skill ? [skillStep(origin, pin, plugin, skillMin)] : []),

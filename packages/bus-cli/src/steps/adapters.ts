@@ -223,11 +223,15 @@ export type AdapterDeps = {
     openclaw?: string;
   };
   which: (cmd: string) => boolean;
+  /** Optional resolved executable path lookup so detected `.cmd`/`.bat` shims carry their exact path. */
+  findOnPath?: (cmd: string) => string | undefined;
   exec: Exec;
   /** Optional HTTP client seam (used by T3 Code token verification & OAuth fallback). */
   fetch?: typeof fetch;
   /** Optional interactive browser opener (used by T3 Code PKCE OAuth fallback). */
   openBrowser?: (url: string) => Promise<boolean>;
+  /** Explicit user request to authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -277,6 +281,8 @@ export type InstallResult = {
   openclawRestart: boolean;
   /** OpenClaw is in Nix mode: its plugin commands are off, so nothing was done. */
   openclawNix: boolean;
+  /** T3 Code token setup/auth failed (e.g. bearer rejection); other harnesses still ran. */
+  t3codeAuthFailed?: string;
 };
 export type UninstallResult = {
   removed: Harness[];
@@ -1418,7 +1424,8 @@ const install: Record<Harness, Step> = {
     if (!deps.which("claude")) return "absent";
     await run(deps, "claude", ["mcp", "remove", "--scope", "user", NAME]);
     const moved = movedHome(deps);
-    const add = await run(deps, "claude", [
+    const claudeBin = deps.findOnPath?.("claude") ?? "claude";
+    const add = await run(deps, claudeBin, [
       "mcp",
       "add",
       "--scope",
@@ -1455,8 +1462,12 @@ const install: Record<Harness, Step> = {
   },
 
   async opencode(deps, notes) {
-    if (!deps.which("opencode")) return "absent";
-    const version = await opencodeVersion(deps.exec);
+    const opencodeBin = deps.findOnPath?.("opencode");
+    if (deps.findOnPath ? !opencodeBin : !deps.which("opencode"))
+      return "absent";
+    const version = await opencodeVersion((cmd, args) =>
+      deps.exec(cmd === "opencode" && opencodeBin ? opencodeBin : cmd, args),
+    );
     // Without a version the config shape is a guess; never write v2 blind.
     if (version === undefined)
       throw new Error(
@@ -1757,9 +1768,13 @@ const install: Record<Harness, Step> = {
       exec: deps.exec,
       fetch: deps.fetch,
       openBrowser: deps.openBrowser,
+      ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
     });
     notes.push(...r.notes);
-    if (!r.ok) throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    if (!r.ok) {
+      if (r.authFailed) notes.push(T3CODE_AUTH_FAILED);
+      throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    }
     return "done";
   },
 };
@@ -2143,6 +2158,8 @@ async function each(
   return { done, folder, absent, skipped, opencodeChanged };
 }
 
+const T3CODE_AUTH_FAILED = "t3code-auth-failed";
+
 /** Notes the commands do not already show with their own line (a flag of the result). */
 export const unshownNotes = (notes: string[]) =>
   notes.filter(
@@ -2151,6 +2168,7 @@ export const unshownNotes = (notes: string[]) =>
       n !== HERMES_NO_CLI &&
       n !== OPENCLAW_NO_CLI &&
       n !== OPENCLAW_NIX &&
+      n !== T3CODE_AUTH_FAILED &&
       // The service line says it, and the removal is already in "Removed from".
       n !== OC_RESTARTED &&
       n !== OC_MANUAL &&
@@ -2279,6 +2297,12 @@ export async function installAdapters(
     hermesRestart: done.includes("hermes"),
     openclawRestart: done.includes("openclaw"),
     openclawNix: notes.includes(OPENCLAW_NIX),
+    ...(notes.includes(T3CODE_AUTH_FAILED) &&
+    skipped.find((s) => s.harness === "t3code")
+      ? {
+          t3codeAuthFailed: skipped.find((s) => s.harness === "t3code")?.reason,
+        }
+      : {}),
   };
 }
 

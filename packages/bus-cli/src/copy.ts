@@ -1,5 +1,10 @@
 import { displayKind, type StatusFields, statusSaysText } from "@oa/bus-ipc";
-import { type AgentKind, BUS_CMD, BUS_ROUTES } from "@oa/bus-protocol";
+import {
+  type AgentKind,
+  BUS_CMD,
+  BUS_ROUTES,
+  verifiedInstallHint,
+} from "@oa/bus-protocol";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -458,9 +463,13 @@ export function copy(
       fail(`The instance reports a problem: ${displayKind(problem)}`),
       next("Ask the instance's admin to check it."),
     ],
-    daemonTimeout: (seconds: number) => [
+    daemonTimeout: (seconds: number, retryOrigin?: string) => [
       fail(`The daemon did not start within ${seconds} seconds.`),
-      next(`Run ${bus} doctor to see why.`),
+      next(
+        retryOrigin !== undefined
+          ? `Re-run ${verifiedInstallHint(retryOrigin || undefined)} to retry or inspect the install.`
+          : `Run ${bus} doctor to see why.`,
+      ),
     ],
     // The process is up but has not answered yet (a busy machine, #2358).
     daemonStarting: () => [
@@ -544,13 +553,21 @@ export function copy(
       p("muted", `Check this machine anytime with ${bus} status.`),
 
     // 3, 4, 6
-    denied: () => [
+    denied: (retryOrigin?: string) => [
       fail("This machine was not approved."),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
-    expired: (code: string) => [
+    expired: (code: string, retryOrigin?: string) => [
       fail(`Code ${code} expired after 10 minutes.`),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
     unreachable: (
       host: string,
@@ -636,6 +653,7 @@ export function copy(
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
       "               --no-open          do not open a browser for approval",
+      "               --t3code-oauth     authorize T3 Code via interactive OAuth (for full-access threads)",
       "               --json             the result as one JSON line on stdout",
       "               --yes, -y          answer yes where install asks",
       "  login        --instance <url>, --no-open",
