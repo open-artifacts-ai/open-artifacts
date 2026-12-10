@@ -16,12 +16,13 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/build-electron.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@oa/desktop-core": "workspace:*",
+    "@oa/local-sync": "workspace:*",
     "@oa/ui": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1",

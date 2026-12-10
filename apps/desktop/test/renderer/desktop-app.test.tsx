@@ -461,4 +461,140 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     expect(screen.getByText("1-Click Connect Setup")).toBeInTheDocument();
   });
+
+  it("wires Slice 2b-2 window controls, folder reveal/resume/retry, connector docs, quit guard events, and view visibility", async () => {
+    const minimize = vi.fn().mockResolvedValue({ ok: true });
+    const reveal = vi.fn().mockResolvedValue({ ok: true });
+    const resume = vi.fn().mockResolvedValue({ ok: true });
+    const retry = vi.fn().mockResolvedValue({ ok: true });
+    const openDocs = vi.fn().mockResolvedValue({ ok: true });
+    const submitQuitDecision = vi.fn().mockResolvedValue({ ok: true });
+    const setViewVisible = vi.fn().mockResolvedValue({ ok: true });
+    const quitGuardListeners: Array<(payload: unknown) => void> = [];
+
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue({
+          homeTab: {
+            id: "tab_home",
+            url: "https://open-artifacts.app/",
+            title: "Home",
+            zone: "server",
+            pinned: true,
+            dirty: false,
+          },
+          visibleTabs: [],
+          overflowTabs: [],
+          activeTabId: "tab_home",
+          dirtyTabIds: [],
+        }),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn(),
+      },
+      auth: {
+        startSignIn: vi.fn(),
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: true,
+          instanceOrigin: "https://open-artifacts.app",
+        }),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([
+          {
+            id: "claude-desktop",
+            displayName: "Claude Desktop",
+            configPath: "~/claude.json",
+            detected: true,
+            status: "connected",
+          },
+        ]),
+        connect: vi.fn(),
+        updateAll: vi.fn(),
+        openDocs,
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([
+          {
+            id: "f_live",
+            name: "Live Folder",
+            localPath: "~/Documents/Live",
+            syncedCount: 2,
+            status: "paused",
+            skippedFiles: [],
+            serverUnreachable: { retryInSeconds: 10, queuedEdits: 1 },
+          },
+        ]),
+        remove: vi.fn(),
+        reveal,
+        pause: vi.fn(),
+        resume,
+        retry,
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 1 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+        submitQuitDecision,
+        setViewVisible,
+      },
+      window: {
+        minimize,
+        maximize: vi.fn().mockResolvedValue({ ok: true }),
+        close: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      events: {
+        onQuitGuard: (cb) => {
+          quitGuardListeners.push(cb);
+          return () => {
+            const idx = quitGuardListeners.indexOf(cb);
+            if (idx >= 0) quitGuardListeners.splice(idx, 1);
+          };
+        },
+        onStateChanged: () => () => {},
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(setViewVisible).toHaveBeenCalledWith(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "Minimize window" }));
+    expect(minimize).toHaveBeenCalledTimes(1);
+
+    // Navigate to Synced Folders via Cmd+K -> hides WebContentsView & wires reveal/resume/retry.
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByText("Synced Folders"));
+    await waitFor(() => expect(setViewVisible).toHaveBeenCalledWith(false));
+    fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume sync" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(reveal).toHaveBeenCalledWith("f_live");
+    expect(resume).toHaveBeenCalledWith("f_live");
+    expect(retry).toHaveBeenCalledWith("f_live");
+
+    // Push Quit Guard event from main process -> renders dialog & wires Quit anyway IPC.
+    for (const cb of quitGuardListeners) {
+      cb({
+        dirtyTabs: [
+          {
+            id: "t1",
+            url: "https://open-artifacts.app/a/t1",
+            title: "Unsaved Memo",
+            zone: "server",
+            pinned: false,
+            dirty: true,
+          },
+        ],
+      });
+    }
+    await waitFor(() => {
+      expect(screen.getByText("Unsaved Memo")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
+    expect(submitQuitDecision).toHaveBeenCalledWith("quit-anyway");
+  });
 });

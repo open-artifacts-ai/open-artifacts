@@ -57,6 +57,7 @@ describe("main-process Desktop IPC router", () => {
         detect: async () => [],
         connect: async (id) => ({ ok: true, id, status: "connected" }),
         updateAll: async () => ({ updated: 0 }),
+        openDocs: async () => ({ ok: true }),
       },
       folders: {
         addPickedFolder: async (pickedPath) => {
@@ -66,11 +67,22 @@ describe("main-process Desktop IPC router", () => {
         },
         list: () => folders,
         remove: () => true,
+        reveal: async () => ({ ok: true }),
+        pause: async () => ({ ok: true }),
+        resume: async () => ({ ok: true }),
+        retry: async () => ({ ok: true }),
       },
       app: {
         status: () => ({ version: "1.0.0", online: true }),
         checkUpdates: async () => ({ updateAvailable: false }),
         restartToUpdate: async () => ({ ok: true }),
+        submitQuitDecision: async () => ({ ok: true }),
+        setViewVisible: async () => ({ ok: true }),
+      },
+      window: {
+        minimize: () => ({ ok: true }),
+        maximize: () => ({ ok: true }),
+        close: () => ({ ok: true }),
       },
     });
 

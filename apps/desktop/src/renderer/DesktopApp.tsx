@@ -1,4 +1,4 @@
-import type { ConnectorId } from "@oa/desktop-core";
+import type { ConnectorDocsId, ConnectorId } from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
@@ -291,6 +291,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
+  const [quitGuardDirtyTabs, setQuitGuardDirtyTabs] = useState<
+    DesktopTabSummary[]
+  >([]);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -351,6 +354,28 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   useEffect(() => {
     void refreshState();
   }, [refreshState]);
+
+  useEffect(() => {
+    if (!bridge?.events) return;
+    const unsubQuit = bridge.events.onQuitGuard((payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const rawTabs = (payload as Record<string, unknown>).dirtyTabs;
+      if (!Array.isArray(rawTabs)) return;
+      const parsed = rawTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null);
+      if (parsed.length > 0) {
+        setQuitGuardDirtyTabs(parsed);
+      }
+    });
+    const unsubState = bridge.events.onStateChanged(() => {
+      void refreshState();
+    });
+    return () => {
+      unsubQuit();
+      unsubState();
+    };
+  }, [bridge, refreshState]);
 
   const workspaceHost = (() => {
     try {
@@ -484,6 +509,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [handleActivateTab, handlePickFolder],
   );
 
+  const handleViewVisibleChange = useCallback(
+    (visible: boolean) => {
+      if (!bridge?.app.setViewVisible) return;
+      void bridge.app.setViewVisible(visible).catch(() => undefined);
+    },
+    [bridge],
+  );
+
   return (
     <DesktopShell
       os={os}
@@ -499,6 +532,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       tabSnapshot={tabSnapshot}
       updateState={updateState}
       quickOpenItems={quickOpenItems}
+      quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={connectors}
       activeFolder={folders[0]}
       onStartCloudSignIn={() => handleStartSignIn(DEFAULT_ORIGIN, "default")}
@@ -534,7 +568,41 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .then(() => refreshState())
           .catch(() => undefined);
       }}
+      onOpenDocs={
+        bridge?.connectors.openDocs
+          ? (id: ConnectorDocsId) => {
+              void bridge.connectors.openDocs?.(id).catch(() => undefined);
+            }
+          : undefined
+      }
       onPickFolder={handlePickFolder}
+      onRevealFolder={
+        bridge?.folders.reveal
+          ? (folderId) => {
+              void bridge.folders.reveal?.(folderId).catch(() => undefined);
+            }
+          : undefined
+      }
+      onResumeFolder={
+        bridge?.folders.resume
+          ? (folderId) => {
+              void bridge.folders
+                .resume?.(folderId)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
+      onRetryFolder={
+        bridge?.folders.retry
+          ? (folderId) => {
+              void bridge.folders
+                .retry?.(folderId)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
       onConfirmUnlink={(folderId) => {
         if (!bridge) return;
         void bridge.folders
@@ -555,6 +623,43 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (!bridge) return;
         void bridge.app.restartToUpdate().catch(() => undefined);
       }}
+      onCancelQuitGuard={() => {
+        setQuitGuardDirtyTabs([]);
+        void bridge?.app.submitQuitDecision?.("cancel").catch(() => undefined);
+      }}
+      onQuitAnyway={() => {
+        setQuitGuardDirtyTabs([]);
+        void bridge?.app
+          .submitQuitDecision?.("quit-anyway")
+          .catch(() => undefined);
+      }}
+      onWaitAndSave={() => {
+        void bridge?.app
+          .submitQuitDecision?.("wait-and-save")
+          .catch(() => undefined);
+      }}
+      onWindowMinimize={
+        bridge?.window
+          ? () => {
+              void bridge.window?.minimize().catch(() => undefined);
+            }
+          : undefined
+      }
+      onWindowMaximize={
+        bridge?.window
+          ? () => {
+              void bridge.window?.maximize().catch(() => undefined);
+            }
+          : undefined
+      }
+      onWindowClose={
+        bridge?.window
+          ? () => {
+              void bridge.window?.close().catch(() => undefined);
+            }
+          : undefined
+      }
+      onViewVisibleChange={handleViewVisibleChange}
     />
   );
 }

@@ -1,4 +1,9 @@
 export {
+  APP_PROTOCOL_CSP,
+  type AppProtocolHandlerOptions,
+  createAppProtocolHandler,
+} from "./main/app-protocol.ts";
+export {
   type BusChildHandle,
   type BusSupervisor,
   type BusSupervisorOptions,
@@ -16,6 +21,21 @@ export {
   type MergeTomlMcpOptions,
   mergeTomlMcpConfig,
 } from "./main/connector-executor.ts";
+export {
+  type ContentBounds,
+  computeContentViewBounds,
+  createDesktopRuntime,
+  type DesktopAppHost,
+  type DesktopFolderSummary,
+  type DesktopRuntime,
+  type DesktopRuntimeOptions,
+  type DesktopShellHost,
+  type DesktopTrayHost,
+  type DesktopWindowHost,
+  type HostWebContentsViewAdapter,
+  TITLEBAR_HEIGHT_PX,
+} from "./main/desktop-runtime.ts";
+export { bootElectronDesktop } from "./main/electron-main.ts";
 export {
   type DesktopIpcHandlers,
   type EncryptedTokenStore,
@@ -69,8 +89,11 @@ export {
 export {
   type ChromeDesktopApi,
   type ChromeInvokeFn,
+  type ChromePushChannel,
+  type ChromeSubscribeFn,
   type ContextBridgeLike,
   createChromeBridge,
   exposeChromeBridge,
   type IpcRendererLike,
+  type QuitDecisionAction,
 } from "./preload/chrome-bridge.ts";

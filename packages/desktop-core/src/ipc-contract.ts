@@ -17,12 +17,22 @@ export const DESKTOP_IPC_CHANNELS = [
   "connectors:detect",
   "connectors:connect",
   "connectors:update-all",
+  "connectors:open-docs",
   "folders:pick-and-add",
   "folders:list",
   "folders:remove",
+  "folders:reveal",
+  "folders:pause",
+  "folders:resume",
+  "folders:retry",
   "app:status",
   "app:check-updates",
   "app:restart-to-update",
+  "app:quit-decision",
+  "app:set-view-visible",
+  "window:minimize",
+  "window:maximize",
+  "window:close",
 ] as const;
 
 export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[number];
@@ -56,6 +66,13 @@ const FolderIdPayload = z
 const ConnectorConnectPayload = z
   .object({ connectorId: z.enum(CONNECTOR_IDS) })
   .strict();
+const ConnectorDocsPayload = z
+  .object({ connectorId: z.enum([...CONNECTOR_IDS, "gemini"] as const) })
+  .strict();
+const QuitDecisionPayload = z
+  .object({ decision: z.enum(["cancel", "quit-anyway", "wait-and-save"]) })
+  .strict();
+const ViewVisiblePayload = z.object({ visible: z.boolean() }).strict();
 
 export interface IpcSenderFrame {
   url: string;
@@ -218,6 +235,9 @@ function schemaForChannel(
     case "app:status":
     case "app:check-updates":
     case "app:restart-to-update":
+    case "window:minimize":
+    case "window:maximize":
+    case "window:close":
       return EmptyPayload;
     case "tabs:open":
       return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
@@ -228,7 +248,17 @@ function schemaForChannel(
       return authStartPayloadSchema(allowDevHttp);
     case "connectors:connect":
       return ConnectorConnectPayload;
+    case "connectors:open-docs":
+      return ConnectorDocsPayload;
     case "folders:remove":
+    case "folders:reveal":
+    case "folders:pause":
+    case "folders:resume":
+    case "folders:retry":
       return FolderIdPayload;
+    case "app:quit-decision":
+      return QuitDecisionPayload;
+    case "app:set-view-visible":
+      return ViewVisiblePayload;
   }
 }

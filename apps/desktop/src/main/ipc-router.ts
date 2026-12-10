@@ -1,4 +1,5 @@
 import {
+  type ConnectorDocsId,
   type ConnectorId,
   DESKTOP_IPC_CHANNELS,
   type DesktopIpcChannel,
@@ -6,6 +7,7 @@ import {
   IpcValidationError,
   validateIpcRequest,
 } from "@oa/desktop-core";
+import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 
 export interface IpcInvokeEvent {
   readonly senderFrame: IpcSenderFrame | null | undefined;
@@ -52,16 +54,30 @@ export interface DesktopIpcHandlers {
     detect(): Promise<unknown>;
     connect(connectorId: ConnectorId): Promise<unknown>;
     updateAll(): Promise<unknown>;
+    openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
   };
   readonly folders: {
     addPickedFolder(pickedPath: string): Promise<unknown>;
     list(): unknown;
     remove(folderId: string): unknown;
+    reveal(folderId: string): Promise<unknown> | unknown;
+    pause(folderId: string): Promise<unknown> | unknown;
+    resume(folderId: string): Promise<unknown> | unknown;
+    retry(folderId: string): Promise<unknown> | unknown;
   };
   readonly app: {
     status(): unknown;
     checkUpdates(): Promise<unknown>;
     restartToUpdate(): Promise<unknown>;
+    submitQuitDecision(
+      decision: QuitDecisionAction,
+    ): Promise<unknown> | unknown;
+    setViewVisible(visible: boolean): Promise<unknown> | unknown;
+  };
+  readonly window: {
+    minimize(): unknown;
+    maximize(): unknown;
+    close(): unknown;
   };
 }
 
@@ -129,6 +145,10 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         );
       case "connectors:update-all":
         return opts.connectors.updateAll();
+      case "connectors:open-docs":
+        return opts.connectors.openDocs(
+          (validated as { connectorId: ConnectorDocsId }).connectorId,
+        );
       case "folders:pick-and-add": {
         const picked = await opts.dialog.showOpenDialog({
           title: "Choose a folder to sync with Open Artifacts",
@@ -148,12 +168,38 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.folders.remove(
           (validated as { folderId: string }).folderId,
         );
+      case "folders:reveal":
+        return opts.folders.reveal(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:pause":
+        return opts.folders.pause((validated as { folderId: string }).folderId);
+      case "folders:resume":
+        return opts.folders.resume(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:retry":
+        return opts.folders.retry((validated as { folderId: string }).folderId);
       case "app:status":
         return opts.app.status();
       case "app:check-updates":
         return opts.app.checkUpdates();
       case "app:restart-to-update":
         return opts.app.restartToUpdate();
+      case "app:quit-decision":
+        return opts.app.submitQuitDecision(
+          (validated as { decision: QuitDecisionAction }).decision,
+        );
+      case "app:set-view-visible":
+        return opts.app.setViewVisible(
+          (validated as { visible: boolean }).visible,
+        );
+      case "window:minimize":
+        return opts.window.minimize();
+      case "window:maximize":
+        return opts.window.maximize();
+      case "window:close":
+        return opts.window.close();
       default: {
         const _exhaustive: never = channel;
         throw new IpcValidationError(
