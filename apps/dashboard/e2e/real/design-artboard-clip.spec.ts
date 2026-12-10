@@ -187,7 +187,9 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     expect(await offsets()).toEqual({ left: 0, top: 0 });
     const fitCanvas = async () => {
       await page.getByRole("button", { name: /^Canvas zoom/ }).click();
-      await page.getByRole("button", { name: "Fit all Artboards" }).click();
+      const fit = page.getByRole("button", { name: "Fit all Artboards" });
+      await fit.click();
+      await expect(fit).toBeHidden();
     };
     await fitCanvas();
     const beforeZoom = await box();
@@ -210,6 +212,12 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       .toBeGreaterThan(beforeHand.x + 30);
     await page.getByRole("button", { name: "Select", exact: true }).click();
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(
+      page.getByRole("button", { name: "Select", exact: true }),
+    ).toHaveCount(0);
+    await expect
+      .poll(async () => (await canvas.boundingBox())?.width ?? 0)
+      .toBeLessThanOrEqual(390);
     await fitCanvas();
     await capture("phone-clipped.png");
     const touch = await page.context().newCDPSession(page);
@@ -272,34 +280,68 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
         page.getByRole("button", { name: "Resize Overflow example" }),
       ).toHaveCount(0);
     } finally {
-      await touch.send("Emulation.setTouchEmulationEnabled", {
-        enabled: false,
-      });
+      try {
+        await touch.send("Emulation.setTouchEmulationEnabled", {
+          enabled: false,
+        });
+      } finally {
+        await touch.detach();
+      }
     }
     await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(
+      page.getByRole("button", { name: "Select", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Overflow example layers" }),
+    ).toBeVisible();
+    await expect
+      .poll(async () => (await canvas.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(500);
     await fitCanvas();
-    await board.getByRole("button", { name: /^Overflow example/ }).click();
+    const boardHeader = board.getByRole("button", {
+      name: /^Overflow example/,
+    });
+    await boardHeader.click();
+    await expect(boardHeader).toHaveAttribute("aria-pressed", "true");
     const resize = page.getByRole("button", {
       name: "Resize Overflow example",
     });
+    await expect(resize).toBeVisible();
+    await expect(resize).toBeEnabled();
     await resize.focus();
-    await page.keyboard.press("Shift+ArrowDown");
+    await expect(resize).toBeFocused();
+    await resize.press("Shift+ArrowDown");
     await expect(board).toHaveAttribute("data-artboard-size", "390,288");
     await expect
       .poll(async () => (await inspect()).version)
       .toBe(applied.version + 1);
     const resized = await inspect();
-    await page
-      .getByRole("button", { name: `Undo v${resized.version}` })
-      .press("Enter");
+    const undo = page.getByRole("button", {
+      name: `Undo v${resized.version}`,
+    });
+    await expect(undo).toBeEnabled();
+    await undo.press("Enter");
     await expect(board).toHaveAttribute("data-artboard-size", "390,256");
     await expect
       .poll(async () => (await inspect()).version)
       .toBe(resized.version + 1);
     await fitCanvas();
-    await page.getByRole("button", { name: /^Canvas zoom/ }).click();
-    await page.getByRole("button", { name: "Zoom out" }).click();
-    await board.getByRole("button", { name: /^Overflow example/ }).click();
+    const zoomButton = page.getByRole("button", { name: /^Canvas zoom/ });
+    const zoomBefore = await zoomButton.getAttribute("aria-label");
+    await zoomButton.click();
+    const zoomOut = page.getByRole("button", { name: "Zoom out" });
+    await zoomOut.click();
+    await expect(zoomOut).toBeHidden();
+    await expect(zoomButton).not.toHaveAttribute(
+      "aria-label",
+      zoomBefore ?? "",
+    );
+    await boardHeader.click();
+    await expect(boardHeader).toHaveAttribute("aria-pressed", "true");
+    await expect(resize).toBeVisible();
+    await expect(resize).toBeEnabled();
+    await resize.hover();
     const handle = await resize.boundingBox();
     if (!handle) throw new Error("Missing resize handle");
     const handleX = handle.x + handle.width / 2;
