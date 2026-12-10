@@ -555,7 +555,7 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     expect(staleOwnerBody.error?.code).toBe("version_conflict");
     expect(staleOwnerBody.error?.details?.currentVersion).toBe(3);
 
-    // 8. Slide-ID anchored comment persists stable slideId in anchor.
+    // 8. Slide-ID + element-ID anchored comment persists stable slideId & elementId in anchor.
     const commentRes = await sendReq(
       BOTH_ON_ENV,
       R.comments(slideArtifactId),
@@ -563,15 +563,34 @@ describe("manual slides edit API (#4232 slice 1)", () => {
       {
         method: "POST",
         body: {
-          anchor: { kind: "note", slideId: "cover" },
-          body: "[slide:cover · Cover] Tighten the headline",
+          anchor: { kind: "note", slideId: "cover", elementId: "cover-shp-1" },
+          body: "[slide:cover · Element: Card (cover-shp-1)] Tighten the headline",
         },
       },
     );
     expect(commentRes.status).toBe(201);
     const thread = (await commentRes.json()) as {
-      anchor: { kind: string; slideId?: string };
+      anchor: { kind: string; slideId?: string; elementId?: string };
     };
-    expect(thread.anchor).toEqual({ kind: "note", slideId: "cover" });
+    expect(thread.anchor).toEqual({
+      kind: "note",
+      slideId: "cover",
+      elementId: "cover-shp-1",
+    });
+
+    // Reject invalid elementId in note anchor (400 invalid_anchor).
+    const badAnchorRes = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note", slideId: "cover", elementId: "<script>" },
+          body: "Bad anchor test",
+        },
+      },
+    );
+    expect(badAnchorRes.status).toBe(400);
   });
 });

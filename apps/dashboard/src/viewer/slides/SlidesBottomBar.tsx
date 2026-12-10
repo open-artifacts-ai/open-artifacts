@@ -1,4 +1,9 @@
-import { type ArtifactAgent, COMMENT_BODY_MAX, SLIDE_ID_RE } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  COMMENT_BODY_MAX,
+  SLIDE_ELEMENT_ID_RE,
+  SLIDE_ID_RE,
+} from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,8 +17,10 @@ import {
   ChevronDown,
   Code2,
   Sparkles,
+  Square,
   StickyNote,
   Users,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
@@ -40,9 +47,13 @@ export interface SlideAskAnchor {
   index: number;
   id: string;
   title: string;
+  /** Optional stable visual canvas element ID (`data-oa-el-id`, #4232). */
+  elementId?: string | null;
+  /** Optional selected visual canvas element label (e.g. "Title box", DoR Bms6qWKRAGGem2U9 v3). */
+  elementLabel?: string | null;
 }
 
-/** Build the comment body for a slide-anchored Ask Agent submission anchored by stable slide ID (#4232). */
+/** Build the comment body for a slide-anchored Ask Agent submission anchored by stable slide + element ID (#4232). */
 export function buildSlideAskBody(opts: {
   prompt: string;
   slide: SlideAskAnchor;
@@ -52,11 +63,24 @@ export function buildSlideAskBody(opts: {
   if (!trimmed) return "";
   const id = opts.slide.id.trim();
   const title = opts.slide.title.trim();
+  const elementLabel = opts.slide.elementLabel?.trim();
+  const elementId = opts.slide.elementId?.trim();
+  const elementPart = elementLabel
+    ? elementId
+      ? `Element: ${elementLabel} (${elementId})`
+      : `Element: ${elementLabel}`
+    : elementId
+      ? `Element: ${elementId}`
+      : null;
   const slideTag = id
-    ? title && title !== id
-      ? `[slide:${id} · ${title}]`
-      : `[slide:${id}]`
-    : `[Slide ${opts.slide.index + 1}: ${title || "Untitled"}]`;
+    ? elementPart
+      ? `[slide:${id} · ${elementPart}]`
+      : title && title !== id
+        ? `[slide:${id} · ${title}]`
+        : `[slide:${id}]`
+    : elementPart
+      ? `[Slide ${opts.slide.index + 1} · ${elementPart}]`
+      : `[Slide ${opts.slide.index + 1}: ${title || "Untitled"}]`;
   if (!opts.targetName) {
     return `${slideTag} ${trimmed}`;
   }
@@ -79,6 +103,12 @@ export interface SlidesBottomBarProps {
   slide: SlideAskAnchor;
   notesOpen: boolean;
   sourceMode: boolean;
+  hasSelectedElement?: boolean;
+  selectedElementColor?: string | null;
+  onAddText?: () => void;
+  onAddShape?: () => void;
+  onCycleColor?: () => void;
+  onDeleteElement?: () => void;
   onToggleNotes: () => void;
   onToggleSource: () => void;
   onAskPosted?: (threadId: string) => void;
@@ -100,6 +130,12 @@ export function SlidesBottomBar({
   slide,
   notesOpen,
   sourceMode,
+  hasSelectedElement = false,
+  selectedElementColor = null,
+  onAddText,
+  onAddShape,
+  onCycleColor,
+  onDeleteElement,
   onToggleNotes,
   onToggleSource,
   onAskPosted,
@@ -132,12 +168,22 @@ export function SlidesBottomBar({
       index: slide.index,
       id: slide.id,
       title: slide.title,
+      elementId: slide.elementId ?? null,
+      elementLabel: slide.elementLabel ?? null,
     });
     setSubmitError(null);
     setSubmitNotice(null);
     setAskOpen(true);
     requestAnimationFrame(() => askInputRef.current?.focus());
-  }, [canComment, askOpen, slide.index, slide.id, slide.title]);
+  }, [
+    canComment,
+    askOpen,
+    slide.index,
+    slide.id,
+    slide.title,
+    slide.elementId,
+    slide.elementLabel,
+  ]);
 
   // Global Cmd+J / Ctrl+J shortcut matching Docs Ask Agent.
   useEffect(() => {
@@ -217,7 +263,9 @@ export function SlidesBottomBar({
   const createThread = useCreateThread(artifactId, guest);
 
   const activeAnchor = pinnedAnchor ?? slide;
-  const anchorLabel = `Slide ${activeAnchor.index + 1}: ${activeAnchor.title.trim() || activeAnchor.id}`;
+  const anchorLabel = activeAnchor.elementLabel?.trim()
+    ? `Element: ${activeAnchor.elementLabel.trim()}`
+    : `Slide ${activeAnchor.index + 1}: ${activeAnchor.title.trim() || activeAnchor.id}`;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -241,11 +289,17 @@ export function SlidesBottomBar({
     const stableSlideId = SLIDE_ID_RE.test(activeAnchor.id)
       ? activeAnchor.id
       : undefined;
+    const stableElementId =
+      activeAnchor.elementId && SLIDE_ELEMENT_ID_RE.test(activeAnchor.elementId)
+        ? activeAnchor.elementId
+        : undefined;
     try {
       const created = await createThread.mutateAsync({
-        anchor: stableSlideId
-          ? { kind: "note", slideId: stableSlideId }
-          : { kind: "note" },
+        anchor: {
+          kind: "note",
+          ...(stableSlideId ? { slideId: stableSlideId } : {}),
+          ...(stableElementId ? { elementId: stableElementId } : {}),
+        },
         body,
         ...(targetAgent
           ? { mentions: [{ key: targetAgent.key }] }
@@ -295,7 +349,12 @@ export function SlidesBottomBar({
               className="oa-ask-pill oa-ask-pill-muted"
               data-slides-ask-anchor=""
               data-slides-ask-slide-id={activeAnchor.id || undefined}
-              title={anchorLabel}
+              data-slides-ask-element-id={activeAnchor.elementId || undefined}
+              title={
+                activeAnchor.elementId
+                  ? `${anchorLabel} (${activeAnchor.elementId})`
+                  : anchorLabel
+              }
             >
               {anchorLabel}
             </span>
@@ -466,29 +525,104 @@ export function SlidesBottomBar({
         aria-label="Slide tools"
         data-slides-floating-bar=""
       >
+        {showEditorTools &&
+          (onAddText || onAddShape || onCycleColor || onDeleteElement) && (
+            <>
+              <div className="oa-fb-group" data-slides-canvas-tools="">
+                {onAddText && (
+                  <button
+                    type="button"
+                    className="oa-fb-btn"
+                    data-slides-add-text=""
+                    aria-label="Insert text box"
+                    title="Insert text box"
+                    onClick={onAddText}
+                  >
+                    <strong className="oa-slides-fb-t" aria-hidden="true">
+                      T
+                    </strong>
+                    <span className="oa-slides-fb-lbl">Text</span>
+                  </button>
+                )}
+                {onAddShape && (
+                  <button
+                    type="button"
+                    className="oa-fb-btn"
+                    data-slides-add-shape=""
+                    aria-label="Insert shape"
+                    title="Insert shape"
+                    onClick={onAddShape}
+                  >
+                    <Square className="size-3.5" aria-hidden="true" />
+                    <span className="oa-slides-fb-lbl">Shape</span>
+                  </button>
+                )}
+                {onCycleColor && (
+                  <button
+                    type="button"
+                    className="oa-fb-btn"
+                    data-slides-cycle-color=""
+                    aria-label="Cycle element color"
+                    title="Cycle element color"
+                    disabled={!hasSelectedElement}
+                    onClick={onCycleColor}
+                  >
+                    <span
+                      className="oa-slides-color-dot"
+                      style={
+                        selectedElementColor
+                          ? { backgroundColor: selectedElementColor }
+                          : undefined
+                      }
+                      aria-hidden="true"
+                    />
+                    <span className="oa-slides-fb-lbl">Color</span>
+                  </button>
+                )}
+                {onDeleteElement && (
+                  <button
+                    type="button"
+                    className="oa-fb-btn"
+                    data-slides-delete-el=""
+                    aria-label="Delete selected element"
+                    title="Delete selected element"
+                    disabled={!hasSelectedElement}
+                    onClick={onDeleteElement}
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <span className="oa-fb-sep" aria-hidden="true" />
+            </>
+          )}
         {showEditorTools && (
           <div className="oa-fb-group">
             <button
               type="button"
               className={`oa-fb-btn${notesOpen ? " on" : ""}`}
               aria-pressed={notesOpen}
+              aria-label="Notes"
               data-slides-notes-toggle=""
               title="Toggle speaker notes"
               onClick={onToggleNotes}
             >
               <StickyNote className="size-3.5" aria-hidden="true" />
-              <span>Notes</span>
+              <span className="oa-slides-fb-lbl oa-slides-fb-lbl-keep">
+                Notes
+              </span>
             </button>
             <button
               type="button"
               className={`oa-fb-btn${sourceMode ? " on" : ""}`}
               aria-pressed={sourceMode}
+              aria-label="Source"
               data-slides-source-toggle=""
               title="Edit raw HTML & slides.json source"
               onClick={onToggleSource}
             >
               <Code2 className="size-3.5" aria-hidden="true" />
-              <span>Source</span>
+              <span className="oa-slides-fb-lbl">Source</span>
             </button>
           </div>
         )}

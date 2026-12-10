@@ -35,12 +35,18 @@ export const suggestionIdSchema = z.string().regex(SUGGESTION_ID_RE);
 export const SLIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 export const slideIdSchema = z.string().regex(SLIDE_ID_RE);
 
+/** Safe slide canvas element ID (`data-oa-el-id`) keeping element targets unambiguous (#4232). */
+export const SLIDE_ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const slideElementIdSchema = z.string().regex(SLIDE_ELEMENT_ID_RE);
+
 const noteAnchorShape = {
   kind: z.literal("note"),
   /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
   suggestionId: suggestionIdSchema.optional(),
   /** Optional stable slide ID from `slides.json` keeping thread targets intact across reorders (#4232). */
   slideId: slideIdSchema.optional(),
+  /** Optional stable slide canvas element ID (`data-oa-el-id`) for element-anchored Ask Agent (#4232). */
+  elementId: slideElementIdSchema.optional(),
 };
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 

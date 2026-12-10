@@ -64,13 +64,13 @@ interface ExtractedNodeId {
   ambiguous: boolean;
 }
 
-interface ResolvedSlideDeck {
+export type ResolvedSlideDeck = {
   ctx: RecognizedSlideDom;
   hasExplicitIds: boolean;
   idAttr: ExplicitIdAttr;
   nodeById: Map<string, HTMLElement>;
   nodeForSlide: (slideId: string, index: number) => HTMLElement | null;
-}
+};
 
 function parseDeckDocument(html: string): SlideDomContext {
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -136,7 +136,7 @@ function extractNodeSlideId(
   return { id: null, attr: "none", ambiguous: false };
 }
 
-function resolveSlideDeck(
+export function resolveSlideDeck(
   deck: SlidesManifest,
   html: string,
 ): ResolvedSlideDeck | null {
@@ -189,7 +189,10 @@ function resolveSlideDeck(
   };
 }
 
-function serializeDeckDocument(doc: Document, originalHtml: string): string {
+export function serializeDeckDocument(
+  doc: Document,
+  originalHtml: string,
+): string {
   const hasDoctype = /^\s*<!doctype\b/i.test(originalHtml);
   const serialized = doc.documentElement.outerHTML;
   return hasDoctype ? `<!doctype html>\n${serialized}` : serialized;
@@ -985,7 +988,7 @@ function parseHueDegrees(raw: string): number | null {
   return null;
 }
 
-interface ParsedSolidColor {
+export interface ParsedSolidColor {
   css: string;
   rgb: readonly [number, number, number];
   alpha: number;
@@ -996,7 +999,7 @@ interface ParsedSolidColor {
  * Strictly parse a single solid CSS color (hex, rgb/rgba, hsl/hsla, or known
  * standard CSS named color) and compute its exact sRGB relative luminance.
  */
-function parseStrictSolidColor(raw: string): ParsedSolidColor | null {
+export function parseStrictSolidColor(raw: string): ParsedSolidColor | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 160) return null;
   if (UNSAFE_CSS_RE.test(trimmed) || CSS_KEYWORD_SKIP_RE.test(trimmed)) {
@@ -1525,7 +1528,7 @@ function parseStyleRules(css: string): ParsedCssRule[] {
   return rules;
 }
 
-function contrastRatio(l1: number, l2: number): number {
+export function contrastRatio(l1: number, l2: number): number {
   const hi = Math.max(l1, l2);
   const lo = Math.min(l1, l2);
   return (hi + 0.05) / (lo + 0.05);
