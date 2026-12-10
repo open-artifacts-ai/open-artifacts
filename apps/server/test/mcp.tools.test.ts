@@ -14,6 +14,7 @@ import { createPat } from "../src/auth/pat.js";
 import { getDb } from "../src/db/client.js";
 import { shares } from "../src/db/schema.js";
 import { INSTRUCTIONS, RUNTIME_DOC } from "../src/mcp/instructions.js";
+import { MEMORY_TOOL_NAMES } from "../src/mcp/memory-server.js";
 import {
   describeTool,
   descriptionFor,
@@ -22,6 +23,7 @@ import {
   type ToolName,
 } from "../src/mcp/tool-defs.js";
 import manifest from "../src/mcp/tool-manifest.json";
+import { READ_TOOLS, WRITE_TOOLS } from "../src/mcp/write-tools.js";
 import { DOC_GATED_TOOLS, docToolOff } from "../src/services/doc-switch.js";
 import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
 import { login, runIndex } from "./helpers.js";
@@ -33,6 +35,8 @@ import {
   E,
   GITHUB_TOOLS,
   MCP_URL,
+  MEMORY_ENV,
+  MEMORY_URL,
   SPACES_TOOLS,
   TOOLS,
   type ToolResult,
@@ -1372,4 +1376,181 @@ describe("content revocation (P3 T11)", () => {
       expect((await get()).status).toBe(404);
     },
   );
+});
+
+describe("MCP tool annotations (#4216)", () => {
+  type ListedToolAnnotations = {
+    title?: unknown;
+    readOnlyHint?: unknown;
+    destructiveHint?: unknown;
+    idempotentHint?: unknown;
+    openWorldHint?: unknown;
+  };
+
+  const assertValidAnnotations = (
+    tool: {
+      name: string;
+      title?: string;
+      annotations?: ListedToolAnnotations;
+    },
+    endpoint: string,
+  ): ListedToolAnnotations => {
+    const label = `${endpoint}:${tool.name}`;
+    expect(tool.annotations, `${label} annotations`).toBeDefined();
+    const a = tool.annotations;
+    if (!a) throw new Error(`${label} missing annotations`);
+    expect(typeof a.title, `${label} title`).toBe("string");
+    expect(
+      (a.title as string).trim().length,
+      `${label} non-empty title`,
+    ).toBeGreaterThan(0);
+    expect(a.title, `${label} trimmed title`).toBe((a.title as string).trim());
+    expect(
+      tool.title,
+      `${label} top-level title matches annotations.title`,
+    ).toBe(a.title);
+    expect(typeof a.readOnlyHint, `${label} readOnlyHint`).toBe("boolean");
+    expect(typeof a.destructiveHint, `${label} destructiveHint`).toBe(
+      "boolean",
+    );
+    expect(typeof a.idempotentHint, `${label} idempotentHint`).toBe("boolean");
+    expect(typeof a.openWorldHint, `${label} openWorldHint`).toBe("boolean");
+    if (a.readOnlyHint === true) {
+      expect(
+        a.destructiveHint,
+        `${label} read-only tool must not be destructive`,
+      ).toBe(false);
+      expect(
+        a.idempotentHint,
+        `${label} read-only tool must be idempotent`,
+      ).toBe(true);
+    }
+    return a;
+  };
+
+  it("every registered tool on /mcp (all flags enabled) exposes complete, accurate annotations", async () => {
+    const u = await login(`mcp-ann-${tag}@x.com`);
+    const { token } = await createPat(env, u.userId, "ann");
+    const c = await connect(token, {
+      env: E({
+        FEATURES: "spaces",
+        PLAN: "paid",
+        DOCS_PREVIEW: "1",
+        FLAG_OVERRIDES:
+          "memory.enabled=1,artifacts.esigning=1,artifacts.pdf_export=1,streams.enabled=1,slides.enabled=1",
+      }),
+    });
+    const { tools } = await c.listTools();
+    await c.close();
+
+    // Every TOOL_DEFS entry (including edit_doc, list_spaces, bus_role_propose,
+    // github_*, memory_*, stream_health, download_pdf, design_*) is covered.
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      TOOL_DEFS.map((t) => t.name).sort(),
+    );
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const expectedDestructive = new Set([
+      "delete_artifact",
+      "trash_folder",
+      "share_artifact",
+      "unshare_artifact",
+      "set_visibility",
+      "withdraw_ask",
+      "remove_ask_slot",
+      "artifact_data_delete",
+      "request_signatures",
+      "withdraw_signature_request",
+    ]);
+    const expectedOpenWorld = new Set([
+      ...GITHUB_TOOLS,
+      "share_artifact",
+      "request_signatures",
+    ]);
+    const expectedIdempotentWrites = new Set([
+      "rename_folder",
+      "restore_folder",
+      "undelete_artifact",
+      "artifact_data_set",
+      "artifact_data_update",
+      "artifact_data_delete",
+      "resolve_comment",
+      "edit_comment",
+      "react_to_comment",
+      "place_ask",
+      "withdraw_ask",
+      "remove_ask_slot",
+      "unshare_artifact",
+      "set_visibility",
+      "withdraw_signature_request",
+    ]);
+
+    for (const t of tools) {
+      const a = assertValidAnnotations(t, "/mcp");
+      if (READ_TOOLS.has(t.name)) {
+        expect(a.readOnlyHint, `${t.name} in READ_TOOLS`).toBe(true);
+        expect(a.destructiveHint, `${t.name} read-only destructiveHint`).toBe(
+          false,
+        );
+        expect(a.idempotentHint, `${t.name} read-only idempotentHint`).toBe(
+          true,
+        );
+      } else {
+        expect(WRITE_TOOLS.has(t.name), `${t.name} in WRITE_TOOLS`).toBe(true);
+        expect(a.readOnlyHint, `${t.name} in WRITE_TOOLS`).toBe(false);
+        expect(a.destructiveHint, `${t.name} destructiveHint`).toBe(
+          expectedDestructive.has(t.name),
+        );
+        expect(a.idempotentHint, `${t.name} idempotentHint`).toBe(
+          expectedIdempotentWrites.has(t.name),
+        );
+      }
+      expect(a.openWorldHint, `${t.name} openWorldHint`).toBe(
+        expectedOpenWorld.has(t.name),
+      );
+    }
+    expect(byName.size).toBe(TOOL_DEFS.length);
+  });
+
+  it("every registered tool on /memory/mcp exposes complete, accurate annotations", async () => {
+    const u = await login(`mcp-mem-ann-${tag}@x.com`);
+    const { token } = await createPat(env, u.userId, "mem-ann");
+    const c = await connect(token, {
+      url: MEMORY_URL,
+      env: MEMORY_ENV({ PLAN: "paid", FEATURES: "spaces" }),
+    });
+    const { tools } = await c.listTools();
+    await c.close();
+
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      [...MEMORY_TOOL_NAMES].sort(),
+    );
+
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    for (const t of tools) {
+      const a = assertValidAnnotations(t, "/memory/mcp");
+      expect(a.openWorldHint, `${t.name} openWorldHint`).toBe(false);
+    }
+
+    for (const ro of ["load_memory", "memory_search", "memory_read"]) {
+      expect(byName.get(ro)?.annotations, ro).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+    expect(byName.get("save_memory")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+    expect(byName.get("forget_memory")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
+  });
 });
