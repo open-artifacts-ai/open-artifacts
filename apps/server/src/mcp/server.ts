@@ -7,12 +7,14 @@ import {
   mcpBodyLimit,
   mcpTooLargeMessage,
   QUOTA_MESSAGE,
+  type RuntimeFlags,
   type TokenScope,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
 import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
+import { offlineFlags } from "../flags/index.js";
 import {
   ApiError,
   appOrigin,
@@ -34,6 +36,7 @@ import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import {
+  formatFeaturesOf,
   IMPORT_DOC_URI,
   renderSkill,
   renderSkillPart,
@@ -68,6 +71,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
+  flags?: RuntimeFlags;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -164,11 +169,14 @@ export async function guard(
 
 export function createServer(ctx: McpContext): McpServer {
   const { plan, docBytes } = dataLimits(ctx.env);
+  const flags = ctx.flags ?? offlineFlags(ctx.env);
+  const features = formatFeaturesOf(ctx.env, flags);
   const instructions = INSTRUCTIONS(
     plan,
     skillUrl(ctx.env),
     docBytes,
     spacesOn(ctx.env),
+    features,
   );
   // #3169: RUNTIME_DOC_URI keeps the full runtime guide while session
   // instructions stay short (< 2 KB).
@@ -177,6 +185,7 @@ export function createServer(ctx: McpContext): McpServer {
     skillUrl(ctx.env),
     docBytes,
     spacesOn(ctx.env),
+    features,
   );
   const server = new McpServer(
     { name: "open-artifacts", version: VERSION },
@@ -252,7 +261,7 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkill(ctx.env),
+            text: await renderSkill(ctx.env, undefined, flags),
           },
         ],
       }),
@@ -271,7 +280,7 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkillPart("import", ctx.env),
+            text: await renderSkillPart("import", ctx.env, flags),
           },
         ],
       }),

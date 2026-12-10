@@ -978,7 +978,11 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     await waitFor(() => expect(apiRef?.threads.length).toBe(3));
     scrollToSpy.mockClear();
 
-    // Reveal the paired resolved suggestion card (top: 400).
+    // Reveal the paired resolved suggestion card (top: 400): hidden until
+    // Resolved expands, so it mounts on this reveal and positions immediately.
+    expect(
+      column.querySelector('[data-suggestion-card="s-resolved"]'),
+    ).toBeNull();
     act(() => {
       apiRef?.openThread?.("t-paired-resolved");
     });
@@ -993,7 +997,7 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     expect(scrollToSpy).toHaveBeenCalledTimes(1);
     expect(scrollToSpy).toHaveBeenCalledWith({
       top: 400,
-      behavior: "smooth",
+      behavior: "auto",
     });
 
     // Click Show in page on the open thread (top: 280): must NOT scroll back to s-resolved (top: 400).

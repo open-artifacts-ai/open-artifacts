@@ -17,6 +17,7 @@ import {
 } from "../comments.js";
 import type { ErrorCode } from "../errors.js";
 import { newId } from "../ids.js";
+import { COMMENT_STATUS_CHANGED_HEADER } from "../protocol.js";
 import type { ArtifactSummary } from "../schemas.js";
 
 /** The agents the mock lists for every artifact (R.artifactAgents). */
@@ -2635,12 +2636,15 @@ export function createCommentMock({
       } | null;
       if (j?.status !== "open" && j?.status !== "resolved")
         return err("bad_request", "Invalid status");
+      const changed = t.status !== j.status;
       t.status = j.status;
       t.resolvedBy = j.status === "resolved" ? mine() : null;
       t.resolvedAt = j.status === "resolved" ? iso() : null;
       closeAsks(t);
       emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(t);
+      return HttpResponse.json(t, {
+        headers: { [COMMENT_STATUS_CHANGED_HEADER]: changed ? "1" : "0" },
+      });
     }),
     http.patch(one, async ({ params, request }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
