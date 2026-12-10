@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.404.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.404.0...v0.404.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **dashboard:** move accepted and rejected doc suggestions into Resolved ([#4218](https://github.com/open-artifacts-ai/open-artifacts/issues/4218)) ([d627e00](https://github.com/open-artifacts-ai/open-artifacts/commit/d627e00ca6c59cc82f24d9fe306f0d4add942230))
+
 ## [0.404.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.403.0...v0.404.0) (2026-12-10)
 
 
