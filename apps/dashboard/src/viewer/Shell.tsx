@@ -2,7 +2,9 @@ import type { SuggestionItem } from "@oa/doc-schema";
 import {
   type ArtifactSummary,
   type Capabilities,
+  type CommentThread,
   DOCS_SUGGESTING_FLAG,
+  INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
@@ -26,6 +28,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
@@ -34,6 +37,7 @@ import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
+import { useMarkArtifactUpdatesRead } from "../foryou/api";
 import { useCpuSignals } from "../layout/cpu";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
@@ -48,6 +52,7 @@ import {
 import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
 import { createAskSlotStore } from "./comments/askSlotStore";
+import { isSendingAnswer } from "./comments/askState";
 import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
@@ -133,6 +138,48 @@ import { fullPath, presenterPath } from "./paths";
 
 /** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
 const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
+
+function threadSeenThroughMs(t: CommentThread): number {
+  if (isSending(t.id)) return 0;
+  let max = Date.parse(t.createdAt);
+  if (Number.isNaN(max)) max = 0;
+  for (const c of t.comments) {
+    if (isSending(c.id)) continue;
+    const created = Date.parse(c.createdAt);
+    if (!Number.isNaN(created) && created > max) max = created;
+    const answer = c.ask?.answer;
+    const answered =
+      answer?.at && !isSendingAnswer(answer)
+        ? Date.parse(answer.at)
+        : Number.NaN;
+    if (!Number.isNaN(answered) && answered > max) max = answered;
+  }
+  return max;
+}
+
+function maxThreadsSeenThroughMs(threads: readonly CommentThread[]): number {
+  let max = 0;
+  for (const t of threads) {
+    const ms = threadSeenThroughMs(t);
+    if (ms > max) max = ms;
+  }
+  return max;
+}
+
+function serverCommentCount(t: CommentThread): number {
+  let n = 0;
+  for (const c of t.comments) {
+    if (!isSending(c.id)) n += 1;
+  }
+  return n;
+}
+
+function displayedThreadsSig(threads: readonly CommentThread[]): string {
+  return threads
+    .filter((t) => !isSending(t.id))
+    .map((t) => `${t.id}:${serverCommentCount(t)}:${threadSeenThroughMs(t)}`)
+    .join(",");
+}
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -1578,6 +1625,31 @@ function Viewer({
         ? String(search.thread)
         : hashThread;
   const threadDone = useRef<string | null>(null);
+  const pendingThreadLink = useRef<string | null>(null);
+  const markedThreadsSig = useRef<string | null>(null);
+  const inFlightThreadsSig = useRef<string | null>(null);
+  const failedThreadsSig = useRef<string | null>(null);
+  const markReqId = useRef(0);
+  const openSeq = useRef(0);
+  const [markRetryTick, setMarkRetryTick] = useState(0);
+  const [displayedThreads, setDisplayedThreads] = useState<
+    readonly CommentThread[]
+  >([]);
+  const serverDisplayedThreads = useMemo(
+    () => displayedThreads.filter((t) => !isSending(t.id)),
+    [displayedThreads],
+  );
+  const handleDisplayedThreads = useCallback(
+    (next: readonly CommentThread[]) => {
+      setDisplayedThreads((prev) =>
+        displayedThreadsSig(prev) === displayedThreadsSig(next) ? prev : next,
+      );
+    },
+    [],
+  );
+  const meState = useMe();
+  const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
+  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
   useEffect(() => {
     if (!wantThread) {
       threadDone.current = null;
@@ -1596,7 +1668,10 @@ function Viewer({
     const viaPanel =
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
-    if (t) cmt.reveal(t.id);
+    if (t) {
+      pendingThreadLink.current = t.id;
+      cmt.reveal(t.id);
+    }
     if (
       typeof window !== "undefined" &&
       window.location.hash.startsWith("#thread-")
@@ -1615,6 +1690,115 @@ function Viewer({
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
   }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
+  const listActive = listShown && serverDisplayedThreads.length > 0;
+  const listActiveRef = useRef(listActive);
+  listActiveRef.current = listActive;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Tag each rail-open session with an incrementing openSeq and reset the
+  // failure guard when the rail closes/reopens or empties so a delayed failure
+  // from an older openSeq never blocks retry in the reopened session.
+  useEffect(() => {
+    void listActive;
+    openSeq.current += 1;
+    failedThreadsSig.current = null;
+  }, [listActive]);
+  // Viewing actually displayed comment threads marks matching unread inbox
+  // updates read (up to the rendered server timestamp watermark) so the bell
+  // badge, popover, and full Inbox stay in sync.
+  useEffect(() => {
+    if (markRetryTick < 0) return;
+    if (
+      !authed ||
+      !shown ||
+      !meInbox ||
+      !listShown ||
+      cmt.loading ||
+      cmt.error ||
+      serverDisplayedThreads.length === 0
+    ) {
+      return;
+    }
+    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    const sig = `${artifact.id}|${displayedThreadsSig(serverDisplayedThreads)}`;
+    if (
+      markedThreadsSig.current === sig ||
+      inFlightThreadsSig.current === sig ||
+      failedThreadsSig.current === sig
+    ) {
+      return;
+    }
+    const priorityId =
+      cmt.active ?? pendingThreadLink.current ?? wantThread ?? null;
+    const orderedThreads =
+      priorityId && serverDisplayedThreads.some((t) => t.id === priorityId)
+        ? [
+            ...serverDisplayedThreads.filter((t) => t.id === priorityId),
+            ...serverDisplayedThreads.filter((t) => t.id !== priorityId),
+          ]
+        : serverDisplayedThreads;
+    const reqId = ++markReqId.current;
+    const reqOpenSeq = openSeq.current;
+    inFlightThreadsSig.current = sig;
+    const linkedThread = pendingThreadLink.current;
+    void (async () => {
+      try {
+        for (
+          let i = 0;
+          i < orderedThreads.length;
+          i += INBOX_READ_MAX_THREADS
+        ) {
+          const chunk = orderedThreads.slice(i, i + INBOX_READ_MAX_THREADS);
+          const seenThroughMs = maxThreadsSeenThroughMs(chunk);
+          await markThreadsReadAsync({
+            artifactId: artifact.id,
+            threadIds: chunk.map((t) => t.id),
+            ...(seenThroughMs > 0
+              ? { seenThrough: new Date(seenThroughMs).toISOString() }
+              : {}),
+          });
+        }
+        if (markReqId.current === reqId) {
+          markedThreadsSig.current = sig;
+          inFlightThreadsSig.current = null;
+          failedThreadsSig.current = null;
+          if (linkedThread && pendingThreadLink.current === linkedThread) {
+            pendingThreadLink.current = null;
+          }
+        }
+      } catch {
+        if (markReqId.current === reqId) {
+          inFlightThreadsSig.current = null;
+          if (markedThreadsSig.current === sig) {
+            markedThreadsSig.current = null;
+          }
+          if (openSeq.current === reqOpenSeq) {
+            failedThreadsSig.current = sig;
+          } else if (mountedRef.current && listActiveRef.current) {
+            setMarkRetryTick((n) => n + 1);
+          }
+        }
+      }
+    })();
+  }, [
+    authed,
+    shown,
+    meInbox,
+    listShown,
+    cmt.loading,
+    cmt.error,
+    cmt.active,
+    serverDisplayedThreads,
+    wantThread,
+    artifact.id,
+    markThreadsReadAsync,
+    markRetryTick,
+  ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
   if (content.notFound && !isDoc) return <NotFound />;
@@ -2175,7 +2359,12 @@ function Viewer({
             {effectiveCommentsOn &&
               surface === "column" &&
               columnShown &&
-              !panelOpen && <CommentsColumn textFormat={textFormat} />}
+              !panelOpen && (
+                <CommentsColumn
+                  textFormat={textFormat}
+                  onDisplayedThreads={handleDisplayedThreads}
+                />
+              )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
                 artifact={artifact}
@@ -2185,7 +2374,10 @@ function Viewer({
                   commentsTab ||
                   (isDoc && suggestingOn && docSuggestions.length > 0) ? (
                     <CompactComments value={surface === "panel"}>
-                      <CommentsBody textFormat={textFormat} />
+                      <CommentsBody
+                        textFormat={textFormat}
+                        onDisplayedThreads={handleDisplayedThreads}
+                      />
                     </CompactComments>
                   ) : undefined
                 }
@@ -2219,6 +2411,7 @@ function Viewer({
                 setDialogOpener(null);
                 setDialogOpen(false);
               }}
+              onDisplayedThreads={handleDisplayedThreads}
             />
           )}
         </div>
