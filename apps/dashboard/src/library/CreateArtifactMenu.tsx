@@ -31,6 +31,8 @@ import {
 } from "react";
 import { z } from "zod";
 import { api } from "../api/client";
+import { fileCreatedArtifactInFolder, fk } from "../api/folders";
+import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
@@ -383,13 +385,34 @@ function useCreateArtifactItems(
         },
         DesignCreateResultSchema,
       );
+      let fileError: unknown = null;
+      if (props.folderId) {
+        try {
+          await fileCreatedArtifactInFolder(made.id, props.folderId);
+        } catch (err) {
+          fileError = err;
+        }
+      }
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      if (props.folderId) void qc.invalidateQueries({ queryKey: ["folders"] });
+      if (props.folderId) {
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: qk.artifact(made.id) });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+      }
       await navigate({ to: `/a/${made.id}` } as never);
-      toast({
-        title: "Created design canvas.",
-        tone: "neutral",
-      });
+      if (fileError) {
+        toast({
+          title: "Created design canvas, but couldn't file it into the folder.",
+          description:
+            fileError instanceof Error ? fileError.message : undefined,
+          tone: "warning",
+        });
+      } else {
+        toast({
+          title: "Created design canvas.",
+          tone: "neutral",
+        });
+      }
     } catch (e) {
       toast({
         title: "Couldn't create the design.",

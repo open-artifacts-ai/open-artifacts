@@ -385,17 +385,50 @@ export function useMoveFolder(folderId: string) {
   });
 }
 
+/** Send a single move-artifact-folder request (preview without confirmToken, commit with confirmToken). */
+export function moveArtifactFolderRequest(
+  artifactId: string,
+  input: MoveArtifactFolderInput,
+): Promise<MoveArtifactFolderResponse> {
+  return api.send(
+    "POST",
+    R.moveArtifactFolder(artifactId),
+    input,
+    MoveArtifactFolderResponseSchema,
+  );
+}
+
+/**
+ * File a newly created artifact into a folder via the 2-step folder-move
+ * endpoint (preview -> commit with confirmToken when the server returns a
+ * preview). Used for creation endpoints (such as POST /api/v1/design) that do
+ * not accept `folderId` directly.
+ */
+export async function fileCreatedArtifactInFolder(
+  artifactId: string,
+  folderId: string,
+): Promise<ArtifactSummary> {
+  const first = await moveArtifactFolderRequest(artifactId, { folderId });
+  if (!isAccessChangePreview(first)) return first;
+  if (!first.confirmToken) {
+    throw new Error("Couldn't confirm filing this artifact into the folder.");
+  }
+  const committed = await moveArtifactFolderRequest(artifactId, {
+    folderId,
+    confirmToken: first.confirmToken,
+  });
+  if (isAccessChangePreview(committed)) {
+    throw new Error("Folder access changed while filing this artifact.");
+  }
+  return committed;
+}
+
 /** Move a page into or out of a folder within its space (preview without confirmToken, commit with confirmToken). */
 export function useMoveArtifactFolder(artifactId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: MoveArtifactFolderInput) =>
-      api.send(
-        "POST",
-        R.moveArtifactFolder(artifactId),
-        input,
-        MoveArtifactFolderResponseSchema,
-      ),
+      moveArtifactFolderRequest(artifactId, input),
     onSuccess: (res) => {
       if (!isAccessChangePreview(res)) {
         void qc.invalidateQueries({ queryKey: fk.all });

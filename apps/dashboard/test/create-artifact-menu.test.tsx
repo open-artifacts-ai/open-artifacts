@@ -13,6 +13,7 @@ import {
   calls,
   events,
   installHarness,
+  lastClient,
   mount,
   mountHosted,
   server,
@@ -659,6 +660,216 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       expect(
         document.querySelector('[data-create-artifact-trigger="header"]'),
       ).toBeNull();
+    });
+
+    it("hides Sidebar [+] immediately when an active folder query refreshes into a 404 error (no stale cached data)", async () => {
+      let revoked = false;
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "slides.enabled": true,
+      });
+      server.use(
+        http.get(`*${R.folder("FldRevoked000001")}`, () => {
+          if (revoked) {
+            return HttpResponse.json(
+              { error: { code: "not_found", message: "Folder not found" } },
+              { status: 404 },
+            );
+          }
+          return HttpResponse.json({
+            id: "FldRevoked000001",
+            name: "Revoked Folder",
+            parentId: null,
+            spaceId: fixtures.me.user.id,
+            kind: "normal",
+            depth: 0,
+            ownerId: fixtures.me.user.id,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            deletedAt: null,
+            access: "owner",
+            breadcrumb: [
+              {
+                id: "FldRevoked000001",
+                name: "Revoked Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: true,
+              move: true,
+              share: true,
+              trash: true,
+              createFolder: true,
+              createPage: true,
+            },
+          });
+        }),
+        http.get(`*${R.folderChildren("FldRevoked000001")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldRevoked000001");
+      await screen.findByRole("heading", { level: 1, name: "Revoked Folder" });
+      expect(
+        await screen.findByRole("button", { name: "Create new artifact" }),
+      ).toBeVisible();
+
+      // Permission refresh returns 404 while stale cached q.data still exists in TanStack Query.
+      revoked = true;
+      await lastClient.invalidateQueries({ queryKey: ["folders"] });
+
+      await screen.findByText("Folder not found");
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Create new artifact" }),
+        ).toBeNull(),
+      );
+      expect(
+        document.querySelector('[data-create-artifact-trigger="sidebar"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="header"]'),
+      ).toBeNull();
+    });
+
+    it("files a Design created inside a folder via R.moveArtifactFolder (preview -> commit) and invalidates folder queries", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      const designPosts: Record<string, unknown>[] = [];
+      const movePosts: Record<string, unknown>[] = [];
+      server.use(
+        http.post("*/api/v1/design", async ({ request }) => {
+          designPosts.push((await request.json()) as Record<string, unknown>);
+          return HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgInFolder00001",
+              version: 1,
+              url: "https://example.test/a/DsgInFolder00001",
+            },
+            { status: 201 },
+          );
+        }),
+        http.post(
+          `*${R.moveArtifactFolder("DsgInFolder00001")}`,
+          async ({ request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            movePosts.push(body);
+            if (!body.confirmToken) {
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: "tok-design-file-1",
+                expiresAt: "2026-12-31T00:00:00Z",
+                gains: [],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            return HttpResponse.json({
+              ...fixtures.artifacts[0],
+              id: "DsgInFolder00001",
+              title: "Untitled design",
+            });
+          },
+        ),
+      );
+
+      const router = mount("/f/FldQ4Launch00001");
+      const invalidateSpy = vi.spyOn(lastClient, "invalidateQueries");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const headerBtn = (await waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>(
+          '[data-folder-actions] [data-create-artifact-trigger="header"]',
+        );
+        expect(el).not.toBeNull();
+        return el;
+      })) as HTMLButtonElement;
+      fireEvent.click(headerBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/a/DsgInFolder00001"),
+      );
+      expect(designPosts).toHaveLength(1);
+      expect(designPosts[0]).toMatchObject({
+        title: "Untitled design",
+        template: "blank",
+      });
+      expect(designPosts[0]).not.toHaveProperty("folderId");
+      expect(movePosts).toEqual([
+        { folderId: "FldQ4Launch00001" },
+        { folderId: "FldQ4Launch00001", confirmToken: "tok-design-file-1" },
+      ]);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["folders"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["artifact", "DsgInFolder00001"],
+      });
+    });
+
+    it("still navigates to the created Design and warns if filing into the folder fails", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      server.use(
+        http.post("*/api/v1/design", () =>
+          HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgFileFail00001",
+              version: 1,
+              url: "https://example.test/a/DsgFileFail00001",
+            },
+            { status: 201 },
+          ),
+        ),
+        http.post(`*${R.moveArtifactFolder("DsgFileFail00001")}`, () =>
+          HttpResponse.json(
+            { error: { code: "not_found", message: "Folder not found" } },
+            { status: 404 },
+          ),
+        ),
+      );
+
+      const router = mount("/f/FldQ4Launch00001");
+      const invalidateSpy = vi.spyOn(lastClient, "invalidateQueries");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/a/DsgFileFail00001"),
+      );
+      expect(
+        await screen.findByText(
+          "Created design canvas, but couldn't file it into the folder.",
+        ),
+      ).toBeVisible();
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["folders"] });
     });
   });
 
