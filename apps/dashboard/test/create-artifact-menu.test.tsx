@@ -735,7 +735,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeNull();
     });
 
-    it("files a Design created inside a folder via R.moveArtifactFolder (preview -> commit) and invalidates folder queries", async () => {
+    it("files a Design created inside a private folder (zero access changes) via R.moveArtifactFolder and invalidates folder queries", async () => {
       setupMe({
         "library.header_v2": true,
         "folders.enabled": true,
@@ -819,6 +819,222 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["artifacts"] });
       expect(invalidateSpy).toHaveBeenCalledWith({
         queryKey: ["artifact", "DsgInFolder00001"],
+      });
+    });
+
+    it("NEVER auto-submits confirmToken when filing a newly created Design into a shared folder (access widening) and lets the user keep it private", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      const movePosts: Array<{
+        folderId: string | null;
+        confirmToken?: string;
+      }> = [];
+      server.use(
+        http.post("*/api/v1/design", () =>
+          HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgSharedKeep001",
+              version: 1,
+              url: "https://example.test/a/DsgSharedKeep001",
+            },
+            { status: 201 },
+          ),
+        ),
+        http.post(
+          `*${R.moveArtifactFolder("DsgSharedKeep001")}`,
+          async ({ request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            movePosts.push(body);
+            return HttpResponse.json({
+              preview: true,
+              confirmToken: "tok-shared-widen-1",
+              expiresAt: "2026-12-31T00:00:00Z",
+              gains: [{ role: "viewer", people: 3, pages: 1, folders: 0 }],
+              losses: { people: 0, pages: 0, folders: 0 },
+              roleChanges: [],
+              trashedOpens: { people: 0, pages: 0, folders: 0 },
+              publicLinksLost: { lost: false, pages: 0 },
+            });
+          },
+        ),
+      );
+
+      const router = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const headerBtn = (await waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>(
+          '[data-folder-actions] [data-create-artifact-trigger="header"]',
+        );
+        expect(el).not.toBeNull();
+        return el;
+      })) as HTMLButtonElement;
+      fireEvent.click(headerBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      // Must show the access-change confirmation dialog and NEVER auto-submit confirmToken.
+      const dialog = await screen.findByRole("dialog", {
+        name: 'Move "Untitled design" into Q4 Launch?',
+      });
+      expect(dialog).toBeVisible();
+      expect(
+        within(dialog).getByText(
+          /3 people will gain Viewer access to 1 page\./i,
+        ),
+      ).toBeVisible();
+      expect(movePosts).toEqual([{ folderId: "FldQ4Launch00001" }]);
+      expect(movePosts.some((p) => Boolean(p.confirmToken))).toBe(false);
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+
+      // Choosing "Keep private" navigates to the private Design without ever submitting confirmToken.
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Keep private" }),
+      );
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/a/DsgSharedKeep001"),
+      );
+      expect(movePosts).toEqual([{ folderId: "FldQ4Launch00001" }]);
+      expect(
+        await screen.findByText("Created private design canvas."),
+      ).toBeVisible();
+    });
+
+    it("submits confirmToken for a shared folder ONLY after explicit user confirmation and handles preview_stale refresh", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      const movePosts: Array<{
+        folderId: string | null;
+        confirmToken?: string;
+      }> = [];
+      let previewCalls = 0;
+      let commitCalls = 0;
+      server.use(
+        http.post("*/api/v1/design", () =>
+          HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgSharedConf001",
+              version: 1,
+              url: "https://example.test/a/DsgSharedConf001",
+            },
+            { status: 201 },
+          ),
+        ),
+        http.post(
+          `*${R.moveArtifactFolder("DsgSharedConf001")}`,
+          async ({ request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            movePosts.push(body);
+            if (!body.confirmToken) {
+              previewCalls++;
+              return HttpResponse.json({
+                preview: true,
+                confirmToken: `tok-shared-confirm-${previewCalls}`,
+                expiresAt: "2026-12-31T00:00:00Z",
+                gains: [{ role: "editor", people: 2, pages: 1, folders: 0 }],
+                losses: { people: 0, pages: 0, folders: 0 },
+                roleChanges: [],
+                trashedOpens: { people: 0, pages: 0, folders: 0 },
+                publicLinksLost: { lost: false, pages: 0 },
+              });
+            }
+            commitCalls++;
+            if (commitCalls === 1) {
+              return HttpResponse.json(
+                {
+                  error: {
+                    code: "preview_stale",
+                    message: "Access changed since preview.",
+                  },
+                },
+                { status: 409 },
+              );
+            }
+            return HttpResponse.json({
+              ...fixtures.artifacts[0],
+              id: "DsgSharedConf001",
+              title: "Untitled design",
+            });
+          },
+        ),
+      );
+
+      const router = mount("/f/FldQ4Launch00001");
+      const invalidateSpy = vi.spyOn(lastClient, "invalidateQueries");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      const dialog = await screen.findByRole("dialog", {
+        name: 'Move "Untitled design" into Q4 Launch?',
+      });
+      expect(
+        within(dialog).getByText(
+          /2 people will gain Editor access to 1 page\./i,
+        ),
+      ).toBeVisible();
+      expect(commitCalls).toBe(0);
+
+      // First explicit confirm hits 409 preview_stale -> shows Refresh preview.
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Move & update access" }),
+      );
+      const refreshBtn = await within(dialog).findByRole("button", {
+        name: "Refresh preview",
+      });
+      expect(commitCalls).toBe(1);
+
+      // Refreshing preview fetches a new token without auto-submitting it.
+      fireEvent.click(refreshBtn);
+      const confirmAgain = await within(dialog).findByRole("button", {
+        name: "Move & update access",
+      });
+      expect(previewCalls).toBe(2);
+      expect(commitCalls).toBe(1);
+
+      // Second explicit confirm commits with the refreshed token and navigates.
+      fireEvent.click(confirmAgain);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/a/DsgSharedConf001"),
+      );
+      expect(movePosts).toEqual([
+        { folderId: "FldQ4Launch00001" },
+        {
+          folderId: "FldQ4Launch00001",
+          confirmToken: "tok-shared-confirm-1",
+        },
+        { folderId: "FldQ4Launch00001" },
+        {
+          folderId: "FldQ4Launch00001",
+          confirmToken: "tok-shared-confirm-2",
+        },
+      ]);
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["folders"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["artifact", "DsgSharedConf001"],
       });
     });
 

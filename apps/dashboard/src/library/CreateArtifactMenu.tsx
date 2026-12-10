@@ -3,6 +3,7 @@
 // - Thread NnNPrp6JoY2XZVvi: opt_a_sidebar_plus -> Sidebar Library [+] + Library Header v2 + New
 // - Thread S8cHEBtsNa6jTysa: upload_and_folder -> Upload files + New folder below hairline divider
 import {
+  type AccessChangePreview,
   PublishResultSchema,
   R,
   SLIDES_MANIFEST_PATH,
@@ -31,9 +32,15 @@ import {
 } from "react";
 import { z } from "zod";
 import { api } from "../api/client";
-import { fileCreatedArtifactInFolder, fk } from "../api/folders";
+import {
+  fileCreatedArtifactInFolder,
+  fk,
+  isAccessChangePreview,
+  moveArtifactFolderRequest,
+} from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { AccessPreviewBox, folderPreviewError } from "../folders/accessSummary";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
@@ -274,6 +281,8 @@ function useCreateArtifactItems(
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [docsGateOpen, setDocsGateOpen] = useState(false);
+  const [pendingFolderConfirm, setPendingFolderConfirm] =
+    useState<PendingFolderConfirm | null>(null);
   const canCreateArtifacts = props.canCreateArtifacts !== false;
 
   const createDoc = useCallback(async () => {
@@ -388,7 +397,21 @@ function useCreateArtifactItems(
       let fileError: unknown = null;
       if (props.folderId) {
         try {
-          await fileCreatedArtifactInFolder(made.id, props.folderId);
+          const filed = await fileCreatedArtifactInFolder(
+            made.id,
+            props.folderId,
+          );
+          if (filed.status === "needs_confirm") {
+            void qc.invalidateQueries({ queryKey: ["artifacts"] });
+            setPendingFolderConfirm({
+              artifactId: made.id,
+              title: "Untitled design",
+              folderId: props.folderId,
+              folderName: props.folderName,
+              preview: filed.preview,
+            });
+            return;
+          }
         } catch (err) {
           fileError = err;
         }
@@ -403,8 +426,7 @@ function useCreateArtifactItems(
       if (fileError) {
         toast({
           title: "Created design canvas, but couldn't file it into the folder.",
-          description:
-            fileError instanceof Error ? fileError.message : undefined,
+          description: folderPreviewError(fileError).message,
           tone: "warning",
         });
       } else {
@@ -539,6 +561,8 @@ function useCreateArtifactItems(
     tooltipTitle,
     docsGateOpen,
     setDocsGateOpen,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
   };
 }
 
@@ -671,6 +695,167 @@ function CreateArtifactMenuList({
   );
 }
 
+type PendingFolderConfirm = {
+  artifactId: string;
+  title: string;
+  folderId: string;
+  folderName?: string;
+  preview: AccessChangePreview;
+};
+
+function PendingFolderConfirmModal({
+  pending,
+  onPreviewChange,
+  onClear,
+}: {
+  pending: PendingFolderConfirm;
+  onPreviewChange: (preview: AccessChangePreview) => void;
+  onClear: () => void;
+}) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [error, setError] = useState<{
+    stale: boolean;
+    message: string;
+  } | null>(null);
+
+  const destLabel = pending.folderName ?? "this folder";
+
+  const invalidateFiled = (artifactId: string) => {
+    void qc.invalidateQueries({ queryKey: ["artifacts"] });
+    void qc.invalidateQueries({ queryKey: fk.all });
+    void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
+    void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+  };
+
+  const handleKeepPrivate = async () => {
+    if (confirmBusy) return;
+    const { artifactId, folderName } = pending;
+    setError(null);
+    onClear();
+    await navigate({ to: `/a/${artifactId}` } as never);
+    toast({
+      title: "Created private design canvas.",
+      description: folderName
+        ? `Kept outside "${folderName}" so folder access wasn't changed.`
+        : "Kept outside the folder so access wasn't changed.",
+      tone: "neutral",
+    });
+  };
+
+  const handleConfirmMove = async () => {
+    if (confirmBusy || !pending.preview.confirmToken) return;
+    setConfirmBusy(true);
+    setError(null);
+    try {
+      const res = await moveArtifactFolderRequest(pending.artifactId, {
+        folderId: pending.folderId,
+        confirmToken: pending.preview.confirmToken,
+      });
+      if (isAccessChangePreview(res)) {
+        onPreviewChange(res);
+        return;
+      }
+      invalidateFiled(pending.artifactId);
+      const artifactId = pending.artifactId;
+      onClear();
+      await navigate({ to: `/a/${artifactId}` } as never);
+      toast({
+        title: "Created design canvas.",
+        tone: "neutral",
+      });
+    } catch (err) {
+      const info = folderPreviewError(err);
+      setError({ stale: info.stale, message: info.message });
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const handleRefreshPreview = async () => {
+    if (confirmBusy) return;
+    setConfirmBusy(true);
+    setError(null);
+    try {
+      const res = await moveArtifactFolderRequest(pending.artifactId, {
+        folderId: pending.folderId,
+      });
+      if (!isAccessChangePreview(res)) {
+        invalidateFiled(pending.artifactId);
+        const artifactId = pending.artifactId;
+        onClear();
+        await navigate({ to: `/a/${artifactId}` } as never);
+        toast({
+          title: "Created design canvas.",
+          tone: "neutral",
+        });
+        return;
+      }
+      onPreviewChange(res);
+    } catch (err) {
+      const info = folderPreviewError(err);
+      setError({ stale: info.stale, message: info.message });
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      onClose={() => {
+        if (!confirmBusy) void handleKeepPrivate();
+      }}
+      title={`Move "${pending.title}" into ${destLabel}?`}
+      description="Moving this design into a shared folder changes who can open it. Confirm before filing, or keep it private outside the folder."
+      sheetOnPhone
+      footer={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={confirmBusy}
+            onClick={() => void handleKeepPrivate()}
+          >
+            Keep private
+          </Button>
+          {error?.stale ? (
+            <Button
+              type="button"
+              disabled={confirmBusy}
+              aria-busy={confirmBusy}
+              onClick={() => void handleRefreshPreview()}
+            >
+              {confirmBusy ? "Refreshing…" : "Refresh preview"}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={confirmBusy || !pending.preview.confirmToken}
+              aria-busy={confirmBusy}
+              onClick={() => void handleConfirmMove()}
+            >
+              {confirmBusy ? "Moving…" : "Move & update access"}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="grid gap-[var(--oa-space-3)]">
+        <AccessPreviewBox preview={pending.preview} />
+        {error && (
+          <p
+            role="alert"
+            className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
+          >
+            {error.message}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function DocsGateModal({
   open,
   onClose,
@@ -727,8 +912,15 @@ export function CreateArtifactSheet({
     onOpenChange(false);
     onEscapeReturnFocus?.();
   }, [onEscapeReturnFocus, onOpenChange]);
-  const { primaryItems, secondaryItems, busy, docsGateOpen, setDocsGateOpen } =
-    useCreateArtifactItems(sharedProps, selectClose);
+  const {
+    primaryItems,
+    secondaryItems,
+    busy,
+    docsGateOpen,
+    setDocsGateOpen,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
+  } = useCreateArtifactItems(sharedProps, selectClose);
 
   const focusFirst = useCallback(() => {
     const first = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -742,7 +934,12 @@ export function CreateArtifactSheet({
     focusFirst();
   }, [open, focusFirst]);
 
-  if (primaryItems.length === 0 && secondaryItems.length === 0 && !docsGateOpen)
+  if (
+    primaryItems.length === 0 &&
+    secondaryItems.length === 0 &&
+    !docsGateOpen &&
+    !pendingFolderConfirm
+  )
     return null;
 
   return (
@@ -785,6 +982,16 @@ export function CreateArtifactSheet({
         open={docsGateOpen}
         onClose={() => setDocsGateOpen(false)}
       />
+      {pendingFolderConfirm && (
+        <PendingFolderConfirmModal
+          key={pendingFolderConfirm.artifactId}
+          pending={pendingFolderConfirm}
+          onPreviewChange={(preview) =>
+            setPendingFolderConfirm((cur) => (cur ? { ...cur, preview } : null))
+          }
+          onClear={() => setPendingFolderConfirm(null)}
+        />
+      )}
     </>
   );
 }
@@ -822,6 +1029,8 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
     tooltipTitle,
     docsGateOpen,
     setDocsGateOpen,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
   } = useCreateArtifactItems(sharedProps, closeMenu);
 
   const focusFirst = useCallback(() => {
@@ -836,7 +1045,12 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
     focusFirst();
   }, [open, focusFirst]);
 
-  if (primaryItems.length === 0 && secondaryItems.length === 0 && !docsGateOpen)
+  if (
+    primaryItems.length === 0 &&
+    secondaryItems.length === 0 &&
+    !docsGateOpen &&
+    !pendingFolderConfirm
+  )
     return null;
 
   const handleTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
@@ -951,6 +1165,18 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
           open={docsGateOpen}
           onClose={() => setDocsGateOpen(false)}
         />
+        {pendingFolderConfirm && (
+          <PendingFolderConfirmModal
+            key={pendingFolderConfirm.artifactId}
+            pending={pendingFolderConfirm}
+            onPreviewChange={(preview) =>
+              setPendingFolderConfirm((cur) =>
+                cur ? { ...cur, preview } : null,
+              )
+            }
+            onClear={() => setPendingFolderConfirm(null)}
+          />
+        )}
       </>
     );
   }
@@ -997,6 +1223,16 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
         open={docsGateOpen}
         onClose={() => setDocsGateOpen(false)}
       />
+      {pendingFolderConfirm && (
+        <PendingFolderConfirmModal
+          key={pendingFolderConfirm.artifactId}
+          pending={pendingFolderConfirm}
+          onPreviewChange={(preview) =>
+            setPendingFolderConfirm((cur) => (cur ? { ...cur, preview } : null))
+          }
+          onClear={() => setPendingFolderConfirm(null)}
+        />
+      )}
     </>
   );
 }

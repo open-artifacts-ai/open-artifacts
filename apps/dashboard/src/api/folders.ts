@@ -32,6 +32,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { z } from "zod";
+import { hasAccessChanges } from "../folders/accessSummary";
 import { api } from "./client";
 import { qk } from "./queries";
 import { shouldRetry } from "./queryClient";
@@ -398,18 +399,38 @@ export function moveArtifactFolderRequest(
   );
 }
 
+/** Whether an access-change preview requires explicit user confirmation before committing. */
+export const requiresAccessChangeConfirm = (p: AccessChangePreview): boolean =>
+  hasAccessChanges(p) || Boolean(p.overBound);
+
+export type FileCreatedArtifactResult =
+  | { status: "filed"; artifact: ArtifactSummary }
+  | { status: "needs_confirm"; preview: AccessChangePreview };
+
 /**
  * File a newly created artifact into a folder via the 2-step folder-move
- * endpoint (preview -> commit with confirmToken when the server returns a
- * preview). Used for creation endpoints (such as POST /api/v1/design) that do
+ * endpoint. Used for creation endpoints (such as POST /api/v1/design) that do
  * not accept `folderId` directly.
+ *
+ * Security invariant: NEVER auto-submit `confirmToken` when the preview reports
+ * any access change (`hasAccessChanges` or `overBound`). Only zero-change
+ * previews (whose `confirmToken` is atomically bound by the server to an empty
+ * `confirm_effects` set and rejected with `409 preview_stale` on any concurrent
+ * share) commit automatically; shared-folder access changes return
+ * `needs_confirm` so the UI shows `AccessPreviewBox` and gets explicit user
+ * confirmation.
  */
 export async function fileCreatedArtifactInFolder(
   artifactId: string,
   folderId: string,
-): Promise<ArtifactSummary> {
+): Promise<FileCreatedArtifactResult> {
   const first = await moveArtifactFolderRequest(artifactId, { folderId });
-  if (!isAccessChangePreview(first)) return first;
+  if (!isAccessChangePreview(first)) {
+    return { status: "filed", artifact: first };
+  }
+  if (requiresAccessChangeConfirm(first)) {
+    return { status: "needs_confirm", preview: first };
+  }
   if (!first.confirmToken) {
     throw new Error("Couldn't confirm filing this artifact into the folder.");
   }
@@ -418,9 +439,12 @@ export async function fileCreatedArtifactInFolder(
     confirmToken: first.confirmToken,
   });
   if (isAccessChangePreview(committed)) {
+    if (requiresAccessChangeConfirm(committed)) {
+      return { status: "needs_confirm", preview: committed };
+    }
     throw new Error("Folder access changed while filing this artifact.");
   }
-  return committed;
+  return { status: "filed", artifact: committed };
 }
 
 /** Move a page into or out of a folder within its space (preview without confirmToken, commit with confirmToken). */
