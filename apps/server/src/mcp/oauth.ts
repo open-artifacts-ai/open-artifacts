@@ -64,7 +64,7 @@ import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
-import { createMemoryServer } from "./memory-server.js";
+import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
   asIssuerRequest,
   authServer,
@@ -95,6 +95,7 @@ import {
   mcpHandler,
   mcpResource,
   mcpUnauthorized,
+  mintMcpCaller,
 } from "./server.js";
 import { escapeHtml, fillTemplate } from "./template.js";
 
@@ -196,6 +197,10 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
+    const alwaysOn =
+      endpoint === MEMORY_MCP_PATH
+        ? await loadPerUserAlwaysOn(env, capped, user.id, ctx)
+        : [];
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -204,7 +209,20 @@ async function apiFetch(
         () => {
           server =
             endpoint === MEMORY_MCP_PATH
-              ? createMemoryServer()
+              ? createMemoryServer({
+                  env,
+                  user,
+                  caller: mintMcpCaller(user),
+                  agent,
+                  credential: {
+                    kind: "oauth_grant",
+                    grantId,
+                    issuedAt: props?.issuedAt,
+                  },
+                  exec: ctx,
+                  clientVersion: true,
+                  alwaysOn,
+                })
               : createServer({
                   env,
                   user,

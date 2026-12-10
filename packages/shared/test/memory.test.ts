@@ -277,16 +277,38 @@ describe("checkMemoryCaps", () => {
 describe("SaveMemoryInputSchema", () => {
   const ok = { title: "t", summary: "s", body: "b" };
   const id = "a".repeat(16);
-  it("takes a new item and an update with its version", () => {
+  it("takes a new item, update with version, alwaysOn (global only), sources and ttl", () => {
     expect(SaveMemoryInputSchema.safeParse(ok).success).toBe(true);
     expect(
       SaveMemoryInputSchema.safeParse({ ...ok, id, expectedVersion: 1 })
         .success,
     ).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({ ...ok, alwaysOn: true }).success,
+    ).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({
+        ...ok,
+        ttl: 3600,
+        sources: [
+          { kind: "artifact", id, version: 2, label: "design doc" },
+          { kind: "thread", artifactId: id, threadId: "t1" },
+          { kind: "decision", artifactId: id, threadId: "t1", commentId: "c1" },
+          { kind: "url", url: "https://example.com/pr/1", label: "PR #1" },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(SaveMemoryInputSchema.safeParse({ ...ok, ttl: null }).success).toBe(
+      true,
+    );
   });
-  it("refuses alwaysOn, an id without a version, a version without an id and a multi-line summary", () => {
+  it("refuses alwaysOn with a project, invalid sources/ttl, id without version, version without id, and multi-line summary", () => {
     for (const bad of [
-      { ...ok, alwaysOn: true },
+      { ...ok, project: "github.com/o/r", alwaysOn: true },
+      { ...ok, project: "github.com/o/r", alwaysOn: false },
+      { ...ok, ttl: 0 },
+      { ...ok, ttl: -5 },
+      { ...ok, sources: [{ kind: "url", url: "javascript:alert(1)" }] },
       { ...ok, id },
       { ...ok, expectedVersion: 1 },
       { ...ok, summary: "a\nb" },

@@ -62,6 +62,8 @@ export const SHAPE = {
   memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
   memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
   memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
+  memory_meta: 2_000, // #1218: L0/L1/L2 provenance, hit/TTL and always-on metadata per memory page
+  memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -926,6 +928,48 @@ export const RULES: Record<string, Rule> = {
         user_id: u.id,
         reason: `seed reason ${i}`,
         at: c.time(),
+      };
+    },
+  },
+  // #1218: L0/L1/L2 memory metadata per seeded artifact.
+  memory_meta: {
+    rows: (c) => Math.min(c.count("memory_meta"), c.artifacts.length),
+    row(i, c) {
+      const a = c.artifacts[i];
+      if (!a) return null;
+      return {
+        artifact_id: a.id,
+        user_id: a.owner,
+        always_on: i % 5 === 0 ? 1 : 0,
+        sources:
+          i % 2 === 0
+            ? JSON.stringify([{ kind: "artifact", id: a.id, version: 1 }])
+            : null,
+        last_used_at: c.time(),
+        hit_count: i % 10,
+        expires_at: null,
+      };
+    },
+  },
+  // #1218: always-on confirmation Ask card proposals.
+  memory_always_on_proposals: {
+    rows: (c) =>
+      Math.min(c.count("memory_always_on_proposals"), c.artifacts.length),
+    row(i, c) {
+      const a = c.artifacts[i];
+      if (!a) return null;
+      return {
+        id: `maop-${i}`,
+        user_id: a.owner,
+        artifact_id: a.id,
+        version: 1,
+        ask_artifact_id: a.id,
+        thread_id: `thr-mem-${i}`,
+        comment_id: `cmt-mem-${i}`,
+        status:
+          i % 3 === 0 ? "pending" : i % 3 === 1 ? "confirmed" : "rejected",
+        created_at: c.time(),
+        decided_at: i % 3 === 0 ? null : c.time(),
       };
     },
   },

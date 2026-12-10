@@ -356,13 +356,27 @@ describe("update and its refusals", () => {
     );
   });
 
-  it("alwaysOn, true or false, is bad_request", async () => {
+  it("alwaysOn with a project is bad_request; global alwaysOn creates a pending confirmation proposal and stays off until confirmed", async () => {
     const u = await person("always");
     for (const alwaysOn of [true, false])
-      expect((await err(save(u, { ...uniq(1), alwaysOn } as never))).code).toBe(
-        "bad_request",
-      );
+      expect(
+        (
+          await err(
+            save(u, {
+              ...uniq(1),
+              project: "github.com/o/r",
+              alwaysOn,
+            } as never),
+          )
+        ).code,
+      ).toBe("bad_request");
     expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
+    const saved = await save(u, { ...uniq(2), alwaysOn: true } as never);
+    expect(saved.alwaysOnProposal?.status).toBe("pending");
+    expect(saved.alwaysOnProposal?.artifactId).toBe(saved.id);
+    const loaded = await loadMemory(ON, u, {});
+    expect(loaded.global.alwaysOn).toEqual([]);
+    expect(loaded.global.index[0]?.alwaysOnPending).toBe(true);
   });
 
   it("the version message is save_memory and the agent is on the version", async () => {

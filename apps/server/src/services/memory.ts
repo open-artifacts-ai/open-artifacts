@@ -1,13 +1,57 @@
+import type { Member, SaveMemoryInput, SaveMemoryOutput } from "@oa/shared";
+import type { Env } from "../env.js";
+import { type RequestCaller, saveMemoryCore } from "../page-reads/index.js";
+import type { AgentAttr } from "./agent-usage.js";
+import { attachAlwaysOnConfirmCard } from "./memory-always-on.js";
+
 export {
   CLOSE_MATCHES,
   ensureMemoryRoot,
   ensureProjectFolder,
   forgetMemory,
+  type LoadedAlwaysOnItem,
+  loadAlwaysOnForInstructions,
   loadMemory,
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
+  memoryRead,
+  memorySearch,
   projectFolder,
   projectFolderNames,
   SAVE_MESSAGE,
-  saveMemory,
 } from "../page-reads/index.js";
+export {
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
+  memoryAlwaysOnDecision,
+} from "./memory-always-on.js";
+
+type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;
+
+/**
+ * Saves a memory item and, when an always-on confirmation is required
+ * (Leo's decision La72ZFBH7y8rU2RR: confirm-card), posts the server-authored
+ * tap-confirm Ask card on the saved memory page.
+ */
+export async function saveMemory(
+  env: Env,
+  user: Member,
+  rawInput: SaveMemoryInput,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+  opts?: { caller?: RequestCaller },
+): Promise<SaveMemoryOutput> {
+  const res = await saveMemoryCore(env, user, rawInput, agent, ctx);
+  if (!res.alwaysOnConfirmNeeded) return res.output;
+  const proposal = await attachAlwaysOnConfirmCard({
+    env,
+    user,
+    agent,
+    caller: opts?.caller,
+    ...res.alwaysOnConfirmNeeded,
+  });
+  return {
+    ...res.output,
+    alwaysOnProposal: proposal,
+  };
+}

@@ -83,6 +83,7 @@ import {
   withdrawAsk,
 } from "../services/comments.js";
 import { folderMoveDecision } from "../services/folder-move-confirm.js";
+import { memoryAlwaysOnDecision } from "../services/memory.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -957,10 +958,45 @@ export function mountComments(app: AppType): void {
       interactiveSession(c),
       execCtx(c),
     );
+    const commitMemoryAlwaysOn = await memoryAlwaysOnDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+    );
     const caps = {
       canDecide: meetsLevel(level, "editor"),
       guest: capsReads(capOfCaller(cw)),
     };
+    if (commitMemoryAlwaysOn) {
+      let memoryAlwaysOn:
+        | Awaited<ReturnType<typeof commitMemoryAlwaysOn.run>>
+        | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitMemoryAlwaysOn.action === "confirm",
+          requireUnanswered: true,
+          run: async () => {
+            memoryAlwaysOn = await commitMemoryAlwaysOn.run();
+          },
+        },
+      );
+      return c.json({ ...out, memoryAlwaysOn });
+    }
     if (commitFolderMove) {
       // Check editedAt and commit the folder/page move inside answerAsk BEFORE
       // persisting or announcing the answer in the DO, so an edited card or a

@@ -37,6 +37,7 @@ export type Command = (
   | { cmd: "daemon"; hub?: string; home?: string }
   | { cmd: "mcp"; harness: Harness }
   | { cmd: "mcp-artifacts"; hub?: string }
+  | { cmd: "mcp-memory"; hub?: string }
   | { cmd: "rules"; sub: "codex-hook" }
   | { cmd: "mcp-proof"; tokenFile?: string; instance?: string }
   | { cmd: "agy-call" }
@@ -108,6 +109,7 @@ const COMMANDS = new Set([
   "daemon",
   "mcp",
   "mcp-artifacts",
+  "mcp-memory",
   "rules",
   "mcp-proof",
   "agy-call",
@@ -177,6 +179,7 @@ const FLAGS: Record<string, string[]> = {
   uninstall: ["purge"],
   mcp: ["instance"],
   "mcp-artifacts": ["instance"],
+  "mcp-memory": ["instance"],
   "mcp-proof": ["token-file", "instance"],
   "mcp-proxy": ["instance", "name", "token-file", "token-env", "for"],
   namespace: ["yes"],
@@ -451,6 +454,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
     case "waiting-hook":
       return { cmd };
     case "mcp-artifacts":
+    case "mcp-memory":
       return {
         cmd,
         ...(values.instance ? { hub: values.instance } : {}),
@@ -463,11 +467,19 @@ function route(cmd: string, values: Values, positionals: string[]) {
           ...(values.instance ? { hub: values.instance } : {}),
         };
       }
+      if (harness === "open-artifacts-memory") {
+        return {
+          cmd: "mcp-memory" as const,
+          ...(values.instance ? { hub: values.instance } : {}),
+        };
+      }
       if (values.instance !== undefined)
-        throw new Error("--instance only applies to oa-bus mcp open-artifacts");
+        throw new Error(
+          "--instance only applies to oa-bus mcp open-artifacts or open-artifacts-memory",
+        );
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts|open-artifacts-memory>`,
         );
       return { cmd, harness: harness as Harness };
     }

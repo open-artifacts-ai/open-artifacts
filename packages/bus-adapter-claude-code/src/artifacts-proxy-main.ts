@@ -15,20 +15,17 @@ import {
   resolveArtifactsLinkSession,
   SingleFlightTokenStore,
 } from "./artifacts-proxy.ts";
+import type { McpEndpointPath } from "./forward.ts";
 import { busHome } from "./session.ts";
 import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
-/**
- * Starts the per-machine local stdio MCP proxy for Open Artifacts (#3995).
- * Pin the credential file and upstream origin for the lifetime of the proxy.
- */
-export async function startArtifactsProxy(
-  opts: {
-    instance?: string;
-    home?: string;
-    openCodeHello?: ResolveSessionDeps["openCodeHello"];
-  } = {},
-): Promise<void> {
+async function startMachineMcpProxy(opts: {
+  endpoint: McpEndpointPath;
+  serverName: string;
+  instance?: string;
+  home?: string;
+  openCodeHello?: ResolveSessionDeps["openCodeHello"];
+}): Promise<void> {
   const home = opts.home ?? busHome();
   const target = enrolledProxyTargets(home).find((t) =>
     opts.instance ? t.origin === originOf(opts.instance) : !t.name,
@@ -57,6 +54,7 @@ export async function startArtifactsProxy(
   const socket = daemonSocketPath(home);
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
+    endpoint: opts.endpoint,
     instanceName: target.name,
     tokens,
     connect: (hello) => {
@@ -78,7 +76,7 @@ export async function startArtifactsProxy(
     .then((h) => h.instructions)
     .catch(() => undefined);
   const server = new Server(
-    { name: "open-artifacts", version: "0.1.0" },
+    { name: opts.serverName, version: "0.1.0" },
     { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
   );
   server.setRequestHandler(
@@ -92,4 +90,40 @@ export async function startArtifactsProxy(
       (await proxy.call(req.params, extra.signal)) as { content: never[] },
   );
   await server.connect(new StdioServerTransport());
+}
+
+/**
+ * Starts the per-machine local stdio MCP proxy for Open Artifacts (#3995).
+ * Pin the credential file and upstream origin for the lifetime of the proxy.
+ */
+export async function startArtifactsProxy(
+  opts: {
+    instance?: string;
+    home?: string;
+    openCodeHello?: ResolveSessionDeps["openCodeHello"];
+  } = {},
+): Promise<void> {
+  return startMachineMcpProxy({
+    ...opts,
+    endpoint: "/mcp",
+    serverName: "open-artifacts",
+  });
+}
+
+/**
+ * Starts the per-machine local stdio MCP proxy for Open Artifacts Shared Memory
+ * (`/memory/mcp`, #1218). Fails safely when the instance has `memory.enabled` off.
+ */
+export async function startMemoryProxy(
+  opts: {
+    instance?: string;
+    home?: string;
+    openCodeHello?: ResolveSessionDeps["openCodeHello"];
+  } = {},
+): Promise<void> {
+  return startMachineMcpProxy({
+    ...opts,
+    endpoint: "/memory/mcp",
+    serverName: "open-artifacts-memory",
+  });
 }

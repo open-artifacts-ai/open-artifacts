@@ -257,6 +257,17 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates folder move confirmation card status, not access",
   "page-reads/folder-move-confirm.ts:cancelFolderMoveConfirm":
     "updates folder move confirmation card status on cancel, not access",
+  // #1218: always-on memory proposal confirmation card workflow status, never user/artifact access.
+  "page-reads/memory-always-on.ts:recordMemoryAlwaysOnProposal":
+    "updates superseded always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:confirmMemoryAlwaysOnProposal":
+    "updates confirmed always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:rejectMemoryAlwaysOnProposal":
+    "updates rejected always-on memory proposal status, not access",
+  "page-reads/memory.ts:upsertMemoryMeta":
+    "updates rejected always-on memory proposal status when demoting, not access",
+  "page-reads/memory.ts:forgetMemory":
+    "updates rejected always-on memory proposal status when forgetting (softDelete handles artifact revocation)",
 };
 
 /** Exempt from the scan: the primitives themselves. */

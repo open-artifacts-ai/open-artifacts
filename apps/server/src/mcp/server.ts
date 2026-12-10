@@ -2,7 +2,7 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   dataLimits,
   MCP_PATH,
-  type MEMORY_MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   mcpBodyLimit,
   mcpTooLargeMessage,
@@ -404,13 +404,26 @@ function normalizeMcpExtensionOrigin(request: Request): Request {
   return request;
 }
 
+/** Mints a RequestCaller for an authenticated MCP member (kept in mcp/server.ts per CALLER_MINTERS). */
+export function mintMcpCaller(user: Member): RequestCaller {
+  return mintRequestCaller(callerOf(user));
+}
+
+/** #1218: Read-only tools permitted on `/memory/mcp` for a read-only PAT (`scope: "read"`). */
+export const MEMORY_READONLY_TOOLS: ReadonlySet<string> = new Set([
+  "load_memory",
+  "memory_search",
+  "memory_read",
+]);
+
 /**
- * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
- * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
- * unknown, missing, or newly added tool names.
+ * #3997: refuses any MCP `tools/call` for a tool outside the endpoint's
+ * read-only allowlist with HTTP 403 `insufficient_scope` before the MCP SDK
+ * runs. Fails closed on unknown, missing, or newly added tool names.
  */
 export async function refuseReadOnlyMcpCall(
   req: Request,
+  endpoint: McpEndpoint = MCP_PATH,
 ): Promise<Response | null> {
   if (req.method !== "POST") return null;
   let parsed: unknown;
@@ -419,6 +432,8 @@ export async function refuseReadOnlyMcpCall(
   } catch {
     return null;
   }
+  const allowed =
+    endpoint === MEMORY_MCP_PATH ? MEMORY_READONLY_TOOLS : READONLY_TOKEN_TOOLS;
   const messages = Array.isArray(parsed) ? parsed : [parsed];
   for (const msg of messages) {
     if (
@@ -433,7 +448,7 @@ export async function refuseReadOnlyMcpCall(
         typeof (params as { name?: unknown }).name === "string"
           ? (params as { name: string }).name
           : "";
-      if (!READONLY_TOKEN_TOOLS.has(toolName)) {
+      if (!allowed.has(toolName)) {
         return errorJson(
           403,
           "insufficient_scope",

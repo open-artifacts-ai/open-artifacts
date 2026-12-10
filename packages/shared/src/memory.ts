@@ -115,6 +115,79 @@ export function normalizeProjectKey(remote: string): string | null {
   return ProjectKeySchema.safeParse(key).success ? key : null;
 }
 
+// --------------------------------------------------------- provenance & L2
+
+export const MEMORY_SOURCES_MAX = 20;
+export const MEMORY_TTL_MAX_SECONDS = 365 * 24 * 60 * 60;
+
+const SOURCE_LABEL = z.string().trim().min(1).max(200).optional();
+const SAFE_HTTP_URL = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine((u) => {
+    try {
+      const parsed = new URL(u);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }, "url must be http or https");
+
+/**
+ * Structured provenance pointer on a memory item (#1218 Bitter-Lesson upgrade 1).
+ * Lets an agent drop down one hop from L0/L1 to verify raw original wording.
+ */
+export const MemorySourceSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("artifact"),
+      id: IdSchema,
+      version: z.number().int().min(1).optional(),
+      label: SOURCE_LABEL,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("thread"),
+      artifactId: IdSchema,
+      threadId: z.string().min(1).max(128),
+      commentId: z.string().min(1).max(128).optional(),
+      label: SOURCE_LABEL,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("decision"),
+      artifactId: IdSchema,
+      threadId: z.string().min(1).max(128),
+      commentId: z.string().min(1).max(128),
+      label: SOURCE_LABEL,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("url"),
+      url: SAFE_HTTP_URL,
+      label: SOURCE_LABEL,
+    })
+    .strict(),
+]);
+export type MemorySource = z.infer<typeof MemorySourceSchema>;
+
+export const MemorySourcesSchema = z
+  .array(MemorySourceSchema)
+  .max(MEMORY_SOURCES_MAX);
+
+export const MemorySearchScopeSchema = z.enum([
+  "memory",
+  "decisions",
+  "threads",
+  "versions",
+]);
+export type MemorySearchScope = z.infer<typeof MemorySearchScopeSchema>;
+
 // ---------------------------------------------------------- tool contracts
 
 export const LoadMemoryInputSchema = z
@@ -145,18 +218,67 @@ export const SaveMemoryInputSchema = z
       .refine((s) => !/[\r\n]/.test(s), "one line"),
     /** Bytes are checked by checkMemoryCaps (too_large), not by zod. */
     body: z.string(),
+    /** Global only: true proposes an always-on confirm Ask card; false demotes to L1. */
+    alwaysOn: z.boolean().optional(),
+    /** Optional provenance pointers to original artifacts, threads, decisions, or URLs. */
+    sources: MemorySourcesSchema.optional(),
+    /** Optional TTL in seconds (null clears TTL on update). */
+    ttl: z
+      .number()
+      .int()
+      .min(1)
+      .max(MEMORY_TTL_MAX_SECONDS)
+      .nullable()
+      .optional(),
     confirmNew: z.boolean().optional(),
+    /** When true, refuse with project_unbound if the project key is not yet bound. */
+    requireBoundProject: z.boolean().optional(),
   })
-  // alwaysOn is held: strict makes it bad_request today, and adding it later is additive.
   .strict()
   .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), {
     message: "expectedVersion goes with id",
     path: ["expectedVersion"],
+  })
+  .refine((v) => !(v.alwaysOn !== undefined && v.project !== undefined), {
+    message: "alwaysOn is only valid for global memory",
+    path: ["alwaysOn"],
   });
 export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
 
+export const MemorySearchInputSchema = z
+  .object({
+    q: z.string().trim().min(1).max(500),
+    scopes: z.array(MemorySearchScopeSchema).min(1).max(4).optional(),
+    project: ProjectKeySchema.optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+  })
+  .strict();
+export type MemorySearchInput = z.infer<typeof MemorySearchInputSchema>;
+
+export const MemoryReadInputSchema = z
+  .object({
+    kind: z.enum(["memory", "artifact", "thread", "decision"]),
+    id: IdSchema,
+    version: z.number().int().min(1).optional(),
+    threadId: z.string().min(1).max(128).optional(),
+    commentId: z.string().min(1).max(128).optional(),
+    fromLine: z.number().int().min(1).optional(),
+    maxLines: z.number().int().min(1).max(400).optional(),
+  })
+  .strict()
+  .refine(
+    (v) =>
+      (v.kind !== "thread" && v.kind !== "decision") ||
+      v.threadId !== undefined,
+    {
+      message: "threadId is required when kind is thread or decision",
+      path: ["threadId"],
+    },
+  );
+export type MemoryReadInput = z.infer<typeof MemoryReadInputSchema>;
+
 // Output shapes follow "Tool contracts" in
-// docs/superpowers/specs/2026-11-03-shared-memory-design.md field by field.
+// docs/superpowers/specs/2026-11-03-shared-memory-design.md + Bitter-Lesson L0/L1/L2.
 
 /** A project item as `load_memory` returns it, in full. */
 export interface ProjectMemoryItem {
@@ -169,6 +291,21 @@ export interface ProjectMemoryItem {
   updatedAt: string;
   /** The agent that last wrote it. */
   agent: string;
+  sources?: MemorySource[];
+  expiresAt?: string;
+  lastUsedAt?: string;
+  hitCount?: number;
+}
+
+/** A global always-on item listed in `load_memory`. */
+export interface GlobalAlwaysOnItem {
+  id: string;
+  version: number;
+  title: string;
+  sources?: MemorySource[];
+  expiresAt?: string;
+  lastUsedAt?: string;
+  hitCount?: number;
 }
 
 /** A global item that is not always-on, shown as an index entry. */
@@ -179,6 +316,9 @@ export interface GlobalIndexItem {
   summary: string;
   /** ISO time. */
   updatedAt: string;
+  sources?: MemorySource[];
+  expiresAt?: string;
+  alwaysOnPending?: true;
 }
 
 /** A neighbour returned by `save_memory`. */
@@ -187,6 +327,16 @@ export interface MemoryCloseMatch {
   version: number;
   title: string;
   summary: string;
+}
+
+/** Pending always-on confirmation Ask card reference returned by `save_memory`. */
+export interface MemoryAlwaysOnProposalRef {
+  proposalId: string;
+  status: "pending";
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  url: string;
 }
 
 export interface LoadMemoryOutput {
@@ -198,7 +348,7 @@ export interface LoadMemoryOutput {
   } | null;
   global: {
     /** A read view of the always-on items; their text is in the instructions. */
-    alwaysOn: Array<{ id: string; version: number; title: string }>;
+    alwaysOn: GlobalAlwaysOnItem[];
     index: GlobalIndexItem[];
   };
   /** ISO time of the newest memory save or forget, any scope. */
@@ -211,12 +361,112 @@ export interface SaveMemoryOutput {
   version: number;
   scope: "global" | ProjectKey;
   closeMatches: MemoryCloseMatch[];
+  sources?: MemorySource[];
+  expiresAt?: string;
+  alwaysOnProposal?: MemoryAlwaysOnProposalRef;
 }
 
 export interface ForgetMemoryOutput {
   id: string;
   deleted: true;
 }
+
+export type MemorySearchPointer =
+  | { kind: "memory"; id: string; version: number }
+  | { kind: "artifact"; id: string; version: number }
+  | {
+      kind: "thread";
+      artifactId: string;
+      threadId: string;
+      commentId?: string;
+    }
+  | {
+      kind: "decision";
+      artifactId: string;
+      threadId: string;
+      commentId: string;
+    };
+
+export interface MemorySearchHit {
+  kind: "memory" | "decision" | "thread" | "version";
+  pointer: MemorySearchPointer;
+  title: string;
+  snippet: string;
+  updatedAt: string;
+  scope?: "global" | ProjectKey;
+  summary?: string;
+  sources?: MemorySource[];
+  optionLabel?: string;
+  message?: string;
+}
+
+export interface MemorySearchOutput {
+  query: string;
+  hits: MemorySearchHit[];
+}
+
+export interface MemoryReadComment {
+  id: string;
+  author: string;
+  body: string;
+  createdAt: string;
+  ask?: {
+    question: string;
+    options: Array<{ id: string; label: string }>;
+    answer?: {
+      optionId: string;
+      optionLabel?: string;
+      ownWords?: string;
+      reason?: string;
+      answeredAt: string;
+      by: string;
+    };
+  };
+}
+
+export type MemoryReadOutput =
+  | {
+      kind: "memory";
+      id: string;
+      version: number;
+      title: string;
+      summary: string;
+      scope: "global" | ProjectKey;
+      alwaysOn: boolean;
+      body: string;
+      fromLine: number;
+      toLine: number;
+      totalLines: number;
+      updatedAt: string;
+      agent: string;
+      sources?: MemorySource[];
+      expiresAt?: string;
+      lastUsedAt?: string;
+      hitCount?: number;
+      alwaysOnPending?: true;
+    }
+  | {
+      kind: "artifact";
+      id: string;
+      version: number;
+      title: string;
+      description: string | null;
+      format: string;
+      message: string | null;
+      content: string;
+      fromLine: number;
+      toLine: number;
+      totalLines: number;
+      updatedAt: string;
+    }
+  | {
+      kind: "thread" | "decision";
+      artifactId: string;
+      threadId: string;
+      status: string;
+      focusCommentId?: string;
+      comments: MemoryReadComment[];
+    };
 
 // -------------------------------------------------------------- size caps
 

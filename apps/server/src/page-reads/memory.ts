@@ -3,6 +3,8 @@ import {
   type ForgetMemoryInput,
   ForgetMemoryInputSchema,
   type ForgetMemoryOutput,
+  type GlobalAlwaysOnItem,
+  type GlobalIndexItem,
   type LoadMemoryInput,
   LoadMemoryInputSchema,
   type LoadMemoryOutput,
@@ -10,6 +12,8 @@ import {
   type Member,
   type MemoryCapItem,
   type MemoryCloseMatch,
+  type MemorySource,
+  MemorySourcesSchema,
   type ProjectKey,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
@@ -175,6 +179,22 @@ export async function ensureProjectFolder(
 ): Promise<{ folderId: string; name: string }> {
   const have = await projectFolder(env, userId, key);
   if (have) return have;
+  // If the key is bound to a trashed folder, refuse with project_unbound rather
+  // than creating orphaned sealed folders in a loop.
+  // page-read-ok: not-page-data checks whether a trashed folder already holds this project key
+  const trashed = await env.DB.prepare(
+    `select mp.folder_id as folderId
+       from memory_projects mp join folders f on f.id = mp.folder_id
+      where mp.user_id = ?1 and mp.key = ?2 and f.deleted_at is not null`,
+  )
+    .bind(userId, key)
+    .first<{ folderId: string }>();
+  if (trashed) {
+    throw new ApiError(
+      "project_unbound",
+      `Project "${key}" is bound to a trashed memory folder. Restore or remove that folder before saving.`,
+    );
+  }
   const root = await ensureMemoryRoot(env, userId);
   for (const name of projectFolderNames(key)) {
     const f = await createSealedFolder(env, userId, root.id, name);
@@ -211,7 +231,58 @@ type ScopeItem = {
   agent: string | null;
   manifest: string;
   bytes: number;
+  alwaysOn: number;
+  sources: string | null;
+  lastUsedAt: number | null;
+  hitCount: number;
+  expiresAt: number | null;
+  alwaysOnPending: number;
 };
+
+/** Parses stored JSON provenance sources safely, returning [] on null or malformed JSON. */
+export function parseStoredSources(
+  raw: string | null | undefined,
+): MemorySource[] {
+  if (!raw) return [];
+  try {
+    const parsed = MemorySourcesSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Bumps `last_used_at` and increments `hit_count` in `memory_meta` for the
+ * given memory item ids (usage-driven L0/L1 cache tracking, Bitter-Lesson #3).
+ */
+export async function touchMemoryUsage(
+  env: Env,
+  userId: string,
+  artifactIds: readonly string[],
+  now = Date.now(),
+  ctx?: Ctx,
+): Promise<void> {
+  if (artifactIds.length === 0) return;
+  const unique = [...new Set(artifactIds)];
+  const run = async () => {
+    const stmts = unique.map((artifactId) =>
+      env.DB.prepare(
+        `insert into memory_meta (artifact_id, user_id, always_on, last_used_at, hit_count)
+         values (?1, ?2, 0, ?3, 1)
+         on conflict (artifact_id) do update
+            set last_used_at = excluded.last_used_at,
+                hit_count = memory_meta.hit_count + 1`,
+      ).bind(artifactId, userId, now),
+    );
+    await env.DB.batch(stmts);
+  };
+  if (ctx) {
+    ctx.waitUntil(run().catch(() => {}));
+  } else {
+    await run();
+  }
+}
 
 // The bytes an item counts toward its scope: title, summary and memory.md.
 const ITEM_BYTES_SQL = `length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
@@ -229,9 +300,19 @@ async function scopeItems(
             coalesce(a.description, '') as summary,
             a.created_at as createdAt, a.updated_at as updatedAt,
             v.agent_name as agent, v.manifest as manifest,
-            ${ITEM_BYTES_SQL} as bytes
+            ${ITEM_BYTES_SQL} as bytes,
+            coalesce(mm.always_on, 0) as alwaysOn,
+            mm.sources as sources,
+            mm.last_used_at as lastUsedAt,
+            coalesce(mm.hit_count, 0) as hitCount,
+            mm.expires_at as expiresAt,
+            exists (
+              select 1 from memory_always_on_proposals p
+               where p.artifact_id = a.id and p.status = 'pending'
+            ) as alwaysOnPending
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
+       left join memory_meta mm on mm.artifact_id = a.id
       where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null
       order by a.created_at, a.id`,
   )
@@ -240,18 +321,39 @@ async function scopeItems(
   return results;
 }
 
+const isLiveItem = (item: Pick<ScopeItem, "expiresAt">, now: number): boolean =>
+  item.expiresAt === null || item.expiresAt > now;
+
 async function memoryItem(
   env: Env,
   userId: string,
   id: string,
-): Promise<{ id: string; folderId: string; version: number } | null> {
+): Promise<{
+  id: string;
+  folderId: string;
+  version: number;
+  alwaysOn: number;
+  sources: string | null;
+  expiresAt: number | null;
+} | null> {
   return await env.DB.prepare(
-    `select a.id as id, a.folder_id as folderId, a.current_version as version
+    `select a.id as id, a.folder_id as folderId, a.current_version as version,
+            coalesce(mm.always_on, 0) as alwaysOn,
+            mm.sources as sources,
+            mm.expires_at as expiresAt
        from artifacts a
+       left join memory_meta mm on mm.artifact_id = a.id
       where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
   )
     .bind(id, userId)
-    .first<{ id: string; folderId: string; version: number }>();
+    .first<{
+      id: string;
+      folderId: string;
+      version: number;
+      alwaysOn: number;
+      sources: string | null;
+      expiresAt: number | null;
+    }>();
 }
 
 async function closeMatches(
@@ -302,29 +404,124 @@ const integrity = (what: string) =>
 
 // ----------------------------------------------------------------- load
 
+/** Hot/recent order for L0 always-on cache items: most recently used, highest hits, then oldest created. */
+const hotOrder = (
+  a: Pick<ScopeItem, "lastUsedAt" | "hitCount" | "createdAt" | "id">,
+  b: Pick<ScopeItem, "lastUsedAt" | "hitCount" | "createdAt" | "id">,
+): number =>
+  (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0) ||
+  b.hitCount - a.hitCount ||
+  a.createdAt - b.createdAt ||
+  a.id.localeCompare(b.id);
+
+export type LoadedAlwaysOnItem = {
+  id: string;
+  title: string;
+  body: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  hitCount: number;
+};
+
+/**
+ * Loads THIS user's active, non-expired always-on global memory items for
+ * per-request `/memory/mcp` instructions (never cached across users).
+ * Orders hot/recent first, keeps items within the 1,500-char L0 budget,
+ * and records L0 hit/usage tracking.
+ */
+export async function loadAlwaysOnForInstructions(
+  env: Env,
+  userId: string,
+  ctx?: Ctx,
+): Promise<LoadedAlwaysOnItem[]> {
+  const root = await sealedRoot(env, userId);
+  if (!root) return [];
+  const now = Date.now();
+  const items = (await scopeItems(env, userId, root.id))
+    .filter((i) => i.alwaysOn === 1 && isLiveItem(i, now))
+    .sort(hotOrder);
+  if (items.length === 0) return [];
+  const bodies = await Promise.all(items.map((i) => readBody(env, i.manifest)));
+  const selected: LoadedAlwaysOnItem[] = [];
+  let chars = 0;
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx] as ScopeItem;
+    const body = bodies[idx] as string;
+    const lineLen = `- ${it.title}: ${body}`.length;
+    const sep = selected.length > 0 ? 1 : 0;
+    if (chars + sep + lineLen > MEMORY_LIMITS.alwaysOnChars) continue;
+    chars += sep + lineLen;
+    selected.push({
+      id: it.id,
+      title: it.title,
+      body,
+      createdAt: it.createdAt,
+      lastUsedAt: it.lastUsedAt,
+      hitCount: it.hitCount,
+    });
+  }
+  if (selected.length > 0) {
+    await touchMemoryUsage(
+      env,
+      userId,
+      selected.map((s) => s.id),
+      now,
+      ctx,
+    );
+  }
+  return selected;
+}
+
 export async function loadMemory(
   env: Env,
   user: Member,
   input: LoadMemoryInput,
+  ctx?: Ctx,
 ): Promise<LoadMemoryOutput> {
   const { project } = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const now = Date.now();
   const root = await sealedRoot(env, user.id);
   const out: LoadMemoryOutput = {
     project: null,
     global: { alwaysOn: [], index: [] },
     lastChanged: iso(0),
   };
+  const usedIds: string[] = [];
   if (root) {
-    const items = await scopeItems(env, user.id, root.id);
-    out.global.index = items
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-      .map((i) => ({
+    const live = (await scopeItems(env, user.id, root.id)).filter((i) =>
+      isLiveItem(i, now),
+    );
+    const alwaysOnItems = live.filter((i) => i.alwaysOn === 1).sort(hotOrder);
+    const indexItems = live
+      .filter((i) => i.alwaysOn !== 1)
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+
+    out.global.alwaysOn = alwaysOnItems.map((i): GlobalAlwaysOnItem => {
+      usedIds.push(i.id);
+      const sources = parseStoredSources(i.sources);
+      return {
+        id: i.id,
+        version: i.version,
+        title: i.title,
+        ...(sources.length > 0 ? { sources } : {}),
+        ...(i.expiresAt !== null ? { expiresAt: iso(i.expiresAt) } : {}),
+        lastUsedAt: iso(now),
+        hitCount: i.hitCount + 1,
+      };
+    });
+    out.global.index = indexItems.map((i): GlobalIndexItem => {
+      const sources = parseStoredSources(i.sources);
+      return {
         id: i.id,
         version: i.version,
         title: i.title,
         summary: i.summary,
         updatedAt: iso(i.updatedAt),
-      }));
+        ...(sources.length > 0 ? { sources } : {}),
+        ...(i.expiresAt !== null ? { expiresAt: iso(i.expiresAt) } : {}),
+        ...(i.alwaysOnPending === 1 ? { alwaysOnPending: true as const } : {}),
+      };
+    });
     const last = await env.DB.prepare(
       `select max(max(a.updated_at, coalesce(a.deleted_at, 0))) as n
          from artifacts a
@@ -338,26 +535,35 @@ export async function loadMemory(
     const pf = await projectFolder(env, user.id, project);
     if (!pf) out.note = `No project memory for ${project} yet.`;
     else {
-      const items = (await scopeItems(env, user.id, pf.folderId)).sort(
-        (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
-      );
+      const items = (await scopeItems(env, user.id, pf.folderId))
+        .filter((i) => isLiveItem(i, now))
+        .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
       const bodies = await Promise.all(
         items.map((i) => readBody(env, i.manifest)),
       );
       out.project = {
         key: project,
         folder: `${root?.name ?? MEMORY_ROOT_NAME} > ${pf.name}`,
-        items: items.map((i, n) => ({
-          id: i.id,
-          version: i.version,
-          title: i.title,
-          summary: i.summary,
-          body: bodies[n] as string,
-          updatedAt: iso(i.updatedAt),
-          agent: i.agent ?? "dashboard",
-        })),
+        items: items.map((i, n) => {
+          usedIds.push(i.id);
+          const sources = parseStoredSources(i.sources);
+          return {
+            id: i.id,
+            version: i.version,
+            title: i.title,
+            summary: i.summary,
+            body: bodies[n] as string,
+            updatedAt: iso(i.updatedAt),
+            agent: i.agent ?? "dashboard",
+            ...(sources.length > 0 ? { sources } : {}),
+            ...(i.expiresAt !== null ? { expiresAt: iso(i.expiresAt) } : {}),
+          };
+        }),
       };
     }
+  }
+  if (usedIds.length > 0) {
+    await touchMemoryUsage(env, user.id, usedIds, now, ctx);
   }
   return out;
 }
@@ -378,15 +584,127 @@ const memFull = (r: {
 const capItems = (items: ScopeItem[]): MemoryCapItem[] =>
   items.map((i) => ({ id: i.id, title: i.title, bytes: i.bytes }));
 
-export async function saveMemory(
+export type SaveMemoryCoreResult = {
+  output: SaveMemoryOutput;
+  alwaysOnConfirmNeeded?: {
+    artifactId: string;
+    version: number;
+    title: string;
+    summary: string;
+    body: string;
+    sources?: MemorySource[];
+  };
+};
+
+async function upsertMemoryMeta(
+  env: Env,
+  args: {
+    artifactId: string;
+    userId: string;
+    alwaysOn: 0 | 1;
+    sources: string | null;
+    expiresAt: number | null;
+    now: number;
+    rejectPending?: boolean;
+  },
+): Promise<void> {
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `insert into memory_meta (artifact_id, user_id, always_on, sources, last_used_at, hit_count, expires_at)
+       values (?1, ?2, ?3, ?4, ?5, 0, ?6)
+       on conflict (artifact_id) do update
+          set always_on = excluded.always_on,
+              sources = excluded.sources,
+              last_used_at = excluded.last_used_at,
+              expires_at = excluded.expires_at`,
+    ).bind(
+      args.artifactId,
+      args.userId,
+      args.alwaysOn,
+      args.sources,
+      args.now,
+      args.expiresAt,
+    ),
+  ];
+  if (args.rejectPending) {
+    stmts.push(
+      env.DB.prepare(
+        `update memory_always_on_proposals
+            set status = 'rejected', decided_at = ?1
+          where artifact_id = ?2 and user_id = ?3 and status = 'pending'`,
+      ).bind(args.now, args.artifactId, args.userId),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+/**
+ * Refuses if an always-on candidate exceeds the 1,500-char L0 block cap
+ * (individually or combined with existing active always-on rules).
+ */
+async function checkAlwaysOnCap(
+  env: Env,
+  existingItems: readonly ScopeItem[],
+  candidateTitle: string,
+  candidateBody: string,
+  replacingId: string | undefined,
+  now: number,
+): Promise<void> {
+  const candidateLen = `- ${candidateTitle}: ${candidateBody}`.length;
+  if (candidateLen > MEMORY_LIMITS.alwaysOnChars) {
+    throw new ApiError(
+      "too_large",
+      `This always-on rule is ${candidateLen} characters; the limit is ${MEMORY_LIMITS.alwaysOnChars}. Shorten it or save it as normal memory.`,
+      { chars: candidateLen, limit: MEMORY_LIMITS.alwaysOnChars },
+    );
+  }
+  const active = existingItems.filter(
+    (i) => i.alwaysOn === 1 && i.id !== replacingId && isLiveItem(i, now),
+  );
+  if (active.length === 0) return;
+  const bodies = await Promise.all(
+    active.map((i) => readBody(env, i.manifest)),
+  );
+  const measured = active.map((i, idx) => ({
+    id: i.id,
+    title: i.title,
+    chars: `- ${i.title}: ${bodies[idx] as string}`.length,
+    lastUsedAt: i.lastUsedAt ?? 0,
+    hitCount: i.hitCount,
+    createdAt: i.createdAt,
+  }));
+  const existingChars = measured.reduce(
+    (sum, m, idx) => sum + m.chars + (idx > 0 ? 1 : 0),
+    0,
+  );
+  const totalChars = existingChars + 1 + candidateLen;
+  if (totalChars <= MEMORY_LIMITS.alwaysOnChars) return;
+  const coldest = [...measured]
+    .sort(
+      (a, b) =>
+        a.lastUsedAt - b.lastUsedAt ||
+        a.hitCount - b.hitCount ||
+        a.createdAt - b.createdAt ||
+        a.id.localeCompare(b.id),
+    )
+    .slice(0, 3)
+    .map(({ id, title, chars }) => ({ id, title, chars }));
+  throw new ApiError(
+    "memory_full",
+    `Always-on memory would be ${totalChars} of ${MEMORY_LIMITS.alwaysOnChars} characters. Demote (alwaysOn: false) or forget one of the coldest always-on rules first.`,
+    { totalChars, limit: MEMORY_LIMITS.alwaysOnChars, coldest },
+  );
+}
+
+export async function saveMemoryCore(
   env: Env,
   user: Member,
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-): Promise<SaveMemoryOutput> {
+): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
-  const { project, id, title, summary, body } = input;
+  const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
   const bytes = utf8(title) + utf8(summary) + utf8(body);
   if (bytes > MEMORY_LIMITS.itemBytes)
     throw new ApiError(
@@ -394,6 +712,7 @@ export async function saveMemory(
       `This item is ${bytes} bytes; the limit is ${MEMORY_LIMITS.itemBytes}. Shorten it or split it.`,
       { bytes, limit: MEMORY_LIMITS.itemBytes },
     );
+  const now = Date.now();
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {
@@ -433,7 +752,25 @@ export async function saveMemory(
         ? (await sealedRoot(env, user.id))?.id
         : (await projectFolder(env, user.id, project))?.folderId;
     if (!it || !folderId || it.folderId !== folderId) throw notFound();
-    caps(await scopeItems(env, user.id, folderId));
+    const existingItems = await scopeItems(env, user.id, folderId);
+    caps(existingItems);
+    // An agent can never silently mutate an active always-on rule's text:
+    // requesting alwaysOn: true OR editing an already-active always-on rule
+    // (unless demoting with alwaysOn: false) requires human tap confirmation.
+    const needsAlwaysOnConfirm =
+      scope === "global" &&
+      (alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1));
+    if (needsAlwaysOnConfirm) {
+      await checkAlwaysOnCap(env, existingItems, title, body, id, now);
+    }
+    const nextSources =
+      sources !== undefined
+        ? sources.length > 0
+          ? JSON.stringify(sources)
+          : null
+        : it.sources;
+    const nextExpiresAt =
+      ttl === undefined ? it.expiresAt : ttl === null ? null : now + ttl * 1000;
     try {
       const r = await publish(
         env,
@@ -443,18 +780,45 @@ export async function saveMemory(
         ctx,
         "version",
       );
+      await upsertMemoryMeta(env, {
+        artifactId: id,
+        userId: user.id,
+        // Stays 0 until confirmed on Ask card (or explicitly demoted).
+        alwaysOn: 0,
+        sources: nextSources,
+        expiresAt: nextExpiresAt,
+        now,
+        rejectPending: alwaysOn === false,
+      });
+      const parsedSources = parseStoredSources(nextSources);
       return {
-        id,
-        version: r.version,
-        scope: project ?? "global",
-        closeMatches: await closeMatches(
-          env,
-          user.id,
-          folderId,
-          title,
-          summary,
+        output: {
           id,
-        ),
+          version: r.version,
+          scope: project ?? "global",
+          closeMatches: await closeMatches(
+            env,
+            user.id,
+            folderId,
+            title,
+            summary,
+            id,
+          ),
+          ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
+          ...(nextExpiresAt !== null ? { expiresAt: iso(nextExpiresAt) } : {}),
+        },
+        ...(needsAlwaysOnConfirm
+          ? {
+              alwaysOnConfirmNeeded: {
+                artifactId: id,
+                version: r.version,
+                title,
+                summary,
+                body,
+                ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
+              },
+            }
+          : {}),
       };
     } catch (e) {
       if (isScopeCap(e) || code(e) === "memory_full")
@@ -480,11 +844,36 @@ export async function saveMemory(
   // A new item: the right to create comes first, then the folder is made on
   // the first save of a scope.
   mayCreate(user);
+  if (alwaysOn === true) {
+    // Check single-item L0 cap BEFORE creating any folder!
+    const lineLen = `- ${title}: ${body}`.length;
+    if (lineLen > MEMORY_LIMITS.alwaysOnChars) {
+      throw new ApiError(
+        "too_large",
+        `This always-on rule is ${lineLen} characters; the limit is ${MEMORY_LIMITS.alwaysOnChars}. Shorten it or save it as normal memory.`,
+        { chars: lineLen, limit: MEMORY_LIMITS.alwaysOnChars },
+      );
+    }
+  }
+  if (project !== undefined && input.requireBoundProject) {
+    const bound = await projectFolder(env, user.id, project);
+    if (!bound) {
+      throw new ApiError(
+        "project_unbound",
+        `Project "${project}" is not bound to a memory folder yet.`,
+      );
+    }
+  }
   const folderId =
     project === undefined
       ? (await ensureMemoryRoot(env, user.id)).id
       : (await ensureProjectFolder(env, user.id, project)).folderId;
-  caps(await scopeItems(env, user.id, folderId));
+  const existingItems = await scopeItems(env, user.id, folderId);
+  caps(existingItems);
+  const needsAlwaysOnConfirm = scope === "global" && alwaysOn === true;
+  if (needsAlwaysOnConfirm) {
+    await checkAlwaysOnCap(env, existingItems, title, body, undefined, now);
+  }
   if (!input.confirmNew) {
     const m = await closeMatches(env, user.id, folderId, title, summary);
     if (m.length)
@@ -504,19 +893,58 @@ export async function saveMemory(
       throw await fullNow(folderId);
     throw e;
   }
+  const storedSources =
+    sources && sources.length > 0 ? JSON.stringify(sources) : null;
+  const expiresAt = typeof ttl === "number" ? now + ttl * 1000 : null;
+  await upsertMemoryMeta(env, {
+    artifactId: made.id,
+    userId: user.id,
+    // Always 0 until the owner confirms on the Ask card.
+    alwaysOn: 0,
+    sources: storedSources,
+    expiresAt,
+    now,
+  });
+  const parsedSources = parseStoredSources(storedSources);
   return {
-    id: made.id,
-    version: made.version,
-    scope: project ?? "global",
-    closeMatches: await closeMatches(
-      env,
-      user.id,
-      folderId,
-      title,
-      summary,
-      made.id,
-    ),
+    output: {
+      id: made.id,
+      version: made.version,
+      scope: project ?? "global",
+      closeMatches: await closeMatches(
+        env,
+        user.id,
+        folderId,
+        title,
+        summary,
+        made.id,
+      ),
+      ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
+      ...(expiresAt !== null ? { expiresAt: iso(expiresAt) } : {}),
+    },
+    ...(needsAlwaysOnConfirm
+      ? {
+          alwaysOnConfirmNeeded: {
+            artifactId: made.id,
+            version: made.version,
+            title,
+            summary,
+            body,
+            ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
+          },
+        }
+      : {}),
   };
+}
+
+export async function saveMemory(
+  env: Env,
+  user: Member,
+  rawInput: SaveMemoryInput,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+): Promise<SaveMemoryOutput> {
+  return (await saveMemoryCore(env, user, rawInput, agent, ctx)).output;
 }
 
 // --------------------------------------------------------------- forget
@@ -536,15 +964,22 @@ export async function forgetMemory(
   const reason = input.reason?.trim();
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
-    ...(reason && {
-      extraStatements: (at: number) => [
-        env.DB.prepare(
-          `insert into memory_forgets (artifact_id, user_id, reason, at)
-           select ?1, ?2, ?3, ?4
-            where exists (select 1 from artifacts where id = ?1 and deleted_at = ?4 and owner_id is ?2)`,
-        ).bind(input.id, user.id, reason, at),
-      ],
-    }),
+    extraStatements: (at: number) => [
+      env.DB.prepare(
+        `update memory_always_on_proposals
+            set status = 'rejected', decided_at = ?1
+          where artifact_id = ?2 and user_id = ?3 and status = 'pending'`,
+      ).bind(at, input.id, user.id),
+      ...(reason
+        ? [
+            env.DB.prepare(
+              `insert into memory_forgets (artifact_id, user_id, reason, at)
+               select ?1, ?2, ?3, ?4
+                where exists (select 1 from artifacts where id = ?1 and deleted_at = ?4 and owner_id is ?2)`,
+            ).bind(input.id, user.id, reason, at),
+          ]
+        : []),
+    ],
   });
   return { id: input.id, deleted: true };
 }

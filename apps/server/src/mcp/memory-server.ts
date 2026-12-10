@@ -1,19 +1,363 @@
-import { McpServer } from "@modelcontextprotocol/server";
+import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import {
+  ForgetMemoryInputSchema,
+  LoadMemoryInputSchema,
+  type Member,
+  MemoryReadInputSchema,
+  MemorySearchInputSchema,
+  QUOTA_MESSAGE,
+  SaveMemoryInputSchema,
+  type TokenScope,
+} from "@oa/shared";
+import { withAccessCache } from "../auth/authz.js";
+import type { Env } from "../env.js";
+import { ApiError, isD1QuotaError, isStorageFailure } from "../http/errors.js";
+import { logError } from "../log.js";
+import type { RequestCaller } from "../page-reads/index.js";
+import { toRuntimeApiError } from "../runtime/do.js";
+import { type AgentAttr, clientVersionOf } from "../services/agent-usage.js";
+import {
+  forgetMemory,
+  loadAlwaysOnForInstructions,
+  loadMemory,
+  memoryRead,
+  memorySearch,
+  saveMemory,
+} from "../services/memory.js";
 import { VERSION } from "../version.gen.js";
-import { memoryInstructions } from "./memory-instructions.js";
+import {
+  type MemoryCredential,
+  verifyMemoryWriteCredential,
+} from "./memory-auth.js";
+import {
+  type AlwaysOnItem,
+  memoryInstructions,
+  selectHotAlwaysOn,
+} from "./memory-instructions.js";
+import { isMemoryEnabled } from "./oauth-api.js";
+import { MEMORY_READONLY_TOOLS, ok } from "./server.js";
+
+export const MEMORY_TOOL_NAMES = [
+  "load_memory",
+  "save_memory",
+  "forget_memory",
+  "memory_search",
+  "memory_read",
+] as const;
+
+export type MemoryMcpContext = {
+  env: Env;
+  user: Member;
+  caller: RequestCaller;
+  agent: AgentAttr | null;
+  credential: MemoryCredential;
+  exec?: Pick<ExecutionContext, "waitUntil">;
+  clientVersion?: boolean;
+  tokenScope?: TokenScope;
+  /** Per-request always-on rules loaded strictly for this user; never cached across users. */
+  alwaysOn?: readonly AlwaysOnItem[];
+};
 
 /**
- * The memory connection's MCP server (#1217): a fresh one per request, with no
- * tools yet. `capabilities: { tools: {} }` makes tools/list answer `[]`
- * instead of "method not found". Nothing loads always-on items yet (there is
- * no store), so the list is empty.
+ * True when a buffered `/memory/mcp` POST body is an `initialize` or
+ * `server/discover` JSON-RPC call (the only requests that return server
+ * instructions, avoiding a D1 always-on read on ordinary `tools/call` calls).
  */
-export function createMemoryServer(): McpServer {
-  return new McpServer(
+export async function wantsMemoryInstructions(req: Request): Promise<boolean> {
+  if (req.method !== "POST") return false;
+  let parsed: unknown;
+  try {
+    parsed = await req.clone().json();
+  } catch {
+    return false;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  return messages.some(
+    (m) =>
+      m &&
+      typeof m === "object" &&
+      ((m as { method?: unknown }).method === "initialize" ||
+        (m as { method?: unknown }).method === "server/discover"),
+  );
+}
+
+/**
+ * Loads per-user always-on L0 rules for `initialize` / `server/discover`
+ * requests on `/memory/mcp`. Never cached at module level or across users.
+ */
+export async function loadPerUserAlwaysOn(
+  env: Env,
+  req: Request,
+  userId: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<AlwaysOnItem[]> {
+  if (!(await wantsMemoryInstructions(req))) return [];
+  return await loadAlwaysOnForInstructions(env, userId, ctx);
+}
+
+function memoryErrorResult(e: unknown): CallToolResult {
+  const api = e instanceof ApiError ? e : toRuntimeApiError(e);
+  if (api) {
+    if (api.code === "quota_exceeded") {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `quota_exceeded: ${QUOTA_MESSAGE}` }],
+      };
+    }
+    const details =
+      api.details &&
+      typeof api.details === "object" &&
+      !Array.isArray(api.details)
+        ? (api.details as Record<string, unknown>)
+        : undefined;
+    return {
+      isError: true,
+      content: [{ type: "text", text: `${api.code}: ${api.message}` }],
+      ...(details ? { structuredContent: details } : {}),
+    };
+  }
+  if (isD1QuotaError(e)) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: `quota_exceeded: ${QUOTA_MESSAGE}` }],
+    };
+  }
+  logError("memory_mcp_tool_error", e);
+  if (isStorageFailure(e)) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "storage_unavailable: Temporarily unavailable. Try again shortly.",
+        },
+      ],
+    };
+  }
+  return {
+    isError: true,
+    content: [{ type: "text", text: "internal: Internal error" }],
+  };
+}
+
+function memoryResult(
+  summary: string,
+  payload: Record<string, unknown>,
+): CallToolResult {
+  const base = ok(summary, payload);
+  // Mirror JSON in text for clients that ignore structuredContent, keeping structuredContent intact.
+  const first = base.content[0];
+  const json = JSON.stringify(payload);
+  return {
+    ...base,
+    content: [
+      {
+        type: "text",
+        text:
+          first?.type === "text" && first.text
+            ? `${first.text}\n${json}`
+            : json,
+      },
+    ],
+  };
+}
+
+/**
+ * The memory connection's MCP server (#1217, #1218, #3895): a fresh server per
+ * request with per-user L0 always-on instructions (never cached across users)
+ * and the 5 shared-memory tools (`load_memory`, `save_memory`, `forget_memory`,
+ * `memory_search`, `memory_read`) gated behind Quonfig `memory.enabled`.
+ */
+export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
+  const hotAlwaysOn = selectHotAlwaysOn(ctx.alwaysOn ?? []);
+  const instructions = memoryInstructions({ alwaysOn: hotAlwaysOn });
+  const server = new McpServer(
     { name: "open-artifacts-memory", version: VERSION },
     {
-      instructions: memoryInstructions({ alwaysOn: [] }),
-      capabilities: { tools: {} },
+      instructions,
+      capabilities: { tools: { listChanged: false } },
     },
   );
+
+  const agentNow = (): AgentAttr | null => {
+    if (!ctx.agent || !ctx.clientVersion) return ctx.agent;
+    return {
+      ...ctx.agent,
+      version: clientVersionOf(server.server.getClientVersion()?.version),
+    };
+  };
+
+  const runTool = async (
+    toolName: string,
+    fn: () => Promise<CallToolResult>,
+  ): Promise<CallToolResult> => {
+    try {
+      if (ctx.tokenScope === "read" && !MEMORY_READONLY_TOOLS.has(toolName)) {
+        throw new ApiError(
+          "insufficient_scope",
+          "This API key is read-only and does not allow this tool",
+        );
+      }
+      if (!(await isMemoryEnabled(ctx.env, ctx.exec, ctx.user))) {
+        throw new ApiError(
+          "not_found",
+          "Shared memory is not enabled on this instance.",
+        );
+      }
+      return await withAccessCache(fn);
+    } catch (e) {
+      return memoryErrorResult(e);
+    }
+  };
+
+  server.registerTool(
+    "load_memory",
+    {
+      description:
+        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory when `project` is passed.",
+      inputSchema: LoadMemoryInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) =>
+      runTool("load_memory", async () => {
+        const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec);
+        const projCount = res.project?.items.length ?? 0;
+        const summary = res.project
+          ? `Loaded ${res.global.alwaysOn.length} always-on, ${res.global.index.length} global index, and ${projCount} project memory item(s) for ${res.project.key}.`
+          : `Loaded ${res.global.alwaysOn.length} always-on and ${res.global.index.length} global index memory item(s).${res.note ? ` ${res.note}` : ""}`;
+        return memoryResult(summary, res as unknown as Record<string, unknown>);
+      }),
+  );
+
+  server.registerTool(
+    "save_memory",
+    {
+      description:
+        "Save or update a private markdown memory item in global or project scope. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
+      inputSchema: SaveMemoryInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (input) =>
+      runTool("save_memory", async () => {
+        // #3895: verify the caller's grant/token and canConnect are still live
+        // BEFORE any side effect (creating Memory root, memory_projects row, or page).
+        const liveUser = await verifyMemoryWriteCredential(
+          ctx.env,
+          ctx.user.id,
+          ctx.credential,
+        );
+        const res = await saveMemory(
+          ctx.env,
+          liveUser,
+          input,
+          agentNow(),
+          ctx.exec,
+          { caller: ctx.caller },
+        );
+        const summary = res.alwaysOnProposal
+          ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`
+          : `Saved memory ${res.id} v${res.version} (${res.scope}).`;
+        return memoryResult(summary, res as unknown as Record<string, unknown>);
+      }),
+  );
+
+  server.registerTool(
+    "forget_memory",
+    {
+      description:
+        "Move a memory item to Trash (restorable for 30 days). Requires `expectedVersion` to prevent deleting an item updated elsewhere.",
+      inputSchema: ForgetMemoryInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (input) =>
+      runTool("forget_memory", async () => {
+        // #3895: verify the caller's grant/token and canConnect are still live
+        // BEFORE any side effect.
+        const liveUser = await verifyMemoryWriteCredential(
+          ctx.env,
+          ctx.user.id,
+          ctx.credential,
+        );
+        const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec);
+        return memoryResult(
+          `Forgot memory ${res.id}.`,
+          res as unknown as Record<string, unknown>,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "memory_search",
+    {
+      description:
+        "Closed-loop L2 FTS5 search over your owner's memory pages plus readable immutable records (Decisions / answered asks, comment threads, and page history). Returns ranked snippets and exact pointers to pass to `memory_read`.",
+      inputSchema: MemorySearchInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) =>
+      runTool("memory_search", async () => {
+        const res = await memorySearch(ctx.env, ctx.caller, input);
+        return memoryResult(
+          `Found ${res.hits.length} result(s) for "${res.query}".`,
+          res as unknown as Record<string, unknown>,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "memory_read",
+    {
+      description:
+        "Read verbatim content of a memory page or referenced L2 artifact version, comment thread, or decision, strictly enforcing your owner's access controls.",
+      inputSchema: MemoryReadInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input) =>
+      runTool("memory_read", async () => {
+        const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec);
+        const summary =
+          res.kind === "memory"
+            ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+            : res.kind === "artifact"
+              ? `Read artifact ${res.id} v${res.version} (lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`
+              : `Read ${res.kind} thread ${res.threadId} on ${res.artifactId} (${res.comments.length} comment(s)).`;
+        return memoryResult(summary, res as unknown as Record<string, unknown>);
+      }),
+  );
+
+  // #3997: omit write tools from tools/list for read-only PATs.
+  if (ctx.tokenScope === "read") {
+    const registered = (
+      server as unknown as {
+        _registeredTools: Record<string, { disable: () => void }>;
+      }
+    )._registeredTools;
+    for (const [name, tool] of Object.entries(registered)) {
+      if (!MEMORY_READONLY_TOOLS.has(name)) tool.disable();
+    }
+  }
+
+  return server;
 }

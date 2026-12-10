@@ -402,14 +402,20 @@ describe("the memory connection (#1217): tokens do not cross (memory.enabled=tru
 });
 
 describe("the memory connection (#1217): the server", () => {
-  it("is open-artifacts-memory, with the preamble, and lists no tools", async () => {
+  it("is open-artifacts-memory, with the preamble, and lists the 5 memory tools", async () => {
     const { accessToken } = await memoryToken(`mem-srv-${tag}@x.com`);
     const c = await connect(accessToken, { url: MEMORY_URL, env: memEnv() });
     expect(c.getServerVersion()?.name).toBe("open-artifacts-memory");
     expect(c.getInstructions()).toMatch(
       /^This is your owner's memory connection/,
     );
-    expect((await c.listTools()).tools).toEqual([]);
+    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      "forget_memory",
+      "load_memory",
+      "memory_read",
+      "memory_search",
+      "save_memory",
+    ]);
     await close(c);
     const main = await oauthToken(`mem-srv-main-${tag}@x.com`);
     const m = await connect(main.accessToken, { env: memEnv() });

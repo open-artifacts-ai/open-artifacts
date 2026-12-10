@@ -42,6 +42,8 @@ import {
 import { codexCall, codexHello, TURN_META } from "./codex.ts";
 import {
   LINK_MS,
+  type McpEndpointPath,
+  mcpEndpointUrl,
   mcpUrl,
   PROOF_MS,
   PROOFS_MAX,
@@ -990,6 +992,8 @@ export async function resolveArtifactsLinkSession(
 export type ArtifactsProxyDeps = {
   /** The Open Artifacts instance origin (https, or http on loopback). */
   instance: string;
+  /** Target MCP endpoint path (default: `/mcp`; `/memory/mcp` for shared memory #1218). */
+  endpoint?: McpEndpointPath;
   instanceName?: string;
   /** Token store (shared machine credential + single-flight refresh). */
   tokens: SingleFlightTokenStore;
@@ -1064,9 +1068,14 @@ export class ArtifactsMcpProxy {
   private readonly proofs = new Map<string, string>();
 
   constructor(private readonly deps: ArtifactsProxyDeps) {
-    this.url = mcpUrl(deps.instance);
+    const endpoint = deps.endpoint ?? "/mcp";
+    this.url = mcpEndpointUrl(deps.instance, endpoint);
     this.fetchFn = deps.fetch ?? fetch;
-    this.clientName = deps.clientName ?? "oa-bus-artifacts-proxy";
+    this.clientName =
+      deps.clientName ??
+      (endpoint === "/memory/mcp"
+        ? "oa-bus-memory-proxy"
+        : "oa-bus-artifacts-proxy");
   }
 
   async hello(signal?: AbortSignal): Promise<{ instructions?: string }> {
@@ -1316,7 +1325,7 @@ export class ArtifactsMcpProxy {
       (res.status >= 300 && res.status < 400)
     ) {
       throw new Error(
-        "Open Artifacts answered with a redirect, but /mcp never redirects. Check your oa-bus instance URL.",
+        `Open Artifacts answered with a redirect, but ${this.url.pathname} never redirects. Check your oa-bus instance URL.`,
       );
     }
     return res;
@@ -1346,5 +1355,42 @@ export class ArtifactsMcpProxy {
       throw new McpError(e.code ?? -32603, e.message ?? "error", e.data);
     }
     return msg.result;
+  }
+}
+
+/**
+ * Probes whether an Open Artifacts instance exposes `/memory/mcp`
+ * (Quonfig `memory.enabled` is on). Checks RFC 9728 protected-resource metadata
+ * at `/.well-known/oauth-protected-resource/memory/mcp` with `redirect: "manual"`
+ * and fails closed (`false`) on 404, non-200, redirect, timeout, or bad JSON
+ * so installs without `memory.enabled` have zero regressions (#1218).
+ */
+export async function probeMemoryEndpoint(
+  instance: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = 2000,
+): Promise<boolean> {
+  let memoryUrl: URL;
+  try {
+    memoryUrl = mcpEndpointUrl(instance, "/memory/mcp");
+  } catch {
+    return false;
+  }
+  const metaUrl = new URL(
+    "/.well-known/oauth-protected-resource/memory/mcp",
+    memoryUrl.origin,
+  );
+  try {
+    const res = await fetchFn(metaUrl, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { resource?: unknown };
+    return body?.resource === memoryUrl.href;
+  } catch {
+    return false;
   }
 }

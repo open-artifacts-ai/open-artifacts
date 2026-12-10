@@ -247,14 +247,28 @@ export {
   ensureMemoryRoot,
   ensureProjectFolder,
   forgetMemory,
+  type LoadedAlwaysOnItem,
+  loadAlwaysOnForInstructions,
   loadMemory,
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
+  parseStoredSources,
   projectFolder,
   projectFolderNames,
   SAVE_MESSAGE,
+  type SaveMemoryCoreResult,
   saveMemory,
+  saveMemoryCore,
+  touchMemoryUsage,
 } from "./memory.js";
+export {
+  confirmMemoryAlwaysOnProposal,
+  findMemoryAlwaysOnProposalByCard,
+  type MemoryAlwaysOnProposalRow,
+  recordMemoryAlwaysOnProposal,
+  rejectMemoryAlwaysOnProposal,
+} from "./memory-always-on.js";
+export { memoryRead, memorySearch } from "./memory-l2.js";
 export {
   isScopeCap,
   scopeCapStatements,
