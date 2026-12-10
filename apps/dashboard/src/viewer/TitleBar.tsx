@@ -57,6 +57,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
+import { clearFresh } from "./doc/fresh";
 import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -107,8 +108,6 @@ export const BAR_STAGES = 3;
 const shortfall = (el: HTMLElement) => {
   const over = el.scrollWidth - el.clientWidth;
   const h1 = el.querySelector("h1");
-  // #2756: a doc's title is in the doc; this h1 takes no room to be cut.
-  if (h1?.hasAttribute("data-in-doc")) return Math.max(0, over);
   const text = (h1?.querySelector("button") ?? h1) as HTMLElement | null;
   const node = text?.firstChild;
   let cut = 0;
@@ -184,14 +183,33 @@ export function useBarStage(
 const H1 =
   "min-w-0 truncate text-[length:var(--oa-text-xl)] leading-tight font-semibold";
 
-function EditableTitle({ artifact }: { artifact: ArtifactSummary }) {
+function EditableTitle({
+  artifact,
+  fresh = false,
+  onFreshEnter,
+}: {
+  artifact: ArtifactSummary;
+  fresh?: boolean;
+  onFreshEnter?: () => void;
+}) {
   const patch = usePatchArtifact(artifact.id);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(fresh);
+  const [draft, setDraft] = useState(fresh ? artifact.title : "");
   const done = useRef(false);
+  const dirty = useRef(false);
+  const openedTitle = useRef(fresh ? artifact.title : "");
+  const fromFresh = useRef(fresh);
   const button = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   // Enter/Escape return focus to the title; a blur elsewhere keeps it there.
   const refocus = useRef(false);
+  // A fresh doc opens with its TitleBar title focused and selected, ready to type over.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount only for a fresh doc.
+  useEffect(() => {
+    if (!fresh) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
   useEffect(() => {
     if (!editing && refocus.current) {
       refocus.current = false;
@@ -202,20 +220,36 @@ function EditableTitle({ artifact }: { artifact: ArtifactSummary }) {
   const finish = (save: boolean, keyboard = false) => {
     if (done.current) return;
     done.current = true;
-    refocus.current = keyboard;
+    const wasDirty = dirty.current;
+    dirty.current = false;
+    const wasFresh = fromFresh.current;
+    fromFresh.current = false;
+    if (wasFresh) clearFresh(artifact.id);
+    const moveToBody = wasFresh && keyboard && save && Boolean(onFreshEnter);
+    refocus.current = keyboard && !moveToBody;
     setEditing(false);
+    const opened = openedTitle.current.trim().slice(0, TITLE_MAX);
     const title = draft.trim().slice(0, TITLE_MAX);
-    if (!save || !title || title === artifact.title) return;
-    patch.mutate(
-      { title },
-      {
-        onError: (e) =>
-          toast({
-            title: e instanceof ApiClientError ? e.message : "Couldn't rename",
-            tone: "danger",
-          }),
-      },
-    );
+    if (
+      save &&
+      wasDirty &&
+      title &&
+      title !== opened &&
+      title !== artifact.title
+    ) {
+      patch.mutate(
+        { title },
+        {
+          onError: (e) =>
+            toast({
+              title:
+                e instanceof ApiClientError ? e.message : "Couldn't rename",
+              tone: "danger",
+            }),
+        },
+      );
+    }
+    if (moveToBody) onFreshEnter?.();
   };
 
   if (!editing)
@@ -228,6 +262,8 @@ function EditableTitle({ artifact }: { artifact: ArtifactSummary }) {
           title="Rename"
           onClick={() => {
             done.current = false;
+            dirty.current = false;
+            openedTitle.current = artifact.title;
             setDraft(artifact.title);
             setEditing(true);
           }}
@@ -239,16 +275,26 @@ function EditableTitle({ artifact }: { artifact: ArtifactSummary }) {
   return (
     <h1 className={H1}>
       <Input
+        ref={inputRef}
         className="oa-vt-input h-8 w-[min(480px,60vw)] text-[length:var(--oa-text-lg)]"
         aria-label="Title"
         value={draft}
         maxLength={TITLE_MAX}
         autoFocus
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          dirty.current = true;
+          setDraft(e.target.value);
+        }}
         onBlur={() => finish(true)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") finish(true, true);
-          else if (e.key === "Escape") finish(false, true);
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            finish(true, true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            finish(false, true);
+          }
         }}
       />
     </h1>
@@ -286,7 +332,9 @@ export function TitleBar({
   live,
   newer = false,
   gone = false,
-  titleInDoc = false,
+  titleReadOnly = false,
+  freshTitle = false,
+  onFreshTitleEnter,
   comments,
   asks,
   org = "",
@@ -342,8 +390,12 @@ export function TitleBar({
   newer?: boolean;
   /** Deleted or no access: Full screen, Versions and Share are disabled. */
   gone?: boolean;
-  /** #2756: the doc editor shows the title itself, so the bar does not repeat it. */
-  titleInDoc?: boolean;
+  /** Suppress inline title renaming (e.g. when a doc room reports View only). */
+  titleReadOnly?: boolean;
+  /** Fresh doc created via New doc: open inline title rename focused & selected. */
+  freshTitle?: boolean;
+  /** Called on Enter after renaming a fresh doc, to move focus to the doc body. */
+  onFreshTitleEnter?: () => void;
 }) {
   const narrow = useNarrow();
   const phone = usePhone();
@@ -407,7 +459,7 @@ export function TitleBar({
   const can = useCan(artifact);
   const canShare = authed && !outsider && (can.share || can.setVisibility);
   const canDelete = authed && can.delete;
-  const canEdit = authed && can.edit;
+  const canEdit = authed && can.edit && !titleReadOnly;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;
@@ -679,14 +731,12 @@ export function TitleBar({
           />
         )}
         {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
-        {titleInDoc ? (
-          // #2756: the doc shows (and edits) its title in the page; the bar
-          // keeps the h1 for screen readers and the page's name.
-          <h1 className="sr-only" data-in-doc="">
-            {artifact.title}
-          </h1>
-        ) : canEdit ? (
-          <EditableTitle artifact={artifact} />
+        {canEdit ? (
+          <EditableTitle
+            artifact={artifact}
+            fresh={freshTitle}
+            onFreshEnter={onFreshTitleEnter}
+          />
         ) : opensSheet ? (
           <h1 className={H1}>
             <button

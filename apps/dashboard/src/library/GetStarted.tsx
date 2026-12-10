@@ -13,7 +13,12 @@ import {
   useTokens,
 } from "../api/queries";
 import { useMe } from "../auth/useMe";
-import { AgentSetupBody } from "../settings/AgentSetupCard";
+import { setupPrompt } from "../settings/AgentSetupCard";
+import {
+  CopyBox,
+  FIRST_CHAT_PROMPT,
+  VisualAppPicker,
+} from "../settings/VisualOnboarding";
 import { AppLink } from "./AppLink";
 import { Step, Waiting } from "./steps";
 
@@ -175,10 +180,18 @@ export function GetStarted({
       <ol className="m-0 list-none p-0">
         <Step n={no(0)} state={st(0)} title="Connect your agent">
           {connected ? (
-            <p className="m-0">Agent connected</p>
+            <p className="m-0">
+              {bus
+                ? "Agent connected"
+                : "Connected via Claude (web / mobile) or ChatGPT."}
+            </p>
           ) : (
             <>
-              <AgentSetupBody intro="Paste this into Claude Code, Cursor or any AI agent. It logs in through your browser." />
+              <VisualAppPicker
+                setupLine={setupPrompt()}
+                mcpUrl={me.instance.mcpUrl}
+                defaultExpandedVisual
+              />
               <Waiting>Waiting for your agent…</Waiting>
             </>
           )}
@@ -200,10 +213,25 @@ export function GetStarted({
             <p className="m-0">
               Published: {o?.firstArtifact?.title ?? "your first artifact"}
             </p>
+          ) : connected && !bus ? (
+            <>
+              <p className="m-0">
+                Web and mobile chats do not publish automatically when you
+                connect. Paste this into any chat to publish your first page:
+              </p>
+              <CopyBox
+                value={FIRST_CHAT_PROMPT}
+                fieldLabel="First chat prompt"
+                buttonText="Copy prompt"
+                buttonLabel="Copy first prompt"
+              />
+              <Waiting>Waiting for the first artifact…</Waiting>
+            </>
           ) : (
             <>
               <p className="m-0">
-                Ask your agent: "Publish a page about what you're working on."
+                Your agent publishes a private starter page automatically during
+                setup.
               </p>
               {connected && <Waiting>Waiting for the first artifact…</Waiting>}
             </>

@@ -772,26 +772,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: var(--oa-text);
   min-height: 50vh;
 }
-.oa-doc-title {
-  display: block;
-  width: 100%;
-  margin: 0 0 14px;
-  padding: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  font: inherit;
-  font-size: 32px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-  color: var(--oa-text);
-  text-overflow: ellipsis;
-}
-.oa-doc-title::placeholder {
-  color: var(--oa-text-2);
-  opacity: 1;
-}
 .oa-doc-prose p.oa-doc-empty::before {
   content: attr(data-placeholder);
   float: left;
@@ -1228,8 +1208,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-doc-page {
     padding: 28px 16px 64px;
   }
-  .oa-doc-prose h1,
-  .oa-doc-title {
+  .oa-doc-prose h1 {
     font-size: 26px;
   }
   .oa-doc-prose h2 {
@@ -1405,13 +1384,24 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
 }
 
-.oa-print-hint {
+.oa-print-hint,
+.oa-doc-print-title {
   display: none;
 }
 
 @media print {
   .oa-print-hint {
     display: block;
+  }
+  .oa-doc-print-title {
+    display: block;
+    margin: 0 0 14px;
+    font-size: 32px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    color: var(--oa-text);
+    text-wrap: balance;
   }
   .oa-viewer,
   .oa-viewer *,
@@ -2899,7 +2889,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   .oa-chip-date-input {
     height: 36px;
-    font-size: 13px;
   }
 }
 
@@ -3333,6 +3322,30 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   flex: 1;
   min-height: 0;
   height: 100%;
+}
+
+/* Keep unlayered viewer inputs and the CodeMirror source editor >= 16px on
+   touch / phone viewports so iOS Safari does not auto-zoom on focus. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-sug-reply-in,
+  .oa-ask-input,
+  .oa-chip-date-input {
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+  .oa-sug-reply-in {
+    padding: 6px 8px;
+  }
+  .oa-ask-input {
+    padding: 6px 10px;
+  }
+  .oa-chip-date-input {
+    padding: 6px 8px;
+  }
+  .oa-src-cm-host {
+    --oa-src-editor-font-size: max(16px, 1rem);
+  }
 }
 .oa-src-prev-pane {
   min-width: 0;

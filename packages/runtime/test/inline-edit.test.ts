@@ -1084,4 +1084,277 @@ describe("iframe inline-edit bridge protocol & paste sanitization (#4143 Slice 2
     expect(col0.textContent).toBe("Alpha");
     expect(col1.textContent).toBe("Gamma");
   });
+
+  it("injects mobile/coarse-pointer >=16px guard for sub-16px contenteditable leaves without shrinking headings", async () => {
+    const replacedCss: string[] = [];
+    const origReplaceSync =
+      typeof CSSStyleSheet !== "undefined"
+        ? CSSStyleSheet.prototype.replaceSync
+        : undefined;
+    const replaceSpy = origReplaceSync
+      ? vi
+          .spyOn(CSSStyleSheet.prototype, "replaceSync")
+          .mockImplementation(function (this: CSSStyleSheet, text: string) {
+            replacedCss.push(text);
+            return origReplaceSync.call(this, text);
+          })
+      : null;
+
+    try {
+      document.body.innerHTML = `
+        <style>
+          body { font-size: 14px; }
+          h1 { font-size: 28px; }
+          p.body-copy { font-size: 14px; }
+          p.base-copy { font-size: 16px; }
+        </style>
+        <main>
+          <h1>Executive Summary</h1>
+          <p class="body-copy">Compact paragraph that would auto-zoom on iOS Safari.</p>
+          <p class="base-copy">Already 16px paragraph.</p>
+          <span style="font-size: 12px">Tiny badge label</span>
+        </main>
+      `;
+      await bootRuntime("html");
+      await sendShell({ type: "inlineEdit.mode", active: true });
+
+      const h1 = document.querySelector("h1") as HTMLElement;
+      const smallP = document.querySelector("p.body-copy") as HTMLElement;
+      const baseP = document.querySelector("p.base-copy") as HTMLElement;
+      const tinySpan = document.querySelector("span") as HTMLElement;
+
+      const fallbackCss =
+        document.querySelector("style[data-oa-inline-edit-style]")
+          ?.textContent ?? "";
+      const injectedCss = [...replacedCss, fallbackCss].join("\n");
+
+      expect(injectedCss).toContain(
+        "@media (pointer: coarse), (hover: none), (max-width: 767px)",
+      );
+      expect(injectedCss).toMatch(
+        /\[data-oa-inline-leaf\]\[data-oa-inline-min-font\]\[contenteditable\]:not\(\[contenteditable="false"\]\)\s*\{\s*font-size:\s*max\(16px,\s*1em\)\s*!important/,
+      );
+
+      const guardSelector =
+        '[data-oa-inline-leaf][data-oa-inline-min-font][contenteditable]:not([contenteditable="false"])';
+      expect(smallP.matches(guardSelector)).toBe(true);
+      expect(tinySpan.matches(guardSelector)).toBe(true);
+      // Larger headings and >=16px paragraphs must NOT be forced/shrunk.
+      expect(h1.matches(guardSelector)).toBe(false);
+      expect(h1.hasAttribute("data-oa-inline-min-font")).toBe(false);
+      expect(baseP.matches(guardSelector)).toBe(false);
+      expect(baseP.hasAttribute("data-oa-inline-min-font")).toBe(false);
+
+      // Dynamic font-size changes on resize re-sync the guard attribute cleanly.
+      baseP.style.fontSize = "13px";
+      window.dispatchEvent(new Event("resize"));
+      expect(baseP.matches(guardSelector)).toBe(true);
+      baseP.style.fontSize = "20px";
+      window.dispatchEvent(new Event("resize"));
+      expect(baseP.matches(guardSelector)).toBe(false);
+
+      // Exiting inline-edit mode removes both the guard attribute and injected stylesheet.
+      await sendShell({ type: "inlineEdit.mode", active: false });
+      expect(document.querySelector("[data-oa-inline-min-font]")).toBeNull();
+      expect(
+        document.querySelector("style[data-oa-inline-edit-style]"),
+      ).toBeNull();
+      const remainingInlineEditRules = Array.from(
+        document.adoptedStyleSheets ?? [],
+      ).some((sheet) =>
+        Array.from(sheet.cssRules ?? []).some((r) =>
+          r.cssText.includes("data-oa-inline-leaf"),
+        ),
+      );
+      expect(remainingInlineEditRules).toBe(false);
+    } finally {
+      replaceSpy?.mockRestore();
+    }
+  });
+
+  it("measures computed fontSize after setting contenteditable so edit-mode-only 12px is floored and edit-mode-only 28px headings are never shrunk", async () => {
+    const origInnerWidth = window.innerWidth;
+    const matchMediaSpy = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    Object.defineProperty(window, "innerWidth", {
+      value: 390,
+      configurable: true,
+    });
+
+    try {
+      document.body.innerHTML = `
+        <style>
+          p.edit-small { font-size: 18px; }
+          p.edit-small[contenteditable="true"],
+          p.edit-small[contenteditable="plaintext-only"] { font-size: 12px; }
+          h1.edit-heading { font-size: 14px; }
+          h1.edit-heading[contenteditable="true"],
+          h1.edit-heading[contenteditable="plaintext-only"] { font-size: 28px; }
+        </style>
+        <main>
+          <h1 class="edit-heading">Edit Mode Heading</h1>
+          <p class="edit-small">Shrinks to 12px only while editable.</p>
+        </main>
+      `;
+      await bootRuntime("html");
+      await sendShell({ type: "inlineEdit.mode", active: true });
+
+      const h1 = document.querySelector("h1.edit-heading") as HTMLElement;
+      const smallP = document.querySelector("p.edit-small") as HTMLElement;
+
+      // Edit-mode-only 12px leaf MUST be caught after contenteditable is set and floored to 16px!
+      expect(smallP.hasAttribute("data-oa-inline-min-font")).toBe(true);
+      expect(smallP.style.getPropertyValue("font-size")).toBe("16px");
+      expect(smallP.style.getPropertyPriority("font-size")).toBe("important");
+      expect(window.getComputedStyle(smallP).fontSize).toBe("16px");
+
+      // Edit-mode-only 28px heading (even though 14px before edit mode) MUST NOT be guarded or shrunk!
+      expect(h1.hasAttribute("data-oa-inline-min-font")).toBe(false);
+      expect(h1.style.getPropertyValue("font-size")).toBe("");
+      expect(window.getComputedStyle(h1).fontSize).toBe("28px");
+
+      // Exiting edit mode cleanly restores inline styles and removes the style attribute if absent before.
+      await sendShell({ type: "inlineEdit.mode", active: false });
+      expect(smallP.hasAttribute("data-oa-inline-min-font")).toBe(false);
+      expect(smallP.style.getPropertyValue("font-size")).toBe("");
+      expect(smallP.hasAttribute("style")).toBe(false);
+      expect(window.getComputedStyle(smallP).fontSize).toBe("18px");
+      expect(window.getComputedStyle(h1).fontSize).toBe("14px");
+    } finally {
+      matchMediaSpy.mockRestore();
+      Object.defineProperty(window, "innerWidth", {
+        value: origInnerWidth,
+        configurable: true,
+      });
+    }
+  });
+
+  it("beats inline font-size:13px!important on coarse/mobile viewports without touching desktop or >=16px elements, re-evaluates on resize, and restores on exit", async () => {
+    const origInnerWidth = window.innerWidth;
+    let mobileOrCoarse = false;
+    const matchMediaSpy = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query: string) => ({
+        matches: mobileOrCoarse,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    const setViewport = (width: number, coarseOrMobile: boolean) => {
+      mobileOrCoarse = coarseOrMobile;
+      Object.defineProperty(window, "innerWidth", {
+        value: width,
+        configurable: true,
+      });
+    };
+
+    try {
+      setViewport(1280, false);
+      document.body.innerHTML = `
+        <style>
+          p#css-small { font-size: 13px; }
+        </style>
+        <main>
+          <span id="inline-important" style="font-size: 13px !important">Tiny inline important</span>
+          <span id="inline-large" style="font-size: 22px !important">Large inline important</span>
+          <p id="css-small" style="color: rgb(10, 20, 30)">Small styled paragraph</p>
+        </main>
+      `;
+      await bootRuntime("html");
+      await sendShell({ type: "inlineEdit.mode", active: true });
+
+      const inlineImportant = document.getElementById(
+        "inline-important",
+      ) as HTMLElement;
+      const inlineLarge = document.getElementById(
+        "inline-large",
+      ) as HTMLElement;
+      const cssSmall = document.getElementById("css-small") as HTMLElement;
+
+      // Desktop (1280px, fine pointer): inline styles MUST stay untouched!
+      expect(inlineImportant.style.getPropertyValue("font-size")).toBe("13px");
+      expect(inlineImportant.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineImportant).fontSize).toBe("13px");
+      expect(cssSmall.style.getPropertyValue("font-size")).toBe("");
+      expect(inlineLarge.style.getPropertyValue("font-size")).toBe("22px");
+      expect(inlineLarge.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(inlineLarge.hasAttribute("data-oa-inline-min-font")).toBe(false);
+
+      // Resize to mobile (390px): inline 16px !important beats inline 13px !important without shrinking 22px!
+      setViewport(390, true);
+      window.dispatchEvent(new Event("resize"));
+      expect(inlineImportant.style.getPropertyValue("font-size")).toBe("16px");
+      expect(inlineImportant.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineImportant).fontSize).toBe("16px");
+      expect(cssSmall.style.getPropertyValue("font-size")).toBe("16px");
+      expect(cssSmall.style.getPropertyPriority("font-size")).toBe("important");
+      expect(cssSmall.style.color).toBe("rgb(10, 20, 30)");
+      expect(inlineLarge.style.getPropertyValue("font-size")).toBe("22px");
+      expect(inlineLarge.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineLarge).fontSize).toBe("22px");
+
+      // Resize back to desktop (1280px): prior inline value & priority are cleanly restored!
+      setViewport(1280, false);
+      window.dispatchEvent(new Event("resize"));
+      expect(inlineImportant.style.getPropertyValue("font-size")).toBe("13px");
+      expect(inlineImportant.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineImportant).fontSize).toBe("13px");
+      expect(cssSmall.style.getPropertyValue("font-size")).toBe("");
+      expect(cssSmall.style.color).toBe("rgb(10, 20, 30)");
+
+      // Coarse pointer at tablet width (1024px): also applies the 16px !important floor.
+      setViewport(1024, true);
+      window.dispatchEvent(new Event("resize"));
+      expect(inlineImportant.style.getPropertyValue("font-size")).toBe("16px");
+      expect(inlineImportant.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineImportant).fontSize).toBe("16px");
+
+      // Exit inline-edit mode while guarded -> restores original inline font-size value & priority!
+      await sendShell({ type: "inlineEdit.mode", active: false });
+      expect(inlineImportant.style.getPropertyValue("font-size")).toBe("13px");
+      expect(inlineImportant.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(window.getComputedStyle(inlineImportant).fontSize).toBe("13px");
+      expect(cssSmall.style.getPropertyValue("font-size")).toBe("");
+      expect(cssSmall.style.color).toBe("rgb(10, 20, 30)");
+      expect(inlineLarge.style.getPropertyValue("font-size")).toBe("22px");
+      expect(inlineLarge.style.getPropertyPriority("font-size")).toBe(
+        "important",
+      );
+      expect(document.querySelector("[data-oa-inline-min-font]")).toBeNull();
+    } finally {
+      matchMediaSpy.mockRestore();
+      Object.defineProperty(window, "innerWidth", {
+        value: origInnerWidth,
+        configurable: true,
+      });
+    }
+  });
 });

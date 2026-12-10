@@ -119,12 +119,13 @@ for (const width of [1280, 390]) {
   });
 }
 
-// #3832 review: TUC renders the empty Send tile at full opacity (disabled, not
-// dimmed) and the field at the mock's 13.5px type with a 20.925px line
-// (13.5px x body line-height 1.55).
+// #3832 review + #3438/#3448: TUC renders the empty Send tile at full opacity
+// (disabled, not dimmed). On desktop (1280px), the field keeps the mock's
+// 13.5px type with a 20.925px line (13.5px x body line-height 1.55); on phone
+// (390px), it floors at 16px (24.8px line) so iOS Safari never auto-zooms.
 for (const scheme of ["light", "dark"] as const) {
   for (const width of [1280, 390]) {
-    test(`chat bar at ${width}px, ${scheme}: empty Send is disabled at full opacity, field type matches the mock`, async ({
+    test(`chat bar at ${width}px, ${scheme}: empty Send is disabled at full opacity, field type matches viewport rules`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
@@ -151,7 +152,11 @@ for (const scheme of ["light", "dark"] as const) {
         const s = getComputedStyle(el);
         return { size: s.fontSize, line: s.lineHeight };
       });
-      expect(type).toEqual({ size: "13.5px", line: "20.925px" });
+      expect(type).toEqual(
+        width === 390
+          ? { size: "16px", line: "24.8px" }
+          : { size: "13.5px", line: "20.925px" },
+      );
     });
   }
 }
