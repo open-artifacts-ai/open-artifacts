@@ -26,23 +26,20 @@ import {
   type ConfigFile,
   correctedDeliveredText,
   type DaemonFrame,
-  daemonStatus,
   excerptOf,
   fitName,
   type Hello,
   type HelloResult,
   habitsOff,
   isNamedPipePath,
-  isValidPid,
   isWellFormed,
   lateDeliveredText,
+  probeLivePipe,
   receiptText,
   replyGoneText,
   serveDaemon,
   stripTerminalControls,
   unconfirmedText,
-  winCurrentUserSid,
-  winProcessOwnerSid,
 } from "@oa/bus-ipc";
 import {
   AGY_STARTING_LABEL,
@@ -4297,19 +4294,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     ...(deps.socketPath ? {} : { pipeHome: home() }),
     ...(process.platform === "win32" && !deps.socketPath
       ? {
-          probe: async (pipePath: string) => {
-            try {
-              const st = await daemonStatus({
-                path: pipePath,
-                timeoutMs: 1000,
-              });
-              if (!isValidPid(st.pid) || st.pid === process.pid) return false;
-              const cur = winCurrentUserSid();
-              return cur !== null && winProcessOwnerSid(st.pid) === cur;
-            } catch {
-              return false;
-            }
-          },
+          probe: (pipePath: string, pipeSecret?: string) =>
+            probeLivePipe(pipePath, pipeSecret, {
+              timeoutMs: 1000,
+              checkOwnerSid: true,
+            }),
         }
       : {}),
     // A codex hello proves one call id, so it buys one request: `hello.pid`

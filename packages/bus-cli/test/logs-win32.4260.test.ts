@@ -2,6 +2,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,7 +15,7 @@ import { fakeCtx } from "./fake.ts";
 
 const dirs: string[] = [];
 const mkTmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-logs-4260-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-logs-4260-")));
   dirs.push(d);
   return d;
 };

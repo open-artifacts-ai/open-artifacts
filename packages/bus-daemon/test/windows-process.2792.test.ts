@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,11 +21,15 @@ import {
   freehandUidMatches,
 } from "../src/liveness/freehand.ts";
 import { inspectT3CodeRuntime } from "../src/liveness/t3code.ts";
-import { returnName, unsafeClaudeSocket } from "../src/transports/claude.ts";
+import {
+  ClaudeTransport,
+  returnName,
+  unsafeClaudeSocket,
+} from "../src/transports/claude.ts";
 
 const tmpDirs: string[] = [];
 const mkTmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-win-daemon-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-win-daemon-")));
   tmpDirs.push(d);
   return d;
 };
@@ -194,5 +204,41 @@ describe("bus-daemon Windows named-pipe & process guards (#2792, #4260)", () => 
     expect(ret1).toMatch(/^\\\\\.\\pipe\\oa-bus-ret-[0-9a-f]{24}$/);
     expect(ret2).toMatch(/^\\\\\.\\pipe\\oa-bus-ret-[0-9a-f]{24}$/);
     expect(ret2).not.toBe(ret1);
+  });
+
+  it("ClaudeTransport.revive skips return-pipe revival on win32 (#4274)", async () => {
+    const dir = mkTmp();
+    const indexFile = join(dir, "claude-return.json");
+    const key = "s1\u0000ns\u0000peer\u0000";
+    writeFileSync(
+      indexFile,
+      JSON.stringify({
+        [key]: {
+          agentRef: "s1",
+          namespace: "ns",
+          peerName: "peer",
+          at: Date.now(),
+        },
+      }),
+    );
+
+    let secretLookedUp = false;
+    const transport = new ClaudeTransport({
+      socketsDir: join(dir, "claude-return"),
+      busHome: dir,
+      platform: "win32",
+      returnIndexFile: indexFile,
+      pipeSecret: () => {
+        secretLookedUp = true;
+        return "a".repeat(64);
+      },
+      target: () => null,
+    });
+    try {
+      await transport.revive("s1");
+      expect(secretLookedUp).toBe(false);
+    } finally {
+      await transport.close();
+    }
   });
 });

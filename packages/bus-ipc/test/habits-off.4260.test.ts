@@ -2,6 +2,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { habitsOff } from "../src/habits-off.ts";
 
 const dirs: string[] = [];
 const mkTmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-habits-4260-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-habits-4260-")));
   dirs.push(d);
   return d;
 };

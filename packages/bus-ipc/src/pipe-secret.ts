@@ -1,4 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import {
   closeSync,
   constants,
@@ -16,6 +21,9 @@ import { basename, dirname, join } from "node:path";
 /** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */
 export const PIPE_SECRET_FILE = "pipe-secret";
 const PIPE_SECRET_RE = /^[0-9a-f]{64}$/;
+const STATUS_PROOF_DOMAIN = "oa-bus-status:";
+const STATUS_NONCE_RE = /^[0-9a-f]{32,64}$/;
+const STATUS_PROOF_RE = /^[0-9a-f]{64}$/;
 
 function canonicalHome(p: string): string {
   const rest: string[] = [];
@@ -129,4 +137,43 @@ export function windowsDaemonPipePath(home: string, secret: string): string {
     .digest("hex")
     .slice(0, 24);
   return `\\\\.\\pipe\\oa-bus-${hash}`;
+}
+
+/**
+ * Computes the hex HMAC-SHA256 proof binding a `status` reply to the daemon's
+ * per-user `pipe-secret` and the probe's fresh `nonce` (#4274).
+ */
+export function computePipeStatusProof(
+  pipeSecret: string,
+  nonce: string,
+): string {
+  return createHmac("sha256", pipeSecret)
+    .update(`${STATUS_PROOF_DOMAIN}${nonce}`)
+    .digest("hex");
+}
+
+/**
+ * Constant-time verification of a daemon `status` reply's `proof` against
+ * `pipeSecret` and `nonce`. Returns false when missing, malformed, or mismatched.
+ */
+export function verifyPipeStatusProof(
+  pipeSecret: string,
+  nonce: string,
+  proof: string | undefined,
+): boolean {
+  if (
+    !PIPE_SECRET_RE.test(pipeSecret) ||
+    !STATUS_NONCE_RE.test(nonce) ||
+    typeof proof !== "string" ||
+    !STATUS_PROOF_RE.test(proof)
+  ) {
+    return false;
+  }
+  const expected = Buffer.from(
+    computePipeStatusProof(pipeSecret, nonce),
+    "utf8",
+  );
+  const actual = Buffer.from(proof, "utf8");
+  if (expected.length !== actual.length) return false;
+  return timingSafeEqual(expected, actual);
 }

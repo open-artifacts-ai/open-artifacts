@@ -18,7 +18,8 @@
  *    against real Windows Task Scheduler with clean teardown.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -32,6 +33,7 @@ import {
   windowsTaskUserId,
 } from "../../packages/bus-cli/src/steps/windows-service.ts";
 import { daemonStatus } from "../../packages/bus-ipc/src/client.ts";
+import { verifyPipeStatusProof } from "../../packages/bus-ipc/src/pipe-secret.ts";
 import {
   winCurrentUserSid,
   winProcessInfo,
@@ -45,7 +47,9 @@ if (process.platform !== "win32") {
 
 const root = resolve(import.meta.dirname, "..", "..");
 const cliEntry = join(root, "packages", "bus-cli", "dist", "index.js");
-const busHome = mkdtempSync(join(tmpdir(), "oa-bus-win-smoke-"));
+const busHome = realpathSync.native(
+  mkdtempSync(join(tmpdir(), "oa-bus-win-smoke-")),
+);
 
 function fail(msg: string): never {
   console.error(`FAIL: ${msg}`);
@@ -168,12 +172,22 @@ try {
     daemonLogs += String(d);
   });
 
-  // 3. Ping over the live Windows named pipe.
-  const st = await daemonStatus({ path: pipePath, timeoutMs: 2000 });
+  // 3. Ping over the live Windows named pipe and verify HMAC pipe-secret proof.
+  const statusNonce = randomBytes(16).toString("hex");
+  const st = await daemonStatus({
+    path: pipePath,
+    nonce: statusNonce,
+    timeoutMs: 2000,
+  });
   if (st.pid !== daemonProc.pid) {
     fail(`status pid mismatch: expected ${daemonProc.pid}, got ${st.pid}`);
   }
-  console.log(`OK: daemon answered over named pipe (pid ${st.pid})`);
+  if (!verifyPipeStatusProof(firstSecret, statusNonce, st.proof)) {
+    fail("daemon status reply failed pipe-secret HMAC proof verification");
+  }
+  console.log(
+    `OK: daemon answered over named pipe with valid HMAC proof (pid ${st.pid})`,
+  );
 
   // 4. Verify CLI `oa-bus status` connects over the named pipe.
   const statusOut = execFileSync(process.execPath, [cliEntry, "status"], {

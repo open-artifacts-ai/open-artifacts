@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   linkSync,
@@ -9,6 +10,7 @@ import {
 } from "node:fs";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
+import { daemonStatus } from "./client.ts";
 import {
   AdapterFrame,
   CancelLaunchRequest,
@@ -29,10 +31,17 @@ import {
 } from "./frames.ts";
 import { FrameTooLarge, LineDecoder } from "./lines.ts";
 import {
+  computePipeStatusProof,
   readPipeSecret,
   rotatePipeSecret,
+  verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "./pipe-secret.ts";
+import {
+  isValidPid,
+  winCurrentUserSid,
+  winProcessOwnerSid,
+} from "./win-process.ts";
 
 /** A daemon frame without the envelope the server fills in; distributes over the union. */
 export type Unframed<T = DaemonFrame> = T extends unknown
@@ -58,8 +67,10 @@ export type ServeOptions = {
    * 32-byte random secret and listens on the newly derived pipe path.
    */
   pipeHome?: string;
+  /** Optional explicit pipe secret used to sign `status` proofs when `pipeHome` is not rotated. */
+  pipeSecret?: string;
   /** Optional custom liveness probe (overridden by `io.probe` in tests). */
-  probe?: (path: string) => Promise<boolean>;
+  probe?: (path: string, pipeSecret?: string) => Promise<boolean>;
   /**
    * May answer later: frames after the hello wait for it, in order. `closed`
    * says whether the connection has gone since, so a late answer admits nothing.
@@ -139,7 +150,8 @@ export function isNamedPipePath(path: string): boolean {
 /** Injectable I/O seams for cross-platform unit tests. */
 export type ServeIo = {
   platform?: string;
-  probe?: (path: string) => Promise<boolean>;
+  probe?: (path: string, pipeSecret?: string) => Promise<boolean>;
+  pipePath?: (home: string, secret: string) => string;
   readPipeSecret?: (home: string) => string | null;
   rotatePipeSecret?: (home: string) => string;
   createServer?: typeof createServer;
@@ -151,6 +163,49 @@ export type ServeIo = {
   linkSync?: typeof linkSync;
   renameSync?: typeof renameSync;
 };
+
+export type ProbeLivePipeDeps = {
+  timeoutMs?: number;
+  checkOwnerSid?: boolean;
+  currentUserSid?: () => string | null;
+  processOwnerSid?: (pid: number) => string | null;
+};
+
+/**
+ * Authenticates a candidate Windows named-pipe listener against `pipeSecret`
+ * using a fresh 16-byte random challenge nonce (#4274). Returns true only if
+ * the listener answers `status` with a valid HMAC-SHA256 proof of `pipeSecret`,
+ * a valid PID distinct from our own, and (when `checkOwnerSid` is enabled) a
+ * matching Windows owner SID. Any missing/invalid proof or error returns false
+ * so `serveDaemon` rotates `pipe-secret` instead of trusting a pipe squatter.
+ */
+export async function probeLivePipe(
+  path: string,
+  pipeSecret?: string,
+  deps: ProbeLivePipeDeps = {},
+): Promise<boolean> {
+  if (!pipeSecret) return false;
+  try {
+    const nonce = randomBytes(16).toString("hex");
+    const st = await daemonStatus({
+      path,
+      nonce,
+      timeoutMs: deps.timeoutMs ?? 1000,
+    });
+    if (!verifyPipeStatusProof(pipeSecret, nonce, st.proof)) return false;
+    if (!isValidPid(st.pid) || st.pid === process.pid) return false;
+    if (deps.checkOwnerSid) {
+      const cur = (deps.currentUserSid ?? winCurrentUserSid)();
+      return (
+        cur !== null &&
+        (deps.processOwnerSid ?? winProcessOwnerSid)(st.pid) === cur
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Probes whether a live listener already answers on `path`. */
 function probeLiveSocket(path: string, timeoutMs = 500): Promise<boolean> {
@@ -210,22 +265,28 @@ export async function serveDaemon(
   let listenPath = opts.path;
   let rotatedSecret: string | undefined;
 
-  const probeFn = io.probe ?? opts.probe ?? probeLiveSocket;
+  const probeFn: (path: string, pipeSecret?: string) => Promise<boolean> =
+    io.probe ??
+    opts.probe ??
+    (namedPipe && opts.pipeHome
+      ? probeLivePipe
+      : (p: string) => probeLiveSocket(p));
+  const resolvePipePath = io.pipePath ?? windowsDaemonPipePath;
 
   if (namedPipe) {
     if (opts.pipeHome) {
       // 1. Probe any existing live daemon on the CURRENT pipe-secret first.
       const existing = (io.readPipeSecret ?? readPipeSecret)(opts.pipeHome);
       if (existing) {
-        const existingPipe = windowsDaemonPipePath(opts.pipeHome, existing);
-        if (await probeFn(existingPipe)) {
+        const existingPipe = resolvePipePath(opts.pipeHome, existing);
+        if (await probeFn(existingPipe, existing)) {
           throw addrInUseError(existingPipe);
         }
       }
       // 2. Confirmed no live daemon: atomically rotate pipe-secret BEFORE
       //    deriving the new pipe path and binding, preventing pipe squatting.
       rotatedSecret = (io.rotatePipeSecret ?? rotatePipeSecret)(opts.pipeHome);
-      listenPath = windowsDaemonPipePath(opts.pipeHome, rotatedSecret);
+      listenPath = resolvePipePath(opts.pipeHome, rotatedSecret);
     } else {
       // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
       if (await probeFn(listenPath)) throw addrInUseError(listenPath);
@@ -236,11 +297,12 @@ export async function serveDaemon(
     (io.chmodSync ?? chmodSync)(parent, 0o700);
     await clearStale(listenPath, { ...io, probe: probeFn });
   }
+  const activePipeSecret = rotatedSecret ?? opts.pipeSecret;
   const sockets = new Set<Socket>();
   const server: Server = (io.createServer ?? createServer)((sock: Socket) => {
     sockets.add(sock);
     sock.once("close", () => sockets.delete(sock));
-    handle(sock, opts);
+    handle(sock, opts, activePipeSecret);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", (err: NodeJS.ErrnoException) => {
@@ -299,7 +361,7 @@ export async function serveDaemon(
   };
 }
 
-function handle(sock: Socket, opts: ServeOptions) {
+function handle(sock: Socket, opts: ServeOptions, pipeSecret?: string) {
   const decoder = new LineDecoder();
   let hello: Hello | undefined;
   /** An un-helloed status was asked: the connection closes once it is answered. */
@@ -365,7 +427,18 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(() => opts.onStatus?.(status.data))
           .then(
             (r) => {
-              if (r) send({ type: "status", id, ...r });
+              if (r) {
+                const proof =
+                  pipeSecret && status.data.nonce
+                    ? computePipeStatusProof(pipeSecret, status.data.nonce)
+                    : undefined;
+                send({
+                  type: "status",
+                  id,
+                  ...r,
+                  ...(proof !== undefined ? { proof } : {}),
+                });
+              }
               if (!helloed) closeAfterFlush();
             },
             (e: unknown) =>

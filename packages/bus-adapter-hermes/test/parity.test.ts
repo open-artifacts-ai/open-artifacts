@@ -1,7 +1,7 @@
 // The plugin's Python copy of bus-ipc's text, the Claude wrapper and the socket
 // path must say what the TypeScript says. Both run on the same inputs.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -363,7 +363,7 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
   });
 
   it("the daemon socket path, short or long home", () => {
-    const short = mkdtempSync(join(tmpdir(), "ob-hm-"));
+    const short = realpathSync.native(mkdtempSync(join(tmpdir(), "ob-hm-")));
     rotatePipeSecret(short);
     same([
       ...[short, join(short, "x".repeat(110)), join(short, "a", "b")].map(

@@ -72,14 +72,18 @@ export * from "./frames.ts";
 export { habitsOff } from "./habits-off.ts";
 export { FrameTooLarge, LineDecoder } from "./lines.ts";
 export {
+  computePipeStatusProof,
   PIPE_SECRET_FILE,
   readPipeSecret,
   rotatePipeSecret,
+  verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "./pipe-secret.ts";
 export {
   type HelloResult,
   isNamedPipePath,
+  type ProbeLivePipeDeps,
+  probeLivePipe,
   type ServedDaemon,
   type ServeIo,
   serveDaemon,

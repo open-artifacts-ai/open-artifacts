@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -25,7 +26,7 @@ import {
 
 const dirs: string[] = [];
 const mkTmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-win-svc-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-win-svc-")));
   dirs.push(d);
   return d;
 };

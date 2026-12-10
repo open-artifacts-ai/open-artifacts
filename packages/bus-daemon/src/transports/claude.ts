@@ -202,6 +202,8 @@ export type ClaudeTransportOptions = {
   socketsDir: string;
   /** Bus home used to load `<busHome>/pipe-secret` on Windows. Defaults to `dirname(socketsDir)`. */
   busHome?: string;
+  /** Platform override for cross-platform unit tests; defaults to `process.platform`. */
+  platform?: string;
   /**
    * Explicit per-user pipe secret override (static string in tests) or getter
    * returning the live daemon's freshly rotated Windows pipe secret.
@@ -618,7 +620,7 @@ export class ClaudeTransport {
     revived?: ReturnEntry,
     fromId?: string,
   ) {
-    const usePipe = process.platform === "win32";
+    const usePipe = (this.opts.platform ?? process.platform) === "win32";
     let sec = "";
     if (usePipe) {
       if (typeof this.opts.pipeSecret === "string") {
@@ -630,6 +632,9 @@ export class ClaudeTransport {
             : readPipeSecret(
                 this.opts.busHome ?? dirname(this.opts.socketsDir),
               );
+        // Mix a fresh per-pipe random nonce so local users cannot predict and
+        // squat on return pipe names; because the path is non-deterministic
+        // across restarts, `revive()` skips revival on win32.
         const nonce = randomBytes(16).toString("hex");
         sec = daemonSec
           ? `${daemonSec}:${this.#instancePipeSecret}:${nonce}`
@@ -702,6 +707,11 @@ export class ClaudeTransport {
    */
   async revive(agentRef: string): Promise<void> {
     if (this.#closed || this.#disabled) return;
+    // On Windows, return pipes mix the rotated daemon pipe-secret with a fresh
+    // per-pipe random nonce (#4274) so local users cannot squat on predictable
+    // pipe names. A revived pipe would bind a brand-new path that no prior
+    // Claude process holds, so skip revival on win32.
+    if ((this.opts.platform ?? process.platform) === "win32") return;
     const entries = this.#index("read") ?? {};
     await Promise.all(
       Object.values(entries)

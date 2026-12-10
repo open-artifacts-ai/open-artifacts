@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -28,7 +29,7 @@ import {
 
 const dirs: string[] = [];
 const mkTmp = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-sock-win-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-sock-win-")));
   dirs.push(d);
   return d;
 };

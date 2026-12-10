@@ -1,20 +1,29 @@
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   lstatSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import type { Server, Socket } from "node:net";
+import {
+  createServer as netCreateServer,
+  type Server,
+  type Socket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { daemonStatus } from "../src/client.ts";
 import {
+  computePipeStatusProof,
   PIPE_SECRET_FILE,
   readPipeSecret,
   rotatePipeSecret,
+  verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "../src/pipe-secret.ts";
 import {
@@ -22,7 +31,7 @@ import {
   procStartOf,
   psField,
 } from "../src/process-start.ts";
-import { isNamedPipePath, serveDaemon } from "../src/server.ts";
+import { isNamedPipePath, probeLivePipe, serveDaemon } from "../src/server.ts";
 import {
   clearWinOwnerSidCache,
   isValidPid,
@@ -51,10 +60,76 @@ import {
 
 const tmpDirs: string[] = [];
 const mkTmpDir = () => {
-  const d = mkdtempSync(join(tmpdir(), "oa-win-ipc-"));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-win-ipc-")));
   tmpDirs.push(d);
   return d;
 };
+
+const simPipePath = (home: string, secret: string) =>
+  process.platform === "win32"
+    ? windowsDaemonPipePath(home, secret)
+    : join(home, `p-${secret.slice(0, 8)}.sock`);
+
+const sampleStatus = (pid: number) => ({
+  pid,
+  version: "0.0.0-test",
+  label: "test-host",
+  hub: "connected" as const,
+  namespaces: [],
+});
+
+async function startImpostorPipe(
+  path: string,
+  replyFor: (req: { id: string; nonce?: string }) => Record<string, unknown>,
+): Promise<{ close: () => Promise<void>; seenNonces: string[] }> {
+  const seenNonces: string[] = [];
+  const sockets = new Set<Socket>();
+  const srv = netCreateServer((sock) => {
+    sockets.add(sock);
+    sock.once("close", () => sockets.delete(sock));
+    sock.on("error", () => {});
+    let buf = "";
+    sock.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        const req = JSON.parse(line) as {
+          type?: string;
+          id?: string;
+          nonce?: string;
+        };
+        if (req.type === "status") {
+          if (typeof req.nonce === "string") seenNonces.push(req.nonce);
+          const payload = {
+            v: 1,
+            id: req.id ?? "status",
+            type: "status",
+            ...replyFor({
+              id: req.id ?? "status",
+              ...(typeof req.nonce === "string" ? { nonce: req.nonce } : {}),
+            }),
+          };
+          sock.end(`${JSON.stringify(payload)}\n`);
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    srv.once("error", reject);
+    srv.listen({ path, exclusive: true }, () => resolve());
+  });
+  return {
+    seenNonces,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const s of sockets) s.destroy();
+        srv.close(() => resolve());
+      }),
+  };
+}
 
 afterEach(() => {
   clearWinOwnerSidCache();
@@ -357,6 +432,217 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
         { platform: "win32", probe: async () => false },
       ),
     ).rejects.toThrow(/not a regular file/);
+  });
+
+  it("computes and verifies HMAC-SHA256 pipe-secret status proofs in constant time (#4274)", () => {
+    const secret = "a".repeat(64);
+    const otherSecret = "b".repeat(64);
+    const nonce = randomBytes(16).toString("hex");
+    const otherNonce = randomBytes(16).toString("hex");
+    const proof = computePipeStatusProof(secret, nonce);
+
+    expect(proof).toMatch(/^[0-9a-f]{64}$/);
+    expect(verifyPipeStatusProof(secret, nonce, proof)).toBe(true);
+    expect(verifyPipeStatusProof(secret, nonce, undefined)).toBe(false);
+    expect(verifyPipeStatusProof(otherSecret, nonce, proof)).toBe(false);
+    expect(verifyPipeStatusProof(secret, otherNonce, proof)).toBe(false);
+    expect(verifyPipeStatusProof(secret, nonce, proof.toUpperCase())).toBe(
+      false,
+    );
+    expect(verifyPipeStatusProof(secret, nonce, proof.slice(0, 62))).toBe(
+      false,
+    );
+    expect(verifyPipeStatusProof("short", nonce, proof)).toBe(false);
+    expect(verifyPipeStatusProof(secret, "bad-nonce", proof)).toBe(false);
+  });
+
+  it("rejects impostor pipe server with spoofed same-user PID and missing/wrong/replayed proof, rotates pipe-secret, and binds cleanly (#4274)", async () => {
+    const mySid = "S-1-5-21-1000-2000-3000-1001";
+    const spoofedPid = process.pid + 1000;
+    const staleNonce = "0".repeat(32);
+
+    const modes: Array<{
+      name: string;
+      reply: (
+        oldSecret: string,
+      ) => (req: { id: string; nonce?: string }) => Record<string, unknown>;
+    }> = [
+      {
+        name: "missing proof",
+        reply: () => () => sampleStatus(spoofedPid),
+      },
+      {
+        name: "wrong proof (forged with attacker secret)",
+        reply: () => (req) => ({
+          ...sampleStatus(spoofedPid),
+          proof: computePipeStatusProof(
+            "f".repeat(64),
+            req.nonce ?? staleNonce,
+          ),
+        }),
+      },
+      {
+        name: "replayed proof for a different nonce",
+        reply: (oldSecret) => () => ({
+          ...sampleStatus(spoofedPid),
+          proof: computePipeStatusProof(oldSecret, staleNonce),
+        }),
+      },
+    ];
+
+    for (const mode of modes) {
+      const busHome = mkTmpDir();
+      const oldSecret = rotatePipeSecret(busHome);
+      const oldPipe = simPipePath(busHome, oldSecret);
+      const impostor = await startImpostorPipe(oldPipe, mode.reply(oldSecret));
+
+      let served: Awaited<ReturnType<typeof serveDaemon>> | undefined;
+      try {
+        served = await serveDaemon(
+          {
+            path: oldPipe,
+            pipeHome: busHome,
+            // Even when winProcessOwnerSid(spoofedPid) matches currentUserSid()
+            // (e.g. squatter echoing explorer.exe's PID), missing/invalid HMAC
+            // proof MUST fail the probe so pipe-secret rotates.
+            probe: (p, s) =>
+              probeLivePipe(p, s, {
+                timeoutMs: 1000,
+                checkOwnerSid: true,
+                currentUserSid: () => mySid,
+                processOwnerSid: (pid) => (pid === spoofedPid ? mySid : null),
+              }),
+            onStatus: () => sampleStatus(process.pid + 2000),
+            onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+            onFrame: () => undefined,
+          },
+          { platform: "win32", pipePath: simPipePath },
+        );
+
+        expect(impostor.seenNonces.length, mode.name).toBeGreaterThanOrEqual(1);
+        expect(served.pipeSecret, mode.name).toMatch(/^[0-9a-f]{64}$/);
+        expect(served.pipeSecret, mode.name).not.toBe(oldSecret);
+        expect(served.path, mode.name).not.toBe(oldPipe);
+        expect(readPipeSecret(busHome), mode.name).toBe(served.pipeSecret);
+
+        // The newly bound daemon answers authenticated status probes with a valid HMAC proof.
+        const nonce = randomBytes(16).toString("hex");
+        const st = await daemonStatus({
+          path: served.path,
+          nonce,
+          timeoutMs: 1000,
+        });
+        expect(st.pid, mode.name).toBe(process.pid + 2000);
+        expect(
+          verifyPipeStatusProof(served.pipeSecret as string, nonce, st.proof),
+          mode.name,
+        ).toBe(true);
+      } finally {
+        await served?.close();
+        await impostor.close();
+      }
+    }
+  });
+
+  it("default serveDaemon probeLivePipe rejects an impostor pipe server without a custom probe (#4274)", async () => {
+    const busHome = mkTmpDir();
+    const oldSecret = rotatePipeSecret(busHome);
+    const oldPipe = simPipePath(busHome, oldSecret);
+    const impostor = await startImpostorPipe(oldPipe, () =>
+      sampleStatus(process.pid + 1000),
+    );
+
+    let served: Awaited<ReturnType<typeof serveDaemon>> | undefined;
+    try {
+      served = await serveDaemon(
+        {
+          path: oldPipe,
+          pipeHome: busHome,
+          onStatus: () => sampleStatus(process.pid + 2000),
+          onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+          onFrame: () => undefined,
+        },
+        { platform: "win32", pipePath: simPipePath },
+      );
+
+      expect(impostor.seenNonces).toHaveLength(1);
+      expect(served.pipeSecret).not.toBe(oldSecret);
+      expect(served.path).not.toBe(oldPipe);
+      expect(readPipeSecret(busHome)).toBe(served.pipeSecret);
+    } finally {
+      await served?.close();
+      await impostor.close();
+    }
+  });
+
+  it("recognizes a legitimate live daemon via HMAC proof and rejects duplicate start with EADDRINUSE without rotating (#4274)", async () => {
+    const busHome = mkTmpDir();
+    const mySid = "S-1-5-21-1000-2000-3000-1001";
+    const daemonPid = process.pid + 3000;
+
+    const first = await serveDaemon(
+      {
+        path: "\\\\.\\pipe\\oa-bus-placeholder",
+        pipeHome: busHome,
+        onStatus: () => sampleStatus(daemonPid),
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      },
+      { platform: "win32", pipePath: simPipePath },
+    );
+
+    try {
+      // 1. Default probeLivePipe detects the real daemon and throws EADDRINUSE.
+      await expect(
+        serveDaemon(
+          {
+            path: first.path,
+            pipeHome: busHome,
+            onStatus: () => sampleStatus(process.pid + 4000),
+            onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+            onFrame: () => undefined,
+          },
+          { platform: "win32", pipePath: simPipePath },
+        ),
+      ).rejects.toMatchObject({ code: "EADDRINUSE" });
+      expect(readPipeSecret(busHome)).toBe(first.pipeSecret);
+
+      // 2. With checkOwnerSid enabled and matching SID, duplicate start also throws EADDRINUSE.
+      await expect(
+        serveDaemon(
+          {
+            path: first.path,
+            pipeHome: busHome,
+            probe: (p, s) =>
+              probeLivePipe(p, s, {
+                timeoutMs: 1000,
+                checkOwnerSid: true,
+                currentUserSid: () => mySid,
+                processOwnerSid: (pid) => (pid === daemonPid ? mySid : null),
+              }),
+            onStatus: () => sampleStatus(process.pid + 4000),
+            onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+            onFrame: () => undefined,
+          },
+          { platform: "win32", pipePath: simPipePath },
+        ),
+      ).rejects.toMatchObject({ code: "EADDRINUSE" });
+      expect(readPipeSecret(busHome)).toBe(first.pipeSecret);
+
+      // First daemon still responds cleanly with valid HMAC proof.
+      const nonce = randomBytes(16).toString("hex");
+      const st = await daemonStatus({
+        path: first.path,
+        nonce,
+        timeoutMs: 1000,
+      });
+      expect(st.pid).toBe(daemonPid);
+      expect(
+        verifyPipeStatusProof(first.pipeSecret as string, nonce, st.proof),
+      ).toBe(true);
+    } finally {
+      await first.close();
+    }
   });
 });
 
