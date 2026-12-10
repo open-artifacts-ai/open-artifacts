@@ -1407,8 +1407,7 @@
   .oa-ib-saved-field.mono {
     font-size: max(16px, 1rem);
   }
-  .oa-ib-save-input,
-  .oa-ib-saved-field {
+  .oa-ib-save-input {
     height: auto;
     min-height: 36px;
   }
