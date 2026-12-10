@@ -237,22 +237,14 @@ const hookCommandString = (entry: unknown): string | null => {
   return null;
 };
 
-/**
- * Whether a hook entry (string or `{ command, timeout_s? }` object) is our
- * managed `oa-bus freehand-hello [--home <dir>]` command. Matches ONLY:
- * - bare `oa-bus` / `oa-bus.exe` / `oa-bus.cmd` command basename, OR
- * - exact resolved current `oa-bus` binary/entrypoint path (or `opts.busBin`), OR
- * - a managed shim strictly inside `<OA_BUS_HOME>/bin/`.
- * Never matches an arbitrary unrelated script ending in `/bus-cli/dist/index.js`.
- */
-export function isOurFreehandHook(
+function parseOurFreehandHook(
   entry: unknown,
   opts?: FreeHandOwnershipOpts,
-): boolean {
+): { ours: true; pinnedHome?: string } | { ours: false } {
   const cmd = hookCommandString(entry);
-  if (!cmd) return false;
+  if (!cmd) return { ours: false };
   const tokens = splitShellArgs(cmd.trim());
-  if (!tokens || tokens.length < 2) return false;
+  if (!tokens || tokens.length < 2) return { ours: false };
   let subIdx = -1;
   if (
     tokens[1] === "freehand-hello" &&
@@ -267,11 +259,74 @@ export function isOurFreehandHook(
   ) {
     subIdx = 2;
   }
-  if (subIdx === -1) return false;
+  if (subIdx === -1) return { ours: false };
   const rest = tokens.slice(subIdx + 1);
-  if (rest.length === 0) return true;
+  if (rest.length === 0) return { ours: true };
+  if (
+    rest.length === 2 &&
+    rest[0] === "--home" &&
+    (rest[1] ?? "").trim().length > 0
+  ) {
+    return { ours: true, pinnedHome: resolve(rest[1] as string) };
+  }
+  if (
+    rest.length === 1 &&
+    (rest[0] ?? "").startsWith("--home=") &&
+    (rest[0] as string).slice(7).trim().length > 0
+  ) {
+    return {
+      ours: true,
+      pinnedHome: resolve((rest[0] as string).slice(7)),
+    };
+  }
+  return { ours: false };
+}
+
+/**
+ * Whether a hook entry (string or `{ command, timeout_s? }` object) is our
+ * managed `oa-bus freehand-hello [--home <dir>]` command. Matches ONLY:
+ * - bare `oa-bus` / `oa-bus.exe` / `oa-bus.cmd` command basename, OR
+ * - exact resolved current `oa-bus` binary/entrypoint path (or `opts.busBin`), OR
+ * - a managed shim strictly inside `<OA_BUS_HOME>/bin/`.
+ * Never matches an arbitrary unrelated script ending in `/bus-cli/dist/index.js`.
+ */
+export function isOurFreehandHook(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
+  return parseOurFreehandHook(entry, opts).ours;
+}
+
+/**
+ * Ownership check for FreeHand session-start hook uninstall:
+ * - Explicitly `--home`-pinned hooks belong ONLY to that bus home.
+ * - Unpinned hooks belong ONLY to the default `<home>/.oa-bus` bus home.
+ */
+function ownsFreehandHookForUninstall(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
+  const parsed = parseOurFreehandHook(entry, opts);
+  if (!parsed.ours) return false;
+  const thisHome = resolvedBusHome(opts);
+  if (parsed.pinnedHome !== undefined) {
+    return thisHome !== null && parsed.pinnedHome === thisHome;
+  }
+  const defaultHome = opts?.home ? resolve(join(opts.home, ".oa-bus")) : null;
+  if (thisHome !== null && defaultHome !== null) {
+    return thisHome === defaultHome;
+  }
+  return true;
+}
+
+/** True when a FreeHand hook entry is an oa-bus hook owned by a DIFFERENT bus home. */
+function isForeignFreehandHook(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
   return (
-    rest.length === 2 && rest[0] === "--home" && (rest[1] ?? "").length > 0
+    parseOurFreehandHook(entry, opts).ours &&
+    !ownsFreehandHookForUninstall(entry, opts)
   );
 }
 
@@ -681,6 +736,7 @@ export function uninstallFreehand(deps: {
   let changed = false;
 
   const read = readConfigObject(cfgPath);
+  let hasForeignOwner = false;
   if (read.state === "malformed") {
     notes.push(`Left ${cfgPath} alone: not a valid JSON object.`);
   } else if (read.state === "ok") {
@@ -689,11 +745,18 @@ export function uninstallFreehand(deps: {
 
     if (isPlainObject(orig.hooks)) {
       const cur = orig.hooks.on_session_start;
-      if (isOurFreehandHook(cur, ownership)) {
+      if (ownsFreehandHookForUninstall(cur, ownership)) {
         text = removeJsoncValue(text, ["hooks", "on_session_start"]);
         text = removeIfEmpty(text, ["hooks"]);
+      } else if (isForeignFreehandHook(cur, ownership)) {
+        hasForeignOwner = true;
       } else if (Array.isArray(cur)) {
-        const rest = cur.filter((x) => !isOurFreehandHook(x, ownership));
+        if (cur.some((x) => isForeignFreehandHook(x, ownership))) {
+          hasForeignOwner = true;
+        }
+        const rest = cur.filter(
+          (x) => !ownsFreehandHookForUninstall(x, ownership),
+        );
         if (rest.length !== cur.length) {
           const promoted = isHookPromotedFor(hookMarkerPath, cfgPath);
           if (rest.length === 0) {
@@ -723,10 +786,15 @@ export function uninstallFreehand(deps: {
           ? resolve(oaEntry.env.OA_BUS_HOME)
           : undefined;
       const thisHome = resolvedBusHome(ownership);
+      const defaultHome = resolve(join(deps.home, ".oa-bus"));
       const foreignPin =
-        oaPinnedHome !== undefined &&
         thisHome !== null &&
-        oaPinnedHome !== thisHome;
+        (oaPinnedHome !== undefined
+          ? oaPinnedHome !== thisHome
+          : thisHome !== defaultHome);
+      if (foreignPin && isOurFreehandMcp(oaEntry, ownership)) {
+        hasForeignOwner = true;
+      }
       if (!foreignPin && isOurFreehandMcp(oaEntry, ownership)) {
         text = removeJsoncValue(text, ["mcp_servers", "oa_bus"]);
       }
@@ -747,10 +815,12 @@ export function uninstallFreehand(deps: {
     if (removeMarker) rmSync(markerPath, { force: true });
   }
 
-  const agentsPath = freehandAgentsMdFile(deps.home, env);
-  const habits = removeFreehandHabits(agentsPath);
-  if (habits.changed) changed = true;
-  if (habits.note) notes.push(habits.note);
+  if (!hasForeignOwner) {
+    const agentsPath = freehandAgentsMdFile(deps.home, env);
+    const habits = removeFreehandHabits(agentsPath);
+    if (habits.changed) changed = true;
+    if (habits.note) notes.push(habits.note);
+  }
 
   return { ok: true, changed, notes };
 }

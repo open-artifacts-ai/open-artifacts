@@ -40,9 +40,12 @@ import {
   restoreAgyEntries,
 } from "../src/steps/agy-proof.ts";
 import {
+  assertTrustedDir,
   discoverT3AgyMcpConfigs,
   discoverT3AgyProviders,
+  isPrivatePrimaryGroup,
   readRegularNoFollow,
+  verifyTrustedDirChain,
   writeRegularNoFollow,
 } from "../src/steps/antigravity.ts";
 import { leftoverTargets } from "../src/steps/leftovers.ts";
@@ -1555,5 +1558,290 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     } finally {
       chmodSync(lockedConfigDir, 0o700);
     }
+  });
+
+  it("rejects group-writable ancestors owned by a different or shared gid even when allowGroupWrite is enabled", () => {
+    if (process.platform === "win32") return;
+    const h = mkdtempSync(join(tmpdir(), "ob-agy-gid-"));
+    const uid = process.getuid?.();
+    const gid = process.getgid?.();
+    if (uid === undefined || gid === undefined) return;
+    const parent = join(h, "parent");
+    const child = join(parent, "child");
+    mkdirSync(child, { recursive: true });
+    chmodSync(parent, 0o775);
+    chmodSync(child, 0o700);
+
+    const privatePasswd = `alice:x:${uid}:${gid}:Alice:/home/alice:/bin/sh\n`;
+    const privateGroup = `alice:x:${gid}:\n`;
+    const sharedGroupMembers = `alice:x:${gid}:bob\n`;
+    const sharedPasswdPrimary = `${privatePasswd}bob:x:${uid + 1}:${gid}:Bob:/home/bob:/bin/sh\n`;
+
+    // 1. Different gid (st.gid !== expectedGid) MUST be rejected
+    expect(
+      isPrivatePrimaryGroup(gid, uid, {
+        expectedGid: gid + 1,
+        passwdText: privatePasswd,
+        groupText: privateGroup,
+      }),
+    ).toBe(false);
+    expect(() =>
+      assertTrustedDir(parent, uid, {
+        allowGroupWrite: true,
+        expectedGid: gid + 1,
+        passwdText: privatePasswd,
+        groupText: privateGroup,
+      }),
+    ).toThrow(/group- or world-writable/i);
+
+    // 2. Shared group member in /etc/group MUST be rejected
+    expect(() =>
+      assertTrustedDir(parent, uid, {
+        allowGroupWrite: true,
+        expectedGid: gid,
+        passwdText: privatePasswd,
+        groupText: sharedGroupMembers,
+      }),
+    ).toThrow(/group- or world-writable/i);
+
+    // 3. Another user sharing the same primary gid in /etc/passwd MUST be rejected
+    expect(() =>
+      verifyTrustedDirChain(parent, child, uid, {
+        allowRootGroupWrite: true,
+        expectedGid: gid,
+        passwdText: sharedPasswdPrimary,
+        groupText: privateGroup,
+      }),
+    ).toThrow(/group- or world-writable/i);
+
+    // 4. Private primary group IS accepted when allowGroupWrite/allowRootGroupWrite is set,
+    //    but strictly rejected when allowGroupWrite is NOT set (e.g. .oa-bus-claims / T3 dirs).
+    expect(() =>
+      verifyTrustedDirChain(parent, child, uid, {
+        allowRootGroupWrite: true,
+        expectedGid: gid,
+        passwdText: privatePasswd,
+        groupText: privateGroup,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      verifyTrustedDirChain(parent, child, uid, {
+        expectedGid: gid,
+        passwdText: privatePasswd,
+        groupText: privateGroup,
+      }),
+    ).toThrow(/group- or world-writable/i);
+  });
+
+  it("Antigravity uninstall gives --home precedence over env.OA_BUS_HOME and preserves custom non-oa-bus commands", async () => {
+    const { h, deps, file } = setup();
+    const busHomeA = join(h, "bus-a");
+    const busHomeB = join(h, "bus-b");
+
+    // 1. --home B overrides env.OA_BUS_HOME A (matching main.ts:150)
+    const flagOverridesEnv = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            command: BIN[0],
+            args: [BIN[1], "--home", busHomeB, "mcp", "antigravity"],
+            env: { OA_BUS_HOME: busHomeA },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, flagOverridesEnv);
+
+    // Uninstalling A MUST preserve the entry (effective home is B)
+    const rmA = await uninstallAdapters({ ...deps, busHome: busHomeA });
+    expect(rmA.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(flagOverridesEnv);
+
+    // Uninstalling B MUST remove it
+    const rmB = await uninstallAdapters({ ...deps, busHome: busHomeB });
+    expect(rmB.removed).toContain("antigravity");
+    expect(JSON.parse(read(file))).toEqual({ mcpServers: {} });
+
+    // 2. Arbitrary custom binary with ["mcp", "antigravity"] args MUST be preserved
+    const customCmd = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            command: "/usr/local/bin/my-custom-mcp",
+            args: ["mcp", "antigravity"],
+            env: { OA_BUS_HOME: join(h, ".oa-bus") },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, customCmd);
+    const rmCustom = await uninstallAdapters(deps);
+    expect(rmCustom.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(customCmd);
+
+    // 3. Arbitrary node script with ["mcp", "antigravity"] args MUST also be preserved
+    const customNode = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            command: "/usr/bin/node",
+            args: ["/opt/other-tool/server.js", "mcp", "antigravity"],
+            env: { OA_BUS_HOME: join(h, ".oa-bus") },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, customNode);
+    const rmCustomNode = await uninstallAdapters(deps);
+    expect(rmCustomNode.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(customNode);
+  });
+
+  it("discoverT3AgyProviders emits untrusted (and doctor fails) when explicit T3CODE_HOME triggers ENOTDIR or is a regular file", async () => {
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-enotdir-"));
+    const bin = realBin(tmpBinBase);
+    const ctx = make(false, {
+      which: () => false,
+      service: {
+        kind: "launchd" as const,
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({ unit: "launchd" as const })),
+        cli: () => bin,
+        argv: () => bin,
+      },
+    });
+    const blockingFile = join(ctx.userHome, "not-a-dir");
+    writeFileSync(blockingFile, "regular file");
+
+    // 1. Explicit T3CODE_HOME underneath a regular file -> ENOTDIR on lstatSync(t3Home)
+    const nestedUnderFile = join(blockingFile, "t3");
+    const enotdirProviders = discoverT3AgyProviders(ctx.userHome, {
+      T3CODE_HOME: nestedUnderFile,
+    });
+    expect(enotdirProviders).toHaveLength(1);
+    expect(enotdirProviders[0]?.status).toBe("untrusted");
+
+    // 2. Explicit T3CODE_HOME pointing directly at a regular file -> !isDirectory()
+    const directFileProviders = discoverT3AgyProviders(ctx.userHome, {
+      T3CODE_HOME: blockingFile,
+    });
+    expect(directFileProviders).toHaveLength(1);
+    expect(directFileProviders[0]?.status).toBe("untrusted");
+
+    // 3. Regular file at <T3CODE_HOME>/userdata -> !isDirectory()
+    const t3WithFileUserdata = join(ctx.userHome, "t3-bad-userdata");
+    mkdirSync(t3WithFileUserdata, { recursive: true, mode: 0o700 });
+    writeFileSync(join(t3WithFileUserdata, "userdata"), "regular file");
+    const userdataFileProviders = discoverT3AgyProviders(ctx.userHome, {
+      T3CODE_HOME: t3WithFileUserdata,
+    });
+    expect(userdataFileProviders).toHaveLength(1);
+    expect(userdataFileProviders[0]?.status).toBe("untrusted");
+
+    // Doctor surfaces the ENOTDIR untrusted T3CODE_HOME as a failure
+    const docCtx = fakeCtx({
+      home: ctx.home,
+      userHome: ctx.userHome,
+      env: { T3CODE_HOME: nestedUnderFile },
+      which: () => false,
+      service: ctx.service,
+      status: ctx.status,
+    });
+    expect(await doctor(docCtx)).toBe(1);
+    expect(docCtx.all().join("\n")).toContain("is untrusted");
+  });
+
+  it("checkAdapters(), isAntigravityWired(), and wiredTo() agree and return false on symlinked standalone mcp_config.json", async () => {
+    if (process.platform === "win32") return;
+    const { h, deps, file } = setup();
+    const busHomeA = join(h, "non-default-bus-symlink");
+    const realFile = join(h, "dotfiles", "mcp_config.json");
+    put(realFile, "{}");
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    symlinkSync(realFile, file);
+
+    // Install writes through the symlink and installs the plugin for busHomeA
+    await installAdapters({ ...deps, busHome: busHomeA });
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+
+    // Standalone checkAdapters, isAntigravityWired, and wiredTo MUST NOT follow the symlink
+    expect(checkAdapters({ ...deps, busHome: busHomeA }).antigravity).toBe(
+      "missing",
+    );
+    expect(isAntigravityWired({ home: h, busHome: busHomeA, env: {} })).toBe(
+      false,
+    );
+    const ctx = fakeCtx({
+      home: busHomeA,
+      userHome: h,
+      which: deps.which,
+    });
+    expect(wiredTo(ctx)).toBe(false);
+  });
+
+  it("doctor surfaces 0660 T3 provider restore-record trust failure on a T3-only install (no standalone Antigravity)", async () => {
+    if (process.platform === "win32") return;
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-t3only-"));
+    const bin = realBin(tmpBinBase);
+    const ctx = make(false, {
+      which: (c) => c === "t3",
+      service: {
+        kind: "launchd" as const,
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({ unit: "launchd" as const })),
+        cli: () => bin,
+        argv: () => bin,
+      },
+    });
+    const t3Home = join(ctx.userHome, ".t3");
+    writeT3CodeToken(ctx.home, {
+      token: "t3_valid_token",
+      t3Home,
+      label: "oa-bus",
+      source: "cli",
+    });
+
+    const cfg = t3AgyPath(t3Home, "hash-t3only-0660");
+    putT3(t3Home, cfg, "");
+    expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
+
+    // Sanity check: standalone Antigravity is NOT installed
+    expect(
+      lstatSync(ctx.userHome).isDirectory() &&
+        !discoverT3AgyProviders(ctx.userHome).some(
+          (p) => p.status !== "present",
+        ),
+    ).toBe(true);
+
+    // Make the T3 provider restore record group-writable (0660)
+    const movedFile = t3AgyEntryIo(
+      {
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: bin,
+        hub: HUB,
+      },
+      cfg,
+    ).moved;
+    chmodSync(movedFile, 0o660);
+
+    const docCtx = fakeCtx({
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: ctx.which,
+      service: ctx.service,
+      status: ctx.status,
+    });
+    expect(await doctor(docCtx)).toBe(1);
+    const output = docCtx.all().join("\n");
+    expect(output).toContain("could not inspect Open Artifacts entries");
+    expect(output).toContain("group- or world-writable");
   });
 });

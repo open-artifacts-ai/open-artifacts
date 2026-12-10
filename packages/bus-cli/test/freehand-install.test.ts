@@ -921,4 +921,87 @@ describe("FreeHand session discovery & freehand-hello hook", () => {
     expect(seenHellos.map((h) => h.agent_ref)).toEqual(["fh-a", "fh-b"]);
     expect(seenHellos.map((h) => h.pid)).toEqual([7101, 7102]);
   });
+
+  it("uninstall checks bus-home ownership on the FreeHand session-start hook and preserves B-pinned hooks", () => {
+    const home = makeTempDir();
+    const busHomeA = join(home, "bus-a");
+    const busHomeB = join(home, "bus-b");
+
+    // 1. Install FreeHand for bus home B (single-string hook + oa_bus MCP + AGENTS.md)
+    const instB = installFreehand({
+      home,
+      busHome: busHomeB,
+      busBin: ["oa-bus"],
+    });
+    expect(instB.ok).toBe(true);
+
+    // Uninstalling bus home A MUST preserve B's hook, MCP entry, and AGENTS.md
+    const unA = uninstallFreehand({
+      home,
+      busHome: busHomeA,
+      busBin: ["oa-bus"],
+    });
+    expect(unA.ok).toBe(true);
+    expect(unA.changed).toBe(false);
+    const cfgAfterA = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as {
+      hooks: { on_session_start: unknown };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(cfgAfterA.hooks.on_session_start).toBe(
+      `oa-bus freehand-hello --home ${busHomeB}`,
+    );
+    expect(cfgAfterA.mcp_servers.oa_bus).toBeDefined();
+    expect(readFileSync(freehandAgentsMdFile(home), "utf8")).toContain(
+      FREEHAND_BUS_BLOCK_BEGIN,
+    );
+
+    // 2. Array form containing both A's and B's hooks -> uninstalling A removes only A's hook
+    writeFileSync(
+      freehandConfigFile(home),
+      JSON.stringify(
+        {
+          hooks: {
+            on_session_start: [
+              `oa-bus freehand-hello --home ${busHomeB}`,
+              `oa-bus freehand-hello --home ${busHomeA}`,
+            ],
+          },
+          mcp_servers: cfgAfterA.mcp_servers,
+        },
+        null,
+        2,
+      ),
+    );
+    const unAArray = uninstallFreehand({
+      home,
+      busHome: busHomeA,
+      busBin: ["oa-bus"],
+    });
+    expect(unAArray.ok).toBe(true);
+    expect(unAArray.changed).toBe(true);
+    const cfgAfterArray = JSON.parse(
+      readFileSync(freehandConfigFile(home), "utf8"),
+    ) as {
+      hooks: { on_session_start: unknown };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(cfgAfterArray.hooks.on_session_start).toEqual([
+      `oa-bus freehand-hello --home ${busHomeB}`,
+    ]);
+    expect(cfgAfterArray.mcp_servers.oa_bus).toBeDefined();
+
+    // 3. Uninstalling B cleans up B's hook, MCP entry, and AGENTS.md
+    const unB = uninstallFreehand({
+      home,
+      busHome: busHomeB,
+      busBin: ["oa-bus"],
+    });
+    expect(unB.ok).toBe(true);
+    expect(unB.changed).toBe(true);
+    expect(JSON.parse(readFileSync(freehandConfigFile(home), "utf8"))).toEqual(
+      {},
+    );
+  });
 });

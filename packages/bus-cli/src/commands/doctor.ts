@@ -49,6 +49,7 @@ import {
   opencodeV1Configured,
   opencodeV2Configured,
   skippedProxyEntries,
+  t3AgyEntryIo,
 } from "../steps/adapters.ts";
 import { agyPagesState } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
@@ -497,17 +498,18 @@ export async function doctor(ctx: Ctx): Promise<number> {
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
+      const agyDeps = {
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.() ?? [],
+        ...(hub !== undefined ? { hub } : {}),
+      };
+      const agyInspectTargets = targets.length ? targets : agyTargets(agyDeps);
       if (standaloneAgy && wired && bad?.problem !== "malformed")
         try {
-          const deps = {
-            home: ctx.userHome,
-            busHome: ctx.home,
-            env: ctx.env,
-            busBin: ctx.service.argv?.() ?? [],
-            ...(hub !== undefined ? { hub } : {}),
-          };
-          for (const target of targets.length ? targets : agyTargets(deps)) {
-            const io = agyEntryIo({ ...deps, hub: target.origin });
+          for (const target of agyInspectTargets) {
+            const io = agyEntryIo({ ...agyDeps, hub: target.origin });
             const lines = agyPagesState(io, [target]);
             if (io.machine && !lines.length)
               warn([
@@ -536,6 +538,31 @@ export async function doctor(ctx: Ctx): Promise<number> {
             `Antigravity: could not inspect Open Artifacts entries (${safeText(msg.replaceAll(ctx.userHome, "~"), 240)}).`,
           ]);
         }
+      const malformedT3Agy = new Set(
+        t3Agy.problems
+          .filter((pr) => pr.problem === "malformed")
+          .map((pr) => pr.file),
+      );
+      for (const file of t3Agy.configs) {
+        if (malformedT3Agy.has(file)) continue;
+        try {
+          if (agyInspectTargets.length === 0) {
+            agyPagesState(t3AgyEntryIo(agyDeps, file), []);
+          } else {
+            for (const target of agyInspectTargets) {
+              agyPagesState(
+                t3AgyEntryIo({ ...agyDeps, hub: target.origin }, file),
+                [target],
+              );
+            }
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          fail([
+            `T3 Code Antigravity: could not inspect Open Artifacts entries for ${tilde(ctx, file)} (${safeText(msg.replaceAll(ctx.userHome, "~"), 240)}).`,
+          ]);
+        }
+      }
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
       // agy S3: the always-allow rule for exactly the watcher's line.

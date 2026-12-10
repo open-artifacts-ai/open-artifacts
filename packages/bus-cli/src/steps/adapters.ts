@@ -14,7 +14,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   enrolledProxyTargets,
@@ -29,8 +36,8 @@ import {
   removeAgyIfEmpty,
   removeAgyMcp,
   removeIfEmpty,
+  removeJsoncValue,
   removeMcpServer,
-  removeOpencodeMcp,
   removePlugin,
   upsertAgyMcp,
   upsertMcpServer,
@@ -725,11 +732,39 @@ function saveT3Agy(
   return true;
 }
 
-/** Extracts an explicit bus home pin (`env.OA_BUS_HOME` or `--home`) from an MCP server entry, if any. */
+/**
+ * Extracts an explicit bus home pin (`--home` CLI flag or `env.OA_BUS_HOME`)
+ * from an MCP server entry, if any. Matches `main.ts`: an explicit `--home`
+ * CLI argument takes precedence over `env.OA_BUS_HOME`.
+ */
 function pinnedEntryHome(
   entry: Doc,
   opts: { envKey?: "env" | "environment"; argsKey?: "args" | "command" } = {},
 ): string | undefined {
+  const argsKey = opts.argsKey ?? "args";
+  const args = entry[argsKey];
+  let argHome: string | undefined;
+  if (Array.isArray(args)) {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "--") break;
+      if (
+        a === "--home" &&
+        typeof args[i + 1] === "string" &&
+        (args[i + 1] as string).trim() !== ""
+      ) {
+        argHome = resolve(args[i + 1] as string);
+        i++;
+      } else if (
+        typeof a === "string" &&
+        a.startsWith("--home=") &&
+        a.slice(7).trim() !== ""
+      ) {
+        argHome = resolve(a.slice(7));
+      }
+    }
+  }
+  if (argHome !== undefined) return argHome;
   const envKey = opts.envKey ?? "env";
   const env = entry[envKey];
   if (
@@ -739,33 +774,12 @@ function pinnedEntryHome(
   ) {
     return resolve(env.OA_BUS_HOME);
   }
-  const argsKey = opts.argsKey ?? "args";
-  const args = entry[argsKey];
-  if (Array.isArray(args)) {
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (
-        a === "--home" &&
-        typeof args[i + 1] === "string" &&
-        (args[i + 1] as string).trim() !== ""
-      ) {
-        return resolve(args[i + 1] as string);
-      }
-      if (
-        typeof a === "string" &&
-        a.startsWith("--home=") &&
-        a.slice(7).trim() !== ""
-      ) {
-        return resolve(a.slice(7));
-      }
-    }
-  }
   return undefined;
 }
 
 /**
  * Whether an existing `oa_bus` MCP entry belongs to the bus home being uninstalled:
- * - An entry explicitly pinned (via `OA_BUS_HOME` or `--home`) to a DIFFERENT bus home is ALWAYS preserved.
+ * - An entry explicitly pinned (via `--home` or `OA_BUS_HOME`) to a DIFFERENT bus home is ALWAYS preserved.
  * - An entry pinned to THIS bus home IS removed.
  * - An unpinned legacy/default entry is removed ONLY when uninstalling the default bus home.
  */
@@ -780,11 +794,87 @@ function ownsMcpEntry(
   return movedHome(deps) === undefined;
 }
 
-/** Whether `args` runs the `mcp antigravity` subcommand (with or without `--home`). */
-function isAgyMcpArgs(args: unknown): boolean {
-  if (!Array.isArray(args)) return false;
-  for (let i = 0; i < args.length - 1; i++) {
-    if (args[i] === "mcp" && args[i + 1] === "antigravity") return true;
+/** Whether remaining CLI args after the oa-bus binary/entrypoint run `mcp antigravity` (with optional `--home`). */
+function isAgyMcpTail(tail: unknown[]): boolean {
+  const rest: string[] = [];
+  for (let i = 0; i < tail.length; i++) {
+    const a = tail[i];
+    if (typeof a !== "string") return false;
+    if (a === "--home") {
+      const next = tail[i + 1];
+      if (typeof next !== "string" || next.trim() === "") return false;
+      i++;
+      continue;
+    }
+    if (a.startsWith("--home=")) {
+      if (a.slice(7).trim() === "") return false;
+      continue;
+    }
+    rest.push(a);
+  }
+  return rest.length === 2 && rest[0] === "mcp" && rest[1] === "antigravity";
+}
+
+/** Whether `(command, args)` invokes `oa-bus` itself running `mcp antigravity` (never an arbitrary custom binary). */
+function isOurOaBusAgyInvocation(
+  command: string,
+  args: unknown[],
+  deps: Pick<AdapterDeps, "home" | "busHome"> & { busBin?: string[] },
+  pinnedHome?: string,
+): boolean {
+  if (deps.busBin && deps.busBin.length > 0 && command === deps.busBin[0]) {
+    const prefix = deps.busBin.slice(1);
+    if (
+      args.length >= prefix.length &&
+      prefix.every((part, idx) => args[idx] === part)
+    ) {
+      return isAgyMcpTail(args.slice(prefix.length));
+    }
+  }
+  const cmdBase = basename(command).toLowerCase();
+  if (
+    cmdBase === "oa-bus" ||
+    cmdBase === "oa-bus.exe" ||
+    cmdBase === "oa-bus.cmd" ||
+    cmdBase === "oa-bus.bat"
+  ) {
+    return isAgyMcpTail(args);
+  }
+  if (cmdBase === "npx" || cmdBase === "npx.cmd" || cmdBase === "npx.exe") {
+    let idx = 0;
+    while (idx < args.length && (args[idx] === "-y" || args[idx] === "--yes")) {
+      idx++;
+    }
+    const pkg = args[idx];
+    if (
+      typeof pkg === "string" &&
+      (pkg === "@open-artifacts/bus" || pkg.startsWith("@open-artifacts/bus@"))
+    ) {
+      return isAgyMcpTail(args.slice(idx + 1));
+    }
+    return false;
+  }
+  if (/^node(\d+)?(\.exe)?$/i.test(cmdBase)) {
+    const script = args[0];
+    if (typeof script !== "string" || script.trim() === "") return false;
+    const norm = script.replaceAll("\\", "/");
+    const scriptBase = basename(norm).toLowerCase();
+    const thisHome = resolve(agyHookHome(deps));
+    const matchesManagedHome = (homeDir: string) =>
+      isAbsolute(script) &&
+      (resolve(script) === resolve(join(homeDir, "bin", "dist", "index.js")) ||
+        resolve(script) === resolve(join(homeDir, "bin", "oa-bus.js")));
+    const isOurScript =
+      scriptBase === "oa-bus.js" ||
+      scriptBase === "oa-bus.mjs" ||
+      scriptBase === "oa-bus.cjs" ||
+      matchesManagedHome(thisHome) ||
+      (pinnedHome !== undefined && matchesManagedHome(pinnedHome)) ||
+      /(^|\/)\.oa-bus\/bin\/dist\/index\.js$/i.test(norm) ||
+      /(^|\/)(?:@open-artifacts\/bus|bus-cli)\/(?:dist|src)\/index\.[cm]?[jt]s$/i.test(
+        norm,
+      );
+    return isOurScript && isAgyMcpTail(args.slice(1));
   }
   return false;
 }
@@ -827,20 +917,23 @@ function agyEntryIs(
  */
 function agyEntryOwnedForUninstall(
   doc: Doc,
-  deps: Pick<AdapterDeps, "home" | "busHome">,
+  deps: Pick<AdapterDeps, "home" | "busHome"> & { busBin?: string[] },
   allowLegacyUnpinned: boolean,
 ): boolean {
   const e = (doc.mcpServers as Doc | undefined)?.[NAME];
   if (!isObj(e)) return false;
   if (
     typeof e.command !== "string" ||
-    !isAgyMcpArgs(e.args) ||
+    !Array.isArray(e.args) ||
     e.url !== undefined ||
     e.serverUrl !== undefined
   ) {
     return false;
   }
   const pinned = pinnedEntryHome(e);
+  if (!isOurOaBusAgyInvocation(e.command, e.args, deps, pinned)) {
+    return false;
+  }
   const thisHome = resolve(agyHookHome(deps));
   if (pinned !== undefined) return pinned === thisHome;
   return allowLegacyUnpinned && movedHome(deps) === undefined;
@@ -1813,7 +1906,9 @@ const uninstall: Record<Harness, Step> = {
       ]);
       if (r.code === 0) return "done";
     }
-    const doc = claudeDoc ?? readDoc(path);
+    // Always re-read after the CLI attempt so concurrent edits or re-pins to
+    // another bus home made during a failed CLI call are never clobbered.
+    const doc = readDoc(path);
     const entry = (doc.mcpServers as Doc | undefined)?.[NAME];
     if (entry === undefined) return "none";
     if (isObj(entry) && !ownsMcpEntry(entry, deps)) return "none";
@@ -1851,38 +1946,65 @@ const uninstall: Record<Harness, Step> = {
             before,
             next: prune(file, removePlugin(before, p.opencodePlugin)),
             owned: true,
+            removeNested: false,
+            removeLegacy: false,
           };
         }
         const doc = parseJsonc(before, file);
-        const entry = (servers(doc)?.[NAME] ??
-          (doc.mcp as Doc | undefined)?.[NAME]) as unknown;
-        if (
-          entry !== undefined &&
-          isObj(entry) &&
-          !ownsMcpEntry(entry, deps, {
-            envKey: "environment",
-            argsKey: "command",
-          })
-        ) {
-          return { file, before, next: before, owned: false };
+        const mcp = doc.mcp;
+        if (mcp !== undefined && !isObj(mcp)) {
+          throw new Error("mcp is not an object");
+        }
+        const mcpServers = mcp?.servers;
+        if (mcpServers !== undefined && !isObj(mcpServers)) {
+          throw new Error("mcp.servers is not an object");
+        }
+        const ocOpts = {
+          envKey: "environment" as const,
+          argsKey: "command" as const,
+        };
+        const nested = mcpServers?.[NAME];
+        const legacy = mcp?.[NAME];
+        const removeNested =
+          nested !== undefined &&
+          (!isObj(nested) || ownsMcpEntry(nested, deps, ocOpts));
+        const removeLegacy =
+          legacy !== undefined &&
+          (!isObj(legacy) || ownsMcpEntry(legacy, deps, ocOpts));
+        const keptForeign =
+          (nested !== undefined && !removeNested) ||
+          (legacy !== undefined && !removeLegacy);
+        let next = before;
+        if (removeNested) {
+          next = removeJsoncValue(next, ["mcp", "servers", NAME]);
+        }
+        if (removeLegacy) {
+          next = removeJsoncValue(next, ["mcp", NAME]);
+        }
+        if (removeNested || removeLegacy || !keptForeign) {
+          next = prune(file, next);
         }
         return {
           file,
           before,
-          next: prune(file, removeOpencodeMcp(before, NAME)),
-          owned: true,
+          next,
+          owned: removeNested || removeLegacy || !keptForeign,
+          removeNested,
+          removeLegacy,
         };
       },
     );
     // Configs first, the plugin folder last: a failed save must not leave
     // cli.json pointing at a folder that is gone.
-    const saved = edits.map(({ file, before, next }) =>
-      saveText(file, before, next, (d) =>
-        file === p.opencodeCli
-          ? !listed(d, p.opencodePlugin)
-          : servers(d)?.[NAME] === undefined &&
-            (d.mcp as Doc | undefined)?.[NAME] === undefined,
-      ),
+    const saved = edits.map(
+      ({ file, before, next, removeNested, removeLegacy }) =>
+        saveText(file, before, next, (d) =>
+          file === p.opencodeCli
+            ? !listed(d, p.opencodePlugin)
+            : (!removeNested || servers(d)?.[NAME] === undefined) &&
+              (!removeLegacy ||
+                (d.mcp as Doc | undefined)?.[NAME] === undefined),
+        ),
     );
     const left = { ...record };
     for (const { file, owned } of edits) if (owned) delete left[file];
@@ -2489,7 +2611,10 @@ export function checkAdapters(
       const standaloneOk =
         !hasStandaloneAgy(deps) ||
         (agyEntryIs(
-          parseAgyMcp(readRegularFileNonBlocking(p.agyMcp), p.agyMcp),
+          parseAgyMcp(
+            readRegularFileNonBlocking(p.agyMcp, { noFollow: true }),
+            p.agyMcp,
+          ),
           deps.busBin === undefined ? undefined : agyServer(deps.busBin),
           agyHookHome(deps),
         ) &&

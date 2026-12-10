@@ -373,12 +373,19 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
     mine,
     owners,
     add() {
+      let preParent: Stats | undefined;
       if (io.fileRoot === undefined || io.createFileParentDir) {
-        if (!verifyParent(true)) {
+        preParent = verifyParent(true);
+        if (!preParent) {
           mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+          preParent = verifyParent(false);
         }
+      } else {
+        preParent = verifyParent(false);
       }
-      verifyParent(false);
+      if (!preParent) {
+        throw new Error(`${parentDir} is missing; left it untouched`);
+      }
       try {
         mkdirSync(dir, { mode: 0o700 });
       } catch (e) {
@@ -388,6 +395,15 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
       if (!dirStat) {
         throw new Error(`${dir} is missing; left it untouched`);
       }
+      if (
+        dirStat.parent.dev !== preParent.dev ||
+        dirStat.parent.ino !== preParent.ino
+      ) {
+        throw new Error(
+          `${parentDir} changed during operation; left it untouched`,
+        );
+      }
+      const expected = { parent: preParent, claims: dirStat.claims };
       try {
         const fd = openSync(
           path,
@@ -407,7 +423,7 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
         verifyClaimFile(path, uid);
       }
-      assertSameDir(dirStat);
+      assertSameDir(expected);
     },
     release() {
       const dirStat = verifyClaimsDir(true);
@@ -1037,10 +1053,10 @@ export function agyPagesState(
   io: AgyEntryIo,
   targets: AgyTarget[],
 ): AgyPagesLine[] {
+  const moved = readMoved(io);
   const text = readConfig(io);
   if (text.trim() === "") return [];
   const doc = parseAgyMcp(text, io.file);
-  const moved = readMoved(io);
   const out: AgyPagesLine[] = [];
   for (const t of targets) {
     for (const [name, e] of Object.entries(servers(doc))) {
