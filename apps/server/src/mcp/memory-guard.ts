@@ -42,6 +42,14 @@ export type MemoryPredicate = {
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
   publish_artifact: { targets: ["id"] },
+  // Creates a fresh server-owned artifact id; never updates an existing one.
+  // Revisit the create exemption when sealed-folder targets are introduced.
+  design_create: {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  design_apply: { targets: ["id"] },
+  design_undo: { targets: ["id"] },
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
@@ -126,6 +134,12 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     exempt:
       "create mode; an existing id is refused (not_reserved), and a sealed folderId is refused (sealed_folder)",
   },
+  "POST /api/v1/design": {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  "POST /api/v1/artifacts/:id/design": { targets: ID },
+  "POST /api/v1/artifacts/:id/design/undo": { targets: ID },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
   // rule for every caller; this table is the memory layer on top.
   "PATCH /api/v1/artifacts/:id": { targets: ID },

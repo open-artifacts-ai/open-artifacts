@@ -6,6 +6,9 @@
 
 export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "publish_artifact",
+  "design_create",
+  "design_apply",
+  "design_undo",
   "request_signatures",
   "withdraw_signature_request",
   "create_upload",
@@ -39,6 +42,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
 /** The tools that only read. */
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_artifact",
+  "design_inspect",
   "download_pdf",
   "signing_status",
   "get_folder",

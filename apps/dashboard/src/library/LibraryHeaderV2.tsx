@@ -38,6 +38,7 @@ const FORMAT_OPTIONS: readonly { value: Format; label: string }[] = [
   { value: "code", label: "Code" },
   { value: "pdf", label: "PDF" },
   { value: "image", label: "Image" },
+  { value: "design", label: "Design" },
   { value: "slides", label: "Slides" },
 ];
 
@@ -48,6 +49,7 @@ const FORMAT_LABEL: Record<Format, string> = {
   code: "Code",
   pdf: "PDF",
   image: "Image",
+  design: "Design",
   slides: "Slides",
 };
 
@@ -283,13 +285,19 @@ type ActiveChip = {
 
 export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const slidesOn = useFlag("slides.enabled");
+  const designOn = useFlag("design.enabled");
   const isPhone = useIsPhone(520);
   const [filterOpen, setFilterOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
 
   const formats = useMemo(
-    () => FORMAT_OPTIONS.filter((f) => f.value !== "slides" || slidesOn),
-    [slidesOn],
+    () =>
+      FORMAT_OPTIONS.filter(
+        (f) =>
+          (f.value !== "slides" || slidesOn) &&
+          (f.value !== "design" || designOn),
+      ),
+    [slidesOn, designOn],
   );
   const visOptions = useMemo(
     () => VISIBILITY_OPTIONS.filter((v) => v.value !== "team" || p.multiMember),

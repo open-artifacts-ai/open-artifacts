@@ -547,10 +547,11 @@ export function assertInlineEditEligible(
       "Inline editing is not supported on memory pages.",
     );
   }
-  const artifactFormat = apiFormat(a.format, a.doc, a.slides);
+  const artifactFormat = apiFormat(a.format, a.doc, a.nativeDesign, a.slides);
   if (
     a.doc === 1 ||
     a.slides === 1 ||
+    a.nativeDesign === 1 ||
     (artifactFormat !== "html" && artifactFormat !== "markdown")
   ) {
     throw new ApiError(
@@ -573,10 +574,11 @@ export function assertInlineEditSourceEligible(
       "Inline editing is not supported on memory pages.",
     );
   }
-  const artifactFormat = apiFormat(a.format, a.doc, a.slides);
+  const artifactFormat = apiFormat(a.format, a.doc, a.nativeDesign, a.slides);
   if (
     a.doc === 1 ||
     a.slides === 1 ||
+    a.nativeDesign === 1 ||
     (artifactFormat !== "html" &&
       artifactFormat !== "markdown" &&
       artifactFormat !== "code")
@@ -1120,7 +1122,7 @@ export async function applyInlineEdit(
       ),
     seedSearchStmt(db, id),
   ];
-  const creator = creatorStmt(env, user.id, id, now);
+  const creator = creatorStmt(env, user.id, id, now, 0);
   if (creator) stmts.push(creator);
 
   let newVersion: number | undefined;
@@ -1781,7 +1783,7 @@ export async function applyInlineEditSource(
       ),
     seedSearchStmt(db, id),
   ];
-  const creator = creatorStmt(env, user.id, id, now);
+  const creator = creatorStmt(env, user.id, id, now, 0);
   if (creator) stmts.push(creator);
 
   let newVersion: number | undefined;

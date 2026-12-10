@@ -9,17 +9,22 @@ export async function dedupLegacyUserWords(env: Env, cursor: string) {
     .bind(cursor)
     .all<{ id: string }>();
   let last: string | null = null;
+  let pending = false;
   for (const { id } of results) {
-    await runtimeStub(env, id).dedupLegacyMirrors();
+    const outcome = await runtimeStub(env, id).dedupLegacyMirrors();
+    if (!outcome.complete) {
+      pending = true;
+      break;
+    }
     last = id;
   }
-  if (last !== null && results.length === 8) {
+  if (last !== null && (pending || results.length === 8)) {
     await env.DB.prepare(
       "update settings set value=? where key='user_words_mirror_backfill' and value=?",
     )
       .bind(last, cursor)
       .run();
-  } else {
+  } else if (!pending) {
     await env.DB.prepare(
       "delete from settings where key='user_words_mirror_backfill' and value=?",
     )

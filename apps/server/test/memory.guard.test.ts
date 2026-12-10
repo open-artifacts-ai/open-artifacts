@@ -15,11 +15,8 @@ import {
   refuseMemoryWrite,
   withMemoryShapeGuard,
 } from "../src/page-reads/index.js";
-import {
-  allocateVersion,
-  publish,
-  publishSettings,
-} from "../src/services/artifacts.js";
+import { allocateVersion } from "../src/page-reads/version-writes.js";
+import { publish, publishSettings } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
 import {
   createSealedFolder,

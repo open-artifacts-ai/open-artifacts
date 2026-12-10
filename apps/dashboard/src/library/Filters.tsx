@@ -20,6 +20,7 @@ const LABEL: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
 };
 // Radix items can't hold "", so "All" travels as a sentinel.
 const ALL = "__all";
@@ -97,8 +98,13 @@ function Choice<T extends string>({
 }
 
 export function Filters(p: FilterProps) {
+  const designEnabled = useFlag("design.enabled");
   const slidesOn = useFlag("slides.enabled");
-  const formats = FORMATS.filter((f) => f.value !== "slides" || slidesOn);
+  const formats = FORMATS.filter(
+    (f) =>
+      (f.value !== "design" || designEnabled) &&
+      (f.value !== "slides" || slidesOn),
+  );
   const agents =
     p.agent && !p.agents.includes(p.agent) ? [...p.agents, p.agent] : p.agents;
   return (

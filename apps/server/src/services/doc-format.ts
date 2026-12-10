@@ -16,14 +16,24 @@ import {
   type Format,
   type PublishInput,
 } from "@oa/shared";
+import { decodeArtifactFormat } from "../db/artifact-format.js";
 import { ApiError } from "../http/errors.js";
 
 const bad = (path: string, reason: string, message: string) =>
   new ApiError("bad_request", message, { path, reason });
 
 /** The format the API reports for a stored row. */
-export const apiFormat = (format: string, doc: number, slides = 0): Format =>
-  doc === 1 ? "doc" : slides === 1 ? "slides" : (format as Format);
+export function apiFormat(
+  format: string,
+  doc: number,
+  nativeDesign: number,
+  slides: number,
+): Format {
+  const logical = decodeArtifactFormat(format, nativeDesign, doc);
+  if (doc === 1) return "doc";
+  if (slides === 1 && nativeDesign === 0) return "slides";
+  return logical;
+}
 
 /** Slides keep the existing HTML storage contract; identity is versioned separately. */
 export const storedFormat = (format: Format): string =>

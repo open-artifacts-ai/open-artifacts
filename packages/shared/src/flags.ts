@@ -9,6 +9,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
@@ -54,6 +55,7 @@ export const MEMORY_FLAG = "memory.enabled" as const;
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 
 export const RUNTIME_FLAGS = [
+  "design.enabled",
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
@@ -84,6 +86,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "design.enabled": false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": false,
@@ -110,6 +113,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  * previous server during deploy skew never rejects `/me`.
  */
 export const RuntimeFlagsSchema = z.object({
+  "design.enabled": z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),

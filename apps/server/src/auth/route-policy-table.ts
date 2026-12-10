@@ -385,6 +385,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/artifacts": {
     org: "artifact.create",
   },
+  "POST /api/v1/design": { org: "artifact.create" },
+  [`GET ${ARTS}/design`]: art("version.file"),
+  [`POST ${ARTS}/design`]: art("publish", signedIn),
+  [`POST ${ARTS}/design/undo`]: art("publish", signedIn),
   [`GET ${ARTS}`]: art("view"),
   // A plan-capped member may change visibility only (patch applies it).
   [`PATCH ${ARTS}`]: art("publish", { signedIn: true, planSharing: true }),
@@ -905,6 +909,10 @@ export const OAUTH_PROVIDER_ROUTES: readonly string[] = [
 
 /** MCP tools: `artifact` policies check the tool's `id` input first. */
 export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
+  design_create: { org: "artifact.create" },
+  design_inspect: art("version.file"),
+  design_apply: art("publish"),
+  design_undo: art("publish"),
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
   get_artifact: art("view"),

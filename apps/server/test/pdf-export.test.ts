@@ -1,5 +1,11 @@
 import { env } from "cloudflare:workers";
-import { type Member, newId, R } from "@oa/shared";
+import {
+  DESIGN_CREATE_PATH,
+  DesignCommitSchema,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { PDFDocument } from "pdf-lib";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -41,7 +47,7 @@ import {
   verifyPdfExportToken,
 } from "../src/services/pdf-export.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
-import { getUser } from "../src/services/users.js";
+import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { sha256Hex } from "../src/util/crypto.js";
 import encryptedBlank from "./fixtures/encrypted-blank.pdf.b64?raw";
 import { api, login } from "./helpers.js";
@@ -522,6 +528,71 @@ describe("PDF export capability token signing & verification (#3996)", () => {
 });
 
 describe("PDF export REST + MCP + Quonfig flag + authz (#3996)", () => {
+  it.each(["sample", "blank"] as const)(
+    "keeps native %s Design outside the ordinary PDF entry renderer",
+    async (template) => {
+      const flags = "artifacts.pdf_export=true,design.enabled=true";
+      const created = await api(
+        app,
+        DESIGN_CREATE_PATH,
+        ownerCookie,
+        {
+          method: "POST",
+          body: {
+            requestId: crypto.randomUUID(),
+            title: "Native PDF boundary",
+            template,
+          },
+        },
+        envFlagOn({ FLAG_OVERRIDES: flags }),
+      );
+      expect(created.status).toBe(201);
+      const native = DesignCommitSchema.parse(await created.json());
+      const fake = makeFakeBrowser();
+      const onEnv = envFlagOn({ FLAG_OVERRIDES: flags, BROWSER: fake.binding });
+      const mint = await api(
+        app,
+        R.artifactPdf(native.id),
+        ownerCookie,
+        { method: "POST", body: {} },
+        onEnv,
+      );
+      expect(mint.status).toBe(400);
+      expect(await mint.json()).toMatchObject({
+        error: { code: "bad_request" },
+      });
+      const mcp = await callMcpTool(onEnv, owner, "download_pdf", {
+        id: native.id,
+      });
+      expect(mcp.isError).toBe(true);
+      expect(mcp.content[0]?.text).toContain("Design");
+      const current = await getUserWithEpoch(onEnv, owner.id);
+      if (!current) throw new Error("expected current PDF viewer");
+      const signed = await signPdfExportToken(onEnv, {
+        id: native.id,
+        version: native.version,
+        format: "Letter",
+        landscape: false,
+        viewer: { uid: owner.id, epoch: current.sessionEpoch },
+      });
+      const query = new URLSearchParams({
+        token: signed.token,
+        v: String(native.version),
+        format: "Letter",
+        landscape: "0",
+      });
+      const download = await api(
+        app,
+        `${R.artifactPdfDownload(native.id)}?${query}`,
+        null,
+        {},
+        onEnv,
+      );
+      expect(download.status).toBe(404);
+      expect(fake.calls).toHaveLength(0);
+    },
+  );
+
   it("fails closed when artifacts.pdf_export is false (404 on REST, clean error on MCP)", async () => {
     const pub = await publish(
       env as Env,

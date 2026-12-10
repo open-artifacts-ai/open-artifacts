@@ -37,6 +37,18 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "saveDocSnapshot",
+  "commitNativeVersion",
+  "nativeCommandState",
+  "nativeCreateState",
+  "nativeSnapshot",
+  "copyPage",
+  "indexPageVersion",
+  "seedPageSearch",
+  "syncPageTitle",
+  "pageVersions",
+  "publishOrdinary",
+  "restorePageVersion",
   "ABOUT_SEALED_AUDIT_SQL",
   "ABOVE_VIEWER_GRANTS",
   "AUDIT_ARTIFACT_DETAIL_ACTIONS",

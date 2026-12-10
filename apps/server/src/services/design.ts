@@ -1,0 +1,670 @@
+import { initialDesign } from "@oa/render/design";
+import {
+  DESIGN_FIELDS,
+  DesignAppearanceSchema,
+  type DesignApplySchema,
+  DesignComponentError,
+  type DesignComponentOp,
+  type DesignComponents,
+  DesignComponentsSchema,
+  type DesignCreateSchema,
+  DesignElementIdSchema,
+  DesignLabelSchema,
+  DesignLayoutSchema,
+  type DesignSource,
+  DesignSourceSchema,
+  DesignStylesSchema,
+  type DesignUndoSchema,
+  designAppearanceField,
+  designFreeSizingIssue,
+  projectDesignComponents,
+  resolveDesignAppearance,
+  validateDesignComponentTransition,
+  viewerPath,
+} from "@oa/shared";
+import type { z } from "zod";
+import type { Env } from "../env.js";
+import { ApiError, appOrigin } from "../http/errors.js";
+import {
+  authorizePage,
+  commitNativeVersion,
+  nativeCommandState,
+  nativeCreateState,
+  nativeSnapshot,
+  type RequestCaller,
+} from "../page-reads/index.js";
+import type { AgentAttr } from "./agent-usage.js";
+import {
+  compileDesignComponent,
+  componentDependencies,
+} from "./design-components.js";
+import { requireDesignEnabled } from "./design-enabled.js";
+
+type Ctx = Pick<ExecutionContext, "waitUntil">;
+type Apply = z.infer<typeof DesignApplySchema>;
+type Undo = z.infer<typeof DesignUndoSchema>;
+type PublicChange = Extract<Apply, { changes: unknown }>["changes"][number];
+type Field = PublicChange["field"] | "components";
+type Change = {
+  field: Field;
+  revision: string | null;
+  value: PublicChange["value"] | DesignComponents;
+  merge?: true;
+};
+type Guard = Pick<Change, "field" | "revision">;
+type InverseEnvelope = { schemaVersion: 1; changes: Change[]; guards: Guard[] };
+type Receipt = { version: number; fingerprint: string; inverse: string };
+
+export async function createDesign(
+  env: Env,
+  who: RequestCaller,
+  input: z.infer<typeof DesignCreateSchema>,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+) {
+  await requireDesignEnabled(env, who, ctx);
+  const { template, pages, styles } = input;
+  const state = await nativeCreateState(env, who, agent, input);
+  if (state.receipt) return state.receipt;
+  if (styles && pages === undefined)
+    throw new ApiError(
+      "bad_request",
+      "Pass pages when creating a Design with shared styles.",
+    );
+  const source = initialDesign(pages === undefined ? template : "blank");
+  if (pages !== undefined) {
+    if (template === "sample")
+      throw new ApiError("bad_request", "Use pages with a blank Design.");
+    const elements: NonNullable<DesignSource["native"]>["elements"] = {};
+    const appearance: NonNullable<DesignSource["native"]>["appearance"] = {};
+    const layout = pages.map((page) => ({
+      ...page,
+      boards: page.boards.map((board) => ({
+        ...board,
+        background: board.background ?? "transparent",
+        mode: "authoring" as const,
+        elements: board.elements.map(
+          ({ label, appearance: look, ...element }) => {
+            elements[element.id] = {
+              value: label ?? element.kind,
+              revision: crypto.randomUUID(),
+            };
+            if (look || element.kind === "container")
+              appearance[element.id] = {
+                value:
+                  element.kind === "container" && !look?.style
+                    ? { wrap: false, ...look }
+                    : (look ?? {}),
+                revision: crypto.randomUUID(),
+              };
+            return element;
+          },
+        ),
+      })),
+    }));
+    const validated = DesignLayoutSchema.safeParse(layout);
+    if (!validated.success)
+      throw new ApiError(
+        "bad_request",
+        validated.error.issues[0]?.message ?? "Invalid Design layout.",
+      );
+    source.native = {
+      layout: { value: validated.data, revision: crypto.randomUUID() },
+      elements,
+      appearance,
+      ...(styles && {
+        styles: { value: styles, revision: crypto.randomUUID() },
+      }),
+    };
+    validateStyleReferences(source.native);
+    validateFreeSizing(source.native);
+  }
+  try {
+    return await commitNativeVersion(
+      env,
+      state.authority,
+      { source, inverse: "[]" },
+      ctx,
+    );
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.code !== "conflict") throw e;
+    const concurrent = (await nativeCreateState(env, who, agent, input))
+      .receipt;
+    if (concurrent) return concurrent;
+    throw e;
+  }
+}
+
+export async function inspectDesign(
+  env: Env,
+  who: RequestCaller,
+  id: string,
+  version?: number,
+) {
+  await requireDesignEnabled(env, who);
+  return nativeSnapshot(
+    env,
+    await authorizePage(env, who, id, "version.file"),
+    version,
+  );
+}
+
+function conflict(
+  source: DesignSource & { version: number },
+  fields: Field[],
+  details: Record<string, unknown> = {},
+) {
+  return new ApiError(
+    "version_conflict",
+    `Design v${source.version} has different field revisions. Inspect the current version before retrying.`,
+    {
+      ...details,
+      currentVersion: source.version,
+      componentsRevision: source.native?.components?.revision ?? null,
+      fields: [...new Set(fields)].map((field) => ({
+        field,
+        ...readField(source, field),
+      })),
+    },
+  );
+}
+
+const elementId = (field: Field) =>
+  DesignElementIdSchema.parse(field.slice(field.indexOf(".") + 1));
+const absent = { value: null, revision: null } as const;
+function readField(
+  source: DesignSource,
+  field: Field,
+): { value: Change["value"]; revision: string | null } {
+  if (field === "components") return source.native?.components ?? absent;
+  if (field === "layout") return source.native?.layout ?? absent;
+  if (field === "styles") return source.native?.styles ?? absent;
+  if (field.startsWith("element."))
+    return source.native?.elements[elementId(field)] ?? absent;
+  if (field.startsWith("appearance."))
+    return source.native?.appearance?.[elementId(field)] ?? absent;
+  return source.fields[field as keyof typeof DESIGN_FIELDS];
+}
+
+function normalize(changes: PublicChange[]): PublicChange[] {
+  const seen = new Set<Field>();
+  return changes
+    .map(({ field, revision, value, merge }) => {
+      if (seen.has(field))
+        throw new ApiError(
+          "bad_request",
+          `Field ${field} occurs more than once.`,
+        );
+      seen.add(field);
+      const schema =
+        field === "layout"
+          ? DesignLayoutSchema
+          : field === "styles"
+            ? DesignStylesSchema.nullable()
+            : field.startsWith("element.")
+              ? DesignLabelSchema.nullable()
+              : field.startsWith("appearance.")
+                ? DesignAppearanceSchema.nullable()
+                : DESIGN_FIELDS[field as keyof typeof DESIGN_FIELDS];
+      if (merge && (!field.startsWith("appearance.") || value === null))
+        throw new ApiError(
+          "bad_request",
+          "Merge requires an appearance object.",
+          { field },
+        );
+      const parsed = schema.safeParse(value);
+      if (!parsed.success)
+        throw new ApiError(
+          "bad_request",
+          `Invalid value for ${field}.`,
+          parsed.error.issues,
+        );
+      return { field, revision, value: parsed.data, ...(merge && { merge }) };
+    })
+    .sort((a, b) => a.field.localeCompare(b.field));
+}
+
+function validateStyleReferences(
+  native: NonNullable<DesignSource["native"]>,
+  undoHead?: DesignSource & { version: number },
+) {
+  const styles = native.styles?.value ?? {};
+  for (const [id, { value }] of Object.entries(native.appearance ?? {})) {
+    if (value?.style && !Object.hasOwn(styles, value.style)) {
+      const field = designAppearanceField(id);
+      if (undoHead)
+        throw conflict(undoHead, [field, "styles"], { style: value.style });
+      throw new ApiError(
+        "bad_request",
+        "Element references a missing shared style.",
+        {
+          field,
+          style: value.style,
+        },
+      );
+    }
+  }
+}
+
+function validateFreeSizing(
+  native: NonNullable<DesignSource["native"]>,
+  undoHead?: DesignSource & { version: number },
+) {
+  for (const { boards } of native.layout.value) {
+    for (const { elements } of boards) {
+      for (const layer of elements) {
+        if (!layer.placement) continue;
+        const local = native.appearance?.[layer.id]?.value;
+        const issue = designFreeSizingIssue(
+          resolveDesignAppearance(local, native.styles?.value),
+        );
+        if (!issue) continue;
+        const field = designAppearanceField(layer.id);
+        const message =
+          issue.reason === "design_free_fill"
+            ? `Free layers cannot use Fill for ${issue.axis}.`
+            : `Free layers need a numeric ${issue.axis} for Fixed sizing.`;
+        const fields: Field[] = ["layout", field];
+        if (local?.style) fields.push("styles");
+        throw new ApiError(
+          undoHead ? "version_conflict" : "bad_request",
+          undoHead
+            ? `Undo would restore incompatible sizing. ${message}`
+            : message,
+          {
+            ...issue,
+            layerId: layer.id,
+            field,
+            ...(undoHead && {
+              currentVersion: undoHead.version,
+              fields: fields.map((field) => ({
+                field,
+                ...readField(undoHead, field),
+              })),
+            }),
+          },
+        );
+      }
+    }
+  }
+}
+
+function applyChanges(
+  current: DesignSource & { version: number },
+  changes: Change[],
+  applying: boolean,
+  component?: ReturnType<typeof compileDesignComponent>,
+) {
+  const fields = { ...current.fields };
+  const native = current.native && {
+    ...current.native,
+    elements: { ...current.native.elements },
+    appearance: current.native.appearance && { ...current.native.appearance },
+  };
+  const inverse = changes.map(({ field, value, merge }) => {
+    const revision = crypto.randomUUID();
+    const original = readField(current, field);
+    if (
+      field === "layout" ||
+      field === "styles" ||
+      field === "components" ||
+      field.startsWith("element.") ||
+      field.startsWith("appearance.")
+    ) {
+      if (!native)
+        throw new ApiError(
+          "bad_request",
+          "This Design uses the sample layout.",
+        );
+      if (field === "layout") {
+        const layout = DesignLayoutSchema.parse(value);
+        if (applying) {
+          const previous = new Map(
+            native.layout.value.flatMap(({ boards }) =>
+              boards.map((board) => [board.id, board] as const),
+            ),
+          );
+          for (const { boards } of layout) {
+            for (const board of boards) {
+              const old = previous.get(board.id);
+              const background =
+                board.background ?? (old ? old.background : "transparent");
+              if (background !== undefined) board.background = background;
+            }
+          }
+        }
+        native.layout = { value: layout, revision };
+      } else if (field === "components") {
+        native.components = {
+          value: DesignComponentsSchema.nullable().parse(value),
+          revision,
+        };
+      } else if (field === "styles") {
+        native.styles = {
+          value: DesignStylesSchema.nullable().parse(value),
+          revision,
+        };
+      } else if (field.startsWith("appearance.")) {
+        native.appearance ??= {};
+        const id = elementId(field);
+        const appearance = DesignAppearanceSchema.nullable().parse(value);
+        native.appearance[id] = {
+          value: merge
+            ? { ...native.appearance[id]?.value, ...appearance }
+            : appearance,
+          revision,
+        };
+      } else {
+        const id = elementId(field);
+        if (
+          applying &&
+          !component &&
+          original.value === null &&
+          (original.revision !== null || value === null)
+        )
+          throw new ApiError(
+            "bad_request",
+            value === null
+              ? "Only an existing element can be removed."
+              : "Use a fresh ID for a new element.",
+          );
+        native.elements[id] = {
+          value: DesignLabelSchema.nullable().parse(value),
+          revision,
+        };
+      }
+    } else {
+      Object.assign(fields, { [field]: { value, revision } });
+    }
+    return { field, revision, value: original.value };
+  });
+  if (native) {
+    validateStyleReferences(native, applying ? undefined : current);
+    validateFreeSizing(native, applying ? undefined : current);
+    if (applying && !component && current.native) {
+      const markers = (source: NonNullable<DesignSource["native"]>) =>
+        source.layout.value
+          .flatMap(({ boards }) =>
+            boards.flatMap(({ elements }) =>
+              elements
+                .filter(({ kind }) => kind === "instance")
+                .map(({ id }) => id),
+            ),
+          )
+          .sort();
+      if (
+        JSON.stringify(markers(current.native)) !==
+        JSON.stringify(markers(native))
+      )
+        throw new ApiError(
+          "bad_request",
+          "Use a component operation to add or remove instance markers.",
+          {
+            reason: "design_component_marker_write",
+            field: "layout",
+          },
+        );
+      const projected = projectDesignComponents(current.native);
+      for (const { field } of changes) {
+        if (!field.startsWith("element.") && !field.startsWith("appearance."))
+          continue;
+        const id = elementId(field);
+        if (
+          projected.layer(id)?.lineage ||
+          (current.native.elements[id]?.value === null &&
+            field.startsWith("appearance."))
+        )
+          throw new ApiError(
+            "bad_request",
+            "Use a component operation to edit an instance or definition.",
+            { field },
+          );
+      }
+    }
+    try {
+      if (applying && current.native)
+        validateDesignComponentTransition(
+          current.native,
+          native,
+          component?.representationChanges,
+        );
+      else projectDesignComponents(native);
+    } catch (error) {
+      if (!(error instanceof DesignComponentError)) throw error;
+      const details = {
+        reason: error.reason,
+        target: error.target,
+        axis: error.axis,
+        ...error.counts,
+      };
+      if (!applying) {
+        const dependencies: Field[] = ["layout", "styles", "components"];
+        if (current.native?.appearance?.[error.target])
+          dependencies.push(designAppearanceField(error.target));
+        throw conflict(
+          current,
+          [...changes.map(({ field }) => field), ...dependencies],
+          details,
+        );
+      }
+      throw new ApiError("bad_request", error.message, details);
+    }
+  }
+  return {
+    next: DesignSourceSchema.parse({
+      renderer: current.renderer,
+      fields,
+      native,
+    }),
+    inverse,
+  };
+}
+
+function componentTargets(op: DesignComponentOp) {
+  return {
+    ...("instanceId" in op && { instanceId: op.instanceId }),
+    ...("definitionId" in op && { definitionId: op.definitionId }),
+    ...("instanceIds" in op && { instanceIds: op.instanceIds }),
+    ...("rootLayerId" in op && { rootLayerId: op.rootLayerId }),
+    ...(op.kind === "editMeasuredGeometry" && {
+      boardId: op.boardId,
+      rootIds: op.edit.rootIds,
+    }),
+  };
+}
+
+export async function commitDesign(
+  env: Env,
+  who: RequestCaller,
+  id: string,
+  command: Apply | Undo,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+) {
+  await requireDesignEnabled(env, who, ctx);
+  const applying = "baseVersion" in command;
+  const op = "componentOp" in command ? command.componentOp : undefined;
+  if ("changes" in command)
+    command = { ...command, changes: normalize(command.changes) };
+  const normalized = "changes" in command ? command.changes : null;
+  const readState = async () =>
+    nativeCommandState(
+      env,
+      await authorizePage(env, who, id, "publish"),
+      agent,
+      command,
+    );
+  const replay = async () => (await readState()).receipt;
+  const result = (version: number) => ({
+    id,
+    version,
+    format: "design" as const,
+    url: appOrigin(env) + viewerPath(id, version),
+  });
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const state = await readState();
+    if (state.receipt) return state.receipt;
+    if (!state.current || !state.base || !state.authority)
+      throw new Error("native command state missing");
+    const current = state.current;
+    let changes: Change[];
+    let dependencies: Guard[] = [];
+    let component: ReturnType<typeof compileDesignComponent> | undefined;
+    if (applying) {
+      const base = state.base;
+      if (op) {
+        if (!base.native || !current.native)
+          throw new ApiError(
+            "bad_request",
+            "This Design uses the sample layout.",
+          );
+        const expected: Guard[] = [
+          { field: "components", revision: op.componentsRevision },
+        ];
+        if ("layoutRevision" in op)
+          expected.push({ field: "layout", revision: op.layoutRevision });
+        if (op.kind === "updateDefinition" && op.measured)
+          expected.push({
+            field: "layout",
+            revision: op.measured.layoutRevision,
+          });
+        for (const field of componentDependencies(base.native, op))
+          if (!expected.some((guard) => guard.field === field))
+            expected.push({ field, revision: readField(base, field).revision });
+        const stale = expected.filter(
+          ({ field, revision }) =>
+            readField(base, field).revision !== revision ||
+            readField(current, field).revision !== revision,
+        );
+        if (stale.length) {
+          const duplicate = await replay();
+          if (duplicate) return duplicate;
+          throw conflict(
+            current,
+            stale.map(({ field }) => field),
+            componentTargets(op),
+          );
+        }
+        component = compileDesignComponent(current.native, op);
+        changes = [...component.writes].map(([field, value]) => ({
+          field,
+          value,
+          revision: readField(base, field).revision,
+        }));
+        dependencies = expected;
+      } else {
+        changes = normalized ?? [];
+        const invalid = changes.filter(
+          ({ field, revision }) => readField(base, field).revision !== revision,
+        );
+        if (invalid.length)
+          throw conflict(
+            current,
+            invalid.map(({ field }) => field),
+          );
+      }
+    } else if ("version" in command) {
+      const prior = state.prior;
+      if (!prior || command.version === 1)
+        throw new ApiError(
+          "not_found",
+          "No Design change by this author at that version.",
+        );
+      const receipt = JSON.parse(prior.inverse) as Change[] | InverseEnvelope;
+      if (!Array.isArray(receipt) && receipt.schemaVersion !== 1)
+        throw new ApiError("bad_request", "Unsupported Design undo receipt.");
+      changes = Array.isArray(receipt) ? receipt : receipt.changes;
+      dependencies = Array.isArray(receipt) ? [] : receipt.guards;
+    } else {
+      throw new ApiError("bad_request", "Missing Design changes.");
+    }
+    const startingVersion =
+      "baseVersion" in command ? command.baseVersion : command.version;
+    // A full restore can repeat field revisions. Treat it as a new baseline
+    // for pending commands.
+    // After v1, only full restore has no receipt in the Design history.
+    const restored = state.restored;
+    const checks = [...changes, ...dependencies];
+    const stale = restored
+      ? checks
+      : checks.filter(
+          ({ field, revision }) =>
+            readField(current, field).revision !== revision,
+        );
+    const removedWithAppearance = new Set<Field>();
+    if (!applying) {
+      // An older creation receipt may predate appearance fields. Undo must
+      // still protect an appearance added after that element was created.
+      const affected = new Set(changes.map(({ field }) => field));
+      for (const { field, value } of changes) {
+        if (!field.startsWith("element.") || value !== null) continue;
+        const id = elementId(field);
+        const appearance = designAppearanceField(id);
+        if (
+          current.native?.appearance?.[id]?.value &&
+          !affected.has(appearance)
+        )
+          removedWithAppearance.add(appearance);
+      }
+    }
+    if (stale.length || removedWithAppearance.size) {
+      // The same request may have committed between the receipt and head reads.
+      const duplicate = await replay();
+      if (duplicate) return duplicate;
+      throw conflict(
+        current,
+        [...stale.map(({ field }) => field), ...removedWithAppearance],
+        op && componentTargets(op),
+      );
+    }
+    if (component && !changes.length) {
+      throw new ApiError(
+        "bad_request",
+        "The component operation has no changes.",
+        {
+          reason: "design_no_changes",
+        },
+      );
+    }
+    const { next, inverse } = applyChanges(
+      current,
+      changes,
+      applying,
+      component,
+    );
+    const guardFields = new Set<Field>(
+      component?.guards ?? dependencies.map(({ field }) => field),
+    );
+    for (const { field } of inverse) guardFields.delete(field);
+    const guards = [...guardFields].map((field) => ({
+      field,
+      revision: readField(next, field).revision,
+    }));
+    const receiptInverse: Change[] | InverseEnvelope =
+      component ||
+      dependencies.length ||
+      changes.some(({ field }) => field === "components")
+        ? { schemaVersion: 1, changes: inverse, guards }
+        : inverse;
+    try {
+      const published = await commitNativeVersion(
+        env,
+        state.authority,
+        { source: next, inverse: JSON.stringify(receiptInverse) },
+        ctx,
+      );
+      return result(published.version);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      if (e.code !== "version_conflict") {
+        // Materialization may see the winning retry's upload as consumed.
+        const duplicate = await replay();
+        if (duplicate) return duplicate;
+        throw e;
+      }
+    }
+  }
+  const previous = await replay();
+  if (previous) return previous;
+  throw conflict(await inspectDesign(env, who, id), []);
+}

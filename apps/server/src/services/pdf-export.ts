@@ -234,6 +234,12 @@ export async function mintPdfExport(
   now = Date.now(),
 ): Promise<PdfExportResult> {
   const { artifact } = await authorize(env, caller, input.id, "view");
+  // Native Design has its own preview/authority contract, not an entry renderer.
+  if (artifact.nativeDesign === 1)
+    throw new ApiError(
+      "bad_request",
+      "Design pages cannot be exported as PDF.",
+    );
   const version = input.version ?? artifact.currentVersion;
   if (!(await hasArtifactVersion(env, artifact.id, version))) throw notFound();
 

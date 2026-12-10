@@ -1187,7 +1187,9 @@ describe("add_comment with an ask (#1535)", () => {
 
     // Running legacy mirror dedup must not touch either the pre-ask root comment
     // or the immediate post-fix plain follow-up reply.
-    expect(await runtimeStub(E, id).dedupLegacyMirrors()).toBe(0);
+    const dedup = await runtimeStub(E, id).dedupLegacyMirrors();
+    expect(dedup.marked).toBe(0);
+    expect(dedup.complete).toBe(true);
 
     const waitEntries = await find({ q: "wait" });
     expect(waitEntries).toHaveLength(2);
@@ -1457,6 +1459,88 @@ describe("add_comment with an ask (#1535)", () => {
         text: "Ship ginger on Saturday",
       }),
     ]);
+
+    // Each flush takes at most 20 dirty rows: 161 genuine rows plus the mirror
+    // exceed one eight-flush frame, even when the next frame marks nothing.
+    const queued = await makeLegacyPage("Queued mirror answer", true);
+    const queuedStub = env.ARTIFACT_RUNTIME.get(
+      env.ARTIFACT_RUNTIME.idFromName(queued.id),
+    );
+    const genuineIds = Array.from({ length: 161 }, () => newId());
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const mirror = state.storage.sql
+        .exec<{ author: string; created_at: string }>(
+          "select author, created_at from comments where thread_id = ? and id <> ?",
+          queued.ask.threadId,
+          queued.ask.commentId,
+        )
+        .toArray()[0]!;
+      for (const [n, id] of genuineIds.entries())
+        state.storage.sql.exec(
+          "insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at) values (?,?,?,?,?,null,null)",
+          id,
+          queued.ask.threadId,
+          `Mirror queue genuine ${n}`,
+          mirror.author,
+          mirror.created_at,
+        );
+    });
+    const cursor =
+      (await env.DB.prepare(
+        "select max(artifact_id) as id from user_words where kind='own_words_answer' and artifact_id < ?",
+      )
+        .bind(queued.id)
+        .first<string>("id")) ?? "";
+    await env.DB.prepare(
+      "insert or replace into settings(key,value) values ('user_words_mirror_backfill', ?)",
+    )
+      .bind(cursor)
+      .run();
+    const marker = () =>
+      env.DB.prepare(
+        "select value from settings where key='user_words_mirror_backfill'",
+      ).first<string>("value");
+
+    await dedupLegacyUserWords(E, cursor);
+    expect(await marker()).toBe(cursor);
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const dirty = state.storage.sql
+        .exec<{ n: number }>("select count(*) as n from dirty_words")
+        .toArray()[0]!.n;
+      expect(dirty).toBeGreaterThan(0);
+    });
+    await dedupLegacyUserWords(E, cursor);
+    const advanced = await marker();
+    if (advanced !== null) expect(advanced >= queued.id).toBe(true);
+    await runInDurableObject(queuedStub, (_instance, state) => {
+      const dirty = state.storage.sql
+        .exec<{ n: number }>("select count(*) as n from dirty_words")
+        .toArray()[0]!.n;
+      expect(dirty).toBe(0);
+    });
+    const projected = await env.DB.prepare(
+      "select kind, text from user_words where artifact_id = ?",
+    )
+      .bind(queued.id)
+      .all<{ kind: string; text: string }>();
+    expect(
+      projected.results.filter(
+        (r) => r.kind === "typed_comment" && r.text === "Queued mirror answer",
+      ),
+    ).toHaveLength(0);
+    expect(
+      projected.results.filter(
+        (r) =>
+          r.kind === "own_words_answer" && r.text === "Queued mirror answer",
+      ),
+    ).toHaveLength(1);
+    expect(
+      projected.results.filter(
+        (r) =>
+          r.kind === "typed_comment" &&
+          r.text.startsWith("Mirror queue genuine "),
+      ),
+    ).toHaveLength(161);
   });
 
   it("an owner's PAT asks; REST readers see an ask and the addressee can answer", async () => {

@@ -304,6 +304,7 @@ const DEFAULT_ENTRY = {
   pdf: "document.pdf",
   image: "image.svg",
   doc: "doc.md",
+  design: "design/project.json",
 } as const;
 
 /**

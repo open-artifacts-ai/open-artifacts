@@ -57,7 +57,7 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "services/shares.ts:putShare": "artifact",
   // Visibility or capability narrowing affects every viewer of the artifact.
   "services/artifacts.ts:patch": "artifact",
-  "services/artifacts.ts:publish": "artifact",
+  "page-reads/version-writes.ts:publishNative": "artifact",
   "services/artifacts.ts:softDelete": "artifact",
   // P3 T9 spaces API. A member's manual row lowered, a frozen override or a
   // self-add below the current role: that user.
@@ -720,8 +720,8 @@ describe("revocation lint (P3 T7)", () => {
       .map(([k]) => k)
       .sort();
     expect(writers).toEqual([
+      "page-reads/version-writes.ts:publishNative",
       "services/artifacts.ts:patch",
-      "services/artifacts.ts:publish",
     ]);
     for (const k of writers) expect(REGISTRY[k]).toBe("artifact");
     const src = `export async function f(env: Env) {
