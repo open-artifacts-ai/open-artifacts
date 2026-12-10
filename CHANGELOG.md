@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.405.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.404.1...v0.405.0) (2026-12-10)
+
+
+### Features
+
+* **dashboard:** shared CreateArtifactMenu on Sidebar [+] and Library Header v2 + New ([#4229](https://github.com/open-artifacts-ai/open-artifacts/issues/4229)) ([914dfb1](https://github.com/open-artifacts-ai/open-artifacts/commit/914dfb12174db1b8c3d80e11ac1fcc40955712aa))
+
 ## [0.404.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.404.0...v0.404.1) (2026-12-10)
 
 
