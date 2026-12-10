@@ -26,7 +26,10 @@ import {
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
+  splitWindowsCommandLine,
   systemTool,
+  winBasename,
+  winProcessInfoAsync,
 } from "@oa/bus-ipc";
 import {
   AGY_META_CONVERSATION,
@@ -552,10 +555,16 @@ export type AsyncProc = (
   | null
   | Promise<{ ppid: number; name: string } | null>;
 
-/** Non-blocking process lookup: Linux `/proc` first, async `ps` elsewhere. */
+/** Non-blocking process lookup: Linux `/proc` first, Windows CIM on win32, async `ps` elsewhere. */
 async function readProcAsync(
   pid: number,
 ): Promise<{ ppid: number; name: string } | null> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info) return null;
+    const name = info.executablePath ?? info.name;
+    return name ? { ppid: info.ppid, name } : null;
+  }
   const linux = readLinuxProc(pid);
   if (linux) return linux;
   try {
@@ -578,6 +587,15 @@ async function psFieldAsync(
   field: string,
   pid: number,
 ): Promise<string | null> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info) return null;
+    if (field === "lstart") return info.creationDate;
+    if (field === "args") return info.commandLine;
+    if (field === "comm") return info.executablePath ?? (info.name || null);
+    if (field === "ppid") return String(info.ppid);
+    return null;
+  }
   try {
     const { stdout } = await execFileAsync(
       systemTool("ps"),
@@ -595,10 +613,26 @@ async function psFieldAsync(
 }
 
 const pythonExecutable = (path: string) =>
-  /^python(?:\d+(?:\.\d+)*)?t?$/i.test(basename(path));
+  /^python(?:\d+(?:\.\d+)*)?t?$/i.test(winBasename(path, true));
 
 /** A routing hint. The daemon independently attests ownership of the configured server socket. */
 async function isPersistentFreehand(pid: number): Promise<boolean> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info?.commandLine) return false;
+    const [exe, moduleFlag, module, mcp, daemon, server, ...extra] =
+      splitWindowsCommandLine(info.commandLine);
+    return (
+      !!exe &&
+      pythonExecutable(exe) &&
+      moduleFlag === "-m" &&
+      module === "freehand" &&
+      mcp === "mcp" &&
+      daemon === "_daemon" &&
+      !!server &&
+      extra.length === 0
+    );
+  }
   if (process.platform === "linux") {
     try {
       const [exe, moduleFlag, module, mcp, daemon, server, end, ...extra] =

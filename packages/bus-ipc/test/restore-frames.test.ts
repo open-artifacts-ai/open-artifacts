@@ -1,6 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   daemonRegisterLaunch,
@@ -9,8 +6,8 @@ import {
   RestoreStateRequest,
   serveDaemon,
 } from "../src/index.ts";
+import { tmpSock } from "./helpers.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "ob-ipc-restore-"));
 const served: { close: () => Promise<void> | void }[] = [];
 afterEach(async () => {
   await Promise.all(served.splice(0).map((s) => s.close()));
@@ -78,7 +75,7 @@ describe("restore_state and register_launch local IPC (#3530)", () => {
   });
 
   it("round-trips restore_state and register_launch over the daemon socket without hello", async () => {
-    const path = join(dir, "restore.sock");
+    const path = tmpSock("restore.sock");
     const calls: unknown[] = [];
     served.push(
       await serveDaemon({

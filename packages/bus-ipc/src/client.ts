@@ -325,6 +325,8 @@ const NOT_LISTENING = new Set([
 export function daemonStatus(opts: {
   path: string;
   cwd?: string;
+  /** #4274: optional hex challenge nonce for Windows named-pipe HMAC proof. */
+  nonce?: string;
   timeoutMs?: number;
 }): Promise<StatusReply> {
   return new Promise((resolve, reject) => {
@@ -356,7 +358,15 @@ export function daemonStatus(opts: {
     );
     sock.once("connect", () =>
       sock.write(
-        `${JSON.stringify({ v: 1, id: "status", type: "status", client_version: CLIENT_VERSION, caps: [ADAPTER_CAPS.pending], ...(opts.cwd ? { cwd: opts.cwd } : {}) })}\n`,
+        `${JSON.stringify({
+          v: 1,
+          id: "status",
+          type: "status",
+          client_version: CLIENT_VERSION,
+          caps: [ADAPTER_CAPS.pending],
+          ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(opts.nonce ? { nonce: opts.nonce } : {}),
+        })}\n`,
       ),
     );
     sock.on("data", (chunk) => {

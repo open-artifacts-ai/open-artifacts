@@ -3,7 +3,11 @@ import { closeSync, lstatSync, openSync, unlinkSync } from "node:fs";
 import { request } from "node:http";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
-import { daemonSocketPath, unsafeSocketDir } from "./socket-path.ts";
+import {
+  daemonSocketPath,
+  isNamedPipePath,
+  unsafeSocketDir,
+} from "./socket-path.ts";
 
 export type PiArtifactsPeer = {
   kind: "pi" | "omp";
@@ -17,7 +21,9 @@ export async function piArtifactsPeer(
   home: string,
   parent: number,
 ): Promise<PiArtifactsPeer | undefined> {
-  const dir = dirname(daemonSocketPath(home));
+  const sock = daemonSocketPath(home);
+  if (isNamedPipePath(sock) || process.platform === "win32") return undefined;
+  const dir = dirname(sock);
   if (unsafeSocketDir(dir)) return undefined;
   for (const kind of ["pi", "omp"] as const) {
     const socket = join(

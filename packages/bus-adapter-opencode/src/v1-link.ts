@@ -13,7 +13,10 @@ import {
   type DaemonClient,
   type Hello,
   systemTool,
+  winBasename,
+  winProcessInfo,
 } from "@oa/bus-ipc";
+import { procStartOf } from "@oa/bus-ipc/process-start";
 
 /** Written by `oa-bus install`: `{ "origin": "<instance origin>" }` for v1 MCP linking. */
 export const OPENCODE_V1_ORIGIN_FILE = "opencode-v1-mcp-origin.json";
@@ -41,8 +44,15 @@ export class V1LinkError extends Error {
   }
 }
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`: matches what bus-daemon re-reads to attest this process. */
+/** Process start time matching what bus-daemon re-reads to attest this process. */
 export function procStart(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    try {
+      return procStartOf(pid) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "lstart=", "-p", String(pid)], {
@@ -57,8 +67,12 @@ export function procStart(pid: number = process.pid): string | undefined {
   }
 }
 
-/** `ps -o comm=`: used to distinguish `cyberstrike` from `opencode` at runtime. */
+/** Executable name used to distinguish `cyberstrike` from `opencode` at runtime. */
 export function procComm(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    return info ? (info.executablePath ?? (info.name || undefined)) : undefined;
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {
@@ -86,10 +100,12 @@ export function detectV1Kind(
 ): V1Kind {
   const envKind = opts.env?.OA_BUS_OPENCODE_KIND;
   if (envKind === "cyberstrike" || envKind === "opencode") return envKind;
-  const commBase = opts.comm ? basename(opts.comm).toLowerCase() : "";
+  const commBase = opts.comm ? winBasename(opts.comm, true).toLowerCase() : "";
   if (commBase === "cyberstrike") return "cyberstrike";
   if (commBase === "opencode") return "opencode";
-  const execBase = opts.execPath ? basename(opts.execPath).toLowerCase() : "";
+  const execBase = opts.execPath
+    ? winBasename(opts.execPath, true).toLowerCase()
+    : "";
   if (execBase === "cyberstrike") return "cyberstrike";
   if (opts.pluginUrl && /(?:^|\/)cyberstrike(?:\/|$)/i.test(opts.pluginUrl)) {
     return "cyberstrike";

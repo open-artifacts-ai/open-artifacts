@@ -346,7 +346,7 @@ export function copy(
       done("OpenCode service not running; it loads the plugin when it starts"),
     daemonRunning: (
       pid: number,
-      service?: "launchd" | "systemd",
+      service?: "launchd" | "systemd" | "task-scheduler",
       fallback?: boolean,
     ) =>
       fallback && !service
@@ -362,7 +362,9 @@ export function copy(
               done(
                 service === "launchd"
                   ? "Daemon running as a launchd service"
-                  : "Daemon running as a systemd user service",
+                  : service === "task-scheduler"
+                    ? "Daemon running as a Windows Task Scheduler task"
+                    : "Daemon running as a systemd user service",
                 `pid ${pid}`,
               ),
             ]
@@ -648,7 +650,7 @@ export function copy(
       "                                  turn the rules the bus sends to sessions on or off, or show them",
       "               --menubar | --no-menubar",
       "                                  turn the macOS menu-bar icon on or off",
-      "               --no-service       skip the launchd or systemd step",
+      "               --no-service       skip the launchd, systemd, or Task Scheduler step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
@@ -1236,11 +1238,13 @@ export function copy(
       ),
 
     // 9, 10. uninstall
-    serviceRemoved: (kind: "launchd" | "systemd") =>
+    serviceRemoved: (kind: "launchd" | "systemd" | "task-scheduler") =>
       done(
         kind === "launchd"
           ? "Stopped and removed the launchd service"
-          : "Stopped and removed the systemd user service",
+          : kind === "task-scheduler"
+            ? "Stopped and removed the Windows Task Scheduler task"
+            : "Stopped and removed the systemd user service",
       ),
     noService: () => done("No service to remove"),
     daemonStopped: () => done("Stopped the daemon"),

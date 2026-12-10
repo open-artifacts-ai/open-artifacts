@@ -125,15 +125,21 @@ export {
 export {
   canonicalHome,
   claudeReturnDir,
+  claudeReturnPipePath,
   daemonSocketPath,
   ensureSocketDir,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
   NOT_OURS,
+  PIPE_SECRET_FILE,
+  readPipeSecret,
+  rotatePipeSecret,
   shortDirInUse,
   shortSocketDir,
   socketBase,
   socketDirProblem,
   unsafeSocketDir,
+  windowsDaemonPipePath,
 } from "./socket-path.ts";
 export {
   detectT3CodeThread,

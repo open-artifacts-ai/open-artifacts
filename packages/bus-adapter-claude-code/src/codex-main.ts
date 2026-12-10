@@ -4,16 +4,14 @@ import { codexServer } from "./codex.ts";
 import { busHome } from "./session.ts";
 import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
-const HOME = busHome();
-const SOCKET = daemonSocketPath(HOME);
-
 const server = codexServer({
   connect: (hello) => {
+    const home = busHome();
     // A short socket folder another user could reach is never dialed.
-    const problem = socketDirProblem(HOME);
+    const problem = socketDirProblem(home);
     return problem
       ? Promise.reject(new Error(problem))
-      : connectDaemon({ path: SOCKET, hello });
+      : connectDaemon({ path: daemonSocketPath(home), hello });
   },
 });
 

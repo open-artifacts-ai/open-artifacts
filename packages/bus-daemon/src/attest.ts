@@ -29,7 +29,11 @@ import {
   ADAPTER_CAPS,
   type Hello,
   SPAWNED_SOURCES,
+  splitWindowsCommandLine,
   systemTool,
+  winAncestorChain,
+  winBasename,
+  winProcessInfo,
 } from "@oa/bus-ipc";
 import { cwdOfPid } from "./agy-procs.ts";
 import {
@@ -45,6 +49,7 @@ import {
 import { home as defaultBusHome } from "./config.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  defaultFreehandCurrentUid,
   defaultFreehandProcArgv,
   defaultFreehandProcUid,
   type FreeHandPersistentDeps,
@@ -973,6 +978,8 @@ export function freehandSessionLockHolders(
     return scanned ? (scanned.get(lockPath) ?? []) : null;
   }
 
+  if (platform === "win32") return null;
+
   let realLock: string;
   try {
     realLock = realpathSync(lockPath);
@@ -1038,17 +1045,55 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   }
   const { rec } = read;
   const running = deps.isRunning ?? isRunning;
-  const procStart = deps.procStart ?? freehandProcStartOf;
+  const rawProcStart = deps.procStart ?? freehandProcStartOf;
   const ancestorsFn = deps.ancestors ?? ancestorChain;
-  const chain = ancestorsFn(hello.pid);
   const persistentDeps = deps.freehandPersistent ?? {};
-  const procUid =
+  const argvCache = new Map<number, string[] | null>();
+  const startCache = new Map<number, string | null>();
+  const uidCache = new Map<number, FreeHandProcUid | null>();
+  let chain: number[];
+  if (
+    !deps.ancestors &&
+    (persistentDeps.platform ?? process.platform) === "win32"
+  ) {
+    const winChain = winAncestorChain(hello.pid, 12);
+    chain = winChain.map((p) => p.pid);
+    for (const p of winChain) {
+      if (p.creationDate !== null && !startCache.has(p.pid)) {
+        startCache.set(p.pid, p.creationDate);
+      }
+      if (!persistentDeps.procArgv && !argvCache.has(p.pid)) {
+        argvCache.set(
+          p.pid,
+          p.commandLine ? splitWindowsCommandLine(p.commandLine) : null,
+        );
+      }
+    }
+  } else {
+    chain = ancestorsFn(hello.pid);
+  }
+  const cachedProcStart = (pid: number): string | null => {
+    if (startCache.has(pid)) return startCache.get(pid) ?? null;
+    const start = rawProcStart(pid);
+    startCache.set(pid, start);
+    return start;
+  };
+  const rawProcUid =
     persistentDeps.procUid ??
-    ((pid: number) => defaultFreehandProcUid(pid, persistentDeps));
+    ((pid: number) =>
+      defaultFreehandProcUid(pid, {
+        ...persistentDeps,
+        procStart: cachedProcStart(pid),
+      }));
+  const procUid = (pid: number): FreeHandProcUid | null => {
+    if (uidCache.has(pid)) return uidCache.get(pid) ?? null;
+    const uid = rawProcUid(pid);
+    uidCache.set(pid, uid);
+    return uid;
+  };
   const rawProcArgv =
     persistentDeps.procArgv ??
     ((pid: number) => defaultFreehandProcArgv(pid, persistentDeps));
-  const argvCache = new Map<number, string[] | null>();
   const cachedProcArgv = (pid: number): string[] | null => {
     if (argvCache.has(pid)) return argvCache.get(pid) ?? null;
     const argv = rawProcArgv(pid);
@@ -1058,6 +1103,8 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const effectivePersistentDeps: FreeHandPersistentDeps = {
     ...persistentDeps,
     procArgv: cachedProcArgv,
+    procUid,
+    procStart: cachedProcStart,
   };
   const isDaemonPid = (pid: number): boolean => {
     if (pid <= 1) return false;
@@ -1077,7 +1124,10 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     });
 
   if (rec.pid !== undefined) {
-    const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
+    const alive = freehandSessionAlive(rec, {
+      isRunning: running,
+      procStart: cachedProcStart,
+    });
     if (alive === "no") {
       return {
         ok: false,
@@ -1109,7 +1159,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
         return { ok: false, reason: verified.reason };
       }
       if (verified.state === "ok") {
-        const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+        const expectedUid = defaultFreehandCurrentUid(persistentDeps);
         if (
           expectedUid === undefined ||
           !freehandUidMatches(procUid(rec.pid), expectedUid)
@@ -1151,7 +1201,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
         reason: "FreeHand session pid cannot be a persistent MCP daemon",
       };
     }
-    const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+    const expectedUid = defaultFreehandCurrentUid(persistentDeps);
     if (
       expectedUid === undefined ||
       !freehandUidMatches(procUid(rec.pid), expectedUid)
@@ -1228,7 +1278,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   // `web.pid` / session lock holder or reparented after `freehand mcp` exits):
   // bind liveness to a live same-UID non-daemon `web.json` server or
   // `session.lock` holder (NEVER `verified.daemonPid` or any `_daemon`).
-  const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+  const expectedUid = defaultFreehandCurrentUid(persistentDeps);
   if (expectedUid === undefined) {
     return {
       ok: false,
@@ -1473,7 +1523,9 @@ function attestProcBinary(
   if (!hello.attest.proc_start) {
     return { ok: false, reason: `${kind} hello has no proc_start` };
   }
-  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== expectedComm) {
+  if (
+    winBasename((deps.comm ?? commOf)(hello.pid) ?? "", true) !== expectedComm
+  ) {
     return { ok: false, reason: `${kind} pid does not run ${expectedComm}` };
   }
   const start = (deps.procStart ?? procStartOf)(hello.pid);
@@ -1495,7 +1547,7 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
     return { ok: false, reason: "opencode hello has no session_id" };
   const comm = deps.comm ?? commOf;
   const service = (deps.ancestors ?? ancestorChain)(hello.pid).find(
-    (pid) => basename(comm(pid) ?? "") === "opencode",
+    (pid) => winBasename(comm(pid) ?? "", true) === "opencode",
   );
   if (service === undefined)
     return { ok: false, reason: "not running under an OpenCode service" };
@@ -1509,7 +1561,14 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
   return { ok: true, pid: service };
 }
 
-export function commOf(pid: number): string | null {
+export function commOf(
+  pid: number,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) {
+    const info = winProcessInfo(pid);
+    return info ? (info.executablePath ?? (info.name || null)) : null;
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {

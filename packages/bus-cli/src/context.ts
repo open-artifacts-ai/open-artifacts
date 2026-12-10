@@ -23,6 +23,7 @@ import {
   type StatusReply,
   stripTerminalControls,
   systemTool,
+  winProcessArgs,
 } from "@oa/bus-ipc";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Copy, copy } from "./copy.ts";
@@ -46,9 +47,12 @@ export type ServiceProblem =
 /** Why no service manager is touched: HOME, the bus home or XDG_CONFIG_HOME is outside the account's home (#2099). */
 export type Isolation = "home" | "bus-home" | "xdg";
 
+/** Supported background service managers across macOS, Linux, and Windows. */
+export type ServiceKind = "launchd" | "systemd" | "task-scheduler";
+
 export type Service = {
   /** The installed service; undefined when none is. */
-  kind?: "launchd" | "systemd";
+  kind?: ServiceKind;
   /**
    * Installs and (re)starts it, or starts the daemon in the background.
    * `running`: a daemon that would not stop holds the socket, and nothing
@@ -64,7 +68,7 @@ export type Service = {
    * without one (`stopped`). `running`: a daemon still answers after.
    */
   remove: () => Promise<{
-    unit?: "launchd" | "systemd";
+    unit?: ServiceKind;
     stopped?: boolean;
     running?: number;
     skipped?: Isolation;
@@ -159,27 +163,41 @@ export const VERSION: string =
       ).version;
 
 /**
- * A process's command line: `ps`, else /proc (slim containers lack ps). It
- * decides whether stopDaemon signals a pid, so ps comes from the system dirs.
+ * A process's command line: `Get-CimInstance Win32_Process` on Windows, else
+ * `ps`, else /proc (slim containers lack ps). It decides whether stopDaemon
+ * signals a pid, so tools come from the system dirs.
  */
 export function processArgs(
   pid: number,
-  io = {
-    ps: (pid: number) =>
-      execFileSync(systemTool("ps"), ["-o", "args=", "-p", String(pid)], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    proc: (path: string) => readFileSync(path, "utf8"),
+  io?: {
+    platform?: string;
+    win?: (pid: number) => string | undefined;
+    ps?: (pid: number) => string;
+    proc?: (path: string) => string;
   },
 ): string | undefined {
+  const platform = io?.platform ?? process.platform;
+  if (platform.startsWith("win32")) {
+    return (io?.win ?? winProcessArgs)(pid);
+  }
+  const runPs =
+    io?.ps ??
+    ((p: number) =>
+      execFileSync(systemTool("ps"), ["-o", "args=", "-p", String(p)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }));
+  const readProcFile =
+    io?.proc ?? ((path: string) => readFileSync(path, "utf8"));
   try {
-    return io.ps(pid).trim() || undefined;
+    return runPs(pid).trim() || undefined;
   } catch {}
   try {
     return (
-      io.proc(`/proc/${pid}/cmdline`).split("\0").filter(Boolean).join(" ") ||
-      undefined
+      readProcFile(`/proc/${pid}/cmdline`)
+        .split("\0")
+        .filter(Boolean)
+        .join(" ") || undefined
     );
   } catch {
     return undefined;
@@ -197,6 +215,7 @@ const spawnDaemon = (
   try {
     const child = spawn(cmd, args, {
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", out, err],
       env: { ...process.env, ...opts.env },
     });
@@ -416,7 +435,8 @@ export const tildeReason = (
 export const tilde = (ctx: Pick<Ctx, "userHome">, path: string) =>
   path === ctx.userHome
     ? "~"
-    : path.startsWith(`${ctx.userHome}/`)
+    : path.startsWith(`${ctx.userHome}/`) ||
+        path.startsWith(`${ctx.userHome}\\`)
       ? `~${path.slice(ctx.userHome.length)}`
       : path;
 

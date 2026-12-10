@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { systemTool } from "@oa/bus-ipc";
+import { systemTool, winEstablishedTcp, winProcessInfo } from "@oa/bus-ipc";
 import { isRunning } from "../liveness/claude.ts";
 
 /** Every OS read is bounded like `commOf`: a slow or failing read means "not attached". */
@@ -307,6 +307,9 @@ export function macExeOf(
 
 export const defaultAttachDeps: AttachDeps = {
   exeOf(pid) {
+    if (process.platform === "win32") {
+      return winProcessInfo(pid)?.executablePath ?? null;
+    }
     if (process.platform === "linux") {
       try {
         // readlink, not realpath: a binary replaced in place (an update) reads "<path> (deleted)".
@@ -320,10 +323,15 @@ export const defaultAttachDeps: AttachDeps = {
     return macExeOf(pid);
   },
   ppidOf(pid) {
+    if (process.platform === "win32") {
+      const info = winProcessInfo(pid);
+      return info ? info.ppid : null;
+    }
     const out = run("ps", ["-o", "ppid=", "-p", String(pid)])?.trim();
     return out && /^\d+$/.test(out) ? Number(out) : null;
   },
   established(pid) {
+    if (process.platform === "win32") return winEstablishedTcp(pid);
     if (process.platform === "linux") return linuxEstablished(pid);
     const r = spawnSync(
       systemTool("lsof"),

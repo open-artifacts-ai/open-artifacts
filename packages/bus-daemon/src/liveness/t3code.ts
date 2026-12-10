@@ -27,6 +27,7 @@ import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
 import {
+  defaultFreehandCurrentUid,
   defaultFreehandProcUid,
   type FreeHandProcUid,
   freehandUidMatches,
@@ -184,6 +185,10 @@ export type T3CodeLivenessDeps = {
   procStart?: (pid: number) => string | null;
   /** Reads process real/effective UID to reject foreign-owned PIDs. */
   procUid?: (pid: number) => FreeHandProcUid | null;
+  /** Override current Windows user SID on win32 (defaults to `winCurrentUserSid()`). */
+  currentWinSid?: string | null;
+  /** Override reading a Windows PID's owner SID via `Win32_Process.GetOwnerSid()`. */
+  winProcessOwnerSid?: (pid: number) => string | null;
   /** Platform override for tests. */
   platform?: NodeJS.Platform;
 };
@@ -568,7 +573,9 @@ export function inspectT3CodeRuntime(
 ): T3CodeRuntimeInspect {
   const userdataDir = join(t3Home, "userdata");
   const runtimeFile = join(userdataDir, "server-runtime.json");
-  const expectedUid = deps.uid ?? process.getuid?.();
+  const platform = deps.platform ?? process.platform;
+  const expectedUid =
+    platform === "win32" ? undefined : (deps.uid ?? process.getuid?.());
 
   // Check userdata directory first: reject symlinks or non-directories.
   try {
@@ -740,12 +747,48 @@ export function inspectT3CodeRuntime(
   if (!alive) {
     return { state: "dead_pid", runtime, path: runtimeFile };
   }
-  if (expectedUid !== undefined) {
+  const pStart = (deps.procStart ?? procStartOf)(pid);
+  const procExpectedUid =
+    deps.uid ??
+    defaultFreehandCurrentUid({
+      platform,
+      currentWinSid: deps.currentWinSid,
+    });
+  if (platform === "win32") {
+    if (procExpectedUid === undefined) {
+      return {
+        state: "invalid",
+        reason: `T3 Code server process ${pid} owner could not be verified`,
+        path: runtimeFile,
+      };
+    }
     const pUid = (
       deps.procUid ??
-      ((p: number) => defaultFreehandProcUid(p, { platform: deps.platform }))
+      ((p: number) =>
+        defaultFreehandProcUid(p, {
+          platform,
+          currentWinSid: deps.currentWinSid,
+          winProcessOwnerSid: deps.winProcessOwnerSid,
+          procStart: pStart,
+        }))
     )(pid);
-    if (pUid !== null && !freehandUidMatches(pUid, expectedUid)) {
+    if (!freehandUidMatches(pUid, procExpectedUid)) {
+      return {
+        state: "invalid",
+        reason:
+          pUid === null
+            ? `T3 Code server process ${pid} owner could not be verified`
+            : `T3 Code server process ${pid} is not owned by the current user`,
+        path: runtimeFile,
+      };
+    }
+  } else if (procExpectedUid !== undefined) {
+    const pUid = (
+      deps.procUid ??
+      ((p: number) =>
+        defaultFreehandProcUid(p, { platform, procStart: pStart }))
+    )(pid);
+    if (pUid !== null && !freehandUidMatches(pUid, procExpectedUid)) {
       return {
         state: "invalid",
         reason: `T3 Code server process ${pid} is not owned by the current user`,
@@ -753,7 +796,6 @@ export function inspectT3CodeRuntime(
       };
     }
   }
-  const pStart = (deps.procStart ?? procStartOf)(pid);
   const startSec = lstartEpoch(pStart);
   if (
     startSec !== null &&
