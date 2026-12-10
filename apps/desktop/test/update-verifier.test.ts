@@ -273,11 +273,20 @@ describe("auto-update manifest & SHA-512 artifact verifier", () => {
       sizeBytes: payload.byteLength,
     });
 
-    // Code signature failure fails closed.
+    // Code signature failure or throw fails closed as UpdateVerificationError.
     expect(() =>
       verifyDownloadedArtifactSha512(pkgPath, expectedHex, {
         stagingDir: dir,
         verifyCodeSignature: () => false,
+      }),
+    ).toThrow(UpdateVerificationError);
+
+    expect(() =>
+      verifyDownloadedArtifactSha512(pkgPath, expectedHex, {
+        stagingDir: dir,
+        verifyCodeSignature: () => {
+          throw new Error("codesign exited 1");
+        },
       }),
     ).toThrow(UpdateVerificationError);
 

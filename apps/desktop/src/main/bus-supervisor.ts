@@ -87,13 +87,13 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
 
   let state: BusSupervisorState = "stopped";
   let child: BusChildHandle | null = null;
-  let stoppingChild: BusChildHandle | null = null;
+  const pendingKillTimers = new Map<BusChildHandle, unknown>();
+  const stoppingChildren = new Set<BusChildHandle>();
   let restarts = 0;
   let startedAt = 0;
   let lastExitCode: number | null = null;
   let lastError: string | null = null;
   let backoffTimer: unknown;
-  let stopKillTimer: unknown;
   let stopping = false;
 
   const clearBackoff = (): void => {
@@ -103,12 +103,13 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     }
   };
 
-  const clearStopKill = (): void => {
-    if (stopKillTimer !== undefined) {
-      clear(stopKillTimer);
-      stopKillTimer = undefined;
+  const clearPendingKill = (target: BusChildHandle): void => {
+    const handle = pendingKillTimers.get(target);
+    if (handle !== undefined) {
+      clear(handle);
+      pendingKillTimers.delete(target);
     }
-    stoppingChild = null;
+    stoppingChildren.delete(target);
   };
 
   const launch = (): void => {
@@ -170,9 +171,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     };
 
     spawned.on("exit", (code) => {
-      if (stoppingChild === spawned) {
-        clearStopKill();
-      }
+      clearPendingKill(spawned);
       handleCrash(code, null);
     });
     spawned.on("error", (err) => {
@@ -189,7 +188,6 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     start(): void {
       if (state === "running") return;
       stopping = false;
-      clearStopKill();
       restarts = 0;
       lastExitCode = null;
       lastError = null;
@@ -199,30 +197,30 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     stop(): void {
       stopping = true;
       clearBackoff();
-      clearStopKill();
       const active = child;
       child = null;
       state = "stopped";
       if (active) {
-        stoppingChild = active;
+        stoppingChildren.add(active);
         try {
           active.kill("SIGTERM");
         } catch {
           // Process already exited.
-          stoppingChild = null;
+          clearPendingKill(active);
           return;
         }
-        if (stoppingChild === active) {
-          stopKillTimer = schedule(() => {
-            stopKillTimer = undefined;
-            if (stoppingChild !== active) return;
-            stoppingChild = null;
+        if (stoppingChildren.has(active)) {
+          const handle = schedule(() => {
+            pendingKillTimers.delete(active);
+            if (!stoppingChildren.has(active)) return;
+            stoppingChildren.delete(active);
             try {
               active.kill("SIGKILL");
             } catch {
               // Process already exited.
             }
           }, stopKillTimeoutMs);
+          pendingKillTimers.set(active, handle);
         }
       }
     },

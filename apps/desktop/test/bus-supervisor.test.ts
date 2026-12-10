@@ -199,6 +199,28 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     children[1]?.emit("exit", 0, "SIGTERM");
     expect(timers.size).toBe(0);
     expect(children[1]?.killedWith).toEqual(["SIGTERM"]);
+
+    // stop() -> start() keeps the old exiting child's SIGKILL escalation timer alive without affecting the new child.
+    sup.start();
+    const oldChild = children[2] as FakeChild;
+    sup.stop();
+    expect(timers.size).toBe(1);
+    sup.start();
+    const newChild = children[3] as FakeChild;
+    expect(sup.getStatus()).toMatchObject({
+      state: "running",
+      pid: newChild.pid,
+    });
+    expect(timers.size).toBe(1);
+    const oldKillTimer = [...timers.values()][0];
+    timers.clear();
+    oldKillTimer?.fn();
+    expect(oldChild.killedWith).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(newChild.killedWith).toEqual([]);
+    expect(sup.getStatus()).toMatchObject({
+      state: "running",
+      pid: newChild.pid,
+    });
   });
 
   it("handles synchronous launch throws inside backoff timer and avoids double-spawning on error+exit with defined pid", () => {

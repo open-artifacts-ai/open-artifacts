@@ -280,10 +280,20 @@ export function verifyDownloadedArtifactSha512(
       `Staging directory must be a non-symlink directory: ${opts.stagingDir}`,
     );
   }
-  if (platform !== "win32" && (stagingStat.mode & 0o077) !== 0) {
-    throw new UpdateVerificationError(
-      `Staging directory must not be group/world accessible: ${opts.stagingDir}`,
-    );
+  if (platform !== "win32") {
+    if ((stagingStat.mode & 0o077) !== 0) {
+      throw new UpdateVerificationError(
+        `Staging directory must not be group/world accessible: ${opts.stagingDir}`,
+      );
+    }
+    if (
+      typeof process.getuid === "function" &&
+      stagingStat.uid !== process.getuid()
+    ) {
+      throw new UpdateVerificationError(
+        `Staging directory must be owned by the current user: ${opts.stagingDir}`,
+      );
+    }
   }
   const realStagingDir = realpathSync.native(opts.stagingDir);
 
@@ -379,7 +389,16 @@ export function verifyDownloadedArtifactSha512(
       throw new UpdateVerificationError("Update artifact SHA-512 mismatch");
     }
 
-    if (!opts.verifyCodeSignature(realFilePath)) {
+    let sigValid = false;
+    try {
+      sigValid = opts.verifyCodeSignature(realFilePath);
+    } catch (err) {
+      if (err instanceof UpdateVerificationError) throw err;
+      throw new UpdateVerificationError(
+        `Update artifact OS code signature verification threw: ${err instanceof Error ? err.message : "signature error"}`,
+      );
+    }
+    if (!sigValid) {
       throw new UpdateVerificationError(
         "Update artifact OS code signature verification failed",
       );
