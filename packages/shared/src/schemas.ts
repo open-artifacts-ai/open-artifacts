@@ -540,6 +540,10 @@ export const ArtifactSummarySchema = z.object({
   folderBreadcrumb: z.array(FolderSummarySchema).optional(),
   /** #1499 Slice 2A: true when the page lives inside a sealed folder (cannot be moved). */
   folderSealed: z.boolean().optional(),
+  /** #3846: true when a global memory item is loaded always-on at every session start. */
+  alwaysOn: z.boolean().optional(),
+  /** #3846: character count of a memory item's rule text (used for always-on display). */
+  chars: z.number().int().min(0).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -822,6 +826,40 @@ export const FolderCanSchema = z.object({
 });
 export type FolderCan = z.infer<typeof FolderCanSchema>;
 
+/** #3846: per-scope capacity stats for a sealed Memory folder or project subfolder. */
+export const MemoryScopeStatsSchema = z.object({
+  itemCount: z.number().int().min(0),
+  itemLimit: z.number().int().min(1),
+  bytes: z.number().int().min(0),
+  bytesLimit: z.number().int().min(1),
+  projectKey: z.string().optional(),
+});
+export type MemoryScopeStats = z.infer<typeof MemoryScopeStatsSchema>;
+
+/** #3846: per-item memory metadata (always-on state & char count). */
+export const MemoryItemMetaSchema = z.object({
+  alwaysOn: z.boolean().optional(),
+  chars: z.number().int().min(0).optional(),
+  bytes: z.number().int().min(0).optional(),
+});
+export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
+
+/** #3846: sealed Memory folder metadata (always-on char meter, scope caps, project keys). */
+export const FolderMemoryMetaSchema = z.object({
+  scope: z.enum(["global", "project"]),
+  alwaysOnCount: z.number().int().min(0),
+  alwaysOnChars: z.number().int().min(0),
+  alwaysOnLimit: z.number().int().min(1),
+  itemCount: z.number().int().min(0),
+  itemLimit: z.number().int().min(1),
+  bytes: z.number().int().min(0),
+  bytesLimit: z.number().int().min(1),
+  projectKey: z.string().optional(),
+  subfolders: z.record(z.string(), MemoryScopeStatsSchema).optional(),
+  items: z.record(z.string(), MemoryItemMetaSchema).optional(),
+});
+export type FolderMemoryMeta = z.infer<typeof FolderMemoryMetaSchema>;
+
 /** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
 export const FolderDetailSchema = FolderSchema.extend({
   /** The caller's level on the folder (rule 9). */
@@ -830,6 +868,8 @@ export const FolderDetailSchema = FolderSchema.extend({
   breadcrumb: z.array(FolderSummarySchema),
   /** Explicit action permissions computed from server authority rules. */
   can: FolderCanSchema.optional(),
+  /** #3846: present on sealed Memory folders when memory.enabled is on. */
+  memory: FolderMemoryMetaSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
 
@@ -1607,6 +1647,8 @@ export const OAuthClientSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
   githubReads: z.boolean().optional(),
+  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"); present when memory.enabled is on. */
+  resource: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 

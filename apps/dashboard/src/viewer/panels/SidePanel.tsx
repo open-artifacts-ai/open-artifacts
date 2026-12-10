@@ -16,6 +16,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { TabStrip } from "../../layout/TabStrip";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
+import { useDocSuggestions } from "../doc/DocSuggestionsContext";
 import { TXT } from "../ui";
 import { Details } from "./Details";
 import { Share } from "./Share";
@@ -79,6 +80,11 @@ export function SidePanel({
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
+  const docSuggestions = useDocSuggestions();
+  const hasDocSuggestions =
+    docSuggestions !== null &&
+    (docSuggestions.suggestions.length > 0 ||
+      docSuggestions.resolvedSuggestions.length > 0);
   const tabs = PANEL_TABS.filter((t) =>
     t === "comments"
       ? comments !== undefined
@@ -90,6 +96,8 @@ export function SidePanel({
   const withDecisions =
     comments !== undefined && !wide && !cmt.outsider && cmt.enabled !== false;
   const withChat = comments !== undefined && !wide && cmt.chatEnabled;
+  const showCommentsTab =
+    cmt.enabled !== false || hasDocSuggestions || !withChat;
   const shown =
     tab === "comments" &&
     ((cmt.view === "decisions" && withDecisions) ||
@@ -194,7 +202,12 @@ export function SidePanel({
           <div className="min-w-0 border-b border-border">
             <TabStrip
               tab={shown}
-              count={tabs.length + (withDecisions ? 1 : 0) + (withChat ? 1 : 0)}
+              count={
+                tabs.length -
+                (tabs.includes("comments") && !showCommentsTab ? 1 : 0) +
+                (withDecisions ? 1 : 0) +
+                (withChat ? 1 : 0)
+              }
             >
               <TabsList
                 variant="line"
@@ -239,9 +252,7 @@ export function SidePanel({
                   );
                   return t === "comments"
                     ? [
-                        ...(cmt.enabled !== false || !withChat
-                          ? [trigger(t)]
-                          : []),
+                        ...(showCommentsTab ? [trigger(t)] : []),
                         ...(withDecisions ? [trigger("decisions")] : []),
                         ...(withChat ? [trigger("chat")] : []),
                       ]

@@ -604,6 +604,8 @@ export type InboxOpts = {
   excludeMemory?: boolean;
   /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */
   skipBus?: boolean;
+  /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
+  unreadOnly?: boolean;
 };
 /** The sealed-page filter for the artifacts table, when asked for. */
 export const unsealed = (opts?: InboxOpts) =>

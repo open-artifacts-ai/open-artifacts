@@ -148,12 +148,12 @@ for (const scheme of ["light", "dark"] as const) {
       ).toBeHidden();
 
       // Accept commits "Friday" and removes "Thursday" in one atomic transaction,
-      // retaining a resolved session card with an Accepted pill + Undo button.
+      // moving the resolved session card into the Resolved bucket (hidden until Show resolved).
       await card.getByRole("button", { name: "Accept" }).click();
+      await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
       await expect(
         page.locator("[data-suggestion-resolved='accepted']"),
-      ).toHaveCount(1);
-      await expect(card).toContainText("Accepted");
+      ).toHaveCount(0);
       await expect(page.locator("[data-rfilter='suggestions']")).toContainText(
         "Suggestions (0)",
       );
@@ -161,6 +161,20 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor.locator("del.oa-sug-del")).toHaveCount(0);
       await expect(editor).toContainText("Friday");
       await expect(editor).not.toContainText("Thursday");
+
+      // Clicking Show resolved reveals the accepted card with an Accepted pill + Undo button.
+      // (LANDING fixture seeds 1 resolved standalone note, plus this accepted suggestion card
+      // whose paired reply thread stays attached rather than double-counting as 3.)
+      const showResolved = page.getByRole("button", {
+        name: "Show resolved (2)",
+      });
+      await expect(showResolved).toBeVisible();
+      await showResolved.click();
+      await expect(
+        page.locator("[data-suggestion-resolved='accepted']"),
+      ).toHaveCount(1);
+      await expect(card).toContainText("Accepted");
+      await expect(card).toContainText("Looks great for launch!");
 
       // Clicking the resolved card's Undo button reverts the atomic Yjs transaction.
       await card.getByRole("button", { name: "Undo" }).click();
@@ -171,7 +185,8 @@ for (const scheme of ["light", "dark"] as const) {
         "Suggestions (1)",
       );
 
-      // Accept again, then verify Ctrl/Cmd+Z in the editor also restores the active card.
+      // Accept again (with Show resolved already toggled on), then verify Ctrl/Cmd+Z
+      // in the editor also restores the active card.
       await card.getByRole("button", { name: "Accept" }).click();
       await expect(
         page.locator("[data-suggestion-resolved='accepted']"),
@@ -183,7 +198,8 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
       await expect(page.locator("[data-suggestion-resolved]")).toHaveCount(0);
 
-      // Reject restores "Thursday" and deletes "Friday", retaining a Rejected + Undo card.
+      // Reject restores "Thursday" and deletes "Friday", retaining a Rejected + Undo card
+      // in the Resolved section.
       await page
         .locator("[data-suggestion-card]")
         .first()
@@ -195,7 +211,7 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(card).toContainText("Rejected");
       await expect(editor).toContainText("Thursday");
       await expect(editor).not.toContainText("Friday");
-      // Undo from Rejected restores the suggestion, then Reject once more.
+      // Undo from Rejected restores the suggestion, then Reject once more and hide resolved.
       await card.getByRole("button", { name: "Undo" }).click();
       await expect(editor.locator("ins.oa-sug-ins")).toHaveText("Friday");
       await card.getByRole("button", { name: "Reject" }).click();
@@ -204,6 +220,11 @@ for (const scheme of ["light", "dark"] as const) {
       ).toHaveCount(1);
       await expect(editor).toContainText("Thursday");
       await expect(editor).not.toContainText("Friday");
+      await page.getByRole("button", { name: "Hide resolved" }).click();
+      await expect(page.locator("[data-suggestion-card]")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /^Show resolved \(/ }),
+      ).toBeVisible();
 
       // Switch to Viewing mode: editor becomes non-editable.
       await modePill.click();

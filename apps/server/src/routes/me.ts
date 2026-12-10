@@ -43,6 +43,7 @@ import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
+import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
 import { busHub, busOn } from "../services/bus.js";
 import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
@@ -328,12 +329,13 @@ export function mountMe(app: AppType): void {
   // the caller's own, so no one reads another person's.
   app.get(R.meInbox, async (c) => {
     requireUser(c);
-    const who = caller(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     return c.json(
       await inboxOf(c.env, who, c.req.query("cursor"), {
         excludeMemory: !interactiveSession(c),
+        unreadOnly: c.req.query("unread") === "1",
       }),
     );
   });
@@ -354,14 +356,23 @@ export function mountMe(app: AppType): void {
     );
   });
 
-  // Mark items read by id (an update, or a mention): another person's ids and
-  // asks match nothing. Read-all clears updates only; a mention clears by id.
+  // Mark items read by id (an update, or a mention), or unread updates for a
+  // viewed artifact/thread: another person's ids and asks match nothing.
+  // Read-all clears updates only; a mention clears by id.
   app.post(R.meInboxRead, async (c) => {
     const user = requireUser(c);
     // A person in a browser only: never a personal token or an agent grant.
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const { ids } = await jsonBody(c, InboxReadBodySchema);
-    return c.json({ read: await markRead(c.env, user.id, ids) });
+    const body = await jsonBody(c, InboxReadBodySchema);
+    if ("ids" in body) {
+      return c.json({ read: await markRead(c.env, user.id, body.ids) });
+    }
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json({
+      read: await markArtifactInboxUpdatesRead(c.env, who, body),
+    });
   });
   // #2577: the other team members (id, name, initials; never an email), for
   // the person picker. Members only: a guest, or a capped caller, gets 403.

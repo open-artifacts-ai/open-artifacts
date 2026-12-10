@@ -126,10 +126,10 @@ import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
 import {
+  pairSuggestionThreads,
   type RailFilter,
   SuggestionCard,
   SuggestionRailTabs,
-  threadSuggestionId,
 } from "./SuggestionCards";
 import { signInHref } from "./signInHref";
 import { useAgentRemoval } from "./threadAgents";
@@ -2881,11 +2881,14 @@ export function CommentsBody({
   short = false,
   /** The "Comments" heading with the open count; the phone sheet has its own row. */
   heading: headingProp = true,
+  /** Reports the exact comment threads currently displayed in the rail. */
+  onDisplayedThreads,
 }: {
   heading?: boolean;
   textFormat?: boolean;
   grow?: boolean;
   short?: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
 }) {
   const api = useCommentsApi();
   const docSuggestions = useDocSuggestions();
@@ -2899,68 +2902,15 @@ export function CommentsBody({
   // resolved session card or a different author's colliding suggestionId steal
   // or resolve another author's discussion (#4142).
   const { pairedThreadsByCardKey, pairedThreadIds } = useMemo(() => {
-    const byCard = new Map<string, CommentThread[]>();
-    const claimed = new Set<string>();
     if (!docSuggestions) {
-      return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+      return {
+        pairedThreadsByCardKey: new Map<string, CommentThread[]>(),
+        pairedThreadIds: new Set<string>(),
+      };
     }
-    const activeCountBySid = new Map<string, number>();
-    for (const s of suggestions) {
-      activeCountBySid.set(
-        s.suggestionId,
-        (activeCountBySid.get(s.suggestionId) ?? 0) + 1,
-      );
-    }
-    const resolvedCountBySid = new Map<string, number>();
-    for (const r of resolvedSuggestions) {
-      resolvedCountBySid.set(
-        r.suggestion.suggestionId,
-        (resolvedCountBySid.get(r.suggestion.suggestionId) ?? 0) + 1,
-      );
-    }
-    const threadsBySid = new Map<string, CommentThread[]>();
-    const threadById = new Map<string, CommentThread>();
-    for (const t of api.threads) {
-      const sid = threadSuggestionId(t);
-      if (!sid) continue;
-      threadById.set(t.id, t);
-      const list = threadsBySid.get(sid);
-      if (list) list.push(t);
-      else threadsBySid.set(sid, [t]);
-    }
-    const attach = (cardKey: string, t: CommentThread) => {
-      if (claimed.has(t.id)) return;
-      claimed.add(t.id);
-      const list = byCard.get(cardKey);
-      if (list) list.push(t);
-      else byCard.set(cardKey, [t]);
-    };
-
-    // 1. Resolved session cards strictly claim only the exact threads they resolved.
-    for (const r of resolvedSuggestions) {
-      const sid = r.suggestion.suggestionId;
-      const cardKey = suggestionKey(sid, r.suggestion.authorId);
-      for (const tid of r.resolvedThreadIds) {
-        const t = threadById.get(tid);
-        if (t && threadSuggestionId(t) === sid) attach(cardKey, t);
-      }
-    }
-
-    // 2. Active cards claim threads only when unambiguous for their suggestionId.
-    for (const s of suggestions) {
-      const sid = s.suggestionId;
-      if ((activeCountBySid.get(sid) ?? 0) !== 1) continue;
-      const cardKey = suggestionKey(sid, s.authorId);
-      const hasResolvedSibling = (resolvedCountBySid.get(sid) ?? 0) > 0;
-      for (const t of threadsBySid.get(sid) ?? []) {
-        if (hasResolvedSibling && t.status !== "open") continue;
-        attach(cardKey, t);
-      }
-    }
-
-    return { pairedThreadsByCardKey: byCard, pairedThreadIds: claimed };
+    return pairSuggestionThreads(api.threads, suggestions, resolvedSuggestions);
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
-  // Standalone comments exclude only threads actually paired onto a rendered suggestion card.
+  // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
   const lastRailRevealTick = useRef(api.revealed.tick);
   useEffect(() => {
@@ -2985,9 +2935,22 @@ export function CommentsBody({
     pairedThreadIds,
     railFilter,
   ]);
-  const resolvedCount = api.threads.filter(
+  const showSuggestions =
+    docSuggestions !== null &&
+    (railFilter === "all" || railFilter === "suggestions");
+  const showComments =
+    docSuggestions === null ||
+    railFilter === "all" ||
+    railFilter === "comments";
+  const resolvedStandaloneCount = api.threads.filter(
     (t) => t.status === "resolved" && isStandalone(t),
   ).length;
+  const resolvedSuggestionsCount = docSuggestions
+    ? resolvedSuggestions.length
+    : 0;
+  const resolvedCount =
+    (showComments ? resolvedStandaloneCount : 0) +
+    (showSuggestions ? resolvedSuggestionsCount : 0);
   const visible = (ts: readonly CommentThread[]) =>
     ts.filter(
       (t) => isStandalone(t) && (api.showResolved || t.status === "open"),
@@ -3001,22 +2964,17 @@ export function CommentsBody({
       resolvedThreadIds?: readonly string[];
     }[] = [
       ...suggestions.map((suggestion) => ({ suggestion })),
-      ...resolvedSuggestions.map((r) => ({
-        suggestion: r.suggestion,
-        resolvedOutcome: r.outcome,
-        resolvedThreadIds: r.resolvedThreadIds,
-      })),
+      ...(api.showResolved
+        ? resolvedSuggestions.map((r) => ({
+            suggestion: r.suggestion,
+            resolvedOutcome: r.outcome,
+            resolvedThreadIds: r.resolvedThreadIds,
+          }))
+        : []),
     ];
     items.sort((a, b) => a.suggestion.from - b.suggestion.from);
     return items;
-  }, [suggestions, resolvedSuggestions]);
-  const showSuggestions =
-    docSuggestions !== null &&
-    (railFilter === "all" || railFilter === "suggestions");
-  const showComments =
-    docSuggestions === null ||
-    railFilter === "all" ||
-    railFilter === "comments";
+  }, [suggestions, resolvedSuggestions, api.showResolved]);
   const openStandaloneCount = api.threads.filter(
     (t) => t.status === "open" && isStandalone(t),
   ).length;
@@ -3025,6 +2983,76 @@ export function CommentsBody({
     suggestions.length === 0 &&
     resolvedSuggestions.length === 0;
   const decisions = api.view === "decisions";
+  const displayedThreads = useMemo<readonly CommentThread[]>(() => {
+    if (
+      api.loading ||
+      (api.error != null && !api.threads.length) ||
+      api.view === "chat"
+    ) {
+      return [];
+    }
+    if (api.view === "decisions") {
+      const open = api.openDecision
+        ? api.decisions.find((d) => d.thread.id === api.openDecision)?.thread
+        : undefined;
+      return open ? [open] : [];
+    }
+    if (none) return [];
+    const seen = new Set<string>();
+    const out: CommentThread[] = [];
+    const add = (t: CommentThread) => {
+      if (seen.has(t.id)) return;
+      seen.add(t.id);
+      out.push(t);
+    };
+    if (showSuggestions) {
+      for (const { suggestion: s } of suggestionCards) {
+        const cardKey = suggestionKey(s.suggestionId, s.authorId);
+        for (const t of pairedThreadsByCardKey.get(cardKey) ?? []) {
+          add(t);
+        }
+      }
+    }
+    if (showComments) {
+      for (const t of api.ordered) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+      for (const t of api.orphans) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+    }
+    return out;
+  }, [
+    api.loading,
+    api.error,
+    api.threads.length,
+    api.view,
+    api.openDecision,
+    api.decisions,
+    api.ordered,
+    api.orphans,
+    api.showResolved,
+    none,
+    showSuggestions,
+    showComments,
+    suggestionCards,
+    pairedThreadsByCardKey,
+    pairedThreadIds,
+  ]);
+  useEffect(() => {
+    onDisplayedThreads?.(displayedThreads);
+  }, [onDisplayedThreads, displayedThreads]);
+  useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
   const forMe = asksForMe([...api.ordered, ...api.orphans]);
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);

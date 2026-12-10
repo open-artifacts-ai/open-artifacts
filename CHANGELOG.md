@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.404.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.404.0...v0.404.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **dashboard:** move accepted and rejected doc suggestions into Resolved ([#4218](https://github.com/open-artifacts-ai/open-artifacts/issues/4218)) ([d627e00](https://github.com/open-artifacts-ai/open-artifacts/commit/d627e00ca6c59cc82f24d9fe306f0d4add942230))
+
+## [0.404.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.403.0...v0.404.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** add flag-aware format selection habits to skill and instructions ([#4225](https://github.com/open-artifacts-ai/open-artifacts/issues/4225)) ([0e0e0d7](https://github.com/open-artifacts-ai/open-artifacts/commit/0e0e0d7590e2612b0bba1f31d1a23125ecf87db5))
+
+## [0.403.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.2...v0.403.0) (2026-12-10)
+
+
+### Features
+
+* **memory:** Shared Memory UI behind memory.enabled ([#3846](https://github.com/open-artifacts-ai/open-artifacts/issues/3846)) ([#4230](https://github.com/open-artifacts-ai/open-artifacts/issues/4230)) ([57166f6](https://github.com/open-artifacts-ai/open-artifacts/commit/57166f63ca3b2860e350e82ad786b64068736d92))
+
+
+### Bug Fixes
+
+* **inbox:** clear read/viewed comment updates from bell popover ([#4220](https://github.com/open-artifacts-ai/open-artifacts/issues/4220)) ([fd479d0](https://github.com/open-artifacts-ai/open-artifacts/commit/fd479d0fd3d28eaee2b3515dd92e7b56c9d5e68b))
+
 ## [0.402.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.1...v0.402.2) (2026-12-10)
 
 
