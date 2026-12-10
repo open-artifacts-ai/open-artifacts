@@ -26,11 +26,11 @@ describe("smoke expectations follow the spaces feature", () => {
     );
   });
 
-  it("accepts optional docs and runtime-flag suffixes", () => {
-    expect(`"${v}-paid-docs-fdsslfo-nospaces-0123abcd"`).toMatch(
+  it("accepts optional docs suffix and rejects flag-fingerprint suffixes", () => {
+    expect(`"${v}-paid-docs-nospaces-0123abcd"`).toMatch(
       skillEtagPattern(v, false),
     );
-    expect(`"${v}-paid-fsl-0123abcd"`).toMatch(skillEtagPattern(v, true));
+    expect(`"${v}-paid-fsl-0123abcd"`).not.toMatch(skillEtagPattern(v, true));
     expect(`"${v}-paid-fsl-0123abcd"`).not.toMatch(skillEtagPattern(v, false));
   });
 });

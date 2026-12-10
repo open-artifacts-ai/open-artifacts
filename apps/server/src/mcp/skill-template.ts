@@ -107,24 +107,174 @@ const toolDefs = (spaces: boolean) =>
  */
 export const DOC_TOOL_OPEN = "<!--doc-tool-->\n";
 export const DOC_TOOL_CLOSE = "\n<!--/doc-tool-->";
+/**
+ * Folder-gated tools (#1499) are written into /skill/tools.md between these
+ * markers, and stripped at serve time unless `folders.enabled` is on.
+ */
+export const FOLDER_GATED_TOOLS: readonly string[] = [
+  "create_folder",
+  "get_folder",
+  "rename_folder",
+  "trash_folder",
+  "restore_folder",
+  "move_artifact_folder",
+  "move_folder",
+  "suggest_folder",
+];
+export const FOLDER_TOOL_OPEN = "<!--folder-tool-->\n";
+export const FOLDER_TOOL_CLOSE = "\n<!--/folder-tool-->";
 /** The tool count: `@@tools:<with doc tools>:<without>@@`, resolved at serve time. */
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/;
 
+type ToolFlagName = "slides" | "folders" | "docSuggest";
+
+/** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
+function gateText(
+  text: string,
+  flag: ToolFlagName,
+  target: string,
+  label: string,
+  offText = "",
+): string {
+  if (!text.includes(target)) {
+    throw new Error(
+      `skill-template: missing ${flag} target in ${label}: ${target}`,
+    );
+  }
+  const onBlock = `<!--if:${flag}-->${target}<!--/if:${flag}-->`;
+  const offBlock = offText
+    ? `<!--if:!${flag}-->${offText}<!--/if:!${flag}-->`
+    : "";
+  return text.replace(target, `${onBlock}${offBlock}`);
+}
+
+/**
+ * Applies runtime-flag gating markers to a tool's description and parameter
+ * line in /skill/tools.md so disabled features (slides, folders, doc
+ * suggesting) are never advertised when their Quonfig flag is off.
+ */
+function gatedToolCopy(
+  name: string,
+  desc: string,
+  paramLine: string,
+): { desc: string; paramLine: string } {
+  let d = desc;
+  let p = paramLine;
+  switch (name) {
+    case "publish_artifact":
+      d = gateText(
+        d,
+        "slides",
+        "Use explicit format: `slides` with an exported .html entry, root slides.json and relative assets. Bundle files are downloadable by viewers; keep speaker notes out of them. Optional top-level `presenterNotes` maps slide IDs to editor-only versioned notes, outside the bundle and search. Otherwise the",
+        "publish_artifact.description",
+        "The",
+      );
+      p = gateText(p, "slides", '|"slides"', "publish_artifact.params(slides)");
+      p = gateText(
+        p,
+        "slides",
+        ', `presenterNotes?` { "<key>": string }',
+        "publish_artifact.params(presenterNotes)",
+      );
+      p = gateText(
+        p,
+        "folders",
+        ", `folderId?` string, `folderPath?` string, `autoFile?` boolean",
+        "publish_artifact.params(folders)",
+      );
+      break;
+    case "list_artifacts":
+      d = gateText(
+        d,
+        "folders",
+        " Pass folderId to list one folder instead: its folders first, then its pages.",
+        "list_artifacts.description",
+      );
+      p = gateText(
+        p,
+        "folders",
+        ", `folderId?` string",
+        "list_artifacts.params(folderId)",
+      );
+      p = gateText(p, "slides", '|"slides"', "list_artifacts.params(slides)");
+      break;
+    case "search_artifacts":
+      d = gateText(
+        d,
+        "folders",
+        ", folderId (everything inside it)",
+        "search_artifacts.description",
+      );
+      p = gateText(
+        p,
+        "folders",
+        ", `folderId?` string",
+        "search_artifacts.params(folderId)",
+      );
+      p = gateText(p, "slides", '|"slides"', "search_artifacts.params(slides)");
+      break;
+    case "suggest_folder":
+      p = gateText(p, "slides", '|"slides"', "suggest_folder.params(slides)");
+      break;
+    case "edit_doc":
+      d = gateText(
+        d,
+        "docSuggest",
+        " Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`).",
+        "edit_doc.description(suggest)",
+      );
+      d = gateText(
+        d,
+        "docSuggest",
+        "; Commenters can submit tracked suggestions with `suggest: true`",
+        "edit_doc.description(commenters)",
+      );
+      d = gateText(
+        d,
+        "docSuggest",
+        "what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`",
+        "edit_doc.description(returns)",
+        "and what each operation changed",
+      );
+      p = gateText(
+        p,
+        "docSuggest",
+        ", `suggest?` boolean",
+        "edit_doc.params(suggest)",
+      );
+      break;
+  }
+  return { desc: d, paramLine: p };
+}
+
 const tools = (spaces: boolean): string =>
   toolDefs(spaces)
-    .map(
-      (
-        t,
-      ) => `${DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_OPEN : ""}### ${t.name}
+    .map((t) => {
+      const open = DOC_GATED_TOOLS.includes(t.name)
+        ? DOC_TOOL_OPEN
+        : FOLDER_GATED_TOOLS.includes(t.name)
+          ? FOLDER_TOOL_OPEN
+          : "";
+      const close = DOC_GATED_TOOLS.includes(t.name)
+        ? DOC_TOOL_CLOSE
+        : FOLDER_GATED_TOOLS.includes(t.name)
+          ? FOLDER_TOOL_CLOSE
+          : "";
+      const { desc, paramLine } = gatedToolCopy(
+        t.name,
+        descriptionFor(t.name, spaces).replace(/^Open Artifacts: /, ""),
+        params(t.inputSchema),
+      );
+      return `${open}### ${t.name}
 
-${descriptionFor(t.name, spaces).replace(/^Open Artifacts: /, "")}
+${desc}
 
-Parameters (? = optional): ${params(t.inputSchema)}
+Parameters (? = optional): ${paramLine}
 
 \`\`\`json
 ${JSON.stringify(t.example)}
-\`\`\`${DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_CLOSE : ""}`,
-    )
+\`\`\`${close}`;
+    })
     .join("\n\n");
 
 const PAT_FILE = secretFile("pat", { hostSlug: T("hostSlug") });
@@ -197,9 +347,9 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} (${T("plan")}). If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
+Skill ${T("version")} (${T("plan")}). If tools/list differs from \`/skill/tools.md\`, refetch ${T("origin")}/skill.md.
 
-${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with sharing and live data.
+${T("upgradeLine")}Versioned pages, docs and code with sharing and live data.
 
 ## Connect
 
@@ -207,12 +357,12 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with shar
 
 ## Publishing
 
-- Use only these tools (\`publish_artifact\` etc.), never your harness's page tool.
-- Disk file (<=${FILE_MB}): upload; never read, print, inspect or paste as \`content\`. Only files you wrote or were asked to publish (no secrets/\`.env\`; outside cwd needs yes):
+- Use only these tools (\`publish_artifact\`), never your harness's page tool.
+- Disk file (<=${FILE_MB}): upload; never read, print or paste as \`content\`. Only files you wrote or were asked to publish (no secrets/\`.env\`; outside cwd needs yes):
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
   3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (<${INLINE}): \`publish_artifact { title, format, content }\`; \`id\` versions, \`edits\` patches, \`expectedVersion\` guards; settings-only (\`id\`, no content/files) updates in place.
+- Inline (<${INLINE}): \`publish_artifact { title, format, content }\`; \`id\` versions, \`edits\` patches, \`expectedVersion\` guards; settings-only (\`id\`) updates in place.
 - Default visibility is private (or team); make public only when asked.${
     spaces
       ? "\n- Personal space by default; for a shared space, call `list_spaces` and pass `spaceId` (new only)."
@@ -221,7 +371,7 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with shar
 
 ## Reading
 
-- \`get_artifact { id }\` returns metadata and text <=1 MB (else \`downloadUrl\`). Pass \`view: "text"\`, \`find\`, or \`sinceVersion\` unless editing HTML.
+- \`get_artifact { id }\`: metadata + text <=1 MB (else \`downloadUrl\`); pass \`view: "text"\`, \`find\`, or \`sinceVersion\` unless editing HTML.
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` paginate via \`cursor\`; \`restore_version\` reverts.
 
 ## Asks
@@ -261,16 +411,16 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 - Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for detail. Else: one line of at most 140 characters.
 - Every PR, issue or choice carries its full link, or where it lives when it has none, plus one plain sentence. Never a bare number.
 ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
-- After publish: URL, version, access (offer share/visibility). After share without email: give URL. After delete: Trash/undelete_artifact (30d). Pass on quota_exceeded/CPU-limit notes; never show tokens.
+- After publish: URL, version, access. Share without email: give URL. Delete: Trash/undelete_artifact (30d). Pass on quota_exceeded/CPU-limit notes; never show tokens.
 
 ## More
 
-- ${T("origin")}/skill/setup.md: setup, curl, bus doctor.
+- ${T("origin")}/skill/setup.md: setup, curl, doctor.
 - ${T("origin")}/skill/tools.md: tools.
 - ${T("origin")}/skill/files.md: formats, uploads, sharing.
 - ${T("origin")}/skill/live-data.md: live data, public pages.
 - ${T("origin")}/skill/agents.md: peers, habits, handoffs.
-- ${T("origin")}/skill/import.md: import chats, React pages.
+- ${T("origin")}/skill/import.md: chats, React pages.
 `;
 }
 

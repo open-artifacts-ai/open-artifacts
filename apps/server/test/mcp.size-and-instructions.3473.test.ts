@@ -1192,8 +1192,9 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
 
   // ---------------- P4: Prompt reliability (instructions <= 2,000 chars) ----------------
 
-  it("P4 INSTRUCTIONS stays <= 2,000 chars across every plan, spaces flag, format-flag combo, and max-length host URL", () => {
-    const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
+  it("P4 INSTRUCTIONS stays <= 2,000 chars across every plan, spaces flag, format-flag combo, and max-length 253-char host URL", () => {
+    const maxHost = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(49)}.example.com`;
+    expect(maxHost).toHaveLength(253);
     const urls = [
       undefined,
       "https://artifacts.leourbina.com/skill.md",
@@ -1222,6 +1223,9 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
             ).toBeLessThan(2048);
             expect(ins).not.toContain("{{");
             expect(ins).not.toContain("\u2014");
+            expect(ins).toContain(
+              "recommend one except on shares, deletes or access/visibility changes",
+            );
           }
         }
       }

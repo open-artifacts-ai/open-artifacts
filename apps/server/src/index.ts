@@ -142,7 +142,7 @@ async function mcpWithPatUnguarded(
     ...(verdict === "must" ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
-  const flags = await runtimeFlags(env, user, ctx);
+  const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(env, () =>
@@ -226,7 +226,7 @@ async function mcpWithMachineUnguarded(
     ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
-  const flags = await runtimeFlags(env, user, ctx);
+  const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   return withCred({ kind: "machine", id: machine.id }, () =>
     mcpHandler(env, () =>
       createServer({ env, user, sessionEpoch, agent, exec: ctx, flags }),

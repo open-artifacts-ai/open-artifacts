@@ -189,7 +189,7 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
-    const flags = await runtimeFlags(env, user, ctx);
+    const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
     let server: ReturnType<typeof createServer> | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>

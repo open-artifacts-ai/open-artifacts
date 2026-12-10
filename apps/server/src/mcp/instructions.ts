@@ -83,61 +83,59 @@ export function foldersPublishingLine(folders: boolean): string {
 
 /**
  * Compact format-selection & folder habits for core /skill.md (keeps worst-case
- * rendered /skill.md under 10 KB with >= 300 B headroom even with all flags on).
+ * rendered /skill.md strictly under size-budget.ts limits even with all flags on).
  */
 export function coreFormatHabits(f: FormatFeatures): string {
   const formats = [
-    "`html` for dashboards, prototypes, comparisons, status pages and visuals",
+    "`html` for dashboards, prototypes, comparisons, status pages",
   ];
   if (f.docs) {
     formats.push(
       f.docSuggest
-        ? "`doc` for specs, memos, proposals and notes to co-edit (`edit_doc`; `suggest: true` for proposed edits on human-authored docs)"
-        : "`doc` for specs, memos, proposals and notes to co-edit (prefer `edit_doc`)",
+        ? "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)"
+        : "`doc` for specs/memos/notes (prefer `edit_doc`)",
     );
   }
   if (f.slides) {
     formats.push(
-      "`slides` for decks, talks and walkthroughs (builds, private `presenterNotes`) instead of raw HTML decks",
+      "`slides` for decks/talks (`presenterNotes`) instead of raw HTML decks",
     );
   }
   const folders = f.folders
-    ? "\n- Folders: organize related artifacts via `folderId` or `suggest_folder`."
+    ? "\n- Folders: `folderId` or `suggest_folder`."
     : "";
   return `\n- Formats: ${formats.join("; ")}.${folders}`;
 }
 
 /**
  * Concise format-selection, folder, and ask-card habits for MCP session
- * INSTRUCTIONS (stays <= INSTRUCTIONS_MAX_CHARS even with max-length host URLs
- * and every flag enabled).
+ * INSTRUCTIONS (stays <= INSTRUCTIONS_MAX_CHARS even with max-length 253-char
+ * hostnames and every flag enabled).
  */
 export function instructionFormatHabits(f: FormatFeatures): string {
   const formats = [
-    '"html" for dashboards, prototypes, comparisons, status pages and visuals',
+    '"html" for dashboards, prototypes, comparisons, status pages',
   ];
   if (f.docs) {
     formats.push(
       f.docSuggest
-        ? '"doc" for specs, memos, proposals and notes to co-edit (prefer edit_doc; suggest: true for proposed edits on human-authored docs)'
-        : '"doc" for specs, memos, proposals and notes to co-edit (prefer edit_doc)',
+        ? '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)'
+        : '"doc" for co-edited specs/memos/notes (prefer edit_doc)',
     );
   }
   if (f.slides) {
     formats.push(
-      '"slides" for decks, talks and walkthroughs (private presenterNotes) instead of raw HTML decks',
+      '"slides" for decks/talks (private presenterNotes) instead of raw HTML decks',
     );
   }
   const extra: string[] = [];
   if (f.folders) {
-    extra.push(
-      "Organize related artifacts in folders via folderId or suggest_folder.",
-    );
+    extra.push("File via folderId or suggest_folder.");
   }
   extra.push(
-    "Mount an ask card (add_comment with ask, or place_ask on lists) with clear options and a recommendation for any decision.",
+    "Use ask cards (add_comment with ask, or place_ask) for decisions; recommend one except on shares, deletes or access/visibility changes.",
   );
-  return `Pick the right format: ${formats.join("; ")}. ${extra.join(" ")}`;
+  return `Formats: ${formats.join("; ")}. ${extra.join(" ")}`;
 }
 
 const featureKey = (f: FormatFeatures): string =>
@@ -225,7 +223,7 @@ ${p.slidesFormat ?? ""}- The entry's content must fit its format: code, markdown
         ? ""
         : "\n- New artifacts go in your personal space. To publish into a shared space, call list_spaces and pass its id as spaceId (new artifacts only)."
     }${p.foldersLine ?? ""}
-- For any decision or approval, mount an interactive ask card (add_comment with ask, or place_ask on a status or list page) with clear options and a recommendation.`,
+- For any decision or approval, mount an interactive ask card (add_comment with ask, or place_ask on a status or list page) with clear options (recommend one for normal choices; never recommend on shares, deletes or access/visibility changes).`,
   },
   largeFiles: {
     title: "Uploads",
