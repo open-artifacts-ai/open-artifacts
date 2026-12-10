@@ -1845,11 +1845,7 @@ async function initT3CodeMcpSession(opts: {
     if (!notifPost.ok) return notifPost;
     if (!notifPost.res.ok) {
       await discardResponseBody(notifPost.res);
-      if (
-        sid !== undefined &&
-        notifPost.res.status === 404 &&
-        initAttempt === 0
-      ) {
+      if (notifPost.res.status === 404 && initAttempt === 0) {
         continue;
       }
       return {
@@ -2106,22 +2102,26 @@ export async function callT3CodeMcpTool(opts: {
     let { res, callId } = attempt;
 
     let shouldRefresh = false;
-    let refreshed = false;
     if (session.sessionId !== undefined && res.status === 404) {
       // MCP 2025-06-18: ANY HTTP 404 on a request sent with Mcp-Session-Id
       // indicates session expiry regardless of response body text.
       await discardResponseBody(res);
       shouldRefresh = true;
     } else if (res.status === 400) {
-      const errBody = await readResponseTextBounded(
-        res,
-        Math.min(maxResponseBytes, 64 * 1024),
-      );
-      if (
-        errBody.ok &&
-        /mcp-session-id|session|initialize/i.test(errBody.text)
-      ) {
+      if (session.sessionId === undefined) {
+        await discardResponseBody(res);
         shouldRefresh = true;
+      } else {
+        const errBody = await readResponseTextBounded(
+          res,
+          Math.min(maxResponseBytes, 64 * 1024),
+        );
+        if (
+          errBody.ok &&
+          /mcp-session-id|session|initialize/i.test(errBody.text)
+        ) {
+          shouldRefresh = true;
+        }
       }
     }
 
@@ -2157,7 +2157,6 @@ export async function callT3CodeMcpTool(opts: {
         nextSession = reinit.session;
       }
 
-      refreshed = true;
       session = nextSession;
       attempt = await sendToolCall(session);
       if (!attempt.ok) return attempt.result;
@@ -2167,7 +2166,7 @@ export async function callT3CodeMcpTool(opts: {
 
     if (res.status === 404) {
       await discardResponseBody(res);
-      if (session.sessionId !== undefined || refreshed) {
+      if (session.sessionId !== undefined) {
         const current = store.sessions.get(sessionKey);
         if (
           current !== undefined &&

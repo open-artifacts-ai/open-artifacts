@@ -3519,4 +3519,237 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     expect(rCachedStateful.ok).toBe(true);
     expect(seenMethods).toEqual(["tools/call"]);
   });
+
+  it("reinitializes once when notifications/initialized returns 404 after a stateless initialize", async () => {
+    const token = "notif-404-stateless-tok";
+    const seenMethods: string[] = [];
+    let notifCalls = 0;
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "t3code-stateless-notif" },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        notifCalls += 1;
+        res.writeHead(notifCalls === 1 ? 404 : 202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              threads: [{ threadId: "thr-notif-retry", title: "Retried" }],
+            },
+          },
+        }),
+      );
+    });
+
+    const r = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r).toEqual({
+      ok: true,
+      threads: [{ threadId: "thr-notif-retry", title: "Retried" }],
+    });
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
+
+  it("refreshes a cached stateless session on an empty HTTP 400 body", async () => {
+    const token = "stateless-empty-400-tok";
+    const seenMethods: string[] = [];
+    let stateful = false;
+    const activeSession = "sess-after-empty-400";
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+        };
+        if (stateful) headers["mcp-session-id"] = activeSession;
+        res.writeHead(200, headers);
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "t3code-empty-400" },
+            },
+          }),
+        );
+        return;
+      }
+      if (stateful && req.headers["mcp-session-id"] !== activeSession) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              threads: [{ threadId: "thr-empty-400", title: "Recovered" }],
+            },
+          },
+        }),
+      );
+    });
+
+    const r1 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r1.ok).toBe(true);
+
+    stateful = true;
+    seenMethods.length = 0;
+    const r2 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r2).toEqual({
+      ok: true,
+      threads: [{ threadId: "thr-empty-400", title: "Recovered" }],
+    });
+    expect(seenMethods).toEqual([
+      "tools/call",
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
+
+  it("returns not_found and keeps stateless replacement cached when retry without Mcp-Session-Id gets 404", async () => {
+    const token = "stateful-to-stateless-404-tok";
+    const seenMethods: string[] = [];
+    let initCount = 0;
+    let expireOld = false;
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        initCount += 1;
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+        };
+        if (initCount === 1) headers["mcp-session-id"] = "sess-old";
+        res.writeHead(200, headers);
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "t3code-stateless-404" },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (expireOld && req.headers["mcp-session-id"] === "sess-old") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (expireOld && !req.headers["mcp-session-id"]) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              threads: [{ threadId: "thr-1", title: "Initial" }],
+            },
+          },
+        }),
+      );
+    });
+
+    const r1 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r1.ok).toBe(true);
+
+    expireOld = true;
+    seenMethods.length = 0;
+    const r2 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r2).toMatchObject({ ok: false, kind: "not_found" });
+    expect(seenMethods).toEqual([
+      "tools/call",
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+
+    // Replacement stateless session remains cached (no re-init on next call)
+    seenMethods.length = 0;
+    const r3 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r3).toMatchObject({ ok: false, kind: "not_found" });
+    expect(seenMethods).toEqual(["tools/call"]);
+  });
 });
