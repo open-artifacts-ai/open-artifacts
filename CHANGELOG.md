@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.410.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.409.1...v0.410.0) (2026-12-10)
+
+
+### Features
+
+* **slides:** 16:9 freeform visual canvas + floating bottom pill tools (Slice 2) ([#4249](https://github.com/open-artifacts-ai/open-artifacts/issues/4249)) ([b37a70a](https://github.com/open-artifacts-ai/open-artifacts/commit/b37a70a04bd8e637991000cc3c4854871d7f193e))
+
 ## [0.409.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.409.0...v0.409.1) (2026-12-10)
 
 
