@@ -36,6 +36,8 @@ import {
   extractT3CodeThreadInfo,
   inspectT3CodeRuntime,
   inspectT3CodeToken,
+  inspectT3CodeTokenCeiling,
+  inspectT3CodeTokenEnvelope,
   isLoopbackT3Origin,
   launchT3CodeThread,
   listT3CodeProjects,
@@ -51,6 +53,7 @@ import {
   t3codeTokenPath,
   t3codeTokenSubject,
   verifyT3CodeTokenForRuntime,
+  verifyT3CodeTokenHome,
   writeT3CodeToken,
 } from "../src/liveness/t3code.ts";
 import { resolveNamespace } from "../src/namespace.ts";
@@ -614,23 +617,57 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         token: "t3_tok",
         name: "t3_thread_list",
         arguments: {},
-        fetch: async (url) => {
+        fetch: async (url, init) => {
           seenUrls.push(url);
+          const req = JSON.parse(init.body) as {
+            id?: unknown;
+            method?: string;
+          };
+          if (req.method === "initialize") {
+            return {
+              ok: true,
+              status: 200,
+              headers: {
+                get: (h) =>
+                  h.toLowerCase() === "content-type"
+                    ? "application/json"
+                    : null,
+              },
+              text: async () =>
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: req.id,
+                  result: { protocolVersion: "2025-06-18", capabilities: {} },
+                }),
+            };
+          }
+          if (req.method === "notifications/initialized") {
+            return {
+              ok: true,
+              status: 202,
+              headers: { get: () => null },
+              text: async () => "",
+            };
+          }
           return {
             ok: true,
             status: 200,
-            headers: { get: () => "application/json" },
+            headers: {
+              get: (h) =>
+                h.toLowerCase() === "content-type" ? "application/json" : null,
+            },
             text: async () =>
               JSON.stringify({
                 jsonrpc: "2.0",
-                id: 1,
+                id: req.id,
                 result: { structuredContent: { threads: [] } },
               }),
           };
         },
       });
       expect(res.ok).toBe(true);
-      expect(seenUrls).toEqual(["http://[::1]:3773/mcp"]);
+      expect(seenUrls.every((u) => u === "http://[::1]:3773/mcp")).toBe(true);
+      expect(seenUrls.length).toBeGreaterThanOrEqual(3);
     }
 
     // End-to-end inspectT3CodeRuntime for HTTPS localhost:
@@ -866,7 +903,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     };
 
     const runCase = async (
-      projectListResponder: () => {
+      projectListResponder: (id: unknown) => {
         ok: boolean;
         status: number;
         body: string;
@@ -882,14 +919,45 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         message: "Hello",
         fetch: async (_url, init) => {
           const parsed = JSON.parse(init.body) as {
+            id?: unknown;
+            method?: string;
             params?: { name?: string };
           };
+          if (parsed.method === "initialize") {
+            return {
+              ok: true,
+              status: 200,
+              headers: {
+                get: (h) =>
+                  h.toLowerCase() === "content-type"
+                    ? "application/json"
+                    : null,
+              },
+              text: async () =>
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: parsed.id,
+                  result: { protocolVersion: "2025-06-18", capabilities: {} },
+                }),
+            };
+          }
+          if (parsed.method === "notifications/initialized") {
+            return {
+              ok: true,
+              status: 202,
+              headers: { get: () => null },
+              text: async () => "",
+            };
+          }
           calls.push(parsed.params?.name ?? "unknown");
-          const resp = projectListResponder();
+          const resp = projectListResponder(parsed.id);
           return {
             ok: resp.ok,
             status: resp.status,
-            headers: { get: () => "application/json" },
+            headers: {
+              get: (h) =>
+                h.toLowerCase() === "content-type" ? "application/json" : null,
+            },
             text: async () => resp.body,
           };
         },
@@ -911,12 +979,12 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(http500.calls).toEqual(["t3_project_list"]);
 
     // 2. JSON-RPC error -> fail closed, 0 t3_thread_launch calls
-    const rpcErr = await runCase(() => ({
+    const rpcErr = await runCase((id) => ({
       ok: true,
       status: 200,
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: 1,
+        id,
         error: { code: -32603, message: "database locked" },
       }),
     }));
@@ -927,12 +995,12 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(rpcErr.calls).toEqual(["t3_project_list"]);
 
     // 3. Malformed project list (missing projects array) -> fail closed, 0 t3_thread_launch calls
-    const missingArray = await runCase(() => ({
+    const missingArray = await runCase((id) => ({
       ok: true,
       status: 200,
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: 1,
+        id,
         result: { structuredContent: { unexpected: true } },
       }),
     }));
@@ -943,12 +1011,12 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(missingArray.calls).toEqual(["t3_project_list"]);
 
     // 4. Malformed project entry inside array -> fail closed, 0 t3_thread_launch calls
-    const badEntry = await runCase(() => ({
+    const badEntry = await runCase((id) => ({
       ok: true,
       status: 200,
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: 1,
+        id,
         result: { structuredContent: { projects: [{ bogus: 123 }] } },
       }),
     }));
@@ -962,17 +1030,50 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     const badDirect = await listT3CodeProjects({
       runtime,
       token: "t3_tok",
-      fetch: async () => ({
-        ok: true,
-        status: 200,
-        headers: { get: () => "application/json" },
-        text: async () =>
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            result: { structuredContent: "not-a-list" },
-          }),
-      }),
+      fetch: async (_url, init) => {
+        const parsed = JSON.parse(init.body) as {
+          id?: unknown;
+          method?: string;
+        };
+        if (parsed.method === "initialize") {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get: (h) =>
+                h.toLowerCase() === "content-type" ? "application/json" : null,
+            },
+            text: async () =>
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                result: { protocolVersion: "2025-06-18", capabilities: {} },
+              }),
+          };
+        }
+        if (parsed.method === "notifications/initialized") {
+          return {
+            ok: true,
+            status: 202,
+            headers: { get: () => null },
+            text: async () => "",
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (h) =>
+              h.toLowerCase() === "content-type" ? "application/json" : null,
+          },
+          text: async () =>
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: { structuredContent: "not-a-list" },
+            }),
+        };
+      },
     });
     expect(badDirect.ok).toBe(false);
     if (!badDirect.ok) expect(badDirect.kind).toBe("bad_response");
@@ -1114,6 +1215,22 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end(JSON.stringify({ error: "unauthorized" }));
         return;
       }
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
       if (body.params?.name === "t3_thread_read") {
         const id = body.params.arguments?.threadId;
         if (id === "thr-live") {
@@ -1121,7 +1238,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: body.id,
               result: {
                 structuredContent: {
                   threadId: "thr-live",
@@ -1141,7 +1258,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: body.id,
               result: { structuredContent: {} },
             }),
           );
@@ -1153,7 +1270,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: body.id,
               result: {
                 structuredContent: {
                   threadId: "thr-someone-else",
@@ -1169,7 +1286,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: body.id,
               result: {
                 structuredContent: {
                   threadId: "thr-archived",
@@ -1184,7 +1301,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             result: {
               isError: true,
               content: [{ type: "text", text: "Thread not found" }],
@@ -1402,12 +1519,33 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end();
         return;
       }
+      if (body.method === "initialize") {
+        if (req.headers.authorization !== `Bearer ${expectedToken}`) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "token revoked" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
       if (responseMode === "rpc_echo_bearer") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             error: {
               code: -32001,
               message: `Echoed header: ${req.headers.authorization ?? ""}`,
@@ -1421,7 +1559,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             result: {
               isError: true,
               content: [
@@ -1457,7 +1595,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end(
           `event: message\ndata: ${JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             result: {
               content: [
                 {
@@ -1478,7 +1616,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       res.end(
         JSON.stringify({
           jsonrpc: "2.0",
-          id: 1,
+          id: body.id,
           result: {
             structuredContent: {
               accepted: true,
@@ -1706,12 +1844,28 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end();
         return;
       }
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
       if (body.params?.name === "t3_thread_read") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             result: {
               structuredContent: {
                 threadId: "thr-e2e-1",
@@ -1731,7 +1885,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: body.id,
             result: { structuredContent: { accepted: true } },
           }),
         );
@@ -1940,7 +2094,6 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     });
     expect(initializedNotified).toBe(true);
     expect(seenMethods).toEqual([
-      "tools/call",
       "initialize",
       "notifications/initialized",
       "tools/call",
@@ -1953,11 +2106,927 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     });
     expect(listedAgain.ok).toBe(true);
     expect(seenMethods).toEqual([
-      "tools/call",
       "initialize",
       "notifications/initialized",
       "tools/call",
       "tools/call",
     ]);
+  });
+
+  it("reinitializes once on empty-body HTTP 404 for expired Mcp-Session-Id (including attestT3Code) and initializes first on cold cache", async () => {
+    const t3Home = makeTmp("oa-t3-404-");
+    const busHome = makeTmp("oa-t3-404-bus-");
+    const wtDir = makeTmp("oa-t3-404-wt-");
+    const token = "t3_tok_404_expiry";
+
+    let sessionCounter = 0;
+    let activeSession: string | null = null;
+    const seenMethods: string[] = [];
+    const seenProtocolHeaders: Array<string | undefined> = [];
+
+    const srv = await startMockT3Server((req, body, res) => {
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        sessionCounter++;
+        activeSession = `sess-gen-${sessionCounter}`;
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": activeSession,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-03-26", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      seenProtocolHeaders.push(
+        typeof req.headers["mcp-protocol-version"] === "string"
+          ? req.headers["mcp-protocol-version"]
+          : undefined,
+      );
+      if (req.headers["mcp-session-id"] !== activeSession) {
+        // MCP 2025-06-18: expired session returns HTTP 404 with empty body!
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (body.params?.name === "t3_thread_read") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              structuredContent: {
+                threadId: "thr-404-ok",
+                title: "Session Recovered",
+                worktreePath: wtDir,
+                status: "idle",
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    writeT3CodeToken(busHome, {
+      token,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 7777,
+      port: srv.port,
+      origin: srv.origin,
+      startedAt: "2026-12-08T21:00:00Z",
+    });
+    const attDeps = {
+      t3codeHome: t3Home,
+      t3codeBusHome: busHome,
+      isRunning: (p: number) => p === 7777 || p === 1234,
+      t3codeIsListeningOnPort: (p: number, pt: number) =>
+        p === 7777 && pt === srv.port,
+      t3codeProcStart: () => "Tue Dec  8 21:00:00 2026",
+      t3codeProcUid: () => process.getuid?.() ?? 1000,
+      ancestors: (p: number) => [p, 7777, 1],
+      t3codeProcEnv: () => ({ T3CODE_THREAD_ID: "thr-404-ok" }),
+      t3codeProcCwd: () => wtDir,
+    };
+    const hello = t3codeHello({
+      threadId: "thr-404-ok",
+      pid: 1234,
+      cwd: wtDir,
+    })!;
+
+    // 1. Cold cache sends initialize first (never tries tools/call before initialize).
+    const first = await attestT3Code(hello, attDeps);
+    expect(first.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+    // Negotiated MCP-Protocol-Version header ("2025-03-26") sent on notification and tool call.
+    expect(seenProtocolHeaders).toEqual(["2025-03-26", "2025-03-26"]);
+
+    // 2. Expire server session so cached Mcp-Session-Id receives empty-body HTTP 404.
+    activeSession = "expired-on-server";
+    const second = await attestT3Code(hello, attDeps);
+    expect(second.ok).toBe(true);
+    expect(sessionCounter).toBe(2);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+      "tools/call", // 404 empty body on sess-gen-1
+      "initialize", // reinit to sess-gen-2
+      "notifications/initialized",
+      "tools/call", // retried cleanly on sess-gen-2
+    ]);
+  });
+
+  it("issues unique monotonically increasing JSON-RPC IDs (including retries) and rejects mismatched JSON/SSE response IDs", async () => {
+    const token = "t3_tok_unique_ids";
+    const seenIds: number[] = [];
+    let activeSession = "";
+    let sseMode: "valid_with_noise" | "only_wrong_id" | "wrong_json_id" =
+      "valid_with_noise";
+
+    const srv = await startMockT3Server((req, body, res) => {
+      if (typeof body.id === "number") seenIds.push(body.id);
+      if (body.method === "initialize") {
+        activeSession = `sess-id-${seenIds.length}`;
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": activeSession,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (req.headers["mcp-session-id"] !== activeSession) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (sseMode === "valid_with_noise") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const wrongId = typeof body.id === "number" ? body.id + 999 : 999;
+        res.end(
+          [
+            `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })}`,
+            `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: wrongId, result: { structuredContent: { threads: [{ threadId: "thr-wrong" }] } } })}`,
+            `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { structuredContent: { threads: [{ threadId: "thr-exact" }] } } })}`,
+          ].join("\n\n") + "\n\n",
+        );
+        return;
+      }
+      if (sseMode === "only_wrong_id") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const wrongId = typeof body.id === "number" ? body.id + 1 : 999;
+        res.end(
+          `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: wrongId, result: { structuredContent: { threads: [] } } })}\n\n`,
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: typeof body.id === "number" ? body.id + 1 : 999,
+          result: { structuredContent: { threads: [] } },
+        }),
+      );
+    });
+
+    // 1. SSE frame with mismatched IDs ignored; exact matching ID accepted.
+    const r1 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r1).toEqual({
+      ok: true,
+      threads: [{ threadId: "thr-exact" }],
+    });
+
+    // 2. Expire session -> retry gets a fresh monotonically increasing ID.
+    activeSession = "expired";
+    const r2 = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r2.ok).toBe(true);
+
+    // Every single JSON-RPC ID issued across init, call, 404, re-init, retry MUST be strictly increasing & unique.
+    expect(seenIds.length).toBe(5);
+    for (let i = 1; i < seenIds.length; i++) {
+      expect(seenIds[i]!).toBeGreaterThan(seenIds[i - 1]!);
+    }
+
+    // 3. SSE stream containing ONLY mismatched-ID frame -> rejected as bad_response.
+    sseMode = "only_wrong_id";
+    const rBadSse = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rBadSse.ok).toBe(false);
+    if (!rBadSse.ok) expect(rBadSse.kind).toBe("bad_response");
+
+    // 4. JSON response with mismatched ID -> rejected as bad_response.
+    sseMode = "wrong_json_id";
+    const rBadJson = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rBadJson.ok).toBe(false);
+    if (!rBadJson.ok) expect(rBadJson.kind).toBe("bad_response");
+  });
+
+  it("does not cache failed initialize or non-2xx notifications/initialized handshakes and never invokes tools/call", async () => {
+    const token = "t3_tok_handshake_fail";
+    let mode: "init_rpc_error" | "init_no_proto" | "notif_500" | "ok" =
+      "init_rpc_error";
+    const methods: string[] = [];
+
+    const srv = await startMockT3Server((_req, body, res) => {
+      methods.push(String(body.method));
+      if (body.method === "initialize") {
+        if (mode === "init_rpc_error") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": "sess-bad-rpc",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              error: { code: -32602, message: "unsupported protocol" },
+            }),
+          );
+          return;
+        }
+        if (mode === "init_no_proto") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": "sess-no-proto",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { capabilities: {} },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": mode === "notif_500" ? "sess-notif-500" : "sess-ok",
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        if (mode === "notif_500") {
+          res.writeHead(500, { "content-type": "text/plain" });
+          res.end("notification rejected");
+          return;
+        }
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { threads: [] } },
+        }),
+      );
+    });
+
+    // 1. initialize JSON-RPC error -> rpc_error, no notification, no tools/call, not cached.
+    const rRpcErr = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rRpcErr.ok).toBe(false);
+    if (!rRpcErr.ok) expect(rRpcErr.kind).toBe("rpc_error");
+    expect(methods).toEqual(["initialize"]);
+
+    // 2. initialize missing protocolVersion -> bad_response, no notification, no tools/call, not cached.
+    methods.length = 0;
+    mode = "init_no_proto";
+    const rNoProto = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rNoProto.ok).toBe(false);
+    if (!rNoProto.ok) expect(rNoProto.kind).toBe("bad_response");
+    expect(methods).toEqual(["initialize"]);
+
+    // 3. notifications/initialized HTTP 500 -> http_error, no tools/call, not cached.
+    methods.length = 0;
+    mode = "notif_500";
+    const rNotifFail = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rNotifFail.ok).toBe(false);
+    if (!rNotifFail.ok) {
+      expect(rNotifFail.kind).toBe("http_error");
+      expect(rNotifFail.status).toBe(500);
+    }
+    expect(methods).toEqual(["initialize", "notifications/initialized"]);
+
+    // 4. Next call when server is healthy starts fresh initialize (proving none of the failed sessions were cached).
+    methods.length = 0;
+    mode = "ok";
+    const rOk = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rOk.ok).toBe(true);
+    expect(methods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
+
+  it("deduplicates concurrent cold/refresh initializations and never evicts a healthy replacement session on late 404", async () => {
+    const token = "t3_tok_concurrent";
+    let initCount = 0;
+    let activeSession = "";
+    let gateInit: (() => void) | null = null;
+    let initArrivedResolve: (() => void) | null = null;
+    const initArrived = new Promise<void>((r) => {
+      initArrivedResolve = r;
+    });
+    let holdLate404: (() => void) | null = null;
+    let sawFirst404 = false;
+    let lateCallArrived: (() => void) | null = null;
+    const lateCallPromise = new Promise<void>((r) => {
+      lateCallArrived = r;
+    });
+
+    const srv = await startMockT3Server((req, body, res) => {
+      if (body.method === "initialize") {
+        initCount++;
+        const nextSid = `sess-conc-${initCount}`;
+        const reply = () => {
+          activeSession = nextSid;
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": nextSid,
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2025-06-18", capabilities: {} },
+            }),
+          );
+        };
+        if (initCount === 1) {
+          gateInit = reply;
+          initArrivedResolve?.();
+        } else {
+          reply();
+        }
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (req.headers["mcp-session-id"] !== activeSession) {
+        if (!sawFirst404) {
+          // First 404 responds immediately so Caller A refreshes and caches sess-conc-2.
+          sawFirst404 = true;
+          res.writeHead(404);
+          res.end();
+        } else {
+          // Second 404 (Caller B for sess-conc-1) is held until Caller A has finished refreshing!
+          holdLate404 = () => {
+            res.writeHead(404);
+            res.end();
+          };
+          lateCallArrived?.();
+        }
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              threads: [{ threadId: "thr-conc", title: activeSession }],
+            },
+          },
+        }),
+      );
+    });
+
+    // 1. Two concurrent cold calls trigger ONLY ONE initialize.
+    const c1 = listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    const c2 = listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    await initArrived;
+    expect(initCount).toBe(1);
+    (gateInit as unknown as () => void)();
+    const [r1, r2] = await Promise.all([c1, c2]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(initCount).toBe(1);
+
+    // 2. Expire sess-conc-1 while two concurrent calls are in flight.
+    //    Caller A gets 404 first, refreshes to sess-conc-2, and succeeds.
+    //    Caller B's delayed 404 for sess-conc-1 arrives AFTER sess-conc-2 is cached:
+    //    Caller B MUST NOT evict sess-conc-2 or trigger a 3rd initialize!
+    activeSession = "expired-conc-1";
+    const rA = listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    const rB = listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    await lateCallPromise;
+    const resA = await rA;
+    expect(resA.ok).toBe(true);
+    expect(initCount).toBe(2);
+    // Now release Caller B's stale 404 for sess-conc-1.
+    expect(holdLate404).not.toBeNull();
+    (holdLate404 as unknown as () => void)();
+    const resB = await rB;
+    expect(resB.ok).toBe(true);
+    expect(initCount).toBe(2);
+  });
+
+  it("surfaces runtime_mode_escalation_denied cleanly after successful list/read without closing the thread or leaking tokens", async () => {
+    const t3Home = makeTmp("oa-t3-rtc-");
+    const busHome = makeTmp("oa-t3-rtc-bus-");
+    const cliToken = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-cli",
+        sub: "mcp-client",
+      }),
+    ).toString("base64url")}.sig`;
+    const fullOAuthToken = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-oauth",
+        sub: "mcp-client",
+        rtc: "full-access",
+      }),
+    ).toString("base64url")}.sig`;
+
+    expect(inspectT3CodeTokenCeiling(cliToken, "cli")).toEqual({
+      state: "limited",
+      ceiling: "approval-required",
+      inferredFromCli: true,
+    });
+    expect(inspectT3CodeTokenCeiling(fullOAuthToken, "oauth")).toEqual({
+      state: "full",
+      ceiling: "full-access",
+    });
+
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${cliToken}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      if (body.method === "initialize") {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": "sess-rtc-1",
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (body.params?.name === "t3_thread_list") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              structuredContent: {
+                threads: [
+                  { threadId: "thr-full-access", title: "Full Access Thread" },
+                ],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.params?.name === "t3_thread_read") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              structuredContent: {
+                threadId: "thr-full-access",
+                title: "Full Access Thread",
+                status: "idle",
+              },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.params?.name === "t3_thread_send") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    code: "runtime_mode_escalation_denied",
+                    message: `Thread requires full-access (Bearer ${cliToken})`,
+                  }),
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    writeT3CodeToken(busHome, {
+      token: cliToken,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 8123,
+      port: srv.port,
+      origin: srv.origin,
+      startedAt: "2026-12-08T21:00:00Z",
+    });
+
+    // 1. list and read succeed on the CLI token
+    const listed = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token: cliToken,
+    });
+    expect(listed.ok).toBe(true);
+    const read = await readT3CodeThread({
+      runtime: { origin: srv.origin, port: srv.port },
+      token: cliToken,
+      threadId: "thr-full-access",
+    });
+    expect(read.ok).toBe(true);
+
+    // 2. t3_thread_send fails with runtime_mode_escalation_denied -> held (queued), clear remediation logged, no token leak
+    const logs: string[] = [];
+    const deliver = createT3CodeTransport({
+      t3codeHome: t3Home,
+      busHome,
+      isRunning: (p) => p === 8123,
+      isListeningOnPort: (p, pt) => p === 8123 && pt === srv.port,
+      procStart: () => "Tue Dec  8 21:00:00 2026",
+      procUid: () => process.getuid?.() ?? 1000,
+      log: (m) => logs.push(m),
+    });
+    const outcome = await deliver(
+      makeAgent("t3code:thr-full-access"),
+      makeMail({ msg_id: "m-rtc-denied" }),
+    );
+    expect(outcome).toEqual({ ok: false, reason: "queued" });
+    expect(logs.join("\n")).toContain("runtime_mode_escalation_denied");
+    expect(logs.join("\n")).toContain("--t3code-oauth");
+    expect(logs.join("\n")).not.toContain(cliToken);
+  });
+
+  it("enforces streaming byte cap across initialize, notification, tool-call, and HTTP error responses", async () => {
+    const token = "t3_tok_stream_cap";
+    let mode: "init_huge" | "notif_huge" | "tool_huge" | "err_huge" =
+      "init_huge";
+    let chunksSent = 0;
+
+    const srv = await startMockT3Server((_req, body, res) => {
+      const streamOversized = (status: number) => {
+        chunksSent = 0;
+        res.writeHead(status, { "content-type": "application/json" });
+        const chunk = "x".repeat(1024);
+        for (let i = 0; i < 64; i++) {
+          if (res.destroyed || res.writableEnded) break;
+          chunksSent++;
+          res.write(chunk);
+        }
+        res.end();
+      };
+      if (body.method === "initialize") {
+        if (mode === "init_huge") {
+          streamOversized(200);
+          return;
+        }
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": "sess-cap",
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        if (mode === "notif_huge") {
+          streamOversized(202);
+          return;
+        }
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (mode === "tool_huge") {
+        streamOversized(200);
+        return;
+      }
+      streamOversized(500);
+    });
+
+    // 1. Oversized initialize body rejected while reading (cap = 4096 bytes)
+    const rInit = await callT3CodeMcpTool({
+      origin: srv.origin,
+      port: srv.port,
+      token,
+      name: "t3_thread_list",
+      arguments: {},
+      maxResponseBytes: 4096,
+    });
+    expect(rInit.ok).toBe(false);
+    if (!rInit.ok) {
+      expect(rInit.kind).toBe("bad_response");
+      expect(rInit.message).toContain("size limit");
+    }
+
+    // 2. Oversized notifications/initialized body rejected while reading
+    mode = "notif_huge";
+    const rNotif = await callT3CodeMcpTool({
+      origin: srv.origin,
+      port: srv.port,
+      token,
+      name: "t3_thread_list",
+      arguments: {},
+      maxResponseBytes: 4096,
+    });
+    expect(rNotif.ok).toBe(false);
+    if (!rNotif.ok) {
+      expect(rNotif.kind).toBe("bad_response");
+      expect(rNotif.message).toContain("size limit");
+    }
+
+    // 3. Oversized tool-call response body rejected while reading (and real ReadableStream cancelled early)
+    mode = "tool_huge";
+    let readChunks = 0;
+    let streamCancelled = false;
+    const rStreamCap = await callT3CodeMcpTool({
+      origin: srv.origin,
+      port: srv.port,
+      token,
+      name: "t3_thread_list",
+      arguments: {},
+      maxResponseBytes: 4096,
+      fetch: async (_url, init) => {
+        const parsed = JSON.parse(init.body) as {
+          id?: unknown;
+          method?: string;
+        };
+        if (parsed.method === "initialize") {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get: (h) =>
+                h.toLowerCase() === "content-type" ? "application/json" : null,
+            },
+            text: async () =>
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                result: { protocolVersion: "2025-06-18", capabilities: {} },
+              }),
+          };
+        }
+        if (parsed.method === "notifications/initialized") {
+          return {
+            ok: true,
+            status: 202,
+            headers: { get: () => null },
+            text: async () => "",
+          };
+        }
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            readChunks++;
+            controller.enqueue(new Uint8Array(2048));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (h) =>
+              h.toLowerCase() === "content-type" ? "application/json" : null,
+          },
+          body,
+          text: async () => {
+            throw new Error("should not call unbounded res.text()");
+          },
+        };
+      },
+    });
+    expect(rStreamCap.ok).toBe(false);
+    if (!rStreamCap.ok) expect(rStreamCap.kind).toBe("bad_response");
+    expect(streamCancelled).toBe(true);
+    expect(readChunks).toBeLessThanOrEqual(4);
+
+    // 4. Oversized HTTP 500 error body is cancelled cleanly without calling res.text()
+    mode = "err_huge";
+    let errCancelled = false;
+    const rErrCancel = await callT3CodeMcpTool({
+      origin: srv.origin,
+      port: srv.port,
+      token,
+      name: "t3_thread_list",
+      arguments: {},
+      maxResponseBytes: 4096,
+      fetch: async (_url, init) => {
+        const parsed = JSON.parse(init.body) as {
+          id?: unknown;
+          method?: string;
+        };
+        if (parsed.method === "initialize") {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get: (h) =>
+                h.toLowerCase() === "content-type" ? "application/json" : null,
+            },
+            text: async () =>
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                result: { protocolVersion: "2025-06-18", capabilities: {} },
+              }),
+          };
+        }
+        if (parsed.method === "notifications/initialized") {
+          return {
+            ok: true,
+            status: 202,
+            headers: { get: () => null },
+            text: async () => "",
+          };
+        }
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(65536));
+          },
+          cancel() {
+            errCancelled = true;
+          },
+        });
+        return {
+          ok: false,
+          status: 500,
+          headers: { get: () => null },
+          body,
+          text: async () => {
+            throw new Error("should not buffer HTTP 500 error body");
+          },
+        };
+      },
+    });
+    expect(rErrCancel.ok).toBe(false);
+    if (!rErrCancel.ok) {
+      expect(rErrCancel.kind).toBe("http_error");
+      expect(rErrCancel.status).toBe(500);
+    }
+    expect(errCancelled).toBe(true);
+  });
+
+  it("distinguishes opaque tokens, exact untrimmed sub claims, malformed 2-segment envelopes, and T3CODE_HOME binding", () => {
+    const busHome = makeTmp("oa-t3-env-");
+    const homeA = makeTmp("oa-t3-home-a-");
+    const homeB = makeTmp("oa-t3-home-b-");
+
+    // 1. Exact (untrimmed!) sub claim preserved
+    const paddedSubTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-pad",
+        sub: " mcp-client ",
+      }),
+    ).toString("base64url")}.sig`;
+    expect(t3codeTokenSubject(paddedSubTok)).toBe(" mcp-client ");
+    expect(t3codeTokenSubject(paddedSubTok)).not.toBe("mcp-client");
+    expect(inspectT3CodeTokenEnvelope(paddedSubTok)).toEqual({
+      kind: "session",
+      sub: " mcp-client ",
+      runtimeModeCeiling: null,
+    });
+
+    // 2. Opaque token vs malformed 2-segment / dotted tokens
+    expect(inspectT3CodeTokenEnvelope("t3_opaque_tok_123")).toEqual({
+      kind: "opaque",
+    });
+    for (const bad of [
+      "bad.token",
+      "foo.",
+      ".bar",
+      "a.b.c",
+      `${Buffer.from("not-json").toString("base64url")}.sig`,
+      `${Buffer.from(JSON.stringify({ kind: "session" })).toString("base64url")}.sig`,
+      `${Buffer.from(JSON.stringify({ kind: "other", sub: "mcp-client" })).toString("base64url")}.sig`,
+    ]) {
+      expect(inspectT3CodeTokenEnvelope(bad)).toEqual({ kind: "malformed" });
+    }
+
+    // 3. inspectT3CodeToken accepts opaque stored token and rejects malformed 2-segment stored envelope
+    writeT3CodeToken(busHome, {
+      token: "t3_opaque_stored",
+      t3Home: homeA,
+      source: "cli",
+    });
+    const okStored = inspectT3CodeToken(busHome);
+    expect(okStored.state).toBe("ok");
+    if (okStored.state === "ok") {
+      expect(verifyT3CodeTokenHome(okStored.record, homeA).ok).toBe(true);
+      expect(verifyT3CodeTokenHome(okStored.record, homeB).ok).toBe(false);
+    }
+
+    // Write raw malformed 2-segment token file with mode 0600 -> rejected as invalid
+    writeFileSync(
+      t3codeTokenPath(busHome),
+      JSON.stringify({
+        v: 1,
+        token: `${Buffer.from(JSON.stringify({ kind: "session" })).toString("base64url")}.sig`,
+        t3_home: homeA,
+        issued_at: new Date().toISOString(),
+        source: "cli",
+      }),
+      { mode: 0o600 },
+    );
+    expect(inspectT3CodeToken(busHome).state).toBe("invalid");
   });
 });

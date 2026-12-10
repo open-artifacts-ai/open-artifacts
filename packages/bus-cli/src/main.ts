@@ -114,6 +114,7 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           habits: cmd.habits,
           ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
           ...(cmd.ssh ? { ssh: cmd.ssh } : {}),
+          ...(cmd.t3codeOauth ? { t3codeOauth: true } : {}),
           json: cmd.json,
         },
         ctx,

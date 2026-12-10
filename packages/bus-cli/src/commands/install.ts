@@ -75,6 +75,8 @@ export type InstallOpts = {
   ssh?: string[];
   /** Test seam for SSH execution. */
   sshExec?: SshExec;
+  /** --t3code-oauth: explicitly authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -192,6 +194,7 @@ async function harnessesStep(
   ctx: Ctx,
   hub: string | undefined,
   noOpen = false,
+  t3codeOauth = false,
 ): Promise<boolean> {
   const c = ctx.copy;
   const hubOrigin = hub ? originOf(hub) : machineOrigin(ctx);
@@ -206,10 +209,15 @@ async function harnessesStep(
     which: ctx.which,
     exec: ctx.exec,
     fetch: ctx.fetch,
-    ...(ctx.stdinIsTTY && !noOpen ? { openBrowser: ctx.openBrowser } : {}),
+    ...((ctx.stdinIsTTY || t3codeOauth) && !noOpen
+      ? { openBrowser: ctx.openBrowser }
+      : {}),
+    ...(t3codeOauth ? { t3codeOauth: true } : {}),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });
+  if (out.t3codeAuthFailed) t3codeFailure.set(ctx, out.t3codeAuthFailed);
+  else t3codeFailure.delete(ctx);
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
   else if (out.skipped.length === 0) say(ctx, c.noHarness());
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
@@ -297,6 +305,9 @@ async function harnessesStep(
 /** A skill fetch that failed, reported once the remaining steps have run. */
 const skillFailure = new WeakMap<Ctx, string>();
 
+/** A T3 Code auth failure recorded during harnesses setup; independent harnesses and daemon still run. */
+const t3codeFailure = new WeakMap<Ctx, string>();
+
 /** Prints the skill failure and its rerun line, when the harnesses step recorded one. */
 function reportSkillFailure(ctx: Ctx): boolean {
   const url = skillFailure.get(ctx);
@@ -306,6 +317,15 @@ function reportSkillFailure(ctx: Ctx): boolean {
     `The bus tools are set up. Rerun ${ctx.busCmd} install to write the skill.`,
   ]);
   return true;
+}
+
+/** Prints the T3 Code auth failure on stderr when harnesses setup recorded one. */
+function reportT3CodeFailure(ctx: Ctx): string | undefined {
+  const reason = t3codeFailure.get(ctx);
+  if (!reason) return undefined;
+  t3codeFailure.delete(ctx);
+  sayErr(ctx, [`T3 Code setup failed: ${reason}`]);
+  return reason;
 }
 
 /** The approved machine's hub origin, or undefined when there is no machine. */
@@ -597,7 +617,7 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
       const states = await harnessStates(ctx);
       return Object.values(states).some((st) => BAD.has(st)) ? "todo" : "done";
     },
-    apply: (ctx) => harnessesStep(ctx, opts.hub, opts.noOpen),
+    apply: (ctx) => harnessesStep(ctx, opts.hub, opts.noOpen, opts.t3codeOauth),
   };
 }
 
@@ -730,9 +750,10 @@ async function installRun(
     useBusCmd(ctx);
   }
   const skillFailed = reportSkillFailure(ctx);
+  const t3codeFailed = reportT3CodeFailure(ctx);
   // Print the moved line even if runSteps failed: the files were already changed.
   const removed = preRemoved ? removeOldHabits(ctx, preRemoved) : 0;
-  const code = ok && !skillFailed ? 0 : 1;
+  const code = ok && !skillFailed && !t3codeFailed ? 0 : 1;
   if (json)
     realCtx.stdout.write(
       `${JSON.stringify({
@@ -744,6 +765,7 @@ async function installRun(
                 removed,
               }
             : undefined,
+        ...(t3codeFailed ? { t3code_error: t3codeFailed } : {}),
         question: null,
       })}\n`,
     );

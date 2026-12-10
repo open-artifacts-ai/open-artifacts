@@ -25,21 +25,25 @@ import {
 } from "@oa/bus-daemon";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
+import { install } from "../src/commands/install.ts";
 import { executeStart } from "../src/commands/start.ts";
 import type { Ctx } from "../src/context.ts";
 import { copy } from "../src/copy.ts";
+import { parse } from "../src/index.ts";
 import {
   checkAdapters,
   installAdapters,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
 import {
+  formatT3CodeWrongSubjectDetail,
   hasT3Code,
   inspectT3Code,
   installT3Code,
   uninstallT3Code,
 } from "../src/steps/t3code.ts";
 import type { Style } from "../src/term.ts";
+import { deviceCode, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
 const plain: Style = { color: "none", dark: false, utf8: false };
 
@@ -409,17 +413,34 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const busHome = join(home, ".oa-bus");
     const t3Home = join(home, ".t3");
 
-    const srv = await startMockServer((req, _body, res) => {
+    const srv = await startMockServer((req, body, res) => {
       if (req.headers.authorization !== "Bearer t3_fresh_new") {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "revoked" }));
+        return;
+      }
+      const parsed = JSON.parse(body) as { id?: unknown; method?: string };
+      if (parsed.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (parsed.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           jsonrpc: "2.0",
-          id: 1,
+          id: parsed.id,
           result: { structuredContent: { threads: [] } },
         }),
       );
@@ -451,17 +472,34 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const secret = "t3_doctor_secret_999";
 
     let rejectAuth = false;
-    const srv = await startMockServer((req, _body, res) => {
+    const srv = await startMockServer((req, body, res) => {
       if (rejectAuth || req.headers.authorization !== `Bearer ${secret}`) {
         res.writeHead(401, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      const parsed = JSON.parse(body) as { id?: unknown; method?: string };
+      if (parsed.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (parsed.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           jsonrpc: "2.0",
-          id: 1,
+          id: parsed.id,
           result: {
             structuredContent: {
               threads: [{ threadId: "thr-a", title: "Thread A" }],
@@ -523,7 +561,9 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     await doctor(ctx);
     const joined = out.join("");
     expect(joined).toContain("T3 Code server reachable");
-    expect(joined).toContain("T3 Code MCP auth verified (1 thread visible)");
+    expect(joined).toContain("1 thread visible");
+    expect(joined).toContain("runtime_mode_escalation_denied");
+    expect(joined).toContain("--t3code-oauth");
     expect(joined).not.toContain(secret);
 
     // Revoked token triggers doctor failure (without claiming wired, and names T3 Code restart)
@@ -586,8 +626,26 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         return;
       }
       const parsed = JSON.parse(body) as {
+        id?: unknown;
+        method?: string;
         params?: { name?: string; arguments?: Record<string, unknown> };
       };
+      if (parsed.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (parsed.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
       if (parsed.params?.name === "t3_project_list") {
         if (projectListMode === "http500") {
           res.writeHead(500, { "content-type": "application/json" });
@@ -599,7 +657,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: parsed.id,
               result: { structuredContent: { wrongKey: [] } },
             }),
           );
@@ -609,7 +667,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: parsed.id,
             result: {
               structuredContent: {
                 projects: [
@@ -637,7 +695,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: parsed.id,
               result: {
                 isError: true,
                 content: [
@@ -657,7 +715,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           res.end(
             JSON.stringify({
               jsonrpc: "2.0",
-              id: 1,
+              id: parsed.id,
               result: {
                 isError: true,
                 content: [{ type: "text", text: "Simulated launch error" }],
@@ -671,7 +729,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: parsed.id,
             result: {
               structuredContent: {
                 threadId: `thr-spawned-${launchedCalls.length}`,
@@ -905,13 +963,30 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
 
     // 2. Live server rejects CLI token with 401 -> installT3Code fails closed and installAdapters skips t3code
     uninstallT3Code({ home, busHome });
-    const srv = await startMockServer((req, _body, res) => {
+    const srv = await startMockServer((req, body, res) => {
       if (req.headers.authorization === `Bearer ${goodSubTok}`) {
+        const parsed = JSON.parse(body) as { id?: unknown; method?: string };
+        if (parsed.method === "initialize") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: { protocolVersion: "2025-06-18", capabilities: {} },
+            }),
+          );
+          return;
+        }
+        if (parsed.method === "notifications/initialized") {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
-            id: 1,
+            id: parsed.id,
             result: { structuredContent: { threads: [] } },
           }),
         );
@@ -944,5 +1019,442 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     });
     expect(adaptersRes.installed).not.toContain("t3code");
     expect(adaptersRes.skipped.map((s) => s.harness)).toContain("t3code");
+    expect(adaptersRes.t3codeAuthFailed).toBeDefined();
+  });
+
+  it("surfaces CLI runtimeModeCeiling limitation in install & doctor and supports explicit --t3code-oauth route for full-access", async () => {
+    const parsedFlag = parse(["install", "--t3code-oauth"]);
+    expect(parsedFlag.cmd === "install" && parsedFlag.t3codeOauth).toBe(true);
+
+    const home = makeTmp("oa-t3-ceiling-");
+    const busHome = join(home, ".oa-bus");
+    const t3Home = join(home, ".t3");
+    mkdirSync(t3Home, { recursive: true });
+
+    const cliLimitedTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-cli",
+        sub: "mcp-client",
+      }),
+    ).toString("base64url")}.sig`;
+    const oauthFullTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-oauth",
+        sub: "mcp-client",
+        rtc: "full-access",
+      }),
+    ).toString("base64url")}.sig`;
+
+    let registeredRedirect = "";
+    const srv = await startMockServer((req, body, res) => {
+      const origin = `http://127.0.0.1:${srv.port}`;
+      const u = new URL(req.url ?? "/", origin);
+      if (u.pathname === "/.well-known/oauth-authorization-server") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            authorization_endpoint: `${origin}/oauth/authorize`,
+            token_endpoint: `${origin}/oauth/token`,
+            registration_endpoint: `${origin}/oauth/register`,
+            grant_types_supported: ["authorization_code"],
+            code_challenge_methods_supported: ["S256"],
+          }),
+        );
+        return;
+      }
+      if (u.pathname === "/oauth/register") {
+        const reg = JSON.parse(body) as { redirect_uris?: string[] };
+        registeredRedirect = reg.redirect_uris?.[0] ?? "";
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            client_id: "t3-oauth-client",
+            token_endpoint_auth_method: "none",
+          }),
+        );
+        return;
+      }
+      if (u.pathname === "/oauth/authorize") {
+        const target = new URL(registeredRedirect);
+        target.searchParams.set("code", "code-full");
+        target.searchParams.set("state", u.searchParams.get("state") ?? "");
+        res.writeHead(302, { location: target.toString() });
+        res.end();
+        return;
+      }
+      if (u.pathname === "/oauth/token") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ access_token: oauthFullTok }));
+        return;
+      }
+      if (u.pathname === "/mcp") {
+        const parsed = JSON.parse(body) as { id?: unknown; method?: string };
+        if (parsed.method === "initialize") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: { protocolVersion: "2025-06-18", capabilities: {} },
+            }),
+          );
+          return;
+        }
+        if (parsed.method === "notifications/initialized") {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id,
+            result: { structuredContent: { threads: [{ threadId: "thr-1" }] } },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    writeRuntime(t3Home, srv.port);
+
+    // 1. CLI token without rtc -> install succeeds with explicit delivery limitation warning (NOT silent green)
+    const cliRes = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${cliLimitedTok}\n`, stderr: "" }),
+    });
+    expect(cliRes.ok).toBe(true);
+    expect(cliRes.limitedCeiling).toBe("approval-required");
+    expect(cliRes.notes.join("\n")).toContain("runtime_mode_escalation_denied");
+    expect(cliRes.notes.join("\n")).toContain("--t3code-oauth");
+
+    // 2. Explicit preferOAuth (--t3code-oauth) bypasses CLI token and obtains full-access OAuth token with no ceiling warning
+    const cliExec = vi.fn(async () => ({
+      code: 0,
+      stdout: `${cliLimitedTok}\n`,
+      stderr: "",
+    }));
+    const oauthRes = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+      exec: cliExec,
+      preferOAuth: true,
+      openBrowser: async (authUrl) => {
+        const authR = await fetch(authUrl, { redirect: "manual" });
+        const loc = authR.headers.get("location");
+        if (loc) await fetch(loc);
+        return true;
+      },
+      oauthTimeoutMs: 5_000,
+    });
+    expect(oauthRes.ok).toBe(true);
+    expect(oauthRes.source).toBe("oauth");
+    expect(oauthRes.limitedCeiling).toBeUndefined();
+    expect(oauthRes.notes).toEqual([]);
+    expect(cliExec).not.toHaveBeenCalled();
+    expect(readT3CodeToken(busHome)).toBe(oauthFullTok);
+
+    const docReport = await inspectT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+    });
+    expect(docReport.tokenCeiling).toEqual({
+      state: "full",
+      ceiling: "full-access",
+    });
+  });
+
+  it("enforces offline T3CODE_HOME binding, untrimmed sub check, malformed dotted CLI rejection, and never persists wrong-subject tokens on 500/timeout", async () => {
+    const home = makeTmp("oa-t3-offline-");
+    const busHome = join(home, ".oa-bus");
+    const homeA = join(home, "t3-a");
+    const homeB = join(home, "t3-b");
+    mkdirSync(homeA, { recursive: true });
+    mkdirSync(homeB, { recursive: true });
+
+    const tokA = `${Buffer.from(
+      JSON.stringify({ v: 1, kind: "session", sid: "s-a", sub: "mcp-client" }),
+    ).toString("base64url")}.sig`;
+    const tokB = `${Buffer.from(
+      JSON.stringify({ v: 1, kind: "session", sid: "s-b", sub: "mcp-client" }),
+    ).toString("base64url")}.sig`;
+    const paddedSubTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-pad",
+        sub: " mcp-client ",
+      }),
+    ).toString("base64url")}.sig`;
+
+    // 1. Offline re-install after switching T3CODE_HOME from homeA to homeB MUST NOT reuse token bound to homeA
+    writeT3CodeToken(busHome, { token: tokA, t3Home: homeA, source: "cli" });
+    const switched = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: homeB },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${tokB}\n`, stderr: "" }),
+    });
+    expect(switched.ok).toBe(true);
+    expect(switched.changed).toBe(true);
+    expect(readT3CodeToken(busHome)).toBe(tokB);
+    const inspectedB = inspectT3CodeToken(busHome);
+    expect(inspectedB.state === "ok" && inspectedB.record.t3_home).toBe(homeB);
+
+    // 2. Stored token with untrimmed whitespace sub (" mcp-client ") is NOT reused offline
+    writeT3CodeToken(busHome, {
+      token: paddedSubTok,
+      t3Home: homeB,
+      source: "cli",
+    });
+    const reissuedPad = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: homeB },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${tokB}\n`, stderr: "" }),
+    });
+    expect(reissuedPad.ok).toBe(true);
+    expect(reissuedPad.changed).toBe(true);
+    expect(readT3CodeToken(busHome)).toBe(tokB);
+
+    // 3. Legitimately opaque stored token IS reused offline when T3CODE_HOME matches
+    writeT3CodeToken(busHome, {
+      token: "t3_legit_opaque_tok",
+      t3Home: homeB,
+      source: "cli",
+    });
+    const execUnused = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const opaqueKept = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: homeB },
+      which: (c) => c === "t3",
+      exec: execUnused,
+    });
+    expect(opaqueKept.ok).toBe(true);
+    expect(opaqueKept.changed).toBe(false);
+    expect(execUnused).not.toHaveBeenCalled();
+
+    // 4. Fresh malformed dotted CLI output is rejected offline and NEVER persisted
+    uninstallT3Code({ home, busHome });
+    for (const badCli of ["error.dotted.output", "not_base64.sig", "foo."]) {
+      const badRes = await installT3Code({
+        home,
+        busHome,
+        env: { T3CODE_HOME: homeB },
+        which: (c) => c === "t3",
+        exec: async () => ({ code: 0, stdout: `${badCli}\n`, stderr: "" }),
+      });
+      expect(badRes.ok).toBe(false);
+      expect(inspectT3CodeToken(busHome).state).toBe("none");
+    }
+
+    // 5. Never persist a fresh token with a known wrong subject even if live probe returns HTTP 500
+    const srv500 = await startMockServer((_req, _body, res) => {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("temporary failure");
+    });
+    writeRuntime(homeB, srv500.port);
+    const wrongSubOn500 = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: homeB },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${paddedSubTok}\n`, stderr: "" }),
+    });
+    expect(wrongSubOn500.ok).toBe(false);
+    expect(inspectT3CodeToken(busHome).state).toBe("none");
+  });
+
+  it("never prints unverified ANSI, newline, or arbitrary subject claims verbatim in install or doctor output", async () => {
+    const home = makeTmp("oa-t3-sub-sanitize-");
+    const busHome = join(home, ".oa-bus");
+    const t3Home = join(home, ".t3");
+    mkdirSync(t3Home, { recursive: true });
+
+    const hostileSubjects = [
+      "\x1b[31mFAKE_RED\x1b[0m",
+      "bad-sub\n✓ Fake green check",
+      "secret-internal-claim-xyz-999",
+    ];
+
+    expect(formatT3CodeWrongSubjectDetail("cli-issued-session")).toContain(
+      "cli-issued-session",
+    );
+    for (const sub of hostileSubjects) {
+      expect(formatT3CodeWrongSubjectDetail(sub)).toBe(
+        "token subject is not 'mcp-client'",
+      );
+
+      const hostileTok = `${Buffer.from(
+        JSON.stringify({ v: 1, kind: "session", sid: "s-hostile", sub }),
+      ).toString("base64url")}.sig`;
+
+      // Offline install must reject without printing raw subject
+      const res = await installT3Code({
+        home,
+        busHome,
+        env: { T3CODE_HOME: t3Home },
+        which: (c) => c === "t3",
+        exec: async () => ({ code: 0, stdout: `${hostileTok}\n`, stderr: "" }),
+      });
+      expect(res.ok).toBe(false);
+      const installText = res.notes.join("\n");
+      expect(installText).toContain("token subject is not 'mcp-client'");
+      expect(installText).not.toContain("FAKE_RED");
+      expect(installText).not.toContain("Fake green check");
+      expect(installText).not.toContain("secret-internal-claim-xyz-999");
+      expect(installText).not.toContain("\x1b[31m");
+
+      // Doctor must reject without printing raw subject (even offline!)
+      writeT3CodeToken(busHome, { token: hostileTok, t3Home, source: "cli" });
+      const report = await inspectT3Code({
+        home,
+        busHome,
+        env: { T3CODE_HOME: t3Home },
+        which: (c) => c === "t3",
+      });
+      expect(report.mcpAuth?.state).toBe("unauthorized");
+      if (report.mcpAuth?.state === "unauthorized") {
+        expect(report.mcpAuth.cause).toBe("subject");
+        expect(report.mcpAuth.tokenSubject).toBeUndefined();
+      }
+      const out: string[] = [];
+      const ctx = {
+        stdout: { write: (s: string) => out.push(s), isTTY: false },
+        stderr: { write: (s: string) => out.push(s), isTTY: false },
+        env: { T3CODE_HOME: t3Home },
+        cwd: home,
+        userHome: home,
+        home: busHome,
+        which: (c: string) => c === "t3",
+        service: {
+          ensure: async () => ({}),
+          remove: async () => ({}),
+          cli: () => ["oa-bus"],
+          argv: () => ["oa-bus"],
+        },
+        status: async () => {
+          throw Object.assign(new Error("down"), { code: "ENOENT" });
+        },
+        exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+        fetch,
+        openBrowser: async () => false,
+        sleep: async () => {},
+        now: () => Date.now(),
+        platform: process.platform,
+        nodeVersion: process.version,
+        version: "0.0.0",
+        style: plain,
+        busCmd: "oa-bus",
+        copy: copy(plain, "oa-bus"),
+      } as unknown as Ctx;
+      await doctor(ctx);
+      const docOut = out.join("");
+      expect(docOut).toContain("token subject is not 'mcp-client'");
+      expect(docOut).not.toContain("FAKE_RED");
+      expect(docOut).not.toContain("Fake green check");
+      expect(docOut).not.toContain("secret-internal-claim-xyz-999");
+      expect(docOut).not.toContain("\x1b[31m");
+      uninstallT3Code({ home, busHome });
+    }
+  });
+
+  it("headless install exits non-zero and reports ok:false in JSON on T3 bearer rejection while still configuring other harnesses", async () => {
+    const t3Srv = await startMockServer((_req, _body, res) => {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_mcp_credential" }));
+    });
+    const badSubTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-bad",
+        sub: "cli-issued-session",
+      }),
+    ).toString("base64url")}.sig`;
+
+    const makeHeadlessCtx = () => {
+      const ctx = fakeCtx({
+        which: (c: string) => c === "pi" || c === "t3",
+        exec: vi.fn(async (cmd: string) => {
+          if (cmd === "t3") {
+            return { code: 0, stdout: `${badSubTok}\n`, stderr: "" };
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        }),
+        fetch: vi.fn(
+          async (url: string | URL | Request, init?: RequestInit) => {
+            const s = String(url);
+            if (s.startsWith(t3Srv.origin)) {
+              return fetch(url, init);
+            }
+            if (s.endsWith("/bus/device")) {
+              return deviceCode();
+            }
+            if (s.includes("/skill.md")) {
+              return new Response(
+                "---\nname: open-artifacts-oa-test\n---\n\n# skill\n",
+                { status: 200, headers: { "content-type": "text/markdown" } },
+              );
+            }
+            return Response.json({ status: "approved", machine_token: TOKEN });
+          },
+        ) as unknown as typeof fetch,
+        service: {
+          kind: "launchd" as const,
+          ensure: vi.fn(async () => ({})),
+          remove: vi.fn(async () => ({})),
+          cli: () => ["oa-bus"],
+        },
+        status: vi.fn(async () => status()),
+      });
+      const t3Home = join(ctx.userHome, ".t3");
+      writeRuntime(t3Home, t3Srv.port);
+      ctx.env = { ...ctx.env, T3CODE_HOME: t3Home };
+      return ctx;
+    };
+
+    // 1. Plain headless install -> exits 1, reports T3 error on stderr, AND still configures Pi!
+    const ctxPlain = makeHeadlessCtx();
+    const codePlain = await install({ label: LABEL, hub: HUB }, ctxPlain);
+    expect(codePlain).toBe(1);
+    expect(ctxPlain.err().join("\n")).toContain("T3 Code setup failed");
+    expect(
+      existsSync(join(ctxPlain.userHome, ".pi/agent/extensions/oa-bus.ts")),
+    ).toBe(true);
+
+    // 2. JSON headless install -> exits 1, JSON stdout has ok: false and t3code_error, AND Pi still configured!
+    const ctxJson = makeHeadlessCtx();
+    const codeJson = await install(
+      { label: LABEL, hub: HUB, json: true },
+      ctxJson,
+    );
+    expect(codeJson).toBe(1);
+    const jsonLine = ctxJson.out().at(-1) ?? "";
+    const parsedJson = JSON.parse(jsonLine) as {
+      ok: boolean;
+      t3code_error?: string;
+    };
+    expect(parsedJson.ok).toBe(false);
+    expect(parsedJson.t3code_error).toContain("rejected");
+    expect(
+      existsSync(join(ctxJson.userHome, ".pi/agent/extensions/oa-bus.ts")),
+    ).toBe(true);
   });
 });
