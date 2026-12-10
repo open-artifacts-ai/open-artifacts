@@ -833,4 +833,122 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
 
     engine.stopAll();
   });
+
+  it("persists post-publish base on non-concurrent doc disk write failure so retry pulls cleanly without duplicating text", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+
+    writeFileSync(join(root, "doc-fail.md"), "Intro\nFooter\n", "utf8");
+    await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+
+    const baseRecord = store.getFile(origin, "fld_main", "doc-fail.md");
+    const remoteDoc = new Y.Doc();
+    if (baseRecord?.yjsState) Y.applyUpdate(remoteDoc, baseRecord.yjsState);
+    applyMarkdownToYDoc(remoteDoc, "Intro\nREMOTE LINE\nFooter\n");
+    remote.putRemote(
+      "doc-fail.md",
+      "doc",
+      Buffer.from("Intro\nREMOTE LINE\nFooter\n", "utf8"),
+      Y.encodeStateAsUpdate(remoteDoc),
+    );
+    writeFileSync(
+      join(root, "doc-fail.md"),
+      "Intro\nFooter\nLOCAL LINE\n",
+      "utf8",
+    );
+
+    // Local read (24 B) and publishFile succeed, then writeLocalFileAtomic fails with
+    // LocalSafetyError("oversized") because merged bytes (~36 B) exceed maxFileBytes (30 B).
+    const pass1 = await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      maxFileBytes: 30,
+    });
+    expect(pass1.status).toBe("error");
+    expect(readFileSync(join(root, "doc-fail.md"), "utf8")).toBe(
+      "Intro\nFooter\nLOCAL LINE\n",
+    );
+
+    // Retry with normal maxFileBytes pulls the already-published merge cleanly without duplicating text.
+    const pass2 = await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+    });
+    expect(pass2.status).toBe("synced");
+    expect(pass2.pulled).toBe(1);
+    expect(pass2.merged).toBe(0);
+    const diskText = readFileSync(join(root, "doc-fail.md"), "utf8");
+    expect(diskText.match(/REMOTE LINE/g)?.length).toBe(1);
+    expect(diskText.match(/LOCAL LINE/g)?.length).toBe(1);
+    const serverText = Buffer.from(
+      remote.byPath.get("doc-fail.md")?.bytes ?? new Uint8Array(),
+    ).toString("utf8");
+    expect(serverText.match(/REMOTE LINE/g)?.length).toBe(1);
+    expect(serverText.match(/LOCAL LINE/g)?.length).toBe(1);
+  });
+
+  it("cleans up orphan conflict copy on any canonical write failure so retries never leak or upload duplicate copies", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+    const fixedNow = Date.UTC(2026, 11, 10, 19, 15, 0);
+
+    writeFileSync(join(root, "budget2.pdf"), Buffer.from("%PDF-v1"));
+    await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      now: () => fixedNow,
+    });
+
+    remote.putRemote(
+      "budget2.pdf",
+      "pdf",
+      Buffer.from("%PDF-remote-v2-payload-exceeding-limit"),
+    );
+    writeFileSync(join(root, "budget2.pdf"), Buffer.from("%PDF-local-v2"));
+
+    // Local read (13 B) and writeConflictCopySafe succeed, then canonical writeLocalFileAtomic
+    // fails with LocalSafetyError("oversized") (38 B > 20 B) — simulating a non-concurrent write failure.
+    const pass1 = await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      maxFileBytes: 20,
+      now: () => fixedNow,
+    });
+    expect(pass1.status).toBe("error");
+    expect(pass1.conflictCopies).toBe(0);
+    expect(readdirSync(root)).toEqual(["budget2.pdf"]);
+    expect(readFileSync(join(root, "budget2.pdf"), "utf8")).toBe(
+      "%PDF-local-v2",
+    );
+
+    // Retry with normal limit succeeds cleanly and produces exactly one conflict copy.
+    const pass2 = await syncFolderOnce({
+      store,
+      remote: remote.client,
+      instanceOrigin: origin,
+      folderId: "fld_main",
+      now: () => fixedNow,
+    });
+    expect(pass2.status).toBe("synced");
+    expect(pass2.conflictCopies).toBe(1);
+    const entries = readdirSync(root).sort();
+    expect(entries.length).toBe(2);
+    expect(entries).toContain("budget2.pdf");
+    expect(readFileSync(join(root, "budget2.pdf"), "utf8")).toBe(
+      "%PDF-remote-v2-payload-exceeding-limit",
+    );
+  });
 });

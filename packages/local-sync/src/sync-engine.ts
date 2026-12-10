@@ -648,26 +648,28 @@ export async function syncFolderOnce(
       });
       merged += 1;
     } catch (writeErr) {
-      if (writeErr instanceof LocalConcurrentEditError) {
-        // Publish already succeeded on the server, while the user edited the disk copy
-        // starting from `localSha` (`localBuilt.state`). Record `localSha` / `localBuilt.state`
-        // as the common ancestor between the new disk edit and the newly published server
-        // version so the immediate rescan performs a clean Yjs merge with zero duplication
-        // and zero overwritten remote edits.
-        opts.store.upsertFile(opts.instanceOrigin, {
-          folderId: folder.folderId,
-          relPath,
-          artifactId: published.artifactId,
-          format: "doc",
-          baseVersion: stored?.baseVersion ?? null,
-          baseHash: localSha,
-          localHash: localSha,
-          localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
-          yjsState: localBuilt.state,
-          syncState: "pending",
-          lastError: null,
-          updatedAt: now(),
-        });
+      // Publish already succeeded on the server while disk still starts from `localSha`
+      // (`localBuilt.state`). Always record `localSha` / `localBuilt.state` as the common
+      // ancestor on EVERY post-publish write failure (concurrent edit, EBUSY/EPERM, ENOSPC,
+      // EACCES, size cap) so retries pull or merge cleanly with zero duplication.
+      const isConcurrent = writeErr instanceof LocalConcurrentEditError;
+      const errMsg =
+        writeErr instanceof Error ? writeErr.message : String(writeErr);
+      opts.store.upsertFile(opts.instanceOrigin, {
+        folderId: folder.folderId,
+        relPath,
+        artifactId: published.artifactId,
+        format: "doc",
+        baseVersion: stored?.baseVersion ?? null,
+        baseHash: localSha,
+        localHash: localSha,
+        localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
+        yjsState: localBuilt.state,
+        syncState: isConcurrent ? "pending" : "error",
+        lastError: isConcurrent ? null : errMsg,
+        updatedAt: now(),
+      });
+      if (isConcurrent) {
         needsRescan = true;
         return;
       }
@@ -724,14 +726,15 @@ export async function syncFolderOnce(
         },
       );
     } catch (writeErr) {
-      if (writeErr instanceof LocalConcurrentEditError) {
-        try {
-          deleteLocalFileSafe(folder.rootPath, conflictRelPath, localSha, {
-            platform: opts.platform,
-          });
-        } catch {
-          // Best-effort cleanup of orphan sibling copy on concurrent edit abort.
-        }
+      // Clean up the newly written sibling copy on ANY canonical write failure
+      // (concurrent edit, Windows EBUSY/EPERM lock, ENOSPC, EACCES, size cap)
+      // so retries never leak or upload duplicate conflict copies.
+      try {
+        deleteLocalFileSafe(folder.rootPath, conflictRelPath, localSha, {
+          platform: opts.platform,
+        });
+      } catch {
+        // Best-effort cleanup of orphan sibling copy on canonical write failure.
       }
       throw writeErr;
     }
@@ -1047,6 +1050,9 @@ export async function syncFolderOnce(
       }
     } catch (err) {
       if (isAbortError(err)) throw err;
+      const latestStored =
+        opts.store.getFile(opts.instanceOrigin, folder.folderId, relPath) ??
+        stored;
       if (err instanceof LocalConcurrentEditError) {
         // User edited the file while our network request was in flight: preserve their edit
         // and immediately request a fresh reconciliation pass.
@@ -1055,13 +1061,14 @@ export async function syncFolderOnce(
           opts.store.upsertFile(opts.instanceOrigin, {
             folderId: folder.folderId,
             relPath,
-            artifactId: stored?.artifactId ?? remoteEntry?.artifactId ?? null,
+            artifactId:
+              latestStored?.artifactId ?? remoteEntry?.artifactId ?? null,
             format: kind,
-            baseVersion: stored?.baseVersion ?? null,
-            baseHash: stored?.baseHash ?? null,
+            baseVersion: latestStored?.baseVersion ?? null,
+            baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
             localMtimeMs: local.mtimeMs,
-            yjsState: stored?.yjsState ?? null,
+            yjsState: latestStored?.yjsState ?? null,
             syncState: "pending",
             lastError: null,
             updatedAt: now(),
@@ -1074,13 +1081,14 @@ export async function syncFolderOnce(
           opts.store.upsertFile(opts.instanceOrigin, {
             folderId: folder.folderId,
             relPath,
-            artifactId: stored?.artifactId ?? remoteEntry?.artifactId ?? null,
+            artifactId:
+              latestStored?.artifactId ?? remoteEntry?.artifactId ?? null,
             format: kind,
-            baseVersion: stored?.baseVersion ?? null,
-            baseHash: stored?.baseHash ?? null,
+            baseVersion: latestStored?.baseVersion ?? null,
+            baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
             localMtimeMs: local.mtimeMs,
-            yjsState: stored?.yjsState ?? null,
+            yjsState: latestStored?.yjsState ?? null,
             syncState: "offline",
             lastError: "Offline — queued for sync",
             updatedAt: now(),
@@ -1094,13 +1102,14 @@ export async function syncFolderOnce(
           opts.store.upsertFile(opts.instanceOrigin, {
             folderId: folder.folderId,
             relPath,
-            artifactId: stored?.artifactId ?? remoteEntry?.artifactId ?? null,
+            artifactId:
+              latestStored?.artifactId ?? remoteEntry?.artifactId ?? null,
             format: kind,
-            baseVersion: stored?.baseVersion ?? null,
-            baseHash: stored?.baseHash ?? null,
+            baseVersion: latestStored?.baseVersion ?? null,
+            baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
             localMtimeMs: local.mtimeMs,
-            yjsState: stored?.yjsState ?? null,
+            yjsState: latestStored?.yjsState ?? null,
             syncState: "error",
             lastError: msg,
             updatedAt: now(),
