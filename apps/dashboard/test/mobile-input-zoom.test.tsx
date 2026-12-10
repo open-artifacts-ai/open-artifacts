@@ -288,6 +288,7 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
     {
       file: "apps/dashboard/src/viewer/viewer.css",
       selectors: [
+        ".oa-vt-input",
         ".oa-sug-reply-in",
         ".oa-ask-input",
         ".oa-chip-date-input",
