@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.414.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.1...v0.414.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add apps/desktop D1 Electron shell, preload bridge, OAuth loopback, bus supervisor, connectors & updater (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4290](https://github.com/open-artifacts-ai/open-artifacts/issues/4290)) ([301914a](https://github.com/open-artifacts-ai/open-artifacts/commit/301914ae21a951399b741a2b616cea1788460e14))
+
+## [0.413.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.0...v0.413.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** read NSData.length as a number in the macOS procargs2 JXA ([#2688](https://github.com/open-artifacts-ai/open-artifacts/issues/2688)) ([#4282](https://github.com/open-artifacts-ai/open-artifacts/issues/4282)) ([a192ea9](https://github.com/open-artifacts-ai/open-artifacts/commit/a192ea9716c7ec6f13ea5f4ebfcd64f15342c0f0))
+
+## [0.413.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.412.0...v0.413.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add @oa/local-sync Yjs CRDT & local folder sync engine (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270), [#4283](https://github.com/open-artifacts-ai/open-artifacts/issues/4283)) ([#4284](https://github.com/open-artifacts-ai/open-artifacts/issues/4284)) ([8b6360c](https://github.com/open-artifacts-ai/open-artifacts/commit/8b6360c843bcb190bec7379b0406e90f058a5166))
+
+
+### Bug Fixes
+
+* **dashboard:** use Lucide Settings gear for sidebar Settings icon ([#4288](https://github.com/open-artifacts-ai/open-artifacts/issues/4288)) ([0ef19e4](https://github.com/open-artifacts-ai/open-artifacts/commit/0ef19e48e8098628a7ee2e41889c0c6a93d1729b))
+
+## [0.412.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.5...v0.412.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add @oa/desktop-core security, runtime & connector foundation (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4277](https://github.com/open-artifacts-ai/open-artifacts/issues/4277)) ([15f94d2](https://github.com/open-artifacts-ai/open-artifacts/commit/15f94d28041a3520b8ae178178cdfffaa1082bda))
+
 ## [0.411.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.4...v0.411.5) (2026-12-10)
 
 

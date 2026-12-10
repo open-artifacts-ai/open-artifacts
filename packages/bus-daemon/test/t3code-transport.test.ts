@@ -1134,6 +1134,9 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(callArgs[3]).toContain(
       'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "unsigned long *", "void *", "unsigned long"]])',
     );
+    // JXA bridges NSData.length as a string on macOS 26; a strict compare
+    // against 12 refused every caller (see darwin-procenv.live.test.ts).
+    expect(callArgs[3]).toContain("Number(mib.length) !== 12");
     expect(callArgs[3]).not.toContain("+ 4096");
     expect(callArgs[3]).toContain("needed > cap");
     expect(callArgs[3]).toContain("actual > needed");

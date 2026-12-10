@@ -36,7 +36,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon } from "lucide-react";
+import { RadioIcon, Settings } from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -127,8 +127,13 @@ const I = {
       aria-hidden="true"
     />
   ),
-  gear: icon(
-    "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7",
+  gear: (
+    <Settings
+      size={16}
+      strokeWidth={1.5}
+      absoluteStrokeWidth
+      aria-hidden="true"
+    />
   ),
 };
 
