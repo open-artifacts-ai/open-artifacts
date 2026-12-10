@@ -51,6 +51,10 @@ import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
 import {
+  createSealedFolder,
+  createSealedPage,
+} from "../src/services/folders.js";
+import {
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
@@ -6873,8 +6877,10 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       version: 3,
     });
 
-    // 2B: Direct D1 CAS-loss race inside discardMemoryAlwaysOnProposal where Caller 1 commits
-    // restoreVersion + reverted_version = 3 right before Caller 2's restoreVersion batch executes.
+    // 2B: Direct D1 race inside discardMemoryAlwaysOnProposal: once Caller 2 claims
+    // status = 'discarded', a racing Caller 1 MUST NOT reach restoreVersion again (returns
+    // discarded: false immediately), Caller 2 commits restoreVersion + reverted_version = 3,
+    // and any subsequent replay returns reverted: true + version: 3.
     const baseRace = await saveMemory(
       memEnv(),
       member,
@@ -6942,12 +6948,18 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       p2RaceRow,
     );
     expect(racedOnce).toBe(true);
-    expect(caller1Result).toEqual({
+    expect(caller1Result).toEqual({ discarded: false });
+    expect(caller2Result).toEqual({
       discarded: true,
       reverted: true,
       version: 3,
     });
-    expect(caller2Result).toEqual({
+    const replayAfterCommit = await discardMemoryAlwaysOnProposal(
+      memEnv(),
+      member,
+      p2RaceRow,
+    );
+    expect(replayAfterCommit).toEqual({
       discarded: true,
       reverted: true,
       version: 3,
@@ -7423,5 +7435,289 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       .bind(midBase.id)
       .first<{ description: string | null }>();
     expect(midFtsAfter?.description).toBe("OwnerMidFlightDescription");
+  });
+
+  it("Codex v9 Finding (b): overlapping identical discard returns committed version (HTTP 200) while DO answer persistence is pending", async () => {
+    const u = await login(`m-v9-fb-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Overlapping V2 Discard Pending DO",
+        summary: "v1 original summary",
+        body: "v1 original body",
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Overlapping V2 Discard Pending DO",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const answerUrl = `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`;
+    let markSecondAtAnswer!: () => void;
+    const secondAtAnswer = new Promise<void>((resolve) => {
+      markSecondAtAnswer = resolve;
+    });
+    let releaseSecond!: () => void;
+    const allowSecond = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let pausedSecondOnce = false;
+
+    const baseEnv = memEnv();
+    const delayedSecondEnv = {
+      ...baseEnv,
+      ARTIFACT_RUNTIME: new Proxy(baseEnv.ARTIFACT_RUNTIME, {
+        get(target, prop) {
+          if (prop === "get") {
+            return (id: DurableObjectId) => {
+              const stub = target.get(id);
+              return new Proxy(stub, {
+                get(stubTarget, stubProp) {
+                  if (stubProp === "then") return undefined;
+                  if (stubProp === "commentsAnswer") {
+                    return async (...args: unknown[]) => {
+                      if (!pausedSecondOnce) {
+                        pausedSecondOnce = true;
+                        markSecondAtAnswer();
+                        await allowSecond;
+                      }
+                      return await (
+                        stubTarget as unknown as {
+                          commentsAnswer: (...a: unknown[]) => Promise<unknown>;
+                        }
+                      ).commentsAnswer(...args);
+                    };
+                  }
+                  if (typeof stubProp === "string") {
+                    return (...args: unknown[]) =>
+                      (
+                        stubTarget as unknown as Record<
+                          string,
+                          (...a: unknown[]) => unknown
+                        >
+                      )[stubProp](...args);
+                  }
+                  return Reflect.get(stubTarget, stubProp, stubTarget);
+                },
+              });
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const reqBPromise = api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      delayedSecondEnv,
+    );
+    await secondAtAnswer;
+
+    // Request A arrives while Request B holds the DO lock AFTER committing
+    // status = 'discarded' and reverted_version = 3 in D1.
+    const reqA = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+
+    releaseSecond();
+    const reqB = await reqBPromise;
+    const first = (await reqB.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: { version?: number };
+    };
+    const duplicate = (await reqA.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: { version?: number };
+    };
+    expect([
+      reqB.status,
+      first.memoryAlwaysOn?.version,
+      reqA.status,
+      duplicate.memoryAlwaysOn?.version,
+    ]).toEqual([200, 3, 200, 3]);
+    expect(first.ask?.answer?.optionId).toBe(discardOpt);
+    expect(duplicate.ask?.answer?.optionId).toBe(discardOpt);
+  });
+
+  it("Codex v9 Finding (c): v2+ discard restores the original SQL NULL description (and FTS description) for a sealed page", async () => {
+    const u = await login(`m-v9-fc-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const root = await createSealedFolder(memEnv(), u.userId, null, "Memory");
+    const base = await createSealedPage(memEnv(), member, root.id, {
+      title: "Nullable rule",
+      files: { "memory.md": "private rules" },
+      entry: "memory.md",
+    } as never);
+    const read = () =>
+      env.DB.prepare(
+        "select current_version, description from artifacts where id = ?",
+      )
+        .bind(base.id)
+        .first<{ current_version: number; description: string | null }>();
+    expect(await read()).toEqual({ current_version: 1, description: null });
+
+    const { alwaysOnProposal: p } = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Nullable rule",
+        summary: "proposed summary",
+        body: "new rule",
+        alwaysOn: true,
+      },
+      null,
+    );
+    if (!p) throw new Error("missing proposal");
+
+    const propBefore = await env.DB.prepare(
+      "select prior_summary as priorSummary from memory_always_on_proposals where id = ?",
+    )
+      .bind(p.proposalId)
+      .first<{ priorSummary: string | null }>();
+    expect(propBefore).toEqual({ priorSummary: null });
+
+    const res = await api(
+      app,
+      `/api/v1/artifacts/${base.id}/comments/${p.threadId}/comments/${p.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: { optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p.proposalId}` },
+      },
+      memEnv(),
+    );
+    expect(res.status).toBe(200);
+    expect(await read()).toEqual({ current_version: 3, description: null });
+
+    const ftsAfter = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?",
+    )
+      .bind(base.id)
+      .first<{ description: string | null }>();
+    expect(ftsAfter?.description ?? null).toBeNull();
+  });
+
+  it("Codex v9 Finding (a): keeps a completed v1 no-op discard FINAL when the DO answer was lost and owner renames back", async () => {
+    const u = await login(`m-v9-fa-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const v1Renamed = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "V1 Original Before Rename",
+        summary: "v1 original summary",
+        body: "v1 original body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1Renamed.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    const answerUrl = `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`;
+
+    let renamedV1MidFlight = false;
+    const renameDuringV1DiscardEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!renamedV1MidFlight) {
+                renamedV1MidFlight = true;
+                const patchRes = await api(
+                  app,
+                  `/api/v1/artifacts/${v1Renamed.id}`,
+                  u.cookie,
+                  {
+                    method: "PATCH",
+                    body: { title: "V1 Owner Renamed Title" },
+                  },
+                  memEnv(),
+                );
+                expect(patchRes.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const row = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p1.artifactId,
+      p1.threadId,
+      p1.commentId,
+    );
+    if (!row) throw new Error("missing proposal");
+    const original = await discardMemoryAlwaysOnProposal(
+      renameDuringV1DiscardEnv,
+      member,
+      row,
+    );
+    expect(original).toEqual({ discarded: false });
+
+    // Owner renames the artifact back to its original title.
+    const back = await api(
+      app,
+      `/api/v1/artifacts/${p1.artifactId}`,
+      u.cookie,
+      { method: "PATCH", body: { title: row.title } },
+      memEnv(),
+    );
+    expect(back.status).toBe(200);
+
+    // Retry arrives after the lost DO answer: D1 status='discarded' with
+    // discarded_artifact=0 MUST be treated as FINAL — never softDelete!
+    const retry = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(retry.status).toBe(200);
+    const response = (await retry.json()) as {
+      memoryAlwaysOn?: { discarded?: boolean; version?: number };
+    };
+    const live = await env.DB.prepare(
+      "select deleted_at is null as live from artifacts where id = ?",
+    )
+      .bind(p1.artifactId)
+      .first<{ live: number }>();
+    expect([response.memoryAlwaysOn?.discarded, live?.live]).toEqual([
+      false,
+      1,
+    ]);
   });
 });

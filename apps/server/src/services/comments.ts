@@ -4085,6 +4085,7 @@ export async function answerAsk(
     requireUnedited: boolean;
     requireUnanswered?: boolean;
     allowIdempotentSameOption?: boolean;
+    onLockConflict?: () => Promise<boolean>;
     run: () => Promise<void>;
   },
 ): Promise<Comment> {
@@ -4112,6 +4113,7 @@ export async function answerAsk(
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
   let lockId: string | undefined;
+  let allowAlreadyCommitted = false;
   let expectedEditedAt: string | null | undefined;
   let idempotentComment: StoredComment | undefined;
   if (beforeCommit) {
@@ -4145,11 +4147,16 @@ export async function answerAsk(
         ...(beforeCommit.allowIdempotentSameOption
           ? { allowIdempotentSameOption: true }
           : {}),
+        ...(beforeCommit.onLockConflict ? { returnOnLockConflict: true } : {}),
       },
       beforeCommit.run,
+      beforeCommit.onLockConflict,
     );
     if (reserved.alreadyAnswered) {
       idempotentComment = reserved.comment;
+    } else if (reserved.alreadyCommitted) {
+      allowAlreadyCommitted = true;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
     } else {
       lockId = reserved.lockId;
       expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
@@ -4179,7 +4186,11 @@ export async function answerAsk(
             : {}),
           ...(ownWords !== undefined ? { ownWords } : {}),
           rate: rateKeyOf(who),
-          ...(lockId ? { counted: true, lockId } : {}),
+          ...(lockId
+            ? { counted: true, lockId }
+            : allowAlreadyCommitted
+              ? { counted: true, allowAlreadyCommitted: true }
+              : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,

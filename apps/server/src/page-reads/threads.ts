@@ -154,11 +154,14 @@ export async function reserveAskAnswerLock(
     requireUnedited: boolean;
     requireUnanswered?: boolean;
     allowIdempotentSameOption?: boolean;
+    returnOnLockConflict?: boolean;
   },
   beforeCommit: () => Promise<void>,
+  onLockConflict?: () => Promise<boolean>,
 ): Promise<
-  | { lockId: string; alreadyAnswered?: false }
+  | { lockId: string; alreadyAnswered?: false; alreadyCommitted?: false }
   | { lockId: null; alreadyAnswered: true; comment: StoredComment }
+  | { lockId: null; alreadyAnswered?: false; alreadyCommitted: true }
 > {
   const reserved = await storeCall(() =>
     runtimeStub(env, artifactId).commentsAnswerReserve(a),
@@ -169,6 +172,15 @@ export async function reserveAskAnswerLock(
       alreadyAnswered: true,
       comment: reserved.comment,
     };
+  }
+  if (reserved.lockConflict) {
+    if (onLockConflict && (await onLockConflict())) {
+      return {
+        lockId: null,
+        alreadyCommitted: true,
+      };
+    }
+    throw new ApiError("conflict", "This confirmation is already in progress.");
   }
   const { lockId, expiresAt } = reserved;
   let committed = false;

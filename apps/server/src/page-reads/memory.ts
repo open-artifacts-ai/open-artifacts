@@ -852,7 +852,7 @@ export type SaveMemoryCoreResult = {
     version: number;
     title: string;
     summary: string;
-    priorSummary?: string;
+    priorSummary?: string | null;
     body: string;
     sources?: MemorySource[];
   };
@@ -1276,8 +1276,8 @@ export async function saveMemoryCore(
                 summary,
                 priorSummary:
                   capturedPriorSummary !== undefined
-                    ? (capturedPriorSummary ?? "")
-                    : (it.summary ?? ""),
+                    ? capturedPriorSummary
+                    : it.summary,
                 body,
                 ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               },

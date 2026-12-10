@@ -97,7 +97,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   version: number;
   title: string;
   summary: string;
-  priorSummary?: string;
+  priorSummary?: string | null;
   body: string;
   sources?: readonly MemorySource[];
   credential?: MemoryCredential;
@@ -304,6 +304,13 @@ export type MemoryAlwaysOnDecisionHandler = {
   action: "confirm" | "reject" | "discard";
   run: () => Promise<MemoryAlwaysOnDecisionResult>;
   idempotentResult: () => Promise<MemoryAlwaysOnDecisionResult>;
+  /**
+   * For `"discard"`, returns true iff D1 already durably committed
+   * `status = 'discarded'` for this exact commentId, owner, and discard option,
+   * so an overlapping identical caller hitting an in-flight DO lock can still
+   * complete idempotently with HTTP 200 and the committed fresh D1 result.
+   */
+  isAlreadyCommitted?: () => Promise<boolean>;
 };
 
 /**
@@ -470,6 +477,38 @@ export async function memoryAlwaysOnDecision(
         };
       },
       idempotentResult: resolveFreshDiscardResult,
+      isAlreadyCommitted: async () => {
+        const state = await readMemoryAlwaysOnDiscardState(
+          env,
+          proposal.id,
+          user.id,
+        );
+        const fresh = state.proposal;
+        if (
+          !fresh ||
+          fresh.commentId !== commentId ||
+          fresh.userId !== user.id ||
+          fresh.status !== "discarded"
+        ) {
+          return false;
+        }
+        if (fresh.version === 1) {
+          if (fresh.discardedArtifact === 1) return true;
+        } else if (fresh.revertedVersion !== null) {
+          return true;
+        }
+        // If status = 'discarded' without discardedArtifact/revertedVersion yet,
+        // it is ONLY finalized when the live artifact no longer matches the
+        // proposed revision (owner rename/edit/delete won); if the artifact still
+        // matches, the lock-holder's softDelete/restoreVersion is still in flight.
+        return (
+          state.deletedAt !== null ||
+          state.currentVersion !== fresh.version ||
+          state.currentTitle !== fresh.title ||
+          (fresh.proposedSummary !== null &&
+            state.currentDescription !== fresh.proposedSummary)
+        );
+      },
     };
   }
   throw new ApiError(

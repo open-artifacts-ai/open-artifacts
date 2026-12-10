@@ -2055,6 +2055,11 @@ export function releaseAnswerLock(
   );
 }
 
+/** Clears any active confirmation lock on `commentId` once its committed answer has been persisted. */
+export function clearAnswerLock(sql: SqlStorage, commentId: string): void {
+  sql.exec("delete from comment_answer_locks where comment_id = ?", commentId);
+}
+
 /** Whether `lockId` still holds an unexpired confirmation lock on `commentId`. */
 export function holdsAnswerLock(
   sql: SqlStorage,

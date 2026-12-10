@@ -82,6 +82,7 @@ import {
   bodyOk,
   COMMENTS_SCHEMA,
   claimEmail,
+  clearAnswerLock,
   clearDecider,
   deleteExtras,
   finishHeld,
@@ -2934,9 +2935,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     requireUnedited: boolean;
     requireUnanswered?: boolean;
     allowIdempotentSameOption?: boolean;
+    returnOnLockConflict?: boolean;
   }): {
     lockId: string;
     alreadyAnswered?: boolean;
+    lockConflict?: boolean;
     comment?: StoredComment;
     editedAt: string | null;
     expiresAt: number;
@@ -3009,8 +3012,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
         now,
         ANSWER_LOCK_TTL_MS,
       );
-      if (!lockId)
+      if (!lockId) {
+        if (a.returnOnLockConflict === true) {
+          return {
+            lockId: "",
+            lockConflict: true,
+            editedAt: r.editedAt,
+            expiresAt: now + ANSWER_LOCK_TTL_MS,
+          };
+        }
         fail("conflict", "This confirmation is already in progress.");
+      }
       return {
         lockId,
         editedAt: r.editedAt,
@@ -3048,6 +3060,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     counted?: boolean;
     /** Reservation lock token returned by `commentsAnswerReserve`. */
     lockId?: string;
+    /** True when the external D1 side-effect already durably committed this exact decision while another caller held the DO lock. */
+    allowAlreadyCommitted?: boolean;
     /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
     expectedEditedAt?: string | null;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
@@ -3075,6 +3089,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
           // not-withdrawn / not-replaced / unanswered checks still pass.
           lockExpired = true;
         }
+      } else if (a.allowAlreadyCommitted) {
+        // D1 already durably committed this exact decision; finalize the DO
+        // answer idempotently while still refusing if a different answer was recorded.
+        lockExpired = true;
       } else if (isAnswerLocked(this.sql, a.commentId, nowMs)) {
         fail("conflict", "This confirmation is already in progress.");
       }
@@ -3275,6 +3293,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (!unchanged) touchThread(this.sql, a.threadId, now);
       if (a.lockId) releaseAnswerLock(this.sql, a.commentId, a.lockId);
+      else if (a.allowAlreadyCommitted) clearAnswerLock(this.sql, a.commentId);
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,

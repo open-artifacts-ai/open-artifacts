@@ -1089,6 +1089,9 @@ export function mountComments(app: AppType): void {
           requireUnedited: commitMemoryAlwaysOn.action === "confirm",
           requireUnanswered: true,
           allowIdempotentSameOption: true,
+          ...(commitMemoryAlwaysOn.isAlreadyCommitted
+            ? { onLockConflict: commitMemoryAlwaysOn.isAlreadyCommitted }
+            : {}),
           run: async () => {
             memoryAlwaysOn = await commitMemoryAlwaysOn.run();
           },
