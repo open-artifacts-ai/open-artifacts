@@ -59,17 +59,19 @@ export function folderIdFromPath(path: string): string | undefined {
 export function useActiveFolderPath(path: string) {
   const activeFolderId = folderIdFromPath(path);
   const q = useFolder(activeFolderId);
+  const activeFolder = q.isError ? undefined : q.data;
   const ancestorIds = useMemo(() => {
     const set = new Set<string>();
-    if (!q.data) return set;
-    for (const c of q.data.breadcrumb) {
-      if (c.id !== q.data.id) set.add(c.id);
+    if (!activeFolder) return set;
+    for (const c of activeFolder.breadcrumb) {
+      if (c.id !== activeFolder.id) set.add(c.id);
     }
     return set;
-  }, [q.data]);
+  }, [activeFolder]);
   return {
     activeFolderId,
-    activeSpaceId: q.data?.spaceId,
+    activeFolder,
+    activeSpaceId: activeFolder?.spaceId,
     ancestorIds,
   };
 }

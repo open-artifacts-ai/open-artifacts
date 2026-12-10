@@ -1007,7 +1007,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     const sharedPage = await mkPage(alice, "Alice Shared Revocable Page");
     await putShare(E_ON, alice.member, sharedPage, {
       email: bob.email,
-      role: "viewer",
+      role: "commenter",
     });
 
     const aliceAsk = await mkAsk(privatePage, alice, "Alice private ask");
@@ -1208,11 +1208,11 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
 
     await putShare(E_ON, noticeOwner.member, page1, {
       email: noticeReader.email,
-      role: "viewer",
+      role: "commenter",
     });
     await putShare(E_ON, noticeOwner.member, page2, {
       email: noticeReader.email,
-      role: "viewer",
+      role: "commenter",
     });
 
     const agentWho: CommentWho = {

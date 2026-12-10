@@ -24,7 +24,13 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
-import { accessLevel, callerOf, capOfCaller } from "../auth/authz.js";
+import {
+  accessCtx,
+  accessLevel,
+  callerOf,
+  capOfCaller,
+} from "../auth/authz.js";
+import { can } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -651,16 +657,26 @@ async function fanOut(
     // Removed, erased or otherwise inactive: null, so even a public
     // artifact (readable by anyone) sends nothing and the follow goes.
     const user = await getUser(env, userId);
+    const caller = user ? callerOf(user) : null;
+    const access = caller ? await accessLevel(env, caller, artifactId) : null;
     // Lost access by any route (unshare, visibility, space, delete, removal).
-    if (!user || !(await readable(env, user, artifactId))) {
+    if (!user || !caller || !access) {
       await stmt(env.DB, DROP_MEMBER_FOLLOWS).bind(userId, artifactId).run();
       logInfo("follow_dropped", { artifactId, userId, reason: "no_access" });
       continue;
     }
     // Can't hold a bus now (capped): no notice; the follow stays.
     if (!canConnect(user)) continue;
-    // A comment is a write signal: a read-only (capped) member hears none.
-    if (kind === "commented" && capOfCaller(callerOf(user)) != null) continue;
+    // A comment is a write/comment signal: a read-only (capped) member, a pure
+    // Viewer without comments.read, or a page with comments off hears none (#4201).
+    if (kind === "commented") {
+      if (capOfCaller(caller) != null) continue;
+      if (
+        access.artifact.comments !== 1 ||
+        !can(access.level, "comments.read", accessCtx(caller, access))
+      )
+        continue;
+    }
     for (const to of addresses) {
       if (skip.has(addressKey(to))) continue;
       if (Date.now() > deadline) {

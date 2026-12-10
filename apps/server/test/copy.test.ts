@@ -1366,7 +1366,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       (
         await api(app as never, R.shares(orig.id), owner.cookie, {
           method: "PUT",
-          body: { email: viewer.email, role: "viewer" },
+          body: { email: viewer.email, role: "commenter" },
         })
       ).status,
     ).toBe(200);

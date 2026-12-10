@@ -68,7 +68,7 @@ async function mkArtifact(readers: U[] = [me, other]) {
   for (const u of readers)
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   return a.id;
 }

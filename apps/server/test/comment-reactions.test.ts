@@ -174,7 +174,7 @@ describe("comment reactions (#3999 Slice 2A)", () => {
         i as unknown as { ctx: { getWebSockets: (t?: string) => unknown[] } }
       ).ctx;
       ctx.getWebSockets = (t?: string) =>
-        t === "~ev" ? [{ send: (m: string) => void sent.push(m) }] : [];
+        t === "~ev:cmt" ? [{ send: (m: string) => void sent.push(m) }] : [];
     });
 
     const thread = await postComment(id, owner, "Live broadcast check");

@@ -4,7 +4,7 @@ import { artifacts, chatMessages, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { pageDb } from "./db.js";
-import { callerShareOn, readableSql } from "./guard.js";
+import { callerShareOn, commentsReadableSql } from "./guard.js";
 import { callerOfProof, type PageProof, pageOf } from "./proof.js";
 
 /**
@@ -33,7 +33,7 @@ export async function unreadChatMessage(
     .where(
       and(
         eq(chatMessages.artifactId, page),
-        readableSql(who),
+        commentsReadableSql(who),
         eq(chatMessages.authorKind, "user"),
         eq(chatMessages.authorRef, artifacts.ownerId),
         eq(chatMessages.noticeOutcome, "delivered"),

@@ -246,6 +246,23 @@ export const guestsMayComment = (a: ArtifactSummary) =>
   a.visibility === "public" && a.commenters !== "signed-in";
 
 /**
+ * #4201: the server's can.readComments wins when present; on older servers
+ * without can.readComments (or without `can`), owners/managers/editors and
+ * commenters keep access while pure Viewers fail closed instead of defaulting
+ * to true.
+ */
+export const canReadComments = (a: ArtifactSummary) =>
+  a.can?.readComments ??
+  Boolean(
+    a.can?.comment ||
+      a.can?.edit ||
+      a.access === "owner" ||
+      a.access === "manager" ||
+      a.access === "editor" ||
+      (a.visibility === "public" && a.comments !== false),
+  );
+
+/**
  * The server's can.comment wins when present: it already weighs the caller's
  * cap, and lets a guest with a "Can comment" share comment while the rest of
  * their account stays read-only. `readOnly` (any cap) only decides when the
@@ -255,7 +272,9 @@ export const canComment = (
   a: ArtifactSummary,
   authed: boolean,
   readOnly = false,
-) => a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a)));
+) =>
+  canReadComments(a) &&
+  (a.can?.comment ?? (!readOnly && (authed || guestsMayComment(a))));
 
 /** #2426: an unanswered ask for the viewer, on a quote or a pin (a whole-page ask stays in the list). */
 const isAskForMe = (t: CommentThread) =>
@@ -325,8 +344,11 @@ export function useCommentsController({
   locateElement?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
+  // #4201: a Viewer without comments.read never fetches comments, chat, or
+  // asks, and receives no comment marks or panel.
+  const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
-  const wanted = artifact.comments === true && !isEmbed();
+  const wanted = artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
   // A 404 or comments_off from the list means comments are unavailable here:
   // no panel, no column, no badge and no error. The query stays enabled, so a
@@ -336,7 +358,10 @@ export function useCommentsController({
     q.error instanceof ApiClientError &&
     (q.error.status === 404 || q.error.code === "comments_off");
   const enabled = wanted && !unavailable;
-  const all = q.data?.threads;
+  // #4201: never return stale cached TanStack Query threads/counts once
+  // comments are disabled (e.g. after a live downgrade from Commenter to Viewer).
+  const all = enabled ? q.data?.threads : undefined;
+  const openCount = enabled ? (q.data?.open ?? 0) : 0;
   // Pinned to an older version by the address: not merely "behind" a current
   // version that a live event just raised before the swap.
   const older = pinned && version !== artifact.currentVersion;
@@ -383,10 +408,10 @@ export function useCommentsController({
       setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
     [setChatDraft],
   );
-  const wantsChat = !isEmbed() && artifact.chat === true;
+  const wantsChat = !isEmbed() && mayRead && artifact.chat === true;
   const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
   const chatEnabled = wantsChat && !chatIsOff(chatState.error);
-  const hasCommentsPane = enabled || hasDocSuggestions;
+  const hasCommentsPane = enabled || (mayRead && hasDocSuggestions);
   const view =
     !hasCommentsPane && chatEnabled
       ? "chat"
@@ -790,10 +815,12 @@ export function useCommentsController({
       pinChosen,
       setMode: (m) => setWantPin(m === "pin"),
       older,
-      open: q.data?.open ?? 0,
-      listedOpen: older
-        ? threads.filter((t) => t.status === "open").length
-        : (q.data?.open ?? 0),
+      open: openCount,
+      listedOpen: enabled
+        ? older
+          ? threads.filter((t) => t.status === "open").length
+          : openCount
+        : 0,
       loading: q.isPending && enabled,
       fetching: q.isFetching && enabled,
       error: q.error,
@@ -887,7 +914,7 @@ export function useCommentsController({
       id,
       version,
       older,
-      q.data?.open,
+      openCount,
       q.isPending,
       q.isFetching,
       q.error,

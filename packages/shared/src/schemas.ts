@@ -1057,6 +1057,22 @@ export const AccessChangePreviewSchema = z.object({
     lost: z.boolean(),
     pages: z.number().int().nonnegative(),
   }),
+  /**
+   * #4201: Comment-read access gained or lost without a displayed role shift
+   * (e.g. a capped guest/restricted viewer moving between Viewer and Editor grants).
+   */
+  commentReadChanges: z
+    .object({
+      gained: z.object({
+        people: z.number().int().nonnegative(),
+        pages: z.number().int().nonnegative(),
+      }),
+      lost: z.object({
+        people: z.number().int().nonnegative(),
+        pages: z.number().int().nonnegative(),
+      }),
+    })
+    .optional(),
   /** True when sharing reactivates a lapsed guest. */
   guestReactivated: z.boolean().optional(),
   /** True on an optional narrowing preview when the subtree exceeds the widening bound. */

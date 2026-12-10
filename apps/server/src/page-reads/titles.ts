@@ -4,7 +4,7 @@ import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
-import { callerShareOn, readableSql } from "./guard.js";
+import { callerShareOn, commentsReadableSql, readableSql } from "./guard.js";
 import { sealedRaw } from "./sealed.js";
 
 /**
@@ -18,11 +18,15 @@ export async function readableTitles(
   env: Env,
   who: RequestCaller,
   ids: readonly string[],
+  opts?: { comments?: boolean },
 ): Promise<Map<string, string>> {
   requestCallerOf(who);
   const out = new Map<string, string>();
   const unique = [...new Set(ids)];
   const db = pageDb(env);
+  const accessPred = opts?.comments
+    ? and(commentsReadableSql(who), eq(artifacts.comments, 1))
+    : readableSql(who);
   for (let i = 0; i < unique.length; i += 50) {
     const chunk = unique.slice(i, i + 50);
     const rows = await db
@@ -30,7 +34,7 @@ export async function readableTitles(
       .from(artifacts)
       .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
       .leftJoin(shares, callerShareOn(who))
-      .where(and(inArray(artifacts.id, chunk), readableSql(who)));
+      .where(and(inArray(artifacts.id, chunk), accessPred));
     for (const r of rows) out.set(r.id, r.title);
   }
   return out;

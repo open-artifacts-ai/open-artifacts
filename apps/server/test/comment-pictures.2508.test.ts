@@ -577,7 +577,7 @@ describe("fetch", () => {
     const other = await pub({ visibility: "team" });
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const { pic } = await upload(owner, id, "image/jpeg");
     const client = await connect(
@@ -734,7 +734,7 @@ describe("fetch", () => {
     expect(r.headers.get("content-type")).toBe("image/jpeg");
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
     expect(r.headers.get("content-disposition")).toBe("inline");
-    expect(r.headers.get("cache-control")).toBe("private, max-age=300");
+    expect(r.headers.get("cache-control")).toBe("private, no-store");
     expect(r.headers.get("content-security-policy")).toBe("default-src 'none'");
     const body = new Uint8Array(await r.arrayBuffer());
     expect(body.length).toBe(pic.bytes);
@@ -750,7 +750,7 @@ describe("fetch", () => {
     const id = await pub({ visibility: "private" });
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const { pic } = await upload(owner, id);
     await thread(owner, id, [{ pictureId: pic.id }]);

@@ -17,7 +17,9 @@ import { personName } from "./users.js";
 export {
   ASK_SLOTS_CACHE_TTL_MS,
   assertSlotAvailable,
+  type CachedAskSlotEntry,
   getCachedAskSlots,
+  getCachedAskSlotsEntries,
   insertOwnAskSlot,
   invalidateAskSlotsCache,
   setCachedAskSlots,

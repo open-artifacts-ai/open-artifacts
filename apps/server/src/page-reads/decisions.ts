@@ -21,8 +21,8 @@ import {
   recallPausedUntil,
   revisionSql,
 } from "../services/user-word-recall.js";
-import { levelSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
+import { commentsReadableSql } from "./guard.js";
 import { notSealedRaw } from "./sealed.js";
 
 /**
@@ -93,7 +93,7 @@ function wordScope(
   const filters = [
     ...history,
     sql`artifacts.comments=1`,
-    sql`${levelSql(caller)} is not null`,
+    commentsReadableSql(caller),
     ...(opts?.excludeMemory ? [sql.raw(notSealedRaw())] : []),
   ];
   if (i.kinds?.length)

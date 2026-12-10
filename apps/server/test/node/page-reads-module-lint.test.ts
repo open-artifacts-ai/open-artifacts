@@ -213,6 +213,7 @@ const API = [
   "readVisibleFoldersForPages",
   "readableAskHomes",
   "readableTitles",
+  "recheck",
   "recordChatNoticeOutcome",
   "recordFolderMoveConfirm",
   "refuseMemoryWrite",

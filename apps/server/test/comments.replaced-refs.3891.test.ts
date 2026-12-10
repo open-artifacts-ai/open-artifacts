@@ -36,6 +36,7 @@ const mk = async (prefix: string): Promise<U> => {
 };
 let owner: U;
 let both: U;
+let viewerBoth: U;
 let onlyOld: U;
 let commenter: U;
 let oldPage: string;
@@ -67,6 +68,7 @@ const art = (id: string) =>
 beforeAll(async () => {
   owner = await mk("rr-owner");
   both = await mk("rr-both");
+  viewerBoth = await mk("rr-vboth");
   onlyOld = await mk("rr-old");
   commenter = await mk("rr-cmt");
   bot.id = owner.userId;
@@ -95,10 +97,18 @@ beforeAll(async () => {
   });
   await putShare(E, owner.member, oldPage, {
     email: both.email,
-    role: "viewer",
+    role: "commenter",
   });
   await putShare(E, owner.member, newPage, {
     email: both.email,
+    role: "commenter",
+  });
+  await putShare(E, owner.member, oldPage, {
+    email: viewerBoth.email,
+    role: "viewer",
+  });
+  await putShare(E, owner.member, newPage, {
+    email: viewerBoth.email,
     role: "viewer",
   });
   await putShare(E, owner.member, newPage, {
@@ -160,6 +170,14 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
     expect(w?.at).toBeTruthy();
     expect(w?.replacedBy).toBeUndefined();
   });
+  it("REST, a pure Viewer of the private replacement page: no ids (#4201)", async () => {
+    const w = ref(await rest(viewerBoth.cookie));
+    expect(w?.at).toBeTruthy();
+    expect(w?.replacedBy).toBeUndefined();
+    const text = JSON.stringify(await rest(viewerBoth.cookie));
+    expect(text).not.toContain(newPage);
+    expect(text).not.toContain("Private new page");
+  });
   it("REST, a reader of both pages: the ref and the title, as before", async () => {
     expect(ref(await rest(both.cookie))?.replacedBy).toMatchObject({
       artifactId: newPage,
@@ -170,6 +188,7 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
   it("MCP list_comments: the same", async () => {
     for (const [u, sees] of [
       [onlyOld, false],
+      [viewerBoth, false],
       [both, true],
     ] as const) {
       const c = await connect((await createPat(E, u.userId, "m")).token);
@@ -205,8 +224,12 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
     for (const id of [old2, memory])
       await putShare(E, owner.member, id, {
         email: both.email,
-        role: "viewer",
+        role: "commenter",
       });
+    await putShare(E, owner.member, memory, {
+      email: viewerBoth.email,
+      role: "viewer",
+    });
     const v: CommentViewer = {
       userId: owner.userId,
       short: null,
@@ -245,8 +268,10 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
       const t = ((await r.json()) as { threads: Thread[] }).threads;
       return t.find((x) => x.id === old.id)?.comments[0]?.ask?.withdrawn;
     };
-    // Before it is sealed, a reader of both pages sees the ref (the control).
+    // Before it is sealed, a commenter on both pages sees the ref (the control),
+    // while a pure Viewer on the private replacement page does not (#4201).
     expect((await refOf(both.cookie))?.replacedBy?.title).toBe("Memory page");
+    expect((await refOf(viewerBoth.cookie))?.replacedBy).toBeUndefined();
     // Sealed, with the stray rows no writer makes (a folder row, a page share
     // and a public visibility): Memory is its owner's alone.
     const sealedId = await insertFolder({
@@ -273,7 +298,10 @@ describe("replaced ask refs follow the reader's access to the other page", () =>
     );
     expect(text).not.toContain(memory);
     expect(text).not.toContain("Memory page");
-    expect((await refOf(owner.cookie))?.replacedBy?.artifactId).toBe(memory);
+    expect((await refOf(owner.cookie))?.replacedBy).toMatchObject({
+      artifactId: memory,
+      title: "Memory page",
+    });
   });
 });
 

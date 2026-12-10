@@ -540,6 +540,7 @@ export async function publishNative(
   let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
+  const newComments = commentsSettingOf(input.comments);
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -686,7 +687,8 @@ export async function publishNative(
         (input.capabilities !== undefined &&
           JSON.stringify({ ...capabilities, ...input.capabilities }) !==
             JSON.stringify(capabilities)) ||
-        (dataWriters !== undefined && dataWriters !== prior.dataWriters);
+        (dataWriters !== undefined && dataWriters !== prior.dataWriters) ||
+        (newComments.comments === false && a.comments === 1);
     } else {
       if (mode === "version") throw notFound();
       const r = await db
@@ -851,7 +853,6 @@ export async function publishNative(
     input.visibility ??
     (create ? (await getSettings(env)).defaultVisibility : undefined);
   if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
-  const newComments = commentsSettingOf(input.comments);
 
   // Native restores retain the existing restore exemption. They only write
   // the merged Design source and reuse the rest of the version's files.

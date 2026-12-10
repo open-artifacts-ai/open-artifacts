@@ -53,6 +53,7 @@ import {
   readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  recheck,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
   setThreadStatus,
@@ -2094,6 +2095,9 @@ export async function listThread(
   const t = truncated
     ? { ...full, comments: full.comments.slice(0, cap) }
     : full;
+  if (viewer.caller) {
+    await recheck(env, artifactId, viewer.caller, "comments.enabled");
+  }
   if (!fromCache) {
     opts?.onRawThread?.(t);
   }
@@ -2116,6 +2120,9 @@ export async function listThread(
       : await threadViews(env, artifactId, [kept], viewer, {
           skipBus: opts?.skipBus,
         });
+  if (viewer.caller) {
+    await recheck(env, artifactId, viewer.caller, "comments.enabled");
+  }
   const target =
     opts?.withPassMembers && commentId !== undefined
       ? t.comments.find((c) => c.id === commentId)
@@ -4864,7 +4871,7 @@ async function fillReplacedTitles(
   );
   if (withdrawn.length === 0) return;
   // The request's own caller (its cap included), never a fresh uncapped one;
-  // none (a test, a job): no page is readable, so every ref is dropped (#3891).
+  // none (a test, a job): no page is readable, so every ref is dropped (#3891, #4201).
   const titles = viewer.caller
     ? await readableTitles(
         env,
@@ -4872,6 +4879,7 @@ async function fillReplacedTitles(
         withdrawn.flatMap((w) =>
           w.replacedBy ? [w.replacedBy.artifactId] : [],
         ),
+        { comments: true },
       )
     : new Map<string, string>();
   for (const w of withdrawn) {

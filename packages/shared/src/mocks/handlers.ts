@@ -591,6 +591,17 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
    * a role in the page's shared space (spaceRank > 0), a public page, or a team
    * page for a team member (guests are refused above).
    */
+  /** #4201: mirrors policy.ts comments.read. */
+  const mayReadComments = (a: ArtifactSummary) => {
+    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
+    return (
+      !!h?.callerSpaceRole(a) ||
+      a.visibility === "public" ||
+      (a.visibility === "team" &&
+        me.user.role !== "guest" &&
+        !me.auth?.readOnly)
+    );
+  };
   const mayChat = (a: ArtifactSummary, req: Request) => {
     if (opts.pageChat === false) return false;
     if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
@@ -1228,6 +1239,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
     guestShare: opts.commentGuestShare,
+    mayRead: mayReadComments,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
     seedPicturedAsks: opts.picturedAsks,
@@ -1889,7 +1901,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           ...out,
           ...(isAnon(request)
             ? {}
-            : { can: { ...can, chat: mayChat(a, request) } }),
+            : {
+                can: {
+                  ...can,
+                  readComments: can.readComments ?? mayReadComments(a),
+                  chat: mayChat(a, request),
+                },
+              }),
           chat: chatOn(a),
         });
       }),
@@ -2018,6 +2036,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat`,
       withArt((a) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayReadComments(a)) return notFound();
         const ref = chatBindings.get(a.id);
         const role = busRoles.find((r) => `role:${r.id}` === ref);
         const target = busAgents.find(

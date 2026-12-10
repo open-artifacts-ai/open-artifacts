@@ -403,8 +403,11 @@ export async function copyPage(
       }
     }
 
+    // Copy comments if requested, comments are on, AND the caller has live comments.read on the source (#4201).
     const copiedComments =
-      input.copyComments === true && orig.comments === 1
+      input.copyComments === true &&
+      orig.comments === 1 &&
+      can(access.level, "comments.read", origCtx)
         ? await prepareCopiedComments(
             env,
             copyProof,
@@ -642,7 +645,14 @@ async function verifySourceComments(
     .bind(fromId, ...guard.params)
     .first<{ comments: number }>();
   if (!row) throw notFound();
-  return row.comments === 1;
+  if (row.comments !== 1) return false;
+  // #4201: re-verify live comments.read so a mid-copy downgrade to Viewer cannot leak threads.
+  const live = await accessLevel(env, guard.caller, fromId);
+  return Boolean(
+    live?.artifact &&
+      live.artifact.comments === 1 &&
+      can(live.level, "comments.read", accessCtx(guard.caller, live)),
+  );
 }
 
 /**
