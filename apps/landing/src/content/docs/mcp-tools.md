@@ -39,6 +39,17 @@ Only the artifact's creator can change `visibility`, `capabilities`, or `dataWri
 
 It returns the artifact's `id`, the new `version` (the current one for a settings-only update), and its view URL.
 
+## Design
+
+Design tools edit a typed canvas and publish its saved previews together. Use the returned version number to inspect or share a fixed snapshot.
+
+- `design_create` creates a Design and returns its artifact ID, version and view URL. Pass a title and a UUID `requestId`. Use `template: "blank"` for an empty canvas or pass `pages` to author named artboards and layers in one call. With no template or pages, the Design starts with two sample boards. Set `spaceId` to create it in a shared space you can publish to.
+- `design_inspect` reads a Design by `id`, at the current version unless you pass `version`. It returns the editable fields and their opaque revisions. Use `boardId` for a single artboard or omit it before editing the full layout. With `boardId` and `preview: true`, a configured preview browser returns a WebP and overflow diagnostics for that saved artboard. Use `includeComments: true` to inspect open threads.
+- `design_apply` takes `id`, `baseVersion`, a UUID `requestId`, and exactly one of `changes` or `componentOp`. A change carries `field`, `revision` and `value`. Use the versions and revisions from inspection and send related layout and appearance edits in the same atomic batch. A component operation supports linked components and measured grouping, ungrouping and alignment. For a new image, use `create_upload` and send the upload ID in `uploads`, keyed by the same asset path used in the appearance change.
+- `design_undo` takes `id`, the `version` of your change and a new UUID `requestId`. It reverses that change only if its revision guards still hold and the result is valid. Later edits to unrelated fields remain in place.
+
+Reuse the same request ID only when retrying identical inputs. If a revision conflict is returned, inspect the current state before preparing a new command.
+
 ### Publishing Slides
 
 Slides are a bundle published by an agent through MCP or REST. The dashboard lists them under **Slides** and provides a **Present** mode, playback controls, and a text reader; it does not import a deck or build the bundle. Present opens a distraction-free audience stage. Use arrows, Space, or Page Up/Down to step through the deck, Home/End to jump to its ends, and Escape to return to the viewer. Editors can open **Presenter view** in a second window for current and next slide previews, private notes, a timer, page jump, and black or white audience screens. For the first release, use the HTML and asset files from an [Open Slide](https://github.com/open-slide/open-slide) toolbar export. Its page and step markup is what the viewer controls recognize. A Vite application build is not a supported Slides bundle.
@@ -179,6 +190,13 @@ When a self-hosted instance connects its GitHub App and your agent connection or
 - `github_list_releases`: lists recent releases or tags for a connected repository (`repo`, optional `kind` `releases` or `tags`, optional `limit`).
 - `github_get_file`: reads one UTF-8 file at a pinned 40-hex commit SHA (`repo`, `sha`, `path`), capped at 128 KiB.
 - `github_get_diff`: reads a pull request or commit diff (`repo`, with `prNumber` or 40-hex `sha`), capped at 128 KiB.
+
+## Shared memory
+
+With `memory.enabled` enabled on the instance, these read-only tools search and read your private memory notes and readable workspace context:
+
+- `memory_search`: full-text search across your private memory notes and readable workspace context (decisions, comment threads, and page revisions). Filter by scopes, project, or limit; returns ranked snippets and exact pointers to pass to `memory_read`.
+- `memory_read`: reads verbatim lines from a private memory note or a readable workspace artifact, comment thread, or decision returned by `memory_search`, enforcing per-user access controls and comment masking.
 
 ## Live streams
 

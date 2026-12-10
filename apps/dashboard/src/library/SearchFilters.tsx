@@ -89,6 +89,7 @@ export function SearchFilters({
   clear: () => void;
 }) {
   const { spaces, personalSpaceId, features, cap } = useHosted();
+  const designEnabled = useFlag("design.enabled");
   const me = useMe();
   const my = me.status === "authed" ? me.me.user : undefined;
   const selected =
@@ -111,9 +112,11 @@ export function SearchFilters({
     owners.map((p) => p.label).join(", ") ||
     (value.owner === "me" ? "Me" : value.owner);
   const slidesOn = useFlag("slides.enabled");
-  const visibleTypes = filterTypes.filter((t) => t !== "slides" || slidesOn);
+  const visibleTypes = filterTypes.filter(
+    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
+  );
   const types = selectedTypes(value.format, value.formats).filter(
-    (t) => t !== "slides" || slidesOn,
+    (t) => (t !== "design" || designEnabled) && (t !== "slides" || slidesOn),
   );
   function toggleType(type: FilterType) {
     const next = visibleTypes.filter((t) =>

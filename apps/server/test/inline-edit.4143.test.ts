@@ -8,6 +8,7 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import { contentApp } from "../src/content/app.js";
 import { signContent } from "../src/content/signing.js";
@@ -27,7 +28,7 @@ import {
 } from "../src/services/artifacts.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { api, fetchAndWait, login, requestCallerFor } from "./helpers.js";
 import { E as mcpEnv, oauthToken } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -1503,7 +1504,13 @@ describe("inline edit (#4143 slice 1)", () => {
 
     // Simulate concurrent restoreVersion that read oldManifest before coalesce
     // and commits v3 pointing at oldKey.
-    const restored = await restoreVersion(ON_ENV, member as never, id, 2, null);
+    const restored = await restoreVersion(
+      ON_ENV,
+      requestCallerFor(callerOf(member)),
+      id,
+      2,
+      null,
+    );
     expect(restored.version).toBe(3);
     await env.DB.prepare(
       "update versions set manifest = ?1 where artifact_id = ?2 and version = 3",

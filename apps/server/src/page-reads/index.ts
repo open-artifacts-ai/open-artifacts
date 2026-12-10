@@ -164,6 +164,19 @@ export {
   type PdfExportRow,
   readableTitles,
 } from "./titles.js";
+export {
+  commitNativeVersion,
+  copyPage,
+  indexPageVersion,
+  nativeCommandState,
+  nativeCreateState,
+  nativeSnapshot,
+  pageVersions,
+  publishOrdinary,
+  restorePageVersion,
+  saveDocSnapshot,
+} from "./version-api.js";
+export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,
@@ -191,11 +204,11 @@ export {
 export { readPresenterNotes } from "./slides.js";
 
 export {
-  allocateVersion,
   PIN_CHAT,
   PIN_CHAT_SQL,
   slidesFilterConditions,
 } from "./slide-writes.js";
+export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
   isWideningShareChange,

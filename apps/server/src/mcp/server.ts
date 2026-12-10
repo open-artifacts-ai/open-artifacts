@@ -105,7 +105,15 @@ export function errorResult(e: unknown): CallToolResult {
   if (api) {
     if (api.code === "quota_exceeded")
       return text("quota_exceeded", QUOTA_MESSAGE);
-    return text(api.code, api.message);
+    const result = text(api.code, api.message);
+    if (
+      api.code === "version_conflict" &&
+      api.details &&
+      typeof api.details === "object" &&
+      "fields" in api.details
+    )
+      result.content.push({ type: "text", text: JSON.stringify(api.details) });
+    return result;
   }
   if (isD1QuotaError(e)) return text("quota_exceeded", QUOTA_MESSAGE);
   logError("mcp_tool_error", e);

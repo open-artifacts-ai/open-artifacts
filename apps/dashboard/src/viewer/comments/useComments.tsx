@@ -64,7 +64,10 @@ export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
 let draftSeq = 0;
 export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
 
-export type Draft = { anchor: SelectionAnchor } | { pin: PinPoint } | null;
+export type Draft =
+  | { anchor: SelectionAnchor; version?: number }
+  | { pin: PinPoint }
+  | null;
 /** Images and PDFs use coordinate pins. */
 export type PinFormat = "image" | "pdf";
 
@@ -187,7 +190,7 @@ export type CommentsApi = {
   guestName: string;
   setGuestName: (v: string) => void;
   /** Bridge callbacks. Every argument is a hint from page code. */
-  onSelect: (a: SelectionAnchor) => void;
+  onSelect: (a: SelectionAnchor, version?: number) => void;
   onPositions: (
     p: (FramePosition & { id: string })[],
     ghost?: { x: number; y: number },
@@ -297,6 +300,7 @@ export function useCommentsController({
   viewerName = null,
   viewerId = null,
   outsider = false,
+  locateElement,
   shown = true,
   suspendSelection = false,
   activeState,
@@ -337,6 +341,7 @@ export function useCommentsController({
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: (returnFocusTo?: HTMLElement | null) => void;
+  locateElement?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
   // #4201: a Viewer without comments.read never fetches comments, chat, or
@@ -583,9 +588,13 @@ export function useCommentsController({
   const select = useCallback(
     (tid: string | null, frame = false) => {
       setActive(tid);
-      if (tid && frame) getBridge()?.focusComment?.(tid);
+      if (!tid || !frame) return;
+      const anchor = threads.find((thread) => thread.id === tid)?.anchor;
+      if (anchor?.kind === "text" && anchor.elementId && locateElement)
+        locateElement(anchor.elementId);
+      else getBridge()?.focusComment?.(tid);
     },
-    [getBridge, setActive],
+    [getBridge, locateElement, setActive, threads],
   );
   const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
     { id: null, tick: 0 },
@@ -623,7 +632,7 @@ export function useCommentsController({
     if (target.status === "resolved") setShowResolved(true);
   }, [all, revealed.id, revealed.tick]);
   const onSelect = useCallback(
-    (anchor: SelectionAnchor) => {
+    (anchor: SelectionAnchor, version?: number) => {
       // A pre-filled draft the reader must submit; page code can send this any time.
       if (!gates.current.select()) return;
       // A reader who can't comment is in the runtime's "view" mode and sends none; page code could still forge one.
@@ -638,7 +647,7 @@ export function useCommentsController({
       draftText.current = "";
       if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
       setView("comments");
-      setDraft({ anchor });
+      setDraft({ anchor, version });
       surface.current();
     },
     [id, viewerId, setView],

@@ -68,6 +68,7 @@ import {
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
@@ -188,6 +189,8 @@ export function Library({ scope }: { scope: Scope }) {
     sort?: LibrarySort;
     filter?: string;
   };
+  const designEnabled = useFlag("design.enabled");
+  const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const headerV2 = useFlag("library.header_v2");
   // The root route passes unvalidated params through: a stale filter value is none.
   const filter = s.filter === "needs_answer" ? s.filter : undefined;
@@ -214,7 +217,7 @@ export function Library({ scope }: { scope: Scope }) {
 
   const q = useLibraryQuery({
     scope,
-    format: s.format,
+    format,
     agent,
     agentVia,
     space: space?.id,
@@ -362,7 +365,7 @@ export function Library({ scope }: { scope: Scope }) {
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
 
-  const filtered = Boolean(s.format || agent || agentVia || filter || audience);
+  const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
@@ -462,7 +465,7 @@ export function Library({ scope }: { scope: Scope }) {
       {!headerV2 && (
         <Filters
           outsider={guest}
-          format={s.format}
+          format={format}
           agent={agent}
           agents={agents}
           waiting={filter}
@@ -713,6 +716,9 @@ export function Library({ scope }: { scope: Scope }) {
             )}
           </div>
           <div className="libv2-actions">
+            {canCreate && !frozen && (!space || canPublishHere) && (
+              <NewDesign spaceId={uploadSpace} />
+            )}
             {canCreateFolder && (
               <button
                 type="button"
@@ -766,6 +772,9 @@ export function Library({ scope }: { scope: Scope }) {
             )}
           </div>
           <span className="flex-1" />
+          {canCreate && !frozen && (!space || canPublishHere) && (
+            <NewDesign spaceId={uploadSpace} />
+          )}
           {canCreateFolder && (
             <Button
               type="button"

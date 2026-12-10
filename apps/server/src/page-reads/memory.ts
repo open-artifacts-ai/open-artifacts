@@ -52,7 +52,7 @@ import {
 } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
 import type { AgentAttr } from "../services/agent-usage.js";
-import { publish, softDelete } from "../services/artifacts.js";
+import { softDelete } from "../services/artifacts.js";
 import { closeMatchQuery } from "../services/search.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
@@ -1208,7 +1208,8 @@ export async function saveMemoryCore(
       // Clear always_on = 0 and reject any superseded pending proposal ATOMICALLY
       // inside publish's single D1 batch (never after publishing new text),
       // gated by the #3895 live member + credential writeGuard.
-      const r = await publish(
+      const { publishNative } = await import("./version-writes.js");
+      const r = await publishNative(
         env,
         user,
         { id, ...content, expectedVersion } as never,

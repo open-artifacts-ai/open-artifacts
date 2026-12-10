@@ -179,7 +179,9 @@ function pageKind(): Format {
   const v = document
     .querySelector('meta[name="oa-format"]')
     ?.getAttribute("content");
-  return v === "markdown" || v === "code" || v === "pdf" ? v : "html";
+  return v === "markdown" || v === "code" || v === "pdf" || v === "design"
+    ? v
+    : "html";
 }
 
 function systemTheme(): Theme {
@@ -449,7 +451,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     } else if (m.type === "theme") setTheme(m.theme);
     else if (m.type === "scroll.to") restoreScroll(m.top, m.max, onScroll);
     else if (m.type === "thumb.request") {
-      if (kind === "html") void snapshot();
+      if (kind === "html" || kind === "design") void snapshot();
     } else if (m.type === "event") {
       if (m.event === "stream.frame") {
         for (const sub of [...(streamSubs.get(m.name) ?? [])]) {
@@ -745,7 +747,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
       .catch(() => {});
   if (bridge.raw) welcomed();
   // Renderer pages (markdown/code/pdf) send their own hello.
-  else if (kind === "html") bridge.hello(kind);
+  else if (kind === "html" || kind === "design") bridge.hello(kind);
   return api;
 }
 

@@ -1,9 +1,11 @@
 import type { Member } from "@oa/shared";
+import { callerOf } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
-import { restoreVersion, softDelete } from "../services/artifacts.js";
+import { softDelete } from "../services/artifacts.js";
+import { mintRequestCaller } from "./caller.js";
 import { EFFECTIVE_ALWAYS_ON_SQL, liveMemoryMemberGuard } from "./memory.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -846,9 +848,10 @@ export async function discardMemoryAlwaysOnProposal(
     }
   }
   try {
-    const restored = await restoreVersion(
+    const { restoreVersionWithOpts } = await import("./version-writes.js");
+    const restored = await restoreVersionWithOpts(
       env,
-      user,
+      mintRequestCaller(callerOf(user)),
       proposal.artifactId,
       proposal.version - 1,
       null,

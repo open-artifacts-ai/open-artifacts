@@ -47,7 +47,6 @@ import {
   decodeCursor,
   encodeCursor,
   enqueueIndex,
-  publish,
 } from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
@@ -1246,7 +1245,8 @@ export async function createSealedPage(
       throw sealedRefusal("page goes in a sealed folder");
     if (f.deletedAt !== null) throw parentInTrash();
   }
-  return publish(
+  const { publishNative } = await import("./version-writes.js");
+  return publishNative(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,

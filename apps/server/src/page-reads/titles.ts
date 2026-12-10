@@ -82,7 +82,8 @@ export async function loadPdfExportRow(
     `select a.title, a.format, a.visibility, a.deleted_at, ${PDF_SEALED_COL},
        v.format as vformat, v.entry
      from artifacts a join versions v on v.artifact_id = a.id
-     where a.id = ?1 and v.version = ?2`,
+     where a.id = ?1 and v.version = ?2
+       and a.native_design = 0 and v.native_design = 0`,
   )
     .bind(id, version)
     .first<PdfExportRow>();

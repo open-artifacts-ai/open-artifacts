@@ -9,6 +9,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.page_chat`: page chat is on for the install (off everywhere by
@@ -51,6 +52,7 @@ export const LIBRARY_DND_CONTEXT_MENU_FLAG =
 export const MEMORY_FLAG = "memory.enabled" as const;
 
 export const RUNTIME_FLAGS = [
+  "design.enabled",
   "slides.enabled",
   "folders.enabled",
   "comments.page_chat",
@@ -80,6 +82,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "design.enabled": false,
   "slides.enabled": false,
   "folders.enabled": false,
   "comments.page_chat": false,
@@ -105,6 +108,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  * previous server during deploy skew never rejects `/me`.
  */
 export const RuntimeFlagsSchema = z.object({
+  "design.enabled": z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),

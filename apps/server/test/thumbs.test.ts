@@ -9,7 +9,13 @@ import {
 } from "@oa/shared";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
-import { CAPTURE_HEADER, verifyCapture } from "../src/content/signing.js";
+import { callerOf as memberCaller } from "../src/auth/authz.js";
+import { createPat } from "../src/auth/pat.js";
+import {
+  CAPTURE_HEADER,
+  signCapture,
+  verifyCapture,
+} from "../src/content/signing.js";
 import type { Env } from "../src/env.js";
 import { contentOrigin } from "../src/http/errors.js";
 import {
@@ -24,15 +30,25 @@ import {
   putThumbnail,
   restoreVersion,
 } from "../src/services/artifacts.js";
+import { createDesign } from "../src/services/design.js";
+import { putShare } from "../src/services/shares.js";
 import {
   captureContinue,
+  captureDesignBoard,
   captureThumbnail,
   THUMB,
   type ThumbResult,
 } from "../src/services/thumbs.js";
 import { getUser } from "../src/services/users.js";
 import { decodeBase64 } from "../src/util/base64.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { contentCall } from "./assets-stub.js";
+import {
+  api,
+  fetchAndWait,
+  login,
+  requestCallerFor as mintTestCaller,
+} from "./helpers.js";
+import { connect, textOf, tool } from "./mcp-helpers.js";
 
 // Server-side thumbnails (spec §6.9 stretch): Browser Run, driven from the
 // artifact DO's alarm. BROWSER is faked: these tests pin what the job asks of
@@ -114,6 +130,15 @@ function fake(
     onShot?: () => Promise<void>;
     /** false: the readiness signal never comes. */
     ready?: boolean;
+    geometry?: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scrollWidth: number;
+      scrollHeight: number;
+      overflow: string[];
+    };
     /** Runtime.evaluate never answers (a page stalling its own timers). */
     evalHang?: boolean;
     /** After load, these targets auto-attach (popups, frames…), each on `on`'s session. */
@@ -247,6 +272,8 @@ function fake(
           f.idled++;
           return reply(m.id, { result: { value: true } });
         }
+        if (e.includes("article[data-device]"))
+          return reply(m.id, { result: { value: o.geometry } });
         f.waited.push(e);
         return reply(m.id, { result: { value: o.ready !== false } });
       }
@@ -384,6 +411,12 @@ const next = () => {
 };
 const on = (f: Fake) =>
   ({ ...(env as Env), BROWSER: f.binding, SERVER_THUMBNAILS: "on" }) as Env;
+const designEnv = {
+  ...(env as Env),
+  FLAG_OVERRIDES: "design.enabled=true",
+} as Env;
+const designOn = (f: Fake) =>
+  ({ ...on(f), FLAG_OVERRIDES: "design.enabled=true" }) as Env;
 const capture = (id: string, v: number, f: Fake, e: Env = on(f)) =>
   captureThumbnail(e, id, v, { now: next() });
 
@@ -396,8 +429,272 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await env.DB.prepare(
-    "delete from counters where key in ('browser_stop', 'browser_slot')",
+    "delete from counters where key in ('browser_stop', 'browser_slot', 'design_preview_stop', 'design_preview_slot', 'design_preview_total') or key like 'design_preview:%'",
   ).run();
+});
+
+describe("Design preview admission", () => {
+  const geometry = {
+    x: 16,
+    y: 16,
+    width: 390,
+    height: 600,
+    scrollWidth: 390,
+    scrollHeight: 600,
+    overflow: [],
+  };
+  const makeDesign = async () => {
+    const boardId = crypto.randomUUID();
+    const design = await createDesign(
+      designEnv,
+      mintTestCaller(memberCaller(owner)),
+      {
+        requestId: crypto.randomUUID(),
+        title: "Preview limits",
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Page",
+            boards: [
+              {
+                id: boardId,
+                name: "Board",
+                device: "mobile",
+                elements: [],
+              },
+            ],
+          },
+        ],
+      },
+      null,
+    );
+    return { id: design.id, boardId };
+  };
+
+  it("allows shared read inspection while refusing read-only preview before browser allocation", async () => {
+    const { id, boardId } = await makeDesign();
+    const reader = await login(`preview-reader-${crypto.randomUUID()}@x.com`);
+    const member = await getUser(env, reader.userId);
+    if (!member) throw new Error("Reader missing");
+    await putShare(env, owner, id, { email: member.email, role: "viewer" });
+    const browser = fake({ geometry });
+    const credential = await createPat(env, member.id, "Read-only preview");
+    const client = await connect(credential.token, { env: designOn(browser) });
+    try {
+      expect(
+        (await tool(client, "design_inspect", { id, boardId })).isError,
+      ).not.toBe(true);
+      expect(
+        (await tool(client, "design_inspect", { id, boardId, preview: true }))
+          .isError,
+      ).toBe(true);
+      expect(browser.launched).toBe(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("bounds viewport before allocation and charges at most five previews per user independently of thumbnails", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const caller = memberCaller(owner);
+    await expect(
+      captureDesignBoard(
+        designOn(browser),
+        id,
+        1,
+        boardId,
+        { width: 1025, height: 600 },
+        caller,
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "too_large" });
+    expect(browser.launched).toBe(0);
+    const clock = vi.spyOn(Date, "now");
+    const start = Date.now();
+    try {
+      for (let i = 0; i < 5; i++) {
+        clock.mockReturnValue(start + i * THUMB.launchGapMs);
+        await captureDesignBoard(
+          designOn(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          caller,
+          null,
+        );
+      }
+      clock.mockReturnValue(start + 5 * THUMB.launchGapMs);
+      await expect(
+        captureDesignBoard(
+          designOn(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          caller,
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(browser.launched).toBe(5);
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from counters where key in ('browser_stop','browser_slot')",
+        ).first("n"),
+      ).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("returns a bounded reference instead of an oversized MCP preview image", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry, sizes: [16_000] });
+    const credential = await createPat(env, owner.id, "Bounded preview");
+    const client = await connect(credential.token, { env: designOn(browser) });
+    try {
+      const result = await tool(client, "design_inspect", {
+        id,
+        boardId,
+        preview: true,
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        id,
+        previewOmitted: true,
+        truncated: true,
+      });
+      expect(result.content.some((block) => block.type === "image")).toBe(
+        false,
+      );
+      expect(
+        new TextEncoder().encode(JSON.stringify(result)).byteLength,
+      ).toBeLessThan(10 * 1024);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("caps instance-wide preview attempts separately from background thumbnail counters", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into counters(key,n,day) values('design_preview_total',19,?)",
+      ).bind(day),
+      env.DB.prepare(
+        "insert into counters(key,n,day) values('browser_stop',1,?)",
+      ).bind(day),
+    ]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await captureDesignBoard(
+        designOn(browser),
+        id,
+        1,
+        boardId,
+        { width: 390, height: 600 },
+        memberCaller(owner),
+        null,
+      );
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='design_preview_total'",
+        ).first("n"),
+      ).toBe(20);
+      clock.mockReturnValue(now + THUMB.launchGapMs);
+      await expect(
+        captureDesignBoard(
+          designOn(browser),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          memberCaller(owner),
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(browser.launched).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='browser_stop'",
+        ).first("n"),
+      ).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='browser_slot'",
+        ).first("n"),
+      ).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps the physical launch gap across private preview and background slots without stopping either budget", async () => {
+    const { id, boardId } = await makeDesign();
+    const first = await pub();
+    const second = await pub();
+    const background = fake();
+    const preview = fake({ geometry });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(await captureThumbnail(on(background), first, 1, { now })).toBe(
+        "stored",
+      );
+      await expect(
+        captureDesignBoard(
+          designOn(preview),
+          id,
+          1,
+          boardId,
+          { width: 390, height: 600 },
+          memberCaller(owner),
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "rate_limited" });
+      expect(preview.launched).toBe(0);
+      clock.mockReturnValue(now + THUMB.launchGapMs);
+      await captureDesignBoard(
+        designOn(preview),
+        id,
+        1,
+        boardId,
+        { width: 390, height: 600 },
+        memberCaller(owner),
+        null,
+      );
+      const waiting = fake();
+      expect(
+        await captureThumbnail(on(waiting), second, 1, {
+          now: now + THUMB.launchGapMs,
+        }),
+      ).toBe("deferred");
+      expect(waiting.launched).toBe(0);
+      clock.mockReturnValue(now + 2 * THUMB.launchGapMs);
+      expect(
+        await captureThumbnail(on(waiting), second, 1, {
+          now: now + 2 * THUMB.launchGapMs,
+        }),
+      ).toBe("stored");
+      expect(waiting.launched).toBe(1);
+      expect(
+        await env.DB.prepare(
+          "select count(*) n from counters where key in ('browser_stop','design_preview_stop')",
+        ).first("n"),
+      ).toBe(0);
+      expect(
+        await env.DB.prepare(
+          "select n from counters where key='design_preview_total'",
+        ).first("n"),
+      ).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe("captureThumbnail", () => {
@@ -848,6 +1145,133 @@ describe("captureThumbnail", () => {
     }
   });
 
+  it("returns an authorized saved artboard preview and reports its overflow through MCP", async () => {
+    const boardId = crypto.randomUUID();
+    const elementId = crypto.randomUUID();
+    const design = await createDesign(
+      designEnv,
+      mintTestCaller(memberCaller(owner)),
+      {
+        requestId: crypto.randomUUID(),
+        title: "Directory preview",
+        pages: [
+          {
+            id: crypto.randomUUID(),
+            name: "Portal",
+            boards: [
+              {
+                id: boardId,
+                name: "Mobile",
+                device: "mobile",
+                size: { width: 390, height: 600 },
+                elements: [
+                  { id: elementId, kind: "heading", label: "Services" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      null,
+    );
+    const geometry = {
+      width: 390,
+      height: 600,
+      scrollWidth: 390,
+      scrollHeight: 650,
+      overflow: [elementId],
+    };
+    const browser = fake({
+      geometry: { x: 16, y: 16, ...geometry },
+      sizes: [1_000],
+    });
+    const credential = await createPat(env, owner.id, "Preview agent");
+    const client = await connect(credential.token, { env: designOn(browser) });
+    const outsider = await login(
+      `preview-outsider-${crypto.randomUUID()}@x.com`,
+    );
+    const outsiderPat = await createPat(env, outsider.userId, "Outside agent");
+    const outsideClient = await connect(outsiderPat.token, {
+      env: designOn(browser),
+    });
+    const input = { id: design.id, boardId, version: 1, preview: true };
+    try {
+      expect((await tool(outsideClient, "design_inspect", input)).isError).toBe(
+        true,
+      );
+      expect(browser.launched).toBe(0);
+      const result = await tool(client, "design_inspect", input);
+      expect(result.structuredContent).toMatchObject({
+        version: 1,
+        preview: geometry,
+      });
+      expect(result.content).toContainEqual({
+        type: "image",
+        mimeType: "image/webp",
+        data: expect.any(String),
+      });
+      expect(browser.shots[0]?.clip).toEqual({
+        x: 16,
+        y: 16,
+        width: 390,
+        height: 600,
+        scale: 1,
+      });
+      const navigation = browser.calls.find(
+        (call) => call.method === "Page.navigate",
+      );
+      expect(navigation?.params.url).toEqual(
+        expect.stringContaining(`/v1/design/${boardId}.html`),
+      );
+      // Use the exact URL and header issued by the MCP operation against the
+      // real content Worker. The CDP fake alone cannot catch a redirect here.
+      const url = new URL(String(navigation?.params.url));
+      const continued = browser.calls.find(
+        (call) => call.method === "Fetch.continueRequest",
+      );
+      const headers = continued?.params.headers as
+        | { name: string; value: string }[]
+        | undefined;
+      const capture = headers?.find(
+        ({ name }) => name === CAPTURE_HEADER,
+      )?.value;
+      expect(capture).toBeTruthy();
+      const load = (captureHeader?: string) =>
+        contentCall(url.pathname, {
+          headers: {
+            "sec-fetch-dest": "document",
+            ...(captureHeader && { [CAPTURE_HEADER]: captureHeader }),
+          },
+        });
+      expect((await load()).status).toBe(303);
+      expect((await load(await signCapture(env, design.id, 2))).status).toBe(
+        303,
+      );
+      const document = await load(capture);
+      expect(document.status).toBe(200);
+      expect(document.headers.get("cache-control")).toBe("no-store");
+      const html = await document.text();
+      expect(html).toContain(`id="board-${boardId}"`);
+      expect(html).toContain(`data-design-element="${elementId}"`);
+      expect(browser.closed).toBe(1);
+      const busy = await tool(client, "design_inspect", input);
+      expect(busy.isError).toBe(true);
+      expect(textOf(busy)).toContain("Design preview limit");
+      await env.DB.prepare(
+        "insert into counters (key, n, day) values ('design_preview_stop', 1, ?)",
+      )
+        .bind(new Date().toISOString().slice(0, 10))
+        .run();
+      const exhausted = await tool(client, "design_inspect", input);
+      expect(exhausted.isError).toBe(true);
+      expect(textOf(exhausted)).toContain("Design preview limit");
+      expect(browser.launched).toBe(1);
+    } finally {
+      await client.close();
+      await outsideClient.close();
+    }
+  });
+
   it("one browser launch per THUMB.launchGapMs across all artifacts", async () => {
     const a = await pub();
     const b = await pub();
@@ -955,7 +1379,13 @@ describe("thumbnail job on the artifact DO", () => {
       undefined,
       "version",
     );
-    await restoreVersion(gated, owner, id, 1, null);
+    await restoreVersion(
+      gated,
+      mintTestCaller(memberCaller(owner)),
+      id,
+      1,
+      null,
+    );
     expect(await inDo(id, (i) => i.pendingThumbnail(), gated)).toBeNull();
     expect(await inDo(id, (i) => i.thumbnailJob(), gated)).toBeNull();
     // The index job is still queued; running the alarm calls no browser.
@@ -1007,7 +1437,13 @@ describe("thumbnail job on the artifact DO", () => {
     const id = await pub();
     // The DO reads BROWSER from its own env: give this instance one.
     await inDo(id, () => {}, withBrowser);
-    await restoreVersion(withBrowser, owner, id, 1, null);
+    await restoreVersion(
+      withBrowser,
+      mintTestCaller(memberCaller(owner)),
+      id,
+      1,
+      null,
+    );
     expect(
       await inDo(id, (i) => i.pendingThumbnail(), withBrowser),
     ).toMatchObject({ version: 2 });

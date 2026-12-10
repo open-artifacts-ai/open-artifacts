@@ -111,6 +111,7 @@ const FORMAT_LABEL: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
   slides: "Slides",
 };
 const METHOD_PHRASE: Record<SignInProvider, (to: string) => string> = {

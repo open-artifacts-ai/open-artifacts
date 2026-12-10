@@ -33,6 +33,7 @@ import {
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import { oauthEnv } from "../src/mcp/oauth-store.js";
 import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   allocateVersion,
   confirmMemoryAlwaysOnProposal,
@@ -48,6 +49,7 @@ import {
   saveMemoryCore,
 } from "../src/page-reads/index.js";
 import { liveMemoryMemberGuard } from "../src/page-reads/memory.js";
+import { publishNative } from "../src/page-reads/version-writes.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import {
   publish,
@@ -3181,7 +3183,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       }),
     } as unknown as Env;
     await expect(
-      publish(
+      publishNative(
         brokenEnv,
         member,
         {
@@ -8664,7 +8666,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
                   // finalize discarded_artifact=0, and mark v3 always_on=1 in memory_meta.
                   const restored = await restoreVersion(
                     memEnv(),
-                    member,
+                    mintRequestCaller(callerOf(member)),
                     base.id,
                     1,
                     null,

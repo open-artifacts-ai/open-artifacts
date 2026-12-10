@@ -4,6 +4,7 @@ export const typeLabels = {
   html: "Page",
   slides: "Slides",
   doc: "Doc",
+  design: "Design",
   pdf: "PDF",
   image: "Image",
   code: "Code",

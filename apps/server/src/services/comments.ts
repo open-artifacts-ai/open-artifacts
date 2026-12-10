@@ -383,7 +383,7 @@ export async function checkAnchor(
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
   if (input.kind === "pin") {
-    const format = await versionFormat(env, a.id, a.format, version);
+    const format = await versionFormat(env, a.id, version);
     if (format === null)
       throw new ApiError(
         "anchor_not_in_version",
@@ -395,7 +395,7 @@ export async function checkAnchor(
         "invalid_anchor",
         "Slides support whole-deck notes only.",
       );
-    if (format === "html")
+    if (format === "html" || format === "design")
       throw new ApiError("invalid_anchor", "Pins are not available on html", [
         { path: ["kind"], message: "Pins are not available on html" },
       ]);
@@ -414,7 +414,7 @@ export async function checkAnchor(
     };
   }
   await beforeVerify?.();
-  const found = await verifyQuote(env, a.id, a.format, version, input);
+  const found = await verifyQuote(env, a.id, version, input);
   // An html page's own code receives the anchor in the frame: its free-text
   // block hint is never stored.
   const { block: kept, ...rest } = input;

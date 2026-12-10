@@ -51,6 +51,14 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["folderPath"],
     spaceField: "spaceId",
   },
+  // Creates a fresh server-owned artifact id; never updates an existing one.
+  // Revisit the create exemption when sealed-folder targets are introduced.
+  design_create: {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  design_apply: { targets: ["id"] },
+  design_undo: { targets: ["id"] },
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
@@ -136,6 +144,12 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["body.folderPath"],
     spaceField: "body.spaceId",
   },
+  "POST /api/v1/design": {
+    exempt:
+      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+  },
+  "POST /api/v1/artifacts/:id/design": { targets: ID },
+  "POST /api/v1/artifacts/:id/design/undo": { targets: ID },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
   // rule for every caller; this table is the memory layer on top.
   "PATCH /api/v1/artifacts/:id": { targets: ID },
