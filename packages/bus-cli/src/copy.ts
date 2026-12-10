@@ -653,6 +653,7 @@ export function copy(
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
       "               --no-open          do not open a browser for approval",
+      "               --t3code-oauth     authorize T3 Code via interactive OAuth (for full-access threads)",
       "               --json             the result as one JSON line on stdout",
       "               --yes, -y          answer yes where install asks",
       "  login        --instance <url>, --no-open",

@@ -11,7 +11,7 @@ import { BusNameSchema } from "@oa/bus-protocol";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { kindLabel } from "../copy.ts";
 import { launchTerminalTab, type TabLaunchSpec } from "../launcher.ts";
-import { t3codeHome } from "../steps/t3code.ts";
+import { t3codeHome, toT3Fetch } from "../steps/t3code.ts";
 import {
   cancelLocalLaunch,
   explainDaemonError,
@@ -214,16 +214,7 @@ export async function executeStart(
         cwd: folder,
         title: roleName,
         message: firstMessage,
-        fetch: async (url, init) => {
-          const res = await ctx.fetch(url, init);
-          return {
-            ok: res.ok,
-            status: res.status,
-            type: res.type,
-            headers: res.headers,
-            text: () => res.text(),
-          };
-        },
+        fetch: toT3Fetch(ctx.fetch),
       });
     } catch (e) {
       await rollbackReservation();

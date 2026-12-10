@@ -219,6 +219,8 @@ export type AdapterDeps = {
   fetch?: typeof fetch;
   /** Optional interactive browser opener (used by T3 Code PKCE OAuth fallback). */
   openBrowser?: (url: string) => Promise<boolean>;
+  /** Explicit user request to authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -268,6 +270,8 @@ export type InstallResult = {
   openclawRestart: boolean;
   /** OpenClaw is in Nix mode: its plugin commands are off, so nothing was done. */
   openclawNix: boolean;
+  /** T3 Code token setup/auth failed (e.g. bearer rejection); other harnesses still ran. */
+  t3codeAuthFailed?: string;
 };
 export type UninstallResult = {
   removed: Harness[];
@@ -1520,9 +1524,13 @@ const install: Record<Harness, Step> = {
       exec: deps.exec,
       fetch: deps.fetch,
       openBrowser: deps.openBrowser,
+      ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
     });
     notes.push(...r.notes);
-    if (!r.ok) throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    if (!r.ok) {
+      if (r.authFailed) notes.push(T3CODE_AUTH_FAILED);
+      throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    }
     return "done";
   },
 };
@@ -1794,6 +1802,8 @@ async function each(
   return { done, folder, absent, skipped, opencodeChanged };
 }
 
+const T3CODE_AUTH_FAILED = "t3code-auth-failed";
+
 /** Notes the commands do not already show with their own line (a flag of the result). */
 export const unshownNotes = (notes: string[]) =>
   notes.filter(
@@ -1802,6 +1812,7 @@ export const unshownNotes = (notes: string[]) =>
       n !== HERMES_NO_CLI &&
       n !== OPENCLAW_NO_CLI &&
       n !== OPENCLAW_NIX &&
+      n !== T3CODE_AUTH_FAILED &&
       // The service line says it, and the removal is already in "Removed from".
       n !== OC_RESTARTED &&
       n !== OC_MANUAL &&
@@ -1914,6 +1925,12 @@ export async function installAdapters(
     hermesRestart: done.includes("hermes"),
     openclawRestart: done.includes("openclaw"),
     openclawNix: notes.includes(OPENCLAW_NIX),
+    ...(notes.includes(T3CODE_AUTH_FAILED) &&
+    skipped.find((s) => s.harness === "t3code")
+      ? {
+          t3codeAuthFailed: skipped.find((s) => s.harness === "t3code")?.reason,
+        }
+      : {}),
   };
 }
 

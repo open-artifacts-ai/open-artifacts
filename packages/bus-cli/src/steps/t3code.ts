@@ -7,6 +7,8 @@ import {
   t3codeHome as daemonT3CodeHome,
   inspectT3CodeRuntime,
   inspectT3CodeToken,
+  inspectT3CodeTokenCeiling,
+  inspectT3CodeTokenEnvelope,
   isLoopbackT3Origin,
   listT3CodeThreads,
   removeT3CodeToken,
@@ -14,8 +16,10 @@ import {
   type T3CodeLivenessDeps,
   type T3CodeRuntimeInspect,
   type T3CodeServerRuntime,
+  type T3CodeTokenCeiling,
   type T3CodeTokenInspect,
   verifyT3CodeTokenForRuntime,
+  verifyT3CodeTokenHome,
   writeT3CodeToken,
 } from "@oa/bus-daemon";
 import type { Env } from "../term.ts";
@@ -67,16 +71,73 @@ export type T3CodeInstallDeps = Pick<
   openBrowser?: (url: string) => Promise<boolean>;
   /** Timeout for waiting on the loopback OAuth callback (ms); default 60_000. */
   oauthTimeoutMs?: number;
+  /** Skip CLI token issuance and explicitly authorize via interactive T3 Code MCP OAuth. */
+  preferOAuth?: boolean;
 };
 
 export type T3CodeInstallResult = {
   ok: boolean;
   changed: boolean;
   source?: "cli" | "oauth" | "existing";
+  /** Present when the saved/reused token is capped below `full-access` (e.g. `approval-required`). */
+  limitedCeiling?: string;
+  /** True when T3 Code token setup/auth failed (e.g. bearer rejection or missing OAuth). */
+  authFailed?: boolean;
   notes: string[];
 };
 
-const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
+const ALLOWLISTED_LEGACY_T3_SUBJECTS = new Set(["cli-issued-session"]);
+const ALLOWLISTED_T3_CEILINGS = new Set([
+  "approval-required",
+  "auto-accept-edits",
+  "full-access",
+]);
+
+/**
+ * Formats a safe wrong-subject diagnostic for terminal output. Never echoes
+ * unverified arbitrary subject claims (preventing ANSI/newline/secret injection);
+ * only names an explicit allowlisted legacy value (`cli-issued-session`).
+ */
+export function formatT3CodeWrongSubjectDetail(
+  subject: string | null | undefined,
+): string {
+  if (
+    typeof subject === "string" &&
+    ALLOWLISTED_LEGACY_T3_SUBJECTS.has(subject)
+  ) {
+    return `legacy token subject '${subject}' instead of 'mcp-client'`;
+  }
+  return "token subject is not 'mcp-client'";
+}
+
+/**
+ * Formats an actionable warning when a T3 Code token lacks a `full-access`
+ * runtimeModeCeiling (`rtc`), explaining that `t3_thread_send` delivery to
+ * higher-privilege threads will fail with `runtime_mode_escalation_denied`.
+ */
+export function formatT3CodeCeilingWarning(
+  ceiling: T3CodeTokenCeiling,
+  source: "cli" | "oauth",
+  busCmd = "oa-bus",
+): string | null {
+  if (ceiling.state !== "limited") return null;
+  const safeCeiling = ALLOWLISTED_T3_CEILINGS.has(ceiling.ceiling)
+    ? ceiling.ceiling
+    : null;
+  if (safeCeiling === "approval-required") {
+    const why =
+      source === "cli" || ceiling.inferredFromCli
+        ? "CLI-issued tokens lack a full-access runtimeModeCeiling"
+        : "token runtimeModeCeiling is set to 'approval-required'";
+    return `T3 Code token is capped at 'approval-required' (${why}): t3_thread_list/read work, but t3_thread_send delivery to auto-accept-edits or full-access threads will fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) for threads above approval-required.`;
+  }
+  if (safeCeiling === "auto-accept-edits") {
+    return `T3 Code token is capped at 'auto-accept-edits': t3_thread_send delivery to full-access threads will fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant full-access.`;
+  }
+  return `T3 Code token has a restricted runtimeModeCeiling below 'full-access': t3_thread_send delivery to higher-privilege threads may fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant a higher ceiling.`;
+}
+
+export const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
   fn
     ? async (url, init) => {
         const res = await fn(url, init);
@@ -85,6 +146,7 @@ const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
           status: res.status,
           type: res.type,
           headers: res.headers,
+          body: res.body,
           text: () => res.text(),
         };
       }
@@ -465,10 +527,12 @@ async function tryMcpOAuthFallback(opts: {
 
 /**
  * Wires T3 Code authentication during `oa-bus install`:
- * - Keeps an existing valid `0600` token (verifying origin/instance binding and
- *   liveness against a running server, re-issuing automatically if mismatched or
- *   revoked with HTTP 401/403).
- * - Primary issuance: `t3 auth session issue --label oa-bus --token-only`.
+ * - Keeps an existing valid `0600` token (verifying subject, origin/instance
+ *   binding, and liveness against a running server; re-issuing automatically if
+ *   wrong-subject, mismatched, or revoked with HTTP 401/403).
+ * - Primary issuance: `t3 auth session issue --subject mcp-client --label oa-bus --token-only`.
+ * - Verifies a CLI-issued token against a running T3 server before succeeding;
+ *   never silently reports success when the live server rejects it.
  * - Fallback issuance: interactive loopback PKCE `authorization_code` OAuth
  *   against `${origin}/mcp` (public client, `token_endpoint_auth_method=none`).
  * - Stores the token mode `0600` in `<busHome>/t3code-token.json`, never in
@@ -495,61 +559,198 @@ export async function installT3Code(
   const existing = inspectT3CodeToken(busDir);
   const t3Fetch = toT3Fetch(deps.fetch);
 
-  if (existing.state === "ok") {
-    if (runtime.state !== "ok") {
-      return { ok: true, changed: false, source: "existing", notes: [] };
-    }
-    const binding = verifyT3CodeTokenForRuntime(
-      existing.record,
-      runtime.runtime,
-      t3Home,
-    );
-    if (binding.ok) {
-      const probe = await listT3CodeThreads({
-        runtime: runtime.runtime,
-        expectedOrigin: existing.record.origin,
-        token: existing.record.token,
-        fetch: t3Fetch,
-      });
-      if (probe.ok || probe.kind !== "unauthorized") {
-        return { ok: true, changed: false, source: "existing", notes: [] };
+  let existingRejected = false;
+  if (existing.state === "ok" && !deps.preferOAuth) {
+    const existingEnv = inspectT3CodeTokenEnvelope(existing.record.token);
+    const wrongSubject =
+      existingEnv.kind === "session" && existingEnv.sub !== "mcp-client";
+    const homeBinding = verifyT3CodeTokenHome(existing.record, t3Home);
+    if (existingEnv.kind !== "malformed" && !wrongSubject) {
+      if (runtime.state !== "ok") {
+        if (homeBinding.ok) {
+          const ceiling = inspectT3CodeTokenCeiling(
+            existing.record.token,
+            existing.record.source,
+          );
+          const ceilingWarn = formatT3CodeCeilingWarning(
+            ceiling,
+            existing.record.source,
+          );
+          return {
+            ok: true,
+            changed: false,
+            source: "existing",
+            ...(ceiling.state === "limited"
+              ? { limitedCeiling: ceiling.ceiling }
+              : {}),
+            notes: ceilingWarn ? [ceilingWarn] : [],
+          };
+        }
+      } else {
+        const binding = verifyT3CodeTokenForRuntime(
+          existing.record,
+          runtime.runtime,
+          t3Home,
+        );
+        if (binding.ok) {
+          const probe = await listT3CodeThreads({
+            runtime: runtime.runtime,
+            expectedOrigin: existing.record.origin,
+            token: existing.record.token,
+            fetch: t3Fetch,
+          });
+          if (probe.ok || probe.kind !== "unauthorized") {
+            const ceiling = inspectT3CodeTokenCeiling(
+              existing.record.token,
+              existing.record.source,
+            );
+            const ceilingWarn = formatT3CodeCeilingWarning(
+              ceiling,
+              existing.record.source,
+            );
+            return {
+              ok: true,
+              changed: false,
+              source: "existing",
+              ...(ceiling.state === "limited"
+                ? { limitedCeiling: ceiling.ceiling }
+                : {}),
+              notes: ceilingWarn ? [ceilingWarn] : [],
+            };
+          }
+          existingRejected = true;
+        }
       }
     }
-    // Existing token was unbound, mismatched, or revoked (401/403): fall through to re-issue.
+    // Existing token had wrong subject, was malformed/unbound/mismatched, or was revoked (401/403): fall through to re-issue.
   }
 
-  // Primary path: issue scoped bearer token via `t3 auth session issue`.
-  if (deps.which("t3")) {
+  let cliRejected = false;
+  let cliRejectedSubject: string | null = null;
+  let cliFailedNote: string | undefined;
+
+  if (deps.preferOAuth && runtime.state !== "ok") {
+    return {
+      ok: false,
+      changed: false,
+      authFailed: true,
+      notes: [
+        "Cannot authorize T3 Code via OAuth (--t3code-oauth): the T3 Code server is not running. Start T3 Code and re-run 'oa-bus install --t3code-oauth' interactively.",
+      ],
+    };
+  }
+
+  // Primary path: issue scoped MCP client bearer token via `t3 auth session issue --subject mcp-client`.
+  if (!deps.preferOAuth && deps.which("t3")) {
     try {
-      const res = await deps.exec("t3", [
+      const cliArgs = [
         "auth",
         "session",
         "issue",
+        "--subject",
+        "mcp-client",
         "--label",
         "oa-bus",
         "--token-only",
-      ]);
+        ...(deps.env?.T3CODE_HOME?.trim() ? ["--base-dir", t3Home] : []),
+      ];
+      const res = await deps.exec("t3", cliArgs);
       if (res.code === 0) {
         const token = parseCliToken(res.stdout);
         if (token) {
-          writeT3CodeToken(busDir, {
-            token,
-            ...(runtime.state === "ok"
-              ? { origin: runtime.runtime.origin }
-              : {}),
-            t3Home,
-            label: "oa-bus",
-            source: "cli",
-          });
-          return { ok: true, changed: true, source: "cli", notes: [] };
+          const tokenEnv = inspectT3CodeTokenEnvelope(token);
+          if (tokenEnv.kind === "malformed") {
+            cliFailedNote =
+              "The `t3` CLI returned a malformed session token instead of a valid T3 session envelope.";
+          } else if (
+            tokenEnv.kind === "session" &&
+            tokenEnv.sub !== "mcp-client"
+          ) {
+            // Never persist a fresh token with a known wrong subject, even offline or if a live probe times out / returns 500.
+            cliRejected = true;
+            cliRejectedSubject = tokenEnv.sub;
+          } else {
+            const ceiling = inspectT3CodeTokenCeiling(token, "cli");
+            const ceilingWarn = formatT3CodeCeilingWarning(ceiling, "cli");
+            if (runtime.state === "ok") {
+              const probe = await listT3CodeThreads({
+                runtime: runtime.runtime,
+                expectedOrigin: runtime.runtime.origin,
+                token,
+                fetch: t3Fetch,
+              });
+              if (probe.ok) {
+                writeT3CodeToken(busDir, {
+                  token,
+                  origin: runtime.runtime.origin,
+                  t3Home,
+                  label: "oa-bus",
+                  source: "cli",
+                });
+                return {
+                  ok: true,
+                  changed: true,
+                  source: "cli",
+                  ...(ceiling.state === "limited"
+                    ? { limitedCeiling: ceiling.ceiling }
+                    : {}),
+                  notes: ceilingWarn ? [ceilingWarn] : [],
+                };
+              }
+              if (probe.kind === "unauthorized") {
+                cliRejected = true;
+                cliRejectedSubject =
+                  tokenEnv.kind === "session" ? tokenEnv.sub : null;
+              } else {
+                writeT3CodeToken(busDir, {
+                  token,
+                  origin: runtime.runtime.origin,
+                  t3Home,
+                  label: "oa-bus",
+                  source: "cli",
+                });
+                return {
+                  ok: true,
+                  changed: true,
+                  source: "cli",
+                  ...(ceiling.state === "limited"
+                    ? { limitedCeiling: ceiling.ceiling }
+                    : {}),
+                  notes: [
+                    `Issued a T3 Code token, but could not verify it against ${runtime.runtime.origin} (${probe.message}). Run 'oa-bus doctor' to verify.`,
+                    ...(ceilingWarn ? [ceilingWarn] : []),
+                  ],
+                };
+              }
+            } else {
+              writeT3CodeToken(busDir, {
+                token,
+                t3Home,
+                label: "oa-bus",
+                source: "cli",
+              });
+              return {
+                ok: true,
+                changed: true,
+                source: "cli",
+                ...(ceiling.state === "limited"
+                  ? { limitedCeiling: ceiling.ceiling }
+                  : {}),
+                notes: ceilingWarn ? [ceilingWarn] : [],
+              };
+            }
+          }
         }
+      } else {
+        cliFailedNote =
+          "The `t3` CLI failed to issue an mcp-client session token (`t3 auth session issue --subject mcp-client`).";
       }
     } catch {
       // Fall through to OAuth fallback / clear actionable note.
     }
   }
 
-  // Fallback path: interactive loopback PKCE authorization_code OAuth against live T3 server.
+  // Fallback (or explicit --t3code-oauth) path: interactive loopback PKCE authorization_code OAuth against live T3 server.
   if (runtime.state === "ok") {
     const oauthRes = await tryMcpOAuthFallback({
       runtime: runtime.runtime,
@@ -558,6 +759,20 @@ export async function installT3Code(
       oauthTimeoutMs: deps.oauthTimeoutMs,
     });
     if (oauthRes.ok) {
+      const oauthEnv = inspectT3CodeTokenEnvelope(oauthRes.token);
+      if (
+        oauthEnv.kind === "malformed" ||
+        (oauthEnv.kind === "session" && oauthEnv.sub !== "mcp-client")
+      ) {
+        return {
+          ok: false,
+          changed: false,
+          authFailed: true,
+          notes: [
+            `T3 Code OAuth returned an invalid MCP token (${oauthEnv.kind === "session" ? formatT3CodeWrongSubjectDetail(oauthEnv.sub) : "malformed session envelope"}). Re-run 'oa-bus install --t3code-oauth' or check T3 Code.`,
+          ],
+        };
+      }
       writeT3CodeToken(busDir, {
         token: oauthRes.token,
         origin: runtime.runtime.origin,
@@ -565,24 +780,85 @@ export async function installT3Code(
         label: "oa-bus",
         source: "oauth",
       });
-      return { ok: true, changed: true, source: "oauth", notes: [] };
+      const ceiling = inspectT3CodeTokenCeiling(oauthRes.token, "oauth");
+      const ceilingWarn = formatT3CodeCeilingWarning(ceiling, "oauth");
+      return {
+        ok: true,
+        changed: true,
+        source: "oauth",
+        ...(ceiling.state === "limited"
+          ? { limitedCeiling: ceiling.ceiling }
+          : {}),
+        notes: ceilingWarn ? [ceilingWarn] : [],
+      };
+    }
+    if (deps.preferOAuth) {
+      const oauthDetail =
+        oauthRes.reason === "headless"
+          ? "interactive browser OAuth is unavailable (remove --no-open and run in an interactive terminal)"
+          : oauthRes.reason === "unsupported"
+            ? `the T3 Code server at ${runtime.runtime.origin} did not advertise PKCE authorization_code OAuth endpoints`
+            : "the OAuth authorization flow did not complete";
+      return {
+        ok: false,
+        changed: false,
+        authFailed: true,
+        notes: [
+          `Could not authorize T3 Code via OAuth (--t3code-oauth): ${oauthDetail}. You can also authorize oa-bus via T3 Code OAuth connect-agent and re-run 'oa-bus install --t3code-oauth'.`,
+        ],
+      };
+    }
+    if (cliRejected) {
+      const subjectDetail =
+        cliRejectedSubject !== null && cliRejectedSubject !== "mcp-client"
+          ? formatT3CodeWrongSubjectDetail(cliRejectedSubject)
+          : "HTTP 401/403";
+      const nextStep =
+        oauthRes.reason === "headless"
+          ? "Re-run 'oa-bus install --t3code-oauth' interactively to authorize via OAuth, or update `t3` / check T3CODE_HOME and restart T3 Code."
+          : "Check T3CODE_HOME, restart T3 Code, and re-run 'oa-bus install'.";
+      return {
+        ok: false,
+        changed: false,
+        authFailed: true,
+        notes: [
+          `The running T3 Code server at ${runtime.runtime.origin} rejected the bearer token issued by 't3 auth session issue' (${subjectDetail}). ${nextStep}`,
+        ],
+      };
     }
     if (oauthRes.reason === "headless") {
       return {
         ok: false,
         changed: false,
+        ...(existingRejected ? { authFailed: true } : {}),
         notes: [
-          "Could not issue a T3 Code session token: interactive browser OAuth is unavailable and the `t3` CLI did not issue a token. Install or update the `t3` CLI so `t3 auth session issue --label oa-bus --token-only` succeeds, or re-run `oa-bus install` in an interactive session.",
+          existingRejected
+            ? `The running T3 Code server at ${runtime.runtime.origin} rejected the stored bearer token (HTTP 401/403), and it could not be replaced because interactive browser OAuth is unavailable and the \`t3\` CLI did not issue a token. Install or update the \`t3\` CLI so \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\` succeeds, or re-run \`oa-bus install --t3code-oauth\` in an interactive session.`
+            : `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token: interactive browser OAuth is unavailable and the \`t3\` CLI did not issue a token. Install or update the \`t3\` CLI so \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\` succeeds, or re-run \`oa-bus install --t3code-oauth\` in an interactive session.`,
         ],
       };
     }
   }
 
+  if (cliRejected) {
+    return {
+      ok: false,
+      changed: false,
+      authFailed: true,
+      notes: [
+        `The \`t3\` CLI issued a token with an unsupported subject (${formatT3CodeWrongSubjectDetail(cliRejectedSubject)}), which T3 Code MCP rejects. Update T3 Code / \`t3\` CLI and re-run \`oa-bus install\`, or run \`oa-bus install --t3code-oauth\` interactively.`,
+      ],
+    };
+  }
+
   return {
     ok: false,
     changed: false,
+    ...(existingRejected ? { authFailed: true } : {}),
     notes: [
-      "Could not issue a T3 Code session token. Make sure T3 Code is running (or install/update the `t3` CLI for `t3 auth session issue --label oa-bus --token-only`) and re-run `oa-bus install`.",
+      existingRejected
+        ? `The running T3 Code server at ${runtime.state === "ok" ? runtime.runtime.origin : "T3 Code"} rejected the stored bearer token (HTTP 401/403), and a replacement token could not be issued. Make sure T3 Code is running (or install/update the \`t3\` CLI for \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\`) and re-run \`oa-bus install\`.`
+        : `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token. Make sure T3 Code is running (or install/update the \`t3\` CLI for \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\`) and re-run \`oa-bus install\`.`,
     ],
   };
 }
@@ -611,10 +887,17 @@ export type T3CodeDoctorReport = {
   cliFound: boolean;
   t3Home: string;
   token: T3CodeTokenInspect;
+  tokenCeiling?: T3CodeTokenCeiling;
   runtime: T3CodeRuntimeInspect;
   mcpAuth?:
     | { state: "ok"; threadCount: number }
-    | { state: "unauthorized"; message: string }
+    | {
+        state: "unauthorized";
+        message: string;
+        cause?: "binding" | "subject" | "rejected";
+        /** Only populated for explicit allowlisted legacy subjects (never arbitrary unverified claims). */
+        tokenSubject?: string;
+      }
     | { state: "unreachable"; message: string };
 };
 
@@ -651,28 +934,63 @@ export async function inspectT3Code(deps: {
     ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
   });
 
+  let tokenCeiling: T3CodeTokenCeiling | undefined;
   let mcpAuth: T3CodeDoctorReport["mcpAuth"];
-  if (runtime.state === "ok" && token.state === "ok") {
-    const binding = verifyT3CodeTokenForRuntime(
-      token.record,
-      runtime.runtime,
-      t3Home,
+  if (token.state === "ok") {
+    tokenCeiling = inspectT3CodeTokenCeiling(
+      token.record.token,
+      token.record.source,
     );
-    if (!binding.ok) {
-      mcpAuth = { state: "unauthorized", message: binding.reason };
-    } else {
-      const listed = await listT3CodeThreads({
-        runtime: runtime.runtime,
-        expectedOrigin: token.record.origin,
-        token: token.record.token,
-        fetch: toT3Fetch(deps.fetch),
-      });
-      if (listed.ok) {
-        mcpAuth = { state: "ok", threadCount: listed.threads.length };
-      } else if (listed.kind === "unauthorized") {
-        mcpAuth = { state: "unauthorized", message: listed.message };
+    const tokenEnv = inspectT3CodeTokenEnvelope(token.record.token);
+    const homeCheck = verifyT3CodeTokenHome(token.record, t3Home);
+    if (
+      !homeCheck.ok &&
+      (token.record.t3_home !== undefined || runtime.state !== "ok")
+    ) {
+      mcpAuth = {
+        state: "unauthorized",
+        message: homeCheck.reason,
+        cause: "binding",
+      };
+    } else if (tokenEnv.kind === "session" && tokenEnv.sub !== "mcp-client") {
+      mcpAuth = {
+        state: "unauthorized",
+        message: `T3 Code bearer token has unsupported subject (${formatT3CodeWrongSubjectDetail(tokenEnv.sub)})`,
+        cause: "subject",
+        ...(ALLOWLISTED_LEGACY_T3_SUBJECTS.has(tokenEnv.sub)
+          ? { tokenSubject: tokenEnv.sub }
+          : {}),
+      };
+    } else if (runtime.state === "ok") {
+      const binding = verifyT3CodeTokenForRuntime(
+        token.record,
+        runtime.runtime,
+        t3Home,
+      );
+      if (!binding.ok) {
+        mcpAuth = {
+          state: "unauthorized",
+          message: binding.reason,
+          cause: "binding",
+        };
       } else {
-        mcpAuth = { state: "unreachable", message: listed.message };
+        const listed = await listT3CodeThreads({
+          runtime: runtime.runtime,
+          expectedOrigin: token.record.origin,
+          token: token.record.token,
+          fetch: toT3Fetch(deps.fetch),
+        });
+        if (listed.ok) {
+          mcpAuth = { state: "ok", threadCount: listed.threads.length };
+        } else if (listed.kind === "unauthorized") {
+          mcpAuth = {
+            state: "unauthorized",
+            message: listed.message,
+            cause: "rejected",
+          };
+        } else {
+          mcpAuth = { state: "unreachable", message: listed.message };
+        }
       }
     }
   }
@@ -682,6 +1000,7 @@ export async function inspectT3Code(deps: {
     cliFound,
     t3Home,
     token,
+    ...(tokenCeiling ? { tokenCeiling } : {}),
     runtime,
     ...(mcpAuth ? { mcpAuth } : {}),
   };

@@ -161,6 +161,11 @@ export function createT3CodeTransport(
       codeParts.length > 0 ? `${res.kind}, ${codeParts.join(", ")}` : res.kind;
 
     switch (res.kind) {
+      case "runtime_mode_escalation_denied":
+        deps.log?.(
+          `t3code: delivery to ${agent.ref} refused (runtime_mode_escalation_denied): token runtimeModeCeiling is below the thread's runtime mode; run 'oa-bus install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant a higher ceiling`,
+        );
+        return { ok: false, reason: "queued" };
       case "unauthorized":
         deps.log?.(
           `t3code: bearer token rejected for ${agent.ref} (${errSummary}); run 'oa-bus install' to re-issue`,
