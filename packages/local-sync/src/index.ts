@@ -1,0 +1,37 @@
+export {
+  buildConflictCopyName,
+  decideSyncAction,
+  type SyncActionInput,
+  type SyncDecision,
+  writeConflictCopySafe,
+} from "./conflict-policy.ts";
+export {
+  assertContainedLocalFile,
+  type ContainedFileInfo,
+  classifyLocalPath,
+  type FolderScanResult,
+  LocalSafetyError,
+  type PathClassification,
+  parseSafeRelativeSegments,
+  type SafetyLimitsOptions,
+  type ScannedFile,
+  type SkippedFile,
+  type SkipReason,
+  type SyncFileKind,
+  scanSyncedFolder,
+} from "./safety.ts";
+export {
+  type AddFolderInput,
+  openSyncStateStore,
+  type SyncedFileRecord,
+  type SyncedFileState,
+  type SyncedFolderRecord,
+  type SyncStateStore,
+} from "./state-store.ts";
+export {
+  type ApplyMarkdownOptions,
+  type ApplyMarkdownResult,
+  applyMarkdownToYDoc,
+  exportYDocToMarkdown,
+  mergeYjsUpdates,
+} from "./yjs-doc-sync.ts";
