@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants,
+  fstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmdirSync,
@@ -42,6 +46,8 @@ export type AgyEntryIo = {
   settings?: string;
   /** Where installer-owned entries (and any legacy swapped originals) are recorded (0600). */
   moved: string;
+  /** Optional custom reader (e.g. strict trust-chain + O_NOFOLLOW for T3 provider configs). */
+  read?: () => string;
   write: (text: string) => void;
   writeMoved: (data: string) => void;
   /** OA_BUS_HOME when the bus lives elsewhere. */
@@ -64,9 +70,44 @@ type Moved = {
 const isRecord = (v: unknown): v is Doc =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-function readMoved(path: string): Moved[] {
+function readFdRegular(path: string, noFollow: boolean): string | undefined {
+  let fd: number;
   try {
-    const v: unknown = JSON.parse(readFileSync(path, "utf8"));
+    fd = openSync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_NONBLOCK ?? 0) |
+        (noFollow ? (constants.O_NOFOLLOW ?? 0) : 0),
+    );
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`${path} is not a regular file; left it untouched`);
+    }
+    if (
+      process.platform !== "win32" &&
+      typeof process.getuid === "function" &&
+      st.uid !== process.getuid()
+    ) {
+      throw new Error(
+        `${path} is not owned by the current user; left it untouched`,
+      );
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readMoved(path: string): Moved[] {
+  const raw = readFdRegular(path, true);
+  if (raw === undefined) return [];
+  try {
+    const v: unknown = JSON.parse(raw);
     const list = isRecord(v) && Array.isArray(v.entries) ? v.entries : [];
     return list.filter(
       (e): e is Moved =>
@@ -138,13 +179,9 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
 const movedText = (list: Moved[]) =>
   `${JSON.stringify({ entries: list }, null, 2)}\n`;
 
-function readFile(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw e;
-  }
+function readConfig(io: Pick<AgyEntryIo, "file" | "read">): string {
+  if (io.read) return io.read();
+  return readFdRegular(io.file, false) ?? "";
 }
 
 const servers = (doc: Doc): Doc =>
@@ -383,7 +420,7 @@ export function installAgyEntries(
   targets: AgyTarget[],
 ): AgyOutcome {
   const out: AgyOutcome = { notes: [], changed: [] };
-  const before = readFile(io.file);
+  const before = readConfig(io);
   let text = before;
   const moved = readMoved(io.moved);
   let keep = [...moved];
@@ -625,7 +662,7 @@ export function restoreAgyEntries(io: AgyEntryIo): {
     rmSync(io.moved, { force: true });
     return res;
   }
-  const before = readFile(io.file);
+  const before = readConfig(io);
   let text = before;
   const stay: Moved[] = [];
   for (const m of moved) {
@@ -633,9 +670,16 @@ export function restoreAgyEntries(io: AgyEntryIo): {
     const cur = servers(doc)[m.name];
     const ours = isRecord(cur) ? ourAgyEntry(cur, m.origin) : undefined;
     if (m.proxy) {
+      const entryOwner =
+        isRecord(cur) &&
+        isRecord(cur.env) &&
+        typeof cur.env.OA_BUS_HOME === "string"
+          ? cur.env.OA_BUS_HOME
+          : undefined;
       if (
         isRecord(cur) &&
         isProxy(cur, m.origin) &&
+        entryOwner === io.busHome &&
         entryDigest(text, m.name) === m.createdDigest
       ) {
         text =
@@ -734,7 +778,7 @@ export function agyPagesState(
   io: AgyEntryIo,
   targets: AgyTarget[],
 ): AgyPagesLine[] {
-  const text = readFile(io.file);
+  const text = readConfig(io);
   if (text.trim() === "") return [];
   const doc = parseAgyMcp(text, io.file);
   const moved = readMoved(io.moved);

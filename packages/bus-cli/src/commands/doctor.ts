@@ -452,6 +452,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
         busHome: ctx.home,
         env: ctx.env,
         busBin: ctx.service.argv?.(),
+        which: ctx.which,
       });
       const plugin = standaloneAgy ? agyPluginProblem(ctx.userHome) : undefined;
       if (bad?.problem === "malformed")
@@ -461,13 +462,27 @@ export async function doctor(ctx: Ctx): Promise<number> {
       else if (wiring[h] === "configured") pass(c.wired(h));
       else fail(c.notWired(h));
       for (const pr of t3Agy.problems) {
-        if (pr.problem === "missing-oa-bus")
+        if (pr.problem === "missing-config")
+          fail([
+            `T3 Code Antigravity provider is missing ${tilde(ctx, pr.file)}. Open Antigravity in T3 Code, then run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "malformed" && bad?.file !== pr.file)
+          fail(c.agyMalformed(tilde(ctx, pr.file)));
+        else if (pr.problem === "disabled")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} has oa_bus disabled (disabled: true). Re-enable it to restore bus tools.`,
+          ]);
+        else if (pr.problem === "missing-oa-bus")
           fail([
             `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing oa_bus. Run ${ctx.busCmd} install.`,
           ]);
         else if (pr.problem === "missing-proxy")
           fail([
             `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing the machine MCP proxy entry for ${pr.origin}. Run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "missing-executable")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} entry ${safeText(pr.name)} runs ${tilde(ctx, pr.missing)}, which is missing. Run ${ctx.busCmd} install.`,
           ]);
       }
       if (bad?.problem === "disabled" && wiring[h] === "configured")
@@ -580,12 +595,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
         busHome: ctx.home,
         env: ctx.env,
         busBin: ctx.service.argv?.(),
+        which: ctx.which,
       });
-      const t3AgyBlocking = t3Agy.problems.filter(
-        (pr) => pr.problem !== "disabled",
-      );
       if (t3.token.state === "ok") {
-        if (t3AgyBlocking.length === 0) {
+        if (t3Agy.problems.length === 0) {
           pass(c.wired(h));
         } else {
           fail(c.notWired(h));

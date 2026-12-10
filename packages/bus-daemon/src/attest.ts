@@ -214,7 +214,7 @@ const DARWIN_PROCARGS2_MAX_BYTES = 2 * 1024 * 1024;
 
 const DARWIN_PROCARGS2_JXA = [
   'ObjC["import"]("Foundation");',
-  'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "void *", "void *", "unsigned long"]]);',
+  'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "unsigned long *", "void *", "unsigned long"]]);',
   "function run(argv) {",
   '  if (!argv || argv.length < 1) return "";',
   "  var mib = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);",
@@ -223,15 +223,14 @@ const DARWIN_PROCARGS2_JXA = [
   "  size[0] = 0;",
   '  if ($.sysctl(mib.bytes, 3, null, size, null, 0) !== 0) return "";',
   "  var needed = Number(size[0]);",
-  '  if (!needed || needed <= 0) return "";',
   `  var cap = ${DARWIN_PROCARGS2_MAX_BYTES};`,
-  "  var allocSize = Math.min(needed + 4096, cap);",
-  "  var buf = $.NSMutableData.dataWithLength(allocSize);",
+  '  if (!needed || needed <= 0 || needed > cap) return "";',
+  "  var buf = $.NSMutableData.dataWithLength(needed);",
   '  if (!buf) return "";',
-  "  size[0] = allocSize;",
+  "  size[0] = needed;",
   '  if ($.sysctl(mib.bytes, 3, buf.mutableBytes, size, null, 0) !== 0) return "";',
   "  var actual = Number(size[0]);",
-  '  if (!actual || actual <= 0 || actual > allocSize) return "";',
+  '  if (!actual || actual <= 0 || actual > needed) return "";',
   "  return ObjC.unwrap(buf.subdataWithRange($.NSMakeRange(0, actual)).base64EncodedStringWithOptions(0));",
   "}",
 ].join("\n");
@@ -354,39 +353,47 @@ export function parseDarwinPsEnv(
  * Parses a raw macOS `KERN_PROCARGS2` buffer (`sysctl([CTL_KERN=1,
  * KERN_PROCARGS2=49, pid])`) into exact NUL-delimited environment entries.
  *
- * Layout:
+ * Exact XNU layout:
  *   - 4-byte signed native-endian `argc` (`0 <= argc <= 65536`)
- *   - NUL-terminated `exec_path`
- *   - zero or more NUL alignment bytes
- *   - exactly `argc` NUL-terminated `argv` strings
- *   - optional leading NUL padding, then NUL-terminated `KEY=VALUE` `envp` strings
+ *   - NUL-terminated `exec_path` starting at offset 4 (`buf[execEnd] === 0`)
+ *   - NUL padding up to the pointer-size alignment boundary relative to offset 4:
+ *     `alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize`
+ *   - exactly `argc` NUL-terminated `argv` strings starting at `alignedStart`
+ *     (each may be empty; never skip NUL bytes past `alignedStart`)
+ *   - immediately after `argv[argc - 1]`'s NUL terminator, NUL-terminated
+ *     `KEY=VALUE` `envp` strings terminated by the first empty NUL entry
+ *     (which separates `envp` from XNU trailing `apple[]` strings)
  *
- * Fails closed (`null`) if the buffer is too short, `argc` is invalid,
- * `exec_path`/`argv`/`envp` is truncated without a NUL terminator, or duplicate
- * `T3CODE_THREAD_ID` keys appear. Because entries are exact NUL-delimited C
- * strings split on the first `=`, spaces or `T3CODE_THREAD_ID=...` substrings
- * inside another variable's value can never smuggle or break parsing.
+ * Fails closed (`null`) if the buffer is too short, `argc` is invalid, padding
+ * bytes in `[execEnd, alignedStart)` are non-zero, `exec_path`/`argv`/`envp` is
+ * truncated without a NUL terminator, any `envp` entry before the terminating
+ * NUL lacks `=` or has an empty key, or duplicate `T3CODE_THREAD_ID` keys appear.
  */
 export function parseDarwinProcargs2(
   buf: Buffer,
   endian: "LE" | "BE" = endianness(),
+  ptrSize = 8,
 ): Record<string, string> | null {
   if (buf.length < 8) return null;
+  if (!Number.isSafeInteger(ptrSize) || ptrSize <= 0) return null;
   const argc = endian === "BE" ? buf.readInt32BE(0) : buf.readInt32LE(0);
   if (argc < 0 || argc > DARWIN_PROCARGS2_MAX_ARGC) return null;
 
-  // 1. Skip NUL-terminated exec_path.
-  let offset = 4;
-  const execEnd = buf.indexOf(0, offset);
+  // 1. NUL-terminated exec_path starting at offset 4.
+  const execEnd = buf.indexOf(0, 4);
   if (execEnd === -1) return null;
-  offset = execEnd + 1;
 
-  // 2. Skip alignment NUL bytes between exec_path and argv[0].
-  while (offset < buf.length && buf[offset] === 0) {
-    offset += 1;
+  // 2. XNU pads exec_path + its NUL terminator with 0x00 bytes ONLY up to the
+  // pointer alignment boundary relative to offset 4. Never skip NULs past
+  // alignedStart because an empty argv[0] begins right at alignedStart.
+  const alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize;
+  if (alignedStart > buf.length) return null;
+  for (let i = execEnd; i < alignedStart; i += 1) {
+    if (buf[i] !== 0) return null;
   }
+  let offset = alignedStart;
 
-  // 3. Skip exactly argc NUL-terminated argv strings (fail closed if truncated).
+  // 3. Walk exactly argc NUL-terminated argv strings (each may be empty).
   for (let i = 0; i < argc; i += 1) {
     if (offset >= buf.length) return null;
     const end = buf.indexOf(0, offset);
@@ -394,25 +401,19 @@ export function parseDarwinProcargs2(
     offset = end + 1;
   }
 
-  // 4. Skip any leading NUL padding before envp.
-  while (offset < buf.length && buf[offset] === 0) {
-    offset += 1;
-  }
-
-  // 5. Parse remaining NUL-terminated envp entries, splitting on the first "=".
+  // 4. Immediately after argv[argc - 1]'s NUL terminator, walk envp entries.
+  // Stop immediately on the first 0x00 byte at the start of an entry (exact
+  // end of envp before XNU trailing apple[] strings).
   const env: Record<string, string> = {};
   let seenT3ThreadId = false;
   while (offset < buf.length) {
+    if (buf[offset] === 0) break;
     const end = buf.indexOf(0, offset);
     if (end === -1) return null;
-    if (end === offset) {
-      offset = end + 1;
-      continue;
-    }
     const entry = buf.subarray(offset, end).toString("utf8");
     offset = end + 1;
     const eq = entry.indexOf("=");
-    if (eq <= 0) continue;
+    if (eq <= 0) return null;
     const key = entry.slice(0, eq);
     const value = entry.slice(eq + 1);
     if (key === "T3CODE_THREAD_ID") {

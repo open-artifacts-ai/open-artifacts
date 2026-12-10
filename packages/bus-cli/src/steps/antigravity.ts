@@ -7,10 +7,10 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -20,9 +20,18 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 import { busHome, resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
@@ -290,44 +299,149 @@ export function agyPluginProblem(
   }
 }
 
-function isRealDir(p: string): boolean {
-  try {
-    const st = lstatSync(p);
-    return !st.isSymbolicLink() && st.isDirectory();
-  } catch {
-    return false;
-  }
+export type TrustOptions = {
+  /** Expected owner UID on POSIX (defaults to `process.getuid?.()`). */
+  uid?: number;
+  /** Trusted root directory whose full segment chain down to the target must be verified. */
+  rootDir?: string;
+};
+
+export type T3AgyProvider = {
+  providerDir: string;
+  configDir: string;
+  mcpFile: string;
+  status: "present" | "missing-config";
+};
+
+function resolvedUid(uid?: number): number | undefined {
+  if (process.platform === "win32") return undefined;
+  return uid ?? process.getuid?.();
 }
 
-function isRealFile(p: string): boolean {
-  try {
-    const st = lstatSync(p);
-    return !st.isSymbolicLink() && st.isFile();
-  } catch {
-    return false;
+function isTrustedDirStat(st: Stats, expectedUid: number | undefined): boolean {
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+  }
+  return true;
+}
+
+function isTrustedFileStat(
+  st: Stats,
+  expectedUid: number | undefined,
+): boolean {
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+  }
+  return true;
+}
+
+function assertTrustedDir(
+  dirPath: string,
+  expectedUid: number | undefined,
+): Stats {
+  const st = lstatSync(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(
+      `${dirPath} is a symlink or not a directory; left it untouched`,
+    );
+  }
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      throw new Error(
+        `${dirPath} is not owned by the current user; left it untouched`,
+      );
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(
+        `${dirPath} is group- or world-writable; left it untouched`,
+      );
+    }
+  }
+  return st;
+}
+
+function assertTrustedFile(
+  filePath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): void {
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(
+      `${filePath} is a symlink or not a regular file; left it untouched`,
+    );
+  }
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      throw new Error(
+        `${filePath} is not owned by the current user; left it untouched`,
+      );
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(
+        `${filePath} is group- or world-writable; left it untouched`,
+      );
+    }
   }
 }
 
 /**
- * Discovers isolated T3 Code Antigravity provider `mcp_config.json` files at
- * `<T3CODE_HOME>/userdata/providers/antigravity/*\/config/mcp_config.json`.
- * Uses `lstatSync` on every traversed component so symlinked directories or
- * symlinked config files are strictly refused and never followed.
+ * Validates EVERY directory segment from `rootDir` down to `targetDir`:
+ * non-symlink, directory, owned by current UID on POSIX, and not
+ * group/world-writable (`(mode & 0o022) === 0`). Returns `lstatSync(targetDir)`.
  */
-export function discoverT3AgyMcpConfigs(
+export function verifyTrustedDirChain(
+  rootDir: string,
+  targetDir: string,
+  uid?: number,
+): Stats {
+  const expectedUid = resolvedUid(uid);
+  const root = resolve(rootDir);
+  const target = resolve(targetDir);
+  const rel = relative(root, target);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(
+      `${target} is outside trusted root ${root}; left it untouched`,
+    );
+  }
+  let cur = root;
+  let lastStat = assertTrustedDir(cur, expectedUid);
+  if (rel !== "") {
+    for (const segment of rel.split(sep)) {
+      if (!segment || segment === ".") continue;
+      cur = join(cur, segment);
+      lastStat = assertTrustedDir(cur, expectedUid);
+    }
+  }
+  return lastStat;
+}
+
+/**
+ * Discovers trusted T3 Code Antigravity provider directories at
+ * `<T3CODE_HOME>/userdata/providers/antigravity/<hash>`.
+ * Validates EVERY directory segment from `T3CODE_HOME` down through
+ * `userdata/providers/antigravity/<hash>/config` and `mcp_config.json`:
+ * non-symlink, directory/regular file, owned by current UID on POSIX, and
+ * not group/world-writable (`(mode & 0o022) === 0`).
+ *
+ * Includes trusted provider directories whose `config` or
+ * `config/mcp_config.json` is missing (`status: "missing-config"`) so doctor
+ * can report them explicitly instead of producing a false green.
+ */
+export function discoverT3AgyProviders(
   home: string,
   env: Record<string, string | undefined> = {},
-): string[] {
+  opts?: { uid?: number },
+): T3AgyProvider[] {
+  const expectedUid = resolvedUid(opts?.uid);
   const t3Home = resolveT3CodeHome(env, home);
-  const userdataDir = join(t3Home, "userdata");
-  const providersDir = join(userdataDir, "providers");
-  const agyDir = join(providersDir, "antigravity");
-  if (
-    !isRealDir(t3Home) ||
-    !isRealDir(userdataDir) ||
-    !isRealDir(providersDir) ||
-    !isRealDir(agyDir)
-  ) {
+  const agyDir = join(t3Home, "userdata", "providers", "antigravity");
+  try {
+    verifyTrustedDirChain(t3Home, agyDir, opts?.uid);
+  } catch {
     return [];
   }
   let entries: string[];
@@ -336,7 +450,7 @@ export function discoverT3AgyMcpConfigs(
   } catch {
     return [];
   }
-  const found: string[] = [];
+  const found: T3AgyProvider[] = [];
   for (const entry of entries) {
     if (
       !entry ||
@@ -348,60 +462,184 @@ export function discoverT3AgyMcpConfigs(
       continue;
     }
     const providerDir = join(agyDir, entry);
-    if (!isRealDir(providerDir)) continue;
+    let providerStat: Stats;
+    try {
+      providerStat = lstatSync(providerDir);
+    } catch {
+      continue;
+    }
+    if (!isTrustedDirStat(providerStat, expectedUid)) continue;
+
     const configDir = join(providerDir, "config");
-    if (!isRealDir(configDir)) continue;
     const mcpFile = join(configDir, "mcp_config.json");
-    if (!isRealFile(mcpFile)) continue;
-    found.push(mcpFile);
+    let configStat: Stats;
+    try {
+      configStat = lstatSync(configDir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "missing-config",
+        });
+      }
+      continue;
+    }
+    if (!isTrustedDirStat(configStat, expectedUid)) continue;
+
+    let mcpStat: Stats;
+    try {
+      mcpStat = lstatSync(mcpFile);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "missing-config",
+        });
+      }
+      continue;
+    }
+    if (!isTrustedFileStat(mcpStat, expectedUid)) continue;
+
+    found.push({
+      providerDir,
+      configDir,
+      mcpFile,
+      status: "present",
+    });
   }
   return found;
 }
 
-/** Reads a regular file without following symlinks (`O_NOFOLLOW`). */
-export function readRegularNoFollow(filePath: string): string {
+/**
+ * Discovers trusted isolated T3 Code Antigravity provider `mcp_config.json` files at
+ * `<T3CODE_HOME>/userdata/providers/antigravity/*\/config/mcp_config.json`.
+ */
+export function discoverT3AgyMcpConfigs(
+  home: string,
+  env: Record<string, string | undefined> = {},
+  opts?: { uid?: number },
+): string[] {
+  return discoverT3AgyProviders(home, env, opts)
+    .filter((p) => p.status === "present")
+    .map((p) => p.mcpFile);
+}
+
+/**
+ * Reads a regular file without following symlinks or blocking on FIFOs
+ * (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`), validating directory trust chain,
+ * `fstatSync(fd).isFile()`, POSIX owner UID, and `(mode & 0o022) === 0`.
+ */
+export function readRegularNoFollow(
+  filePath: string,
+  opts?: TrustOptions,
+): string {
+  const expectedUid = resolvedUid(opts?.uid);
+  const dir = dirname(filePath);
+  if (opts?.rootDir !== undefined) {
+    verifyTrustedDirChain(opts.rootDir, dir, opts.uid);
+  } else {
+    assertTrustedDir(dir, expectedUid);
+  }
   const fd = openSync(
     filePath,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
   );
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) {
-      throw new Error(`${filePath} is not a regular file; left it untouched`);
-    }
+    assertTrustedFile(filePath, st, expectedUid);
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
   }
 }
 
-/** Atomically writes a regular file without following symlinks on the file or its parent dir. */
-export function writeRegularNoFollow(filePath: string, text: string): void {
+/**
+ * Atomically writes a regular file without following symlinks on any verified
+ * ancestor or leaf. Opens the temp file with `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`,
+ * applies `fchmodSync(fd, 0o600)`, and re-verifies the directory chain plus
+ * parent `dev/ino` right before `renameSync`.
+ */
+export function writeRegularNoFollow(
+  filePath: string,
+  text: string,
+  opts?: TrustOptions,
+): void {
+  const expectedUid = resolvedUid(opts?.uid);
   const dir = dirname(filePath);
-  if (!isRealDir(dir)) {
-    throw new Error(
-      `${dir} is a symlink or not a directory; left it untouched`,
-    );
-  }
-  let mode = 0o644;
+  const verifiedDirStat =
+    opts?.rootDir !== undefined
+      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+      : assertTrustedDir(dir, expectedUid);
   try {
-    const st = lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error(
-        `${filePath} is a symlink or not a regular file; left it untouched`,
-      );
-    }
-    mode = st.mode & 0o777;
+    assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const tmp = join(
+    dir,
+    `.${basename(filePath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  let fd = -1;
+  let created = false;
   try {
-    writeFileSync(tmp, text, { mode, flag: "wx" });
-    chmodSync(tmp, mode);
+    fd = openSync(
+      tmp,
+      constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    created = true;
+    if (process.platform !== "win32") {
+      fchmodSync(fd, 0o600);
+    }
+    writeFileSync(fd, text, "utf8");
+    closeSync(fd);
+    fd = -1;
+
+    const recheckDirStat =
+      opts?.rootDir !== undefined
+        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+        : assertTrustedDir(dir, expectedUid);
+    if (
+      recheckDirStat.dev !== verifiedDirStat.dev ||
+      recheckDirStat.ino !== verifiedDirStat.ino
+    ) {
+      throw new Error(
+        `${dir} changed during write; left ${filePath} untouched`,
+      );
+    }
+    try {
+      assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
     renameSync(tmp, filePath);
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
+    created = false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    if (created) {
+      try {
+        const curDir = lstatSync(dir);
+        if (
+          !curDir.isSymbolicLink() &&
+          curDir.dev === verifiedDirStat.dev &&
+          curDir.ino === verifiedDirStat.ino
+        ) {
+          rmSync(tmp, { force: true });
+        }
+      } catch {}
+    }
   }
 }

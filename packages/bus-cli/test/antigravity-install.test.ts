@@ -1,6 +1,8 @@
 // agy S1b: `oa-bus install` wires Antigravity (agy).
 // A fake agy on PATH (deps.which) and a scratch HOME only: no real agy runs.
+import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { jsoncValue } from "@oa/bus-adapter-mcp-json";
 import { writeT3CodeToken } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
@@ -25,10 +27,16 @@ import {
   checkAdapters,
   inspectT3AgyConfigs,
   installAdapters,
+  t3AgyEntryIo,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
 import {
+  installAgyEntries,
+  restoreAgyEntries,
+} from "../src/steps/agy-proof.ts";
+import {
   discoverT3AgyMcpConfigs,
+  discoverT3AgyProviders,
   readRegularNoFollow,
   writeRegularNoFollow,
 } from "../src/steps/antigravity.ts";
@@ -344,8 +352,45 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
       "mcp_config.json",
     );
 
+  /** Creates every directory segment from `root` down to `dir` with strict 0o700 perms. */
+  const mkdirTrusted = (root: string, dir: string) => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") {
+      let cur = root;
+      chmodSync(cur, 0o700);
+      const rel = relative(root, dir);
+      if (rel) {
+        for (const seg of rel.split(sep)) {
+          if (!seg || seg === ".") continue;
+          cur = join(cur, seg);
+          chmodSync(cur, 0o700);
+        }
+      }
+    }
+  };
+
+  /** Writes a T3 provider file with strict 0o700 ancestor dirs and 0o600 file perms. */
+  const putT3 = (t3Home: string, file: string, text: string) => {
+    mkdirTrusted(t3Home, dirname(file));
+    writeFileSync(file, text, { mode: 0o600 });
+    if (process.platform !== "win32") chmodSync(file, 0o600);
+  };
+
+  /** Creates a real existing script file under `baseDir` so executable checks pass cleanly. */
+  const realBin = (baseDir: string): string[] => {
+    const script = join(baseDir, "oa-bus-test.js");
+    writeFileSync(script, "// stub\n", { mode: 0o600 });
+    return [process.execPath, script];
+  };
+
+  const oursFor = (bin: string[], busHome: string) => ({
+    command: bin[0],
+    args: [...bin.slice(1), "mcp", "antigravity"],
+    env: { OA_BUS_HOME: busHome },
+  });
+
   const writeMachine = (busHome: string) => {
-    mkdirSync(busHome, { recursive: true });
+    mkdirSync(busHome, { recursive: true, mode: 0o700 });
     writeFileSync(
       join(busHome, "machine.json"),
       JSON.stringify({
@@ -360,6 +405,8 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
 
   it("handles 0-byte mcp_config.json and multiple provider hashes across install, check, and uninstall", async () => {
     const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
     const busHome = join(h, ".oa-bus");
     writeMachine(busHome);
 
@@ -367,8 +414,9 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     const cfgA = t3AgyPath(t3Home, "hash-alpha");
     const cfgB = t3AgyPath(t3Home, "hash-beta");
     // 0-byte file in hash-alpha, existing user server in hash-beta
-    put(cfgA, "");
-    put(
+    putT3(t3Home, cfgA, "");
+    putT3(
+      t3Home,
       cfgB,
       JSON.stringify(
         {
@@ -382,23 +430,26 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     );
 
     expect(discoverT3AgyMcpConfigs(h)).toEqual([cfgA, cfgB]);
-    expect(checkAdapters(deps).antigravity).toBe("missing");
+    expect(checkAdapters(t3Deps).antigravity).toBe("missing");
 
     const installed = await installAdapters({
-      ...deps,
+      ...t3Deps,
       busHome,
       hub: HUB,
     });
     expect(installed.installed).toContain("antigravity");
 
-    // Both provider configs have oa_bus AND open-artifacts (mcp-artifacts proxy)
+    // Both provider configs have oa_bus AND open-artifacts (mcp-artifacts proxy), mode 0600
     for (const file of [cfgA, cfgB]) {
       const parsed = JSON.parse(read(file));
-      expect(parsed.mcpServers.oa_bus).toEqual(ours(busHome));
+      expect(parsed.mcpServers.oa_bus).toEqual(oursFor(bin, busHome));
       expect(parsed.mcpServers["open-artifacts"]).toEqual({
-        command: BIN[0],
-        args: [BIN[1], "mcp-artifacts", "--instance", HUB],
+        command: bin[0],
+        args: [bin[1], "mcp-artifacts", "--instance", HUB],
       });
+      if (process.platform !== "win32") {
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      }
     }
     // Existing custom server in hash-beta preserved
     expect(JSON.parse(read(cfgB)).mcpServers.custom).toEqual({
@@ -410,20 +461,23 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
       lstatSync(join(h, ".gemini/config/mcp_config.json")),
     ).toThrow();
 
-    expect(checkAdapters({ ...deps, busHome }).antigravity).toBe("configured");
+    expect(checkAdapters({ ...t3Deps, busHome }).antigravity).toBe(
+      "configured",
+    );
     expect(
-      inspectT3AgyConfigs({ home: h, busHome, busBin: BIN }).problems,
+      inspectT3AgyConfigs({ home: h, busHome, busBin: bin, which: deps.which })
+        .problems,
     ).toEqual([]);
 
     // Idempotent second install changes nothing
     const beforeA = read(cfgA);
     const inoA = statSync(cfgA).ino;
-    await installAdapters({ ...deps, busHome, hub: HUB });
+    await installAdapters({ ...t3Deps, busHome, hub: HUB });
     expect(read(cfgA)).toBe(beforeA);
     expect(statSync(cfgA).ino).toBe(inoA);
 
     // Uninstall cleanly removes oa_bus and open-artifacts from both configs
-    const removed = await uninstallAdapters({ ...deps, busHome });
+    const removed = await uninstallAdapters({ ...t3Deps, busHome });
     expect(removed.removed).toContain("antigravity");
     expect(JSON.parse(read(cfgA))).toEqual({});
     expect(JSON.parse(read(cfgB))).toEqual({
@@ -433,8 +487,10 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     });
   });
 
-  it("refuses symlinked directories and symlinked mcp_config.json files without touching targets", async () => {
+  it("refuses symlinked ancestors/leaves, non-owned or group/world-writable dirs, and FIFOs without blocking or touching targets", async () => {
     const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
     const busHome = join(h, ".oa-bus");
     writeMachine(busHome);
 
@@ -448,11 +504,11 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
 
     const outsideDir = join(h, "outside-provider");
     const outsideConfigFile = join(outsideDir, "config", "mcp_config.json");
-    put(outsideConfigFile, secretContent);
+    putT3(outsideDir, outsideConfigFile, secretContent);
 
-    // 1. Symlinked mcp_config.json inside real provider dir
+    // 1. Symlinked mcp_config.json inside real trusted provider dir
     const symFile = t3AgyPath(t3Home, "hash-sym-file");
-    mkdirSync(join(symFile, ".."), { recursive: true });
+    mkdirTrusted(t3Home, dirname(symFile));
     symlinkSync(secretFile, symFile);
 
     // 2. Symlinked provider hash directory
@@ -473,38 +529,250 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
       "antigravity",
       "hash-sym-cfg",
     );
-    mkdirSync(symConfigParent, { recursive: true });
+    mkdirTrusted(t3Home, symConfigParent);
     symlinkSync(join(outsideDir, "config"), join(symConfigParent, "config"));
 
-    // 4. One legitimate real 0-byte config alongside the symlinks
+    // 4. World-writable (0777) and group-writable (0775) provider dirs rejected on POSIX
+    const worldWritableFile = t3AgyPath(t3Home, "hash-world-writable");
+    putT3(t3Home, worldWritableFile, secretContent);
+    const groupWritableFile = t3AgyPath(t3Home, "hash-group-writable");
+    putT3(t3Home, groupWritableFile, secretContent);
+    if (process.platform !== "win32") {
+      chmodSync(dirname(worldWritableFile), 0o777);
+      chmodSync(dirname(dirname(groupWritableFile)), 0o775);
+    }
+
+    // 5. FIFO leaf rejected without blocking (O_NONBLOCK + fstatSync.isFile())
+    const fifoFile = t3AgyPath(t3Home, "hash-fifo");
+    mkdirTrusted(t3Home, dirname(fifoFile));
+    let hasFifo = false;
+    if (process.platform !== "win32") {
+      try {
+        execFileSync("mkfifo", [fifoFile]);
+        chmodSync(fifoFile, 0o600);
+        hasFifo = true;
+      } catch {}
+    }
+
+    // 6. One legitimate real 0-byte config alongside all untrusted entries
     const goodFile = t3AgyPath(t3Home, "hash-real");
-    put(goodFile, "");
+    putT3(t3Home, goodFile, "");
 
     expect(discoverT3AgyMcpConfigs(h, env)).toEqual([goodFile]);
-    expect(() => readRegularNoFollow(symFile)).toThrow();
-    expect(() => writeRegularNoFollow(symFile, "{}\n")).toThrow();
+    expect(() => readRegularNoFollow(symFile, { rootDir: t3Home })).toThrow();
+    expect(() =>
+      writeRegularNoFollow(symFile, "{}\n", { rootDir: t3Home }),
+    ).toThrow();
+    // Symlinked ancestor rejected even when leaf file is regular
+    const symAncestorLeaf = join(symConfigParent, "config", "mcp_config.json");
+    expect(() =>
+      readRegularNoFollow(symAncestorLeaf, { rootDir: t3Home }),
+    ).toThrow();
+    expect(() =>
+      writeRegularNoFollow(symAncestorLeaf, "{}\n", { rootDir: t3Home }),
+    ).toThrow();
 
-    await installAdapters({ ...deps, busHome, env, hub: HUB });
+    if (process.platform !== "win32") {
+      // World-writable and group-writable dir rejection
+      expect(() =>
+        readRegularNoFollow(worldWritableFile, { rootDir: t3Home }),
+      ).toThrow();
+      expect(() =>
+        writeRegularNoFollow(worldWritableFile, "{}\n", { rootDir: t3Home }),
+      ).toThrow();
+      expect(() =>
+        readRegularNoFollow(groupWritableFile, { rootDir: t3Home }),
+      ).toThrow();
+      expect(() =>
+        writeRegularNoFollow(groupWritableFile, "{}\n", { rootDir: t3Home }),
+      ).toThrow();
 
-    // Real file was wired; symlink targets remain completely untouched
-    expect(JSON.parse(read(goodFile)).mcpServers.oa_bus).toEqual(ours(busHome));
+      // Non-owned dir/file rejection (simulated foreign UID)
+      const foreignUid = (process.getuid?.() ?? 1000) + 99999;
+      expect(discoverT3AgyMcpConfigs(h, env, { uid: foreignUid })).toEqual([]);
+      expect(() =>
+        readRegularNoFollow(goodFile, { rootDir: t3Home, uid: foreignUid }),
+      ).toThrow();
+      expect(() =>
+        writeRegularNoFollow(goodFile, "{}\n", {
+          rootDir: t3Home,
+          uid: foreignUid,
+        }),
+      ).toThrow();
+
+      // FIFO leaf rejection without hanging — both direct helpers and agy-proof install/restore
+      expect(hasFifo).toBe(true);
+      expect(() =>
+        readRegularNoFollow(fifoFile, { rootDir: t3Home }),
+      ).toThrow();
+      expect(() =>
+        writeRegularNoFollow(fifoFile, "{}\n", { rootDir: t3Home }),
+      ).toThrow();
+      const fifoIo = t3AgyEntryIo(
+        { ...t3Deps, busHome, env, hub: HUB },
+        fifoFile,
+      );
+      expect(() => installAgyEntries(fifoIo, [{ origin: HUB }])).toThrow();
+      // Sidecar moved file as FIFO/symlink also fails without blocking
+      const sidecarFifo = join(h, "sidecar-fifo.json");
+      execFileSync("mkfifo", [sidecarFifo]);
+      expect(() =>
+        restoreAgyEntries({
+          ...fifoIo,
+          file: goodFile,
+          moved: sidecarFifo,
+        }),
+      ).toThrow();
+      const sidecarSym = join(h, "sidecar-sym.json");
+      symlinkSync(secretFile, sidecarSym);
+      expect(() =>
+        restoreAgyEntries({
+          ...fifoIo,
+          file: goodFile,
+          moved: sidecarSym,
+        }),
+      ).toThrow();
+    }
+
+    await installAdapters({ ...t3Deps, busHome, env, hub: HUB });
+
+    // Real file was wired; symlink and world/group-writable targets remain untouched
+    expect(JSON.parse(read(goodFile)).mcpServers.oa_bus).toEqual(
+      oursFor(bin, busHome),
+    );
     expect(read(secretFile)).toBe(secretContent);
     expect(read(outsideConfigFile)).toBe(secretContent);
+    if (process.platform !== "win32") {
+      expect(read(worldWritableFile)).toBe(secretContent);
+      expect(read(groupWritableFile)).toBe(secretContent);
+    }
 
     // Symlinked userdata root refuses all discovery
     const symT3Home = join(h, "sym-t3-root");
-    mkdirSync(symT3Home, { recursive: true });
+    mkdirTrusted(symT3Home, symT3Home);
     symlinkSync(join(t3Home, "userdata"), join(symT3Home, "userdata"));
     expect(discoverT3AgyMcpConfigs(h, { T3CODE_HOME: symT3Home })).toEqual([]);
+
+    // Symlinked T3CODE_HOME itself refuses all discovery
+    const symHomeLink = join(h, "sym-t3-home-link");
+    symlinkSync(t3Home, symHomeLink);
+    expect(discoverT3AgyMcpConfigs(h, { T3CODE_HOME: symHomeLink })).toEqual(
+      [],
+    );
   });
 
-  it("doctor refuses to report Antigravity or T3 Code wired when a T3 Antigravity config is missing oa_bus or mcp-artifacts", async () => {
-    const ctx = make(false, {
-      which: (c) => c === "agy" || c === "t3",
+  it("uninstall preserves pre-existing oa_bus and mcp-artifacts entries pointing to another bus home", async () => {
+    const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
+    const busHomeA = join(h, "bus-home-a");
+    const busHomeB = join(h, "bus-home-b");
+    writeMachine(busHomeA);
+    writeMachine(busHomeB);
+
+    const t3Home = join(h, ".t3");
+    const cfg = t3AgyPath(t3Home, "hash-owned-by-b");
+    putT3(t3Home, cfg, "");
+
+    // Bus home B installs its oa_bus + open-artifacts entries
+    await installAdapters({ ...t3Deps, busHome: busHomeB, hub: HUB });
+    const installedByB = read(cfg);
+    expect(JSON.parse(installedByB).mcpServers.oa_bus.env.OA_BUS_HOME).toBe(
+      busHomeB,
+    );
+    expect(
+      JSON.parse(installedByB).mcpServers["open-artifacts"].env.OA_BUS_HOME,
+    ).toBe(busHomeB);
+
+    // Bus home A uninstalls — MUST preserve B's oa_bus and open-artifacts entries untouched!
+    const uninstA = await uninstallAdapters({ ...t3Deps, busHome: busHomeA });
+    expect(uninstA.removed).not.toContain("antigravity");
+    expect(read(cfg)).toBe(installedByB);
+
+    // Bus home B uninstalls — removes its own entries cleanly
+    const uninstB = await uninstallAdapters({ ...t3Deps, busHome: busHomeB });
+    expect(uninstB.removed).toContain("antigravity");
+    expect(JSON.parse(read(cfg))).toEqual({});
+  });
+
+  it("treats non-empty whitespace-only T3 mcp_config.json as malformed without overwriting", async () => {
+    const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
+    const busHome = join(h, ".oa-bus");
+    writeMachine(busHome);
+
+    const t3Home = join(h, ".t3");
+    const wsCfg = t3AgyPath(t3Home, "hash-whitespace");
+    const whitespaceContent = "   \n\t  \n";
+    putT3(t3Home, wsCfg, whitespaceContent);
+
+    const r = await installAdapters({ ...t3Deps, busHome, hub: HUB });
+    expect(r.skipped.map((s) => s.harness)).toContain("antigravity");
+    // Whitespace-only file MUST NOT be overwritten
+    expect(read(wsCfg)).toBe(whitespaceContent);
+    expect(
+      inspectT3AgyConfigs({ home: h, busHome, busBin: bin, which: deps.which })
+        .problems,
+    ).toContainEqual({ file: wsCfg, problem: "malformed" });
+  });
+
+  it("isolates corrupt provider errors so healthy sibling providers still install and uninstall", async () => {
+    const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
+    const busHome = join(h, ".oa-bus");
+    writeMachine(busHome);
+
+    const t3Home = join(h, ".t3");
+    // Sort order puts hash-1-corrupt BEFORE hash-2-healthy
+    const corruptCfg = t3AgyPath(t3Home, "hash-1-corrupt");
+    const healthyCfg = t3AgyPath(t3Home, "hash-2-healthy");
+    const corruptBody = "{ not valid json";
+    putT3(t3Home, corruptCfg, corruptBody);
+    putT3(t3Home, healthyCfg, "");
+
+    // Install: corrupt provider 1 fails cleanly in notes, healthy provider 2 IS wired!
+    const inst = await installAdapters({ ...t3Deps, busHome, hub: HUB });
+    expect(inst.installed).toContain("antigravity");
+    expect(read(corruptCfg)).toBe(corruptBody);
+    expect(inst.notes.join("\n")).toContain(corruptCfg);
+    const healthyAfterInstall = JSON.parse(read(healthyCfg));
+    expect(healthyAfterInstall.mcpServers.oa_bus).toEqual(
+      oursFor(bin, busHome),
+    );
+    expect(healthyAfterInstall.mcpServers["open-artifacts"]).toEqual({
+      command: bin[0],
+      args: [bin[1], "mcp-artifacts", "--instance", HUB],
     });
+
+    // Uninstall: corrupt provider 1 fails cleanly in notes, healthy provider 2 IS uninstalled!
+    const uninst = await uninstallAdapters({ ...t3Deps, busHome });
+    expect(uninst.removed).toContain("antigravity");
+    expect(read(corruptCfg)).toBe(corruptBody);
+    expect(uninst.notes.join("\n")).toContain(corruptCfg);
+    expect(JSON.parse(read(healthyCfg))).toEqual({});
+  });
+
+  it("doctor flags missing config/mcp_config.json, disabled oa_bus, missing executables, and missing entries", async () => {
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-bin-"));
+    const bin = realBin(tmpBinBase);
+    const makeWithRealBin = (over: Partial<Ctx> = {}) =>
+      make(false, {
+        which: (c) => c === "agy" || c === "t3",
+        service: {
+          kind: "launchd" as const,
+          ensure: vi.fn(async () => ({})),
+          remove: vi.fn(async () => ({ unit: "launchd" as const })),
+          cli: () => bin,
+          argv: () => bin,
+        },
+        ...over,
+      });
+
+    const ctx = makeWithRealBin();
     const t3Home = join(ctx.userHome, ".t3");
     const t3Cfg = t3AgyPath(t3Home, "hash-doc-1");
-    // Valid T3 token exists, and standalone Antigravity is wired via install FIRST
     writeT3CodeToken(ctx.home, {
       token: "t3_doc_valid_token",
       t3Home,
@@ -513,60 +781,168 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     });
     expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
 
-    // Now T3 Code creates a fresh 0-byte isolated Antigravity mcp_config.json
-    put(t3Cfg, "");
-
-    // 1. Both oa_bus and mcp-artifacts missing -> doctor MUST NOT report Antigravity or T3 Code wired
-    const docMissing = make(false, {
+    // Case (a): Discovered T3 Antigravity provider directory missing config/mcp_config.json
+    const missingCfgProviderDir = join(
+      t3Home,
+      "userdata",
+      "providers",
+      "antigravity",
+      "hash-missing-cfg",
+    );
+    mkdirTrusted(t3Home, join(missingCfgProviderDir, "config"));
+    expect(discoverT3AgyProviders(ctx.userHome)).toContainEqual({
+      providerDir: missingCfgProviderDir,
+      configDir: join(missingCfgProviderDir, "config"),
+      mcpFile: join(missingCfgProviderDir, "config", "mcp_config.json"),
+      status: "missing-config",
+    });
+    const docMissingCfg = makeWithRealBin({
       home: ctx.home,
       userHome: ctx.userHome,
-      which: (c) => c === "agy" || c === "t3",
     });
-    const code1 = await doctor(docMissing);
+    expect(await doctor(docMissingCfg)).toBe(1);
+    const outMissingCfg = docMissingCfg.all().join("\n");
+    expect(outMissingCfg).not.toContain("Antigravity wired");
+    expect(outMissingCfg).not.toContain("T3 Code wired");
+    expect(outMissingCfg).toContain("is missing");
+    expect(outMissingCfg).toContain("mcp_config.json");
+
+    // Wire hash-missing-cfg by creating 0-byte file, plus hash-doc-1
+    putT3(t3Home, join(missingCfgProviderDir, "config", "mcp_config.json"), "");
+    putT3(t3Home, t3Cfg, "");
+
+    // 1. Both oa_bus and mcp-artifacts missing -> doctor MUST NOT report wired
+    const docMissing = makeWithRealBin({
+      home: ctx.home,
+      userHome: ctx.userHome,
+    });
+    expect(await doctor(docMissing)).toBe(1);
     const out1 = docMissing.all().join("\n");
-    expect(code1).toBe(1);
     expect(out1).not.toContain("Antigravity wired");
     expect(out1).not.toContain("T3 Code wired");
     expect(out1).toContain("Antigravity is not wired");
     expect(out1).toContain("T3 Code is not wired");
 
-    // 2. Only oa_bus present, mcp-artifacts missing -> STILL must not report wired
-    put(
-      t3Cfg,
-      JSON.stringify({ mcpServers: { oa_bus: ours(ctx.home) } }, null, 2) +
-        "\n",
-    );
-    const docNoProxy = make(false, {
-      home: ctx.home,
-      userHome: ctx.userHome,
-      which: (c) => c === "agy" || c === "t3",
-    });
-    const code2 = await doctor(docNoProxy);
-    const out2 = docNoProxy.all().join("\n");
-    expect(code2).toBe(1);
-    expect(out2).not.toContain("Antigravity wired");
-    expect(out2).not.toContain("T3 Code wired");
-    expect(out2).toContain("missing the machine MCP proxy entry");
-
-    // 3. Re-running install wires the T3 Antigravity config -> doctor now reports both wired
+    // 2. Re-run install to wire both provider configs cleanly -> doctor reports wired
     expect(
       await install(
         { label: LABEL, hub: HUB },
-        make(false, {
-          home: ctx.home,
-          userHome: ctx.userHome,
-          which: (c) => c === "agy" || c === "t3",
-        }),
+        makeWithRealBin({ home: ctx.home, userHome: ctx.userHome }),
       ),
     ).toBe(0);
-    const docOk = make(false, {
+    const docOk = makeWithRealBin({
       home: ctx.home,
       userHome: ctx.userHome,
-      which: (c) => c === "agy" || c === "t3",
     });
     await doctor(docOk);
-    const out3 = docOk.all().join("\n");
-    expect(out3).toContain("[[success]]✓[[/success]]  Antigravity wired");
-    expect(out3).toContain("[[success]]✓[[/success]]  T3 Code wired");
+    const outOk = docOk.all().join("\n");
+    expect(outOk).toContain("[[success]]✓[[/success]]  Antigravity wired");
+    expect(outOk).toContain("[[success]]✓[[/success]]  T3 Code wired");
+
+    // Case (b): oa_bus entry in provider mcp_config.json has disabled: true -> MUST NOT report configured!
+    const wiredDoc = JSON.parse(read(t3Cfg)) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    putT3(
+      t3Home,
+      t3Cfg,
+      JSON.stringify(
+        {
+          mcpServers: {
+            ...wiredDoc.mcpServers,
+            oa_bus: { ...wiredDoc.mcpServers.oa_bus, disabled: true },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    expect(
+      checkAdapters({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: {},
+        busBin: bin,
+        which: ctx.which,
+      }).antigravity,
+    ).toBe("missing");
+    const docDisabled = makeWithRealBin({
+      home: ctx.home,
+      userHome: ctx.userHome,
+    });
+    expect(await doctor(docDisabled)).toBe(1);
+    const outDisabled = docDisabled.all().join("\n");
+    expect(outDisabled).not.toContain("Antigravity wired");
+    expect(outDisabled).not.toContain("T3 Code wired");
+    expect(outDisabled).toContain("has oa_bus disabled");
+
+    // Case (c): wired proxy command points to a nonexistent executable -> MUST NOT report wired!
+    putT3(
+      t3Home,
+      t3Cfg,
+      JSON.stringify(
+        {
+          mcpServers: {
+            oa_bus: wiredDoc.mcpServers.oa_bus,
+            "open-artifacts": {
+              command: "/nonexistent/oa-bus-gone",
+              args: ["mcp-artifacts", "--instance", HUB],
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    const docBadProxyBin = makeWithRealBin({
+      home: ctx.home,
+      userHome: ctx.userHome,
+    });
+    expect(await doctor(docBadProxyBin)).toBe(1);
+    const outBadProxyBin = docBadProxyBin.all().join("\n");
+    expect(outBadProxyBin).not.toContain("Antigravity wired");
+    expect(outBadProxyBin).not.toContain("T3 Code wired");
+    expect(outBadProxyBin).toContain("/nonexistent/oa-bus-gone");
+    expect(outBadProxyBin).toContain("which is missing");
+
+    // Case (c2): wired oa_bus server command points to a nonexistent executable
+    putT3(
+      t3Home,
+      t3Cfg,
+      JSON.stringify(
+        {
+          mcpServers: {
+            oa_bus: {
+              command: "/nonexistent/node-gone",
+              args: ["/nonexistent/oa-bus.js", "mcp", "antigravity"],
+              env: { OA_BUS_HOME: ctx.home },
+            },
+            "open-artifacts": wiredDoc.mcpServers["open-artifacts"],
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    expect(
+      inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        which: ctx.which,
+      }).problems,
+    ).toContainEqual({
+      file: t3Cfg,
+      problem: "missing-executable",
+      name: "oa_bus",
+      missing: "/nonexistent/node-gone",
+    });
+    const docBadServerBin = makeWithRealBin({
+      home: ctx.home,
+      userHome: ctx.userHome,
+    });
+    expect(await doctor(docBadServerBin)).toBe(1);
+    const outBadServerBin = docBadServerBin.all().join("\n");
+    expect(outBadServerBin).not.toContain("Antigravity wired");
+    expect(outBadServerBin).not.toContain("T3 Code wired");
   });
 });

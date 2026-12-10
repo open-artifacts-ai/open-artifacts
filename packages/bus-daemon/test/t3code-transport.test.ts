@@ -783,55 +783,68 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     const buildProcargs2 = (opts: {
       argc?: number;
       execPath?: string;
-      execPadNuls?: number;
+      ptrSize?: number;
+      padBytes?: Buffer;
       argv?: string[];
-      envPadNuls?: number;
       envp?: string[];
+      apple?: string[];
       trailingNuls?: number;
       endian?: "LE" | "BE";
     }): Buffer => {
       const endian = opts.endian ?? "LE";
+      const ptrSize = opts.ptrSize ?? 8;
+      const execPath = opts.execPath ?? "/usr/local/bin/node";
       const argvList = opts.argv ?? ["/usr/local/bin/node", "index.js"];
       const argc = opts.argc ?? argvList.length;
       const head = Buffer.alloc(4);
       if (endian === "BE") head.writeInt32BE(argc, 0);
       else head.writeInt32LE(argc, 0);
-      const parts: Buffer[] = [
-        head,
-        Buffer.from(`${opts.execPath ?? "/usr/local/bin/node"}\0`, "utf8"),
-        Buffer.alloc(opts.execPadNuls ?? 3),
-      ];
+      const execBuf = Buffer.from(`${execPath}\0`, "utf8");
+      const alignedLen = Math.ceil(execBuf.length / ptrSize) * ptrSize;
+      const padBuf = opts.padBytes ?? Buffer.alloc(alignedLen - execBuf.length);
+      const parts: Buffer[] = [head, execBuf, padBuf];
       for (const a of argvList) {
         parts.push(Buffer.from(`${a}\0`, "utf8"));
       }
-      if (opts.envPadNuls) parts.push(Buffer.alloc(opts.envPadNuls));
       for (const e of opts.envp ?? []) {
         parts.push(Buffer.from(`${e}\0`, "utf8"));
+      }
+      if (opts.apple && opts.apple.length > 0) {
+        // Exact XNU end-of-envp NUL separator before trailing apple[] strings.
+        parts.push(Buffer.from([0]));
+        for (const a of opts.apple) {
+          parts.push(Buffer.from(`${a}\0`, "utf8"));
+        }
       }
       if (opts.trailingNuls) parts.push(Buffer.alloc(opts.trailingNuls));
       return Buffer.concat(parts);
     };
 
-    // Exact macOS T3 Code failure case from #2688:
+    // Exact macOS T3 Code failure case from #2688 (62-byte exec_path -> 1 pad NUL):
     // T3_ACP_MCP_AUTHORIZATION=Bearer <tok> and /Applications/T3 Code (Beta).app/...
     // immediately before T3CODE_THREAD_ID must parse cleanly.
+    const realExecPath =
+      "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)";
+    expect(Buffer.byteLength(realExecPath, "utf8")).toBe(62);
     const realMacBuf = buildProcargs2({
-      execPath:
-        "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
-      execPadNuls: 5,
+      execPath: realExecPath,
       argv: [
-        "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+        realExecPath,
         "--workspace",
         "/Users/leo/My Repo/with spaces",
         "T3CODE_THREAD_ID=thr-argv-decoy",
       ],
-      envPadNuls: 2,
       envp: [
         "HOME=/Users/leo",
         "T3_ACP_MCP_AUTHORIZATION=Bearer tok_secret_12345",
         "T3_APP_PATH=/Applications/T3 Code (Beta).app/Contents/Resources/app",
         "T3CODE_THREAD_ID=thr-mac-real-2688",
         "SHELL=/bin/zsh",
+      ],
+      apple: [
+        `executable_path=${realExecPath}`,
+        "th_port=1234",
+        "security_config=0",
       ],
       trailingNuls: 4,
     });
@@ -842,6 +855,96 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       T3CODE_THREAD_ID: "thr-mac-real-2688",
       SHELL: "/bin/zsh",
     });
+
+    // Exact alignment boundary checks: exec_path lengths 7 (0 pad), 8 (7 pad), and 62 (1 pad)
+    for (const [execPath, expectedExtraPad] of [
+      ["/bin/sh", 0], // len 7 -> +NUL = 8 -> alignedStart = 12 (0 extra pad bytes)
+      ["/bin/zsh", 7], // len 8 -> +NUL = 9 -> alignedStart = 20 (7 extra pad bytes)
+      [realExecPath, 1], // len 62 -> +NUL = 63 -> alignedStart = 68 (1 extra pad byte)
+    ] as const) {
+      const execLen = Buffer.byteLength(execPath, "utf8");
+      const aligned = 4 + Math.ceil((execLen + 1) / 8) * 8;
+      expect(aligned - (4 + execLen + 1)).toBe(expectedExtraPad);
+      const buf = buildProcargs2({
+        execPath,
+        argv: [execPath, "--flag"],
+        envp: ["T3CODE_THREAD_ID=thr-align-ok"],
+      });
+      expect(parseDarwinProcargs2(buf, "LE")).toEqual({
+        T3CODE_THREAD_ID: "thr-align-ok",
+      });
+    }
+
+    // Empty argv[0] right at alignedStart followed by duplicate T3CODE_THREAD_ID MUST fail closed (null)!
+    // A naive parser that skips all NULs past alignedStart would consume empty argv[0] as alignment
+    // padding, treat the first T3CODE_THREAD_ID as an argv element, and accept the second one.
+    const emptyArgv0Dup = buildProcargs2({
+      execPath: "/bin/sh", // len 7 -> 0 extra pad bytes; empty argv[0] is at alignedStart
+      argv: ["", "script.js"],
+      envp: [
+        "T3CODE_THREAD_ID=thr-first",
+        "HOME=/Users/leo",
+        "T3CODE_THREAD_ID=thr-second",
+      ],
+    });
+    expect(parseDarwinProcargs2(emptyArgv0Dup, "LE")).toBeNull();
+
+    // Empty argv[0] with valid single T3CODE_THREAD_ID parses accurately
+    const emptyArgv0Valid = buildProcargs2({
+      execPath: "/bin/zsh", // len 8 -> 7 extra pad bytes; empty argv[0] is immediately after
+      argv: ["", "script.js"],
+      envp: ["T3CODE_THREAD_ID=thr-empty-argv0"],
+    });
+    expect(parseDarwinProcargs2(emptyArgv0Valid, "LE")).toEqual({
+      T3CODE_THREAD_ID: "thr-empty-argv0",
+    });
+
+    // Trailing XNU apple[] strings after the NUL end-of-envp separator MUST be ignored,
+    // even if they contain T3CODE_THREAD_ID=fake!
+    const appleSmuggleNoReal = buildProcargs2({
+      argv: ["/bin/node", "mcp"],
+      envp: ["HOME=/Users/leo", "SHELL=/bin/zsh"],
+      apple: [
+        "executable_path=/bin/node",
+        "T3CODE_THREAD_ID=fake",
+        "th_port=42",
+        "security_config=1",
+      ],
+    });
+    expect(parseDarwinProcargs2(appleSmuggleNoReal, "LE")).toEqual({
+      HOME: "/Users/leo",
+      SHELL: "/bin/zsh",
+    });
+    const appleSmuggleWithReal = buildProcargs2({
+      argv: ["/bin/node", "mcp"],
+      envp: ["HOME=/Users/leo", "T3CODE_THREAD_ID=thr-real"],
+      apple: ["executable_path=/bin/node", "T3CODE_THREAD_ID=fake"],
+    });
+    expect(parseDarwinProcargs2(appleSmuggleWithReal, "LE")).toEqual({
+      HOME: "/Users/leo",
+      T3CODE_THREAD_ID: "thr-real",
+    });
+
+    // Non-zero padding byte in [execEnd, alignedStart) -> fail closed (null)
+    const badPadBuf = buildProcargs2({
+      execPath: "/bin/zsh", // len 8 -> needs 7 zero pad bytes
+      padBytes: Buffer.from([0, 0, 0x41, 0, 0, 0, 0]),
+      argv: ["/bin/zsh"],
+      envp: ["T3CODE_THREAD_ID=thr-bad-pad"],
+    });
+    expect(parseDarwinProcargs2(badPadBuf, "LE")).toBeNull();
+
+    // Non-"=" garbage or empty key in envp before terminating NUL -> fail closed (null)
+    const garbageEnvBuf = buildProcargs2({
+      argv: ["/bin/node"],
+      envp: ["GARBAGE_NO_EQUALS", "T3CODE_THREAD_ID=thr-1"],
+    });
+    expect(parseDarwinProcargs2(garbageEnvBuf, "LE")).toBeNull();
+    const emptyKeyEnvBuf = buildProcargs2({
+      argv: ["/bin/node"],
+      envp: ["=emptykey", "T3CODE_THREAD_ID=thr-1"],
+    });
+    expect(parseDarwinProcargs2(emptyKeyEnvBuf, "LE")).toBeNull();
 
     // Big-endian endian parameter support
     const beBuf = buildProcargs2({
@@ -941,7 +1044,8 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     ]);
     expect(parseDarwinProcargs2(truncEnv, "LE")).toBeNull();
 
-    // darwinProcEnv runner integration: verifies exact JXA args, base64 12-byte MIB,
+    // darwinProcEnv runner integration: verifies exact JXA ABI (unsigned long * oldlenp),
+    // exact needed sizing (no +4096 padding, capped at 2 MiB), base64 12-byte MIB,
     // no pid interpolation in script, and fail-closed on errors/garbage
     const capturedCalls: string[][] = [];
     const parsedFromOsascript = darwinProcEnv(5555, (args) => {
@@ -956,7 +1060,12 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(callArgs[2]).toBe("-e");
     expect(callArgs[3]).not.toContain("5555");
     expect(callArgs[3]).toContain('ObjC["import"]("Foundation")');
-    expect(callArgs[3]).toContain('ObjC.bindFunction("sysctl"');
+    expect(callArgs[3]).toContain(
+      'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "unsigned long *", "void *", "unsigned long"]])',
+    );
+    expect(callArgs[3]).not.toContain("+ 4096");
+    expect(callArgs[3]).toContain("needed > cap");
+    expect(callArgs[3]).toContain("actual > needed");
     expect(callArgs[4]).toBe("--");
     const mibDecoded = Buffer.from(callArgs[5]!, "base64");
     expect(mibDecoded.length).toBe(12);

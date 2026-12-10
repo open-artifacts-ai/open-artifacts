@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -14,7 +16,10 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
+import {
+  enrolledProxyTargets,
+  resolveT3CodeHome,
+} from "@oa/bus-adapter-claude-code";
 import { HERMES_PLUGIN } from "@oa/bus-adapter-hermes";
 import {
   type Doc,
@@ -71,6 +76,7 @@ import {
   agyPluginState,
   agyWatchCommand,
   discoverT3AgyMcpConfigs,
+  discoverT3AgyProviders,
   installAgyPlugin,
   readRegularNoFollow,
   uninstallAgyPlugin,
@@ -328,10 +334,10 @@ export const hasStandaloneAgy = (deps: Pick<AdapterDeps, "home" | "which">) =>
   present(join(deps.home, ".gemini", "antigravity-cli")) ||
   present(join(deps.home, ".gemini", "antigravity"));
 
-/** agy is on PATH, its folders are under ~/.gemini, or T3 Code has an isolated Antigravity provider config. */
+/** agy is on PATH, its folders are under ~/.gemini, or T3 Code has an isolated Antigravity provider directory. */
 export const hasAgy = (deps: Pick<AdapterDeps, "home" | "which" | "env">) =>
   hasStandaloneAgy(deps) ||
-  discoverT3AgyMcpConfigs(deps.home, deps.env).length > 0;
+  discoverT3AgyProviders(deps.home, deps.env).length > 0;
 
 /** The stdio entry agy runs: oa-bus's own MCP server for Antigravity. */
 export const agyServer = (busBin: string[]) => ({
@@ -672,24 +678,40 @@ function saveAgy(
   return true;
 }
 
-/** Reads an isolated T3 Code Antigravity mcp_config.json without following symlinks. */
-function readT3Agy(path: string): string {
-  const text = readRegularNoFollow(path);
-  parseAgyMcp(text, path);
+/**
+ * Strict parser for T3 Code isolated Antigravity `mcp_config.json`:
+ * initializes ONLY a strictly 0-byte (`text.length === 0`) file as `{}`.
+ * A non-empty whitespace-only file is treated as malformed JSON and fails
+ * closed without overwriting.
+ */
+function parseT3AgyMcp(text: string, where: string): Doc {
+  if (text.length === 0) return {};
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  if (body.trim() === "") {
+    throw new Error(`${where} is not a JSON object; left it untouched`);
+  }
+  return parseAgyMcp(text, where);
+}
+
+/** Reads an isolated T3 Code Antigravity mcp_config.json with full trust-chain and no-symlink/no-FIFO checks. */
+function readT3Agy(path: string, t3Home: string): string {
+  const text = readRegularNoFollow(path, { rootDir: t3Home });
+  parseT3AgyMcp(text, path);
   return text;
 }
 
-/** Atomically saves an isolated T3 Code Antigravity mcp_config.json without following symlinks. */
+/** Atomically saves an isolated T3 Code Antigravity mcp_config.json with full trust-chain and no-symlink checks. */
 function saveT3Agy(
   path: string,
   before: string,
   next: string,
   ok: (doc: Doc) => boolean,
+  t3Home: string,
 ): boolean {
   if (next === before) return false;
-  if (!ok(parseAgyMcp(next, path)))
+  if (!ok(parseT3AgyMcp(next, path)))
     throw new Error(`editing ${path} went wrong; left it untouched`);
-  writeRegularNoFollow(path, next);
+  writeRegularNoFollow(path, next, { rootDir: t3Home });
   return true;
 }
 
@@ -715,7 +737,9 @@ function agyEntryIs(
   return (
     typeof e.command === "string" &&
     Array.isArray(args) &&
-    isDeepStrictEqual(args.slice(-2), ["mcp", "antigravity"])
+    isDeepStrictEqual(args.slice(-2), ["mcp", "antigravity"]) &&
+    e.url === undefined &&
+    e.serverUrl === undefined
   );
 }
 
@@ -854,23 +878,37 @@ export const agyEntryIo = (
   };
 };
 
-/** #2688: AgyEntryIo for an isolated T3 Code Antigravity provider mcp_config.json (strict no-symlink writes). */
+/** #2688: AgyEntryIo for an isolated T3 Code Antigravity provider mcp_config.json (strict trust-chain & no-symlink/no-FIFO I/O). */
 export const t3AgyEntryIo = (
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "busBin" | "hub">,
   file: string,
 ): AgyEntryIo => {
   const p = paths(deps as AdapterDeps);
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
   const origin = signedOrigin(deps);
-  const moved = join(p.busDir, "t3-agy-pages-entries", `${digest(file)}.json`);
+  const movedDir = join(p.busDir, "t3-agy-pages-entries");
+  const moved = join(movedDir, `${digest(file)}.json`);
   return {
     machine: origin ? { origin, busBin: deps.busBin } : undefined,
     file,
     moved,
+    read: () => readT3Agy(file, t3Home),
     write: (text) => {
-      parseAgyMcp(text, file);
-      writeRegularNoFollow(file, text);
+      parseT3AgyMcp(text, file);
+      writeRegularNoFollow(file, text, { rootDir: t3Home });
     },
-    writeMoved: (data) => writeAtomic(moved, data, 0o600),
+    writeMoved: (data) => {
+      mkdirSync(movedDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        try {
+          const st = lstatSync(movedDir);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            chmodSync(movedDir, 0o700);
+          }
+        } catch {}
+      }
+      writeRegularNoFollow(moved, data);
+    },
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
@@ -1541,24 +1579,45 @@ const install: Record<Harness, Step> = {
         );
         agyPagesStep(deps, notes);
       }
+      const t3Home = resolveT3CodeHome(deps.env, deps.home);
+      let t3Succeeded = false;
+      const t3Errors: string[] = [];
       for (const file of t3Configs) {
-        const text = readT3Agy(file);
-        const next = upsertAgyMcp(text, NAME, server, home);
-        const record = readRecord(p.record);
-        const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
-        if (made.length > 0 && record[file] === undefined)
-          writeRecord(p.record, record, { ...record, [file]: made });
-        saveT3Agy(file, text, next, (d) => agyEntryIs(d, server, home));
         try {
-          notes.push(
-            ...installAgyEntries(t3AgyEntryIo(deps, file), agyTargets(deps))
-              .notes,
+          const text = readT3Agy(file, t3Home);
+          const next = upsertAgyMcp(text, NAME, server, home);
+          const record = readRecord(p.record);
+          const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
+          if (made.length > 0 && record[file] === undefined)
+            writeRecord(p.record, record, { ...record, [file]: made });
+          saveT3Agy(
+            file,
+            text,
+            next,
+            (d) => agyEntryIs(d, server, home),
+            t3Home,
           );
+          t3Succeeded = true;
+          try {
+            notes.push(
+              ...installAgyEntries(t3AgyEntryIo(deps, file), agyTargets(deps))
+                .notes,
+            );
+          } catch (e) {
+            notes.push(
+              `could not set up the Open Artifacts entry in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
         } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          t3Errors.push(msg);
           notes.push(
-            `could not set up the Open Artifacts entry in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            `could not configure T3 Code Antigravity config ${file}: ${msg}`,
           );
         }
+      }
+      if (!standalone && !t3Succeeded && t3Errors.length > 0) {
+        throw new Error(t3Errors[0]);
       }
       return "done" as const;
     });
@@ -1812,42 +1871,73 @@ const uninstall: Record<Harness, Step> = {
           writeRecord(p.record, record, left);
         }
       }
+      const t3Home = resolveT3CodeHome(deps.env, deps.home);
+      const hookHome = agyHookHome(deps);
       let t3Changed = false;
+      const t3Errors: string[] = [];
       for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {
         try {
-          const r = restoreAgyEntries(t3AgyEntryIo(deps, file));
-          if (r.restored.length > 0) t3Changed = true;
-          notes.push(...r.notes);
+          // Validate trust chain and JSON up front so a corrupt file fails once
+          // and never aborts cleanup of healthy sibling providers.
+          readT3Agy(file, t3Home);
+          let restoredProxy = false;
+          try {
+            const r = restoreAgyEntries(t3AgyEntryIo(deps, file));
+            if (r.restored.length > 0) {
+              t3Changed = true;
+              restoredProxy = true;
+            }
+            notes.push(...r.notes);
+          } catch (e) {
+            notes.push(
+              `could not put your Open Artifacts entry back in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+          const before = readT3Agy(file, t3Home);
+          const doc = parseT3AgyMcp(before, file);
+          const record = readRecord(p.record);
+          if (agyEntryIs(doc, undefined, hookHome)) {
+            const next = (record[file] ?? []).reduce(
+              removeAgyIfEmpty,
+              removeAgyMcp(before, NAME),
+            );
+            if (
+              saveT3Agy(
+                file,
+                before,
+                next,
+                (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
+                t3Home,
+              )
+            ) {
+              t3Changed = true;
+            }
+            if (record[file] !== undefined) {
+              const { [file]: _, ...left } = record;
+              writeRecord(p.record, record, left);
+            }
+          } else if (restoredProxy && record[file] !== undefined) {
+            const next = (record[file] ?? []).reduce(removeAgyIfEmpty, before);
+            if (saveT3Agy(file, before, next, () => true, t3Home)) {
+              t3Changed = true;
+            }
+            const { [file]: _, ...left } = record;
+            writeRecord(p.record, record, left);
+          }
         } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          t3Errors.push(msg);
           notes.push(
-            `could not put your Open Artifacts entry back in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            `could not clean up T3 Code Antigravity config ${file}: ${msg}`,
           );
-        }
-        const before = readT3Agy(file);
-        const record = readRecord(p.record);
-        const next = (record[file] ?? []).reduce(
-          removeAgyIfEmpty,
-          removeAgyMcp(before, NAME),
-        );
-        if (
-          saveT3Agy(
-            file,
-            before,
-            next,
-            (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
-          )
-        ) {
-          t3Changed = true;
-        }
-        if (record[file] !== undefined) {
-          const { [file]: _, ...left } = record;
-          writeRecord(p.record, record, left);
         }
       }
       try {
         rmdirSync(join(p.busDir, "t3-agy-pages-entries"));
       } catch {}
-      return saved || put || plugin || t3Changed ? "done" : "none";
+      if (saved || put || plugin || t3Changed) return "done";
+      if (t3Errors.length > 0) throw new Error(t3Errors[0]);
+      return "none";
     });
   },
 
@@ -1958,11 +2048,17 @@ export async function wireAddedProxy(
               );
           }
           for (const file of t3Configs) {
-            const io = t3AgyEntryIo(d, file);
-            if (io.machine)
+            try {
+              const io = t3AgyEntryIo(d, file);
+              if (io.machine)
+                notes.push(
+                  ...installAgyEntries(io, [{ ...target, create: true }]).notes,
+                );
+            } catch (e) {
               notes.push(
-                ...installAgyEntries(io, [{ ...target, create: true }]).notes,
+                `antigravity: could not wire ${target.origin} in ${file}: ${e instanceof Error ? e.message : String(e)}`,
               );
+            }
           }
         });
       } else if (h === "codex") {
@@ -2249,35 +2345,87 @@ export function checkAdapters(
 }
 
 export type T3AgyConfigProblem =
+  | { file: string; problem: "missing-config" }
   | { file: string; problem: "malformed" }
   | { file: string; problem: "disabled" }
   | { file: string; problem: "missing-oa-bus" }
-  | { file: string; problem: "missing-proxy"; origin: string };
+  | { file: string; problem: "missing-proxy"; origin: string }
+  | {
+      file: string;
+      problem: "missing-executable";
+      name: string;
+      missing: string;
+    };
+
+function t3ExecutableExists(
+  part: string,
+  isPrimaryCommand: boolean,
+  which?: (cmd: string) => boolean,
+): boolean {
+  if (isAbsolute(part)) {
+    try {
+      const st = statSync(part);
+      if (!st.isFile()) return false;
+      if (isPrimaryCommand && process.platform !== "win32") {
+        accessSync(part, constants.X_OK);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return which ? which(part) : true;
+}
+
+function t3EntryMissingExecutable(
+  entry: Doc,
+  subcommandIdx: number,
+  which?: (cmd: string) => boolean,
+): string | undefined {
+  if (typeof entry.command !== "string" || !entry.command) return undefined;
+  if (!t3ExecutableExists(entry.command, true, which)) return entry.command;
+  const args = Array.isArray(entry.args) ? (entry.args as unknown[]) : [];
+  for (const part of args.slice(0, subcommandIdx)) {
+    if (typeof part !== "string" || !part || part.startsWith("-")) continue;
+    if (!t3ExecutableExists(part, false, which)) return part;
+  }
+  return undefined;
+}
 
 /**
  * Read-only, for checkAdapters and doctor: inspects all discovered T3 Code
- * isolated Antigravity provider `mcp_config.json` files and reports any
- * malformed JSON, missing `oa_bus`, disabled `oa_bus`, or missing enrolled
- * `mcp-artifacts` proxy entries.
+ * isolated Antigravity provider directories and `mcp_config.json` files and
+ * reports missing `config/mcp_config.json`, malformed JSON (including non-empty
+ * whitespace-only files), missing `oa_bus`, disabled `oa_bus`, missing enrolled
+ * `mcp-artifacts` proxy entries, and commands pointing to nonexistent executables.
  */
 export function inspectT3AgyConfigs(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env"> & {
     busBin?: string[];
+    which?: (cmd: string) => boolean;
   },
 ): { configs: string[]; problems: T3AgyConfigProblem[] } {
-  const configs = discoverT3AgyMcpConfigs(deps.home, deps.env);
-  if (configs.length === 0) return { configs, problems: [] };
+  const providers = discoverT3AgyProviders(deps.home, deps.env);
+  if (providers.length === 0) return { configs: [], problems: [] };
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
   const p = paths(deps as AdapterDeps);
   const targets = enrolledProxyTargets(p.busDir);
   const server = deps.busBin === undefined ? undefined : agyServer(deps.busBin);
   const hookHome = agyHookHome(deps);
   const moved = movedHome(deps);
+  const configs: string[] = [];
   const problems: T3AgyConfigProblem[] = [];
 
-  for (const file of configs) {
+  for (const provider of providers) {
+    if (provider.status === "missing-config") {
+      problems.push({ file: provider.mcpFile, problem: "missing-config" });
+      continue;
+    }
+    const file = provider.mcpFile;
+    configs.push(file);
     let doc: Doc;
     try {
-      doc = parseAgyMcp(readRegularNoFollow(file), file);
+      doc = parseT3AgyMcp(readRegularNoFollow(file, { rootDir: t3Home }), file);
     } catch {
       problems.push({ file, problem: "malformed" });
       continue;
@@ -2302,6 +2450,42 @@ export function inspectT3AgyConfigs(
       problems.push({ file, problem: "missing-oa-bus" });
     } else if (oa?.disabled === true) {
       problems.push({ file, problem: "disabled" });
+    } else if (oa) {
+      const args = Array.isArray(oa.args) ? (oa.args as unknown[]) : [];
+      const mcpIdx = args.lastIndexOf("mcp");
+      const missingBin = t3EntryMissingExecutable(
+        oa,
+        mcpIdx >= 0 ? mcpIdx : 0,
+        deps.which,
+      );
+      if (missingBin !== undefined) {
+        problems.push({
+          file,
+          problem: "missing-executable",
+          name: NAME,
+          missing: missingBin,
+        });
+      }
+    }
+    for (const [name, e] of Object.entries(map)) {
+      if (!isObj(e) || e.disabled === true || typeof e.command !== "string")
+        continue;
+      if (!Array.isArray(e.args)) continue;
+      const args = e.args as unknown[];
+      const proxyIdx = Math.max(
+        args.lastIndexOf("mcp-artifacts"),
+        args.lastIndexOf("mcp-proxy"),
+      );
+      if (proxyIdx < 0) continue;
+      const missingBin = t3EntryMissingExecutable(e, proxyIdx, deps.which);
+      if (missingBin !== undefined) {
+        problems.push({
+          file,
+          problem: "missing-executable",
+          name,
+          missing: missingBin,
+        });
+      }
     }
     for (const t of targets) {
       const hasProxy = Object.values(map).some(
@@ -2322,10 +2506,11 @@ export function inspectT3AgyConfigs(
 function t3AgyConfigsConfigured(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env"> & {
     busBin?: string[];
+    which?: (cmd: string) => boolean;
   },
 ): boolean {
   const { problems } = inspectT3AgyConfigs(deps);
-  return !problems.some((pr) => pr.problem !== "disabled");
+  return problems.length === 0;
 }
 
 /**
