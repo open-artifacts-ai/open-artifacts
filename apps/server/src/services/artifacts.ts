@@ -85,6 +85,7 @@ import {
 } from "../mcp/size-budget.js";
 import {
   authorizePage,
+  clearMemoryAlwaysOnOnRename,
   inTrashedFolder,
   isScopeCap,
   pageVersions,
@@ -1900,7 +1901,8 @@ export async function patch(
     set("allow_anonymous_writes = ?", dataWriters === "viewers" ? 1 : 0);
   }
   if (sets.length) {
-    set("updated_at = ?", Date.now());
+    const patchNow = Date.now();
+    set("updated_at = ?", patchNow);
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
     const ownerOnly =
@@ -1920,7 +1922,13 @@ export async function patch(
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
-      batch.push(syncTitleStmt(env, id), ...scopeCapStatements(env.DB, id));
+      batch.push(
+        syncTitleStmt(env, id),
+        ...scopeCapStatements(env.DB, id),
+        ...(access.sealed && p.title !== undefined && p.title !== a.title
+          ? clearMemoryAlwaysOnOnRename(env.DB, id, p.title, patchNow)
+          : []),
+      );
     let res: D1Result | undefined;
     try {
       res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
@@ -2078,7 +2086,20 @@ export async function softDelete(
   ctx?: Ctx,
   opts: {
     expectedVersion?: number;
+    expectedTitle?: string;
+    expectedDescription?: string | null;
     reason?: string;
+    /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
+    /** #1218: extra atomic SQL guard embedded in the delete UPDATE WHERE clause. */
+    whereGuard?: {
+      sql: string;
+      params: unknown[];
+    };
     /**
      * #1218: statements added to the delete's batch, built from this call's
      * stamp. Each must test that the row holds `deleted_at = stamp`, so a
@@ -2087,7 +2108,12 @@ export async function softDelete(
     extraStatements?: (stamp: number) => D1PreparedStatement[];
   } = {},
 ): Promise<void> {
-  const { expectedVersion: ev, reason } = opts;
+  const {
+    expectedVersion: ev,
+    expectedTitle,
+    expectedDescription,
+    reason,
+  } = opts;
   if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
     throw bad("expectedVersion is a positive whole number.", "expectedVersion");
   if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
@@ -2097,6 +2123,8 @@ export async function softDelete(
     );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
   const cas = ev !== undefined;
+  const hasExpectedTitle = expectedTitle !== undefined;
+  const hasExpectedDescription = expectedDescription !== undefined;
   const now = Date.now();
   // The authority the check above relied on: who owns it and which space it
   // is in. A transfer or move changes these without bumping current_version,
@@ -2117,20 +2145,41 @@ export async function softDelete(
     a.spaceId && a.spaceId !== user.id
       ? roleRankQuery(env, callerOf(user), a.spaceId)
       : null;
+  const wg = opts.writeGuard;
+  const extraWhere = opts.whereGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
-  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)`;
-  const canArgs = [...(role ? role.params : []), user.id, user.role];
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
+    wg ? ` and (${wg.sql})` : ""
+  }`;
+  const canArgs = [
+    ...(role ? role.params : []),
+    user.id,
+    user.role,
+    ...(wg ? wg.params : []),
+  ];
   // After the UPDATE, only for the row this call just trashed: deleted_at is
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
+  if (wg?.beforeCommit) await wg.beforeCommit();
   const res = await env.DB.batch([
     env.DB.prepare(
       `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
-      }`,
-    ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
+      }${hasExpectedTitle ? " and title = ?" : ""}${
+        hasExpectedDescription ? " and description is ?" : ""
+      }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
+    ).bind(
+      now,
+      id,
+      ...heldArgs,
+      ...canArgs,
+      ...(cas ? [ev] : []),
+      ...(hasExpectedTitle ? [expectedTitle] : []),
+      ...(hasExpectedDescription ? [expectedDescription] : []),
+      ...(extraWhere ? extraWhere.params : []),
+    ),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
     audit(
@@ -2155,6 +2204,17 @@ export async function softDelete(
     ...(opts.extraStatements?.(now) ?? []),
   ]);
   if (!res[0]?.meta.changes) {
+    if (wg) {
+      const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
+        .bind(...wg.params)
+        .first<{ ok: number }>();
+      if (!okGuard) {
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
+      }
+    }
     // Nothing changed. Read it back with the same authority pin so a caller
     // who lost authority learns nothing (no currentVersion).
     const row = await env.DB.prepare(
@@ -2162,7 +2222,8 @@ export async function softDelete(
     )
       .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
-    if (cas) throw row ? versionConflict(row.v) : notFound();
+    if (cas || hasExpectedTitle || hasExpectedDescription || extraWhere)
+      throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
     // we no longer hold is not_found.
     const live = await env.DB.prepare(

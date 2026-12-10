@@ -146,6 +146,7 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  askExistsInStore,
   type InboxSnoozeAskNoticeTarget,
   isAskUnanswered,
   loadAuditAskThreads,
@@ -260,21 +261,45 @@ export {
 } from "./folder-suggest.js";
 export {
   CLOSE_MATCHES,
+  clearMemoryAlwaysOnOnRename,
+  clearMemoryAlwaysOnStmts,
   ensureMemoryRoot,
   ensureProjectFolder,
   forgetMemory,
   formatMemoryReaches,
+  type LoadedAlwaysOnItem,
+  loadAlwaysOnForInstructions,
   loadMemory,
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
   memoryConsentSummary,
   memoryFolderMeta,
+  parseStoredSources,
   projectFolder,
   projectFolderNames,
   SAVE_MESSAGE,
+  type SaveMemoryCoreResult,
   saveMemory,
+  saveMemoryCore,
+  touchMemoryUsage,
+  versionWrittenGuard,
 } from "./memory.js";
+export {
+  confirmMemoryAlwaysOnProposal,
+  deletePendingMemoryAlwaysOnProposal,
+  discardMemoryAlwaysOnProposal,
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
+  type MemoryAlwaysOnProposalRow,
+  readMemoryAlwaysOnDiscardState,
+  recordMemoryAlwaysOnProposal,
+  rejectMemoryAlwaysOnProposal,
+} from "./memory-always-on.js";
+export { memoryRead, memorySearch } from "./memory-l2.js";
 export {
   isScopeCap,
   scopeCapStatements,

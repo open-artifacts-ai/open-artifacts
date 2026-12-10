@@ -988,6 +988,15 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   github_list_releases: { org: "github.read" },
   github_get_file: { org: "github.read" },
   github_get_diff: { org: "github.read" },
+  // #1218: workspace L2 memory retrieval on main /mcp (gated behind memory.enabled).
+  memory_search: {
+    user: "caller's own sealed memory and readable L2 records (#1218)",
+    runtimeFlag: "memory.enabled",
+  },
+  memory_read: {
+    user: "caller's own sealed memory and readable L2 records (#1218)",
+    runtimeFlag: "memory.enabled",
+  },
   // #3998: live telemetry stream health for the caller's own named stream.
   stream_health: {
     user: "stream health for the caller's own named stream (#3998)",

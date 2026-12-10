@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+  type CommentList,
   type FolderDetail,
   MCP_PATH,
   MEMORY_MCP_PATH,
@@ -16,7 +17,14 @@ import {
 } from "../src/mcp/client-marks.js";
 import { MEMORY_CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
 import { stripTemplateComment } from "../src/mcp/template.js";
-import { formatMemoryReaches, saveMemory } from "../src/services/memory.js";
+import {
+  formatMemoryReaches,
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
+  memoryConsentSummary,
+  saveMemory,
+} from "../src/services/memory.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import {
@@ -668,6 +676,206 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       ((await normalMalformedRes.json()) as { error?: { code?: string } }).error
         ?.code,
     ).toBe("bad_request");
+  });
+
+  it("wires live always_on counts/chars into consent & folder metadata and attaches ask.memoryProposal on saveMemory(alwaysOn: true)", async () => {
+    const m = await login(`m3846-l0wire-${tag}@x.com`);
+    const member = await getUser(env, m.userId);
+    expect(member).toBeTruthy();
+
+    const saved = await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        title: "No em dashes",
+        summary: "Avoid em dashes",
+        body: "Never use em dashes in replies.",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const proposal = saved.alwaysOnProposal;
+    expect(proposal).toBeDefined();
+    const expectedChars = "- No em dashes: Never use em dashes in replies."
+      .length;
+
+    // 1. Saved Ask card carries structured ask.memoryProposal for MemoryAlwaysOnAskCard
+    const commentsRes = await app.fetch(
+      new Request(`http://app.localhost${R.comments(saved.id)}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(commentsRes.status).toBe(200);
+    const comments = (await commentsRes.json()) as CommentList;
+    const thread = comments.threads.find((t) => t.id === proposal?.threadId);
+    const ask = thread?.comments[0]?.ask;
+    expect(ask?.options).toEqual([
+      {
+        id: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
+        label: "Add to Always-on",
+      },
+      {
+        id: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal?.proposalId}`,
+        label: "Save as regular memory",
+      },
+      {
+        id: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal?.proposalId}`,
+        label: "Don't save",
+      },
+    ]);
+    expect(ask?.memoryProposal).toEqual({
+      kind: "always_on_memory",
+      ruleText: "No em dashes: Never use em dashes in replies.",
+      ruleChars: expectedChars,
+      currentAlwaysOnChars: 0,
+      maxAlwaysOnChars: 1500,
+      options: {
+        always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
+        regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal?.proposalId}`,
+        discard: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal?.proposalId}`,
+      },
+    });
+
+    // 2. Before confirmation: alwaysOnCount is 0 and per-item alwaysOn is false
+    expect(await memoryConsentSummary(env, m.userId)).toMatchObject({
+      globalItems: 1,
+      alwaysOnCount: 0,
+      alwaysOnChars: 0,
+    });
+
+    // 3. Owner confirms via interactive browser session
+    const confirmRes = await api(
+      app,
+      R.commentAnswer(
+        saved.id,
+        proposal?.threadId ?? "",
+        proposal?.commentId ?? "",
+      ),
+      m.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
+        },
+      },
+      foldersAndMemoryEnv(),
+    );
+    expect(confirmRes.status).toBe(200);
+
+    // 4. Consent summary, consent HTML, and folder metadata all reflect real always_on counts & chars
+    expect(await memoryConsentSummary(env, m.userId)).toMatchObject({
+      globalItems: 1,
+      alwaysOnCount: 1,
+      alwaysOnChars: expectedChars,
+    });
+
+    const clientId = await register("Claude Code", memEnv());
+    const consentUrl = authorizeUrl(clientId, (await pkce()).challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    const consent = await consentPage(consentUrl, m.cookie, memEnv());
+    expect(consent.r.status).toBe(200);
+    expect(consent.body).toContain(
+      `1 item · 1 always-on (${expectedChars} / 1,500 chars)`,
+    );
+
+    const topRes = await app.fetch(
+      new Request(`http://app.localhost${R.folders}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(topRes.status).toBe(200);
+    const root = (
+      (await topRes.json()) as { items: { id: string; kind: string }[] }
+    ).items.find((f) => f.kind === "sealed");
+    expect(root).toBeTruthy();
+
+    const detailRes = await app.fetch(
+      new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as FolderDetail;
+    expect(detail.memory?.alwaysOnCount).toBe(1);
+    expect(detail.memory?.alwaysOnChars).toBe(expectedChars);
+    expect(detail.memory?.items?.[saved.id]).toMatchObject({
+      alwaysOn: true,
+      chars: expectedChars,
+    });
+
+    // 5. Next always-on proposal sees live currentAlwaysOnChars
+    const second = await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        title: "Use pnpm",
+        summary: "Package manager",
+        body: "Always run pnpm, not npm.",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const secondCommentsRes = await app.fetch(
+      new Request(`http://app.localhost${R.comments(second.id)}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(secondCommentsRes.status).toBe(200);
+    const secondComments = (await secondCommentsRes.json()) as CommentList;
+    const secondAsk = secondComments.threads.find(
+      (t) => t.id === second.alwaysOnProposal?.threadId,
+    )?.comments[0]?.ask;
+    expect(secondAsk?.memoryProposal).toEqual({
+      kind: "always_on_memory",
+      ruleText: "Use pnpm: Always run pnpm, not npm.",
+      ruleChars: "- Use pnpm: Always run pnpm, not npm.".length,
+      currentAlwaysOnChars: expectedChars,
+      maxAlwaysOnChars: 1500,
+      options: {
+        always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        discard: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+      },
+    });
+
+    // 6. Owner clicks "Don't save" on the newly created second draft -> cleanly soft-deletes draft memory!
+    const discardRes = await api(
+      app,
+      R.commentAnswer(
+        second.id,
+        second.alwaysOnProposal?.threadId ?? "",
+        second.alwaysOnProposal?.commentId ?? "",
+      ),
+      m.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        },
+      },
+      foldersAndMemoryEnv(),
+    );
+    expect(discardRes.status).toBe(200);
+    const discardBody = (await discardRes.json()) as {
+      memoryAlwaysOn?: { alwaysOn: boolean; discarded?: boolean };
+    };
+    expect(discardBody.memoryAlwaysOn).toMatchObject({
+      alwaysOn: false,
+      discarded: true,
+    });
+    expect(await memoryConsentSummary(env, m.userId)).toMatchObject({
+      globalItems: 1,
+      alwaysOnCount: 1,
+      alwaysOnChars: expectedChars,
+    });
   });
 });
 

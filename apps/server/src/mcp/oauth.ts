@@ -74,7 +74,8 @@ import {
   MEMORY_CONSENT_TEMPLATE,
 } from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
-import { createMemoryServer } from "./memory-server.js";
+import { oauthTokenIdOf } from "./memory-auth.js";
+import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
   asIssuerRequest,
   authServer,
@@ -105,6 +106,7 @@ import {
   mcpHandler,
   mcpResource,
   mcpUnauthorized,
+  mintMcpCaller,
 } from "./server.js";
 import { fillTemplate } from "./template.js";
 
@@ -186,16 +188,34 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+    // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
+    // before initializing or exposing L0 instructions on /memory/mcp.
+    if (
+      endpoint === MEMORY_MCP_PATH &&
+      !(await isMemoryEnabled(env, ctx, user))
+    ) {
+      return errorJson(404, "not_found", "Not found");
+    }
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
     const capped = link.req;
-    const grantId = grantIdOf(
-      (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
-    );
+    const authInfo = (
+      ctx as ExecutionContext & {
+        auth?: { token?: string; expiresAt?: number };
+      }
+    ).auth;
+    const grantId = grantIdOf(authInfo?.token);
+    const tokenId = authInfo?.token
+      ? await oauthTokenIdOf(authInfo.token)
+      : null;
     const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
       : "never";
+    const forgedOrInvalidProof =
+      endpoint === MEMORY_MCP_PATH &&
+      link.proofAttempted === true &&
+      link.identity === undefined;
     const agent: AgentAttr = {
       name: props?.clientName || "unknown agent",
       version: null,
@@ -203,9 +223,27 @@ async function apiFetch(
       ...(link.late ? { [lateVersion]: link.late } : {}),
       ...(link.identity ? { identity: link.identity } : {}),
       ...(!link.identity && link.why ? { unlinked: link.why } : {}),
-      ...(verdict === "must" ? { mustLink: true } : {}),
+      ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
+    const oauthCred = {
+      kind: "oauth_grant" as const,
+      grantId,
+      tokenId,
+      expiresAt: authInfo?.expiresAt ?? null,
+      issuedAt: props?.issuedAt,
+    };
+    let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
+    if (endpoint === MEMORY_MCP_PATH) {
+      try {
+        alwaysOn = await loadPerUserAlwaysOn(env, capped, user, ctx, oauthCred);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "unauthorized") {
+          return mcpUnauthorized(env, e.message, endpoint);
+        }
+        throw e;
+      }
+    }
     const flags =
       endpoint === MEMORY_MCP_PATH
         ? undefined
@@ -218,12 +256,22 @@ async function apiFetch(
         () => {
           server =
             endpoint === MEMORY_MCP_PATH
-              ? createMemoryServer()
+              ? createMemoryServer({
+                  env,
+                  user,
+                  caller: mintMcpCaller(user),
+                  agent,
+                  credential: oauthCred,
+                  exec: ctx,
+                  clientVersion: true,
+                  alwaysOn,
+                })
               : createServer({
                   env,
                   user,
                   sessionEpoch: row.sessionEpoch,
                   agent,
+                  credential: oauthCred,
                   exec: ctx,
                   clientVersion: true,
                   flags,

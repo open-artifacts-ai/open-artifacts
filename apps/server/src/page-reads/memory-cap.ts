@@ -1,3 +1,4 @@
+import { MEMORY_LIMITS } from "@oa/shared";
 import { ApiError } from "../http/errors.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -43,9 +44,12 @@ export const scopeCapStatements = (
     db
       .prepare(
         `update memory_scopes set bytes = coalesce((
-           select sum(length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
-             + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
-                          where json_extract(e.value, '$.path') = 'memory.md'), 0))
+           select case
+             when count(*) > ${MEMORY_LIMITS.scopeItems} then ${MEMORY_LIMITS.globalBytes + 1}
+             else coalesce(sum(length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
+               + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
+                            where json_extract(e.value, '$.path') = 'memory.md'), 0)), 0)
+           end
              from artifacts a join versions v on v.artifact_id = a.id and v.version = a.current_version
             where a.folder_id = memory_scopes.folder_id and a.deleted_at is null), 0)
          where folder_id = ${sealedFolder}`,

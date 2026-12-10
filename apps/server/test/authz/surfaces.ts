@@ -2171,6 +2171,17 @@ export const SURFACES: readonly Surface[] = [
       (o) => !o.isError || /^not_found\b/.test(o.text),
     ),
   ),
+  // #1218: workspace L2 memory retrieval on main /mcp (gated behind memory.enabled).
+  mcp(
+    "memory_search",
+    "reach",
+    tool("memory_search", () => ({ q: "probe" })),
+  ),
+  mcp(
+    "memory_read",
+    "reach",
+    tool("memory_read", (id) => ({ kind: "artifact", id })),
+  ),
   // #3998: live telemetry stream health (gated behind Quonfig artifacts.streams).
   mcp(
     "stream_health",

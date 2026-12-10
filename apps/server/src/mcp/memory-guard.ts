@@ -23,9 +23,13 @@
 // doc ops, thumbnails, delete, undelete and restore version (open question
 // 5). The runtime check, not this table, carries that carve-out.
 
-/** A call names these artifact ids, or can never write a memory item. */
+/** A call names these artifact/folder ids (and optional folder paths), or can never write a memory item. */
 export type MemoryGuardEntry =
-  | { readonly targets: readonly string[] }
+  | {
+      readonly targets: readonly string[];
+      readonly folderPaths?: readonly string[];
+      readonly spaceField?: string;
+    }
   | { readonly exempt: string };
 
 /**
@@ -41,7 +45,12 @@ export type MemoryPredicate = {
  * fields) holding an artifact id. */
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
-  publish_artifact: { targets: ["id"] },
+  // `folderId` or `folderPath` may name a sealed memory folder.
+  publish_artifact: {
+    targets: ["id", "folderId"],
+    folderPaths: ["folderPath"],
+    spaceField: "spaceId",
+  },
   // Creates a fresh server-owned artifact id; never updates an existing one.
   // Revisit the create exemption when sealed-folder targets are introduced.
   design_create: {
@@ -126,13 +135,14 @@ export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
  * `param.<name>` from the route path and `body.<field>` from the JSON body.
  */
 export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
-  // Create mode only: an existing id is refused as not_reserved, so today it
-  // cannot name a memory item. `folderId` can name a sealed Memory folder, and
-  // the service refuses it (sealed_folder, folderTarget): only the sealed-folder
-  // writer files a page there.
+  // Create mode: an existing id is refused as not_reserved, and `folderId` or
+  // `folderPath` may name a sealed Memory folder — token-authenticated REST
+  // calls targeting the owner's sealed memory folder must be refused with
+  // `memory_folder` (matching MCP `publish_artifact`).
   "POST /api/v1/artifacts": {
-    exempt:
-      "create mode; an existing id is refused (not_reserved), and a sealed folderId is refused (sealed_folder)",
+    targets: ["body.folderId"],
+    folderPaths: ["body.folderPath"],
+    spaceField: "body.spaceId",
   },
   "POST /api/v1/design": {
     exempt:

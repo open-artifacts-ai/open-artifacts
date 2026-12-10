@@ -487,6 +487,9 @@ const STREAM_SURFACES = new Set([
   "rest stream action",
   "mcp stream_health",
 ]);
+/** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
+const MEMORY_OFF = true;
+const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -501,7 +504,8 @@ const BUS_OFF_ROUTES = new Set([
 /** A surface this world doesn't offer: a bus tool while the bus is off, or a stream surface while artifacts.streams is off. */
 const notOffered = (s: Surface) =>
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
-  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
+  (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a

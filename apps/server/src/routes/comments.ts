@@ -48,6 +48,8 @@ import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
 import {
   authorizePage,
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
   listAskCandidates,
   readableAskHomes,
 } from "../page-reads/index.js";
@@ -83,6 +85,7 @@ import {
   withdrawAsk,
 } from "../services/comments.js";
 import { folderMoveDecision } from "../services/folder-move-confirm.js";
+import { memoryAlwaysOnDecision } from "../services/memory.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -949,10 +952,75 @@ export function mountComments(app: AppType): void {
   });
 
   app.post(ANSWER, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    let opened: Awaited<ReturnType<typeof open>>;
+    let preParsed: ReturnType<typeof AnswerBodySchema.safeParse> | undefined;
+    try {
+      opened = await open(c, "comments.write");
+    } catch (e) {
+      // #1218: retrying an owner v1 always-on discard (`dont_save`) after the
+      // first discard already trashed the draft completes idempotently (200)
+      // when D1 already shows `discarded` for this exact commentId, owner, and optionId.
+      if (
+        !(e instanceof ApiError && e.code === "not_found") ||
+        isEmbedRequest(c.req.raw) ||
+        c.req.header("x-oa-embed") === "1" ||
+        !c.var.user ||
+        !interactiveSession(c)
+      ) {
+        throw e;
+      }
+      const candId = c.req.param("id") ?? "";
+      const candThread = c.req.param("threadId") ?? "";
+      const candComment = c.req.param("commentId") ?? "";
+      if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
+      let parsedBody: ReturnType<typeof AnswerBodySchema.safeParse>;
+      try {
+        parsedBody = AnswerBodySchema.safeParse(await jsonOf(c));
+      } catch {
+        throw e;
+      }
+      if (!parsedBody.success) throw e;
+      let candPick: ReturnType<typeof pickOf>;
+      try {
+        candPick = pickOf(parsedBody.data);
+      } catch {
+        throw e;
+      }
+      if (typeof candPick !== "string") throw e;
+      const proposal = await findMemoryAlwaysOnProposalByCard(
+        c.env,
+        candId,
+        candThread,
+        candComment,
+      );
+      if (!isDiscardedV1ProposalOption(proposal, c.var.user.id, candPick)) {
+        throw e;
+      }
+      const who = requestCaller(c);
+      const proof = await authorizePage(c.env, who, candId, "comments.write", {
+        allowDeleted: true,
+      }).catch(() => null);
+      if (
+        !proof ||
+        !proof.sealed ||
+        proof.artifact.deletedAt == null ||
+        proof.artifact.comments !== 1
+      ) {
+        throw e;
+      }
+      opened = {
+        id: candId,
+        who,
+        level: proof.level,
+        artifact: proof.artifact,
+        proof,
+      };
+      preParsed = parsedBody;
+    }
+    const { id, who: cw, level, artifact } = opened;
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
-    const raw = AnswerBodySchema.safeParse(await jsonOf(c));
+    const raw = preParsed ?? AnswerBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const pick = pickOf(raw.data);
     // Never minted: a guest has no key, so is never one of the people asked
@@ -987,10 +1055,54 @@ export function mountComments(app: AppType): void {
       interactiveSession(c),
       execCtx(c),
     );
+    const commitMemoryAlwaysOn = await memoryAlwaysOnDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
     const caps = {
       canDecide: meetsLevel(level, "editor"),
       guest: capsReads(capOfCaller(cw)),
     };
+    if (commitMemoryAlwaysOn) {
+      let memoryAlwaysOn:
+        | Awaited<ReturnType<typeof commitMemoryAlwaysOn.run>>
+        | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitMemoryAlwaysOn.action === "confirm",
+          requireUnanswered: true,
+          allowIdempotentSameOption: true,
+          ...(commitMemoryAlwaysOn.isAlreadyCommitted
+            ? { onLockConflict: commitMemoryAlwaysOn.isAlreadyCommitted }
+            : {}),
+          run: async () => {
+            memoryAlwaysOn = await commitMemoryAlwaysOn.run();
+          },
+        },
+      );
+      return c.json({
+        ...out,
+        memoryAlwaysOn:
+          memoryAlwaysOn ?? (await commitMemoryAlwaysOn.idempotentResult()),
+      });
+    }
     if (commitFolderMove) {
       // Check editedAt and commit the folder/page move inside answerAsk BEFORE
       // persisting or announcing the answer in the DO, so an edited card or a

@@ -3,6 +3,7 @@
 // new tool or write route is classified.
 import {
   PlaceAskBodySchema,
+  PublishInputSchema,
   SitePutSchema,
   WithdrawBodySchema,
 } from "@oa/shared";
@@ -16,6 +17,7 @@ import {
 } from "../src/mcp/memory-guard.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
+import artifacts from "../src/routes/artifacts.ts?raw";
 import comments from "../src/routes/comments.ts?raw";
 import sites from "../src/routes/sites.ts?raw";
 import uploads from "../src/routes/uploads.ts?raw";
@@ -206,6 +208,7 @@ it("classifies Design creates separately from existing-artifact writes and reads
 
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
+  "POST /api/v1/artifacts": PublishInputSchema,
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
@@ -253,6 +256,7 @@ describe("memory guard route classification (#1218)", () => {
     // to readCapped; a handler that reads the stream itself (jsonBody) would
     // find it spent and answer 400. Map each body-target route to its source.
     const SOURCE: Record<string, string> = {
+      "POST /api/v1/artifacts": artifacts,
       "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
         comments,

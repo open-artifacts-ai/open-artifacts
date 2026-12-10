@@ -9,6 +9,7 @@ export const seedSearchStmt = (
   id: string,
   nativeManifest?: string,
   afterAllocation = false,
+  when?: { sql: string; params: unknown[] },
 ) =>
   db
     .prepare(
@@ -21,25 +22,42 @@ export const seedSearchStmt = (
              and exists (select 1 from versions v where v.artifact_id = a.id
                and v.version = a.current_version and v.native_design = 1 and v.manifest = ?)`
        }${afterAllocation ? " and changes() > 0" : ""}
-         and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`,
+         and not exists (select 1 from artifact_search s where s.rowid = a.rowid)${
+           when ? ` and (${when.sql})` : ""
+         }`,
     )
-    .bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
+    .bind(
+      id,
+      ...(nativeManifest === undefined ? [] : [nativeManifest]),
+      ...(when ? when.params : []),
+    );
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
 // page-read-ok: system FTS indexing job
-export const syncTitleStmt = (env: Env, id: string, nativeManifest?: string) =>
+export const syncTitleStmt = (
+  env: Env,
+  id: string,
+  nativeManifest?: string,
+  when?: { sql: string; params: unknown[] },
+) =>
   env.DB.prepare(
     `update artifact_search set
-       title = (select ${unmarkSql("title")} from artifacts where id = ?1),
-       description = (select ${unmarkSql("description")} from artifacts where id = ?1)
-     where rowid = (select rowid from artifacts a where id = ?1 and deleted_at is null${
+       title = (select ${unmarkSql("title")} from artifacts where id = ?),
+       description = (select ${unmarkSql("description")} from artifacts where id = ?)
+     where rowid = (select rowid from artifacts a where id = ? and deleted_at is null${
        nativeManifest === undefined
          ? ""
          : ` and a.native_design = 1
            and exists (select 1 from versions v where v.artifact_id = a.id
-             and v.version = a.current_version and v.native_design = 1 and v.manifest = ?2)`
-     })`,
-  ).bind(id, ...(nativeManifest === undefined ? [] : [nativeManifest]));
+             and v.version = a.current_version and v.native_design = 1 and v.manifest = ?)`
+     })${when ? ` and (${when.sql})` : ""}`,
+  ).bind(
+    id,
+    id,
+    id,
+    ...(nativeManifest === undefined ? [] : [nativeManifest]),
+    ...(when ? when.params : []),
+  );
 
 /** Ordinary writer statements: fixed operations, no SQL or native options. */
 export const seedPageSearch = (env: Pick<Env, "DB">, id: string) =>

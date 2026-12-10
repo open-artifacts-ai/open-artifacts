@@ -161,6 +161,18 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       });
       return undefined;
     }
+    case "mcp-memory": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startMemoryProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startMemoryProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
     case "rules":
       return rules(cmd, ctx);
     case "mcp-proof":
