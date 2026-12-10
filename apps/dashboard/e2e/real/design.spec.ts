@@ -2044,17 +2044,19 @@ test("native MCP authoring and element handoff keep two open canvases in sync", 
     const commentDraft = page.getByRole("textbox", { name: "Add a comment" });
     await commentDraft.fill("Unsent comment");
 
-    const denied = () =>
+    const inspectAsGuest = (includeComments = false) =>
       guestClient.callTool({
         name: "design_inspect",
-        arguments: { id, version: 2, includeComments: true },
+        arguments: { id, version: 2, includeComments },
       });
-    expect((await denied()).isError).toBe(true);
+    expect((await inspectAsGuest(false)).isError).toBe(true);
     expect(
       (await call("share_artifact", { email: otherEmail, role: "viewer" }))
         .isError,
     ).toBeFalsy();
-    expect((await denied()).isError).toBeFalsy();
+    // Under #4201, private Viewers can inspect the design but cannot read comments.
+    expect((await inspectAsGuest(false)).isError).toBeFalsy();
+    expect((await inspectAsGuest(true)).isError).toBe(true);
     await guest.goto(viewerPath(id));
     await guest
       .getByRole("button", { name: "Mobile headline", exact: true })
