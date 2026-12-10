@@ -187,7 +187,12 @@ export async function emailCommentRecipients(
       // Access now, not when the comment was posted.
       const caller = callerOf(user);
       const access = await accessLevel(env, caller, j.artifactId);
-      if (!access?.artifact || access.artifact.comments === 0) continue;
+      if (
+        !access?.artifact ||
+        access.artifact.comments === 0 ||
+        !can(access.level, "comments.read", accessCtx(caller, access))
+      )
+        continue;
       const invited = pref.invitedAt !== null && pref.lastSeenAt === null;
       const sharedRole = j.shared?.get(id);
       const canReply = can(
@@ -233,6 +238,24 @@ export async function emailCommentRecipients(
     let sent = 0;
     for (const e of eligible) {
       if (!won.has(e.id)) continue;
+      // #4201: recheck live comments.read right before each send so a downgrade
+      // during earlier sends never leaks comments to a downgraded recipient.
+      const liveUser = await getUser(env, e.id);
+      const liveCaller = liveUser ? callerOf(liveUser) : null;
+      const liveAccess = liveCaller
+        ? await accessLevel(env, liveCaller, j.artifactId)
+        : null;
+      if (
+        !liveCaller ||
+        !liveAccess?.artifact ||
+        liveAccess.artifact.comments !== 1 ||
+        !can(
+          liveAccess.level,
+          "comments.read",
+          accessCtx(liveCaller, liveAccess),
+        )
+      )
+        continue;
       let ok = false;
       let leftOut = 0;
       const outcome: { limited?: boolean } = {};

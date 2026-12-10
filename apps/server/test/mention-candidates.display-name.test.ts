@@ -205,6 +205,11 @@ describe("person @mention candidates", () => {
       method: "PUT",
       body: { email: `guest-view-${tag}@partner.test`, role: "viewer" },
     });
+    expect((await api(app, R.comments(id), guest.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `guest-view-${tag}@partner.test`, role: "commenter" },
+    });
     const guestCommentsRes = await api(app, R.comments(id), guest.cookie);
     expect(guestCommentsRes.status).toBe(200);
     const guestComments = (await guestCommentsRes.json()) as {

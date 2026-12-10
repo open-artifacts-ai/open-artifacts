@@ -63,7 +63,7 @@ async function mkArtifact(readers: U[] = [me, other, guest]) {
   for (const u of readers)
     await api(app, R.shares(a.id), owner.cookie, {
       method: "PUT",
-      body: { email: u.email, role: "viewer" },
+      body: { email: u.email, role: "commenter" },
     });
   // The shares above wrote their own share items; these tests start clean.
   await E.DB.prepare("delete from inbox_items where artifact_id = ?")
@@ -930,6 +930,65 @@ describe("inbox updates: reads", () => {
     expect(unreadPage.updates.every((u) => u.readAt === null)).toBe(true);
     expect(unreadPage.updates[0]?.text).toBe("Guest commented: note-4");
     expect(unreadPage.updates[4]?.text).toBe("Guest commented: note-0");
+  });
+
+  it("#4201: downgraded viewer on a private page cannot see comment updates in ?unread=1 or mark comment threads read", async () => {
+    const reader = await mk("u-viewer-downgraded");
+    const privId = await mkArtifact([reader]);
+    const t = await thread(privId, reader, "before downgrade");
+    await reply(privId, t.id, owner, "secret owner reply");
+    await writeInboxItems(E, [
+      {
+        userId: reader.userId,
+        kind: "share",
+        key: `share:${privId}:downgrade-test`,
+        artifactId: privId,
+        actor: { kind: "user", ref: owner.userId, name: "Owner" },
+        excerpt: "doc",
+        at: Date.now(),
+      },
+    ]);
+
+    // Downgrade reader from commenter to viewer on the private page.
+    const downgrade = await api(app, R.shares(privId), owner.cookie, {
+      method: "PUT",
+      body: { email: reader.email, role: "viewer" },
+    });
+    expect(downgrade.status).toBe(200);
+
+    // ?unread=1 hides comment/reply updates and only returns share updates.
+    const unread = await inbox(reader, "?unread=1");
+    expect(
+      unread.updates
+        .filter((u) => u.artifact?.id === privId)
+        .map((u) => u.kind),
+    ).toEqual(["share"]);
+    expect(unread.counts.unreadUpdates).toBe(1);
+
+    // Thread-scoped mark-read is denied (404) for a private-page viewer.
+    const byThread = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId, threadId: t.id },
+    });
+    expect(byThread.status).toBe(404);
+
+    // Artifact-scoped mark-read marks only the readable share update, leaving the retained reply untouched.
+    const byArtifact = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId },
+    });
+    expect(byArtifact.status).toBe(200);
+    expect(await byArtifact.json()).toEqual({ read: 1 });
+
+    const rowsAfter = await E.DB.prepare(
+      "select kind, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update' order by kind",
+    )
+      .bind(privId, reader.userId)
+      .all<{ kind: string; read_at: number | null }>();
+    const replyRow = rowsAfter.results.find((r) => r.kind === "reply");
+    const shareRow = rowsAfter.results.find((r) => r.kind === "share");
+    expect(replyRow?.read_at).toBeNull();
+    expect(shareRow?.read_at).not.toBeNull();
   });
 });
 

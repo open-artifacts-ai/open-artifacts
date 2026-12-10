@@ -55,7 +55,7 @@ import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
-  getCachedAskSlots,
+  getCachedAskSlotsEntries,
   placeAskSlot,
   removeAskSlot,
   setCachedAskSlots,
@@ -524,17 +524,33 @@ export function mountComments(app: AppType): void {
         "Too many requests. Wait a moment and try again.",
       );
     const cacheable = !live && canReadAgentNames(who);
-    if (!cacheable) c.header("Cache-Control", "private, no-store");
-    else c.header("Cache-Control", "private, max-age=5");
-    // #3504: keep 5 s per-viewer caching for normal reads (#2536), while
+    // #4201: never let browsers reuse authenticated ask-slot responses across a role downgrade.
+    c.header("Cache-Control", "private, no-store");
+    // #3504: keep 5 s per-viewer server caching for normal reads (#2536), while
     // honoring explicit client cache bypass (`Cache-Control: no-cache` /
     // `no-store`) so a post-mutation refresh landing on a different Worker
     // isolate never returns that isolate's separately primed stale cache.
     const reqCc = (c.req.header("cache-control") ?? "").toLowerCase();
     const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
     const cached =
-      !cacheable || bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
-    if (cached !== null) return c.json(cached);
+      !cacheable || bypassCache
+        ? null
+        : getCachedAskSlotsEntries(id, c.var.user.id);
+    if (cached !== null) {
+      // #4201: re-verify live comments.read access on the displayed page AND
+      // every home traversed (initial, intermediate replacements, and final home).
+      const allHomeIds = new Set<string>([id]);
+      for (const entry of cached) {
+        for (const h of entry.homes) allHomeIds.add(h);
+      }
+      const visible = await readableAskHomes(c.env, who, [...allHomeIds]);
+      if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+      return c.json(
+        cached
+          .filter((entry) => entry.homes.every((h) => visible.has(h)))
+          .map((entry) => entry.slot),
+      );
+    }
     if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
@@ -597,12 +613,14 @@ export function mountComments(app: AppType): void {
     };
 
     const out: AskSlot[] = [];
+    const homesByKey = new Map<string, string[]>();
     const MAX_HOPS = 5;
     for (const row of slots) {
       let homeId = row.homeArtifactId;
       let threadId: string | null = row.threadId;
       let commentId = row.commentId;
       const visited = new Set<string>();
+      const visitedHomes = new Set<string>();
       let resolved: {
         homeId: string;
         title: string;
@@ -617,6 +635,7 @@ export function mountComments(app: AppType): void {
         const key = `${homeId}:${commentId}`;
         if (visited.has(key)) break;
         visited.add(key);
+        visitedHomes.add(homeId);
         const loaded = await loadHome(homeId);
         if (!loaded) break;
         const found = findComment(loaded, threadId, commentId);
@@ -651,6 +670,8 @@ export function mountComments(app: AppType): void {
         break;
       }
       if (!resolved) continue;
+      visitedHomes.add(resolved.homeId);
+      homesByKey.set(row.key, [...visitedHomes]);
       const placer = placerOf(row, placerNames, who);
       out.push({
         key: row.key,
@@ -665,16 +686,25 @@ export function mountComments(app: AppType): void {
     }
     // Key order, so a page's slots read the same way every time.
     out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    if (live) {
-      const visible = await readableAskHomes(c.env, who, [
-        id,
-        ...out.map((s) => s.home.artifactId),
-      ]);
-      if (!visible.has(id)) throw new ApiError("not_found", "Not found");
-      return c.json(out.filter((s) => visible.has(s.home.artifactId)));
+    // #4201: recheck live comments.read on the displayed page AND every home
+    // traversed (initial, intermediate replacements, and final home) on ALL cache misses.
+    const allMissHomes = new Set<string>([id]);
+    for (const hs of homesByKey.values()) {
+      for (const h of hs) allMissHomes.add(h);
     }
-    if (cacheable) setCachedAskSlots(id, c.var.user.id, out);
-    return c.json(out);
+    const visible = await readableAskHomes(c.env, who, [...allMissHomes]);
+    if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+    const filtered = out.filter((s) =>
+      (homesByKey.get(s.key) ?? [s.home.artifactId]).every((h) =>
+        visible.has(h),
+      ),
+    );
+    if (live) {
+      return c.json(filtered);
+    }
+    if (cacheable)
+      setCachedAskSlots(id, c.var.user.id, filtered, Date.now(), homesByKey);
+    return c.json(filtered);
   });
 
   // #2536: place an existing ask into a page's [data-oa-ask="<key>"] slot.

@@ -18,6 +18,7 @@ import {
 import {
   type CanCtx,
   can,
+  capsReads,
   isTeamRole,
   liftsPlanCap,
   type PolicyAction,
@@ -33,7 +34,8 @@ import { sealedSql } from "./sealed.js";
  * SQL form of the function in authz.ts (1 or 0). Held to it by the caps parity test.
  */
 export function inheritedCommentAccessSql(c: Caller): SQL<number> {
-  const member = c.kind === "user" && isTeamRole(c.user.role);
+  const member =
+    c.kind === "user" && isTeamRole(c.user.role) && !capsReads(capOfCaller(c));
   const rank =
     c.kind === "user" && c.user.id
       ? sql`(case when ${spaces.kind} = 'shared' then ${roleRankSql(c)} else 0 end)`
@@ -284,8 +286,9 @@ export function capsActionSql(
       case "data.read":
       case "events":
       case "subscribe":
-      case "comments.read":
         return lit(true);
+      case "comments.read":
+        return sql`(${notViewer} or coalesce(${r.shareRole}, '') <> 'viewer' or ${r.inheritedCommentAccess} = 1)`;
       case "anonId":
         return s.anonymous ? sql`${r.dataWriters} = 'viewers'` : lit(false);
       case "comments.write":

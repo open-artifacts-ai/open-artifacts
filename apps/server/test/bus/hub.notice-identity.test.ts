@@ -15,6 +15,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -272,6 +273,7 @@ describe("a notice addressed to an identity (#2238)", () => {
       { namespace: s.namespace, name: a.name },
       { toIdentity: a.identity, notBefore: s.t + 60_000 },
     );
+    await seedNoticeArtifact(n.artifactId ?? "", s.userId);
     expect(await stub.deliverNotice(n)).toBe("held");
     s.d.send({
       v: 1,

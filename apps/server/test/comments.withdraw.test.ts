@@ -102,7 +102,10 @@ async function page(title = "doc", shareOther = true) {
     "create",
   );
   for (const u of shareOther ? [viewer, other] : [viewer])
-    await putShare(E, owner.member, a.id, { email: u.email, role: "viewer" });
+    await putShare(E, owner.member, a.id, {
+      email: u.email,
+      role: "commenter",
+    });
   return a.id;
 }
 const ask = async (id: string, who: CommentWho, extra: object = {}) => {

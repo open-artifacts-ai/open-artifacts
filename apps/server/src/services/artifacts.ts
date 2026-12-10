@@ -423,6 +423,7 @@ export async function publish(
   let prevSlug: string | null = null;
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
+  const newComments = commentsSettingOf(input.comments);
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = newId();
@@ -557,7 +558,8 @@ export async function publish(
         (input.capabilities !== undefined &&
           JSON.stringify({ ...capabilities, ...input.capabilities }) !==
             JSON.stringify(capabilities)) ||
-        (dataWriters !== undefined && dataWriters !== prior.dataWriters);
+        (dataWriters !== undefined && dataWriters !== prior.dataWriters) ||
+        (newComments.comments === false && a.comments === 1);
     } else {
       if (mode === "version") throw notFound();
       const r = await db
@@ -714,7 +716,6 @@ export async function publish(
     input.visibility ??
     (create ? (await getSettings(env)).defaultVisibility : undefined);
   if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
-  const newComments = commentsSettingOf(input.comments);
 
   // Hosted billing: a free instance at its storage cap (off until set)
   // publishes nothing new; restores and renames never land here.
@@ -1580,6 +1581,28 @@ function canComment(
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
 }
 
+/** #4201: the route policy's own check for comments.read (comments, asks, and chat share it). */
+function mayReadComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.read", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
 /** The route policy's own check for comments.write (chat and comments share it). */
 function mayWriteComments(
   caller: Caller,
@@ -1701,6 +1724,15 @@ export function withSpace<T extends ArtifactSummary>(
     commenterPath,
     sealed,
   });
+  out.can.readComments = mayReadComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
+  if (!out.can.readComments) delete out.asksForYou;
   out.can.comment = canComment(
     caller,
     level,
@@ -1779,6 +1811,14 @@ export function withCan<T extends ArtifactSummary>(
     }),
     move: false,
     transfer: false,
+    readComments: mayReadComments(
+      caller,
+      level,
+      out.visibility,
+      shareRole,
+      spaceRank,
+      commenterPath,
+    ),
     comment: canComment(
       caller,
       level,
@@ -1798,6 +1838,7 @@ export function withCan<T extends ArtifactSummary>(
       pageChat,
     ),
   };
+  if (!out.can.readComments) delete out.asksForYou;
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
 }
@@ -2970,10 +3011,15 @@ export async function patch(
     await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
+    (cs.comments === false && a.comments === 1)
+  ) {
+    await closeRuntimeSockets(env, [id], "access changed");
+  } else if (
     p.capabilities !== undefined ||
     (dataWriters !== undefined && dataWriters !== dataWritersOf(a))
-  )
+  ) {
     await closeRuntimeSockets(env, [id], "access changed", ctx);
+  }
   const out = await getSummary(env, asUser(user), id);
   const warning = dataWritersWarning(out);
   return warning ? { ...out, warning } : out;

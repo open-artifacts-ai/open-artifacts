@@ -138,6 +138,8 @@ type Deps = {
   /** Every write answers 429 with this Retry-After (seconds). */
   rateLimit?: number;
   guestShare?: "viewer" | "commenter";
+  /** #4201: mirrors policy.ts comments.read; returns false to deny reads/writes as 404. */
+  mayRead?: (a: ArtifactSummary) => boolean;
   /** The hash of a version's content, which the server stamps on a pin (#1490). */
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
@@ -201,6 +203,7 @@ export function createCommentMock({
   emit,
   rateLimit,
   guestShare,
+  mayRead,
   contentHash,
   seedAsk,
   seedOptionPicture,
@@ -2160,6 +2163,7 @@ export function createCommentMock({
     const a = art(id);
     if (!a) return err("not_found", "Not found");
     if (a.comments === false) return err("comments_off", "Comments are off");
+    if (mayRead && !mayRead(a)) return err("not_found", "Not found");
     if (write && guestShare === "viewer") return err("not_found", "Not found");
     if (write && rateLimit !== undefined)
       return HttpResponse.json(

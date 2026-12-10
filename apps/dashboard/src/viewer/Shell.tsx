@@ -70,6 +70,7 @@ import {
 } from "./comments/surfaces";
 import {
   CommentsProvider,
+  canReadComments,
   emptyChatDraft,
   type Held,
   type HeldChatDraft,
@@ -664,6 +665,8 @@ function Viewer({
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
   const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
+  const canReadCmt = canReadComments(artifact);
+  const showDocSuggestions = suggestingOn && canReadCmt;
   const inlineEditOn = useFlag(INLINE_EDIT_FLAG);
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
@@ -784,7 +787,7 @@ function Viewer({
   >([]);
   const hasDocSuggestions =
     isDocEarly &&
-    suggestingOn &&
+    showDocSuggestions &&
     (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const cmt = useCommentsController({
     artifact,
@@ -1025,15 +1028,17 @@ function Viewer({
   const suggestionActionsRef = useRef<DocSuggestionActions | null>(null);
   const docSuggestionsRef = useRef(docSuggestions);
   docSuggestionsRef.current = docSuggestions;
-  // Clear session-resolved Undo cards when switching artifacts or disabling flag.
-  const suggestionScope = `${artifact.id}:${suggestingOn ? "1" : "0"}`;
+  // Clear session-resolved Undo cards (and live suggestions) when switching
+  // artifacts, disabling the flag, or losing comments.read (#4201).
+  const suggestionScope = `${artifact.id}:${showDocSuggestions ? "1" : "0"}`;
   const prevSuggestionScope = useRef(suggestionScope);
   useEffect(() => {
     if (prevSuggestionScope.current === suggestionScope) return;
     prevSuggestionScope.current = suggestionScope;
+    if (!showDocSuggestions) setDocSuggestions([]);
     setResolvedSuggestions([]);
     setActiveSuggestionKey(null);
-  }, [suggestionScope]);
+  }, [suggestionScope, showDocSuggestions]);
   const handleSuggestionsChange = useCallback((next: SuggestionItem[]) => {
     setDocSuggestions(next);
     if (next.length > 0) {
@@ -1060,7 +1065,7 @@ function Viewer({
     !mockDocNoComment();
   const docCanAcceptReject =
     docCanEdit && docRoomRole !== "read" && docRoomRole !== "suggest";
-  const effectiveDocMode: DocMode = !suggestingOn
+  const effectiveDocMode: DocMode = !showDocSuggestions
     ? "editing"
     : docRoomRole === "read" || (!docCanEdit && !docCanComment)
       ? "viewing"
@@ -1257,7 +1262,7 @@ function Viewer({
   );
   const docSuggestionsCtx = useMemo<DocSuggestionsContextValue | null>(
     () =>
-      isDoc && suggestingOn
+      isDoc && showDocSuggestions
         ? {
             suggestions: docSuggestions,
             resolvedSuggestions,
@@ -1276,7 +1281,7 @@ function Viewer({
         : null,
     [
       isDoc,
-      suggestingOn,
+      showDocSuggestions,
       docSuggestions,
       resolvedSuggestions,
       docCanAcceptReject,
@@ -1294,13 +1299,19 @@ function Viewer({
     ],
   );
   const pairedOpenSuggestions = useMemo(() => {
-    if (!isDoc || !suggestingOn) return 0;
+    if (!isDoc || !showDocSuggestions) return 0;
     return countPairedOpenSuggestionThreads(
       cmt.threads,
       docSuggestions,
       resolvedSuggestions,
     );
-  }, [isDoc, suggestingOn, cmt.threads, docSuggestions, resolvedSuggestions]);
+  }, [
+    isDoc,
+    showDocSuggestions,
+    cmt.threads,
+    docSuggestions,
+    resolvedSuggestions,
+  ]);
   const docTitleReadOnly =
     isDoc &&
     shown &&
@@ -1874,7 +1885,7 @@ function Viewer({
   );
   const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
   const totalCommentsOpen =
-    isDoc && suggestingOn
+    isDoc && showDocSuggestions
       ? Math.max(0, cmt.listedOpen - pairedOpenSuggestions) +
         docSuggestions.length
       : cmt.listedOpen;
@@ -2057,7 +2068,7 @@ function Viewer({
                 newer={newer && effectiveVersion < newest}
                 gone={gone !== null}
                 docMode={
-                  isDoc && suggestingOn && shown ? (
+                  isDoc && showDocSuggestions && shown ? (
                     <DocModeSwitcher
                       mode={effectiveDocMode}
                       canEdit={
@@ -2228,7 +2239,7 @@ function Viewer({
                   viewerId={meId ?? null}
                   viewer={viewer}
                   outsider={!authed || role === "guest"}
-                  suggestingEnabled={suggestingOn}
+                  suggestingEnabled={showDocSuggestions}
                   docMode={effectiveDocMode}
                   onAskPosted={
                     commentsOn
@@ -2368,7 +2379,7 @@ function Viewer({
                   store={askSlots}
                   onWheel={scrollAskSlot}
                   setSize={setAskSlotSize}
-                  enabled={authed}
+                  enabled={authed && canReadComments(artifact)}
                 />
                 {slides && !gone && (
                   <SlidesControls

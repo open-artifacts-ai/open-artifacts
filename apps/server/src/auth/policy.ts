@@ -59,7 +59,7 @@ export type PolicyAction =
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
-  /** #682: read comments: anyone who can view. */
+  /** #4201: read comments, asks, and page chat: non-viewer grants, editors+, or inherited comment access. */
   | "comments.read"
   /** #682: comment, reply, resolve and reopen; edit and delete (the handler: one's own, or an editor's). */
   | "comments.write"
@@ -304,7 +304,12 @@ export const sealedRefuses = (
 
 /** Whether the instance's plan lock refuses `action` (reads never). */
 export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
-  if (!ctx.plan || READ.has(action) || action === "presenter.notes")
+  if (
+    !ctx.plan ||
+    READ.has(action) ||
+    action === "presenter.notes" ||
+    action === "comments.read"
+  )
     return false;
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
@@ -474,7 +479,6 @@ const READ: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "data.read",
   "events",
   "subscribe",
-  "comments.read",
 ]);
 const EDIT: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "version.text",
@@ -525,6 +529,17 @@ export function can(
         return !ctx.anonymous && level !== "viewer";
       // Anonymous callers only reach a level on a public artifact.
       return true;
+    case "comments.read":
+      // #4201: A pure Viewer grant (direct or folder share with role="viewer"
+      // and no inherited space/team/public comment access) cannot read
+      // comments, asks, or chat. Fail closed when inputs were not loaded.
+      if (level !== "viewer") return true;
+      if (
+        ctx.shareRole === undefined ||
+        ctx.inheritedCommentAccess === undefined
+      )
+        return false;
+      return ctx.shareRole !== "viewer" || ctx.inheritedCommentAccess === true;
     case "comments.write":
       // A Viewer grant limits members to reading unless they also have higher
       // access. Uncapped viewers must say what they hold: an input that was

@@ -4,7 +4,12 @@ import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
-import { callerNow, callerShareOn, readableSql, sameUserSql } from "./guard.js";
+import {
+  callerNow,
+  callerShareOn,
+  commentsReadableSql,
+  sameUserSql,
+} from "./guard.js";
 import { notSealedPageSql } from "./sealed.js";
 
 /** Only identities leave the index. The home thread supplies the current viewer's card. */
@@ -38,7 +43,7 @@ export async function listAskCandidates(
     .leftJoin(shares, callerShareOn(caller))
     .where(
       and(
-        readableSql(caller),
+        commentsReadableSql(caller),
         notSealedPageSql(),
         eq(artifacts.comments, 1),
         eq(a.held, 0),
@@ -86,7 +91,7 @@ export async function readableAskHomes(
     .where(
       and(
         inArray(artifacts.id, ids),
-        readableSql(who),
+        commentsReadableSql(who),
         sameUserSql(who),
         eq(artifacts.comments, 1),
       ),

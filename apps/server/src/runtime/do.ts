@@ -533,14 +533,16 @@ type SocketMeta = { t: number; named?: boolean };
 const EVENTS_TAG = "~ev";
 const EVENTS_NAMED_TAG = "~ev:named";
 const EVENTS_ANON_TAG = "~ev:anon";
+const EVENTS_COMMENTS_TAG = "~ev:cmt";
 const EVENTS_USER_TAG = "~ev:u";
 const EVENTS_IP_TAG = "~ev:ip";
 /** Data-subscribe budget-pool tags (signed-in or ip); same "~" rule as above. */
 const DATA_USER_TAG = "~d:u";
 const DATA_IP_TAG = "~d:ip";
-/** Route → DO headers on the events upgrade: the current version and viewer class. */
+/** Route → DO headers on the events upgrade: the current version, viewer class, and comment-read right. */
 export const EVENTS_VERSION_HEADER = "X-OA-Version";
 export const EVENTS_NAMED_HEADER = "X-OA-Named";
+export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
 /** Why R.events sockets get `gone`: a soft delete, or any other access change. */
 export type GoneReason = "deleted" | "changed";
 const GONE_DELETED = '{"type":"gone","reason":"deleted"}';
@@ -1662,6 +1664,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
         return new Response("Too many subscribers", { status: 429 });
       named = req.headers.get(EVENTS_NAMED_HEADER) === "1";
       tags = [EVENTS_TAG, pool, named ? EVENTS_NAMED_TAG : EVENTS_ANON_TAG];
+      if (req.headers.get(EVENTS_COMMENTS_HEADER) === "1")
+        tags.push(EVENTS_COMMENTS_TAG);
       const tag = `ea:${actor}`;
       if (
         this.ctx.getWebSockets(tag).length >=
@@ -2685,10 +2689,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return marked;
   }
 
-  /** The events sockets learn only how many threads are open: no text, ids or names. */
+  /** #4201: Only events sockets authorized for comments.read learn open thread counts. */
   private broadcastComments(): void {
     const msg = JSON.stringify({ type: "comments", open: openCount(this.sql) });
-    for (const ws of this.ctx.getWebSockets(EVENTS_TAG)) {
+    for (const ws of this.ctx.getWebSockets(EVENTS_COMMENTS_TAG)) {
       try {
         ws.send(msg);
       } catch {

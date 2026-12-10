@@ -25,6 +25,7 @@ import {
   spaceMembers,
   spaces,
 } from "../db/schema.js";
+import { shareRoleSql } from "../db/share-role.js";
 import type { Env } from "../env.js";
 import { pageDb } from "./db.js";
 import {
@@ -42,7 +43,9 @@ const everyRankSql = (userId: string) =>
   sql`coalesce((select max(${rankSql(sql`ogm.role`)}) from ${orgGroupMappings} ogm
     cross join ${directoryMembers} dm on dm.group_id = ogm.group_id and dm.user_id = ${userId}), 0)`;
 
-function sharedIds(email: string): SQL {
+function sharedIds(email: string, commentsOnly = false): SQL {
+  if (commentsOnly)
+    return sql`${artifacts.id} in (select ${shares.artifactId} from ${shares} where ${shares.email} = ${email} and ${shareRoleSql()} <> 'viewer')`;
   return sql`${artifacts.id} in (select ${shares.artifactId} from ${shares} where ${shares.email} = ${email})`;
 }
 
@@ -126,6 +129,7 @@ export function listFilterSql(
   includeDeleted = false,
   spaceId?: string,
   folderId?: string,
+  commentsOnly = false,
 ): SQL {
   if (c.kind !== "user") return sql`0`;
   const { user } = c;
@@ -136,14 +140,27 @@ export function listFilterSql(
     sql`+${artifacts.spaceId} = ${user.id}`,
   ) as SQL;
   const sharedWithMe = email
-    ? and(ne(artifacts.spaceId, user.id), sharedIds(email))
+    ? and(ne(artifacts.spaceId, user.id), sharedIds(email, commentsOnly))
     : undefined;
   const folderShared = email
-    ? and(ne(artifacts.spaceId, user.id), folderSharedIdsSql(email))
+    ? and(
+        ne(artifacts.spaceId, user.id),
+        folderSharedIdsSql(email, commentsOnly),
+      )
     : undefined;
   const team =
     TEAM_ROLES.includes(user.role) && !capsReads(capOfCaller(c))
       ? inArray(artifacts.visibility, ["team", "public"])
+      : undefined;
+  const publicShared =
+    commentsOnly && email
+      ? and(
+          eq(artifacts.visibility, "public"),
+          or(
+            and(ne(artifacts.spaceId, user.id), sharedIds(email, false)),
+            and(ne(artifacts.spaceId, user.id), folderSharedIdsSql(email)),
+          ),
+        )
       : undefined;
   const inSpaces = [
     sql`${artifacts.spaceId} in (select sm.space_id from ${spaceMembers} sm
@@ -156,12 +173,19 @@ export function listFilterSql(
     scope === "mine"
       ? [mine]
       : scope === "shared"
-        ? [sharedWithMe, folderShared]
+        ? [sharedWithMe, folderShared, publicShared]
         : scope === "team"
           ? [team]
           : scope === "spaces"
             ? inSpaces
-            : [mine, sharedWithMe, folderShared, team, ...inSpaces];
+            : [
+                mine,
+                sharedWithMe,
+                folderShared,
+                publicShared,
+                team,
+                ...inSpaces,
+              ];
   const notSealed = notSealedPageSql();
   const present = parts
     .filter((p): p is SQL => p !== undefined)

@@ -146,7 +146,7 @@ describe("#3472: agent @handle mentions as a commenter", () => {
     const id = await mkPrivatePage([
       { user: commenter, role: "commenter" },
       { user: adminCommenter, role: "commenter" },
-      { user: viewer, role: "viewer" },
+      { user: viewer, role: "commenter" },
     ]);
 
     // 1. Member commenter's agent mentions page owner on a new thread.

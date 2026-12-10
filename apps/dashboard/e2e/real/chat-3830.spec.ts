@@ -34,8 +34,8 @@ test("the owner's message is a You bubble and the agent's reply a named bubble",
     const id = await agent.publish({ title: `Chat bubbles ${Date.now()}` });
     await openChatTab(page, id);
     await sendChat(page, "hello");
-    second = await openMember(browser, "chat-viewer");
-    await sharePage(page, id, second.email, "viewer");
+    second = await openMember(browser, "chat-commenter");
+    await sharePage(page, id, second.email, "commenter");
     await openChatTab(second.page, id);
 
     const notice = await agent.nextChatNotice();

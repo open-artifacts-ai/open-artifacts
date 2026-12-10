@@ -722,47 +722,51 @@ export async function putFolderShare(
     return summarizeEffect(results, { confirmToken: null, expiresAt: null });
   }
 
-  const [, updRes] = await withRevokeDrain(env, ctx, () =>
-    env.DB.batch<{ email: string; role: string; createdAt: number }>([
-      prepFrag(
-        env,
-        q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
-          select lower(hex(randomblob(16))), 'user', u.id, 'folder share narrowed', ${now}
-          from users u where u.email = ${email}
-            and exists (select 1 from share_rows sr where sr.id = ${existing.id} and sr.role = ${existing.role})
-            and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
-            and ${outsideOkFrag}
-            and ${right}`,
-      ),
-      prepFrag(
-        env,
-        q`update share_rows set role = ${nextRole}
-          where id = ${existing.id} and role = ${existing.role}
-            and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
-            and ${outsideOkFrag}
-            and ${right}
-          returning grantee_id as email, role, created_at as createdAt`,
-      ),
-      audit(
-        env,
-        "folder.share",
-        { type: "folder", id: folderId },
-        userActor(user.id),
-        {
-          spaceId: folder.spaceId,
-          detail: { role: nextRole, shareId: existing.id },
-          detailSql: {
-            sql: `case
-              when exists (select 1 from users where email = ?)
-                then json_object('granteeUserId', (select id from users where email = ?))
-              else '{}'
-            end`,
-            args: [email, email],
+  const [, updRes] = await withRevokeDrain(
+    env,
+    ctx,
+    () =>
+      env.DB.batch<{ email: string; role: string; createdAt: number }>([
+        prepFrag(
+          env,
+          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+            select lower(hex(randomblob(16))), 'user', u.id, 'folder share narrowed', ${now}
+            from users u where u.email = ${email}
+              and exists (select 1 from share_rows sr where sr.id = ${existing.id} and sr.role = ${existing.role})
+              and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+              and ${outsideOkFrag}
+              and ${right}`,
+        ),
+        prepFrag(
+          env,
+          q`update share_rows set role = ${nextRole}
+            where id = ${existing.id} and role = ${existing.role}
+              and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
+              and ${outsideOkFrag}
+              and ${right}
+            returning grantee_id as email, role, created_at as createdAt`,
+        ),
+        audit(
+          env,
+          "folder.share",
+          { type: "folder", id: folderId },
+          userActor(user.id),
+          {
+            spaceId: folder.spaceId,
+            detail: { role: nextRole, shareId: existing.id },
+            detailSql: {
+              sql: `case
+                when exists (select 1 from users where email = ?)
+                  then json_object('granteeUserId', (select id from users where email = ?))
+                else '{}'
+              end`,
+              args: [email, email],
+            },
+            when: { sql: "changes() > 0", args: [] },
           },
-          when: { sql: "changes() > 0", args: [] },
-        },
-      ),
-    ]),
+        ),
+      ]),
+    { sync: true },
   );
 
   const written = updRes?.results[0];
@@ -824,11 +828,14 @@ export async function deleteFolderShare(
     and not exists (select 1 from space_members sm where sm.user_id = users.id)`;
 
   try {
-    await withRevokeDrain(env, ctx, () =>
-      env.DB.batch<{ id: string }>([
-        prepFrag(
-          env,
-          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+    await withRevokeDrain(
+      env,
+      ctx,
+      () =>
+        env.DB.batch<{ id: string }>([
+          prepFrag(
+            env,
+            q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
             select lower(hex(randomblob(16))), 'user', u.id, 'folder share revoked', ${now}
             from users u where u.email = ${email}
               and exists (select 1 from share_rows sr
@@ -837,70 +844,71 @@ export async function deleteFolderShare(
                   and sr.grantee_kind = 'email' and sr.grantee_id = ${email})
               and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
               and ${right}`,
-        ),
-        prepFrag(
-          env,
-          q`delete from share_rows
+          ),
+          prepFrag(
+            env,
+            q`delete from share_rows
             where id = ${existing.id} and role = ${existing.role}
               and resource_kind = 'folder' and resource_id = ${folderId}
               and grantee_kind = 'email' and grantee_id = ${email}
               and exists (select 1 from folders f where f.id = ${folderId} and f.deleted_at is null and f.kind = 'normal')
               and ${right}
             returning id`,
-        ),
-        // Abort the entire batch if the CAS DELETE matched 0 rows (concurrent
-        // role change or row replacement) so nothing is audited or lapsed.
-        prepFrag(
-          env,
-          q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+          ),
+          // Abort the entire batch if the CAS DELETE matched 0 rows (concurrent
+          // role change or row replacement) so nothing is audited or lapsed.
+          prepFrag(
+            env,
+            q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
             select '__unshare_cas', '__cas_failed', '__STALE__', '__cas_failed', '', '', ${now}
             where changes() = 0`,
-        ),
-        audit(
-          env,
-          "folder.unshare",
-          { type: "folder", id: folderId },
-          userActor(user.id),
-          {
-            spaceId: folder.spaceId,
-            detail: {},
-            detailSql: {
-              sql: `case
+          ),
+          audit(
+            env,
+            "folder.unshare",
+            { type: "folder", id: folderId },
+            userActor(user.id),
+            {
+              spaceId: folder.spaceId,
+              detail: {},
+              detailSql: {
+                sql: `case
                 when exists (select 1 from users where email = ?)
                   then json_object('granteeUserId', (select id from users where email = ?))
                 else '{}'
               end`,
-              args: [email, email],
+                args: [email, email],
+              },
             },
-          },
-        ),
-        // Atomic guest lapse: if zero live grants remain across pages and
-        // folders, enqueue retryable `guest_lapse` (sockets + OAuth grants),
-        // audit, delete PATs, and bump status/session_epoch in the same batch.
-        prepFrag(
-          env,
-          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+          ),
+          // Atomic guest lapse: if zero live grants remain across pages and
+          // folders, enqueue retryable `guest_lapse` (sockets + OAuth grants),
+          // audit, delete PATs, and bump status/session_epoch in the same batch.
+          prepFrag(
+            env,
+            q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
             select lower(hex(randomblob(16))), 'user', g.id, ${GUEST_LAPSE_REASON}, ${now}
             from (select users.id as id from users where ${lapsingWhere}) g`,
-        ),
-        prepFrag(
-          env,
-          q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
+          ),
+          prepFrag(
+            env,
+            q`insert into audit_events (id, at, actor_kind, actor_id, action, target_type, target_id, space_id, detail)
             select lower(hex(randomblob(16))), ${now}, 'user', ${user.id}, 'user.status', 'user', users.id, null,
               '{"status":"removed","cause":"last_share"}'
             from users where ${lapsingWhere}`,
-        ),
-        prepFrag(
-          env,
-          q`delete from tokens where user_id in (select users.id from users where ${lapsingWhere})`,
-        ),
-        prepFrag(
-          env,
-          q`update users set status = 'removed', guest_lapsed = 1, status_changed_at = ${now},
+          ),
+          prepFrag(
+            env,
+            q`delete from tokens where user_id in (select users.id from users where ${lapsingWhere})`,
+          ),
+          prepFrag(
+            env,
+            q`update users set status = 'removed', guest_lapsed = 1, status_changed_at = ${now},
               session_epoch = session_epoch + 1
             where ${lapsingWhere}`,
-        ),
-      ]),
+          ),
+        ]),
+      { sync: true },
     );
   } catch (e) {
     if (isPreviewStaleError(e)) throw previewStale();

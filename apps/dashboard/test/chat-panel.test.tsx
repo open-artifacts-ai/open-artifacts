@@ -30,6 +30,19 @@ it("opens a chat-only page for a viewer and preserves authorship and wordless re
         comments: false,
         chat: true,
         access: "viewer",
+        // #4201: viewers only see Chat when the server grants comments.read (e.g. team/commenter).
+        can: {
+          edit: false,
+          share: false,
+          setVisibility: false,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+          readComments: true,
+          comment: true,
+          chat: false,
+        },
       }),
     ),
     http.get(`*${R.chat(artifact.id)}`, () =>
@@ -422,6 +435,19 @@ it("draws the viewer's messages as a right bubble labelled You, matched by user 
         comments: false,
         chat: true,
         access: "viewer",
+        // #4201: viewers only see Chat when the server grants comments.read (e.g. team/commenter).
+        can: {
+          edit: false,
+          share: false,
+          setVisibility: false,
+          delete: false,
+          transfer: false,
+          move: false,
+          dataWrite: false,
+          readComments: true,
+          comment: true,
+          chat: false,
+        },
       }),
     ),
     http.get(`*${R.chat(artifact.id)}`, () =>
