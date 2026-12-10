@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.413.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.0...v0.413.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** read NSData.length as a number in the macOS procargs2 JXA ([#2688](https://github.com/open-artifacts-ai/open-artifacts/issues/2688)) ([#4282](https://github.com/open-artifacts-ai/open-artifacts/issues/4282)) ([a192ea9](https://github.com/open-artifacts-ai/open-artifacts/commit/a192ea9716c7ec6f13ea5f4ebfcd64f15342c0f0))
+
 ## [0.413.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.412.0...v0.413.0) (2026-12-10)
 
 
