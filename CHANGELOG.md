@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.410.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.410.0...v0.410.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **viewer:** prevent mobile inline title rename clipping in TitleBar ([#4253](https://github.com/open-artifacts-ai/open-artifacts/issues/4253)) ([27a0b3d](https://github.com/open-artifacts-ai/open-artifacts/commit/27a0b3d43786692e3aa7f67545a27f3d3fdf5e33))
+
 ## [0.410.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.409.1...v0.410.0) (2026-12-10)
 
 
