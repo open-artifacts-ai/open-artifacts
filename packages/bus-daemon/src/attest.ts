@@ -218,7 +218,7 @@ const DARWIN_PROCARGS2_JXA = [
   "function run(argv) {",
   '  if (!argv || argv.length < 1) return "";',
   "  var mib = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);",
-  '  if (!mib || mib.length !== 12) return "";',
+  '  if (!mib || Number(mib.length) !== 12) return "";',
   '  var size = Ref("unsigned long");',
   "  size[0] = 0;",
   '  if ($.sysctl(mib.bytes, 3, null, size, null, 0) !== 0) return "";',
