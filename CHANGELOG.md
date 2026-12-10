@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.415.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.414.0...v0.415.0) (2026-12-10)
+
+
+### Features
+
+* **bus:** boot away agents and free their names after 1 hour, not 7 days ([#4291](https://github.com/open-artifacts-ai/open-artifacts/issues/4291)) ([0e7a7b3](https://github.com/open-artifacts-ai/open-artifacts/commit/0e7a7b3cd9b38384e5a1628539f34dec224fa90d))
+* **bus:** native Windows named-pipe IPC, process inspection, Task Scheduler service, and CI ([#2792](https://github.com/open-artifacts-ai/open-artifacts/issues/2792), [#4260](https://github.com/open-artifacts-ai/open-artifacts/issues/4260)) ([#4274](https://github.com/open-artifacts-ai/open-artifacts/issues/4274)) ([3e88f67](https://github.com/open-artifacts-ai/open-artifacts/commit/3e88f67586bf8f3ab1e7c406a5858fcfed5f9c16))
+
+
+### Bug Fixes
+
+* **sharing:** point outside_sharing_off at Settings → Instance, with a link for owners ([#4289](https://github.com/open-artifacts-ai/open-artifacts/issues/4289)) ([f70095c](https://github.com/open-artifacts-ai/open-artifacts/commit/f70095cb917028bfb84b8e302b33b5517a0ffc4d))
+
 ## [0.414.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.1...v0.414.0) (2026-12-10)
 
 
