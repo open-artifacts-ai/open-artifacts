@@ -45,6 +45,7 @@ export type AllowedSvgTag =
   | "defs"
   | "linearGradient"
   | "radialGradient"
+  | "pattern"
   | "stop"
   | "clipPath"
   | "mask"
@@ -120,7 +121,8 @@ const MAX_SVG_DEPTH = 16;
 
 const STRICT_HEX6_RE = /^#[0-9a-f]{6}$/i;
 const SAFE_SVG_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
-const SAFE_SVG_LOCAL_URL_RE = /^url\(\s*#([a-zA-Z_][a-zA-Z0-9_-]{0,63})\s*\)$/i;
+const SAFE_SVG_LOCAL_URL_RE =
+  /^url\(\s*(['"]?)#([a-zA-Z_][a-zA-Z0-9_-]{0,63})\1\s*\)$/i;
 const UNSAFE_SVG_ATTR_VAL_RE =
   /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import|url\s*\(\s*['"]?(?!#)/i;
 
@@ -283,6 +285,7 @@ const CANONICAL_SVG_TAGS: ReadonlyMap<string, AllowedSvgTag> = new Map([
   ["defs", "defs"],
   ["lineargradient", "linearGradient"],
   ["radialgradient", "radialGradient"],
+  ["pattern", "pattern"],
   ["stop", "stop"],
   ["clippath", "clipPath"],
   ["mask", "mask"],
@@ -333,6 +336,7 @@ const ALLOWED_SVG_ATTRS: ReadonlyMap<string, string> = new Map([
   ["y2", "y2"],
   ["fx", "fx"],
   ["fy", "fy"],
+  ["fr", "fr"],
   ["width", "width"],
   ["height", "height"],
   ["points", "points"],
@@ -343,10 +347,16 @@ const ALLOWED_SVG_ATTRS: ReadonlyMap<string, string> = new Map([
   ["gradientunits", "gradientUnits"],
   ["gradienttransform", "gradientTransform"],
   ["spreadmethod", "spreadMethod"],
+  ["patternunits", "patternUnits"],
+  ["patterncontentunits", "patternContentUnits"],
+  ["patterntransform", "patternTransform"],
   ["id", "id"],
   ["clip-path", "clipPath"],
+  ["clippathunits", "clipPathUnits"],
   ["clip-rule", "clipRule"],
   ["mask", "mask"],
+  ["maskunits", "maskUnits"],
+  ["maskcontentunits", "maskContentUnits"],
   ["font-size", "fontSize"],
   ["font-weight", "fontWeight"],
   ["font-family", "fontFamily"],
@@ -429,14 +439,13 @@ export function clampCanvasBox(box: {
 }
 
 /** Sanitize user-edited plain text: strips control chars (keeping newline/tab) and enforces length limit. */
-export function sanitizeCanvasText(raw: string): string {
+export function sanitizeCanvasText(
+  raw: string,
+  maxChars = MAX_ELEMENT_TEXT_CHARS,
+): string {
   const normalized = raw.replace(/\r\n?/g, "\n");
   let out = "";
-  for (
-    let i = 0;
-    i < normalized.length && out.length < MAX_ELEMENT_TEXT_CHARS;
-    i += 1
-  ) {
+  for (let i = 0; i < normalized.length && out.length < maxChars; i += 1) {
     const code = normalized.charCodeAt(i);
     if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
       out += normalized[i];
@@ -459,26 +468,46 @@ const BLOCK_BREAK_TAGS = new Set([
   "pre",
 ]);
 
-function hasFollowingNonEmptySibling(node: Node): boolean {
+function nextNonEmptySibling(node: Node): Node | null {
   let sib = node.nextSibling;
   while (sib) {
-    if (sib.nodeType === 1) return true;
-    if (sib.nodeType === 3 && (sib.nodeValue ?? "").length > 0) return true;
+    if (sib.nodeType === 1) return sib;
+    if (sib.nodeType === 3 && (sib.nodeValue ?? "").length > 0) return sib;
     sib = sib.nextSibling;
   }
-  return false;
+  return null;
+}
+
+function isBlockBreakElement(node: Node | null): boolean {
+  return (
+    node !== null &&
+    node.nodeType === 1 &&
+    BLOCK_BREAK_TAGS.has((node as Element).tagName.toLowerCase())
+  );
 }
 
 function extractContentEditableContainer(container: Node): string {
   const segments: string[] = [];
   let inlineBuf = "";
   let hasInline = false;
+  let endsWithTextNewline = false;
 
   const flushInline = (): void => {
     if (hasInline) {
-      segments.push(inlineBuf);
+      // In `white-space: pre-wrap` contentEditable (used by .oa-slides-cv-el-text),
+      // Chromium appends a single synthetic trailing sentinel "\n" text node on
+      // Shift+Enter (e.g. `A` + Shift+Enter -> `"A\n\n"`, Shift+Enter x2 -> `"A\n\n\n"`).
+      // Strip ONLY that single synthetic trailing sentinel "\n", while preserving
+      // genuine double breaks and never double-stripping when a trailing `<br>`
+      // sentinel was already stripped.
+      const value =
+        endsWithTextNewline && inlineBuf.endsWith("\n")
+          ? inlineBuf.slice(0, -1)
+          : inlineBuf;
+      segments.push(value);
       inlineBuf = "";
       hasInline = false;
+      endsWithTextNewline = false;
     }
   };
 
@@ -488,6 +517,7 @@ function extractContentEditableContainer(container: Node): string {
       if (val.length > 0) {
         inlineBuf += val;
         hasInline = true;
+        endsWithTextNewline = val.endsWith("\n");
       }
       return;
     }
@@ -498,15 +528,29 @@ function extractContentEditableContainer(container: Node): string {
 
     if (tag === "br") {
       // Chromium inserts a trailing sentinel <br> at the end of a contentEditable
-      // block or root so the caret can sit on an empty trailing line:
+      // block, root, or inline run before a block sibling so the caret can sit on
+      // an empty trailing line:
       // - `A<div><br></div>` -> [inline("A"), block("")] -> "A\n"
       // - `A<br><br>` -> first <br> emits "\n", second is trailing sentinel -> "A\n"
+      // - `A<br><br><div>B</div>` -> ["A\n", "B"] -> "A\n\nB"
+      // - `<br><div>A</div>` -> ["", "A"] -> "\nA"
+      // - `A<div>\n<br></div>` -> trailing <br> sentinel stripped, keeping "\n" -> "A\n\n"
       // - `<br>` alone -> ""
-      if (isContainerChild && !hasFollowingNonEmptySibling(el)) {
-        return;
+      if (isContainerChild) {
+        const nextSib = nextNonEmptySibling(el);
+        if (nextSib === null) {
+          endsWithTextNewline = false;
+          return;
+        }
+        if (isBlockBreakElement(nextSib)) {
+          hasInline = true;
+          endsWithTextNewline = false;
+          return;
+        }
       }
       inlineBuf += "\n";
       hasInline = true;
+      endsWithTextNewline = false;
       return;
     }
 
@@ -516,10 +560,7 @@ function extractContentEditableContainer(container: Node): string {
   };
 
   for (const child of Array.from(container.childNodes)) {
-    if (
-      child.nodeType === 1 &&
-      BLOCK_BREAK_TAGS.has((child as Element).tagName.toLowerCase())
-    ) {
+    if (isBlockBreakElement(child)) {
       flushInline();
       segments.push(extractContentEditableContainer(child));
     } else {
@@ -697,14 +738,31 @@ export function sanitizeImageSrc(
   return norm.ok ? norm.path : undefined;
 }
 
+const SVG_PAINT_DEF_TAGS = new Set<AllowedSvgTag>([
+  "linearGradient",
+  "radialGradient",
+  "pattern",
+  "clipPath",
+]);
+
+function extractLocalSvgUrlId(raw: string): string | null {
+  const match = raw.match(SAFE_SVG_LOCAL_URL_RE);
+  return match?.[2] ?? null;
+}
+
 function sanitizeSvgPaintValue(
   raw: string,
   allowNone: boolean,
+  allowLocalRef: boolean,
 ): string | undefined {
   const lower = raw.toLowerCase();
   if (allowNone && lower === "none") return "none";
   if (lower === "currentcolor") return "currentColor";
   if (lower === "transparent") return "transparent";
+  if (allowLocalRef) {
+    const refId = extractLocalSvgUrlId(raw);
+    if (refId) return `url(#${refId})`;
+  }
   const parsed = parseStrictSolidColor(raw);
   return parsed ? parsed.css : undefined;
 }
@@ -721,15 +779,58 @@ function sanitizeSvgAttrValue(
   }
   if (attrLower === "clip-path" || attrLower === "mask") {
     if (val.toLowerCase() === "none") return "none";
-    return SAFE_SVG_LOCAL_URL_RE.test(val) ? val : undefined;
+    const refId = extractLocalSvgUrlId(val);
+    return refId ? `url(#${refId})` : undefined;
   }
   if (attrLower === "fill" || attrLower === "stroke") {
-    return sanitizeSvgPaintValue(val, true);
+    return sanitizeSvgPaintValue(val, true, true);
   }
   if (attrLower === "stop-color") {
-    return sanitizeSvgPaintValue(val, false);
+    return sanitizeSvgPaintValue(val, false, false);
   }
   return val;
+}
+
+function pruneUnresolvedSvgFragmentRefs(tree: SanitizedSvgNode): void {
+  const paintDefIds = new Set<string>();
+  const clipDefIds = new Set<string>();
+  const maskDefIds = new Set<string>();
+
+  const collectDefIds = (node: SanitizedSvgNode): void => {
+    const id = node.attrs.id;
+    if (id && SAFE_SVG_ID_RE.test(id)) {
+      if (SVG_PAINT_DEF_TAGS.has(node.tag)) paintDefIds.add(id);
+      if (node.tag === "clipPath") clipDefIds.add(id);
+      if (node.tag === "mask") maskDefIds.add(id);
+    }
+    for (const child of node.children) collectDefIds(child);
+  };
+  collectDefIds(tree);
+
+  const prune = (node: SanitizedSvgNode): void => {
+    for (const prop of ["fill", "stroke"] as const) {
+      const val = node.attrs[prop];
+      if (!val) continue;
+      const refId = extractLocalSvgUrlId(val);
+      if (refId !== null && !paintDefIds.has(refId)) {
+        delete node.attrs[prop];
+      }
+    }
+    if (node.attrs.clipPath) {
+      const refId = extractLocalSvgUrlId(node.attrs.clipPath);
+      if (refId !== null && !clipDefIds.has(refId)) {
+        delete node.attrs.clipPath;
+      }
+    }
+    if (node.attrs.mask) {
+      const refId = extractLocalSvgUrlId(node.attrs.mask);
+      if (refId !== null && !maskDefIds.has(refId)) {
+        delete node.attrs.mask;
+      }
+    }
+    for (const child of node.children) prune(child);
+  };
+  prune(tree);
 }
 
 function hasDrawableSvgChild(node: SanitizedSvgNode): boolean {
@@ -799,6 +900,10 @@ export function sanitizeInlineSvgElement(
   const tree = walk(svgEl, 0);
   if (!tree || !hasDrawableSvgChild(tree)) return null;
 
+  // Allow local fragment refs `url(#validId)` ONLY when `validId` matches an
+  // allowlisted definition inside this SAME sanitized `<svg>` tree.
+  pruneUnresolvedSvgFragmentRefs(tree);
+
   // Ensure a clean viewBox so the SVG scales crisply inside its 16:9 canvas box.
   if (!tree.attrs.viewBox) {
     const wNum = Number.parseFloat(tree.attrs.width ?? "");
@@ -818,23 +923,52 @@ export function sanitizeInlineSvgElement(
   return tree;
 }
 
-function randomElementSuffix(): string {
-  const c = globalThis.crypto;
-  if (c && typeof c.randomUUID === "function") {
-    return c.randomUUID().replace(/-/g, "").slice(0, 8);
+const UUID_LEN = 36;
+const MAX_RANDOM_ID_STEM_LEN = 64 - 1 - UUID_LEN; // 27 -> `${stem}-${uuid}` always <= 64 chars
+const MAX_TRACKED_DELETED_IDS_PER_SLIDE = 2_048;
+
+/** Session-scoped deleted element IDs per slide so reinserting NEVER reuses a deleted ID. */
+const deletedElementIdsBySlide = new Map<string, Set<string>>();
+
+function recordDeletedCanvasElementId(
+  slideId: string,
+  elementId: string,
+): void {
+  let set = deletedElementIdsBySlide.get(slideId);
+  if (!set) {
+    set = new Set<string>();
+    deletedElementIdsBySlide.set(slideId, set);
   }
-  if (c && typeof c.getRandomValues === "function") {
-    const bytes = new Uint8Array(4);
-    c.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  if (set.size >= MAX_TRACKED_DELETED_IDS_PER_SLIDE) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
   }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.slice(
-    0,
-    8,
-  );
+  set.add(elementId);
 }
 
-/** Generate a collision-free unique element ID with a random hex suffix so deleting and re-adding never reuses an old ID. */
+function randomElementUuid(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") {
+    return c.randomUUID();
+  }
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    c.getRandomValues(bytes);
+    bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+    bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+      "",
+    );
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  const randHex = (len: number) =>
+    Array.from({ length: len }, () =>
+      Math.floor(Math.random() * 16).toString(16),
+    ).join("");
+  return `${randHex(8)}-${randHex(4)}-4${randHex(3)}-8${randHex(3)}-${randHex(12)}`;
+}
+
+/** Generate a collision-free unique element ID with a full UUID so deleting and re-adding never reuses an old ID. */
 function uniqueRandomCanvasElementId(
   prefix: string,
   used: ReadonlySet<string>,
@@ -842,10 +976,11 @@ function uniqueRandomCanvasElementId(
   const cleaned = prefix
     .replace(/[^a-zA-Z0-9_-]+/g, "-")
     .replace(/^[^a-zA-Z0-9]+/, "")
-    .slice(0, 52);
+    .slice(0, MAX_RANDOM_ID_STEM_LEN)
+    .replace(/-+$/, "");
   const stem = cleaned && SLIDE_ELEMENT_ID_RE.test(cleaned) ? cleaned : "el";
   for (let attempt = 0; attempt < 32; attempt += 1) {
-    const candidate = `${stem}-${randomElementSuffix()}`.slice(0, 64);
+    const candidate = `${stem}-${randomElementUuid()}`;
     if (SLIDE_ELEMENT_ID_RE.test(candidate) && !used.has(candidate)) {
       return candidate;
     }
@@ -1564,11 +1699,21 @@ function preserveInheritedInlineStyles(
   }
 }
 
+function hasPrecedingElementInside(node: Element, ancestor: Element): boolean {
+  let cur: Element | null = node;
+  while (cur && cur !== ancestor) {
+    if (cur.previousElementSibling !== null) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /**
- * Promote a nested canvas element directly onto the slide root (`container`)
- * so `position: absolute; left/top/width/height: %` coordinates are ALWAYS
- * slide-relative (never halved/clipped by a positioned sub-container like a
- * 50% column), while preserving document order and inherited inline styles.
+ * Promote ONLY the moved/resized nested canvas element directly onto the slide
+ * root (`container`) so `position: absolute; left/top/width/height: %`
+ * coordinates are ALWAYS slide-relative (never halved/clipped by a positioned
+ * sub-container like a 50% column), while NEVER touching or lifting untouched
+ * sibling elements (such as `<a href="#appendix"><img></a>`).
  */
 function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
   const oldParent = node.parentElement;
@@ -1580,8 +1725,13 @@ function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
   while (topAncestor.parentElement && topAncestor.parentElement !== container) {
     topAncestor = topAncestor.parentElement;
   }
+  const insertAfter = hasPrecedingElementInside(node, topAncestor);
   if (topAncestor.parentElement === container) {
-    container.insertBefore(node, topAncestor);
+    if (insertAfter) {
+      container.insertBefore(node, topAncestor.nextSibling);
+    } else {
+      container.insertBefore(node, topAncestor);
+    }
   } else {
     container.appendChild(node);
   }
@@ -1603,13 +1753,23 @@ function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
   }
 }
 
-function materializeSlideLayout(ctx: ResolvedSlideCanvasInternal): void {
-  applyPositionedCanvasContainer(ctx.container);
-  for (const { node, element } of ctx.entries) {
-    stampElementIdentity(node, element);
-    promoteNodeToSlideRoot(node, ctx.container);
-    applyElementBoxStyle(node, element);
+function collectSlideUsedElementIds(
+  ctx: ResolvedSlideCanvasInternal,
+  extraUsedIds?: ReadonlySet<string>,
+): Set<string> {
+  const used = new Set(ctx.entries.map((e) => e.element.id));
+  for (const node of Array.from(ctx.root.querySelectorAll("[data-oa-el-id]"))) {
+    const id = node.getAttribute("data-oa-el-id")?.trim();
+    if (id) used.add(id);
   }
+  const deleted = deletedElementIdsBySlide.get(ctx.parsed.slideId);
+  if (deleted) {
+    for (const id of deleted) used.add(id);
+  }
+  if (extraUsedIds) {
+    for (const id of extraUsedIds) used.add(id);
+  }
+  return used;
 }
 
 function normalizeTitleText(raw: string): string {
@@ -1652,8 +1812,12 @@ function syncManifestForSlide(
     const decls = parseInlineDecls(node);
     const kind = inferElementKind(node, decls);
     if (kind === "graphic") continue;
+    // Bound Reading mode extraction ONLY by SLIDES_LIMITS.textChars (48,000),
+    // never the per-element interactive edit cap (4,000), so long untouched
+    // paragraphs never lose trailing characters.
     const text = sanitizeCanvasText(
       extractPlainTextWithLineBreaks(node).trim(),
+      SLIDES_LIMITS.textChars,
     );
     if (!text) continue;
     const tag = node.tagName.toLowerCase();
@@ -1816,7 +1980,9 @@ export function moveCanvasElementInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  materializeSlideLayout(ctx);
+  applyPositionedCanvasContainer(ctx.container);
+  stampAllElementIdentities(ctx.entries);
+  promoteNodeToSlideRoot(target.node, ctx.container);
   const nextBox = clampCanvasBox({
     x,
     y,
@@ -1849,7 +2015,9 @@ export function resizeCanvasElementInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  materializeSlideLayout(ctx);
+  applyPositionedCanvasContainer(ctx.container);
+  stampAllElementIdentities(ctx.entries);
+  promoteNodeToSlideRoot(target.node, ctx.container);
   const nextBox = clampCanvasBox(box);
   applyElementBoxStyle(target.node, nextBox);
 
@@ -1997,14 +2165,15 @@ export function addCanvasTextElementInDeck(
   html: string,
   notes: PresenterNotes,
   slideIndex: number,
-  opts?: { text?: string; label?: string },
+  opts?: { text?: string; label?: string; usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
   const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
   if (!ctx || ctx.entries.length >= MAX_ELEMENTS_PER_SLIDE) return null;
 
-  materializeSlideLayout(ctx);
+  applyPositionedCanvasContainer(ctx.container);
+  stampAllElementIdentities(ctx.entries);
 
-  const usedIds = new Set(ctx.entries.map((e) => e.element.id));
+  const usedIds = collectSlideUsedElementIds(ctx, opts?.usedIds);
   const id = uniqueRandomCanvasElementId(`${ctx.parsed.slideId}-txt`, usedIds);
   const label = sanitizeCanvasLabel(opts?.label, "Text box");
   const text = sanitizeCanvasText(opts?.text ?? "New callout text");
@@ -2051,14 +2220,20 @@ export function addCanvasShapeElementInDeck(
   html: string,
   notes: PresenterNotes,
   slideIndex: number,
-  opts?: { text?: string; label?: string; fill?: string },
+  opts?: {
+    text?: string;
+    label?: string;
+    fill?: string;
+    usedIds?: ReadonlySet<string>;
+  },
 ): SlideCanvasMutationResult | null {
   const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
   if (!ctx || ctx.entries.length >= MAX_ELEMENTS_PER_SLIDE) return null;
 
-  materializeSlideLayout(ctx);
+  applyPositionedCanvasContainer(ctx.container);
+  stampAllElementIdentities(ctx.entries);
 
-  const usedIds = new Set(ctx.entries.map((e) => e.element.id));
+  const usedIds = collectSlideUsedElementIds(ctx, opts?.usedIds);
   const id = uniqueRandomCanvasElementId(`${ctx.parsed.slideId}-shp`, usedIds);
   const label = sanitizeCanvasLabel(opts?.label, "Card");
   const text = sanitizeCanvasText(opts?.text ?? "New card");
@@ -2123,6 +2298,7 @@ export function deleteCanvasElementInDeck(
     ctx.entries[targetIdx + 1] ?? ctx.entries[targetIdx - 1] ?? null;
   const nextSelected = survivor?.element.id ?? null;
 
+  recordDeletedCanvasElementId(ctx.parsed.slideId, target.element.id);
   target.node.remove();
 
   const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis, {

@@ -1646,7 +1646,9 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     expect(added1?.selectedElementId).toBeTruthy();
     if (!added1?.selectedElementId) throw new Error("Add shape 1 failed");
     const firstId = added1.selectedElementId;
-    expect(firstId).toMatch(/^cover-shp-[0-9a-f]{8}$/);
+    expect(firstId).toMatch(
+      /^cover-shp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
 
     const parsedAfterAdd1 = parseSlideCanvas(added1.deck, added1.html, 0);
     expect(
@@ -1672,7 +1674,9 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     expect(added2?.selectedElementId).toBeTruthy();
     if (!added2?.selectedElementId) throw new Error("Add shape 2 failed");
     const secondId = added2.selectedElementId;
-    expect(secondId).toMatch(/^cover-shp-[0-9a-f]{8}$/);
+    expect(secondId).toMatch(
+      /^cover-shp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
     expect(secondId).not.toBe(firstId);
   });
 
@@ -1728,9 +1732,13 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     // Inherited color & font-family from .col-left preserved!
     expect(movedH1?.style.color).toBe("rgb(255, 107, 74)");
     expect(movedH1?.style.fontFamily).toBe("monospace");
-    // Empty wrapper columns pruned cleanly and document order preserved!
-    expect(savedDoc.querySelector(".col-left")).toBeNull();
-    expect(savedDoc.querySelector(".col-right")).toBeNull();
+    // Untouched sibling elements remain inside their original containers (NEVER lifted!)
+    expect(savedDoc.querySelector(".col-left p")?.textContent).toBe(
+      "Nested Copy",
+    );
+    expect(savedDoc.querySelector(".col-right p")?.textContent).toBe(
+      "Right Column",
+    );
 
     const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
     expect(reparsed?.elements.map((e) => e.text)).toEqual([
@@ -1740,5 +1748,477 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     ]);
     expect(reparsed?.elements[0]?.x).toBe(40);
     expect(reparsed?.elements[0]?.y).toBe(25);
+  });
+});
+
+describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
+  it("v3 Finding 1: allows same-SVG url(#validId) for allowlisted gradient/pattern/clipPath defs while stripping external, data:, javascript:, cross-SVG, and missing refs", () => {
+    const svgDeckHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <svg aria-label="First SVG" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ff6b4a" />
+                <stop offset="100%" stop-color="#f6b26b" />
+              </linearGradient>
+              <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#7f9cff" />
+              </radialGradient>
+              <pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse">
+                <circle cx="5" cy="5" r="2" fill="#f6f3ec" />
+              </pattern>
+              <clipPath id="frame"><rect x="0" y="0" width="80" height="80" /></clipPath>
+            </defs>
+            <foreignObject width="10" height="10">
+              <linearGradient id="smuggled"><stop offset="0%" stop-color="#ff0000" /></linearGradient>
+            </foreignObject>
+            <g id="plainGroup"></g>
+            <rect x="0" y="0" width="100" height="100" fill="url(#warm)" stroke="url(#halo)" clip-path="url(#frame)" />
+            <circle cx="50" cy="50" r="20" fill="url(#dots)" />
+            <path d="M0 0 L10 10" fill="url(https://evil.test/grad#warm)" stroke="url(data:image/svg+xml,<svg/>)" />
+            <line x1="0" y1="0" x2="10" y2="10" stroke="url(javascript:alert(1))" />
+            <ellipse cx="10" cy="10" rx="5" ry="5" fill="url(#missing)" stroke="url(#otherSvgGrad)" />
+            <polygon points="0,0 10,0 5,10" fill="url(#plainGroup)" stroke="url(#smuggled)" />
+          </svg>
+          <svg aria-label="Second SVG" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="otherSvgGrad"><stop offset="0%" stop-color="#5bc77f" /></linearGradient>
+            </defs>
+            <rect x="0" y="0" width="50" height="50" fill="url(#warm)" stroke="url(#otherSvgGrad)" />
+          </svg>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "SVG Gradients", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, svgDeckHtml, 0);
+    expect(parsed).not.toBeNull();
+    if (!parsed) throw new Error("Expected parsed canvas");
+
+    const firstSvgTree = parsed.elements[0]?.graphic?.svgTree;
+    const secondSvgTree = parsed.elements[1]?.graphic?.svgTree;
+    expect(firstSvgTree).toBeDefined();
+    expect(secondSvgTree).toBeDefined();
+    if (!firstSvgTree || !secondSvgTree) throw new Error("Missing SVG trees");
+
+    const firstRect = firstSvgTree.children.find((c) => c.tag === "rect");
+    const firstCircle = firstSvgTree.children.find((c) => c.tag === "circle");
+    const firstPath = firstSvgTree.children.find((c) => c.tag === "path");
+    const firstLine = firstSvgTree.children.find((c) => c.tag === "line");
+    const firstEllipse = firstSvgTree.children.find((c) => c.tag === "ellipse");
+    const firstPolygon = firstSvgTree.children.find((c) => c.tag === "polygon");
+
+    // Valid same-SVG fragment paint/clip refs survive cleanly
+    expect(firstRect?.attrs.fill).toBe("url(#warm)");
+    expect(firstRect?.attrs.stroke).toBe("url(#halo)");
+    expect(firstRect?.attrs.clipPath).toBe("url(#frame)");
+    expect(firstCircle?.attrs.fill).toBe("url(#dots)");
+
+    // External URLs, data:/javascript:, missing IDs, cross-SVG IDs, non-paint tags, and smuggled defs are strictly stripped
+    expect(firstPath?.attrs.fill).toBeUndefined();
+    expect(firstPath?.attrs.stroke).toBeUndefined();
+    expect(firstLine?.attrs.stroke).toBeUndefined();
+    expect(firstEllipse?.attrs.fill).toBeUndefined();
+    expect(firstEllipse?.attrs.stroke).toBeUndefined();
+    expect(firstPolygon?.attrs.fill).toBeUndefined();
+    expect(firstPolygon?.attrs.stroke).toBeUndefined();
+
+    // Second SVG cannot reference First SVG's `#warm`, while its own `#otherSvgGrad` is allowed
+    const secondRect = secondSvgTree.children.find((c) => c.tag === "rect");
+    expect(secondRect?.attrs.fill).toBeUndefined();
+    expect(secondRect?.attrs.stroke).toBe("url(#otherSvgGrad)");
+
+    // React preview renders `<linearGradient id="warm">` and `fill="url(#warm)"` cleanly
+    const { container } = render(
+      <SlidesVisualCanvas
+        canvas={parsed}
+        artifactId={SLIDE_DECK_ID}
+        version={1}
+        selectedElementId={null}
+        onSelectElement={vi.fn()}
+        onMoveElement={vi.fn()}
+        onResizeElement={vi.fn()}
+        onEditElementText={vi.fn()}
+        onDeleteElement={vi.fn()}
+      />,
+    );
+    const previews = container.querySelectorAll("[data-canvas-svg-preview]");
+    expect(previews).toHaveLength(2);
+    expect(previews[0]?.querySelector("linearGradient#warm")).not.toBeNull();
+    expect(
+      previews[0]?.querySelector(":scope > rect")?.getAttribute("fill"),
+    ).toBe("url(#warm)");
+
+    // Moving the SVG preserves authored `fill="url(#warm)"` on round-trip in deck.html
+    const firstSvgEl = parsed.elements[0];
+    if (!firstSvgEl) throw new Error("Missing first SVG element");
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      svgDeckHtml,
+      {},
+      0,
+      firstSvgEl.id,
+      15,
+      20,
+    );
+    expect(moved?.html).toContain('fill="url(#warm)"');
+  });
+
+  it("v3 Finding 2: preserves untouched 4,008-char paragraph in Reading mode slides.json without 4,000-char truncation (bounded only by 48,000-char manifest budget)", () => {
+    const longParagraph = `${"a".repeat(4_000)}TAIL5678`;
+    expect(longParagraph).toHaveLength(4_008);
+    const html = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Short Heading</h1>
+          <p>${longParagraph}</p>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        { id: "cover", title: "Short Heading", text: longParagraph, alt: [] },
+      ],
+    };
+
+    const parsed = parseSlideCanvas(manifest, html, 0);
+    const h1 = parsed?.elements.find((e) => e.tag === "h1");
+    if (!h1) throw new Error("Missing heading");
+
+    const edited = updateCanvasElementTextInDeck(
+      manifest,
+      html,
+      {},
+      0,
+      h1.id,
+      "Updated Heading",
+    );
+    expect(edited).not.toBeNull();
+    expect(edited?.deck.slides[0]?.title).toBe("Updated Heading");
+    expect(edited?.deck.slides[0]?.text).toHaveLength(4_008);
+    expect(edited?.deck.slides[0]?.text.endsWith("TAIL5678")).toBe(true);
+
+    // Global 48,000-char SLIDES_LIMITS.textChars budget is still enforced when exceeded
+    const hugeParagraph = "b".repeat(50_000);
+    const hugeHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Cap Test</h1>
+          <p>${hugeParagraph}</p>
+        </main></div>
+      </div></body></html>`;
+    const hugeManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Cap Test", text: "", alt: [] }],
+    };
+    const hugeH1 = parseSlideCanvas(hugeManifest, hugeHtml, 0)?.elements[0];
+    if (!hugeH1) throw new Error("Missing huge h1");
+    const hugeEdited = updateCanvasElementTextInDeck(
+      hugeManifest,
+      hugeHtml,
+      {},
+      0,
+      hugeH1.id,
+      "Cap Test 2",
+    );
+    expect(hugeEdited).not.toBeNull();
+    const totalChars =
+      (hugeEdited?.deck.slides[0]?.title.length ?? 0) +
+      (hugeEdited?.deck.slides[0]?.text.length ?? 0);
+    expect(totalChars).toBe(48_000);
+  });
+
+  it("v3 Finding 3: Chromium Shift+Enter single trailing break emits single <br> (not A<br><br>) while preserving genuine double breaks", () => {
+    const parseCeFromNodes = (build: (root: HTMLDivElement) => void) => {
+      const div = document.createElement("div");
+      build(div);
+      return extractPlainTextWithLineBreaks(div, { fromContentEditable: true });
+    };
+    const parseCeHtml = (innerHTML: string) =>
+      parseCeFromNodes((d) => {
+        d.innerHTML = innerHTML;
+      });
+
+    // Chromium `white-space: pre-wrap` Shift+Enter DOM shapes:
+    // - Single Shift+Enter after "A": Text("A"), Text("\n"), Text("\n") -> "A\n" (NOT "A\n\n"!)
+    expect(
+      parseCeFromNodes((d) => {
+        d.append(
+          document.createTextNode("A"),
+          document.createTextNode("\n"),
+          document.createTextNode("\n"),
+        );
+      }),
+    ).toBe("A\n");
+    // - Genuine double Shift+Enter after "A": Text("A"), "\n", "\n", "\n" -> "A\n\n"
+    expect(
+      parseCeFromNodes((d) => {
+        d.append(
+          document.createTextNode("A"),
+          document.createTextNode("\n"),
+          document.createTextNode("\n"),
+          document.createTextNode("\n"),
+        );
+      }),
+    ).toBe("A\n\n");
+    // - Shift+Enter + "B" -> "A\nB"; double Shift+Enter + "B" -> "A\n\nB"
+    expect(parseCeHtml("A\nB")).toBe("A\nB");
+    expect(parseCeHtml("A\n\nB")).toBe("A\n\nB");
+    // - Empty + single Shift+Enter -> "\n"; A + Shift+Enter + Backspace -> "A"
+    expect(parseCeHtml("\n\n")).toBe("\n");
+    expect(parseCeHtml("A\n")).toBe("A");
+    // - Mixed Enter + Shift+Enter combinations
+    expect(parseCeHtml("A<div>B\n\n</div>")).toBe("A\nB\n");
+    expect(parseCeHtml("A<div>\n<br></div>")).toBe("A\n\n");
+    expect(parseCeHtml("A\n\n<div><br></div>")).toBe("A\n\n");
+    expect(parseCeHtml("A\n\n<div>B</div>")).toBe("A\n\nB");
+    // - Non-pre-wrap `<br>` sentinel forms
+    expect(parseCeHtml("A<br><br>")).toBe("A\n");
+    expect(parseCeHtml("A<br><br><br>")).toBe("A\n\n");
+    expect(parseCeHtml("A<br><br><div>B</div>")).toBe("A\n\nB");
+    expect(parseCeHtml("<br><div>A</div>")).toBe("\nA");
+
+    // End-to-end persistence check: single Shift+Enter persists `A<br>`, double persists `A<br><br>`
+    const initial = parseSlideCanvas(SAMPLE_MANIFEST, RICH_DECK_HTML, 0);
+    const titleEl = initial?.elements[1];
+    if (!titleEl) throw new Error("Missing title element");
+
+    const singleShiftEnterText = parseCeHtml("A\n\n");
+    const savedSingle = updateCanvasElementTextInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+      titleEl.id,
+      singleShiftEnterText,
+    );
+    expect(savedSingle?.html).toContain("A<br></h1>");
+    expect(savedSingle?.html).not.toContain("A<br><br>");
+
+    const doubleShiftEnterText = parseCeHtml("A\n\n\n");
+    const savedDouble = updateCanvasElementTextInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+      titleEl.id,
+      doubleShiftEnterText,
+    );
+    expect(savedDouble?.html).toContain("A<br><br></h1>");
+  });
+
+  it("v3 Finding 4: uses full crypto.randomUUID() (never 8-char slice) and tracks deleted IDs so reinserted shapes/text boxes never reuse a deleted ID", () => {
+    const dupUuid = "11111111-1111-4111-8111-111111111111";
+    const freshShapeUuid = "22222222-2222-4222-8222-222222222222";
+    const textUuid1 = "33333333-3333-4333-8333-333333333333";
+    const textUuid2 = "44444444-4444-4444-8444-444444444444";
+
+    const uuidSpy = vi
+      .spyOn(globalThis.crypto, "randomUUID")
+      .mockReturnValueOnce(dupUuid)
+      .mockReturnValueOnce(dupUuid) // simulated collision with just-deleted shape ID
+      .mockReturnValueOnce(freshShapeUuid)
+      .mockReturnValueOnce(textUuid1)
+      .mockReturnValueOnce(textUuid1) // simulated collision with just-deleted text ID
+      .mockReturnValueOnce(textUuid2);
+
+    // Shape: insert -> delete -> reinsert (must skip deleted dupUuid and use freshShapeUuid!)
+    const shape1 = addCanvasShapeElementInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+    );
+    expect(shape1?.selectedElementId).toBe(`cover-shp-${dupUuid}`);
+    if (!shape1?.selectedElementId) throw new Error("Shape 1 failed");
+
+    const shapeDeleted = deleteCanvasElementInDeck(
+      shape1.deck,
+      shape1.html,
+      {},
+      0,
+      shape1.selectedElementId,
+    );
+    expect(shapeDeleted).not.toBeNull();
+    if (!shapeDeleted) throw new Error("Shape delete failed");
+
+    const shape2 = addCanvasShapeElementInDeck(
+      shapeDeleted.deck,
+      shapeDeleted.html,
+      {},
+      0,
+    );
+    expect(shape2?.selectedElementId).toBe(`cover-shp-${freshShapeUuid}`);
+    expect(shape2?.selectedElementId).not.toBe(shape1.selectedElementId);
+
+    // Text box: insert -> delete -> reinsert (must skip deleted textUuid1 and use textUuid2!)
+    const text1 = addCanvasTextElementInDeck(
+      shape2?.deck ?? SAMPLE_MANIFEST,
+      shape2?.html ?? RICH_DECK_HTML,
+      {},
+      0,
+    );
+    expect(text1?.selectedElementId).toBe(`cover-txt-${textUuid1}`);
+    if (!text1?.selectedElementId) throw new Error("Text 1 failed");
+
+    const textDeleted = deleteCanvasElementInDeck(
+      text1.deck,
+      text1.html,
+      {},
+      0,
+      text1.selectedElementId,
+    );
+    expect(textDeleted).not.toBeNull();
+    if (!textDeleted) throw new Error("Text delete failed");
+
+    const text2 = addCanvasTextElementInDeck(
+      textDeleted.deck,
+      textDeleted.html,
+      {},
+      0,
+    );
+    expect(text2?.selectedElementId).toBe(`cover-txt-${textUuid2}`);
+    expect(text2?.selectedElementId).not.toBe(text1.selectedElementId);
+    expect(uuidSpy).toHaveBeenCalledTimes(6);
+
+    // Very long slide ID still preserves the FULL 36-char UUID within the 64-char limit
+    uuidSpy.mockRestore();
+    const longSlideId = "s".repeat(55);
+    const longSlideHtml = RICH_DECK_HTML.replace(
+      'data-slide-id="cover"',
+      `data-slide-id="${longSlideId}"`,
+    );
+    const firstSampleSlide = SAMPLE_MANIFEST.slides[0];
+    if (!firstSampleSlide) throw new Error("Missing sample slide 0");
+    const longManifest: SlidesManifest = {
+      ...SAMPLE_MANIFEST,
+      slides: [
+        { ...firstSampleSlide, id: longSlideId },
+        ...SAMPLE_MANIFEST.slides.slice(1),
+      ],
+    };
+    const longAdded = addCanvasTextElementInDeck(
+      longManifest,
+      longSlideHtml,
+      {},
+      0,
+    );
+    expect(longAdded?.selectedElementId).toBeTruthy();
+    expect((longAdded?.selectedElementId ?? "").length).toBeLessThanOrEqual(64);
+    expect(longAdded?.selectedElementId).toMatch(
+      /-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+  });
+
+  it("v3 Finding 5: reparenting a moved or resized nested element moves ONLY that element and leaves untouched sibling <a href='#appendix'><img></a> intact inside its anchor", () => {
+    const anchoredSiblingHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div class="col-left" style="position:relative;width:50%;height:100%;color:#ff6b4a">
+            <h1>Moved Headline</h1>
+            <p>Untouched Sibling Paragraph</p>
+          </div>
+          <div class="solo-wrap"><h2 style="color:#7f9cff">Solo Heading</h2></div>
+          <div class="col-right" style="position:relative;width:50%;height:100%">
+            <a href="#appendix"><img src="assets/diagram.png" alt="Appendix Diagram" /></a>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: ["assets/diagram.png"],
+      slides: [{ id: "cover", title: "Moved Headline", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, anchoredSiblingHtml, 0);
+    const h1El = parsed?.elements.find((e) => e.tag === "h1");
+    const h2El = parsed?.elements.find((e) => e.tag === "h2");
+    if (!h1El || !h2El) throw new Error("Missing headings");
+
+    // 1. Move h1 -> ONLY h1 is promoted to slide root; <a href="#appendix"><img></a> stays untouched inside its anchor!
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      anchoredSiblingHtml,
+      {},
+      0,
+      h1El.id,
+      35,
+      20,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move failed");
+
+    const movedDoc = new DOMParser().parseFromString(moved.html, "text/html");
+    const slideRoot = movedDoc.querySelector('[data-slide-id="cover"]');
+    const movedH1 = movedDoc.querySelector<HTMLElement>(
+      `[data-oa-el-id="${h1El.id}"]`,
+    );
+    expect(movedH1?.parentElement).toBe(slideRoot);
+    expect(movedH1?.style.position).toBe("absolute");
+    expect(movedH1?.style.left).toBe("35%");
+    expect(movedH1?.style.top).toBe("20%");
+
+    // Untouched sibling <p> remains inside .col-left (NOT promoted, NOT absolute-positioned)
+    const untouchedP = movedDoc.querySelector<HTMLElement>(".col-left > p");
+    expect(untouchedP?.textContent).toBe("Untouched Sibling Paragraph");
+    expect(untouchedP?.style.position).toBe("");
+
+    // Untouched sibling <a href="#appendix"><img></a> remains 100% intact inside its anchor!
+    const anchor = movedDoc.querySelector<HTMLAnchorElement>(
+      '.col-right > a[href="#appendix"]',
+    );
+    expect(anchor).not.toBeNull();
+    const anchoredImg = anchor?.querySelector<HTMLImageElement>(
+      'img[src="assets/diagram.png"]',
+    );
+    expect(anchoredImg).not.toBeNull();
+    expect(anchoredImg?.parentElement).toBe(anchor);
+    expect(anchoredImg?.style.position).toBe("");
+
+    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2 and prunes now-empty .solo-wrap, still leaving anchor untouched!
+    const resized = resizeCanvasElementInDeck(
+      moved.deck,
+      moved.html,
+      {},
+      0,
+      h2El.id,
+      { x: 10, y: 50, w: 45, h: 18 },
+    );
+    expect(resized).not.toBeNull();
+    if (!resized) throw new Error("Resize failed");
+    const resizedDoc = new DOMParser().parseFromString(
+      resized.html,
+      "text/html",
+    );
+    expect(resizedDoc.querySelector(".solo-wrap")).toBeNull();
+    expect(
+      resizedDoc.querySelector(
+        '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
+      ),
+    ).not.toBeNull();
+
+    // 3. Adding a new text box or shape ALSO leaves untouched sibling <a href="#appendix"><img></a> intact!
+    const addedText = addCanvasTextElementInDeck(
+      manifest,
+      anchoredSiblingHtml,
+      {},
+      0,
+    );
+    expect(addedText).not.toBeNull();
+    const addedDoc = new DOMParser().parseFromString(
+      addedText?.html ?? "",
+      "text/html",
+    );
+    expect(
+      addedDoc.querySelector(
+        '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
+      ),
+    ).not.toBeNull();
   });
 });

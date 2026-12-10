@@ -197,6 +197,7 @@ export function useSlidesEditor({
   const loadedRef = useRef(loadedMap);
 
   const sessionIdRef = useRef<string>(`sle-${newNonce()}`);
+  const usedElementIdsRef = useRef<Set<string>>(new Set());
   const sessionGenRef = useRef(0);
   const localRevRef = useRef(0);
   const manifestRevRef = useRef(0);
@@ -249,6 +250,7 @@ export function useSlidesEditor({
     htmlRevRef.current += 1;
     notesRevRef.current += 1;
     sessionIdRef.current = `sle-${newNonce()}`;
+    usedElementIdsRef.current = new Set();
     clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = undefined;
     dirtyFilesRef.current.clear();
@@ -950,31 +952,55 @@ export function useSlidesEditor({
 
   const addTextElement = useCallback(
     (slideIndex: number) =>
-      runCanvasMutation((curDeck, curHtml, curNotes) =>
-        addCanvasTextElementInDeck(curDeck, curHtml, curNotes, slideIndex),
-      ),
+      runCanvasMutation((curDeck, curHtml, curNotes) => {
+        const res = addCanvasTextElementInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          { usedIds: usedElementIdsRef.current },
+        );
+        if (res?.selectedElementId) {
+          usedElementIdsRef.current.add(res.selectedElementId);
+        }
+        return res;
+      }),
     [runCanvasMutation],
   );
 
   const addShapeElement = useCallback(
     (slideIndex: number) =>
-      runCanvasMutation((curDeck, curHtml, curNotes) =>
-        addCanvasShapeElementInDeck(curDeck, curHtml, curNotes, slideIndex),
-      ),
+      runCanvasMutation((curDeck, curHtml, curNotes) => {
+        const res = addCanvasShapeElementInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          { usedIds: usedElementIdsRef.current },
+        );
+        if (res?.selectedElementId) {
+          usedElementIdsRef.current.add(res.selectedElementId);
+        }
+        return res;
+      }),
     [runCanvasMutation],
   );
 
   const deleteElement = useCallback(
     (slideIndex: number, elementId: string) =>
-      runCanvasMutation((curDeck, curHtml, curNotes) =>
-        deleteCanvasElementInDeck(
+      runCanvasMutation((curDeck, curHtml, curNotes) => {
+        const res = deleteCanvasElementInDeck(
           curDeck,
           curHtml,
           curNotes,
           slideIndex,
           elementId,
-        ),
-      ),
+        );
+        if (res) {
+          usedElementIdsRef.current.add(elementId);
+        }
+        return res;
+      }),
     [runCanvasMutation],
   );
 

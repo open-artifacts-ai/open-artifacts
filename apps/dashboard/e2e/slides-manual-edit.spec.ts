@@ -97,12 +97,19 @@ const SAMPLE_DECK_HTML = `<!doctype html>
 
 async function wireSlidesMock(
   page: Page,
-  opts: { manualEdit: boolean; theme?: "light" | "dark" },
+  opts: {
+    manualEdit: boolean;
+    theme?: "light" | "dark";
+    html?: string;
+    manifest?: typeof SAMPLE_MANIFEST;
+  },
 ) {
+  const initialHtml = opts.html ?? SAMPLE_DECK_HTML;
+  const initialManifest = opts.manifest ?? SAMPLE_MANIFEST;
   await page.context().route("https://content.example.com/**", async (r) => {
     await r.fulfill({
       contentType: "text/html; charset=utf-8",
-      body: SAMPLE_DECK_HTML,
+      body: initialHtml,
     });
   });
 
@@ -118,6 +125,18 @@ async function wireSlidesMock(
       let currentHtml = html;
       let currentNotes: Record<string, string> = {
         cover: "Open calmly on the prism graphic.",
+      };
+      const win = window as unknown as {
+        __oaSlidesState?: {
+          html: string;
+          manifest: typeof manifest;
+          saves: number;
+        };
+      };
+      win.__oaSlidesState = {
+        html: currentHtml,
+        manifest: currentManifest,
+        saves: 0,
       };
       const realFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
@@ -272,6 +291,11 @@ async function wireSlidesMock(
           if (body.presenterNotes) {
             currentNotes = { ...body.presenterNotes };
           }
+          win.__oaSlidesState = {
+            html: currentHtml,
+            manifest: currentManifest,
+            saves: (win.__oaSlidesState?.saves ?? 0) + 1,
+          };
           return new Response(
             JSON.stringify({
               id,
@@ -298,8 +322,8 @@ async function wireSlidesMock(
     {
       id: DECK_ID,
       manualEdit: opts.manualEdit,
-      manifest: SAMPLE_MANIFEST,
-      html: SAMPLE_DECK_HTML,
+      manifest: initialManifest,
+      html: initialHtml,
       theme: opts.theme ?? null,
     },
   );
@@ -719,4 +743,181 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       expect(overflow1280).toBeLessThanOrEqual(0);
     });
   }
+
+  test("Codex v3 regressions: same-SVG url(#warm), 4,008-char Reading mode text, real Chromium Shift+Enter single <br>, full UUID non-reuse, and untouched <a href='#appendix'><img></a> on move", async ({
+    page,
+  }) => {
+    const longParagraph = `${"p".repeat(4_000)}TAIL9876`;
+    const v3Html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>V3 Regressions</title></head>
+<body>
+<div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
+  <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+    <div class="col-left" style="position:relative;width:50%;height:100%">
+      <h1>Initial Title</h1>
+      <p>${longParagraph}</p>
+    </div>
+    <div class="col-right" style="position:relative;width:50%;height:100%">
+      <svg aria-label="Warm Gradient Graphic" viewBox="0 0 100 100">
+        <defs>
+          <linearGradient id="warm"><stop offset="0%" stop-color="#ff6b4a" /><stop offset="100%" stop-color="#f6b26b" /></linearGradient>
+        </defs>
+        <rect class="grad-rect" x="0" y="0" width="80" height="80" fill="url(#warm)" />
+        <circle class="bad-circle" cx="50" cy="50" r="20" fill="url(https://evil.test/grad)" />
+      </svg>
+      <a href="#appendix"><img src="https://cdn.example.com/appendix.png" alt="Appendix Diagram" /></a>
+    </div>
+  </main></div>
+</div></div>
+</body>
+</html>`;
+    const v3Manifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "cover",
+          title: "Initial Title",
+          text: longParagraph,
+          alt: [],
+        },
+      ],
+    };
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await wireSlidesMock(page, {
+      manualEdit: true,
+      theme: "dark",
+      html: v3Html,
+      manifest: v3Manifest,
+    });
+    await page.goto(`/a/${DECK_ID}`);
+
+    const canvas = page.locator("[data-slides-visual-canvas]");
+    await expect(canvas).toBeVisible();
+
+    // 1. Same-SVG url(#warm) survives preview while external url(https://...) is stripped
+    const svgPreview = canvas.locator("[data-canvas-svg-preview]");
+    await expect(svgPreview).toBeVisible();
+    await expect(svgPreview.locator("linearGradient#warm")).toHaveCount(1);
+    await expect(svgPreview.locator("rect")).toHaveAttribute(
+      "fill",
+      "url(#warm)",
+    );
+    expect(await svgPreview.locator("circle").getAttribute("fill")).toBeNull();
+
+    // 2. Real Chromium Shift+Enter on inline editor emits SINGLE A<br> (NOT A<br><br>)
+    // AND preserves untouched 4,008-char paragraph in slides.json!
+    const titleEl = canvas.locator('[data-canvas-el-label="Title box"]');
+    await titleEl.dblclick();
+    const editable = titleEl.locator("[data-canvas-el-text]");
+    await expect(editable).toHaveAttribute("contenteditable", "true");
+    await editable.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("A");
+    await page.keyboard.press("Shift+Enter");
+    await editable.blur();
+
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __oaSlidesState?: { html: string; saves: number };
+              }
+            ).__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    const afterTextEdit = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __oaSlidesState?: {
+              html: string;
+              manifest: { slides: Array<{ title: string; text: string }> };
+            };
+          }
+        ).__oaSlidesState,
+    );
+    expect(afterTextEdit?.html).toContain("A<br></h1>");
+    expect(afterTextEdit?.html).not.toContain("A<br><br>");
+    expect(afterTextEdit?.manifest.slides[0]?.text).toHaveLength(4_008);
+    expect(afterTextEdit?.manifest.slides[0]?.text.endsWith("TAIL9876")).toBe(
+      true,
+    );
+
+    // 3. Move nested Title box -> ONLY Title box moves to slide root; <a href="#appendix"><img></a> stays intact!
+    const canvasBox = await canvas.boundingBox();
+    const titleBox = await titleEl.boundingBox();
+    expect(canvasBox).not.toBeNull();
+    expect(titleBox).not.toBeNull();
+    if (!canvasBox || !titleBox) throw new Error("Missing boxes");
+    const savesBeforeMove = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(
+      titleBox.x + titleBox.width / 2,
+      titleBox.y + titleBox.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      titleBox.x + titleBox.width / 2 + 80,
+      titleBox.y + titleBox.height / 2 + 40,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeMove);
+
+    const anchorIntact = await page.evaluate(() => {
+      const html =
+        (window as unknown as { __oaSlidesState?: { html: string } })
+          .__oaSlidesState?.html ?? "";
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const img = doc.querySelector(
+        '.col-right > a[href="#appendix"] > img[src="https://cdn.example.com/appendix.png"]',
+      );
+      return Boolean(img);
+    });
+    expect(anchorIntact).toBe(true);
+
+    // 4. Add shape -> delete shape -> add shape again -> full UUID IDs, distinct and never reused
+    await page.locator("[data-slides-add-shape]").click();
+    const card = canvas.locator('[data-canvas-el-label="Card"]');
+    await expect(card).toBeVisible();
+    const firstCardId = await card.getAttribute("data-canvas-el");
+    expect(firstCardId).toMatch(
+      /^cover-shp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+
+    await page.locator("[data-slides-delete-el]").click();
+    await expect(card).toHaveCount(0);
+
+    await page.locator("[data-slides-add-shape]").click();
+    await expect(card).toBeVisible();
+    const secondCardId = await card.getAttribute("data-canvas-el");
+    expect(secondCardId).toMatch(
+      /^cover-shp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+    expect(secondCardId).not.toBe(firstCardId);
+  });
 });
