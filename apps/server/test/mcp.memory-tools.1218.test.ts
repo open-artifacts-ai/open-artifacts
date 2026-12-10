@@ -8035,4 +8035,496 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       version: 3,
     });
   });
+
+  it("Final surgical fix 1: non-divergence not_found on v1 softDelete and v2 restoreVersion leaves discarded_artifact NULL and surfaces 404", async () => {
+    const u = await login(`m-final-f1-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. v1 proposal: caller loses active membership/restriction check in D1
+    // while live artifact STILL matches the proposal -> softDelete throws not_found.
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Non-Divergence V1 Rule",
+        summary: "v1 exact summary",
+        body: "v1 body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+    const row1 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p1.artifactId,
+      p1.threadId,
+      p1.commentId,
+    );
+    if (!row1) throw new Error("expected row1");
+
+    // Simulate caller restriction in D1 so softDelete's SQL membership check fails
+    // with not_found even though the live artifact has NOT diverged.
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?1")
+      .bind(member.id)
+      .run();
+
+    await expect(
+      discardMemoryAlwaysOnProposal(memEnv(), member, row1),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // Proposal MUST stay unfinalized (discarded_artifact IS NULL), and artifact still live.
+    const midP1 = await env.DB.prepare(
+      `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p1.proposalId)
+      .first<{
+        status: string;
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(midP1).toEqual({
+      status: "discarded",
+      discardedArtifact: null,
+      revertedVersion: null,
+    });
+    const liveV1 = await env.DB.prepare(
+      "select deleted_at from artifacts where id = ?1",
+    )
+      .bind(v1.id)
+      .first<{ deleted_at: number | null }>();
+    expect(liveV1?.deleted_at).toBeNull();
+
+    // Once restriction is lifted, retrying discard cleanly soft-deletes v1!
+    await env.DB.prepare("update users set restricted_manual = 0 where id = ?1")
+      .bind(member.id)
+      .run();
+    const okV1 = await discardMemoryAlwaysOnProposal(memEnv(), member, row1);
+    expect(okV1).toEqual({ discarded: true });
+    const trashedV1 = await env.DB.prepare(
+      "select deleted_at from artifacts where id = ?1",
+    )
+      .bind(v1.id)
+      .first<{ deleted_at: number | null }>();
+    expect(trashedV1?.deleted_at).not.toBeNull();
+
+    // 2. v2 proposal: restoreVersion throws not_found while live artifact still matches v2.
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Non-Divergence V2 Rule",
+        summary: "v1 prior summary",
+        body: "v1 prior body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Non-Divergence V2 Rule",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const row2 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!row2) throw new Error("expected row2");
+
+    // Simulate a transient/membership not_found during restoreVersion's version read
+    // while the live artifact row still matches v2.
+    let interceptedRestoreRead = false;
+    const notFoundRestoreEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (q: string) => {
+              const st = target.prepare(q);
+              if (
+                !interceptedRestoreRead &&
+                q.includes("from versions v join artifacts a")
+              ) {
+                interceptedRestoreRead = true;
+                return new Proxy(st, {
+                  get(stTarget, stProp) {
+                    if (stProp === "bind") {
+                      return (...args: unknown[]) => {
+                        const bound = stTarget.bind(...args);
+                        return new Proxy(bound, {
+                          get(bTarget, bProp) {
+                            if (bProp === "first") {
+                              return async () => null;
+                            }
+                            const bv = Reflect.get(bTarget, bProp, bTarget);
+                            return typeof bv === "function"
+                              ? bv.bind(bTarget)
+                              : bv;
+                          },
+                        });
+                      };
+                    }
+                    const sv = Reflect.get(stTarget, stProp, stTarget);
+                    return typeof sv === "function" ? sv.bind(stTarget) : sv;
+                  },
+                });
+              }
+              return st;
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      discardMemoryAlwaysOnProposal(notFoundRestoreEnv, member, row2),
+    ).rejects.toMatchObject({ code: "not_found" });
+    expect(interceptedRestoreRead).toBe(true);
+
+    // Proposal MUST stay unfinalized (discarded_artifact IS NULL, reverted_version IS NULL).
+    const midP2 = await env.DB.prepare(
+      `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p2.proposalId)
+      .first<{
+        status: string;
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(midP2).toEqual({
+      status: "discarded",
+      discardedArtifact: null,
+      revertedVersion: null,
+    });
+
+    // Retry with healthy env cleanly reverts v2 -> v3!
+    const okV2 = await discardMemoryAlwaysOnProposal(memEnv(), member, row2);
+    expect(okV2).toEqual({ discarded: true, reverted: true, version: 3 });
+  });
+
+  it("Final surgical fix 2: finalized discarded_artifact=0 blocks stale in-flight softDelete and restoreVersion even after title is restored", async () => {
+    const u = await login(`m-final-f2-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. v1 stale in-flight softDelete blocked by SQL proposal guard after another caller finalized discarded_artifact = 0
+    //    AND the owner renamed the title back to the original proposed title.
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Stale Guard V1 Rule",
+        summary: "v1 summary",
+        body: "v1 body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+    const row1 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p1.artifactId,
+      p1.threadId,
+      p1.commentId,
+    );
+    if (!row1) throw new Error("expected row1");
+
+    let racedV1 = false;
+    const staleV1Env = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!racedV1) {
+                racedV1 = true;
+                // Owner renames title -> Caller 2 discards and finalizes discarded_artifact=0
+                // -> Owner renames title BACK to original before Caller 1's softDelete batch runs!
+                const r1 = await api(
+                  app,
+                  `/api/v1/artifacts/${v1.id}`,
+                  u.cookie,
+                  { method: "PATCH", body: { title: "Temporary V1 Rename" } },
+                  memEnv(),
+                );
+                expect(r1.status).toBe(200);
+                const c2 = await discardMemoryAlwaysOnProposal(
+                  memEnv(),
+                  member,
+                  row1,
+                );
+                expect(c2).toEqual({ discarded: false });
+                const r2 = await api(
+                  app,
+                  `/api/v1/artifacts/${v1.id}`,
+                  u.cookie,
+                  { method: "PATCH", body: { title: row1.title } },
+                  memEnv(),
+                );
+                expect(r2.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const staleV1Out = await discardMemoryAlwaysOnProposal(
+      staleV1Env,
+      member,
+      row1,
+    );
+    expect(racedV1).toBe(true);
+    expect(staleV1Out).toEqual({ discarded: false });
+
+    // Artifact MUST still be live (NEVER trashed by stale softDelete!), and proposal stays discarded_artifact=0.
+    const v1Art = await env.DB.prepare(
+      "select deleted_at, title, current_version as v from artifacts where id = ?1",
+    )
+      .bind(v1.id)
+      .first<{ deleted_at: number | null; title: string; v: number }>();
+    expect(v1Art).toEqual({
+      deleted_at: null,
+      title: row1.title,
+      v: 1,
+    });
+    const v1Prop = await env.DB.prepare(
+      "select discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p1.proposalId)
+      .first<{ discardedArtifact: number | null }>();
+    expect(v1Prop?.discardedArtifact).toBe(0);
+
+    // 2. v2 stale in-flight restoreVersion blocked by SQL proposal guard after another caller finalized discarded_artifact = 0
+    //    AND the owner renamed the title back to the original proposed title.
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Stale Guard V2 Rule",
+        summary: "v1 prior summary",
+        body: "v1 prior body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Stale Guard V2 Rule",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const row2 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!row2) throw new Error("expected row2");
+
+    let racedV2 = false;
+    const staleV2Env = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!racedV2) {
+                racedV2 = true;
+                const r1 = await api(
+                  app,
+                  `/api/v1/artifacts/${base.id}`,
+                  u.cookie,
+                  { method: "PATCH", body: { title: "Temporary V2 Rename" } },
+                  memEnv(),
+                );
+                expect(r1.status).toBe(200);
+                const c2 = await discardMemoryAlwaysOnProposal(
+                  memEnv(),
+                  member,
+                  row2,
+                );
+                expect(c2).toEqual({ discarded: false });
+                const r2 = await api(
+                  app,
+                  `/api/v1/artifacts/${base.id}`,
+                  u.cookie,
+                  { method: "PATCH", body: { title: row2.title } },
+                  memEnv(),
+                );
+                expect(r2.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const staleV2Out = await discardMemoryAlwaysOnProposal(
+      staleV2Env,
+      member,
+      row2,
+    );
+    expect(racedV2).toBe(true);
+    expect(staleV2Out).toEqual({ discarded: false });
+
+    // Artifact MUST stay at v2 with v2 summary (NEVER reverted to v3!), and proposal stays discarded_artifact=0.
+    const v2Art = await env.DB.prepare(
+      "select current_version as v, title, description from artifacts where id = ?1",
+    )
+      .bind(base.id)
+      .first<{ v: number; title: string; description: string | null }>();
+    expect(v2Art).toEqual({
+      v: 2,
+      title: row2.title,
+      description: "v2 proposed summary",
+    });
+    expect(
+      await countRows(
+        "select 1 from versions where artifact_id = ? and version = 3",
+        base.id,
+      ),
+    ).toBe(0);
+    const v2Prop = await env.DB.prepare(
+      `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p2.proposalId)
+      .first<{
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(v2Prop).toEqual({
+      discardedArtifact: 0,
+      revertedVersion: null,
+    });
+  });
+
+  it("Final surgical fix 3: token-bearing DO commentsAnswer with mismatched optionId returns 409 conflict and preserves the reservation lock", async () => {
+    const u = await login(`m-final-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Lock Option Binding Rule",
+        summary: "v1 summary",
+        body: "v1 body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    const confirmOpt = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p1.proposalId}`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`;
+    const rejectOpt = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${p1.proposalId}`;
+    const stub = runtimeStub(memEnv(), p1.artifactId);
+
+    // 1. Reserve a lock specifically for confirmOpt.
+    const reservation = await stub.commentsAnswerReserve({
+      threadId: p1.threadId,
+      commentId: p1.commentId,
+      by: { kind: "user", ref: member.id, typed: true },
+      optionId: confirmOpt,
+      rate: `u:${member.id}`,
+      canDecide: true,
+      requireUnedited: true,
+      requireUnanswered: true,
+    });
+    expect(reservation.lockId).toBeTruthy();
+
+    // 2. Call token-bearing commentsAnswer with the VALID lockId but a MISMATCHED optionId (discardOpt):
+    //    MUST fail with 409 conflict AND preserve the reservation lock!
+    let mismatchErr: unknown;
+    try {
+      await stub.commentsAnswer({
+        threadId: p1.threadId,
+        commentId: p1.commentId,
+        by: { kind: "user", ref: member.id, typed: true },
+        optionId: discardOpt,
+        rate: `u:${member.id}`,
+        counted: true,
+        lockId: reservation.lockId,
+        canDecide: true,
+        guest: false,
+      });
+    } catch (err) {
+      mismatchErr = err;
+    }
+    expect(String(mismatchErr)).toMatch(
+      /oa:conflict:This confirmation is already in progress\./,
+    );
+
+    // 3. Prove the reservation lock is STILL active (was NOT released):
+    //    a competing reserve for rejectOpt fails with conflict!
+    let competingErr: unknown;
+    try {
+      await stub.commentsAnswerReserve({
+        threadId: p1.threadId,
+        commentId: p1.commentId,
+        by: { kind: "user", ref: member.id, typed: true },
+        optionId: rejectOpt,
+        rate: `u:${member.id}`,
+        canDecide: true,
+        requireUnedited: false,
+        requireUnanswered: true,
+      });
+    } catch (err) {
+      competingErr = err;
+    }
+    expect(String(competingErr)).toMatch(
+      /oa:conflict:This confirmation is already in progress\./,
+    );
+
+    // 4. Using the SAME lockId with the MATCHING optionId (confirmOpt) succeeds and releases the lock.
+    const matched = await stub.commentsAnswer({
+      threadId: p1.threadId,
+      commentId: p1.commentId,
+      by: { kind: "user", ref: member.id, typed: true },
+      optionId: confirmOpt,
+      rate: `u:${member.id}`,
+      counted: true,
+      lockId: reservation.lockId,
+      canDecide: true,
+      guest: false,
+    });
+    expect(matched.comment.ask?.answer?.optionId).toBe(confirmOpt);
+  });
 });

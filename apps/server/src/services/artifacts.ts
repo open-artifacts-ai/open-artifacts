@@ -2802,6 +2802,11 @@ export async function restoreVersion(
     expectedTitle?: string;
     expectedDescription?: string | null;
     description?: string | null;
+    /** #1218: extra atomic SQL guard embedded in the restore UPDATE and version INSERT WHERE clauses. */
+    whereGuard?: {
+      sql: string;
+      params: unknown[];
+    };
     extraStatements?: (writtenGuard: {
       sql: string;
       params: unknown[];
@@ -2902,6 +2907,12 @@ export async function restoreVersion(
         ? opts.description
         : opts.expectedDescription,
     );
+  }
+  if (opts?.whereGuard) {
+    beforeParts.push(` and (${opts.whereGuard.sql})`);
+    beforeArgs.push(...opts.whereGuard.params);
+    afterParts.push(` and (${opts.whereGuard.sql})`);
+    afterArgs.push(...opts.whereGuard.params);
   }
   const cas =
     beforeParts.length > 0
@@ -3340,6 +3351,11 @@ export async function softDelete(
       params: unknown[];
       beforeCommit?: () => Promise<void>;
     };
+    /** #1218: extra atomic SQL guard embedded in the delete UPDATE WHERE clause. */
+    whereGuard?: {
+      sql: string;
+      params: unknown[];
+    };
     /**
      * #1218: statements added to the delete's batch, built from this call's
      * stamp. Each must test that the row holds `deleted_at = stamp`, so a
@@ -3386,6 +3402,7 @@ export async function softDelete(
       ? roleRankQuery(env, callerOf(user), a.spaceId)
       : null;
   const wg = opts.writeGuard;
+  const extraWhere = opts.whereGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
   } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
@@ -3408,7 +3425,7 @@ export async function softDelete(
         cas ? " and current_version = ?" : ""
       }${hasExpectedTitle ? " and title = ?" : ""}${
         hasExpectedDescription ? " and description is ?" : ""
-      }`,
+      }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
     ).bind(
       now,
       id,
@@ -3417,6 +3434,7 @@ export async function softDelete(
       ...(cas ? [ev] : []),
       ...(hasExpectedTitle ? [expectedTitle] : []),
       ...(hasExpectedDescription ? [expectedDescription] : []),
+      ...(extraWhere ? extraWhere.params : []),
     ),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
@@ -3460,7 +3478,7 @@ export async function softDelete(
     )
       .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
-    if (cas || hasExpectedTitle || hasExpectedDescription)
+    if (cas || hasExpectedTitle || hasExpectedDescription || extraWhere)
       throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
     // we no longer hold is not_found.

@@ -3096,8 +3096,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const nowMs = this.now();
       let lockExpired = false;
       if (a.lockId !== undefined) {
-        if (!holdsAnswerLock(this.sql, a.commentId, a.lockId, nowMs)) {
-          if (isAnswerLocked(this.sql, a.commentId, nowMs, a.lockId))
+        if (
+          !holdsAnswerLock(this.sql, a.commentId, a.lockId, nowMs, a.optionId)
+        ) {
+          if (isAnswerLocked(this.sql, a.commentId, nowMs))
             fail("conflict", "This confirmation is already in progress.");
           // Reservation lock expired or was purged during `beforeCommit()`
           // (which already succeeded). Still finish recording the answer as
@@ -3313,7 +3315,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           });
       }
       if (!unchanged) touchThread(this.sql, a.threadId, now);
-      if (a.lockId) releaseAnswerLock(this.sql, a.commentId, a.lockId);
+      if (a.lockId && !lockExpired)
+        releaseAnswerLock(this.sql, a.commentId, a.lockId);
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,

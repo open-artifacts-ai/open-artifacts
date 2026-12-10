@@ -740,30 +740,88 @@ export async function discardMemoryAlwaysOnProposal(
     }
   }
   // page-read-ok: own-rows checks whether the proposed memory revision is still current, unrenamed, and with unchanged summary before discarding or reverting
-  const row = await env.DB.prepare(
-    `select a.current_version as version, a.title as title,
-            a.description as description, a.deleted_at as deletedAt
-       from artifacts a
-      where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")}`,
-  )
-    .bind(proposal.artifactId, user.id)
-    .first<{
+  const readLiveArtifact = async () =>
+    await env.DB.prepare(
+      `select a.current_version as version, a.title as title,
+              a.description as description, a.deleted_at as deletedAt
+         from artifacts a
+        where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")}`,
+    )
+      .bind(proposal.artifactId, user.id)
+      .first<{
+        version: number;
+        title: string;
+        description: string | null;
+        deletedAt: number | null;
+      }>();
+
+  const hasDiverged = (
+    live: {
       version: number;
       title: string;
       description: string | null;
       deletedAt: number | null;
-    }>();
-  if (!row) return await finalizeNoOp();
-  if (proposal.version === 1) {
+    } | null,
+  ): boolean =>
+    !live ||
+    live.deletedAt !== null ||
+    live.version !== proposal.version ||
+    live.title !== proposal.title ||
+    (proposal.proposedSummary !== null &&
+      live.description !== proposal.proposedSummary);
+
+  const discardUnfinalizedGuard = {
+    sql: "exists (select 1 from memory_always_on_proposals p where p.id = ? and p.status = 'discarded' and p.discarded_artifact is null and p.reverted_version is null)",
+    params: [proposal.id],
+  };
+
+  // On not_found / version_conflict from softDelete/restoreVersion, check if
+  // another caller already finalized this discard first; otherwise re-read the
+  // live artifact row and ONLY persist discarded_artifact = 0 when the live
+  // artifact actually diverged from the proposal. If the live artifact still
+  // matches (e.g. caller membership/role check failed), leave discarded_artifact
+  // NULL and surface the failure instead of permanently recording a no-op.
+  const handleNotFoundOrConflict = async (
+    e: unknown,
+  ): Promise<{
+    discarded: boolean;
+    reverted?: boolean;
+    version?: number;
+  }> => {
     if (
-      row.deletedAt !== null ||
-      row.version !== 1 ||
-      row.title !== proposal.title ||
-      (proposal.proposedSummary !== null &&
-        row.description !== proposal.proposedSummary)
+      !(
+        e instanceof ApiError &&
+        (e.code === "not_found" || e.code === "version_conflict")
+      )
     ) {
+      throw e;
+    }
+    const fresh = await readFreshOutcome();
+    if (fresh?.status === "discarded") {
+      if (proposal.version === 1 && fresh.discardedArtifact === 1) {
+        return { discarded: true };
+      }
+      if (fresh.revertedVersion !== null) {
+        return {
+          discarded: true,
+          reverted: true,
+          version: fresh.revertedVersion,
+        };
+      }
+      if (fresh.discardedArtifact === 0) {
+        return { discarded: false };
+      }
+    }
+    const live = await readLiveArtifact();
+    if (hasDiverged(live)) {
       return await finalizeNoOp();
     }
+    throw e;
+  };
+
+  const row = await readLiveArtifact();
+  if (hasDiverged(row)) return await finalizeNoOp();
+  if (proposal.version === 1) {
     try {
       await softDelete(env, user, proposal.artifactId, ctx, {
         expectedVersion: 1,
@@ -771,6 +829,7 @@ export async function discardMemoryAlwaysOnProposal(
         ...(proposal.proposedSummary !== null
           ? { expectedDescription: proposal.proposedSummary }
           : {}),
+        whereGuard: discardUnfinalizedGuard,
         extraStatements: (stamp) => [
           env.DB.prepare(
             `update memory_always_on_proposals
@@ -782,23 +841,8 @@ export async function discardMemoryAlwaysOnProposal(
       });
       return { discarded: true };
     } catch (e) {
-      if (
-        e instanceof ApiError &&
-        (e.code === "not_found" || e.code === "version_conflict")
-      ) {
-        return await finalizeNoOp();
-      }
-      throw e;
+      return await handleNotFoundOrConflict(e);
     }
-  }
-  if (
-    row.deletedAt !== null ||
-    row.version !== proposal.version ||
-    row.title !== proposal.title ||
-    (proposal.proposedSummary !== null &&
-      row.description !== proposal.proposedSummary)
-  ) {
-    return await finalizeNoOp();
   }
   try {
     const restored = await restoreVersion(
@@ -815,6 +859,7 @@ export async function discardMemoryAlwaysOnProposal(
           ? { expectedDescription: proposal.proposedSummary }
           : {}),
         description: proposal.priorSummary,
+        whereGuard: discardUnfinalizedGuard,
         extraStatements: (writtenGuard) => [
           env.DB.prepare(
             `update memory_always_on_proposals
@@ -832,13 +877,7 @@ export async function discardMemoryAlwaysOnProposal(
     );
     return { discarded: true, reverted: true, version: restored.version };
   } catch (e) {
-    if (
-      e instanceof ApiError &&
-      (e.code === "not_found" || e.code === "version_conflict")
-    ) {
-      return await finalizeNoOp();
-    }
-    throw e;
+    return await handleNotFoundOrConflict(e);
   }
 }
 
