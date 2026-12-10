@@ -33,13 +33,29 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
-  // #3825: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows). ?mock=chat-private-viewer makes it private (a viewer grant alone: read-only line); ?mock=chat-commenter-share makes the share a commenter one.
+  // #3825 + #4201: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows).
+  // ?mock=chat-private-viewer makes it private (a viewer grant alone: #4201 denies comments and chat read/write).
+  // ?mock=chat-commenter-share makes it private with a commenter share (can read and write chat).
+  // ?mock=chat-restricted-commenter makes it private with a commenter share for a restricted (read-only) member (reads chat with the read-only line, no box).
   const guideMock = params.get("mock");
   const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
   if (guide && guideMock === "chat-private-viewer")
     guide.visibility = "private";
-  if (guide && guideMock === "chat-commenter-share")
+  if (guide && guideMock === "chat-commenter-share") {
+    guide.visibility = "private";
     guide.shareRole = "commenter";
+  }
+  if (guide && guideMock === "chat-restricted-commenter") {
+    guide.visibility = "private";
+    guide.shareRole = "commenter";
+    fixtures.me.user.role = "member";
+    fixtures.me.auth = {
+      method: "google",
+      readOnly: true,
+      cap: "restricted",
+      expiresAt: null,
+    };
+  }
   // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
   if (guide && guideMock === "chat-space-viewer") {
     guide.visibility = "private";
@@ -574,10 +590,10 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
+  // ?mock=chat-seeded and chat-restricted-commenter (#3825, #4201; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
   if (
     params.getAll("mock").includes("chat-seeded") ||
-    params.getAll("mock").includes("chat-private-viewer")
+    params.getAll("mock").includes("chat-restricted-commenter")
   )
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>

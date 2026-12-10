@@ -1218,6 +1218,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     emit: (id, open) => opts.events?.emitComments(id, open),
     rateLimit: opts.commentsRateLimit,
     guestShare: opts.commentGuestShare,
+    mayRead: mayReadComments,
     seedAsk: opts.commentAsks,
     seedOptionPicture: opts.optionPicture,
     seedPicturedAsks: opts.picturedAsks,
@@ -1996,6 +1997,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       `${A}/chat`,
       withArt((a) => {
         if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
+        if (!mayReadComments(a)) return notFound();
         const ref = chatBindings.get(a.id);
         const role = busRoles.find((r) => `role:${r.id}` === ref);
         const target = busAgents.find(
