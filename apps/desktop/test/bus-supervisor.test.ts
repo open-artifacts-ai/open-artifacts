@@ -1,0 +1,187 @@
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  type BusChildHandle,
+  createBusSupervisor,
+} from "../src/main/bus-supervisor.ts";
+
+class FakeChild extends EventEmitter implements BusChildHandle {
+  killedWith: NodeJS.Signals | null = null;
+  unreffed = false;
+  constructor(readonly pid: number) {
+    super();
+  }
+  kill(signal?: NodeJS.Signals): boolean {
+    this.killedWith = signal ?? "SIGTERM";
+    return true;
+  }
+  unref(): void {
+    this.unreffed = true;
+  }
+}
+
+describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeRuntimeDir(): { resourcesDir: string; entryRelPath: string } {
+    const dir = mkdtempSync(join(tmpdir(), "oa-desktop-bus-sup-"));
+    tempDirs.push(dir);
+    const resourcesDir = join(dir, "resources");
+    const runtimeDir = join(resourcesDir, "runtime");
+    mkdirSync(runtimeDir, { recursive: true });
+    writeFileSync(join(runtimeDir, "oa-bus.mjs"), "// stub\n");
+    return { resourcesDir, entryRelPath: "runtime/oa-bus.mjs" };
+  }
+
+  it("spawns detached ELECTRON_RUN_AS_NODE=1 child, backs off on crash up to maxRestarts, and resets after stableMs", () => {
+    const { resourcesDir, entryRelPath } = makeRuntimeDir();
+    const spawned: Array<{
+      command: string;
+      args: readonly string[];
+      env: Record<string, string>;
+      child: FakeChild;
+    }> = [];
+    const timers = new Map<number, { delayMs: number; fn: () => void }>();
+    let nextTimerId = 1;
+    let nowMs = 1_000_000;
+
+    const sup = createBusSupervisor({
+      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      resourcesDir,
+      entryRelPath,
+      busHome: "/Users/leo/.oa-bus",
+      args: ["daemon"],
+      platform: "darwin",
+      parentEnv: {
+        PATH: "/usr/bin:/bin",
+        HOME: "/Users/leo",
+        OPENAI_API_KEY: "should-be-stripped",
+      },
+      maxRestarts: 2,
+      stableMs: 30_000,
+      now: () => nowMs,
+      scheduleTimer: (fn, delayMs) => {
+        const id = nextTimerId++;
+        timers.set(id, { delayMs, fn });
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as number);
+      },
+      spawnFn: (spec) => {
+        const child = new FakeChild(1000 + spawned.length);
+        spawned.push({
+          command: spec.command,
+          args: spec.args,
+          env: spec.env,
+          child,
+        });
+        return child;
+      },
+    });
+
+    sup.start();
+    expect(sup.getStatus()).toMatchObject({
+      state: "running",
+      pid: 1000,
+      restarts: 0,
+    });
+    expect(spawned[0]?.env.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(spawned[0]?.env.OPENAI_API_KEY).toBeUndefined();
+    expect(spawned[0]?.child.unreffed).toBe(true);
+
+    // Crash #1 -> backing-off with 1000ms delay.
+    spawned[0]?.child.emit("exit", 1, null);
+    expect(sup.getStatus()).toMatchObject({
+      state: "backing-off",
+      restarts: 1,
+      lastExitCode: 1,
+    });
+    const firstTimer = [...timers.values()][0];
+    expect(firstTimer?.delayMs).toBe(1000);
+    timers.clear();
+    nowMs += 1000;
+    firstTimer?.fn();
+    expect(sup.getStatus()).toMatchObject({ state: "running", pid: 1001 });
+
+    // Stay healthy for > stableMs -> restart counter resets on next crash!
+    nowMs += 31_000;
+    spawned[1]?.child.emit("exit", 1, null);
+    expect(sup.getStatus()).toMatchObject({
+      state: "backing-off",
+      restarts: 1,
+    });
+    const resetTimer = [...timers.values()][0];
+    expect(resetTimer?.delayMs).toBe(1000);
+    timers.clear();
+    resetTimer?.fn();
+
+    // Crash again quickly (restarts=2), then crash beyond maxRestarts -> failed.
+    spawned[2]?.child.emit("exit", 2, null);
+    expect(sup.getStatus()).toMatchObject({
+      state: "backing-off",
+      restarts: 2,
+    });
+    const secondTimer = [...timers.values()][0];
+    expect(secondTimer?.delayMs).toBe(2000);
+    timers.clear();
+    secondTimer?.fn();
+
+    spawned[3]?.child.emit("exit", 3, null);
+    expect(sup.getStatus()).toMatchObject({
+      state: "failed",
+      lastExitCode: 3,
+    });
+    expect(timers.size).toBe(0);
+  });
+
+  it("stops cleanly, clears pending timers, and ignores late exit events", () => {
+    const { resourcesDir, entryRelPath } = makeRuntimeDir();
+    const children: FakeChild[] = [];
+    const timers = new Set<number>();
+    let nextId = 1;
+
+    const sup = createBusSupervisor({
+      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      resourcesDir,
+      entryRelPath,
+      busHome: "/Users/leo/.oa-bus",
+      args: ["daemon"],
+      platform: "darwin",
+      parentEnv: { PATH: "/usr/bin", HOME: "/Users/leo" },
+      scheduleTimer: () => {
+        const id = nextId++;
+        timers.add(id);
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as number);
+      },
+      spawnFn: () => {
+        const child = new FakeChild(5000 + children.length);
+        children.push(child);
+        return child;
+      },
+    });
+
+    sup.start();
+    sup.stop();
+    expect(sup.getStatus().state).toBe("stopped");
+    expect(children[0]?.killedWith).toBe("SIGTERM");
+
+    // Late exit event after stop must NOT trigger restart.
+    children[0]?.emit("exit", 1, null);
+    expect(sup.getStatus().state).toBe("stopped");
+    expect(timers.size).toBe(0);
+  });
+});
