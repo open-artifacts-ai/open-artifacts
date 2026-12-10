@@ -11,7 +11,7 @@ import {
   Folder as FolderIcon,
   Lock,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
@@ -62,6 +62,7 @@ export function MemoryFolderView({
   onLoadMore: () => void;
 }) {
   const [shareOpen, setShareOpen] = useState(false);
+  const shareBtnRef = useRef<HTMLButtonElement>(null);
 
   const meta = folder.memory;
   const scope =
@@ -166,6 +167,7 @@ export function MemoryFolderView({
             </span>
           </div>
           <button
+            ref={shareBtnRef}
             type="button"
             className="oa-mem-btn"
             aria-expanded={shareOpen}
@@ -181,6 +183,7 @@ export function MemoryFolderView({
         {shareOpen && (
           <MemoryLockedShare
             variant="folder"
+            returnFocusTo={shareBtnRef}
             onClose={() => setShareOpen(false)}
           />
         )}
@@ -373,32 +376,51 @@ export function MemoryFolderView({
               }
               data-memory-items=""
             >
-              {pages.map((p) => (
-                <li
-                  key={p.id}
-                  className="oa-mem-item-row oa-mem-item-row-link"
-                  data-memory-item={p.id}
-                >
-                  <AppLink
-                    href={`/a/${encodeURIComponent(p.id)}`}
-                    className="oa-mem-item-link"
+              {pages.map((p) => {
+                const itemMeta = meta?.items?.[p.id];
+                const isAlwaysOn =
+                  scope === "global" &&
+                  Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
+                const chars = p.chars ?? itemMeta?.chars;
+                return (
+                  <li
+                    key={p.id}
+                    className="oa-mem-item-row oa-mem-item-row-link"
+                    data-memory-item={p.id}
+                    data-memory-always-on={isAlwaysOn ? "true" : undefined}
                   >
-                    <div className="oa-mem-item-left">
-                      <FileText aria-hidden="true" />
-                      <div className="oa-mem-item-text">
-                        <div className="oa-mem-item-title-line">
-                          <span className="oa-mem-item-title">{p.title}</span>
+                    <AppLink
+                      href={`/a/${encodeURIComponent(p.id)}`}
+                      className="oa-mem-item-link"
+                    >
+                      <div className="oa-mem-item-left">
+                        <FileText aria-hidden="true" />
+                        <div className="oa-mem-item-text">
+                          <div className="oa-mem-item-title-line">
+                            <span className="oa-mem-item-title">{p.title}</span>
+                            {isAlwaysOn && (
+                              <span
+                                className="oa-mem-badge oa-mem-badge-memory"
+                                data-memory-always-on-badge=""
+                              >
+                                Always-on
+                              </span>
+                            )}
+                          </div>
+                          <span className="oa-mem-item-sub">
+                            {isAlwaysOn && typeof chars === "number"
+                              ? `${chars.toLocaleString("en-US")} chars · `
+                              : ""}
+                            {p.description ? `${p.description} · ` : ""}v
+                            {p.currentVersion} · Updated{" "}
+                            {relativeTime(p.updatedAt)}
+                          </span>
                         </div>
-                        <span className="oa-mem-item-sub">
-                          {p.description ? `${p.description} · ` : ""}v
-                          {p.currentVersion} · Updated{" "}
-                          {relativeTime(p.updatedAt)}
-                        </span>
                       </div>
-                    </div>
-                  </AppLink>
-                </li>
-              ))}
+                    </AppLink>
+                  </li>
+                );
+              })}
             </ul>
           </>
         )}

@@ -18,7 +18,7 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
@@ -263,8 +263,21 @@ function OAuthClients() {
     clientName: string;
     resource?: string;
   } | null>(null);
+  useEffect(() => {
+    if (!memoryEnabled || !target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setTarget(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [memoryEnabled, target]);
   if (revokeOnly && !q.isError && !q.data?.length) return null;
-  const allGrants = q.data ?? [];
+  const rawGrants = q.data ?? [];
+  const allGrants = memoryEnabled
+    ? rawGrants
+    : rawGrants.filter((g) => !isMemoryResource(g.resource));
   const mainCount = allGrants.filter(
     (g) => !isMemoryResource(g.resource),
   ).length;
@@ -337,6 +350,47 @@ function OAuthClients() {
         </div>
       ) : (
         <>
+          {memoryEnabled && target && (
+            <div
+              className="oa-mem-confirm-banner"
+              role="alert"
+              data-conn-revoke-banner=""
+            >
+              <div>
+                <b>
+                  Revoke {target.clientName} (
+                  {isMemoryResource(target.resource) ? "Memory" : "Main"})?
+                </b>
+                <small>
+                  {isMemoryResource(target.resource)
+                    ? `${target.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
+                    : `${target.clientName} will lose workspace access. Any Memory connection stays separate.`}
+                </small>
+              </div>
+              <div className="oa-mem-confirm-actions">
+                <button
+                  type="button"
+                  className="oa-mem-btn"
+                  disabled={revoke.isPending}
+                  onClick={() => setTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="oa-mem-btn oa-mem-btn-danger"
+                  disabled={revoke.isPending}
+                  onClick={() => {
+                    const grantId = target.grantId;
+                    setTarget(null);
+                    confirmLast(revoke.mutateAsync(grantId));
+                  }}
+                >
+                  Revoke
+                </button>
+              </div>
+            </div>
+          )}
           <ul className="grid p-0">
             {shownGrants.map((c) => {
               const product = grantProduct(c.clientName);
@@ -376,31 +430,14 @@ function OAuthClients() {
           )}
         </>
       )}
-      {target &&
-        (memoryEnabled ? (
-          <ConfirmDialog
-            open
-            onClose={() => setTarget(null)}
-            title={`Revoke ${target.clientName} (${isMemoryResource(target.resource) ? "Memory" : "Main"})?`}
-            body={
-              <p>
-                {isMemoryResource(target.resource)
-                  ? `${target.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
-                  : `${target.clientName} will lose workspace access. Any Memory connection stays separate.`}
-              </p>
-            }
-            confirm="Revoke"
-            danger
-            onConfirm={() => confirmLast(revoke.mutateAsync(target.grantId))}
-          />
-        ) : (
-          <Confirm
-            title={`Revoke "${target.clientName}"?`}
-            action="Revoke"
-            onClose={() => setTarget(null)}
-            onConfirm={() => confirmLast(revoke.mutateAsync(target.grantId))}
-          />
-        ))}
+      {target && !memoryEnabled && (
+        <Confirm
+          title={`Revoke "${target.clientName}"?`}
+          action="Revoke"
+          onClose={() => setTarget(null)}
+          onConfirm={() => confirmLast(revoke.mutateAsync(target.grantId))}
+        />
+      )}
     </SettingsCard>
   );
 }

@@ -10,6 +10,10 @@ import {
 import { describe, expect, it } from "vitest";
 import designMemoryConsent from "../../../design/screens/oauth-memory-consent.html?raw";
 import { createApp } from "../src/app.js";
+import {
+  consentClientIcon,
+  consentClientMarkId,
+} from "../src/mcp/client-marks.js";
 import { MEMORY_CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
 import { stripTemplateComment } from "../src/mcp/template.js";
 import { formatMemoryReaches, saveMemory } from "../src/services/memory.js";
@@ -47,6 +51,30 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
       stripTemplateComment(designMemoryConsent),
     );
     expect(MEMORY_CONSENT_TEMPLATE).not.toContain("\u2014");
+    expect(MEMORY_CONSENT_TEMPLATE).toContain("{{client_icon}}");
+  });
+
+  it("consentClientIcon resolves brand marks for known clients and falls back to plug for unknown clients", () => {
+    expect(consentClientMarkId("Claude Code")).toBe("claude-code");
+    expect(consentClientMarkId("Antigravity")).toBe("antigravity");
+    expect(consentClientMarkId("Codex CLI")).toBe("codex");
+    expect(consentClientMarkId("Cursor")).toBe("cursor");
+    expect(consentClientMarkId("Unknown Custom Agent")).toBe("unknown");
+    expect(consentClientIcon("Claude Code")).toContain(
+      'data-client-mark="claude-code"',
+    );
+    expect(consentClientIcon("Claude Code")).toContain("#D97757");
+    expect(consentClientIcon("Antigravity")).toContain(
+      'data-client-mark="antigravity"',
+    );
+    expect(consentClientIcon("Codex")).toContain('data-client-mark="codex"');
+    expect(consentClientIcon("Cursor")).toContain('data-client-mark="cursor"');
+    expect(consentClientIcon("Unknown Custom Agent")).toContain(
+      'data-client-mark="unknown"',
+    );
+    expect(consentClientIcon("Unknown Custom Agent")).toContain(
+      'class="ico-plug"',
+    );
   });
 
   it("formatMemoryReaches handles empty, populated, and >3 projects cleanly", () => {
@@ -126,6 +154,9 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
       "Claude Code &lt;script&gt; wants to read and change your shared memory",
     );
     expect(emptyPage.body).not.toContain("<script>");
+    expect(emptyPage.body).toContain('data-client-mark="claude-code"');
+    expect(emptyPage.body).toContain("#D97757");
+    expect(emptyPage.body).not.toContain('data-client-mark="unknown"');
     expect(emptyPage.body).not.toContain("\u2014");
     expect(emptyPage.body).toContain('data-consent-reaches="empty"');
     expect(emptyPage.body).toContain("No memories saved yet");
@@ -252,6 +283,26 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
 
     const p1 = await consentPage(url, m.cookie, memEnv());
     expect(p1.r.status).toBe(200);
+    // Unknown client falls back to the plug icon
+    expect(p1.body).toContain('data-client-mark="unknown"');
+    expect(p1.body).toContain('class="ico-plug"');
+
+    // Known clients (Antigravity, Codex, Cursor) render their brand marks
+    for (const [name, expectedMark] of [
+      ["Antigravity", "antigravity"],
+      ["Codex", "codex"],
+      ["Cursor", "cursor"],
+    ] as const) {
+      const cid = await register(name, memEnv());
+      const curl = authorizeUrl(cid, (await pkce()).challenge).replace(
+        encodeURIComponent(MCP_URL),
+        encodeURIComponent(MEMORY_URL),
+      );
+      const cp = await consentPage(curl, m.cookie, memEnv());
+      expect(cp.r.status).toBe(200);
+      expect(cp.body).toContain(`data-client-mark="${expectedMark}"`);
+      expect(cp.body).not.toContain('data-client-mark="unknown"');
+    }
     const denyForm = new URLSearchParams({
       csrf: p1.csrf,
       request: p1.request,
@@ -302,12 +353,14 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
 });
 
 describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder memory metadata", () => {
-  it("OAuth clients list returns resource only when memory.enabled=true and refuses githubReads on memory grants", async () => {
+  it("OAuth clients list filters out /memory/mcp grants when memory.enabled=false and refuses githubReads on memory grants", async () => {
     const email = `m3846-grants-${tag}@x.com`;
     const main = await oauthToken(email, "Claude Main");
     const mem = await memoryToken(email, "Claude Memory", main.member);
+    const mainGrantId = main.accessToken.split(":")[1];
+    const memGrantId = mem.accessToken.split(":")[1];
 
-    // Flag OFF: resource omitted, existing shape preserved
+    // Flag OFF: /memory/mcp grant is filtered out completely (never shown as a workspace connection)
     const offRes = await app.fetch(
       new Request(`http://app.localhost${R.oauthClients}`, {
         headers: { cookie: main.member.cookie },
@@ -316,12 +369,13 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     );
     expect(offRes.status).toBe(200);
     const offList = (await offRes.json()) as OAuthClient[];
-    expect(offList.length).toBeGreaterThanOrEqual(2);
+    expect(offList.find((c) => c.grantId === mainGrantId)).toBeDefined();
+    expect(offList.find((c) => c.grantId === memGrantId)).toBeUndefined();
     for (const c of offList) {
       expect(c.resource).toBeUndefined();
     }
 
-    // Flag ON: resource distinguishes /mcp vs /memory/mcp
+    // Flag ON: both grants returned and resource distinguishes /mcp vs /memory/mcp
     const onRes = await app.fetch(
       new Request(`http://app.localhost${R.oauthClients}`, {
         headers: { cookie: main.member.cookie },
@@ -330,8 +384,6 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     );
     expect(onRes.status).toBe(200);
     const onList = (await onRes.json()) as OAuthClient[];
-    const mainGrantId = main.accessToken.split(":")[1];
-    const memGrantId = mem.accessToken.split(":")[1];
     expect(onList.find((c) => c.grantId === mainGrantId)?.resource).toBe(
       MCP_PATH,
     );
@@ -392,16 +444,35 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const root = top.items.find((f) => f.kind === "sealed");
     expect(root).toBeTruthy();
 
-    // memory.enabled=false -> no `memory` metadata
+    // memory.enabled=false -> sealed memory folders are omitted from GET /api/v1/folders
+    // AND direct GET /api/v1/folders/:id + /children return 404 even for interactive sessions
+    const offTopRes = await app.fetch(
+      new Request(`http://app.localhost${R.folders}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offTopRes.status).toBe(200);
+    const offTop = (await offTopRes.json()) as {
+      items: { id: string; name: string; kind: string }[];
+    };
+    expect(offTop.items.find((f) => f.kind === "sealed")).toBeUndefined();
+
     const offDetailRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
         headers: { cookie: m.cookie },
       }),
       foldersOnlyEnv(),
     );
-    expect(offDetailRes.status).toBe(200);
-    const offDetail = (await offDetailRes.json()) as FolderDetail;
-    expect(offDetail.memory).toBeUndefined();
+    expect(offDetailRes.status).toBe(404);
+
+    const offChildrenRes = await app.fetch(
+      new Request(`http://app.localhost${R.folderChildren(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offChildrenRes.status).toBe(404);
 
     // memory.enabled=true -> root has always-on meter, global stats, and subfolder stats
     const onDetailRes = await app.fetch(
@@ -432,7 +503,16 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(projStats.itemCount).toBe(1);
     expect(projStats.bytes).toBeGreaterThan(0);
 
-    // Project subfolder detail has scope: "project" and projectKey
+    // Project subfolder detail has scope: "project" and projectKey when memory.enabled=true,
+    // and returns 404 when memory.enabled=false
+    const offProjRes = await app.fetch(
+      new Request(`http://app.localhost${R.folder(projFolderId)}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offProjRes.status).toBe(404);
+
     const projRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(projFolderId)}`, {
         headers: { cookie: m.cookie },

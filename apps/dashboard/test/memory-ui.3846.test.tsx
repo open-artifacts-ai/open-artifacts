@@ -1,5 +1,6 @@
 import {
   type ArtifactSummary,
+  type CommentThread,
   DEFAULT_RUNTIME_FLAGS,
   type FolderDetail,
   MCP_PATH,
@@ -164,27 +165,43 @@ function setFlags(flags: Partial<typeof DEFAULT_RUNTIME_FLAGS>) {
 }
 
 describe("Shared Memory UI (#3846): Settings > Connections Main vs Memory badges", () => {
-  it("when memory.enabled=false, renders zero Main/Memory badges or filter controls", async () => {
+  it("when memory.enabled=false, hides memory grants and renders zero Main/Memory badges or filter controls", async () => {
     setFlags({ "memory.enabled": false });
     server.use(
       http.get("*/api/v1/oauth-clients", () =>
-        HttpResponse.json([MAIN_CLIENT, MEMORY_CLIENT]),
+        HttpResponse.json([MAIN_CLIENT, CODEX_MEMORY_CLIENT]),
       ),
     );
     mount("/settings/connections");
     await screen.findByRole("heading", { name: "Connected apps" });
-    await screen.findAllByText("Work MacBook");
+    await screen.findByText("Work MacBook");
+    // Memory grant must not render as a workspace connection with GitHub controls
+    expect(screen.queryByText("CI Workstation")).toBeNull();
+    expect(
+      screen.queryByRole("switch", {
+        name: /GitHub repo reads for CI Workstation/,
+      }),
+    ).toBeNull();
     expect(document.querySelector("[data-connection-badge]")).toBeNull();
     expect(document.querySelector("[data-conn-filter-group]")).toBeNull();
     expect(document.querySelector("[data-memory-revoke-note]")).toBeNull();
   });
 
-  it("when memory.enabled=true, renders Main and Memory badges, endpoint paths, filter controls, hides workspace-only controls on Memory rows, and customizes revoke copy", async () => {
+  it("when memory.enabled=true, renders Main and Memory badges, endpoint paths, filter controls, hides workspace-only controls on Memory rows, and shows inline revoke confirmation banner inside Connected apps", async () => {
     setFlags({ "memory.enabled": true });
+    let revokedGrantId: string | null = null;
     server.use(
       http.get("*/api/v1/oauth-clients", () =>
-        HttpResponse.json([MAIN_CLIENT, MEMORY_CLIENT, CODEX_MEMORY_CLIENT]),
+        HttpResponse.json(
+          [MAIN_CLIENT, MEMORY_CLIENT, CODEX_MEMORY_CLIENT].filter(
+            (g) => g.grantId !== revokedGrantId,
+          ),
+        ),
       ),
+      http.delete("*/api/v1/oauth-clients/:grantId", ({ params }) => {
+        revokedGrantId = String(params.grantId);
+        return new HttpResponse(null, { status: 204 });
+      }),
     );
     mount("/settings/connections");
     await screen.findByRole("heading", { name: "Connected apps" });
@@ -237,7 +254,7 @@ describe("Shared Memory UI (#3846): Settings > Connections Main vs Memory badges
       document.querySelectorAll('[data-conn-scope="memory"]'),
     ).toHaveLength(0);
 
-    // Open revoke dialog for Memory grant and verify tailored copy
+    // Open inline revoke confirmation banner for Memory grant inside Connected apps (NO modal!)
     fireEvent.click(screen.getByRole("button", { name: "Memory (2)" }));
     const moreBtn = screen.getByRole("button", {
       name: "More for CI Workstation",
@@ -248,12 +265,56 @@ describe("Shared Memory UI (#3846): Settings > Connections Main vs Memory badges
       within(menu).queryByText("View published versions"),
     ).not.toBeInTheDocument();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Revoke…" }));
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    const banner = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        "[data-conn-revoke-banner]",
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
     expect(
-      await screen.findByRole("heading", { name: "Revoke Codex (Memory)?" }),
+      within(banner).getByText("Revoke Codex (Memory)?"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Your Main workspace connection stays active/),
+      within(banner).getByText(
+        /Codex will stop reading or saving your memory\. Your Main workspace connection stays active\./,
+      ),
     ).toBeInTheDocument();
+
+    // Cancel dismisses banner without revoking
+    fireEvent.click(within(banner).getByRole("button", { name: "Cancel" }));
+    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
+    expect(revokedGrantId).toBeNull();
+
+    // Re-open and press Escape -> dismisses inline banner without revoking
+    fireEvent.pointerDown(moreBtn, { button: 0, pointerType: "mouse" });
+    const menuEsc = await screen.findByRole("menu");
+    fireEvent.click(within(menuEsc).getByRole("menuitem", { name: "Revoke…" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-conn-revoke-banner]"),
+      ).not.toBeNull(),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
+    expect(revokedGrantId).toBeNull();
+
+    // Re-open and confirm Revoke deletes the grant and clears banner
+    fireEvent.pointerDown(moreBtn, { button: 0, pointerType: "mouse" });
+    const menu2 = await screen.findByRole("menu");
+    fireEvent.click(within(menu2).getByRole("menuitem", { name: "Revoke…" }));
+    const banner2 = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        "[data-conn-revoke-banner]",
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    fireEvent.click(within(banner2).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(revokedGrantId).toBe("g-codex-mem"));
+    expect(document.querySelector("[data-conn-revoke-banner]")).toBeNull();
   });
 });
 
@@ -266,6 +327,8 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     visibility: "private",
     currentVersion: 3,
     folderSealed: true,
+    alwaysOn: true,
+    chars: 240,
     can: {
       edit: false,
       delete: true,
@@ -276,6 +339,30 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       comment: false,
       dataWrite: false,
     },
+  };
+
+  const memoryPageViaMeta: ArtifactSummary = {
+    ...BASE_ARTIFACT,
+    id: "MemArt0000000002",
+    title: "Standing rules: clean up git worktrees",
+    description: null,
+    visibility: "private",
+    currentVersion: 2,
+    folderSealed: true,
+    can: memoryPage.can,
+  };
+
+  const regularMemoryPage: ArtifactSummary = {
+    ...BASE_ARTIFACT,
+    id: "MemArt0000000003",
+    title: "Local Mac environment & shell aliases",
+    description: "1.4 KB",
+    visibility: "private",
+    currentVersion: 2,
+    folderSealed: true,
+    alwaysOn: false,
+    chars: 1420,
+    can: memoryPage.can,
   };
 
   it("when memory.enabled=false, sealed folder renders legacy FolderView with no Memory meter or locked Share button", async () => {
@@ -300,9 +387,19 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(document.querySelector("[data-memory-share-btn]")).toBeNull();
   });
 
-  it("when memory.enabled=true, renders sealed Memory folder banner, 1,500-char always-on meter, project subfolders, and interactive locked Share popover", async () => {
+  it("when memory.enabled=true, renders sealed Memory folder banner, 1,500-char always-on meter, Always-on blue badges + char counts, project subfolders, and accessible locked Share popover (focus + Escape)", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
-    const root = makeSealedRoot();
+    const baseRoot = makeSealedRoot();
+    const root = makeSealedRoot({
+      memory: baseRoot.memory
+        ? {
+            ...baseRoot.memory,
+            items: {
+              [memoryPageViaMeta.id]: { alwaysOn: true, chars: 310 },
+            },
+          }
+        : undefined,
+    });
     const projFolder = makeSealedProject();
     server.use(
       http.get("*/api/v1/folders", () =>
@@ -314,7 +411,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}/children`, () =>
         HttpResponse.json({
           folders: [projFolder],
-          items: [memoryPage],
+          items: [memoryPage, memoryPageViaMeta, regularMemoryPage],
           nextCursor: null,
         }),
       ),
@@ -347,27 +444,67 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       within(projList).getByText("28 items · 11.4 KB"),
     ).toBeInTheDocument();
 
-    // Global memories list
+    // Global memories list: Always-on blue badge + per-rule char counts on always-on rows only
+    const row1 = document.querySelector<HTMLElement>(
+      `[data-memory-item="${memoryPage.id}"]`,
+    ) as HTMLElement;
     expect(
-      screen.getByText("Writing style: no em dashes, terse replies"),
+      within(row1).getByText("Writing style: no em dashes, terse replies"),
     ).toBeInTheDocument();
+    expect(within(row1).getByText("Always-on")).toHaveClass(
+      "oa-mem-badge",
+      "oa-mem-badge-memory",
+    );
+    expect(within(row1).getByText(/240 chars ·/)).toBeInTheDocument();
 
-    // Locked Share popover opens and closes with zero invite controls
+    const row2 = document.querySelector<HTMLElement>(
+      `[data-memory-item="${memoryPageViaMeta.id}"]`,
+    ) as HTMLElement;
+    expect(within(row2).getByText("Always-on")).toHaveClass(
+      "oa-mem-badge-memory",
+    );
+    expect(within(row2).getByText(/310 chars ·/)).toBeInTheDocument();
+
+    const row3 = document.querySelector<HTMLElement>(
+      `[data-memory-item="${regularMemoryPage.id}"]`,
+    ) as HTMLElement;
+    expect(within(row3).queryByText("Always-on")).toBeNull();
+    expect(within(row3).queryByText(/1,420 chars/)).toBeNull();
+
+    // Locked Share popover opens, moves focus into dialog Close button, closes on Escape & returns focus to Share
     expect(
       screen.queryByRole("dialog", { name: "Memory sharing locked" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    const shareBtn = screen.getByRole("button", { name: "Share" });
+    shareBtn.focus();
+    fireEvent.click(shareBtn);
     const pop = await screen.findByRole("dialog", {
       name: "Memory sharing locked",
     });
+    expect(pop).toHaveAttribute("tabindex", "-1");
+    const closeBtn = within(pop).getByRole("button", { name: "Close" });
+    expect(document.activeElement).toBe(closeBtn);
     expect(
       within(pop).getByText(/sealed to your account/i),
     ).toBeInTheDocument();
     expect(within(pop).queryByRole("textbox")).toBeNull();
-    fireEvent.click(within(pop).getByRole("button", { name: "Close" }));
+
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(
       screen.queryByRole("dialog", { name: "Memory sharing locked" }),
     ).toBeNull();
+    expect(document.activeElement).toBe(shareBtn);
+
+    // Re-open and close via Close button also returns focus to Share button
+    fireEvent.click(shareBtn);
+    const pop2 = await screen.findByRole("dialog", {
+      name: "Memory sharing locked",
+    });
+    fireEvent.click(within(pop2).getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Memory sharing locked" }),
+    ).toBeNull();
+    expect(document.activeElement).toBe(shareBtn);
 
     // Sidebar rail shows lock icon for sealed folder
     await waitFor(() => {
@@ -544,7 +681,8 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     expect(regularBtn).not.toBeDisabled();
   });
 
-  it("isAlwaysOnMemoryAsk detects always-on memory proposal asks without matching regular asks", () => {
+  it("isAlwaysOnMemoryAsk matches strictly on structured memoryProposal.kind and never mislabels free-text asks", () => {
+    // Unrelated ask whose free text happens to mention "always-on" and "memory" -> MUST NOT match
     expect(
       isAlwaysOnMemoryAsk({
         question: "Add this rule to your Always-on global memory?",
@@ -555,17 +693,186 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
         to: [],
         closed: false,
       }),
-    ).toBe(true);
+    ).toBe(false);
+
+    // Structured memory proposal -> matches
     expect(
       isAlwaysOnMemoryAsk({
-        question: "Ship this PR now?",
+        question: "Add this rule to your Always-on global memory?",
+        memoryProposal: {
+          kind: "always_on_memory",
+          ruleText: "Keep replies brief.",
+          ruleChars: 19,
+          currentAlwaysOnChars: 920,
+        },
         options: [
-          { id: "a", label: "Ship it" },
-          { id: "b", label: "Hold" },
+          { id: "always", label: "Add to Always-on" },
+          { id: "regular", label: "Save as regular memory" },
+          { id: "discard", label: "Don't save" },
         ],
         to: [],
         closed: false,
       }),
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it("real AskBlock renderer mounts MemoryAlwaysOnAskCard for structured memory proposals and never mislabels unrelated asks", async () => {
+    setFlags({ "memory.enabled": true });
+    let answeredOptionId: string | null = null;
+    const baseAuthor = {
+      kind: "agent" as const,
+      id: "g:claude",
+      name: "Claude Code",
+      product: "Claude Code",
+      me: false,
+    };
+    const meTarget = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Leo",
+      me: true,
+    };
+
+    const structuredThread: CommentThread = {
+      id: "ThrMemProp000001",
+      version: 1,
+      anchor: { kind: "note" },
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-10T00:00:00.000Z",
+      comments: [
+        {
+          id: "CmtMemProp000001",
+          author: baseAuthor,
+          body: "",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: {
+            question: "Add this rule to your Always-on global memory?",
+            memoryProposal: {
+              kind: "always_on_memory",
+              ruleText:
+                "Always verify Playwright screenshots at 1280px and 390px in light and dark before publishing.",
+              ruleChars: 98,
+              currentAlwaysOnChars: 920,
+              options: {
+                always: "opt-always",
+                regular: "opt-regular",
+                discard: "opt-discard",
+              },
+            },
+            options: [
+              { id: "opt-always", label: "Add to Always-on" },
+              { id: "opt-regular", label: "Save as regular memory" },
+              { id: "opt-discard", label: "Don't save" },
+            ],
+            recommended: {
+              optionId: "opt-always",
+              why: "Applies to every session.",
+            },
+            to: [meTarget],
+            decider: meTarget,
+            role: "decide",
+            closed: false,
+          },
+        },
+      ],
+    };
+
+    const unrelatedThread: CommentThread = {
+      id: "ThrRegular000001",
+      version: 1,
+      anchor: { kind: "note" },
+      status: "open",
+      resolvedBy: null,
+      resolvedAt: null,
+      createdAt: "2026-12-10T00:01:00.000Z",
+      comments: [
+        {
+          id: "CmtRegular000001",
+          author: baseAuthor,
+          body: "",
+          createdAt: "2026-12-10T00:01:00.000Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: {
+            question: "Should always-on cache memory stay enabled for workers?",
+            options: [
+              { id: "a", label: "Add to Always-on cache" },
+              { id: "b", label: "Keep on-demand" },
+            ],
+            to: [meTarget],
+            decider: meTarget,
+            role: "decide",
+            closed: false,
+          },
+        },
+      ],
+    };
+
+    const firstComment = structuredThread.comments[0];
+    if (!firstComment?.ask) {
+      throw new Error("structuredThread must have an ask comment");
+    }
+    const baseStructuredAsk = firstComment.ask;
+    const answeredUrl = `*${R.commentAnswer(BASE_ARTIFACT.id, structuredThread.id, firstComment.id)}`;
+
+    server.use(
+      http.get(`*/api/v1/artifacts/${BASE_ARTIFACT.id}/comments`, () =>
+        HttpResponse.json({
+          threads: [structuredThread, unrelatedThread],
+          open: 2,
+          truncated: false,
+        }),
+      ),
+      http.post(answeredUrl, async ({ request }) => {
+        const body = (await request.json()) as { optionId?: string };
+        answeredOptionId = body.optionId ?? null;
+        return HttpResponse.json({
+          ...firstComment,
+          ask: {
+            ...baseStructuredAsk,
+            answer: {
+              optionId: answeredOptionId ?? undefined,
+              by: meTarget,
+              at: "2026-12-10T00:02:00.000Z",
+              typed: true,
+              yes: true,
+            },
+          },
+        });
+      }),
+    );
+
+    mount(`${viewerPath(BASE_ARTIFACT.id)}?panel=open&tab=comments`);
+
+    // Exactly ONE structured memory proposal card renders (not the unrelated ask!)
+    const memCard = await waitFor(() => {
+      const cards = document.querySelectorAll("[data-memory-always-on-ask]");
+      expect(cards).toHaveLength(1);
+      return cards[0] as HTMLElement;
+    });
+    expect(
+      within(memCard).getByText(/Global memory · \+98 chars/),
+    ).toBeInTheDocument();
+    expect(within(memCard).getByText("Personal memory")).toBeInTheDocument();
+
+    // Unrelated ask discussing "always-on cache memory" renders normally without Personal memory label
+    expect(
+      screen.getByText(
+        "Should always-on cache memory stay enabled for workers?",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Personal memory")).toHaveLength(1);
+
+    // 1-click pick on the wired MemoryAlwaysOnAskCard sends the mapped optionId to the server
+    fireEvent.click(
+      within(memCard).getByRole("button", { name: /Add to Always-on/i }),
+    );
+    await waitFor(() => expect(answeredOptionId).toBe("opt-always"));
   });
 });

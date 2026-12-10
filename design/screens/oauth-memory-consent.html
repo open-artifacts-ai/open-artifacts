@@ -4,6 +4,7 @@
   Self-contained: Studio tokens are inlined, no external requests. Theme follows prefers-color-scheme.
   Placeholders (HTML-escape every value):
     {{client_name}}       MCP client name from dynamic registration, e.g. "Claude Code"
+    {{client_icon}}       trusted inline SVG brand mark for known clients (fallback plug)
     {{redirect_host}}     host of the client's redirect_uri, e.g. "localhost:54321"
     {{user_email}}        signed-in user's email
     {{instance_host}}     app host, e.g. "artifacts.leourbina.com"
@@ -54,6 +55,8 @@ main{flex:1;width:100%;display:flex;align-items:center;justify-content:center;pa
 .card{width:100%;max-width:440px;background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:26px}
 .client{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:6px;background:var(--surface-2);box-shadow:0 0 0 1px var(--divider);margin-bottom:18px;min-width:0}
 .client .ico{width:36px;height:36px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);display:grid;place-items:center;flex:none}
+.client .ico svg{width:20px;height:20px;stroke:none;fill:currentColor}
+.client .ico svg.ico-plug{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}
 .client .info{min-width:0;flex:1;line-height:1.35}
 .client .top{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .client b{font-weight:600;font-size:14px;overflow-wrap:anywhere}
@@ -98,7 +101,7 @@ button.primary:hover{opacity:.92;background:var(--text)}
     <input type="hidden" name="csrf" value="{{csrf_token}}">
     <input type="hidden" name="request" value="{{request_id}}">
     <div class="client">
-      <span class="ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11.5v2"/></svg></span>
+      <span class="ico" aria-hidden="true">{{client_icon}}</span>
       <div class="info">
         <div class="top">
           <b>{{client_name}}</b>

@@ -529,6 +529,10 @@ export const ArtifactSummarySchema = z.object({
   folderBreadcrumb: z.array(FolderSummarySchema).optional(),
   /** #1499 Slice 2A: true when the page lives inside a sealed folder (cannot be moved). */
   folderSealed: z.boolean().optional(),
+  /** #3846: true when a global memory item is loaded always-on at every session start. */
+  alwaysOn: z.boolean().optional(),
+  /** #3846: character count of a memory item's rule text (used for always-on display). */
+  chars: z.number().int().min(0).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -821,6 +825,14 @@ export const MemoryScopeStatsSchema = z.object({
 });
 export type MemoryScopeStats = z.infer<typeof MemoryScopeStatsSchema>;
 
+/** #3846: per-item memory metadata (always-on state & char count). */
+export const MemoryItemMetaSchema = z.object({
+  alwaysOn: z.boolean().optional(),
+  chars: z.number().int().min(0).optional(),
+  bytes: z.number().int().min(0).optional(),
+});
+export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
+
 /** #3846: sealed Memory folder metadata (always-on char meter, scope caps, project keys). */
 export const FolderMemoryMetaSchema = z.object({
   scope: z.enum(["global", "project"]),
@@ -833,6 +845,7 @@ export const FolderMemoryMetaSchema = z.object({
   bytesLimit: z.number().int().min(1),
   projectKey: z.string().optional(),
   subfolders: z.record(z.string(), MemoryScopeStatsSchema).optional(),
+  items: z.record(z.string(), MemoryItemMetaSchema).optional(),
 });
 export type FolderMemoryMeta = z.infer<typeof FolderMemoryMetaSchema>;
 

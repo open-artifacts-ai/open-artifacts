@@ -1,5 +1,5 @@
 import { MEMORY_LIMITS } from "@oa/shared";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import "./memoryUi.css";
 
 export type AlwaysOnProposalChoice = "always" | "regular" | "discard";
@@ -7,11 +7,14 @@ export type AlwaysOnProposalChoice = "always" | "regular" | "discard";
 export interface MemoryAlwaysOnAskProps {
   agentName: string;
   when?: string;
+  decidedWhen?: string;
+  question?: string;
   ruleText: string;
   ruleChars: number;
   currentAlwaysOnChars: number;
   maxAlwaysOnChars?: number;
   initialPick?: AlwaysOnProposalChoice | null;
+  disabled?: boolean;
   /** Called optimistically on 1-click pick; throwing rolls back cleanly with error feedback. */
   onPick?: (choice: AlwaysOnProposalChoice | null) => void | Promise<void>;
 }
@@ -26,16 +29,24 @@ export interface MemoryAlwaysOnAskProps {
 export function MemoryAlwaysOnAskCard({
   agentName,
   when = "just now",
+  decidedWhen,
+  question = "Add this rule to your Always-on global memory?",
   ruleText,
   ruleChars,
   currentAlwaysOnChars,
   maxAlwaysOnChars = MEMORY_LIMITS.alwaysOnChars,
   initialPick = null,
+  disabled = false,
   onPick,
 }: MemoryAlwaysOnAskProps) {
   const [picked, setPicked] = useState<AlwaysOnProposalChoice | null>(
     initialPick,
   );
+  const prevInitialRef = useRef(initialPick);
+  if (prevInitialRef.current !== initialPick) {
+    prevInitialRef.current = initialPick;
+    setPicked(initialPick);
+  }
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,7 +55,7 @@ export function MemoryAlwaysOnAskCard({
   const overBy = nextChars - maxAlwaysOnChars;
 
   const commit = async (choice: AlwaysOnProposalChoice | null) => {
-    if (pending) return;
+    if (pending || disabled) return;
     const prev = picked;
     setError(null);
     setPicked(choice);
@@ -99,6 +110,7 @@ export function MemoryAlwaysOnAskCard({
     <section
       className="oa-mem-ask-card"
       aria-label="Always-on memory rule proposal"
+      data-ask=""
       data-memory-always-on-ask=""
     >
       <div className="oa-mem-ask-meta">
@@ -130,9 +142,7 @@ export function MemoryAlwaysOnAskCard({
         </span>
       </div>
 
-      <p className="oa-mem-ask-q">
-        Add this rule to your Always-on global memory?
-      </p>
+      <p className="oa-mem-ask-q">{question}</p>
 
       <div className="oa-mem-rule-quote">
         <span>&ldquo;{ruleText}&rdquo;</span>
@@ -154,7 +164,7 @@ export function MemoryAlwaysOnAskCard({
               className={`oa-mem-ask-opt${isPicked ? " picked" : ""}`}
               data-memory-ask-opt={o.id}
               aria-pressed={isPicked}
-              disabled={pending || Boolean(o.disabled)}
+              disabled={disabled || pending || Boolean(o.disabled)}
               onClick={() => void commit(o.id)}
             >
               <span className="oa-mem-ask-opt-top">
@@ -192,16 +202,18 @@ export function MemoryAlwaysOnAskCard({
         {picked ? (
           <>
             <span>
-              Decided {when}. {agentName} was told.
+              Decided {decidedWhen ?? when}. {agentName} was told.
             </span>
-            <button
-              type="button"
-              className="oa-mem-link"
-              disabled={pending}
-              onClick={() => void commit(null)}
-            >
-              Change
-            </button>
+            {!disabled && (
+              <button
+                type="button"
+                className="oa-mem-link"
+                disabled={pending}
+                onClick={() => void commit(null)}
+              >
+                Change
+              </button>
+            )}
           </>
         ) : (
           <>

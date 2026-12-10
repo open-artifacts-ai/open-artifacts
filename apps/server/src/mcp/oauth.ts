@@ -67,6 +67,7 @@ import {
   memoryConsentSummary,
 } from "../services/memory.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
+import { consentClientIcon } from "./client-marks.js";
 import {
   CONSENT_TEMPLATE,
   MEMORY_CONSENT_TEMPLATE,
@@ -104,7 +105,7 @@ import {
   mcpResource,
   mcpUnauthorized,
 } from "./server.js";
-import { escapeHtml, fillTemplate } from "./template.js";
+import { fillTemplate } from "./template.js";
 
 export { OAUTH, oauthApi } from "./oauth-api.js";
 
@@ -663,17 +664,23 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
       const reaches = formatMemoryReaches(
         await memoryConsentSummary(c.env, user.id),
       );
-      const page = fillTemplate(MEMORY_CONSENT_TEMPLATE, {
-        client_name: clientName,
-        redirect_host: details.redirectHost,
-        user_email: user.email,
-        instance_host: c.env.APP_HOST,
-        form_action: OAUTH.authorize,
-        csrf_token: csrfToken,
-        request_id: consent.handle,
-        switch_url: login,
-        ...reaches,
-      });
+      const page = fillTemplate(
+        MEMORY_CONSENT_TEMPLATE,
+        {
+          client_name: clientName,
+          redirect_host: details.redirectHost,
+          user_email: user.email,
+          instance_host: c.env.APP_HOST,
+          form_action: OAUTH.authorize,
+          csrf_token: csrfToken,
+          request_id: consent.handle,
+          switch_url: login,
+          ...reaches,
+        },
+        {
+          client_icon: consentClientIcon(clientName),
+        },
+      );
       return html(page, 200, consent.headers);
     }
     const settings = await getSettings(c.env);
@@ -871,7 +878,10 @@ async function listClients(
         logError("grant_usage_prune_failed", e),
       ),
     );
-  return items
+  const visible = includeResource
+    ? items
+    : items.filter((g) => resourceEndpointPath(g.resource) !== MEMORY_MCP_PATH);
+  return visible
     .map((g) => toClient(g, usage.get(g.id), includeResource))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

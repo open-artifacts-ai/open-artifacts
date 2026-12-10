@@ -33,9 +33,14 @@ import {
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
+import {
+  type AlwaysOnProposalChoice,
+  MemoryAlwaysOnAskCard,
+} from "../../folders/MemoryAlwaysOnAskCard";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
+import { relativeTime } from "../../library/time";
 import { TXT } from "../ui";
 import { clockTime, exactDate, versionDate } from "../versionDate";
 import {
@@ -280,10 +285,9 @@ export function SignoffRows({
 export const isRiskyAsk = (ask: AskT): boolean =>
   ask.options.some((o) => !!o.action);
 
-/** #3846: True for an agent-proposed always-on global memory rule ask (tap-confirm styling). */
+/** #3846: True only for asks carrying structured always-on memory proposal metadata. */
 export const isAlwaysOnMemoryAsk = (ask: AskT): boolean =>
-  (/always[- ]on/i.test(ask.question) && /memory/i.test(ask.question)) ||
-  ask.options.some((o) => /add to always[- ]on/i.test(o.label));
+  ask.memoryProposal?.kind === "always_on_memory";
 
 /** Open asks addressed to the viewer that nobody has answered, in the given order. */
 export function asksForMe(threads: readonly CommentThread[]): string[] {
@@ -1640,6 +1644,64 @@ export function AskBlock({
         )}
       </section>
     );
+  if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
+    const proposal = ask.memoryProposal;
+    const optIds: Record<AlwaysOnProposalChoice, string | undefined> = {
+      always:
+        proposal.options?.always ??
+        ask.options.find((o) => o.id === "always")?.id ??
+        ask.options[0]?.id,
+      regular:
+        proposal.options?.regular ??
+        ask.options.find((o) => o.id === "regular")?.id ??
+        ask.options[1]?.id,
+      discard:
+        proposal.options?.discard ??
+        ask.options.find((o) => o.id === "discard")?.id ??
+        ask.options[2]?.id,
+    };
+    const initialPick: AlwaysOnProposalChoice | null =
+      picked !== undefined && picked === optIds.always
+        ? "always"
+        : picked !== undefined && picked === optIds.regular
+          ? "regular"
+          : picked !== undefined && picked === optIds.discard
+            ? "discard"
+            : null;
+    const canAnswerProposal =
+      (ask.to.some((a) => a.me) || ask.role !== undefined) && !ask.closed;
+    return (
+      <MemoryAlwaysOnAskCard
+        agentName={c.author.name}
+        when={relativeTime(c.createdAt) || "just now"}
+        decidedWhen={ask.answer ? clockTime(ask.answer.at) : undefined}
+        question={ask.question}
+        ruleText={proposal.ruleText}
+        ruleChars={proposal.ruleChars}
+        currentAlwaysOnChars={proposal.currentAlwaysOnChars}
+        maxAlwaysOnChars={proposal.maxAlwaysOnChars}
+        initialPick={initialPick}
+        disabled={!canAnswerProposal}
+        onPick={async (choice) => {
+          if (choice === null) return;
+          const optionId = optIds[choice];
+          if (!optionId) {
+            throw new Error("This option is no longer available.");
+          }
+          onAnswerErrorRef.current?.(null);
+          try {
+            await answer.mutateAsync({
+              thread: thread.id,
+              comment: c.id,
+              optionId,
+            });
+          } catch (e) {
+            throw new Error(answerError(e, errCtxRef.current));
+          }
+        }}
+      />
+    );
+  }
   const mine = ask.to.some((a) => a.me) || ask.role !== undefined;
   // Addressed agents with identity fields; legacy ones add no line, and the
   // server sends none to a signed-out, guest or restricted viewer (#1890).
@@ -1688,7 +1750,6 @@ export function AskBlock({
   // A risky ask (an action option) shows no one else: no who-line,
   // weigh-ins or take back. It is the asker's own user's call.
   const risky = isRiskyAsk(ask);
-  const alwaysOnMemoryAsk = memoryEnabled && isAlwaysOnMemoryAsk(ask);
   const deciderLine0 =
     decider && !decider.me && ask.role !== "decide" && !risky
       ? `${decider.name} decides${!askCardsV2 && weighing && !ask.closed && !myPick ? "; you can weigh in" : ""}`
@@ -2095,7 +2156,6 @@ export function AskBlock({
           }`}
           data-ask=""
           data-needs-you={waiting ? "" : undefined}
-          data-memory-always-on-ask={alwaysOnMemoryAsk ? "" : undefined}
         >
           {from && <AskHeader c={c} />}
           <div id={qid} className={`${TXT} font-semibold break-words`}>
@@ -2383,13 +2443,7 @@ export function AskBlock({
                             )
                           )}
                           {rec && !decidedCard && (
-                            <span
-                              className={
-                                alwaysOnMemoryAsk
-                                  ? "shrink-0 rounded-full border border-[var(--oa-divider)] bg-[var(--oa-sunken)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-text-2)]"
-                                  : "shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]"
-                              }
-                            >
+                            <span className="shrink-0 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]">
                               Recommended
                             </span>
                           )}
@@ -2690,11 +2744,9 @@ export function AskBlock({
                             {rec && !decidedCard && (
                               <span
                                 className={`shrink-0 ${
-                                  alwaysOnMemoryAsk
-                                    ? "rounded-full border border-[var(--oa-divider)] bg-[var(--oa-sunken)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-text-2)]"
-                                    : askCardsV2
-                                      ? "rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]"
-                                      : `rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`
+                                  askCardsV2
+                                    ? "rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]"
+                                    : `rounded bg-[var(--oa-success-soft)] px-1.5 ${TXT} font-semibold text-[var(--oa-success-fg)]`
                                 }`}
                               >
                                 Recommended
@@ -2855,15 +2907,6 @@ export function AskBlock({
                 {takeBackControl}
               </div>
             )}
-          {alwaysOnMemoryAsk && !decidedCard && !ask.closed && (
-            <div
-              data-memory-ask-foot=""
-              className="flex flex-wrap items-center justify-between gap-1.5 border-0 border-t border-solid border-[var(--oa-divider)] pt-1 text-[12px] text-[var(--oa-text-muted)]"
-            >
-              <span>One click confirms. No standalone Decide button.</span>
-              <span>Personal memory</span>
-            </div>
-          )}
           {decidedCard && ask.answer && !risky && (
             <div className="mt-1 flex flex-col gap-1.5">
               {addendum && addendum.at === ask.answer.at ? (

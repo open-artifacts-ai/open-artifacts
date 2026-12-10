@@ -3,6 +3,7 @@ import {
   FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
+  type Member,
   MergeFolderInputSchema,
   MoveFolderInputSchema,
   R,
@@ -51,6 +52,13 @@ const FOLDER = "/api/v1/folders/:id";
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+/** Hide sealed memory folders from non-interactive callers AND whenever memory.enabled is off (#3846). */
+const excludeMemory = async (
+  c: Context<AppEnv>,
+  user: Member,
+): Promise<boolean> =>
+  !interactiveSession(c) || !(await isMemoryEnabled(c.env, execCtx(c), user));
+
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
   const id = c.req.param("id");
@@ -90,7 +98,7 @@ export function mountFolders(app: AppType): void {
           cursor: q.cursor,
           limit: q.limit,
         },
-        { excludeMemory: !interactiveSession(c) },
+        { excludeMemory: await excludeMemory(c, user) },
       ),
     );
   });
@@ -135,12 +143,9 @@ export function mountFolders(app: AppType): void {
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
     const detail = await getFolder(c.env, callerOf(user), idParam(c), {
-      excludeMemory: !interactiveSession(c),
+      excludeMemory: await excludeMemory(c, user),
     });
-    if (
-      detail.kind === "sealed" &&
-      (await isMemoryEnabled(c.env, execCtx(c), user))
-    ) {
+    if (detail.kind === "sealed") {
       detail.memory = await memoryFolderMeta(c.env, user.id, detail);
     }
     return c.json(detail);
@@ -162,7 +167,7 @@ export function mountFolders(app: AppType): void {
     const q = query(c, FolderChildrenQuerySchema);
     return c.json(
       await listFolderChildren(c.env, callerOf(user), idParam(c), q, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: await excludeMemory(c, user),
       }),
     );
   });
