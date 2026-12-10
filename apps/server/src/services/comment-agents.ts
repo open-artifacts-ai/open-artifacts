@@ -17,7 +17,8 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
-import { accessLevel, callerOf } from "../auth/authz.js";
+import { accessCtx, accessLevel, callerOf } from "../auth/authz.js";
+import { can } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { appOrigin } from "../http/errors.js";
@@ -241,7 +242,14 @@ export async function viewerAgents(
 ): Promise<OwnAgents | null> {
   const user = await getUser(env, viewerId);
   if (!user || !canConnect(user)) return null;
-  if (!(await accessLevel(env, callerOf(user), artifactId))) return null;
+  const caller = callerOf(user);
+  const access = await accessLevel(env, caller, artifactId);
+  if (
+    !access ||
+    access.artifact.comments !== 1 ||
+    !can(access.level, "comments.read", accessCtx(caller, access))
+  )
+    return null;
   const view = await busView(env, viewerId, { away: true, roles: true });
   const sessions = sessionsOf(view.agents);
   const addresses: BusAddress[] = [];
@@ -420,7 +428,14 @@ export async function agentRoster(
   for (const [userId, addresses] of byUser) {
     const user = await getUser(env, userId);
     if (!user || !canConnect(user)) continue;
-    if (!(await accessLevel(env, callerOf(user), artifactId))) continue;
+    const caller = callerOf(user);
+    const access = await accessLevel(env, caller, artifactId);
+    if (
+      !access ||
+      access.artifact.comments !== 1 ||
+      !can(access.level, "comments.read", accessCtx(caller, access))
+    )
+      continue;
     // The menu shows the bus: each session's own state, and no address the
     // bus no longer lists. Without a hub read (POST time) or with an
     // unreadable hub nothing is known, so nothing is dropped and none is online.
@@ -921,7 +936,9 @@ export async function askerAgents(
 ): Promise<AskerAddress[]> {
   if (!address) return [];
   const user = await getUser(env, askerId);
-  if (!user || !(await accessLevel(env, callerOf(user), artifactId))) {
+  const caller = user ? callerOf(user) : null;
+  const access = caller ? await accessLevel(env, caller, artifactId) : null;
+  if (!user || !caller || !access) {
     await stmt(env.DB, DROP_MEMBER_FOLLOWS).bind(askerId, artifactId).run();
     logInfo("follow_dropped", {
       artifactId,
@@ -930,6 +947,11 @@ export async function askerAgents(
     });
     return [];
   }
+  if (
+    access.artifact.comments !== 1 ||
+    !can(access.level, "comments.read", accessCtx(caller, access))
+  )
+    return [];
   if (!canConnect(user)) return [];
   return [address];
 }

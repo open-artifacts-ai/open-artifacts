@@ -95,6 +95,11 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
       method: "PUT",
       body: { email: `photo-guest-${tag}@x.com`, role: "viewer" },
     });
+    expect((await read(guest.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `photo-guest-${tag}@x.com`, role: "commenter" },
+    });
     expect((await read(guest.cookie)).status).toBe(200);
     expect(
       (
@@ -153,7 +158,7 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     expect(c.agent).toBeNull();
   });
 
-  it("anyone who can open the page reads the whole conversation", async () => {
+  it("anyone who can read comments reads the whole conversation; a private-page viewer cannot", async () => {
     const owner = await mk("own2");
     const other = await mk("oth2");
     const id = await mkPage(owner);
@@ -163,6 +168,11 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: `${"oth2"}-${tag}@x.com`, role: "viewer" },
+    });
+    expect((await chat(id, other.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `${"oth2"}-${tag}@x.com`, role: "commenter" },
     });
     const list = await chat(id, other.cookie);
     expect(list.status).toBe(200);
@@ -198,7 +208,7 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     expect((await say(on, owner.cookie, { text: "hi" })).status).toBe(403);
   });
 
-  it("a guest reads the chat but never writes in it", async () => {
+  it("a guest commenter reads the chat but never writes in it; a guest viewer cannot read it", async () => {
     const owner = await mk("own4");
     const guest = await mk("gst4", "guest");
     const id = await mkPage(owner);
@@ -206,6 +216,11 @@ describe("a page's chat with its agent (#3624 slice 1A)", () => {
     await api(app, R.shares(id), owner.cookie, {
       method: "PUT",
       body: { email: `${"gst4"}-${tag}@x.com`, role: "viewer" },
+    });
+    expect((await chat(id, guest.cookie)).status).toBe(404);
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: `${"gst4"}-${tag}@x.com`, role: "commenter" },
     });
     const list = await chat(id, guest.cookie);
     expect(list.status).toBe(200);

@@ -145,7 +145,7 @@ describe("ask slots: the read route", () => {
       ).toEqual(empty);
       await api(app, R.shares(home), owner.cookie, {
         method: "PUT",
-        body: { email: viewer.email, role: "viewer" },
+        body: { email: viewer.email, role: "commenter" },
       });
       const allowed = await api(app, path, viewer.cookie, {}, on);
       expect(allowed.headers.get("cache-control")).toContain("no-store");
@@ -341,7 +341,7 @@ describe("ask slots: the read route", () => {
     await slot(shown, "shown", { id: open, ...aOpen });
     await api(app, R.shares(open), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const mine = (await (await slots(shown, owner)).json()) as AskSlot[];
     expect(mine.map((s) => s.key)).toEqual(["hidden", "shown"]);
@@ -445,7 +445,7 @@ describe("ask slots: the read route", () => {
     // first ten still gets the eleventh, which they can read.
     await api(app, R.shares(homes[10] as string), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const theirs = (await (await slots(shown, viewer)).json()) as AskSlot[];
     expect(theirs.map((s) => s.key)).toEqual(["h11"]);
@@ -535,7 +535,7 @@ describe("ask slots: the read route", () => {
     // Viewer can read home1, NOT home2 -> replacement is unreadable, slot is omitted.
     await api(app, R.shares(home1), owner.cookie, {
       method: "PUT",
-      body: { email: viewer.email, role: "viewer" },
+      body: { email: viewer.email, role: "commenter" },
     });
     const crossViewer = (await (
       await slots(shown, viewer)
@@ -945,7 +945,7 @@ describe("ask slots: the read route", () => {
 
     const res1 = await slots(shown, owner);
     expect(res1.status).toBe(200);
-    expect(res1.headers.get("cache-control")).toBe("private, max-age=5");
+    expect(res1.headers.get("cache-control")).toBe("private, no-store");
     const body1 = (await res1.json()) as AskSlot[];
     expect(body1).toHaveLength(1);
     expect(body1[0]?.note).toBe("First note");
@@ -1015,8 +1015,8 @@ describe("ask slots: the read route", () => {
       const [hRes, sRes] = await Promise.all([slots(home, u), slots(shown, u)]);
       expect(hRes.status).toBe(200);
       expect(sRes.status).toBe(200);
-      expect(hRes.headers.get("cache-control")).toBe("private, max-age=5");
-      expect(sRes.headers.get("cache-control")).toBe("private, max-age=5");
+      expect(hRes.headers.get("cache-control")).toBe("private, no-store");
+      expect(sRes.headers.get("cache-control")).toBe("private, no-store");
       return [
         (await hRes.json()) as AskSlot[],
         (await sRes.json()) as AskSlot[],
@@ -1164,7 +1164,7 @@ describe("ask slots: the read route", () => {
     // 1. Prime isolate cache with the initial open state.
     const r0 = await slots(shown, u);
     expect(r0.status).toBe(200);
-    expect(r0.headers.get("cache-control")).toBe("private, max-age=5");
+    expect(r0.headers.get("cache-control")).toBe("private, no-store");
     const staleSnapshot = (await r0.json()) as AskSlot[];
     expect(staleSnapshot[0]?.ask.closed).toBe(false);
 
@@ -1189,7 +1189,7 @@ describe("ask slots: the read route", () => {
     // Normal read (no Cache-Control request header) still hits the 5 s cache (#2536).
     const rNormal = await slots(shown, u);
     expect(rNormal.status).toBe(200);
-    expect(rNormal.headers.get("cache-control")).toBe("private, max-age=5");
+    expect(rNormal.headers.get("cache-control")).toBe("private, no-store");
     const normalBody = (await rNormal.json()) as AskSlot[];
     expect(normalBody[0]?.ask.closed).toBe(false);
 
@@ -1203,7 +1203,7 @@ describe("ask slots: the read route", () => {
       E,
     );
     expect(rFresh.status).toBe(200);
-    expect(rFresh.headers.get("cache-control")).toBe("private, max-age=5");
+    expect(rFresh.headers.get("cache-control")).toBe("private, no-store");
     const freshBody = (await rFresh.json()) as AskSlot[];
     expect(freshBody[0]?.ask.closed).toBe(true);
     expect(freshBody[0]?.ask.answer).toMatchObject({ optionId: "yes" });

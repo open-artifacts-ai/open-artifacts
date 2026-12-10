@@ -127,6 +127,7 @@ export {
   type TitleCursorRow,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { recheck } from "./guard.js";
 export {
   authorizePage,
   callerOfProof,

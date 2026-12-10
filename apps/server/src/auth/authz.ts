@@ -441,7 +441,7 @@ export function roleRankSql(
     : spaceRankSql(c.user.id, spaceId);
 }
 
-/** Comment access independent of a direct share. The policy applies caller caps separately. */
+/** Comment access independent of a direct share. Read-narrowing caps exclude team visibility. */
 export function inheritedCommentAccess(
   c: Caller,
   visibility: string,
@@ -450,7 +450,10 @@ export function inheritedCommentAccess(
   return (
     spaceRank > 0 ||
     visibility === "public" ||
-    (visibility === "team" && c.kind === "user" && isTeamRole(c.user.role))
+    (visibility === "team" &&
+      c.kind === "user" &&
+      isTeamRole(c.user.role) &&
+      !capsReads(capOfCaller(c)))
   );
 }
 

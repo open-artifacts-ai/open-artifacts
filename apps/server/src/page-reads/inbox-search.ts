@@ -29,6 +29,7 @@ import { type FolderRefs, folderRefsBatch } from "./folders.js";
 import {
   callerNow,
   callerShareOn,
+  commentsReadableSql,
   readableSql,
   recheck,
   sameUserSql,
@@ -87,6 +88,10 @@ export async function readInboxUpdateRows(
     .where(
       and(
         readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
@@ -138,7 +143,8 @@ export async function readInboxMentionRefs(
     .leftJoin(shares, callerShareOn(who))
     .where(
       and(
-        readableSql(who),
+        commentsReadableSql(who),
+        eq(artifacts.comments, 1),
         listFilterSql(who, "all"),
         eq(inboxItems.userId, who.user.id),
         isNull(artifacts.deletedAt),
@@ -269,7 +275,7 @@ export async function readInboxDecisionActors(
       where w.comment_id in (select value from json_each(${idsJson}))
         and artifacts.deleted_at is null
         and artifacts.comments = 1
-        and ${readableSql(who)}
+        and ${commentsReadableSql(who)}
         and ${listFilterSql(who, "all")}
         ${sealedSql}`),
     db.all<{
@@ -292,7 +298,7 @@ export async function readInboxDecisionActors(
         and a.addressee not like 'role:%'
         and artifacts.deleted_at is null
         and artifacts.comments = 1
-        and ${readableSql(who)}
+        and ${commentsReadableSql(who)}
         and ${listFilterSql(who, "all")}
         ${sealedSql}`),
   ]);
@@ -408,6 +414,10 @@ export async function readInboxBulkTargetsByIds(
           .where(
             and(
               readableSql(who),
+              or(
+                eq(inboxItems.kind, "share"),
+                and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+              ),
               listFilterSql(who, "all"),
               sealedCond,
               eq(inboxItems.userId, who.user.id),
@@ -430,7 +440,7 @@ export async function readInboxBulkTargetsByIds(
           .leftJoin(shares, callerShareOn(who))
           .where(
             and(
-              readableSql(who),
+              commentsReadableSql(who),
               listFilterSql(who, "all"),
               sealedCond,
               eq(artifactAsks.addressee, who.user.id),
@@ -456,11 +466,12 @@ export async function readInboxBulkTargetsByIds(
           .leftJoin(shares, callerShareOn(who))
           .where(
             and(
-              readableSql(who),
+              commentsReadableSql(who),
               listFilterSql(who, "all"),
               sealedCond,
               eq(heldRequests.receiverId, who.user.id),
               isNull(artifacts.deletedAt),
+              eq(artifacts.comments, 1),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
               sql`${heldRequests.id} in (select value from json_each(${JSON.stringify(requestIds)}))`,
@@ -533,7 +544,11 @@ export async function readInboxBulkTargetsByArtifact(
   const nowMs = opts.nowMs ?? Date.now();
 
   const page = await db
-    .select({ id: artifacts.id, comments: artifacts.comments })
+    .select({
+      id: artifacts.id,
+      comments: artifacts.comments,
+      canReadComments: sql<number>`case when ${commentsReadableSql(who)} then 1 else 0 end`,
+    })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(shares, callerShareOn(who))
@@ -552,6 +567,8 @@ export async function readInboxBulkTargetsByArtifact(
   if (!visiblePage) {
     return { readable: false, items: [] };
   }
+  const canReadComments =
+    visiblePage.canReadComments === 1 && visiblePage.comments === 1;
 
   if (opts.action === "read" || opts.action === "done") {
     const rows = await db
@@ -569,7 +586,9 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           isNull(inboxItems.readAt),
-          inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+          canReadComments
+            ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
+            : eq(inboxItems.kind, "share"),
         ),
       )
       .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
@@ -597,7 +616,7 @@ export async function readInboxBulkTargetsByArtifact(
     opts.action === "mute_source" && opts.muteKind === "agent";
 
   const [askRows, reqRows, itemRows] = await Promise.all([
-    visiblePage.comments === 1
+    canReadComments && visiblePage.comments === 1
       ? db
           .select({
             artifactId: artifactAsks.artifactId,
@@ -632,7 +651,7 @@ export async function readInboxBulkTargetsByArtifact(
           )
           .limit(limit)
       : Promise.resolve([]),
-    opts.action === "snooze"
+    opts.action === "snooze" && canReadComments
       ? db
           .select({
             id: heldRequests.id,
@@ -666,13 +685,17 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           ...(opts.action === "snooze"
-            ? [
-                eq(inboxItems.level, "needs_you"),
-                isNull(inboxItems.readAt),
-                sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
-              ]
+            ? canReadComments
+              ? [
+                  eq(inboxItems.level, "needs_you"),
+                  isNull(inboxItems.readAt),
+                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
+                ]
+              : [sql`0`]
             : [
-                inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
+                canReadComments
+                  ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
+                  : eq(inboxItems.kind, "share"),
                 ...(isMuteAgent
                   ? [
                       sql`json_valid(${inboxItems.actor}) and json_type(${inboxItems.actor}, '$.agent.identity.identityId') = 'text' and length(json_extract(${inboxItems.actor}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${inboxItems.actor}, '$.agent.identity.identityId'))`,
@@ -816,6 +839,10 @@ export async function readInboxUnreadUpdatesPage(
     .where(
       and(
         readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
@@ -862,7 +889,21 @@ export async function markArtifactInboxUpdatesRead(
   requestCallerOf(who);
   const fresh = await callerNow(env, who);
   if (!fresh) throw new ApiError("not_found", "Not found");
-  await recheck(env, target.artifactId, fresh);
+  const threads =
+    target.threadId !== undefined || target.threadIds !== undefined
+      ? [
+          ...new Set([
+            ...(target.threadId ? [target.threadId] : []),
+            ...(target.threadIds ?? []),
+          ]),
+        ]
+      : null;
+  await recheck(
+    env,
+    target.artifactId,
+    fresh,
+    threads !== null ? "comments.enabled" : "view",
+  );
   const seenThroughMs =
     target.seenThrough !== undefined ? Date.parse(target.seenThrough) : null;
   if (seenThroughMs !== null && Number.isNaN(seenThroughMs)) {
@@ -878,6 +919,7 @@ export async function markArtifactInboxUpdatesRead(
       and ${isNull(artifacts.deletedAt)}
       and ${readableSql(fresh)}
       and ${sameUserSql(fresh)}
+      and (${eq(inboxItems.kind, "share")} or (${commentsReadableSql(fresh)} and ${eq(artifacts.comments, 1)}))
   )`;
   const baseCond = and(
     eq(inboxItems.userId, who.user.id),
@@ -889,15 +931,6 @@ export async function markArtifactInboxUpdatesRead(
       ? lte(inboxItems.createdAt, seenThroughMs)
       : undefined,
   );
-  const threads =
-    target.threadId !== undefined || target.threadIds !== undefined
-      ? [
-          ...new Set([
-            ...(target.threadId ? [target.threadId] : []),
-            ...(target.threadIds ?? []),
-          ]),
-        ]
-      : null;
   if (threads !== null) {
     let n = 0;
     for (let i = 0; i < threads.length; i += 50) {

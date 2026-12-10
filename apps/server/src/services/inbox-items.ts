@@ -11,6 +11,7 @@ import {
 } from "@oa/shared";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  accessCtx,
   accessLevel,
   accessLevels,
   type Caller,
@@ -18,7 +19,7 @@ import {
   capOfCaller,
   listFilterSql,
 } from "../auth/authz.js";
-import { capsReads } from "../auth/policy.js";
+import { can, capsReads } from "../auth/policy.js";
 import { notSealedPageSql } from "../auth/sealed.js";
 import { getDb } from "../db/client.js";
 import { artifacts, inboxItems } from "../db/schema.js";
@@ -119,23 +120,28 @@ export async function writeInboxItems(
       set.add(it.userId);
       byArtifact.set(it.artifactId, set);
     }
-    const ok = new Set<string>();
+    const okView = new Set<string>();
+    const okComments = new Set<string>();
     for (const [artifactId, ids] of byArtifact) {
       const list = [...ids].filter((id) => {
         const u = users.get(id);
         return u ? !capsReads(capOfCaller(callerOf(u))) : false;
       });
-      const levels = await accessLevels(
-        env,
-        list.map((id) => callerOf(users.get(id) as Member)),
-        artifactId,
-      );
+      const callers = list.map((id) => callerOf(users.get(id) as Member));
+      const levels = await accessLevels(env, callers, artifactId);
       list.forEach((id, i) => {
-        if (levels[i]?.artifact) ok.add(`${id}|${artifactId}`);
+        const access = levels[i];
+        const caller = callers[i];
+        if (!access?.artifact || !caller) return;
+        okView.add(`${id}|${artifactId}`);
+        if (can(access.level, "comments.read", accessCtx(caller, access)))
+          okComments.add(`${id}|${artifactId}`);
       });
     }
     const rows = candidates.filter((it) =>
-      ok.has(`${it.userId}|${it.artifactId}`),
+      (it.kind === "share" ? okView : okComments).has(
+        `${it.userId}|${it.artifactId}`,
+      ),
     );
     const pushes: NewItem[] = [];
     for (let i = 0; i < rows.length; i += 50) {
@@ -254,9 +260,14 @@ export async function deliverSharedMentions(
       )
         .bind(user.id, key)
         .first();
+      const userCaller = callerOf(user);
+      const access = exists
+        ? null
+        : await accessLevel(env, userCaller, artifactId);
       if (
         exists ||
-        !(await accessLevel(env, callerOf(user), artifactId)) ||
+        !access ||
+        !can(access.level, "comments.read", accessCtx(userCaller, access)) ||
         !(await personMentionAllowed(env, c.author, artifactId))
       )
         continue;
@@ -371,15 +382,22 @@ export async function recordCommentItems(
       const ordered = (c.people ?? [])
         .map((id) => mentionedUsers.get(id))
         .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+      const callers = ordered.map((u) => callerOf(u));
       const levels = ordered.length
-        ? await accessLevels(
-            env,
-            ordered.map((u) => callerOf(u)),
-            j.artifactId,
-          )
+        ? await accessLevels(env, callers, j.artifactId)
         : [];
       const readable = new Set(
-        ordered.filter((_, i) => levels[i]?.artifact).map((u) => u.id),
+        ordered
+          .filter((_, i) => {
+            const access = levels[i];
+            const c2 = callers[i];
+            return (
+              !!access?.artifact &&
+              !!c2 &&
+              can(access.level, "comments.read", accessCtx(c2, access))
+            );
+          })
+          .map((u) => u.id),
       );
       for (const userId of c.people ?? []) {
         if (seen.has(userId) || !readable.has(userId)) continue;
@@ -611,14 +629,19 @@ export type InboxOpts = {
 export const unsealed = (opts?: InboxOpts) =>
   opts?.excludeMemory ? notSealedPageSql() : undefined;
 
-/** My item rows on a page I can still read (not deleted). */
+/** My item rows on a page I can still read (not deleted); comment-derived items require comments.read and comments enabled (#4201). */
 const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
   and(
-    listFilterSql(caller, "all"),
+    level === "needs_you"
+      ? listFilterSql(caller, "all", false, undefined, undefined, true)
+      : or(
+          and(sql`kind = 'share'`, listFilterSql(caller, "all")),
+          listFilterSql(caller, "all", false, undefined, undefined, true),
+        ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
     eq(inboxItems.level, level),
-    sql`${artifacts.deletedAt} is null`,
+    sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
 export type ItemRow = {
