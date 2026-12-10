@@ -66,7 +66,29 @@ function parseSemver(raw: string): ParsedSemver {
   };
 }
 
-/** Returns > 0 if `a > b`, 0 if equal, < 0 if `a < b`. */
+const NUMERIC_IDENT_RE = /^\d+$/;
+
+function comparePrerelease(a: string, b: string): number {
+  const partsA = a.split(".");
+  const partsB = b.split(".");
+  const len = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < len; i++) {
+    const idA = partsA[i];
+    const idB = partsB[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+    const numA = NUMERIC_IDENT_RE.test(idA);
+    const numB = NUMERIC_IDENT_RE.test(idB);
+    if (numA && numB) return Number(idA) - Number(idB);
+    if (numA) return -1;
+    if (numB) return 1;
+    return idA < idB ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Returns > 0 if `a > b`, 0 if equal, < 0 if `a < b` (SemVer 2.0.0 §11.4). */
 function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
   if (a.major !== b.major) return a.major - b.major;
   if (a.minor !== b.minor) return a.minor - b.minor;
@@ -74,7 +96,7 @@ function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
   if (a.prerelease === b.prerelease) return 0;
   if (a.prerelease === null) return 1;
   if (b.prerelease === null) return -1;
-  return a.prerelease < b.prerelease ? -1 : 1;
+  return comparePrerelease(a.prerelease, b.prerelease);
 }
 
 /**
@@ -110,6 +132,16 @@ export function verifyUpdateManifest(
   const allowedOrigins = new Set<string>();
   for (const origin of opts.allowedReleaseOrigins) {
     allowedOrigins.add(normalizeInstanceOrigin(origin));
+  }
+
+  let parsedDownload: URL;
+  try {
+    parsedDownload = new URL(data.downloadUrl);
+  } catch {
+    throw new UpdateVerificationError("Invalid downloadUrl");
+  }
+  if (parsedDownload.protocol !== "https:") {
+    throw new UpdateVerificationError("Update downloadUrl must use https:");
   }
 
   let downloadOrigin: string;
@@ -181,11 +213,16 @@ export function verifyDownloadedArtifactSha512(
 
   try {
     const st = fstatSync(fd);
+    const afterLstat = lstatSync(filePath);
     if (
       !st.isFile() ||
       st.nlink > 1 ||
       st.dev !== expectedStat.dev ||
-      st.ino !== expectedStat.ino
+      st.ino !== expectedStat.ino ||
+      afterLstat.isSymbolicLink() ||
+      !afterLstat.isFile() ||
+      afterLstat.birthtimeMs !== st.birthtimeMs ||
+      afterLstat.size !== st.size
     ) {
       throw new UpdateVerificationError(
         `Update artifact identity changed during verification: ${filePath}`,

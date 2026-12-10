@@ -204,6 +204,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   const tabs: InternalTab[] = [homeTab];
   let activeTabId = homeTab.id;
   let seq = 1;
+  let inFlightQuit: Promise<QuitGuardDecision> | null = null;
 
   const findTab = (id: string): InternalTab | undefined =>
     tabs.find((t) => t.id === id);
@@ -303,36 +304,43 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       };
     },
 
-    async requestQuit(quitOpts = {}): Promise<QuitGuardDecision> {
-      const getDirty = () => tabs.filter((t) => t.dirty).map(toSummary);
-      const initialDirty = getDirty();
-      if (initialDirty.length === 0) {
-        return { action: "proceed" };
-      }
-      if (!quitOpts.flushDirty) {
-        return { action: "prompt", dirtyTabs: initialDirty };
-      }
+    requestQuit(quitOpts = {}): Promise<QuitGuardDecision> {
+      if (inFlightQuit) return inFlightQuit;
+      const run = async (): Promise<QuitGuardDecision> => {
+        const getDirty = () => tabs.filter((t) => t.dirty).map(toSummary);
+        const initialDirty = getDirty();
+        if (initialDirty.length === 0) {
+          return { action: "proceed" };
+        }
+        if (!quitOpts.flushDirty) {
+          return { action: "prompt", dirtyTabs: initialDirty };
+        }
 
-      const timeoutMs = quitOpts.timeoutMs ?? QUIT_FLUSH_TIMEOUT_MS;
-      let timer: unknown;
-      try {
-        await Promise.race([
-          quitOpts.flushDirty(initialDirty),
-          new Promise<void>((resolve) => {
-            timer = schedule(() => {
-              timer = undefined;
-              resolve();
-            }, timeoutMs);
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clear(timer);
-      }
+        const timeoutMs = quitOpts.timeoutMs ?? QUIT_FLUSH_TIMEOUT_MS;
+        let timer: unknown;
+        try {
+          await Promise.race([
+            quitOpts.flushDirty(initialDirty),
+            new Promise<void>((resolve) => {
+              timer = schedule(() => {
+                timer = undefined;
+                resolve();
+              }, timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clear(timer);
+        }
 
-      const remaining = getDirty();
-      return remaining.length === 0
-        ? { action: "proceed" }
-        : { action: "prompt", dirtyTabs: remaining };
+        const remaining = getDirty();
+        return remaining.length === 0
+          ? { action: "proceed" }
+          : { action: "prompt", dirtyTabs: remaining };
+      };
+      inFlightQuit = run().finally(() => {
+        inFlightQuit = null;
+      });
+      return inFlightQuit;
     },
   };
 }

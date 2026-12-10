@@ -82,5 +82,15 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
 
     const pickCall = calls.find((c) => c.channel === "folders:pick-and-add");
     expect(pickCall?.payload).toEqual({});
+
+    // Oversized string arguments are length-clamped at the bridge boundary.
+    await bridge.tabs.open(
+      `https://artifacts.leourbina.com/${"a".repeat(8000)}`,
+    );
+    const openCalls = calls.filter((c) => c.channel === "tabs:open");
+    const lastOpen = openCalls[openCalls.length - 1]?.payload as {
+      url: string;
+    };
+    expect(lastOpen.url.length).toBeLessThanOrEqual(4096);
   });
 });

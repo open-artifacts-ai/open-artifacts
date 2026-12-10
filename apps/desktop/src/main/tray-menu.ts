@@ -24,6 +24,8 @@ export interface TrayMenuItem {
   readonly enabled?: boolean;
 }
 
+const SAFE_FOLDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 /**
  * Builds the native macOS Menu Bar and Windows 11 System Tray menu model matching
  * locked Edge-States Companion DoR v2 (#4).
@@ -85,10 +87,13 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
   );
 
   for (const folder of state.folders) {
+    if (!SAFE_FOLDER_ID_RE.test(folder.folderId)) {
+      throw new Error(`Invalid tray folderId: ${folder.folderId}`);
+    }
     items.push({
       id: `folder:${folder.folderId}`,
       type: "normal",
-      label: folder.displayName,
+      label: folder.displayName.slice(0, 128),
       sublabel: `${folder.fileCount} files`,
       enabled: true,
     });

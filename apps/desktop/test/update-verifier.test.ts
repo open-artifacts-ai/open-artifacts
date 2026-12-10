@@ -87,6 +87,39 @@ describe("auto-update manifest & SHA-512 artifact verifier", () => {
       ),
     ).toThrow(UpdateVerificationError);
 
+    // SemVer 2.0.0 §11.4 prerelease ordering: alpha.10 > alpha.2 (reject rollback!).
+    expect(
+      verifyUpdateManifest(
+        {
+          channel: "desktop-canary",
+          version: "1.4.0-alpha.10",
+          downloadUrl: "https://releases.open-artifacts.com/canary.zip",
+          sha512: VALID_SHA512,
+        },
+        {
+          currentVersion: "1.4.0-alpha.2",
+          expectedChannel: "desktop-canary",
+          allowedReleaseOrigins: ALLOWED_ORIGINS,
+        },
+      ).version,
+    ).toBe("1.4.0-alpha.10");
+
+    expect(() =>
+      verifyUpdateManifest(
+        {
+          channel: "desktop-canary",
+          version: "1.4.0-alpha.2",
+          downloadUrl: "https://releases.open-artifacts.com/canary.zip",
+          sha512: VALID_SHA512,
+        },
+        {
+          currentVersion: "1.4.0-alpha.10",
+          expectedChannel: "desktop-canary",
+          allowedReleaseOrigins: ALLOWED_ORIGINS,
+        },
+      ),
+    ).toThrow(UpdateVerificationError);
+
     // Channel mismatch, untrusted host, HTTP, credentials, and bad SHA-512 all fail closed.
     for (const bad of [
       {

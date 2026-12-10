@@ -56,5 +56,23 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
     expect(winMenu.find((i) => i.id === "toggle-pause")?.label).toBe(
       "Resume sync",
     );
+
+    // Invalid folderId rejected to prevent menu ID injection.
+    expect(() =>
+      buildTrayMenuModel({
+        platform: "darwin",
+        syncStatus: "synced",
+        pendingDecisions: 0,
+        paused: false,
+        folders: [
+          {
+            folderId: "bad/id:quit",
+            displayName: "Bad",
+            fileCount: 1,
+            paused: false,
+          },
+        ],
+      }),
+    ).toThrow();
   });
 });

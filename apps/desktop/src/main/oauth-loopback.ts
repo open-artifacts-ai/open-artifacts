@@ -36,6 +36,8 @@ export interface LoopbackOAuthSession {
 }
 
 const MAX_URL_LENGTH = 2048;
+const MAX_CONCURRENT_CONNECTIONS = 10;
+const CONNECTION_TIMEOUT_MS = 5_000;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in callback request URL
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
@@ -181,6 +183,22 @@ export async function startLoopbackOAuthSession(
     void closeServer();
     resolveOutcome(outcome);
   };
+
+  let activeConnections = 0;
+  server.maxConnections = MAX_CONCURRENT_CONNECTIONS;
+  server.headersTimeout = CONNECTION_TIMEOUT_MS;
+  server.requestTimeout = CONNECTION_TIMEOUT_MS;
+  server.setTimeout(CONNECTION_TIMEOUT_MS);
+  server.on("connection", (socket) => {
+    if (activeConnections >= MAX_CONCURRENT_CONNECTIONS) {
+      socket.destroy();
+      return;
+    }
+    activeConnections++;
+    socket.once("close", () => {
+      activeConnections = Math.max(0, activeConnections - 1);
+    });
+  });
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

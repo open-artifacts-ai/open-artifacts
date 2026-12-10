@@ -154,6 +154,13 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.app.checkUpdates();
       case "app:restart-to-update":
         return opts.app.restartToUpdate();
+      default: {
+        const _exhaustive: never = channel;
+        throw new IpcValidationError(
+          String(_exhaustive),
+          `Unimplemented IPC channel: ${String(_exhaustive)}`,
+        );
+      }
     }
   };
 

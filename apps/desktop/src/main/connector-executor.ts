@@ -182,7 +182,16 @@ function readRegularConfigNoFollow(configPath: string): string | null {
   try {
     fd = openSync(configPath, flags);
     const st = fstatSync(fd);
-    if (!st.isFile() || st.dev !== lstatRes.dev || st.ino !== lstatRes.ino) {
+    const afterLstat = lstatSync(configPath);
+    if (
+      !st.isFile() ||
+      st.dev !== lstatRes.dev ||
+      st.ino !== lstatRes.ino ||
+      afterLstat.isSymbolicLink() ||
+      !afterLstat.isFile() ||
+      afterLstat.birthtimeMs !== st.birthtimeMs ||
+      afterLstat.size !== st.size
+    ) {
       throw new SymlinkRefusedError(
         `Connector config identity changed during open: ${configPath}`,
       );

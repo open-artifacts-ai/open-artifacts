@@ -42,24 +42,34 @@ export interface ChromeDesktopApi {
   };
 }
 
+const MAX_URL_LEN = 4096;
+const MAX_ORIGIN_LEN = 2048;
+const MAX_ID_LEN = 64;
+
+function clampString(value: unknown, maxLen: number): string {
+  return String(value).slice(0, maxLen);
+}
+
 /**
  * Builds the strictly frozen, verb-only `window.oaDesktop` API exposed to the signed
- * `app://desktop` chrome renderer. Strips any unexpected caller arguments and never
- * exposes raw `ipcRenderer` or arbitrary channel invocation.
+ * `app://desktop` chrome renderer. Strips any unexpected caller arguments, clamps string
+ * lengths at the bridge boundary, and never exposes raw `ipcRenderer` or arbitrary invoke.
  */
 export function createChromeBridge(invoke: ChromeInvokeFn): ChromeDesktopApi {
   return Object.freeze({
     tabs: Object.freeze({
       list: () => invoke("tabs:list", {}),
-      open: (url: string) => invoke("tabs:open", { url: String(url) }),
-      close: (tabId: string) => invoke("tabs:close", { tabId: String(tabId) }),
+      open: (url: string) =>
+        invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),
+      close: (tabId: string) =>
+        invoke("tabs:close", { tabId: clampString(tabId, MAX_ID_LEN) }),
       activate: (tabId: string) =>
-        invoke("tabs:activate", { tabId: String(tabId) }),
+        invoke("tabs:activate", { tabId: clampString(tabId, MAX_ID_LEN) }),
     }),
     auth: Object.freeze({
       startSignIn: (instanceOrigin: string) =>
         invoke("auth:start-sign-in", {
-          instanceOrigin: String(instanceOrigin),
+          instanceOrigin: clampString(instanceOrigin, MAX_ORIGIN_LEN),
         }),
       signOut: () => invoke("auth:sign-out", {}),
       status: () => invoke("auth:status", {}),
@@ -67,14 +77,18 @@ export function createChromeBridge(invoke: ChromeInvokeFn): ChromeDesktopApi {
     connectors: Object.freeze({
       detect: () => invoke("connectors:detect", {}),
       connect: (connectorId: ConnectorId) =>
-        invoke("connectors:connect", { connectorId: String(connectorId) }),
+        invoke("connectors:connect", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
       updateAll: () => invoke("connectors:update-all", {}),
     }),
     folders: Object.freeze({
       pickAndAdd: () => invoke("folders:pick-and-add", {}),
       list: () => invoke("folders:list", {}),
       remove: (folderId: string) =>
-        invoke("folders:remove", { folderId: String(folderId) }),
+        invoke("folders:remove", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
     }),
     app: Object.freeze({
       status: () => invoke("app:status", {}),

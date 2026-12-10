@@ -211,6 +211,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     });
     const timer = [...timers.values()][0];
     expect(timer?.delayMs).toBe(QUIT_FLUSH_TIMEOUT_MS);
+    timers.clear();
     timer?.fn();
     const decision = await quitPromise;
     expect(decision.action).toBe("prompt");
@@ -218,12 +219,24 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
       expect(decision.dirtyTabs.map((t) => t.id)).toEqual([dirtyId]);
     }
 
-    // If flush clears dirty tabs before timeout, quit proceeds cleanly.
-    const cleanPromise = mgr.requestQuit({
-      flushDirty: async () => {
-        mgr.markTabDirty(dirtyId, false);
-      },
-    });
-    expect(await cleanPromise).toEqual({ action: "proceed" });
+    // Concurrent requestQuit calls coalesce onto a single flush without spawning duplicate timers.
+    let flushCalls = 0;
+    let resolveFlush!: () => void;
+    const sharedFlush = () => {
+      flushCalls++;
+      return new Promise<void>((resolve) => {
+        resolveFlush = resolve;
+      });
+    };
+    const q1 = mgr.requestQuit({ flushDirty: sharedFlush });
+    const q2 = mgr.requestQuit({ flushDirty: sharedFlush });
+    expect(flushCalls).toBe(1);
+    expect(timers.size).toBe(1);
+    mgr.markTabDirty(dirtyId, false);
+    resolveFlush();
+    expect(await Promise.all([q1, q2])).toEqual([
+      { action: "proceed" },
+      { action: "proceed" },
+    ]);
   });
 });
