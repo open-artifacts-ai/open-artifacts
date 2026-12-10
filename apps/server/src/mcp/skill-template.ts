@@ -344,32 +344,32 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} (${T("plan")}). If tools/list differs from \`/skill/tools.md\`, refetch ${T("origin")}/skill.md.
+Skill ${T("version")} (${T("plan")}). If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Versioned pages, docs and code with sharing and live data.
+${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live data.
 
 ## Connect
 
-- \`${T("origin")}/mcp\` (Streamable HTTP). OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.
+- \`${T("origin")}/mcp\` (HTTP): OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.
 
 ## Publishing
 
-- Use only these tools (\`publish_artifact\`), never your harness's page tool.
-- Disk file (<=${FILE_MB}): upload; never read, print or paste as \`content\`. Only files you wrote or were asked to publish (no secrets/\`.env\`; outside cwd needs yes):
+- Use \`publish_artifact\`, never your harness's page tool.
+- Disk file (<=${FILE_MB}): upload; never read/paste as \`content\`. Own/requested files only (no secrets/\`.env\`; outside cwd needs yes):
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
   3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (<${INLINE}): \`publish_artifact { title, format, content }\`; \`id\` versions, \`edits\` patches, \`expectedVersion\` guards; settings-only (\`id\`) updates in place.
-- Default visibility is private (or team); make public only when asked.${
+- Inline (<${INLINE}): \`publish_artifact { title, format, content }\`; \`id\` versions, \`edits\` patches, \`expectedVersion\` guards; settings-only updates in place.
+- Default visibility: private (or team); public only when asked.${
     spaces
-      ? "\n- Personal space by default; for a shared space, call `list_spaces` and pass `spaceId` (new only)."
+      ? "\n- Default personal space; for a shared space, call `list_spaces` + `spaceId` (new only)."
       : ""
   }${T("formatHabits")}
 
 ## Reading
 
-- \`get_artifact { id }\`: metadata + text <=1 MB (else \`downloadUrl\`); pass \`view: "text"\`, \`find\`, or \`sinceVersion\` unless editing HTML.
-- \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` paginate via \`cursor\`; \`restore_version\` reverts.
+- \`get_artifact { id }\`: metadata + text <=1 MB (else \`downloadUrl\`). Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
+- \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` page via \`cursor\`; \`restore_version\` reverts.
 
 ## Asks
 
@@ -395,7 +395,7 @@ ${T("upgradeLine")}Versioned pages, docs and code with sharing and live data.
 
 ## Secrets
 
-To save a PAT, give the user:
+Save PAT:
 
 \`\`\`sh
 ${secretSnippet(PAT_FILE, SECRET_LABELS.pat)}
