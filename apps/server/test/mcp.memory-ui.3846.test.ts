@@ -601,6 +601,74 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     );
     expect(projDetail.memory?.itemCount).toBe(1);
   });
+
+  it("GET /api/v1/folders/:id/shares?inherited=1 with a malformed cursor returns 404 (not 400) on a hidden sealed memory folder when memory.enabled=false", async () => {
+    const m = await login(`m3846-inhcur-${tag}@x.com`);
+    const member = await getUser(env, m.userId);
+    expect(member).toBeTruthy();
+
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        title: "Cursor ordering",
+        summary: "Auth before cursor parse",
+        body: "Malformed cursor must not leak hidden sealed folders.",
+        confirmNew: true,
+      },
+      null,
+    );
+
+    const topRes = await app.fetch(
+      new Request(`http://app.localhost${R.folders}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(topRes.status).toBe(200);
+    const top = (await topRes.json()) as {
+      items: { id: string; kind: string }[];
+    };
+    const root = top.items.find((f) => f.kind === "sealed");
+    expect(root).toBeTruthy();
+
+    const offMalformedRes = await app.fetch(
+      new Request(
+        `http://app.localhost${R.folderShares(root?.id ?? "")}?inherited=1&cursor=not-valid-base64!!!`,
+        { headers: { cookie: m.cookie } },
+      ),
+      foldersOnlyEnv(),
+    );
+    expect(offMalformedRes.status).toBe(404);
+    expect(
+      ((await offMalformedRes.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("not_found");
+
+    // Control: on an accessible normal folder, malformed cursor still returns 400 bad_request
+    const createNormalRes = await api(
+      app,
+      R.folders,
+      m.cookie,
+      { method: "POST", body: { name: `normal-cur-${tag}` } },
+      foldersOnlyEnv(),
+    );
+    expect(createNormalRes.status).toBe(201);
+    const normalFolder = (await createNormalRes.json()) as { id: string };
+
+    const normalMalformedRes = await app.fetch(
+      new Request(
+        `http://app.localhost${R.folderShares(normalFolder.id)}?inherited=1&cursor=not-valid-base64!!!`,
+        { headers: { cookie: m.cookie } },
+      ),
+      foldersOnlyEnv(),
+    );
+    expect(normalMalformedRes.status).toBe(400);
+    expect(
+      ((await normalMalformedRes.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("bad_request");
+  });
 });
 
 // Keep api import referenced for consistency with oauth tests

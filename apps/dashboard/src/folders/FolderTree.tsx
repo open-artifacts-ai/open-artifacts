@@ -122,8 +122,13 @@ function FolderBranch({
     }
   }, [dnd.dragging, clearSpring]);
 
-  const kidsQ = useFolderChildren(folder.id, { enabled: expanded });
-  const subfolders = kidsQ.data?.pages.flatMap((p) => p.folders) ?? [];
+  const kidsQ = useFolderChildren(folder.id, {
+    enabled: expanded && (memoryEnabled || folder.kind !== "sealed"),
+  });
+  const subfolders = (kidsQ.data?.pages.flatMap((p) => p.folders) ?? []).filter(
+    (f) => memoryEnabled || f.kind !== "sealed",
+  );
+  if (!memoryEnabled && folder.kind === "sealed") return null;
 
   const href = `/f/${encodeURIComponent(folder.id)}`;
   const go = (e: MouseEvent) => {
@@ -463,9 +468,12 @@ export function FolderTree({
   nested?: boolean;
 }) {
   const enabled = useFlag("folders.enabled");
+  const memoryEnabled = useFlag("memory.enabled");
   const topQ = useTopFolders(spaceId, { enabled });
   if (!enabled) return null;
-  const folders = topQ.data?.pages.flatMap((p) => p.items) ?? [];
+  const folders = (topQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
+    (f) => memoryEnabled || f.kind !== "sealed",
+  );
   if (folders.length === 0) return null;
 
   if (nested) {

@@ -397,6 +397,85 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(document.querySelector("[data-memory-share-btn]")).toBeNull();
   });
 
+  it("when memory.enabled=false, filters cached sealed subfolders out of FolderView and FolderTree", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": false });
+    const normalParentId = "FldNormPar000001";
+    const normalChildId = "FldNormChd000001";
+    const normalParent: FolderDetail = {
+      ...makeSealedRoot({ memory: undefined }),
+      id: normalParentId,
+      name: "Workspaces",
+      kind: "normal",
+      breadcrumb: [{ id: normalParentId, name: "Workspaces", parentId: null }],
+    };
+    const normalChild: FolderDetail = {
+      ...makeSealedProject({ memory: undefined }),
+      id: normalChildId,
+      parentId: normalParentId,
+      name: "Design Specs",
+      kind: "normal",
+      breadcrumb: [
+        { id: normalParentId, name: "Workspaces", parentId: null },
+        {
+          id: normalChildId,
+          name: "Design Specs",
+          parentId: normalParentId,
+        },
+      ],
+    };
+    const cachedSealedRoot = makeSealedRoot({ memory: undefined });
+    const cachedSealedChild = makeSealedProject({
+      parentId: normalParentId,
+      memory: undefined,
+    });
+
+    server.use(
+      http.get("*/api/v1/folders", () =>
+        HttpResponse.json({
+          items: [normalParent, cachedSealedRoot],
+          nextCursor: null,
+        }),
+      ),
+      http.get(`*/api/v1/folders/${normalParentId}`, () =>
+        HttpResponse.json(normalParent),
+      ),
+      http.get(`*/api/v1/folders/${normalParentId}/children`, () =>
+        HttpResponse.json({
+          folders: [normalChild, cachedSealedChild],
+          items: [],
+          nextCursor: null,
+        }),
+      ),
+    );
+
+    mount(`/f/${normalParentId}`);
+    await screen.findByRole("heading", { level: 1, name: "Workspaces" });
+    await screen.findByText("Design Specs");
+
+    // Expand normal parent in sidebar rail to check cached children in FolderTree too
+    const expandBtn = await screen.findByRole("button", {
+      name: "Expand Workspaces",
+    });
+    fireEvent.click(expandBtn);
+    await waitFor(() => {
+      expect(
+        document.querySelector(`[data-folder-rail-item="${normalChildId}"]`),
+      ).not.toBeNull();
+    });
+
+    // Neither top-level nor child sealed folders should render names or links in FolderView or FolderTree
+    expect(screen.queryByText("Memory")).toBeNull();
+    expect(screen.queryByText("open-artifacts")).toBeNull();
+    expect(
+      document.querySelector(`[data-folder-rail-item="${MEMORY_ROOT_ID}"]`),
+    ).toBeNull();
+    expect(
+      document.querySelector(`[data-folder-rail-item="${MEMORY_PROJ_ID}"]`),
+    ).toBeNull();
+    expect(document.querySelector(`a[href="/f/${MEMORY_ROOT_ID}"]`)).toBeNull();
+    expect(document.querySelector(`a[href="/f/${MEMORY_PROJ_ID}"]`)).toBeNull();
+  });
+
   it("when memory.enabled=true, renders sealed Memory folder banner, 1,500-char always-on meter, Always-on blue badges + char counts, project subfolders, and accessible locked Share popover (focus + Escape)", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const baseRoot = makeSealedRoot();

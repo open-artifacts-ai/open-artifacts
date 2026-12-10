@@ -422,6 +422,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const out: Folder[] = [];
     for (const p of childrenQ.data?.pages ?? []) {
       for (const f of p.folders) {
+        if (!memoryEnabled && f.kind === "sealed") continue;
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         out.push(f);

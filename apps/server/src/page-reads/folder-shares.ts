@@ -308,7 +308,6 @@ export async function listFolderInheritedShares(
   cursor?: string,
   opts?: { excludeMemory?: boolean },
 ): Promise<InheritedShares> {
-  const after = cursor === undefined ? null : decodeInhCursor(cursor);
   const { who, access, folder } = await authorizeFolderShare(
     env,
     user,
@@ -316,6 +315,7 @@ export async function listFolderInheritedShares(
     "share",
     opts,
   );
+  const after = cursor === undefined ? null : decodeInhCursor(cursor);
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
   const r = roleRankQuery(env, who, folder.spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
