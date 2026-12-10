@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.412.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.5...v0.412.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add @oa/desktop-core security, runtime & connector foundation (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4277](https://github.com/open-artifacts-ai/open-artifacts/issues/4277)) ([15f94d2](https://github.com/open-artifacts-ai/open-artifacts/commit/15f94d28041a3520b8ae178178cdfffaa1082bda))
+
 ## [0.411.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.4...v0.411.5) (2026-12-10)
 
 
