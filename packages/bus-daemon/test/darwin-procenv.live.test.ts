@@ -12,14 +12,10 @@ describe.runIf(process.platform === "darwin")(
   () => {
     it("reads T3CODE_THREAD_ID from a live child process", async () => {
       const threadId = "thr-live-darwin-procenv";
-      const child = spawn(
-        process.execPath,
-        ["-e", "process.stdin.resume()"],
-        {
-          env: { ...process.env, T3CODE_THREAD_ID: threadId },
-          stdio: ["pipe", "ignore", "ignore"],
-        },
-      );
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+        env: { ...process.env, T3CODE_THREAD_ID: threadId },
+        stdio: ["pipe", "ignore", "ignore"],
+      });
       try {
         await once(child, "spawn");
         const env = darwinProcEnv(child.pid!);
