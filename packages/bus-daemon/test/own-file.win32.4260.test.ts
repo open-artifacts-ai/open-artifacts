@@ -141,6 +141,72 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     });
   });
 
+  it("win32 SDDL strictly validates DACL/SACL flags and Owner/Group/SACL section syntax", () => {
+    // Explicit regression: invalid DACL flag token fails closed
+    expect(
+      parseWinSddlAcl("O:SYD:INVALID(A;;FR;;;SY)", CURRENT_USER_SID),
+    ).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+
+    // Other malformed DACL flags, ACE types, Owner, Group, and SACL tokens fail closed
+    const malformedSddls = [
+      "O:SYD:PA(A;;FR;;;SY)",
+      "O:SYD:PI(A;;FR;;;SY)",
+      "O:SYD:A(A;;FR;;;SY)",
+      "O:SYD:AIX(A;;FR;;;SY)",
+      "O:SYD:P AI(A;;FR;;;SY)",
+      "O:SYD:AI(INVALID;;FR;;;SY)",
+      "O:INVALIDD:AI(A;;FR;;;SY)",
+      "O:S-1-BADD:AI(A;;FR;;;SY)",
+      "O:SYG:INVALIDD:AI(A;;FR;;;SY)",
+      "O:SYG:D:AI(A;;FR;;;SY)",
+      "O:SYG:S-1-BADD:AI(A;;FR;;;SY)",
+      "O:SYD:AI(A;;FR;;;SY)S:INVALID(AU;SAFA;FA;;;WD)",
+      "O:SYD:AI(A;;FR;;;SY)S:GARBAGE",
+      "O:SYD:AI(A;;FR;;;SY)S:AI(AU;BROKEN)",
+      "O:SYD:AI(A;;FR;;;SY)S:AI(INVALID;;FA;;;WD)",
+      "O:SYD:AI(A;;FR;;;SY)S:AI(AU;SAFA;FA;;;WD)TRAILING",
+      "O:SYD:AI(A;;FR;;;SY)TRAILING",
+    ];
+    for (const sddl of malformedSddls) {
+      expect(parseWinSddlAcl(sddl, CURRENT_USER_SID), sddl).toEqual({
+        ok: false,
+        why: "cannot verify Windows ACL",
+      });
+    }
+
+    // Unrestricted DACL with trailing SACL still fails closed
+    expect(
+      parseWinSddlAcl(
+        "O:SYD:NO_ACCESS_CONTROLS:AI(AU;SAFA;FA;;;WD)",
+        CURRENT_USER_SID,
+      ),
+    ).toEqual({
+      ok: false,
+      why: "has an unrestricted Windows DACL",
+    });
+
+    // Valid Microsoft SDDL DACL flags (P, AR, AI) and valid SACL/Group forms pass
+    const validSddls = [
+      "O:SYD:(A;;FR;;;SY)",
+      "O:SYD:P(A;;FR;;;SY)",
+      "O:SYD:AR(A;;FR;;;SY)",
+      "O:SYD:AI(A;;FR;;;SY)",
+      "O:SYD:PAI(A;;FR;;;SY)",
+      "O:SYD:PARAI(A;;FR;;;SY)",
+      "O:SYG:BAD:PAI(A;;FR;;;SY)S:NO_ACCESS_CONTROL",
+      "O:SYG:S-1-5-21-1-2-3-513D:AI(A;;FR;;;SY)S:(ML;;NW;;;LW)",
+      "O:SYD:AI(A;;FR;;;SY)S:PAI",
+    ];
+    for (const sddl of validSddls) {
+      expect(parseWinSddlAcl(sddl, CURRENT_USER_SID), sddl).toEqual({
+        ok: true,
+      });
+    }
+  });
+
   it("win32 SDDL ALWAYS requires and verifies O:<ownerSid> on BOTH file and parent dir (never trusts OW without a trusted owner)", () => {
     const dir = mkTmp();
     const file = join(dir, "global.json");

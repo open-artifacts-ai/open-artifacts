@@ -72,6 +72,50 @@ const SDDL_READ_ONLY_RIGHTS = new Set(["FR", "FX", "GR", "GX", "RC"]);
 /** Explicit SDDL deny ACE types (do not grant write access). */
 const SDDL_DENY_ACE_TYPES = new Set(["D", "OD", "XD"]);
 
+/** Explicit SDDL allow ACE types in a DACL. */
+const SDDL_ALLOW_ACE_TYPES = new Set(["A", "OA", "XA", "ZA"]);
+
+/** Strict Microsoft SDDL DACL/SACL flag tokens (`P`, `AR`, `AI`; MS-DTYP 2.5.1.1). */
+const SDDL_ACL_FLAGS_RE = /^(?:P|AR|AI)*$/i;
+
+/**
+ * Walks consecutive top-level `(...)` SDDL ACE blocks starting at `startIdx`,
+ * supporting nested parentheses in conditional ACEs. Stops at end-of-string
+ * or (when `stopAtSacl` is true) at a trailing `S:` SACL section.
+ */
+function parseSddlAces(
+  text: string,
+  startIdx: number,
+  stopAtSacl: boolean,
+): { aces: string[]; nextIdx: number } | undefined {
+  const aces: string[] = [];
+  let idx = startIdx;
+  while (idx < text.length) {
+    if (stopAtSacl && /^S:/i.test(text.slice(idx))) break;
+    if (text[idx] !== "(") return undefined;
+    let depth = 0;
+    const start = idx + 1;
+    let end = -1;
+    for (let j = idx; j < text.length; j++) {
+      const ch = text[j];
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) return undefined;
+    const ace = text.slice(start, end);
+    if (ace.split(";").length < 6) return undefined;
+    aces.push(ace);
+    idx = end + 1;
+  }
+  return { aces, nextIdx: idx };
+}
+
 function normalizeSid(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim().replace(/^\*/, "").toUpperCase();
@@ -136,7 +180,7 @@ export function parseWinSddlAcl(
 
   // Locate the SDDL line and require an explicit Owner (`O:<ownerSid>`) + DACL (`D:...`).
   let rawOwner: string | undefined;
-  let daclBody: string | undefined;
+  let daclAndTail: string | undefined;
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || /^[A-Z]:[\\/]/i.test(line)) continue;
@@ -146,70 +190,72 @@ export function parseWinSddlAcl(
       );
     if (!sddlMatch) continue;
     rawOwner = (sddlMatch[1] ?? "").trim();
-    let body = sddlMatch[2] ?? "";
-    // Strip any trailing SACL (`S:...`) section.
-    const saclIdx = body.search(/(?:^|\))S:/);
-    if (saclIdx >= 0) {
-      body = body.slice(0, body[saclIdx] === ")" ? saclIdx + 1 : saclIdx);
-    }
-    daclBody = body.trim();
+    daclAndTail = (sddlMatch[2] ?? "").trim();
     break;
   }
 
-  if (!rawOwner || !daclBody) {
+  if (!rawOwner || !daclAndTail) {
     return { ok: false, why: "cannot verify Windows ACL" };
   }
   const normalizedOwner = rawOwner.toUpperCase();
   if (!allowedOwners.has(normalizedOwner)) {
     return { ok: false, why: `is owned by ${rawOwner}` };
   }
-  if (/NO_ACCESS_CONTROL/i.test(daclBody)) {
+  if (/^NO_ACCESS_CONTROL(?:$|S:)/i.test(daclAndTail)) {
     return { ok: false, why: "has an unrestricted Windows DACL" };
   }
 
-  const firstParen = daclBody.indexOf("(");
+  const firstParen = daclAndTail.indexOf("(");
   if (firstParen < 0) return { ok: false, why: "cannot verify Windows ACL" };
-  const daclFlags = daclBody.slice(0, firstParen).trim();
-  if (daclFlags && !/^[A-Z]+$/i.test(daclFlags)) {
+  const daclFlags = daclAndTail.slice(0, firstParen);
+  if (!SDDL_ACL_FLAGS_RE.test(daclFlags)) {
     return { ok: false, why: "cannot verify Windows ACL" };
   }
 
-  const acesText = daclBody.slice(firstParen).trim();
-  // Walk top-level `(...)` ACEs, supporting nested parentheses in conditional ACEs.
-  let idx = 0;
-  let parsedAces = 0;
-  while (idx < acesText.length) {
-    while (idx < acesText.length && /\s/.test(acesText[idx] as string)) idx++;
-    if (idx >= acesText.length) break;
-    if (acesText[idx] !== "(") {
+  const parsedDacl = parseSddlAces(daclAndTail, firstParen, true);
+  if (!parsedDacl || parsedDacl.aces.length === 0) {
+    return { ok: false, why: "cannot verify Windows ACL" };
+  }
+
+  // Validate optional trailing SACL (`S:...`) section so malformed SACL flags or ACEs fail closed.
+  if (parsedDacl.nextIdx < daclAndTail.length) {
+    const tail = daclAndTail.slice(parsedDacl.nextIdx);
+    if (!/^S:/i.test(tail)) {
       return { ok: false, why: "cannot verify Windows ACL" };
     }
-    let depth = 0;
-    const start = idx + 1;
-    let end = -1;
-    for (let j = idx; j < acesText.length; j++) {
-      const ch = acesText[j];
-      if (ch === "(") depth++;
-      else if (ch === ")") {
-        depth--;
-        if (depth === 0) {
-          end = j;
-          break;
+    const saclBody = tail.slice(2);
+    if (!/^NO_ACCESS_CONTROL$/i.test(saclBody)) {
+      const saclFirstParen = saclBody.indexOf("(");
+      if (saclFirstParen < 0) {
+        if (!SDDL_ACL_FLAGS_RE.test(saclBody)) {
+          return { ok: false, why: "cannot verify Windows ACL" };
+        }
+      } else {
+        const saclFlags = saclBody.slice(0, saclFirstParen);
+        if (!SDDL_ACL_FLAGS_RE.test(saclFlags)) {
+          return { ok: false, why: "cannot verify Windows ACL" };
+        }
+        const parsedSacl = parseSddlAces(saclBody, saclFirstParen, false);
+        if (!parsedSacl || parsedSacl.nextIdx !== saclBody.length) {
+          return { ok: false, why: "cannot verify Windows ACL" };
+        }
+        for (const saclAce of parsedSacl.aces) {
+          const saclAceType = (saclAce.split(";")[0] ?? "").trim();
+          if (!/^[A-Z]{1,2}$/i.test(saclAceType)) {
+            return { ok: false, why: "cannot verify Windows ACL" };
+          }
         }
       }
     }
-    if (end < 0) return { ok: false, why: "cannot verify Windows ACL" };
-    const ace = acesText.slice(start, end);
-    idx = end + 1;
+  }
 
+  for (const ace of parsedDacl.aces) {
     const parts = ace.split(";");
-    if (parts.length < 6) {
-      return { ok: false, why: "cannot verify Windows ACL" };
-    }
-    parsedAces++;
-
     const aceType = (parts[0] as string).trim().toUpperCase();
     if (SDDL_DENY_ACE_TYPES.has(aceType)) continue;
+    if (!SDDL_ALLOW_ACE_TYPES.has(aceType)) {
+      return { ok: false, why: "cannot verify Windows ACL" };
+    }
 
     const rights = (parts[2] as string).trim();
     if (isSddlReadOnlyRights(rights)) continue;
@@ -224,7 +270,6 @@ export function parseWinSddlAcl(
     }
   }
 
-  if (parsedAces === 0) return { ok: false, why: "cannot verify Windows ACL" };
   return { ok: true };
 }
 
