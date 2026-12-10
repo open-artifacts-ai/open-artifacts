@@ -222,12 +222,33 @@ export function LibraryItems({
   const [renaming, setRenaming] = useState<ArtifactSummary | null>(null);
   const [copying, setCopying] = useState<ArtifactSummary | null>(null);
   const manageable = items.filter((a) => artifactPermissions(a, hosted).delete);
-  const manageableById = new Map(manageable.map((a) => [a.id, a]));
-  const picked = controlled
-    ? selected
-      ? [...selected.values()].map((a) => manageableById.get(a.id) ?? a)
-      : []
-    : manageable.filter((a) => selected?.has(a.id));
+  const manageableKey = manageable.map((a) => a.id).join("\0");
+  const manageableIds = useMemo(
+    () => new Set(manageableKey ? manageableKey.split("\0") : []),
+    [manageableKey],
+  );
+  useEffect(() => {
+    if (anchor.current && !manageableIds.has(anchor.current)) {
+      anchor.current = null;
+    }
+    setInternalSelected((prev) => {
+      if (!prev || prev.size === 0) return prev;
+      let stale = false;
+      for (const id of prev.keys()) {
+        if (!manageableIds.has(id)) {
+          stale = true;
+          break;
+        }
+      }
+      if (!stale) return prev;
+      const next = new Map<string, ArtifactSummary>();
+      for (const [id, item] of prev) {
+        if (manageableIds.has(id)) next.set(id, item);
+      }
+      return next;
+    });
+  }, [manageableIds]);
+  const picked = selected ? manageable.filter((a) => selected.has(a.id)) : [];
   const authed = me.status === "authed";
   const draggedIds = useMemo(
     () => new Set(dnd.dragging?.items.map((i) => i.id) ?? []),
@@ -317,7 +338,18 @@ export function LibraryItems({
         } as never),
       onCopyLink: () => copyArtifactLink(a.id),
       onDuplicate: canDuplicate ? () => setCopying(a) : undefined,
-      onArchive: () => archive.mutate([a]),
+      onArchive: () =>
+        archive.mutate([a], {
+          onSuccess: (failed) => {
+            if (!selected || failed.some((f) => f.id === a.id)) return;
+            setInternalSelected((prev) => {
+              if (!prev || !prev.has(a.id)) return prev;
+              const next = new Map(prev);
+              next.delete(a.id);
+              return next;
+            });
+          },
+        }),
       onDelete: () => setTargets([a]),
     });
     const visLabel =
@@ -339,7 +371,12 @@ export function LibraryItems({
     });
   };
   function toggle(id: string, range: boolean) {
-    const next = new Map(selected);
+    const next = new Map<string, ArtifactSummary>();
+    if (selected) {
+      for (const [key, val] of selected) {
+        if (manageableIds.has(key)) next.set(key, val);
+      }
+    }
     const start = manageable.findIndex((a) => a.id === anchor.current);
     const end = manageable.findIndex((a) => a.id === id);
     const rows =
@@ -386,7 +423,7 @@ export function LibraryItems({
             type="checkbox"
             className={
               controlled
-                ? "relative z-[1] size-5 cursor-pointer accent-[var(--oa-accent)]"
+                ? "libv2-sel-chk"
                 : "relative z-[1] size-5 accent-primary"
             }
             aria-label={`Select ${a.title}`}
@@ -466,7 +503,20 @@ export function LibraryItems({
                 {can.delete && (
                   <DropdownMenuItem
                     disabled={archive.isPending}
-                    onSelect={() => archive.mutate([a])}
+                    onSelect={() =>
+                      archive.mutate([a], {
+                        onSuccess: (failed) => {
+                          if (!selected || failed.some((f) => f.id === a.id))
+                            return;
+                          setInternalSelected((prev) => {
+                            if (!prev || !prev.has(a.id)) return prev;
+                            const next = new Map(prev);
+                            next.delete(a.id);
+                            return next;
+                          });
+                        },
+                      })
+                    }
                   >
                     Archive
                   </DropdownMenuItem>
@@ -518,8 +568,12 @@ export function LibraryItems({
                   sourceFolderId: currentFolderId ?? null,
                   onMoved: (movedIds) => {
                     if (!selected) return;
-                    const next = new Map(selected);
-                    for (const id of movedIds) next.delete(id);
+                    const next = new Map<string, ArtifactSummary>();
+                    for (const [id, item] of selected) {
+                      if (manageableIds.has(id) && !movedIds.includes(id)) {
+                        next.set(id, item);
+                      }
+                    }
                     setSelection(next.size ? next : null);
                   },
                 });
@@ -784,8 +838,12 @@ export function LibraryItems({
           onClose={() => setTargets([])}
           onDeleted={(ids) => {
             if (!selected) return;
-            const next = new Map(selected);
-            for (const id of ids) next.delete(id);
+            const next = new Map<string, ArtifactSummary>();
+            for (const [id, item] of selected) {
+              if (manageableIds.has(id) && !ids.includes(id)) {
+                next.set(id, item);
+              }
+            }
             setSelection(next.size ? next : null);
           }}
         />
@@ -827,8 +885,12 @@ export function LibraryItems({
               setSelection(null);
               return;
             }
-            const next = new Map(selected);
-            for (const id of movedIds) next.delete(id);
+            const next = new Map<string, ArtifactSummary>();
+            for (const [id, item] of selected) {
+              if (manageableIds.has(id) && !movedIds.includes(id)) {
+                next.set(id, item);
+              }
+            }
             setSelection(next.size ? next : null);
           }}
           onClose={() => setMovingMany(null)}

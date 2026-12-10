@@ -48,14 +48,17 @@ function Meta({
   meId,
   showSpace,
   slidesOn,
-}: CardProps & { slidesOn: boolean }) {
+  hideFormatIcon = false,
+}: CardProps & { slidesOn: boolean; hideFormatIcon?: boolean }) {
   const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   return (
     <div
       className={`flex flex-wrap items-center gap-[var(--oa-space-2)] ${META}`}
     >
-      <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+      {!hideFormatIcon && (
+        <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
+      )}
       {isSlides && <span>Slides</span>}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
@@ -79,6 +82,7 @@ const CARD = `lib-card ${STRETCH} flex flex-col gap-[var(--oa-space-2)] rounded-
 export function ArtifactCard(p: CardProps) {
   const a = p.artifact;
   const slidesOn = useFlag("slides.enabled");
+  const isSlides = a.format === "slides" && slidesOn;
   const displayFormat = a.format === "slides" && !slidesOn ? "html" : a.format;
   const extraClass =
     (p.draggable ? " oa-dnd-draggable" : "") +
@@ -126,24 +130,43 @@ export function ArtifactCard(p: CardProps) {
           />
         )}
       </div>
-      <h3 className="text-[length:var(--oa-text-sm)] font-semibold max-[600px]:line-clamp-2">
-        <AppLink
-          className={TITLE_LINK}
-          href={`/a/${a.id}`}
-          onClick={
-            p.selecting
-              ? (e) => {
+      {p.selecting ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="libv2-card-title-row" data-card-title-row="">
+            {p.controls}
+            <FormatIcon
+              format={displayFormat}
+              size={14}
+              decorative={isSlides}
+            />
+            <h3 className="min-w-0 flex-1 text-[length:var(--oa-text-sm)] font-semibold max-[600px]:line-clamp-2">
+              <AppLink
+                className={TITLE_LINK}
+                href={`/a/${a.id}`}
+                onClick={(e) => {
                   e.preventDefault();
                   p.onToggleSelect?.(e.shiftKey);
-                }
-              : undefined
-          }
-        >
-          {a.title}
-        </AppLink>
-      </h3>
-      <Meta {...p} slidesOn={slidesOn} />
-      {p.controls && (
+                }}
+              >
+                {a.title}
+              </AppLink>
+            </h3>
+          </div>
+          {p.selected && (
+            <span className="libv2-card-selected-cue" data-card-selected-cue="">
+              Selected
+            </span>
+          )}
+        </div>
+      ) : (
+        <h3 className="text-[length:var(--oa-text-sm)] font-semibold max-[600px]:line-clamp-2">
+          <AppLink className={TITLE_LINK} href={`/a/${a.id}`}>
+            {a.title}
+          </AppLink>
+        </h3>
+      )}
+      <Meta {...p} slidesOn={slidesOn} hideFormatIcon={Boolean(p.selecting)} />
+      {!p.selecting && p.controls && (
         <div className="absolute top-2 right-2 z-[1]">{p.controls}</div>
       )}
     </article>

@@ -103,7 +103,7 @@
 
 .libv2-btn-danger-outline {
   color: var(--oa-danger);
-  border-color: color-mix(in srgb, var(--oa-danger) 40%, var(--oa-border));
+  border-color: var(--oa-danger);
 }
 
 .libv2-btn-danger-outline:hover:not(:disabled) {
@@ -154,6 +154,71 @@
 
 .libv2-select-done {
   font-weight: 600;
+}
+
+/* #4252: 16px inline card checkbox + title row + mobile Selected cue (DoR v7 #s-hero & #s-mobile). */
+.libv2-sel-chk {
+  position: relative;
+  z-index: 1;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  border-radius: 4px;
+  border: 1.5px solid var(--oa-border-strong);
+  background: var(--oa-surface);
+  color: var(--oa-accent-text);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition:
+    background-color var(--oa-duration-fast) var(--oa-ease),
+    border-color var(--oa-duration-fast) var(--oa-ease);
+}
+
+.libv2-sel-chk:checked {
+  border-color: var(--oa-accent);
+  background: var(--oa-accent);
+}
+
+.libv2-sel-chk:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--oa-accent-text);
+  border-bottom: 2px solid var(--oa-accent-text);
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.libv2-sel-chk:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.libv2-sel-chk:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.libv2-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.libv2-card-title-row > svg {
+  flex: none;
+  color: var(--oa-accent-fg);
+}
+
+.libv2-card-selected-cue {
+  display: none;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--oa-text-muted);
 }
 
 /* #4198 / #4223: Removable folder scope chip on /search (Search.tsx). */
@@ -753,6 +818,12 @@
 
 .libv2-mob-only {
   display: none;
+}
+
+@media (max-width: 640px) {
+  .libv2-card-selected-cue {
+    display: block;
+  }
 }
 
 @media (max-width: 600px) {

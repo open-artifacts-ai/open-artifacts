@@ -185,16 +185,67 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       ).toBeDisabled();
 
       const firstCard = page.locator(".lib-card").first();
-      await firstCard.getByRole("checkbox").click();
+      const firstTitleRow = firstCard.locator("[data-card-title-row]");
+      const firstCheckbox = firstTitleRow.getByRole("checkbox");
+      const firstThumb = firstCard.locator(".lib-thumb");
+      await expect(firstCheckbox).toBeVisible();
+      await expect(firstCard.locator(".absolute.top-2.right-2")).toHaveCount(0);
+
+      // #4252 P2: 16px checkbox sits inline BEFORE format icon & title below thumbnail (desktop Selected cue hidden).
+      const [chkBox, thumbBox, iconBox, titleBox] = await Promise.all([
+        firstCheckbox.boundingBox(),
+        firstThumb.boundingBox(),
+        firstTitleRow.locator("svg").first().boundingBox(),
+        firstTitleRow.getByRole("heading", { level: 3 }).boundingBox(),
+      ]);
+      expect(chkBox?.width ?? 0).toBeCloseTo(16, 0);
+      expect(chkBox?.height ?? 0).toBeCloseTo(16, 0);
+      expect(
+        chkBox?.y ?? 0,
+        "checkbox renders in card body title row below thumbnail",
+      ).toBeGreaterThanOrEqual(
+        (thumbBox?.y ?? 0) + (thumbBox?.height ?? 0) - 2,
+      );
+      expect(
+        (chkBox?.x ?? 0) + (chkBox?.width ?? 0),
+        "checkbox renders inline before format icon",
+      ).toBeLessThanOrEqual((iconBox?.x ?? 0) + 1);
+      expect(
+        (iconBox?.x ?? 0) + (iconBox?.width ?? 0),
+        "format icon renders inline before title",
+      ).toBeLessThanOrEqual((titleBox?.x ?? 0) + 1);
+
+      await firstCheckbox.click();
       await expect(selBar.getByText("1 selected")).toBeVisible();
       await expect(firstCard).toHaveAttribute("data-selected", "true");
+      await expect(firstCard.locator("[data-card-selected-cue]")).toBeHidden();
       await expect(selBar.getByRole("button", { name: "Move" })).toBeEnabled();
       await expect(
         selBar.getByRole("button", { name: "Archive" }),
       ).toBeEnabled();
-      await expect(
-        selBar.getByRole("button", { name: "Delete" }),
-      ).toBeEnabled();
+      const desktopDeleteBtn = selBar.getByRole("button", { name: "Delete" });
+      await expect(desktopDeleteBtn).toBeEnabled();
+
+      // #4252 P3: Delete button uses full var(--oa-danger) border color in both Light and Dark modes.
+      const desktopDeleteColors = await desktopDeleteBtn.evaluate((el) => {
+        const probe = document.createElement("span");
+        probe.style.borderColor = "var(--oa-danger)";
+        probe.style.color = "var(--oa-danger)";
+        document.body.appendChild(probe);
+        const expected = getComputedStyle(probe).color;
+        probe.remove();
+        const style = getComputedStyle(el);
+        return {
+          expected,
+          color: style.color,
+          borderTopColor: style.borderTopColor,
+        };
+      });
+      expect(desktopDeleteColors.color).toBe(desktopDeleteColors.expected);
+      expect(desktopDeleteColors.borderTopColor).toBe(
+        desktopDeleteColors.expected,
+      );
+
       await assertNoHorizontalOverflow(page);
       await snap(page, `select-active-desktop-1280-${scheme}`);
 
@@ -364,6 +415,85 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await expect(page.locator("[data-library-error-v2]")).toHaveCount(0);
     });
   }
+
+  test("context-menu archiving a selected card drops count to 0 and disables bulk Delete (#4252 P1)", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.addInitScript(() => {
+      const origFetch = window.fetch.bind(window);
+      const archived = new Set<string>();
+      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof Request
+              ? input.url
+              : input.toString();
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : "GET")
+        ).toUpperCase();
+        const patchMatch = url.match(/\/api\/v1\/artifacts\/([^/?]+)$/);
+        if (method === "PATCH" && patchMatch) {
+          const id = decodeURIComponent(patchMatch[1] ?? "");
+          archived.add(id);
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        const res = await origFetch(input, init);
+        if (
+          method === "GET" &&
+          url.includes("/api/v1/artifacts") &&
+          !url.match(/\/api\/v1\/artifacts\/[^/?]+/) &&
+          archived.size > 0
+        ) {
+          const data = (await res.clone().json()) as {
+            items?: Array<{ id: string }>;
+          };
+          if (Array.isArray(data.items)) {
+            data.items = data.items.filter((a) => !archived.has(a.id));
+            return new Response(JSON.stringify(data), {
+              status: res.status,
+              headers: { "content-type": "application/json" },
+            });
+          }
+        }
+        return res;
+      };
+    });
+
+    await page.goto(
+      `/?hosted=solo&flags=library.header_v2,library.dnd_context_menu`,
+    );
+    await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+    const toolbar = page.locator("[data-library-toolbar-v2]");
+    await toolbar.getByRole("button", { name: "Select" }).click();
+
+    const selBar = page.getByRole("group", { name: "Selection actions" });
+    const firstCard = page.locator(".lib-card").first();
+    const firstId = await firstCard.getAttribute("data-artifact-id");
+    expect(firstId).toBeTruthy();
+
+    await firstCard.getByRole("checkbox").click();
+    await expect(selBar.getByText("1 selected")).toBeVisible();
+    await expect(selBar.getByRole("button", { name: "Delete" })).toBeEnabled();
+
+    await firstCard.click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await menu.getByRole("menuitem", { name: "Archive" }).click();
+
+    await expect(page.locator(`[data-artifact-id="${firstId}"]`)).toHaveCount(
+      0,
+    );
+    await expect(selBar.getByText("0 selected")).toBeVisible();
+    await expect(selBar.getByRole("button", { name: "Delete" })).toBeDisabled();
+    await expect(
+      selBar.getByRole("button", { name: "Archive" }),
+    ).toBeDisabled();
+  });
 });
 
 test.describe("library.header_v2 ON: Phone 390px", () => {
@@ -464,26 +594,79 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       expect(mobBarMetrics.position).toBe("fixed");
       expect(mobBarMetrics.bottom).toBeGreaterThan(760);
 
-      const checkboxes = page.getByRole("checkbox");
-      await checkboxes.nth(0).click();
+      const firstMobCard = page.locator(".lib-card").nth(0);
+      const secondMobCard = page.locator(".lib-card").nth(1);
+      const firstMobTitleRow = firstMobCard.locator("[data-card-title-row]");
+      const firstMobChk = firstMobTitleRow.getByRole("checkbox");
+      const firstMobThumb = firstMobCard.locator(".lib-thumb");
+      await expect(firstMobCard.locator(".absolute.top-2.right-2")).toHaveCount(
+        0,
+      );
+      const [mobChkBox, mobThumbBox] = await Promise.all([
+        firstMobChk.boundingBox(),
+        firstMobThumb.boundingBox(),
+      ]);
+      expect(mobChkBox?.width ?? 0).toBeCloseTo(16, 0);
+      expect(mobChkBox?.height ?? 0).toBeCloseTo(16, 0);
+      expect(
+        mobChkBox?.y ?? 0,
+        "390px checkbox renders inline in title row below thumbnail",
+      ).toBeGreaterThanOrEqual(
+        (mobThumbBox?.y ?? 0) + (mobThumbBox?.height ?? 0) - 2,
+      );
+
+      await firstMobChk.click();
       await expect(mobSelBar.getByText("1 selected")).toBeVisible();
+      const firstSelectedCue = firstMobCard.locator("[data-card-selected-cue]");
+      await expect(firstSelectedCue).toBeVisible();
+      await expect(firstSelectedCue).toHaveText("Selected");
+      const [mobTitleRowBox, mobCueBox] = await Promise.all([
+        firstMobTitleRow.boundingBox(),
+        firstSelectedCue.boundingBox(),
+      ]);
+      expect(
+        mobCueBox?.y ?? 0,
+        "390px Selected label renders underneath the title row",
+      ).toBeGreaterThanOrEqual((mobTitleRowBox?.y ?? 0) + 8);
       await expect(
         mobSelBar.getByRole("button", { name: "Move" }),
       ).toBeEnabled();
       await expect(
         mobSelBar.getByRole("button", { name: "Archive" }),
       ).toBeEnabled();
-      await expect(
-        mobSelBar.getByRole("button", { name: "Delete" }),
-      ).toBeEnabled();
-      await checkboxes.nth(1).click();
+      const mobDeleteBtn = mobSelBar.getByRole("button", { name: "Delete" });
+      await expect(mobDeleteBtn).toBeEnabled();
+
+      // #4252 P3: 390px bottom selection bar Delete button uses full var(--oa-danger) border color.
+      const mobDeleteColors = await mobDeleteBtn.evaluate((el) => {
+        const probe = document.createElement("span");
+        probe.style.borderColor = "var(--oa-danger)";
+        probe.style.color = "var(--oa-danger)";
+        document.body.appendChild(probe);
+        const expected = getComputedStyle(probe).color;
+        probe.remove();
+        const style = getComputedStyle(el);
+        return {
+          expected,
+          color: style.color,
+          borderTopColor: style.borderTopColor,
+        };
+      });
+      expect(mobDeleteColors.color).toBe(mobDeleteColors.expected);
+      expect(mobDeleteColors.borderTopColor).toBe(mobDeleteColors.expected);
+
+      await secondMobCard
+        .locator("[data-card-title-row]")
+        .getByRole("checkbox")
+        .click();
       await expect(mobSelBar.getByText("2 selected")).toBeVisible();
+      await expect(
+        secondMobCard.locator("[data-card-selected-cue]"),
+      ).toBeVisible();
       await expect(
         mobSelBar.getByRole("button", { name: "Archive" }),
       ).toBeEnabled();
-      await expect(
-        mobSelBar.getByRole("button", { name: "Delete" }),
-      ).toBeEnabled();
+      await expect(mobDeleteBtn).toBeEnabled();
       await assertNoHorizontalOverflow(page);
       await snap(page, `select-active-mobile-390-${scheme}`);
 

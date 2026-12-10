@@ -384,6 +384,11 @@ export function Library({ scope }: { scope: Scope }) {
   const hasManageableItems =
     !showRevoked && items.some((a) => artifactPermissions(a, hosted).delete);
   const effectiveSelecting = headerV2 && selecting && hasManageableItems;
+  useEffect(() => {
+    if (selecting && !hasManageableItems) {
+      setSelecting(false);
+    }
+  }, [selecting, hasManageableItems]);
 
   const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =

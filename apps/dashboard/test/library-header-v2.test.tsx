@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   type ArtifactSummary,
   type BusAgent,
@@ -1025,5 +1027,146 @@ describe("Library header v2 flag ON (#4163)", () => {
         screen.queryByRole("group", { name: "Selection actions" }),
       ).toBeNull();
     });
+  });
+
+  it("#4252 P1: context-menu archiving a selected card drops count to 0 and disables bulk Delete", async () => {
+    const first = arts[0];
+    const second = arts[1];
+    if (!first || !second) throw new Error("Missing artifact fixtures");
+    let live: ArtifactSummary[] = [first, second];
+    const archivedIds: string[] = [];
+
+    withHeaderV2({ "library.dnd_context_menu": true }, {}, [
+      http.get(`*${R.artifacts}`, () => page(live, null)),
+      http.patch("*/api/v1/artifacts/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { archived?: boolean };
+        if (body.archived && typeof params.id === "string") {
+          archivedIds.push(params.id);
+          live = live.filter((a) => a.id !== params.id);
+        }
+        return HttpResponse.json({ ok: true });
+      }),
+    ]);
+
+    mount("/");
+    await screen.findByRole("link", { name: first.title });
+    await screen.findByRole("link", { name: second.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const bar = screen.getByRole("group", { name: "Selection actions" });
+    const firstCard = document.querySelector(
+      `[data-artifact-id="${first.id}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(firstCard).getByRole("checkbox"));
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    const deleteBtn = within(bar).getByRole("button", { name: "Delete" });
+    const archiveBtn = within(bar).getByRole("button", { name: "Archive" });
+    expect(deleteBtn).toBeEnabled();
+    expect(archiveBtn).toBeEnabled();
+
+    // Right-click the selected card and click Archive from its context menu.
+    fireEvent.contextMenu(firstCard, { clientX: 120, clientY: 160 });
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Archive" }));
+
+    await waitFor(() => {
+      expect(archivedIds).toEqual([first.id]);
+      expect(
+        document.querySelector(`[data-artifact-id="${first.id}"]`),
+      ).toBeNull();
+      expect(within(bar).getByText("0 selected")).toBeVisible();
+      expect(deleteBtn).toBeDisabled();
+      expect(archiveBtn).toBeDisabled();
+    });
+
+    // Archiving the last remaining manageable card exits selection mode and hides Select.
+    const secondCard = document.querySelector(
+      `[data-artifact-id="${second.id}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(secondCard).getByRole("checkbox"));
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    fireEvent.contextMenu(secondCard, { clientX: 120, clientY: 160 });
+    const secondMenu = await screen.findByRole("menu");
+    fireEvent.click(
+      within(secondMenu).getByRole("menuitem", { name: "Archive" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    });
+  });
+
+  it("#4252 P2: renders 16px inline checkbox before format icon and title with Selected cue when checked", async () => {
+    const first = arts[0];
+    if (!first) throw new Error("Missing artifact fixture");
+    withHeaderV2();
+    mount("/");
+    await screen.findByRole("link", { name: first.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const firstCard = document.querySelector(
+      `[data-artifact-id="${first.id}"]`,
+    ) as HTMLElement;
+    // No top-right thumbnail overlay wrapper while selecting.
+    expect(firstCard.querySelector(".absolute.top-2.right-2")).toBeNull();
+
+    // Checkbox sits inline inside [data-card-title-row] BEFORE the format icon and title heading.
+    const titleRow = firstCard.querySelector(
+      "[data-card-title-row]",
+    ) as HTMLElement;
+    expect(titleRow).toBeTruthy();
+    const checkbox = within(titleRow).getByRole("checkbox");
+    expect(checkbox.className).toBe("libv2-sel-chk");
+    const formatIcon = titleRow.querySelector("svg") as SVGElement;
+    expect(formatIcon).toBeTruthy();
+    const heading = within(titleRow).getByRole("heading", { level: 3 });
+    expect(heading).toHaveTextContent(first.title);
+    expect(
+      checkbox.compareDocumentPosition(formatIcon) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      formatIcon.compareDocumentPosition(heading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Selected cue renders underneath only while the card is checked.
+    expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+    fireEvent.click(checkbox);
+    const cue = firstCard.querySelector(
+      "[data-card-selected-cue]",
+    ) as HTMLElement;
+    expect(cue).toBeTruthy();
+    expect(cue).toHaveTextContent("Selected");
+    expect(
+      titleRow.compareDocumentPosition(cue) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Unchecking removes the Selected cue cleanly.
+    fireEvent.click(checkbox);
+    expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+  });
+
+  it("#4252 P3: selection action bar Delete button uses full var(--oa-danger) border color", () => {
+    const css = readFileSync(
+      path.resolve(import.meta.dirname, "../src/library/libraryHeaderV2.css"),
+      "utf8",
+    );
+    const match = css.match(/\.libv2-btn-danger-outline\s*\{([^}]+)\}/);
+    expect(match).not.toBeNull();
+    expect(match?.[1]).toContain("border-color: var(--oa-danger);");
+    expect(match?.[1]).not.toContain("color-mix");
   });
 });
