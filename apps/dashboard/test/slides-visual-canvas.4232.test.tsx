@@ -692,14 +692,17 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
   it("editor uses + Text, + Shape, Color, Delete, Ask Agent element anchor chip, and silent auto-save (never shows Saving.../Saved)", async () => {
     const postedComments: Array<{
       body: string;
-      anchor: { kind: string; slideId?: string };
+      anchor: { kind: string; slideId?: string; elementId?: string };
     }> = [];
     const mock = setupSlidesCanvasMock({
       manualEdit: true,
       access: "owner",
       onComment: (body) =>
         postedComments.push(
-          body as { body: string; anchor: { kind: string; slideId?: string } },
+          body as {
+            body: string;
+            anchor: { kind: string; slideId?: string; elementId?: string };
+          },
         ),
     });
     mount(`/a/${SLIDE_DECK_ID}`);
@@ -726,6 +729,10 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     const anchorChip = composer.querySelector("[data-slides-ask-anchor]");
     expect(anchorChip).toHaveTextContent("Element: Title box");
     expect(anchorChip).toHaveAttribute("data-slides-ask-slide-id", "cover");
+    expect(anchorChip).toHaveAttribute(
+      "data-slides-ask-element-id",
+      "cover-el-2",
+    );
 
     const askInput = composer.querySelector<HTMLInputElement>(
       "[data-slides-ask-input]",
@@ -737,9 +744,10 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     expect(postedComments[0]?.anchor).toEqual({
       kind: "note",
       slideId: "cover",
+      elementId: "cover-el-2",
     });
     expect(postedComments[0]?.body).toContain(
-      "[slide:cover · Element: Title box]",
+      "[slide:cover · Element: Title box (cover-el-2)]",
     );
 
     // Close Ask composer
@@ -853,5 +861,493 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
       screen.getByRole("button", { name: "Open Source" }),
     ).toBeInTheDocument();
     expect(mock.savedPayloads).toHaveLength(0);
+  });
+});
+
+describe("Codex high-effort review regressions (#4249 findings 1-7)", () => {
+  it("Finding 1: nested multi-element cover deck edit modifies ONLY the leaf headline, preserves sibling eyebrow/subtitle/SVG, and never overwrites manifest title with running header/eyebrow", () => {
+    const nestedCoverHtml = `<!doctype html>
+<html lang="en">
+<body>
+<div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
+  <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+    <header class="running-header"><p>DECK 01 · OPTICS</p></header>
+    <div class="cover-grid">
+      <div class="cover-copy">
+        <p class="eyebrow" style="color:#ff6b4a;font-family:monospace;text-transform:uppercase;font-size:11px">OPTICS · PERCEPTION</p>
+        <h1>The Invisible Architecture of Color.</h1>
+        <p class="subtitle" style="color:#b7bdc6">Perceptually uniform color systems.</p>
+      </div>
+      <div class="cover-visual">
+        <svg aria-label="Prism Graphic" viewBox="0 0 220 220" fill="none">
+          <circle cx="110" cy="110" r="74" stroke="#ff6b4a" stroke-width="10" />
+          <polygon points="110,58 158,142 62,142" stroke="#f6f3ec" stroke-width="2.5" />
+        </svg>
+      </div>
+    </div>
+  </main></div>
+</div></div>
+</body>
+</html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "cover",
+          title: "The Invisible Architecture of Color.",
+          text: "Perceptually uniform color systems.",
+          alt: [],
+        },
+      ],
+    };
+
+    const parsed = parseSlideCanvas(manifest, nestedCoverHtml, 0);
+    expect(parsed).not.toBeNull();
+    // Leaf-walked into 5 distinct elements: running header, eyebrow, h1, subtitle, svg
+    expect(parsed?.elements.map((e) => [e.tag, e.kind, e.label])).toEqual([
+      ["p", "text", "Running header"],
+      ["p", "text", "Eyebrow"],
+      ["h1", "text", "Title box"],
+      ["p", "text", "Subtitle"],
+      ["svg", "graphic", "Prism Graphic"],
+    ]);
+
+    const h1El = parsed?.elements.find((e) => e.tag === "h1");
+    expect(h1El).toBeDefined();
+    if (!h1El) throw new Error("Missing h1 element");
+
+    const edited = updateCanvasElementTextInDeck(
+      manifest,
+      nestedCoverHtml,
+      {},
+      0,
+      h1El.id,
+      "Rebalanced Color Systems",
+    );
+    expect(edited).not.toBeNull();
+    if (!edited) throw new Error("Headline edit failed");
+
+    // Headline updated, AND every sibling element (running header, eyebrow, subtitle, SVG) survived intact!
+    expect(edited.html).toContain("Rebalanced Color Systems");
+    expect(edited.html).toContain("DECK 01 · OPTICS");
+    expect(edited.html).toContain("OPTICS · PERCEPTION");
+    expect(edited.html).toContain("Perceptually uniform color systems.");
+    expect(edited.html).toContain("<svg");
+    expect(edited.html).toContain('points="110,58 158,142 62,142"');
+    expect(edited.deck.slides[0]?.title).toBe("Rebalanced Color Systems");
+
+    // Editing a running header on a heading-less slide must NEVER replace manifest title!
+    const chromeOnlyHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <header><p>ACME DECK · 2026</p></header>
+          <p class="eyebrow">SECTION ONE</p>
+        </main></div>
+      </div></body></html>`;
+    const chromeManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Executive Overview", text: "", alt: [] }],
+    };
+    const chromeParsed = parseSlideCanvas(chromeManifest, chromeOnlyHtml, 0);
+    const headerEl = chromeParsed?.elements[0];
+    if (!headerEl) throw new Error("Missing header element");
+    const editedChrome = updateCanvasElementTextInDeck(
+      chromeManifest,
+      chromeOnlyHtml,
+      {},
+      0,
+      headerEl.id,
+      "ACME DECK · 2027",
+    );
+    expect(editedChrome?.deck.slides[0]?.title).toBe("Executive Overview");
+  });
+
+  it("Finding 2: raw-text and executable tags (style, script, textarea, title, xmp, iframe, noembed, noframes, noscript, template) are strictly excluded from editable canvas targets", () => {
+    const adversarialHtml = `<!doctype html>
+<html lang="en">
+<body>
+<div class="os-frame" id="os-frame" data-osd-canvas>
+  <div class="os-page" data-idx="0"><main data-slide-id="cover">
+    <style data-oa-el-id="bad-style">.x { color: red; }</style>
+    <script data-oa-el-id="bad-script">window.__pwn = 1;</script>
+    <textarea data-oa-el-id="bad-textarea">raw text</textarea>
+    <title data-oa-el-id="bad-title">Raw Title</title>
+    <xmp data-oa-el-id="bad-xmp">raw xmp</xmp>
+    <iframe data-oa-el-id="bad-iframe" src="about:blank">fallback</iframe>
+    <noembed data-oa-el-id="bad-noembed">noembed</noembed>
+    <noframes data-oa-el-id="bad-noframes">noframes</noframes>
+    <noscript data-oa-el-id="bad-noscript">noscript</noscript>
+    <template data-oa-el-id="bad-template"><p>Inside template</p></template>
+    <h1>Safe Heading</h1>
+  </main></div>
+</div>
+</body>
+</html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Safe Heading", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, adversarialHtml, 0);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.elements).toHaveLength(1);
+    expect(parsed?.elements[0]?.tag).toBe("h1");
+    expect(parsed?.elements[0]?.text).toBe("Safe Heading");
+
+    // Direct mutation against any raw-text element ID fails closed (returns null)
+    for (const badId of [
+      "bad-style",
+      "bad-script",
+      "bad-textarea",
+      "bad-title",
+      "bad-xmp",
+      "bad-iframe",
+      "bad-noembed",
+      "bad-noframes",
+      "bad-noscript",
+      "bad-template",
+    ]) {
+      expect(
+        updateCanvasElementTextInDeck(
+          manifest,
+          adversarialHtml,
+          {},
+          0,
+          badId,
+          "</textarea><img src=x onerror=alert(1)>",
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it("Finding 3: 85-block slide preserves block 85 in slides.json and deleting the last text element clears stale manifest title", () => {
+    const blocks = Array.from(
+      { length: 85 },
+      (_, i) => `<p>Slide block number ${i + 1}</p>`,
+    ).join("\n");
+    const bigHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Dense Slide</h1>
+          ${blocks}
+        </main></div>
+      </div></body></html>`;
+    const bigManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Dense Slide", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(bigManifest, bigHtml, 0);
+    expect(parsed?.elements).toHaveLength(80); // interactive cap stays 80
+    const firstEl = parsed?.elements[0];
+    if (!firstEl) throw new Error("Missing heading");
+
+    const edited = updateCanvasElementTextInDeck(
+      bigManifest,
+      bigHtml,
+      {},
+      0,
+      firstEl.id,
+      "Dense Slide Updated",
+    );
+    expect(edited).not.toBeNull();
+    expect(edited?.deck.slides[0]?.title).toBe("Dense Slide Updated");
+    // Reading Mode manifest MUST include block 85 (never truncated at 80!)
+    expect(edited?.deck.slides[0]?.text).toContain("Slide block number 85");
+
+    // Deleting the last text element clears stale title & text cleanly
+    const singleHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Deleted Soon</h1>
+        </main></div>
+      </div></body></html>`;
+    const singleManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Deleted Soon", text: "Old", alt: [] }],
+    };
+    const singleParsed = parseSlideCanvas(singleManifest, singleHtml, 0);
+    const sole = singleParsed?.elements[0];
+    if (!sole) throw new Error("Missing sole element");
+    const deleted = deleteCanvasElementInDeck(
+      singleManifest,
+      singleHtml,
+      {},
+      0,
+      sole.id,
+    );
+    expect(deleted).not.toBeNull();
+    expect(deleted?.selectedElementId).toBeNull();
+    expect(deleted?.deck.slides[0]?.title).toBe("Slide 1");
+    expect(deleted?.deck.slides[0]?.title).not.toBe("Deleted Soon");
+    expect(deleted?.deck.slides[0]?.text).toBe("");
+  });
+
+  it("Finding 4: deleting 1st of 3 un-stamped elements stamps stable IDs and selects original 2nd survivor, never shifting to original 3rd", () => {
+    const threeHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <p>First Block</p>
+          <h1>Second Headline</h1>
+          <p>Third Subtitle</p>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Second Headline", text: "", alt: [] }],
+    };
+
+    const initial = parseSlideCanvas(manifest, threeHtml, 0);
+    expect(initial?.elements.map((e) => e.text)).toEqual([
+      "First Block",
+      "Second Headline",
+      "Third Subtitle",
+    ]);
+    const firstId = initial?.elements[0]?.id;
+    const secondId = initial?.elements[1]?.id;
+    if (!firstId || !secondId) throw new Error("Missing initial IDs");
+
+    const deleted = deleteCanvasElementInDeck(
+      manifest,
+      threeHtml,
+      {},
+      0,
+      firstId,
+    );
+    expect(deleted).not.toBeNull();
+    if (!deleted) throw new Error("Delete failed");
+
+    // Selected survivor ID matches original 2nd element
+    expect(deleted.selectedElementId).toBe(secondId);
+
+    // Re-parsing serialized HTML preserves exact survivor identity (NOT shifted to Third Subtitle!)
+    const reparsed = parseSlideCanvas(deleted.deck, deleted.html, 0);
+    const selectedAfterReparse = reparsed?.elements.find(
+      (e) => e.id === deleted.selectedElementId,
+    );
+    expect(selectedAfterReparse?.text).toBe("Second Headline");
+    expect(selectedAfterReparse?.text).not.toBe("Third Subtitle");
+  });
+
+  it("Finding 5: multi-line inline edit preserves line breaks across contentEditable commit, deck.html <br> serialization, and reparse", () => {
+    const parsed = parseSlideCanvas(SAMPLE_MANIFEST, RICH_DECK_HTML, 0);
+    if (!parsed) throw new Error("Expected parsed canvas");
+    const titleEl = parsed.elements[1];
+    if (!titleEl) throw new Error("Expected title element");
+
+    const onEditText = vi.fn();
+    const { container } = render(
+      <SlidesVisualCanvas
+        canvas={parsed}
+        artifactId={SLIDE_DECK_ID}
+        version={1}
+        selectedElementId={titleEl.id}
+        onSelectElement={vi.fn()}
+        onMoveElement={vi.fn()}
+        onResizeElement={vi.fn()}
+        onEditElementText={onEditText}
+        onDeleteElement={vi.fn()}
+      />,
+    );
+
+    const elBox = container.querySelector<HTMLElement>(
+      `[data-canvas-el="${titleEl.id}"]`,
+    );
+    if (!elBox) throw new Error("Missing element box");
+
+    // Simulate Enter / Shift+Enter creating <div> / <br> inside contentEditable
+    fireEvent.doubleClick(elBox);
+    const textEl = elBox.querySelector<HTMLElement>(
+      `[data-canvas-el-text="${titleEl.id}"]`,
+    );
+    if (!textEl) throw new Error("Missing text node");
+    textEl.innerHTML = "First<div>Second</div>";
+    fireEvent.blur(textEl);
+    expect(onEditText).toHaveBeenCalledWith(titleEl.id, "First\nSecond");
+
+    // Persist multi-line edit into deck.html via safe Text + <br> nodes and verify round-trip
+    const persisted = updateCanvasElementTextInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+      titleEl.id,
+      "First\nSecond",
+    );
+    expect(persisted).not.toBeNull();
+    if (!persisted) throw new Error("Persist failed");
+    expect(persisted.html).toContain("First<br>Second");
+    const reparsed = parseSlideCanvas(persisted.deck, persisted.html, 0);
+    expect(reparsed?.elements.find((e) => e.id === titleEl.id)?.text).toBe(
+      "First\nSecond",
+    );
+  });
+
+  it("Finding 6: two identically-labeled Card shapes pass distinct stable elementId to Ask Agent anchor and comment body", async () => {
+    const twoCardsHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div data-oa-el-id="card-alpha" data-oa-el-kind="shape" data-oa-el-label="Card" style="left:6%;top:20%;width:36%;height:30%;background:#2350d0;color:#ffffff">First Card</div>
+          <div data-oa-el-id="card-beta" data-oa-el-kind="shape" data-oa-el-label="Card" style="left:50%;top:20%;width:36%;height:30%;background:#2350d0;color:#ffffff">Second Card</div>
+        </main></div>
+      </div></body></html>`;
+    const twoCardsManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Cards", text: "", alt: [] }],
+    };
+    const posted: Array<{
+      body: string;
+      anchor: { kind: string; slideId?: string; elementId?: string };
+    }> = [];
+    setupSlidesCanvasMock({
+      manualEdit: true,
+      access: "owner",
+      initialHtml: twoCardsHtml,
+      initialManifest: twoCardsManifest,
+      onComment: (b) =>
+        posted.push(
+          b as {
+            body: string;
+            anchor: { kind: string; slideId?: string; elementId?: string };
+          },
+        ),
+    });
+
+    mount(`/a/${SLIDE_DECK_ID}`);
+    await waitFor(
+      () =>
+        expect(
+          document.querySelector('[data-canvas-el="card-alpha"]'),
+        ).not.toBeNull(),
+      { timeout: FIRST_LOAD_MS },
+    );
+
+    // Select first Card and submit Ask Agent
+    const cardA = document.querySelector<HTMLElement>(
+      '[data-canvas-el="card-alpha"]',
+    );
+    const cardB = document.querySelector<HTMLElement>(
+      '[data-canvas-el="card-beta"]',
+    );
+    if (!cardA || !cardB) throw new Error("Missing cards");
+
+    fireEvent.pointerDown(cardA, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(window);
+    const askTriggerA = document.querySelector("[data-slides-ask-trigger]");
+    if (!askTriggerA) throw new Error("Missing Ask Agent trigger");
+    fireEvent.click(askTriggerA);
+    const composerA = await screen.findByRole("region", { name: "Ask Agent" });
+    expect(composerA.querySelector("[data-slides-ask-anchor]")).toHaveAttribute(
+      "data-slides-ask-element-id",
+      "card-alpha",
+    );
+    const inputA = composerA.querySelector("[data-slides-ask-input]");
+    if (!inputA) throw new Error("Missing Ask input A");
+    fireEvent.change(inputA, {
+      target: { value: "Refine left card" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    fireEvent.keyDown(composerA, { key: "Escape" });
+
+    // Select second Card (identical label "Card") and submit Ask Agent
+    fireEvent.pointerDown(cardB, { button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(window);
+    const askTriggerB = document.querySelector("[data-slides-ask-trigger]");
+    if (!askTriggerB) throw new Error("Missing Ask Agent trigger");
+    fireEvent.click(askTriggerB);
+    const composerB = await screen.findByRole("region", { name: "Ask Agent" });
+    expect(composerB.querySelector("[data-slides-ask-anchor]")).toHaveAttribute(
+      "data-slides-ask-element-id",
+      "card-beta",
+    );
+    const inputB = composerB.querySelector("[data-slides-ask-input]");
+    if (!inputB) throw new Error("Missing Ask input B");
+    fireEvent.change(inputB, {
+      target: { value: "Refine right card" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(posted).toHaveLength(2));
+
+    expect(posted[0]?.anchor).toEqual({
+      kind: "note",
+      slideId: "cover",
+      elementId: "card-alpha",
+    });
+    expect(posted[1]?.anchor).toEqual({
+      kind: "note",
+      slideId: "cover",
+      elementId: "card-beta",
+    });
+    expect(posted[0]?.body).toContain(
+      "[slide:cover · Element: Card (card-alpha)]",
+    );
+    expect(posted[1]?.body).toContain(
+      "[slide:cover · Element: Card (card-beta)]",
+    );
+  });
+
+  it("Finding 7A: inline SVG renders actual sanitized <svg> preview (not dashed placeholder) and strips script/foreignObject/on*/javascript: href", () => {
+    const svgHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <svg aria-label="Prism Graphic" viewBox="0 0 220 220" onload="alert(1)" fill="none">
+            <script>alert("xss")</script>
+            <foreignObject width="100" height="100"><div><img src="x" onerror="alert(2)"/></div></foreignObject>
+            <a href="javascript:alert(3)"><rect x="0" y="0" width="10" height="10"/></a>
+            <circle cx="110" cy="110" r="74" stroke="#ff6b4a" stroke-width="10" onclick="alert(4)" />
+            <polygon points="110,58 158,142 62,142" stroke="#f6f3ec" stroke-width="2.5" />
+          </svg>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Cover", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, svgHtml, 0);
+    expect(parsed).not.toBeNull();
+    if (!parsed) throw new Error("Expected parsed canvas");
+
+    const { container } = render(
+      <SlidesVisualCanvas
+        canvas={parsed}
+        artifactId={SLIDE_DECK_ID}
+        version={1}
+        selectedElementId={null}
+        onSelectElement={vi.fn()}
+        onMoveElement={vi.fn()}
+        onResizeElement={vi.fn()}
+        onEditElementText={vi.fn()}
+        onDeleteElement={vi.fn()}
+      />,
+    );
+
+    const svgPreview = container.querySelector<SVGSVGElement>(
+      "[data-canvas-svg-preview]",
+    );
+    expect(svgPreview).not.toBeNull();
+    // Actual sanitized SVG rendered — NO dashed placeholder card!
+    expect(container.querySelector(".oa-slides-cv-graphic-card")).toBeNull();
+    expect(svgPreview?.querySelector("circle")).not.toBeNull();
+    expect(svgPreview?.querySelector("polygon")).not.toBeNull();
+    // Strictly sanitized: zero script, foreignObject, a/javascript:, or on* attributes!
+    expect(svgPreview?.querySelector("script")).toBeNull();
+    expect(
+      svgPreview?.querySelector("foreignObject, foreignobject"),
+    ).toBeNull();
+    expect(svgPreview?.querySelector("a")).toBeNull();
+    expect(svgPreview?.getAttribute("onload")).toBeNull();
+    expect(
+      svgPreview?.querySelector("circle")?.getAttribute("onclick"),
+    ).toBeNull();
   });
 });

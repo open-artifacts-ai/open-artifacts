@@ -1,6 +1,7 @@
 import {
   normalizePath,
   type PresenterNotes,
+  SLIDE_ELEMENT_ID_RE,
   SLIDES_LIMITS,
   type SlidesManifest,
 } from "@oa/shared";
@@ -31,11 +32,42 @@ export const UNSUPPORTED_CANVAS_HTML_ERROR =
 
 export type CanvasElementKind = "text" | "shape" | "graphic";
 
+export type AllowedSvgTag =
+  | "svg"
+  | "g"
+  | "path"
+  | "circle"
+  | "ellipse"
+  | "rect"
+  | "polygon"
+  | "polyline"
+  | "line"
+  | "defs"
+  | "linearGradient"
+  | "radialGradient"
+  | "stop"
+  | "clipPath"
+  | "mask"
+  | "title"
+  | "desc"
+  | "text"
+  | "tspan";
+
+/** Pure-data sanitized SVG AST rendered via React elements (zero innerHTML / XSS sink). */
+export interface SanitizedSvgNode {
+  tag: AllowedSvgTag;
+  attrs: Record<string, string>;
+  text?: string;
+  children: SanitizedSvgNode[];
+}
+
 export interface SlideCanvasGraphicMeta {
   type: "image" | "svg";
   alt: string;
   /** Validated relative bundle asset path or https URL; never javascript:/data:. */
   src?: string;
+  /** Strictly sanitized inline SVG tree for visual canvas preview (zero script/foreignObject/on*). */
+  svgTree?: SanitizedSvgNode;
 }
 
 export interface SlideCanvasElement {
@@ -79,21 +111,244 @@ const LIGHT_INK_LUM = 1.0; // #ffffff
 const MIN_EL_W = 12;
 const MIN_EL_H = 8;
 const MAX_ELEMENTS_PER_SLIDE = 80;
+const MAX_TEXT_SCAN_NODES = 10_000;
 const MAX_ELEMENT_TEXT_CHARS = 4_000;
 const MAX_LABEL_CHARS = 48;
+const MAX_SVG_NODES = 500;
+const MAX_SVG_DEPTH = 16;
 
-const CANVAS_EL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const STRICT_HEX6_RE = /^#[0-9a-f]{6}$/i;
-const IGNORED_TAGS = new Set([
+const SAFE_SVG_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
+const SAFE_SVG_LOCAL_URL_RE = /^url\(\s*#([a-zA-Z_][a-zA-Z0-9_-]{0,63})\s*\)$/i;
+const UNSAFE_SVG_ATTR_VAL_RE =
+  /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import|url\s*\(\s*['"]?(?!#)/i;
+
+/**
+ * Raw-text, executable, form, and non-content HTML tags that must NEVER be
+ * admitted as editable canvas targets or traversed (zero-XSS-sink guarantee:
+ * `outerHTML` serializes raw-text tags like `<textarea>`/`<style>`/`<title>`
+ * without escaping `<` / `>`).
+ */
+const RAW_TEXT_OR_FORBIDDEN_TAGS = new Set([
   "script",
   "style",
+  "textarea",
+  "title",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
   "noscript",
   "template",
   "link",
   "meta",
+  "head",
+  "base",
+  "object",
+  "embed",
+  "applet",
+  "plaintext",
+  "form",
+  "input",
+  "button",
+  "select",
+  "option",
+  "optgroup",
+  "datalist",
+  "output",
+  "audio",
+  "video",
+  "source",
+  "track",
+  "canvas",
+  "math",
+  "portal",
+  "slot",
 ]);
-const GRAPHIC_TAGS = new Set(["svg", "img", "picture", "canvas", "figure"]);
+
+/** Explicitly allowlisted safe text/shape HTML tags that may become editable canvas targets. */
+const SAFE_TEXT_TAGS = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "blockquote",
+  "li",
+  "figcaption",
+  "div",
+  "section",
+  "article",
+  "span",
+]);
+
+/** Explicitly allowlisted safe graphic tags. */
+const SAFE_GRAPHIC_TAGS = new Set(["img", "svg", "figure"]);
+
+/** Structural layout wrappers we walk through to reach allowlisted leaf elements. */
+const TRAVERSABLE_CONTAINER_TAGS = new Set([
+  "div",
+  "section",
+  "article",
+  "main",
+  "header",
+  "footer",
+  "aside",
+  "nav",
+  "ul",
+  "ol",
+  "dl",
+  "figure",
+  "blockquote",
+  "li",
+  "dd",
+  "dt",
+]);
+
+/** Safe inline phrasing tags permitted inside a single leaf text block. */
+const INLINE_PHRASING_TAGS = new Set([
+  "br",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "code",
+  "kbd",
+  "mark",
+  "small",
+  "sub",
+  "sup",
+  "abbr",
+  "cite",
+  "q",
+  "time",
+  "wbr",
+  "del",
+  "ins",
+]);
+
+const PRIMARY_TEXT_BLOCK_TAGS = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "blockquote",
+  "li",
+  "figcaption",
+]);
+
 const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+
+const HEADING_LEVEL: Readonly<Record<string, number>> = {
+  h1: 1,
+  h2: 2,
+  h3: 3,
+  h4: 4,
+  h5: 5,
+  h6: 6,
+};
+
+const RUNNING_CHROME_CLASS_RE =
+  /\b(?:running[-_]?head(?:er)?|running[-_]?foot(?:er)?|slide[-_]?header|slide[-_]?footer|folio|slide[-_]?num(?:ber)?|page[-_]?num(?:ber)?)\b/i;
+const RUNNING_CHROME_LABEL_RE =
+  /^(?:running header|running footer|header|footer|folio|slide number|page number)$/i;
+const EYEBROW_CLASS_RE = /\b(?:eyebrow|kicker|overline)\b/i;
+
+const CANONICAL_SVG_TAGS: Readonly<Record<string, AllowedSvgTag>> = {
+  svg: "svg",
+  g: "g",
+  path: "path",
+  circle: "circle",
+  ellipse: "ellipse",
+  rect: "rect",
+  polygon: "polygon",
+  polyline: "polyline",
+  line: "line",
+  defs: "defs",
+  lineargradient: "linearGradient",
+  radialgradient: "radialGradient",
+  stop: "stop",
+  clippath: "clipPath",
+  mask: "mask",
+  title: "title",
+  desc: "desc",
+  text: "text",
+  tspan: "tspan",
+};
+
+const DRAWABLE_SVG_TAGS = new Set<AllowedSvgTag>([
+  "path",
+  "circle",
+  "ellipse",
+  "rect",
+  "polygon",
+  "polyline",
+  "line",
+  "text",
+]);
+
+/** Lowercase SVG attribute -> React prop name allowlist (no on*, no href/xlink:href, no style). */
+const ALLOWED_SVG_ATTRS: Readonly<Record<string, string>> = {
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  fill: "fill",
+  "fill-opacity": "fillOpacity",
+  "fill-rule": "fillRule",
+  stroke: "stroke",
+  "stroke-width": "strokeWidth",
+  "stroke-dasharray": "strokeDasharray",
+  "stroke-dashoffset": "strokeDashoffset",
+  "stroke-linecap": "strokeLinecap",
+  "stroke-linejoin": "strokeLinejoin",
+  "stroke-miterlimit": "strokeMiterlimit",
+  "stroke-opacity": "strokeOpacity",
+  opacity: "opacity",
+  d: "d",
+  cx: "cx",
+  cy: "cy",
+  r: "r",
+  rx: "rx",
+  ry: "ry",
+  x: "x",
+  y: "y",
+  x1: "x1",
+  y1: "y1",
+  x2: "x2",
+  y2: "y2",
+  fx: "fx",
+  fy: "fy",
+  width: "width",
+  height: "height",
+  points: "points",
+  transform: "transform",
+  offset: "offset",
+  "stop-color": "stopColor",
+  "stop-opacity": "stopOpacity",
+  gradientunits: "gradientUnits",
+  gradienttransform: "gradientTransform",
+  spreadmethod: "spreadMethod",
+  id: "id",
+  "clip-path": "clipPath",
+  "clip-rule": "clipRule",
+  mask: "mask",
+  "font-size": "fontSize",
+  "font-weight": "fontWeight",
+  "font-family": "fontFamily",
+  "text-anchor": "textAnchor",
+  "dominant-baseline": "dominantBaseline",
+  dx: "dx",
+  dy: "dy",
+  "letter-spacing": "letterSpacing",
+  "aria-label": "aria-label",
+  role: "role",
+};
 
 const PALETTE_SET = new Set<string>(
   SLIDE_CANVAS_COLORS.map((c) => c.toLowerCase()),
@@ -166,18 +421,115 @@ export function clampCanvasBox(box: {
 
 /** Sanitize user-edited plain text: strips control chars (keeping newline/tab) and enforces length limit. */
 export function sanitizeCanvasText(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, "\n");
   let out = "";
   for (
     let i = 0;
-    i < raw.length && out.length < MAX_ELEMENT_TEXT_CHARS;
+    i < normalized.length && out.length < MAX_ELEMENT_TEXT_CHARS;
     i += 1
   ) {
-    const code = raw.charCodeAt(i);
+    const code = normalized.charCodeAt(i);
     if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
-      out += raw[i];
+      out += normalized[i];
     }
   }
   return out;
+}
+
+/**
+ * Extract plain text from a DOM element while preserving explicit line breaks
+ * (`<br>`, `<div>`, `<p>`, and `\n`). Works deterministically in both real
+ * browsers and jsdom (unlike `innerText`).
+ */
+export function extractPlainTextWithLineBreaks(
+  root: Node,
+  opts?: { fromContentEditable?: boolean },
+): string {
+  const BLOCK_BREAK_TAGS = new Set([
+    "div",
+    "p",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+  ]);
+  const fromContentEditable = Boolean(opts?.fromContentEditable);
+  let out = "";
+
+  const walk = (node: Node, isRoot: boolean): void => {
+    if (node.nodeType === 3) {
+      out += (node.nodeValue ?? "").replace(/\r\n?/g, "\n");
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
+
+    if (tag === "br") {
+      if (fromContentEditable && !isRoot) {
+        const prevIsBr =
+          el.previousSibling !== null &&
+          el.previousSibling.nodeType === 1 &&
+          (el.previousSibling as Element).tagName.toLowerCase() === "br";
+        const isTrailingSentinel =
+          el.nextSibling === null && el.previousSibling !== null && !prevIsBr;
+        if (isTrailingSentinel) return;
+      }
+      out += "\n";
+      return;
+    }
+
+    const isBlock = !isRoot && BLOCK_BREAK_TAGS.has(tag);
+    if (isBlock && out.length > 0 && !out.endsWith("\n")) {
+      out += "\n";
+    }
+    const children = Array.from(el.childNodes);
+    if (
+      isBlock &&
+      children.length === 1 &&
+      children[0]?.nodeType === 1 &&
+      (children[0] as Element).tagName.toLowerCase() === "br"
+    ) {
+      out += "\n";
+      return;
+    }
+    for (const child of children) {
+      walk(child, false);
+    }
+    if (isBlock && el.nextSibling !== null && !out.endsWith("\n")) {
+      out += "\n";
+    }
+  };
+
+  walk(root, true);
+  return out;
+}
+
+/** Write sanitized plain text with `\n` line breaks as strictly safe Text nodes + `<br>` (zero innerHTML). */
+function writePlainTextWithLineBreaks(
+  doc: Document,
+  node: Element,
+  text: string,
+): void {
+  while (node.firstChild) {
+    node.removeChild(node.firstChild);
+  }
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (i > 0) {
+      node.appendChild(doc.createElement("br"));
+    }
+    const line = lines[i] ?? "";
+    if (line.length > 0) {
+      node.appendChild(doc.createTextNode(line));
+    }
+  }
 }
 
 /** Sanitize a human-readable element label (never contains HTML angle brackets, quotes, or control chars). */
@@ -218,6 +570,112 @@ export function sanitizeImageSrc(
   return norm.ok ? norm.path : undefined;
 }
 
+function sanitizeSvgAttrValue(
+  attrLower: string,
+  raw: string,
+): string | undefined {
+  const val = raw.trim();
+  if (!val || val.length > 8_192) return undefined;
+  if (UNSAFE_SVG_ATTR_VAL_RE.test(val)) return undefined;
+  if (attrLower === "id") {
+    return SAFE_SVG_ID_RE.test(val) ? val : undefined;
+  }
+  if (
+    attrLower === "clip-path" ||
+    attrLower === "mask" ||
+    ((attrLower === "fill" || attrLower === "stroke") && /^url\s*\(/i.test(val))
+  ) {
+    return SAFE_SVG_LOCAL_URL_RE.test(val) ? val : undefined;
+  }
+  return val;
+}
+
+function hasDrawableSvgChild(node: SanitizedSvgNode): boolean {
+  if (DRAWABLE_SVG_TAGS.has(node.tag)) return true;
+  return node.children.some((c) => hasDrawableSvgChild(c));
+}
+
+/**
+ * Convert an inline `<svg>` DOM element into a strictly allowlisted pure-data
+ * AST for safe React rendering (no `script`, no `foreignObject`, no `on*`, no
+ * `href`/`javascript:`, no `style`, no `dangerouslySetInnerHTML`).
+ */
+export function sanitizeInlineSvgElement(
+  svgEl: Element,
+): SanitizedSvgNode | null {
+  if (svgEl.tagName.toLowerCase() !== "svg") return null;
+
+  let count = 0;
+
+  const walk = (el: Element, depth: number): SanitizedSvgNode | null => {
+    if (depth > MAX_SVG_DEPTH || count >= MAX_SVG_NODES) return null;
+    const lowerTag = el.tagName.toLowerCase();
+    const canonical = CANONICAL_SVG_TAGS[lowerTag];
+    if (!canonical) return null;
+    count += 1;
+
+    const attrs: Record<string, string> = {};
+    for (const attr of Array.from(el.attributes)) {
+      const attrLower = attr.name.toLowerCase();
+      if (attrLower.startsWith("on")) continue;
+      const reactKey = ALLOWED_SVG_ATTRS[attrLower];
+      if (!reactKey) continue;
+      const safeVal = sanitizeSvgAttrValue(attrLower, attr.value);
+      if (safeVal !== undefined) {
+        attrs[reactKey] = safeVal;
+      }
+    }
+
+    const children: SanitizedSvgNode[] = [];
+    let textContent = "";
+    for (const child of Array.from(el.childNodes)) {
+      if (child.nodeType === 1) {
+        const next = walk(child as Element, depth + 1);
+        if (next) children.push(next);
+      } else if (
+        child.nodeType === 3 &&
+        (canonical === "text" ||
+          canonical === "tspan" ||
+          canonical === "title" ||
+          canonical === "desc")
+      ) {
+        textContent += child.nodeValue ?? "";
+      }
+    }
+
+    const text = textContent.trim()
+      ? sanitizeCanvasText(textContent).slice(0, 500)
+      : undefined;
+    return {
+      tag: canonical,
+      attrs,
+      ...(text ? { text } : {}),
+      children,
+    };
+  };
+
+  const tree = walk(svgEl, 0);
+  if (!tree || !hasDrawableSvgChild(tree)) return null;
+
+  // Ensure a clean viewBox so the SVG scales crisply inside its 16:9 canvas box.
+  if (!tree.attrs.viewBox) {
+    const wNum = Number.parseFloat(tree.attrs.width ?? "");
+    const hNum = Number.parseFloat(tree.attrs.height ?? "");
+    if (
+      Number.isFinite(wNum) &&
+      wNum > 0 &&
+      Number.isFinite(hNum) &&
+      hNum > 0
+    ) {
+      tree.attrs.viewBox = `0 0 ${wNum} ${hNum}`;
+    }
+  }
+  delete tree.attrs.width;
+  delete tree.attrs.height;
+
+  return tree;
+}
+
 function uniqueCanvasElementId(
   base: string,
   used: ReadonlySet<string>,
@@ -226,7 +684,7 @@ function uniqueCanvasElementId(
     .replace(/[^a-zA-Z0-9_-]+/g, "-")
     .replace(/^[^a-zA-Z0-9]+/, "")
     .slice(0, 52);
-  const stem = cleaned && CANVAS_EL_ID_RE.test(cleaned) ? cleaned : "el";
+  const stem = cleaned && SLIDE_ELEMENT_ID_RE.test(cleaned) ? cleaned : "el";
   if (!used.has(stem)) return stem;
   let i = 2;
   while (i < 10_000) {
@@ -328,7 +786,8 @@ function resolveSlideContentRoot(
 ): HTMLElement {
   const meaningfulChildren = Array.from(slideNode.children).filter(
     (c): c is HTMLElement =>
-      c instanceof HTMLElement && !IGNORED_TAGS.has(c.tagName.toLowerCase()),
+      c instanceof HTMLElement &&
+      !RAW_TEXT_OR_FORBIDDEN_TAGS.has(c.tagName.toLowerCase()),
   );
   if (kind === "os-page") {
     const first = meaningfulChildren[0];
@@ -352,47 +811,144 @@ function resolveSlideContentRoot(
   return slideNode;
 }
 
-/**
- * Resolve the container whose direct element children represent the slide's
- * editable canvas blocks. Unwraps a single non-positioned transparent layout
- * wrapper `<div>` if present (common in agent-authored decks).
- */
-function resolveEditableElementsContainer(root: HTMLElement): HTMLElement {
-  const children = Array.from(root.children).filter(
-    (c): c is HTMLElement =>
-      c instanceof HTMLElement && !IGNORED_TAGS.has(c.tagName.toLowerCase()),
-  );
-  if (children.length !== 1) return root;
-  const sole = children[0];
-  if (sole?.tagName.toLowerCase() !== "div") return root;
-  if (
-    sole.hasAttribute("data-oa-el-id") ||
-    sole.hasAttribute("data-oa-el-kind")
-  ) {
-    return root;
-  }
-  const decls = parseInlineDecls(sole);
-  if (decls.get("position") === "absolute") return root;
-  const hasBg = parseStrictSolidColor(
-    decls.get("background-color") ?? decls.get("background") ?? "",
-  );
-  if (hasBg && hasBg.alpha >= 0.1) return root;
-  const hasDirectText = Array.from(sole.childNodes).some(
-    (n) => n.nodeType === 3 && (n.textContent ?? "").trim().length > 0,
-  );
-  if (hasDirectText) return root;
-  const grandChildren = Array.from(sole.children).filter(
-    (c): c is HTMLElement =>
-      c instanceof HTMLElement && !IGNORED_TAGS.has(c.tagName.toLowerCase()),
-  );
-  if (grandChildren.length >= 2) return sole;
-  return root;
+function isHiddenElement(el: Element): boolean {
+  if (el.hasAttribute("hidden")) return true;
+  const decls = parseInlineDecls(el);
+  return decls.get("display")?.toLowerCase() === "none";
 }
 
-function listEditableChildNodes(container: HTMLElement): Element[] {
-  return Array.from(container.children)
-    .filter((c) => !IGNORED_TAGS.has(c.tagName.toLowerCase()))
-    .slice(0, MAX_ELEMENTS_PER_SLIDE);
+function hasDirectNonWhitespaceText(el: Element): boolean {
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 3 && (child.nodeValue ?? "").trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if `el` contains any nested block, graphic, raw-text/forbidden,
+ * or explicit canvas-element descendant. A node where this returns true MUST
+ * NEVER be treated as a single flat text box (editing it would destroy siblings).
+ */
+function hasChildBlockOrGraphic(el: Element): boolean {
+  const parentTag = el.tagName.toLowerCase();
+  const allowInlineSpan =
+    PRIMARY_TEXT_BLOCK_TAGS.has(parentTag) || hasDirectNonWhitespaceText(el);
+  const stack: Element[] = Array.from(el.children);
+  while (stack.length > 0) {
+    const child = stack.pop();
+    if (!child) continue;
+    const tag = child.tagName.toLowerCase();
+    if (
+      RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) ||
+      SAFE_GRAPHIC_TAGS.has(tag) ||
+      child.hasAttribute("data-canvas-el") ||
+      child.hasAttribute("data-oa-el-id")
+    ) {
+      return true;
+    }
+    if (INLINE_PHRASING_TAGS.has(tag)) {
+      for (const grand of Array.from(child.children)) stack.push(grand);
+      continue;
+    }
+    if (tag === "span" && allowInlineSpan) {
+      for (const grand of Array.from(child.children)) stack.push(grand);
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Walk the slide DOM to collect allowlisted leaf text, shape, and graphic
+ * elements in document order.
+ *
+ * - Strictly excludes raw-text/executable/non-content tags (`script`, `style`,
+ *   `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript`,
+ *   `template`, etc.).
+ * - Walks through layout containers (`div`, `section`, `header`, `ul`, etc.)
+ *   down to leaf text/graphic elements so editing a headline NEVER destroys
+ *   sibling headings, subtitles, or SVGs.
+ * - Accepts an optional `limit` (e.g. `MAX_ELEMENTS_PER_SLIDE` for interactive
+ *   canvas elements, or `MAX_TEXT_SCAN_NODES` for Reading Mode manifest sync).
+ */
+function collectEditableLeafNodes(
+  root: HTMLElement,
+  limit = MAX_TEXT_SCAN_NODES,
+): Element[] {
+  const out: Element[] = [];
+
+  const visitChildren = (parent: Element): void => {
+    for (const child of Array.from(parent.children)) {
+      if (out.length >= limit) return;
+      visit(child);
+    }
+  };
+
+  const visit = (el: Element): void => {
+    if (out.length >= limit) return;
+    const tag = el.tagName.toLowerCase();
+    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
+    if (isHiddenElement(el)) return;
+
+    // Direct graphic leaf: <img> or <svg>
+    if (tag === "img" || tag === "svg") {
+      out.push(el);
+      return;
+    }
+
+    // <figure>: leaf graphic when purely visual; recurse if it also contains caption/text blocks
+    if (tag === "figure") {
+      const explicitGraphic =
+        el.getAttribute("data-oa-el-kind")?.trim().toLowerCase() === "graphic";
+      const hasCaptionOrText =
+        el.querySelector("figcaption, h1, h2, h3, h4, h5, h6, p") !== null;
+      if (
+        explicitGraphic ||
+        (!hasCaptionOrText && el.querySelector("img, svg") !== null)
+      ) {
+        out.push(el);
+      } else {
+        visitChildren(el);
+      }
+      return;
+    }
+
+    if (SAFE_TEXT_TAGS.has(tag)) {
+      if (hasChildBlockOrGraphic(el)) {
+        visitChildren(el);
+        return;
+      }
+      const explicitCanvas =
+        el.hasAttribute("data-oa-el-id") ||
+        el.hasAttribute("data-oa-el-kind") ||
+        el.hasAttribute("data-canvas-el");
+      const text = extractPlainTextWithLineBreaks(el).trim();
+      if (text.length > 0 || explicitCanvas) {
+        out.push(el);
+        return;
+      }
+      // Solid-filled empty card/shape div/section/article
+      if (tag === "div" || tag === "section" || tag === "article") {
+        const decls = parseInlineDecls(el);
+        const bgRaw = decls.get("background-color") ?? decls.get("background");
+        const parsedBg = bgRaw ? parseStrictSolidColor(bgRaw) : null;
+        if (parsedBg && parsedBg.alpha >= 0.15) {
+          out.push(el);
+        }
+      }
+      return;
+    }
+
+    if (TRAVERSABLE_CONTAINER_TAGS.has(tag)) {
+      visitChildren(el);
+    }
+  };
+
+  visitChildren(root);
+  return out;
 }
 
 function detectSlideBasis(root: HTMLElement): { w: number; h: number } {
@@ -414,13 +970,7 @@ function inferElementKind(
     return explicit;
   }
   const tag = node.tagName.toLowerCase();
-  if (GRAPHIC_TAGS.has(tag)) return "graphic";
-  if (
-    node.querySelector("svg, img") !== null &&
-    (node.textContent ?? "").trim().length === 0
-  ) {
-    return "graphic";
-  }
+  if (SAFE_GRAPHIC_TAGS.has(tag)) return "graphic";
   const bgRaw = decls.get("background-color") ?? decls.get("background");
   const parsedBg = bgRaw ? parseStrictSolidColor(bgRaw) : null;
   if (
@@ -436,10 +986,21 @@ function inferElementKind(
 
 function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
   const tag = node.tagName.toLowerCase();
+  if (tag === "svg") {
+    const titleText = node.querySelector("title")?.textContent;
+    const alt = sanitizeCanvasLabel(
+      node.getAttribute("aria-label") ?? titleText,
+      "Vector graphic",
+    );
+    const svgTree = sanitizeInlineSvgElement(node);
+    return { type: "svg", alt, ...(svgTree ? { svgTree } : {}) };
+  }
   const img =
     tag === "img"
       ? (node as HTMLImageElement)
-      : node.querySelector<HTMLImageElement>("img");
+      : node.querySelector<HTMLImageElement>(
+          ":scope > img, :scope > picture > img",
+        );
   if (img) {
     const src = sanitizeImageSrc(img.getAttribute("src"));
     const alt = sanitizeCanvasLabel(
@@ -448,7 +1009,7 @@ function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
     );
     return { type: "image", alt, ...(src ? { src } : {}) };
   }
-  const svg = tag === "svg" ? node : node.querySelector("svg");
+  const svg = node.querySelector("svg");
   const titleText = svg?.querySelector("title")?.textContent;
   const alt = sanitizeCanvasLabel(
     node.getAttribute("aria-label") ??
@@ -456,7 +1017,43 @@ function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
       titleText,
     "Vector graphic",
   );
-  return { type: "svg", alt };
+  const svgTree = svg ? sanitizeInlineSvgElement(svg) : null;
+  return { type: "svg", alt, ...(svgTree ? { svgTree } : {}) };
+}
+
+function isInsideRunningChrome(node: Element, root: HTMLElement): boolean {
+  let cur: Element | null = node.parentElement;
+  while (cur && cur !== root) {
+    const tag = cur.tagName.toLowerCase();
+    if (tag === "header" || tag === "footer" || tag === "nav") return true;
+    const cls = cur.getAttribute("class") ?? "";
+    if (RUNNING_CHROME_CLASS_RE.test(cls)) return true;
+    cur = cur.parentElement;
+  }
+  const selfClass = node.getAttribute("class") ?? "";
+  if (RUNNING_CHROME_CLASS_RE.test(selfClass)) return true;
+  const label = node.getAttribute("data-oa-el-label")?.trim() ?? "";
+  if (RUNNING_CHROME_LABEL_RE.test(label)) return true;
+  return false;
+}
+
+function isEyebrowLikeNode(
+  node: Element,
+  text: string,
+  decls: ReadonlyMap<string, string>,
+  fontSize: number,
+): boolean {
+  const tag = node.tagName.toLowerCase();
+  if (HEADING_TAGS.has(tag)) return false;
+  const label = node.getAttribute("data-oa-el-label")?.trim().toLowerCase();
+  if (label === "eyebrow") return true;
+  const cls = node.getAttribute("class") ?? "";
+  if (EYEBROW_CLASS_RE.test(cls)) return true;
+  const isMono =
+    Boolean(decls.get("font-family")?.toLowerCase().includes("mono")) ||
+    (decls.get("text-transform")?.toLowerCase() === "uppercase" &&
+      fontSize <= 13);
+  return isMono && text.trim().length <= 42;
 }
 
 interface ResolvedSlideCanvasInternal {
@@ -483,14 +1080,14 @@ function resolveSlideCanvasInternal(
   if (!slideNode) return null;
 
   const root = resolveSlideContentRoot(slideNode, resolved.ctx.kind);
-  const container = resolveEditableElementsContainer(root);
+  const container = root;
   const basis = detectSlideBasis(root);
 
   const mini = extractSlideMiniStyles([slide], html)[slide.id];
   const background = mini?.background ?? DEFAULT_CANVAS_BG;
   const foreground = mini?.color ?? DEFAULT_CANVAS_FG;
 
-  const nodes = listEditableChildNodes(container);
+  const nodes = collectEditableLeafNodes(root, MAX_ELEMENTS_PER_SLIDE);
   const usedIds = new Set<string>();
   const kinds = nodes.map((node) =>
     inferElementKind(node, parseInlineDecls(node)),
@@ -515,7 +1112,7 @@ function resolveSlideCanvasInternal(
 
     const rawId = node.getAttribute("data-oa-el-id")?.trim();
     const id =
-      rawId && CANVAS_EL_ID_RE.test(rawId) && !usedIds.has(rawId)
+      rawId && SLIDE_ELEMENT_ID_RE.test(rawId) && !usedIds.has(rawId)
         ? rawId
         : uniqueCanvasElementId(`${slide.id}-el-${i + 1}`, usedIds);
     usedIds.add(id);
@@ -532,14 +1129,23 @@ function resolveSlideCanvasInternal(
       (decls.get("text-transform")?.toLowerCase() === "uppercase" &&
         fontSize <= 13);
 
+    const rawText =
+      kind === "graphic"
+        ? ""
+        : sanitizeCanvasText(extractPlainTextWithLineBreaks(node).trim());
+
+    const inChrome = isInsideRunningChrome(node, root);
     const isEyebrow =
       kind === "text" &&
       !sawHeading &&
-      tag === "p" &&
-      (isMono || (node.textContent ?? "").trim().length <= 42) &&
+      !inChrome &&
+      (tag === "p" || tag === "span" || tag === "div") &&
+      (isMono ||
+        EYEBROW_CLASS_RE.test(node.getAttribute("class") ?? "") ||
+        rawText.length <= 42) &&
       nodes.some((n, j) => j > i && HEADING_TAGS.has(n.tagName.toLowerCase()));
 
-    if (HEADING_TAGS.has(tag)) sawHeading = true;
+    if (HEADING_TAGS.has(tag) && !inChrome) sawHeading = true;
 
     let defaultLabel = "Text box";
     let graphicMeta: SlideCanvasGraphicMeta | undefined;
@@ -548,6 +1154,8 @@ function resolveSlideCanvasInternal(
       defaultLabel = graphicMeta.alt;
     } else if (kind === "shape") {
       defaultLabel = "Card";
+    } else if (inChrome) {
+      defaultLabel = "Running header";
     } else if (tag === "h1") {
       defaultLabel = "Title box";
     } else if (tag === "h2" || tag === "h3") {
@@ -598,13 +1206,14 @@ function resolveSlideCanvasInternal(
       box = clampCanvasBox({ x, y, w: colW, h: colH });
     } else {
       const w = splitTwoCol ? 56 : isEyebrow ? 52 : tag === "h1" ? 78 : 68;
-      const h = isEyebrow
-        ? 9
-        : tag === "h1"
-          ? 26
-          : HEADING_TAGS.has(tag)
-            ? 20
-            : 18;
+      const h =
+        isEyebrow || inChrome
+          ? 9
+          : tag === "h1"
+            ? 26
+            : HEADING_TAGS.has(tag)
+              ? 20
+              : 18;
       const y = Math.min(100 - h - 4, cursorY);
       cursorY = Math.min(84, y + h + 4);
       box = clampCanvasBox({ x: 6, y, w, h });
@@ -625,10 +1234,7 @@ function resolveSlideCanvasInternal(
           ? rgbToHex(parsedColor.rgb)
           : foreground;
 
-    const text =
-      kind === "graphic"
-        ? (graphicMeta?.alt ?? "")
-        : sanitizeCanvasText((node.textContent ?? "").trim());
+    const text = kind === "graphic" ? (graphicMeta?.alt ?? "") : rawText;
 
     entries.push({
       node,
@@ -703,6 +1309,15 @@ function stampElementIdentity(
   );
 }
 
+/** Stamp stable `data-oa-el-id` attributes on all parsed entries without altering layout styles. */
+function stampAllElementIdentities(
+  entries: ReadonlyArray<{ element: SlideCanvasElement; node: Element }>,
+): void {
+  for (const { node, element } of entries) {
+    stampElementIdentity(node, element);
+  }
+}
+
 function getInlineStyle(node: Element): CSSStyleDeclaration | null {
   return "style" in node ? (node as HTMLElement | SVGElement).style : null;
 }
@@ -731,26 +1346,157 @@ function materializeSlideLayout(ctx: ResolvedSlideCanvasInternal): void {
   }
 }
 
+function normalizeTitleText(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ").slice(0, 200);
+}
+
+interface SlideTextBlock {
+  node: Element;
+  tag: string;
+  text: string;
+  fontSize: number;
+  isChrome: boolean;
+  isEyebrow: boolean;
+}
+
+/**
+ * Sync `slides.json` (Reading Mode + filmstrip metadata) by scanning ALL
+ * visible text blocks in the slide DOM (never truncated at the 80-element
+ * interactive canvas cap).
+ */
 function syncManifestForSlide(
   deck: SlidesManifest,
   slideIndex: number,
-  elements: readonly SlideCanvasElement[],
+  root: HTMLElement,
+  basis: { w: number; h: number },
+  opts?: {
+    editedNode?: Element;
+    editedPreviousText?: string;
+    deletedPreviousText?: string;
+  },
 ): SlidesManifest {
   const existing = deck.slides[slideIndex];
   if (!existing) return deck;
 
-  const textEls = elements.filter(
-    (e) => e.kind !== "graphic" && e.text.trim().length > 0,
-  );
-  const heading = textEls.find((e) => HEADING_TAGS.has(e.tag));
-  const titleSource = heading ?? textEls[0];
-  const nextTitle = titleSource
-    ? titleSource.text.trim().replace(/\s+/g, " ").slice(0, 200)
-    : existing.title;
+  const allNodes = collectEditableLeafNodes(root, MAX_TEXT_SCAN_NODES);
+  const textBlocks: SlideTextBlock[] = [];
+  for (const node of allNodes) {
+    const decls = parseInlineDecls(node);
+    const kind = inferElementKind(node, decls);
+    if (kind === "graphic") continue;
+    const text = sanitizeCanvasText(
+      extractPlainTextWithLineBreaks(node).trim(),
+    );
+    if (!text) continue;
+    const tag = node.tagName.toLowerCase();
+    const fontSize = parseFontSize(decls.get("font-size"), tag, basis.w);
+    const isChrome = isInsideRunningChrome(node, root);
+    const isEyebrow = isEyebrowLikeNode(node, text, decls, fontSize);
+    textBlocks.push({ node, tag, text, fontSize, isChrome, isEyebrow });
+  }
 
-  const bodyParts = textEls
-    .filter((e) => e !== titleSource)
-    .map((e) => e.text.trim())
+  const existingTitleNorm = normalizeTitleText(existing.title);
+  const editedPrevNorm =
+    opts?.editedPreviousText !== undefined
+      ? normalizeTitleText(opts.editedPreviousText)
+      : undefined;
+  const deletedPrevNorm =
+    opts?.deletedPreviousText !== undefined
+      ? normalizeTitleText(opts.deletedPreviousText)
+      : undefined;
+
+  let titleSource: SlideTextBlock | undefined;
+  let nextTitle: string;
+
+  if (textBlocks.length === 0) {
+    // All text elements were removed: never leave the deleted element's title stale.
+    nextTitle = `Slide ${slideIndex + 1}`;
+  } else {
+    const nonChromeHeadings = textBlocks.filter(
+      (b) => !b.isChrome && HEADING_TAGS.has(b.tag),
+    );
+    if (nonChromeHeadings.length > 0) {
+      let best = nonChromeHeadings[0];
+      for (const candidate of nonChromeHeadings) {
+        if (
+          best &&
+          (HEADING_LEVEL[candidate.tag] ?? 9) < (HEADING_LEVEL[best.tag] ?? 9)
+        ) {
+          best = candidate;
+        }
+      }
+      titleSource = best;
+      nextTitle = best
+        ? normalizeTitleText(best.text)
+        : `Slide ${slideIndex + 1}`;
+    } else {
+      const contentBlocks = textBlocks.filter(
+        (b) => !b.isChrome && !b.isEyebrow,
+      );
+      if (contentBlocks.length > 0) {
+        const editedMatch =
+          opts?.editedNode &&
+          editedPrevNorm &&
+          editedPrevNorm === existingTitleNorm
+            ? contentBlocks.find((b) => b.node === opts.editedNode)
+            : undefined;
+        const existingMatch = contentBlocks.find(
+          (b) => normalizeTitleText(b.text) === existingTitleNorm,
+        );
+        if (editedMatch) {
+          titleSource = editedMatch;
+          nextTitle = normalizeTitleText(editedMatch.text);
+        } else if (existingMatch) {
+          titleSource = existingMatch;
+          nextTitle = normalizeTitleText(existingMatch.text);
+        } else {
+          let prominent = contentBlocks[0];
+          for (const candidate of contentBlocks) {
+            if (prominent && candidate.fontSize > prominent.fontSize) {
+              prominent = candidate;
+            }
+          }
+          titleSource = prominent;
+          nextTitle = prominent
+            ? normalizeTitleText(prominent.text)
+            : `Slide ${slideIndex + 1}`;
+        }
+      } else {
+        // Only running header / eyebrow blocks exist on this slide.
+        // Never promote a running header or eyebrow to slide title unless it actually was the title.
+        const editedWasTitle =
+          opts?.editedNode &&
+          editedPrevNorm &&
+          editedPrevNorm === existingTitleNorm
+            ? textBlocks.find((b) => b.node === opts.editedNode)
+            : undefined;
+        const deletedWasTitle =
+          deletedPrevNorm !== undefined &&
+          deletedPrevNorm.length > 0 &&
+          deletedPrevNorm === existingTitleNorm;
+        const existingChromeMatch = textBlocks.find(
+          (b) => normalizeTitleText(b.text) === existingTitleNorm,
+        );
+        if (editedWasTitle) {
+          titleSource = editedWasTitle;
+          nextTitle = normalizeTitleText(editedWasTitle.text);
+        } else if (deletedWasTitle) {
+          nextTitle = `Slide ${slideIndex + 1}`;
+        } else if (existingChromeMatch) {
+          titleSource = existingChromeMatch;
+          nextTitle = existing.title;
+        } else {
+          nextTitle = existing.title.trim()
+            ? existing.title
+            : `Slide ${slideIndex + 1}`;
+        }
+      }
+    }
+  }
+
+  const bodyParts = textBlocks
+    .filter((b) => b !== titleSource)
+    .map((b) => b.text.trim())
     .filter(Boolean);
   const rawBody = bodyParts.join("\n");
 
@@ -848,7 +1594,7 @@ export function resizeCanvasElementInDeck(
   };
 }
 
-/** Update a canvas text/shape element's text content (100% XSS-safe via `textContent`) and sync `slides.json`. */
+/** Update a canvas text/shape element's text content (100% XSS-safe via Text nodes + `<br>`) and sync `slides.json`. */
 export function updateCanvasElementTextInDeck(
   deck: SlidesManifest,
   html: string,
@@ -862,17 +1608,26 @@ export function updateCanvasElementTextInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target || target.element.kind === "graphic") return null;
 
+  const targetTag = target.node.tagName.toLowerCase();
+  if (
+    !SAFE_TEXT_TAGS.has(targetTag) ||
+    RAW_TEXT_OR_FORBIDDEN_TAGS.has(targetTag) ||
+    hasChildBlockOrGraphic(target.node)
+  ) {
+    return null;
+  }
+
+  const previousText = target.element.text;
   const sanitized = sanitizeCanvasText(nextText);
-  stampElementIdentity(target.node, target.element);
-  // Write strictly via textContent — NEVER innerHTML (zero XSS injection sink).
-  target.node.textContent = sanitized;
+  stampAllElementIdentities(ctx.entries);
+  // Write strictly via Text nodes and <br> — NEVER innerHTML (zero XSS injection sink).
+  writePlainTextWithLineBreaks(ctx.doc, target.node, sanitized);
   target.element.text = sanitized;
 
-  const nextDeck = syncManifestForSlide(
-    deck,
-    slideIndex,
-    ctx.entries.map((e) => e.element),
-  );
+  const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis, {
+    editedNode: target.node,
+    editedPreviousText: previousText,
+  });
 
   return {
     deck: nextDeck,
@@ -903,7 +1658,7 @@ export function setCanvasElementColorInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  stampElementIdentity(target.node, target.element);
+  stampAllElementIdentities(ctx.entries);
   const style = getInlineStyle(target.node);
   if (!style) return null;
   if (target.element.kind === "shape") {
@@ -1006,24 +1761,10 @@ export function addCanvasTextElementInDeck(
   node.style.fontWeight = "600";
   node.style.lineHeight = "1.35";
   node.style.padding = "6px 8px";
-  node.textContent = text;
+  writePlainTextWithLineBreaks(ctx.doc, node, text);
   ctx.container.appendChild(node);
 
-  const addedEl: SlideCanvasElement = {
-    id,
-    kind: "text",
-    label,
-    tag: "p",
-    ...box,
-    text,
-    color: textColor,
-    fontSize: 16,
-    fontWeight: 600,
-  };
-  const nextDeck = syncManifestForSlide(deck, slideIndex, [
-    ...ctx.parsed.elements,
-    addedEl,
-  ]);
+  const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis);
 
   return {
     deck: nextDeck,
@@ -1076,25 +1817,10 @@ export function addCanvasShapeElementInDeck(
   node.style.textAlign = "center";
   node.style.fontWeight = "700";
   node.style.padding = "8px";
-  node.textContent = text;
+  writePlainTextWithLineBreaks(ctx.doc, node, text);
   ctx.container.appendChild(node);
 
-  const addedEl: SlideCanvasElement = {
-    id,
-    kind: "shape",
-    label,
-    tag: "div",
-    ...box,
-    text,
-    color: ink,
-    fill,
-    fontSize: 14,
-    fontWeight: 700,
-  };
-  const nextDeck = syncManifestForSlide(deck, slideIndex, [
-    ...ctx.parsed.elements,
-    addedEl,
-  ]);
+  const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis);
 
   return {
     deck: nextDeck,
@@ -1121,14 +1847,19 @@ export function deleteCanvasElementInDeck(
   const target = ctx.entries[targetIdx];
   if (!target) return null;
 
-  target.node.remove();
-  const remaining = ctx.entries
-    .filter((_, idx) => idx !== targetIdx)
-    .map((e) => e.element);
-  const nextSelected =
-    remaining[Math.min(targetIdx, remaining.length - 1)]?.id ?? null;
+  // Stamp stable data-oa-el-id onto all surviving elements BEFORE removing target
+  // so positional IDs never shift and re-parsing preserves exact survivor identity.
+  stampAllElementIdentities(ctx.entries);
+  const survivor =
+    ctx.entries[targetIdx + 1] ?? ctx.entries[targetIdx - 1] ?? null;
+  const nextSelected = survivor?.element.id ?? null;
 
-  const nextDeck = syncManifestForSlide(deck, slideIndex, remaining);
+  target.node.remove();
+
+  const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis, {
+    deletedPreviousText:
+      target.element.kind !== "graphic" ? target.element.text : undefined,
+  });
 
   return {
     deck: nextDeck,

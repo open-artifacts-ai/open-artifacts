@@ -46,7 +46,7 @@ const SAMPLE_DECK_HTML = `<!doctype html>
 </head>
 <body>
 <div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
-  <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec"><h1>The Invisible Architecture of Color.</h1></main></div>
+  <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec"><div class="cover-copy"><h1>The Invisible Architecture of Color.</h1><p style="color:#b7bdc6">Optics and perceptually uniform color systems.</p></div><div class="cover-art"><svg aria-label="Prism Graphic" viewBox="0 0 220 220" fill="none"><circle cx="110" cy="110" r="92" stroke="rgba(255,255,255,0.16)" stroke-width="2"/><circle cx="110" cy="110" r="74" stroke="#ff6b4a" stroke-width="10" stroke-dasharray="60 16 42 16" stroke-linecap="round"/><polygon points="110,58 158,142 62,142" fill="rgba(255,255,255,0.06)" stroke="#f6f3ec" stroke-width="2.5"/></svg></div></main></div>
   <div class="os-page" data-idx="1" hidden><main data-slide-id="trap" style="background:#0f2636;color:#f4efe6"><h1>HSL Trap</h1></main></div>
   <div class="os-page" data-idx="2" hidden><main data-slide-id="oklch" style="background:#f6f3ec"><h1>Enter OKLCH.</h1></main></div>
 </div></div>
@@ -111,7 +111,9 @@ async function wireSlidesMock(
       if (theme) {
         localStorage.setItem("oa.theme", theme);
       }
-      let currentVersion = 1;
+      // Match Cd5fGhJkLm6nPqRs fixture currentVersion (v2) so the MSW live-events
+      // WebSocket hello never announces a spurious v2 while editing.
+      let currentVersion = 2;
       let currentManifest = structuredClone(manifest);
       let currentHtml = html;
       let currentNotes: Record<string, string> = {
@@ -260,7 +262,7 @@ async function wireSlidesMock(
             files?: Array<{ path: string; content: string }>;
             presenterNotes?: Record<string, string>;
           };
-          const coalesced = currentVersion > 1;
+          const coalesced = currentVersion > 2;
           if (!coalesced) currentVersion += 1;
           for (const f of body.files ?? []) {
             if (f.path === "deck.html") currentHtml = f.content;
@@ -505,12 +507,19 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       );
       expect(overflow390).toBeLessThanOrEqual(0);
 
-      // Verify Slice 2 visual canvas + left tools are mounted and fit cleanly at 390px
+      // Verify Slice 2 visual canvas + left tools + visible Notes label fit cleanly at 390px
       await expect(page.locator("[data-slides-visual-canvas]")).toBeVisible();
       await expect(page.locator("[data-slides-add-text]")).toBeVisible();
       await expect(page.locator("[data-slides-add-shape]")).toBeVisible();
       await expect(page.locator("[data-slides-cycle-color]")).toBeVisible();
       await expect(page.locator("[data-slides-delete-el]")).toBeVisible();
+      const notesLbl = page.locator(
+        "[data-slides-notes-toggle] .oa-slides-fb-lbl",
+      );
+      await expect(notesLbl).toBeVisible();
+      await expect(notesLbl).toHaveText("Notes");
+      const notesLblBox = await notesLbl.boundingBox();
+      expect((notesLblBox?.width ?? 0) > 20).toBe(true);
     });
   }
 });
@@ -533,6 +542,11 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       const ratio =
         (canvasBox?.width ?? 0) / Math.max(1, canvasBox?.height ?? 1);
       expect(Math.abs(ratio - 16 / 9)).toBeLessThan(0.08);
+
+      // Cover Prism inline SVG renders as an actual sanitized <svg>, NOT a dashed placeholder card!
+      const prismSvg = canvas.locator("[data-canvas-svg-preview]");
+      await expect(prismSvg).toBeVisible();
+      await expect(canvas.locator(".oa-slides-cv-graphic-card")).toHaveCount(0);
 
       // Select Title box -> shows 4 handles + live dimension pill
       const titleEl = canvas.locator('[data-canvas-el-label="Title box"]');
@@ -579,13 +593,22 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       await page.mouse.up();
       await expect(dimPill).not.toHaveText(initialDim ?? "");
 
-      // Double-click inline text edit
+      // Double-click inline text edit preserving line break & sibling subtitle + SVG intact!
       await titleEl.dblclick();
       const editable = titleEl.locator("[data-canvas-el-text]");
       await expect(editable).toHaveAttribute("contenteditable", "true");
-      await editable.fill("Rebalanced Color Architecture");
+      await editable.evaluate((node) => {
+        node.innerHTML = "Rebalanced<div>Color Architecture</div>";
+      });
       await editable.blur();
-      await expect(titleEl).toContainText("Rebalanced Color Architecture");
+      await expect(titleEl.locator("[data-canvas-el-text]")).toHaveText(
+        "Rebalanced\nColor Architecture",
+      );
+      // Sibling subtitle and prism SVG remain intact after editing headline!
+      await expect(
+        canvas.locator('[data-canvas-el-label="Subtitle"]'),
+      ).toContainText("Optics and perceptually uniform color systems.");
+      await expect(canvas.locator("[data-canvas-svg-preview]")).toBeVisible();
 
       // + Text tool inserts positioned text box
       await page.locator("[data-slides-add-text]").click();
@@ -610,13 +633,20 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
         )
         .not.toBe(bgBeforeColor);
 
-      // Open Ask Agent while shape is selected -> anchor chip shows "Element: Card" with stable slideId="cover"
+      // Open Ask Agent while shape is selected -> anchor chip shows "Element: Card" with stable slideId="cover" + elementId
+      const insertedShapeId =
+        await insertedShape.getAttribute("data-canvas-el");
+      expect(insertedShapeId).toBeTruthy();
       await page.locator("[data-slides-ask-trigger]").click();
       const askAnchor = page.locator("[data-slides-ask-anchor]");
       await expect(askAnchor).toHaveText("Element: Card");
       await expect(askAnchor).toHaveAttribute(
         "data-slides-ask-slide-id",
         "cover",
+      );
+      await expect(askAnchor).toHaveAttribute(
+        "data-slides-ask-element-id",
+        insertedShapeId ?? "",
       );
       await page.locator("[data-slides-ask-trigger]").click();
 

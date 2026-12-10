@@ -3019,6 +3019,7 @@ function Viewer({
                                   index: idx,
                                   id: cur?.id ?? "",
                                   title: cur?.title ?? `Slide ${idx + 1}`,
+                                  elementId: selectedCanvasElement?.id ?? null,
                                   elementLabel:
                                     selectedCanvasElement?.label ?? null,
                                 };

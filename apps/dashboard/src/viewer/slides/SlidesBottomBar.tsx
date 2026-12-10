@@ -1,4 +1,9 @@
-import { type ArtifactAgent, COMMENT_BODY_MAX, SLIDE_ID_RE } from "@oa/shared";
+import {
+  type ArtifactAgent,
+  COMMENT_BODY_MAX,
+  SLIDE_ELEMENT_ID_RE,
+  SLIDE_ID_RE,
+} from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,11 +47,13 @@ export interface SlideAskAnchor {
   index: number;
   id: string;
   title: string;
+  /** Optional stable visual canvas element ID (`data-oa-el-id`, #4232). */
+  elementId?: string | null;
   /** Optional selected visual canvas element label (e.g. "Title box", DoR Bms6qWKRAGGem2U9 v3). */
   elementLabel?: string | null;
 }
 
-/** Build the comment body for a slide-anchored Ask Agent submission anchored by stable slide ID (#4232). */
+/** Build the comment body for a slide-anchored Ask Agent submission anchored by stable slide + element ID (#4232). */
 export function buildSlideAskBody(opts: {
   prompt: string;
   slide: SlideAskAnchor;
@@ -57,14 +64,22 @@ export function buildSlideAskBody(opts: {
   const id = opts.slide.id.trim();
   const title = opts.slide.title.trim();
   const elementLabel = opts.slide.elementLabel?.trim();
+  const elementId = opts.slide.elementId?.trim();
+  const elementPart = elementLabel
+    ? elementId
+      ? `Element: ${elementLabel} (${elementId})`
+      : `Element: ${elementLabel}`
+    : elementId
+      ? `Element: ${elementId}`
+      : null;
   const slideTag = id
-    ? elementLabel
-      ? `[slide:${id} · Element: ${elementLabel}]`
+    ? elementPart
+      ? `[slide:${id} · ${elementPart}]`
       : title && title !== id
         ? `[slide:${id} · ${title}]`
         : `[slide:${id}]`
-    : elementLabel
-      ? `[Slide ${opts.slide.index + 1} · Element: ${elementLabel}]`
+    : elementPart
+      ? `[Slide ${opts.slide.index + 1} · ${elementPart}]`
       : `[Slide ${opts.slide.index + 1}: ${title || "Untitled"}]`;
   if (!opts.targetName) {
     return `${slideTag} ${trimmed}`;
@@ -153,6 +168,7 @@ export function SlidesBottomBar({
       index: slide.index,
       id: slide.id,
       title: slide.title,
+      elementId: slide.elementId ?? null,
       elementLabel: slide.elementLabel ?? null,
     });
     setSubmitError(null);
@@ -165,6 +181,7 @@ export function SlidesBottomBar({
     slide.index,
     slide.id,
     slide.title,
+    slide.elementId,
     slide.elementLabel,
   ]);
 
@@ -272,11 +289,17 @@ export function SlidesBottomBar({
     const stableSlideId = SLIDE_ID_RE.test(activeAnchor.id)
       ? activeAnchor.id
       : undefined;
+    const stableElementId =
+      activeAnchor.elementId && SLIDE_ELEMENT_ID_RE.test(activeAnchor.elementId)
+        ? activeAnchor.elementId
+        : undefined;
     try {
       const created = await createThread.mutateAsync({
-        anchor: stableSlideId
-          ? { kind: "note", slideId: stableSlideId }
-          : { kind: "note" },
+        anchor: {
+          kind: "note",
+          ...(stableSlideId ? { slideId: stableSlideId } : {}),
+          ...(stableElementId ? { elementId: stableElementId } : {}),
+        },
         body,
         ...(targetAgent
           ? { mentions: [{ key: targetAgent.key }] }
@@ -326,7 +349,12 @@ export function SlidesBottomBar({
               className="oa-ask-pill oa-ask-pill-muted"
               data-slides-ask-anchor=""
               data-slides-ask-slide-id={activeAnchor.id || undefined}
-              title={anchorLabel}
+              data-slides-ask-element-id={activeAnchor.elementId || undefined}
+              title={
+                activeAnchor.elementId
+                  ? `${anchorLabel} (${activeAnchor.elementId})`
+                  : anchorLabel
+              }
             >
               {anchorLabel}
             </span>
@@ -580,7 +608,9 @@ export function SlidesBottomBar({
               onClick={onToggleNotes}
             >
               <StickyNote className="size-3.5" aria-hidden="true" />
-              <span className="oa-slides-fb-lbl">Notes</span>
+              <span className="oa-slides-fb-lbl oa-slides-fb-lbl-keep">
+                Notes
+              </span>
             </button>
             <button
               type="button"

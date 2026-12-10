@@ -1,9 +1,11 @@
 import { R } from "@oa/shared";
 import { Image as ImageIcon, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import {
   clampCanvasBox,
+  extractPlainTextWithLineBreaks,
   type ParsedSlideCanvas,
+  type SanitizedSvgNode,
   type SlideCanvasElement,
   sanitizeCanvasText,
 } from "./slideCanvasHtml";
@@ -27,6 +29,39 @@ const MIN_H_PCT = 8;
 
 function roundTenth(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+/** Render a strictly allowlisted pure-data SVG AST via React elements (zero innerHTML / XSS sink). */
+function renderSanitizedSvgNode(
+  node: SanitizedSvgNode,
+  key: string,
+  rootLabel?: string,
+): React.ReactElement {
+  const props: Record<string, unknown> = {
+    ...node.attrs,
+    key,
+  };
+  if (rootLabel !== undefined && node.tag === "svg") {
+    props.className = "oa-slides-cv-graphic-svg";
+    props["data-canvas-svg-preview"] = "";
+    props.role = "img";
+    props["aria-label"] = node.attrs["aria-label"] ?? rootLabel;
+    props.style = {
+      width: "100%",
+      height: "100%",
+      display: "block",
+      pointerEvents: "none",
+    };
+  }
+  const children: React.ReactNode[] = [];
+  if (node.text) children.push(node.text);
+  for (let i = 0; i < node.children.length; i += 1) {
+    const child = node.children[i];
+    if (child) {
+      children.push(renderSanitizedSvgNode(child, `${key}-${i}`));
+    }
+  }
+  return createElement(node.tag, props, ...children);
 }
 
 export interface SlidesVisualCanvasProps {
@@ -72,6 +107,7 @@ export function SlidesVisualCanvas({
   const [snapH, setSnapH] = useState(false);
 
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const committedEditRef = useRef(false);
   const draftRef = useRef<DragDraft | null>(null);
   draftRef.current = dragDraft;
 
@@ -105,6 +141,7 @@ export function SlidesVisualCanvas({
   // Focus text node immediately when entering inline text editing.
   useEffect(() => {
     if (!editingId) return;
+    committedEditRef.current = false;
     const node = textNodeRefs.current.get(editingId);
     if (!node) return;
     node.focus();
@@ -399,6 +436,12 @@ export function SlidesVisualCanvas({
                     draggable={false}
                     className="oa-slides-cv-graphic-img"
                   />
+                ) : el.graphic?.type === "svg" && el.graphic.svgTree ? (
+                  renderSanitizedSvgNode(
+                    el.graphic.svgTree,
+                    el.id,
+                    el.graphic.alt || el.label,
+                  )
                 ) : (
                   <div
                     className="oa-slides-cv-graphic-card"
@@ -463,17 +506,31 @@ export function SlidesVisualCanvas({
                     e.stopPropagation();
                     if (e.key === "Escape") {
                       e.preventDefault();
+                      committedEditRef.current = true;
                       e.currentTarget.textContent = el.text;
                       setEditingId(null);
                       e.currentTarget.blur();
                     } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                       e.preventDefault();
-                      commitInlineText(el, e.currentTarget.textContent ?? "");
+                      committedEditRef.current = true;
+                      commitInlineText(
+                        el,
+                        extractPlainTextWithLineBreaks(e.currentTarget, {
+                          fromContentEditable: true,
+                        }),
+                      );
                       e.currentTarget.blur();
                     }
                   }}
                   onBlur={(e) => {
-                    commitInlineText(el, e.currentTarget.textContent ?? "");
+                    if (committedEditRef.current) return;
+                    committedEditRef.current = true;
+                    commitInlineText(
+                      el,
+                      extractPlainTextWithLineBreaks(e.currentTarget, {
+                        fromContentEditable: true,
+                      }),
+                    );
                   }}
                 >
                   {el.text}

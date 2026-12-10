@@ -3793,6 +3793,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .canvas-interactive .oa-slides-cv-el.selected {
   border-color: #7f9cff;
   background: rgba(127, 156, 255, 0.08);
+  z-index: 10;
 }
 
 .oa-slides-cv-el.is-shape {
@@ -3810,6 +3811,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-slides-cv-el-text {
   outline: none;
   word-break: break-word;
+  white-space: pre-wrap;
   width: 100%;
 }
 
@@ -3818,7 +3820,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   user-select: text;
 }
 
-.oa-slides-cv-graphic-img {
+.oa-slides-cv-graphic-img,
+.oa-slides-cv-graphic-svg {
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -4128,12 +4131,15 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 4px 5px;
     box-sizing: border-box;
   }
-  .oa-slides-bottom-dock .oa-slides-fb-lbl,
+  .oa-slides-bottom-dock .oa-slides-fb-lbl:not(.oa-slides-fb-lbl-keep),
   .oa-slides-bottom-dock .oa-ask-kbd {
     display: none;
   }
   .oa-slides-bottom-dock .oa-fb-btn {
-    padding: 0 7px;
+    padding: 0 6px;
+  }
+  .oa-slides-bottom-dock .oa-fb-sep {
+    margin: 0 1px;
   }
   .oa-slides-bottom-dock .oa-ask-trigger {
     padding: 0 9px;
