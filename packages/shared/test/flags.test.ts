@@ -11,6 +11,7 @@ describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
       "slides.enabled",
+      "slides.manual_edit",
       "folders.enabled",
       "comments.page_chat",
       "comments.ask_cards_v2",
@@ -102,6 +103,13 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
     const { "memory.enabled": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults slides.manual_edit to false when omitted (deploy skew)", () => {
+    const { "slides.manual_edit": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

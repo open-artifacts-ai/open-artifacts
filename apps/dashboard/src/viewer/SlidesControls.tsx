@@ -27,6 +27,7 @@ export function SlidesControls({
   canPresenter,
   onOpenPresenter,
   presenterError,
+  deckOverride,
 }: {
   id: string;
   version: number;
@@ -41,8 +42,11 @@ export function SlidesControls({
   canPresenter?: boolean;
   onOpenPresenter?: () => void;
   presenterError?: string | null;
+  /** Optional live manifest override during manual Slides editing (#4232). */
+  deckOverride?: SlidesManifest | null;
 }) {
-  const [deck, setDeck] = useState<SlidesManifest | null>(null);
+  const [fetchedDeck, setFetchedDeck] = useState<SlidesManifest | null>(null);
+  const deck = deckOverride ?? fetchedDeck;
   const [manifestFailed, setManifestFailed] = useState(false);
   const [timedOut, setTimedOut] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -56,17 +60,18 @@ export function SlidesControls({
   }, [presenting]);
 
   useEffect(() => {
+    if (deckOverride) return;
     const abort = new AbortController();
     void fetchSlides(id, version, abort.signal).then(
       (manifest) => {
-        if (!abort.signal.aborted) setDeck(manifest);
+        if (!abort.signal.aborted) setFetchedDeck(manifest);
       },
       () => {
         if (!abort.signal.aborted) setManifestFailed(true);
       },
     );
     return () => abort.abort();
-  }, [id, version]);
+  }, [id, version, deckOverride]);
 
   useEffect(() => {
     if (!loaded) return;

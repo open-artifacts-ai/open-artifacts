@@ -211,6 +211,8 @@ function PresenterContent({
           setState(message.state);
           setBlank(message.blank);
           setConnected(true);
+        } else if (message.type === "notes") {
+          setNotes(message.notes);
         }
       },
     );

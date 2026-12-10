@@ -117,6 +117,8 @@ export interface EditSourcePaneProps {
   onReloadFile: (path: string) => void;
   /** Present on HTML & Markdown artifacts; absent on `code` artifacts. */
   onBackToInline?: () => void;
+  /** Optional label for the back button (default "Back to inline edit"). */
+  backLabel?: string;
   flushing?: boolean;
 }
 
@@ -149,6 +151,7 @@ export default function EditSourcePane({
   onSaveShortcut,
   onReloadFile,
   onBackToInline,
+  backLabel = "Back to inline edit",
   flushing = false,
 }: EditSourcePaneProps) {
   const supportsPreview = format === "html" || format === "markdown";
@@ -326,7 +329,7 @@ export default function EditSourcePane({
               disabled={flushing}
               onClick={onBackToInline}
             >
-              Back to inline edit
+              {backLabel}
             </button>
           )}
         </div>

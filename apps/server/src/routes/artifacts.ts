@@ -18,6 +18,8 @@ import {
   type PublishInput,
   PublishInputSchema,
   R,
+  SLIDES_EDIT_LIMITS,
+  SlidesEditInputSchema,
   TransferArtifactInputSchema,
   TrashQuerySchema,
 } from "@oa/shared";
@@ -42,8 +44,10 @@ import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import {
   applyInlineEdit,
   applyInlineEditSource,
+  applySlidesEdit,
   assertInlineEditEligible,
   authorizeInlineEdit,
+  authorizeSlidesEdit,
   connectInlineEditRoom,
   readPresenterNotes,
 } from "../page-reads/index.js";
@@ -100,6 +104,7 @@ const MAX_INLINE_EDIT_BODY =
   2 * INLINE_EDIT_LIMITS.maxRequestTextBytes + 64 * 1024;
 const MAX_INLINE_EDIT_SOURCE_BODY =
   2 * INLINE_EDIT_SOURCE_LIMITS.maxTotalBytes + 64 * 1024;
+const MAX_SLIDES_EDIT_BODY = 2 * SLIDES_EDIT_LIMITS.maxTotalBytes + 128 * 1024;
 const ARTIFACT = "/api/v1/artifacts/:id";
 const VERSIONS = `${ARTIFACT}/versions`;
 const VERSION_FILE = `${VERSIONS}/:v/files/*`;
@@ -621,6 +626,28 @@ export function mountArtifacts(app: AppType): void {
       body,
       execCtx(c),
     );
+    return c.json(result, result.coalesced ? 200 : 201);
+  });
+
+  // #4232: manual Slides bundle + presenterNotes editing behind Quonfig
+  // `slides.enabled` + `slides.manual_edit` (interactive human Owner/Editor only).
+  app.post(`${ARTIFACT}/slides/edit`, async (c) => {
+    const user = requireUser(c);
+    const who = requestCaller(c);
+    const id = idParam(c);
+    const proof = await authorizeSlidesEdit(c.env, who, user, id, execCtx(c));
+    if (!interactiveSession(c)) {
+      throw new ApiError(
+        "human_session_required",
+        "Slide editing requires an interactive human browser session. Agents and API tokens cannot use slide edit.",
+      );
+    }
+    const body = await cappedJson(
+      c,
+      SlidesEditInputSchema,
+      MAX_SLIDES_EDIT_BODY,
+    );
+    const result = await applySlidesEdit(c.env, proof, user, body, execCtx(c));
     return c.json(result, result.coalesced ? 200 : 201);
   });
 

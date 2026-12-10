@@ -1,4 +1,6 @@
 import {
+  type PresenterNotes,
+  PresenterNotesSchema,
   R,
   SLIDES_LIMITS,
   SLIDES_MANIFEST_PATH,
@@ -32,7 +34,8 @@ export type SlidesPresenterSignal =
       command: Exclude<SlideCommand, "state">;
       target?: SlideTarget;
     }
-  | { type: "blank"; color: SlideBlank };
+  | { type: "blank"; color: SlideBlank }
+  | { type: "notes"; notes: PresenterNotes };
 
 const validState = (state: unknown): state is SlideState => {
   if (!state || typeof state !== "object") return false;
@@ -122,6 +125,11 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
       return (
         Object.keys(s).length === 2 &&
         (s.color === null || s.color === "black" || s.color === "white")
+      );
+    case "notes":
+      return (
+        Object.keys(s).length === 2 &&
+        PresenterNotesSchema.safeParse(s.notes).success
       );
     default:
       return false;

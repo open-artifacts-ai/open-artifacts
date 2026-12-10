@@ -2,6 +2,7 @@ import {
   LIMITS,
   SLIDES_LIMITS,
   SLIDES_MANIFEST_PATH,
+  SLIDES_MANUAL_EDIT_FLAG,
   type SlidesManifest,
   SlidesManifestSchema,
 } from "@oa/shared";
@@ -94,3 +95,15 @@ export const isSlidesEnabled = async (
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> =>
   (await runtimeFlags(env, flagUserOf(caller), ctx))["slides.enabled"];
+
+/** Manual editing on native Slides requires BOTH `slides.enabled` and `slides.manual_edit` (#4232). */
+export const isSlidesManualEditEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> => {
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  return (
+    flags["slides.enabled"] === true && flags[SLIDES_MANUAL_EDIT_FLAG] === true
+  );
+};

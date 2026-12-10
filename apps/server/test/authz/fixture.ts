@@ -109,7 +109,7 @@ export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   // #1499, #3526, #3996, #4005, #4142, #4143, #4145: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,slides.enabled=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true",
+    "folders.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,

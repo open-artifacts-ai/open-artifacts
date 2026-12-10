@@ -106,3 +106,71 @@ export const SlidesManifestSchema = z
   });
 
 export type SlidesManifest = z.infer<typeof SlidesManifestSchema>;
+
+/** Limits for manual Slides bundle editing (`POST /api/v1/artifacts/:id/slides/edit`, #4232). */
+export const SLIDES_EDIT_LIMITS = {
+  /** Max UTF-8 files modified in a single Slides edit request. */
+  maxFiles: 20,
+  /** Max bytes per edited UTF-8 file (matches EDIT_MAX_BYTES = 1 MiB for real HTML decks). */
+  maxFileBytes: 1024 * 1024,
+  /** Max total UTF-8 bytes across all edited files in one request. */
+  maxTotalBytes: 1024 * 1024 + 128 * 1024,
+  /** Max length of an edit session identifier. */
+  maxSessionIdChars: 64,
+  /** Max length of optional commit message. */
+  maxMessageChars: 200,
+} as const;
+
+export const SlidesEditFileSchema = z.strictObject({
+  path: z.string().min(1).max(256),
+  content: z.string(),
+  expectedDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+export type SlidesEditFile = z.infer<typeof SlidesEditFileSchema>;
+
+export const SlidesEditInputSchema = z
+  .strictObject({
+    editSessionId: z
+      .string()
+      .min(1)
+      .max(SLIDES_EDIT_LIMITS.maxSessionIdChars)
+      .regex(/^[a-zA-Z0-9_-]+$/),
+    expectedVersion: z.number().int().positive(),
+    expectedContentHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    files: z
+      .array(SlidesEditFileSchema)
+      .max(SLIDES_EDIT_LIMITS.maxFiles)
+      .optional(),
+    presenterNotes: PresenterNotesSchema.optional(),
+    message: z.string().max(SLIDES_EDIT_LIMITS.maxMessageChars).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const hasFiles = Array.isArray(value.files) && value.files.length > 0;
+    if (!hasFiles && value.presenterNotes === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Provide at least one edited file or presenterNotes.",
+      });
+    }
+  });
+export type SlidesEditInput = z.infer<typeof SlidesEditInputSchema>;
+
+export const SlidesEditResultSchema = z.object({
+  id: z.string(),
+  version: z.number().int().positive(),
+  previousVersion: z.number().int().positive(),
+  coalesced: z.boolean(),
+  editSessionId: z.string(),
+  contentHash: z.string(),
+  updatedFiles: z.array(z.string()),
+  fileDigests: z.record(z.string(), z.string()),
+  presenterNotes: PresenterNotesSchema,
+  url: z.string(),
+});
+export type SlidesEditResult = z.infer<typeof SlidesEditResultSchema>;

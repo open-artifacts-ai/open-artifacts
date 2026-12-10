@@ -2,6 +2,7 @@ import {
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
   type RuntimeFlagKey,
+  SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
@@ -472,6 +473,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`GET ${ARTS}/inline-edit/ws`]: art("view", {
     ...signedIn,
     runtimeFlag: INLINE_EDIT_FLAG,
+  }),
+  // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
+  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
+  // viewers/commenters/guests get 403 forbidden in authorizeSlidesEdit.
+  [`POST ${ARTS}/slides/edit`]: art("view", {
+    ...signedIn,
+    runtimeFlag: SLIDES_MANUAL_EDIT_FLAG,
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),

@@ -10,6 +10,7 @@ import {
   type Me,
   onPrintShortcut,
   R,
+  SLIDES_MANUAL_EDIT_FLAG,
   viewerPath,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -124,6 +125,11 @@ import {
   type SlideState,
   type SlideTarget,
 } from "./slides";
+import { SlidesBottomBar } from "./slides/SlidesBottomBar";
+import { SlidesErrorBanner } from "./slides/SlidesErrorBanner";
+import { SlidesFilmstrip } from "./slides/SlidesFilmstrip";
+import { SlidesNotesDrawer } from "./slides/SlidesNotesDrawer";
+import { useSlidesEditor } from "./slides/useSlidesEditor";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
@@ -363,8 +369,32 @@ function Viewer({
   /** The signed-in viewer's id ("your agent"); never sent to the frame. */
   meId?: string | null;
 }) {
-  const content = useContentUrl(artifact.id, version, gone !== null);
-  const url = safeContentUrl(content.url);
+  const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
+  const slidesOn = useFlag("slides.enabled");
+  const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
+  const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
+  const versionInfo = useVersionInfo(artifact.id, effectiveSessionVer).data;
+  const vformat = versionInfo?.format;
+  const fmt =
+    vformat ??
+    (effectiveSessionVer === artifact.currentVersion
+      ? artifact.format
+      : undefined);
+  const slides = fmt === "slides" && slidesOn;
+  const slidesManualEditOn = slides && slidesManualEditFlag;
+  const contentVersion =
+    slidesManualEditOn && inlineSessionVer !== null
+      ? effectiveSessionVer
+      : version;
+  const content = useContentUrl(artifact.id, contentVersion, gone !== null);
+  const lastSlideUrlRef = useRef<string | null>(null);
+  const freshUrl = safeContentUrl(content.url);
+  if (freshUrl) lastSlideUrlRef.current = freshUrl;
+  const url =
+    freshUrl ??
+    (slidesManualEditOn && inlineSessionVer !== null
+      ? lastSlideUrlRef.current
+      : null);
   if (url) artifactNav.contentOrigin = new URL(url).origin;
   const signedOut =
     content.error instanceof ApiClientError && content.error.status === 401;
@@ -411,13 +441,6 @@ function Viewer({
     (key: string, h: number) => bridge.current?.setAskSlotSize(key, h),
     [],
   );
-  const versionInfo = useVersionInfo(artifact.id, version).data;
-  const vformat = versionInfo?.format;
-  const fmt =
-    vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
-  const slidesOn = useFlag("slides.enabled");
-  const slides = fmt === "slides" && slidesOn;
   const can = useCan(artifact);
   const [readingSlides, setReadingSlides] = useState(false);
   const [presentingSlides, setPresentingSlides] = useState(false);
@@ -624,9 +647,10 @@ function Viewer({
     const token = presenterToken ?? newNonce();
     presenterTokenRef.current = token;
     setPresenterToken(token);
+    const presenterVer = Math.max(version, inlineSessionVer ?? version);
     const popup = window.open(
       new URL(
-        `${presenterPath(artifact.id, version)}#session=${token}`,
+        `${presenterPath(artifact.id, presenterVer)}#session=${token}`,
         location.origin,
       ).href,
       "_blank",
@@ -651,6 +675,7 @@ function Viewer({
     presenterToken,
     artifact.id,
     version,
+    inlineSessionVer,
   ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
@@ -673,7 +698,6 @@ function Viewer({
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
   const inlineReloadRef = useRef<(targetVersion?: number) => void>(() => {});
-  const [inlineSessionVer, setInlineSessionVer] = useState<number | null>(null);
   const [sourceMode, setSourceMode] = useState(false);
   const effectiveLatest = Math.max(artifact.currentVersion, newest);
   const effectiveVersion = Math.max(version, inlineSessionVer ?? version);
@@ -746,20 +770,6 @@ function Viewer({
   const anyEditFlushingAll = inlineEdit.flushing || sourceEdit.flushing;
   const anyEditSaving =
     inlineEdit.flushing || inlineEdit.saving || sourceEdit.flushing;
-  if (shown) {
-    onInlineEditBusy?.({
-      active: anyEditActive,
-      flushing: anyEditFlushingAll,
-      saving: anyEditSaving,
-    });
-  }
-  useEffect(() => {
-    return () => {
-      if (shown) {
-        onInlineEditBusy?.({ active: false, flushing: false, saving: false });
-      }
-    };
-  }, [shown, onInlineEditBusy]);
   const exitSourceSavesRef = useRef(new Set<() => void>());
   useEffect(() => {
     void artifact.id;
@@ -809,6 +819,187 @@ function Viewer({
     chatTextState,
     hasDocSuggestions,
   });
+
+  // #4232: Manual Slides editing behind Quonfig `slides.manual_edit` (requires `slides.enabled`).
+  const canSlideModeSurface =
+    slidesManualEditOn &&
+    shown &&
+    !chromeless &&
+    gone === null &&
+    authed &&
+    !artifact.folderSealed &&
+    viewingLatestForInlineEdit;
+  const slideCanEdit = canSlideModeSurface && can.edit && !readOnly;
+  const slideCanComment =
+    canSlideModeSurface && cmt.enabled && cmt.canComment && role !== "guest";
+  const showSlideModeSwitcher = slideCanEdit || slideCanComment;
+  const [pickedSlideMode, setPickedSlideMode] = useState<DocMode | null>(null);
+  const effectiveSlideMode: DocMode = !showSlideModeSwitcher
+    ? "viewing"
+    : !slideCanEdit
+      ? pickedSlideMode === "viewing"
+        ? "viewing"
+        : "suggesting"
+      : (pickedSlideMode ?? "editing");
+  const [slideNotesOpen, setSlideNotesOpen] = useState(false);
+  const [slideSourceMode, setSlideSourceMode] = useState(false);
+  const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
+  const pendingGotoSlideRef = useRef<number | null>(null);
+  const slidesReloadRef = useRef<() => void>(() => {});
+  const slideTouchRef = useRef<() => void>(() => {});
+  const slidesQc = useQueryClient();
+
+  const slidesEditor = useSlidesEditor({
+    artifactId: artifact.id,
+    version: effectiveVersion,
+    currentVersion: effectiveLatest,
+    contentHash: versionInfo?.contentHash ?? null,
+    entry: versionInfo?.entry,
+    files: versionInfo?.files,
+    enabled: slidesManualEditOn && shown && !chromeless && gone === null,
+    canEdit: slideCanEdit,
+    sourceMode:
+      slideSourceMode && slideCanEdit && effectiveSlideMode === "editing",
+    onSaveStart: onInlineSaveStart,
+    onSaved: (res, meta) => {
+      setInlineSessionVer((prev) =>
+        prev === null ? res.version : Math.max(prev, res.version),
+      );
+      onInlineSavedVersion?.(res.version);
+      void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+      void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+      if (meta.bundleChanged) {
+        if (meta.targetSlideIndex !== undefined) {
+          pendingGotoSlideRef.current = meta.targetSlideIndex;
+        }
+        slidesReloadRef.current();
+      }
+    },
+    onNotesChanged: (nextNotes) => {
+      presenterChannel.current?.send({ type: "notes", notes: nextNotes });
+    },
+    onReloadLatest: (targetVersion) => {
+      setSlideSourceMode(false);
+      inlineReloadRef.current(targetVersion);
+    },
+  });
+
+  // Keep selectedSlideIdx synced with iframe player state and honor pending goto after deck reload.
+  useEffect(() => {
+    const reported = slideReport?.frame === el ? slideReport?.state : undefined;
+    if (!reported) return;
+    if (pendingGotoSlideRef.current !== null) {
+      const target = Math.max(
+        0,
+        Math.min(reported.count - 1, pendingGotoSlideRef.current),
+      );
+      pendingGotoSlideRef.current = null;
+      setSelectedSlideIdx(target);
+      if (target !== reported.index) {
+        sendSlideCommand("goto", { index: target, step: 0 });
+      }
+      return;
+    }
+    setSelectedSlideIdx(reported.index);
+  }, [slideReport, el, sendSlideCommand]);
+
+  // Close editor-only drawers when leaving editing mode or starting presentation.
+  useEffect(() => {
+    if (!slideCanEdit || effectiveSlideMode !== "editing" || presentingSlides) {
+      if (slideSourceMode) setSlideSourceMode(false);
+      if (effectiveSlideMode === "viewing" || presentingSlides) {
+        if (slideNotesOpen) setSlideNotesOpen(false);
+      }
+    }
+  }, [
+    slideCanEdit,
+    effectiveSlideMode,
+    presentingSlides,
+    slideSourceMode,
+    slideNotesOpen,
+  ]);
+
+  const handleSlideModeChange = useCallback(
+    (nextMode: DocMode) => {
+      if (nextMode !== "editing" && slideCanEdit) {
+        void slidesEditor.flush();
+        setSlideSourceMode(false);
+      }
+      if (nextMode === "viewing") {
+        setSlideNotesOpen(false);
+      }
+      setPickedSlideMode(nextMode);
+    },
+    [slideCanEdit, slidesEditor.flush],
+  );
+
+  const toggleSlideSourceMode = useCallback(() => {
+    if (slideSourceMode) {
+      void slidesEditor.flush().then((ok) => {
+        if (ok) setSlideSourceMode(false);
+      });
+    } else {
+      setSlideSourceMode(true);
+    }
+  }, [slideSourceMode, slidesEditor.flush]);
+
+  const selectSlide = useCallback(
+    (index: number) => {
+      setSelectedSlideIdx(index);
+      slideTouchRef.current();
+      sendSlideCommand("goto", { index, step: 0 });
+    },
+    [sendSlideCommand],
+  );
+
+  const handleSlideAdd = useCallback(() => {
+    const nextIdx = slidesEditor.addSlide();
+    if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+  }, [slidesEditor.addSlide]);
+
+  const handleSlideDuplicate = useCallback(
+    (index: number) => {
+      const nextIdx = slidesEditor.duplicateSlide(index);
+      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+    },
+    [slidesEditor.duplicateSlide],
+  );
+
+  const handleSlideReorder = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const nextIdx = slidesEditor.reorderSlide(fromIndex, toIndex);
+      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+    },
+    [slidesEditor.reorderSlide],
+  );
+
+  const handleSlideDelete = useCallback(
+    (index: number) => {
+      const nextIdx = slidesEditor.deleteSlide(index);
+      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+    },
+    [slidesEditor.deleteSlide],
+  );
+
+  const slideEditBusy =
+    slidesManualEditOn &&
+    (slidesEditor.flushing ||
+      slideSourceMode ||
+      effectiveSlideMode === "editing");
+  if (shown) {
+    onInlineEditBusy?.({
+      active: anyEditActive || slideEditBusy,
+      flushing: anyEditFlushingAll || slidesEditor.flushing,
+      saving: anyEditSaving || slidesEditor.flushing,
+    });
+  }
+  useEffect(() => {
+    return () => {
+      if (shown) {
+        onInlineEditBusy?.({ active: false, flushing: false, saving: false });
+      }
+    };
+  }, [shown, onInlineEditBusy]);
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
   // #2019: so is a pin being placed on a phone: the flag stays in view while the box is typed in.
@@ -938,6 +1129,7 @@ function Viewer({
     fs.current.touched = true;
     cbs.current.onTouched?.();
   }, []);
+  slideTouchRef.current = touch;
   const helloSeen = useRef(false);
   const slowTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const dismissed = useRef(false);
@@ -1451,6 +1643,7 @@ function Viewer({
     });
   };
   const reload = () => reloadWith(false);
+  slidesReloadRef.current = () => reloadWith(true);
   inlineReloadRef.current = (targetVersion?: number) => {
     setInlineSessionVer(null);
     if (
@@ -2069,6 +2262,15 @@ function Viewer({
                       onChange={setPickedDocMode}
                       disabled={gone !== null}
                     />
+                  ) : showSlideModeSwitcher ? (
+                    <DocModeSwitcher
+                      surface="slides"
+                      mode={effectiveSlideMode}
+                      canEdit={slideCanEdit}
+                      canComment={slideCanComment}
+                      onChange={handleSlideModeChange}
+                      disabled={gone !== null}
+                    />
                   ) : undefined
                 }
                 comments={commentsButton}
@@ -2306,60 +2508,283 @@ function Viewer({
                     }}
                   />
                 )}
-                {/* No src prop: the bridge sets it (loadArtifactFrame). */}
-                <iframe
-                  key={frame.key}
-                  ref={setEl}
-                  className="oa-vframe"
-                  data-painted={painted ? "" : undefined}
-                  hidden={(slides && readingSlides) || sourceMode}
-                  onLoad={onFrameLoad}
-                  title={artifact.title}
-                  sandbox={SANDBOX}
-                  referrerPolicy="no-referrer"
-                  allow="clipboard-write"
-                />
-                {sourceMode && baseCanInlineEdit && canSourceFormat && (
-                  <Suspense
-                    fallback={
-                      <div
-                        className="oa-src-loading"
-                        aria-busy="true"
-                        data-source-loading=""
-                      >
-                        Loading editor…
-                      </div>
-                    }
+                {slides && slidesManualEditOn && !gone ? (
+                  <div
+                    className="oa-slides-workspace"
+                    data-slides-workspace=""
+                    data-slides-mode={effectiveSlideMode}
                   >
-                    <LazyEditSourcePane
-                      artifactId={artifact.id}
-                      version={effectiveVersion}
-                      format={fmt}
-                      theme={theme}
-                      contentUrl={url}
-                      sandboxAttr={SANDBOX}
-                      getFileUrl={(p) =>
-                        R.versionFile(artifact.id, effectiveVersion, p)
-                      }
-                      files={sourceEdit.files}
-                      activePath={sourceEdit.activePath}
-                      loadedByPath={sourceEdit.loadedByPath}
-                      dirtyPaths={sourceEdit.dirtyPaths}
-                      hasLocalEdits={sourceEdit.hasLocalEdits}
-                      entryText={sourceEdit.entryText}
-                      editedCssFiles={sourceEdit.editedCssFiles}
-                      onSelectPath={sourceEdit.selectPath}
-                      onFileChange={sourceEdit.onFileChange}
-                      onSaveShortcut={() => void sourceEdit.flush()}
-                      onReloadFile={sourceEdit.reloadFile}
-                      onBackToInline={
-                        canDirectInlineFormat
-                          ? () => void exitSourceMode(true)
-                          : undefined
-                      }
-                      flushing={sourceEdit.flushing}
+                    {!presentingSlides &&
+                      !readingSlides &&
+                      !slideSourceMode &&
+                      effectiveSlideMode !== "viewing" &&
+                      slidesEditor.deck && (
+                        <SlidesFilmstrip
+                          slides={slidesEditor.deck.slides}
+                          currentIndex={Math.min(
+                            selectedSlideIdx,
+                            Math.max(0, slidesEditor.deck.slides.length - 1),
+                          )}
+                          canMutate={
+                            slideCanEdit && effectiveSlideMode === "editing"
+                          }
+                          disabled={!slidesEditor.canMutateDeck}
+                          onSelect={selectSlide}
+                          onAdd={handleSlideAdd}
+                          onDuplicate={handleSlideDuplicate}
+                          onReorder={handleSlideReorder}
+                          onDelete={handleSlideDelete}
+                        />
+                      )}
+                    <div className="oa-slides-stage-col">
+                      <SlidesErrorBanner
+                        error={slidesEditor.error}
+                        flushing={slidesEditor.flushing}
+                        onRetry={() => void slidesEditor.retry()}
+                        onKeepMine={() => void slidesEditor.keepMine()}
+                        onReloadLatest={slidesEditor.reloadLatest}
+                      />
+                      <div className="oa-slides-stage-area">
+                        {/* No src prop: the bridge sets it (loadArtifactFrame). */}
+                        <iframe
+                          key={frame.key}
+                          ref={setEl}
+                          className="oa-vframe"
+                          data-painted={painted ? "" : undefined}
+                          hidden={readingSlides || slideSourceMode}
+                          onLoad={onFrameLoad}
+                          title={artifact.title}
+                          sandbox={SANDBOX}
+                          referrerPolicy="no-referrer"
+                          allow="clipboard-write"
+                        />
+                        {slideSourceMode &&
+                          slideCanEdit &&
+                          effectiveSlideMode === "editing" && (
+                            <Suspense
+                              fallback={
+                                <div
+                                  className="oa-src-loading"
+                                  aria-busy="true"
+                                  data-source-loading=""
+                                >
+                                  Loading editor…
+                                </div>
+                              }
+                            >
+                              <LazyEditSourcePane
+                                artifactId={artifact.id}
+                                version={effectiveVersion}
+                                format="html"
+                                theme={theme}
+                                contentUrl={url}
+                                sandboxAttr={SANDBOX}
+                                getFileUrl={(p) =>
+                                  R.versionFile(
+                                    artifact.id,
+                                    effectiveVersion,
+                                    p,
+                                  )
+                                }
+                                files={slidesEditor.source.files}
+                                activePath={slidesEditor.source.activePath}
+                                loadedByPath={slidesEditor.source.loadedByPath}
+                                dirtyPaths={slidesEditor.source.dirtyPaths}
+                                hasLocalEdits={
+                                  slidesEditor.source.hasLocalEdits
+                                }
+                                entryText={slidesEditor.source.entryText}
+                                editedCssFiles={
+                                  slidesEditor.source.editedCssFiles
+                                }
+                                onSelectPath={slidesEditor.source.selectPath}
+                                onFileChange={slidesEditor.source.onFileChange}
+                                onSaveShortcut={() => void slidesEditor.flush()}
+                                onReloadFile={slidesEditor.source.reloadFile}
+                                onBackToInline={toggleSlideSourceMode}
+                                backLabel="Back to slides"
+                                flushing={slidesEditor.flushing}
+                              />
+                            </Suspense>
+                          )}
+                        {!presentingSlides &&
+                          !readingSlides &&
+                          !slideSourceMode &&
+                          effectiveSlideMode !== "viewing" && (
+                            <SlidesBottomBar
+                              artifactId={artifact.id}
+                              mode={effectiveSlideMode}
+                              canEdit={slideCanEdit}
+                              canComment={slideCanComment}
+                              canMention={cmt.canMention && slideCanComment}
+                              guest={cmt.guest}
+                              slide={(() => {
+                                const list = slidesEditor.deck?.slides ?? [];
+                                const safeIdx = Math.min(
+                                  selectedSlideIdx,
+                                  Math.max(0, list.length - 1),
+                                );
+                                const cur = list[safeIdx];
+                                return {
+                                  index: safeIdx,
+                                  id: cur?.id ?? `slide-${safeIdx + 1}`,
+                                  title: cur?.title ?? `Slide ${safeIdx + 1}`,
+                                };
+                              })()}
+                              notesOpen={slideNotesOpen}
+                              sourceMode={slideSourceMode}
+                              onToggleNotes={() =>
+                                setSlideNotesOpen((open) => !open)
+                              }
+                              onToggleSource={toggleSlideSourceMode}
+                              onAskPosted={
+                                commentsOn
+                                  ? (threadId) => {
+                                      openSurface.current();
+                                      cmt.reveal(threadId);
+                                    }
+                                  : undefined
+                              }
+                            />
+                          )}
+                      </div>
+                      {!presentingSlides &&
+                        !readingSlides &&
+                        !slideSourceMode &&
+                        slideCanEdit &&
+                        effectiveSlideMode === "editing" &&
+                        slidesEditor.deck &&
+                        (() => {
+                          const list = slidesEditor.deck.slides;
+                          const safeIdx = Math.min(
+                            selectedSlideIdx,
+                            Math.max(0, list.length - 1),
+                          );
+                          const cur = list[safeIdx];
+                          if (!cur) return null;
+                          return (
+                            <SlidesNotesDrawer
+                              open={slideNotesOpen}
+                              slideIndex={safeIdx}
+                              slideId={cur.id}
+                              slideTitle={cur.title}
+                              value={slidesEditor.notes[cur.id] ?? ""}
+                              onChange={slidesEditor.setSlideNote}
+                            />
+                          );
+                        })()}
+                      <SlidesControls
+                        key={`slides-${frame.key}`}
+                        id={artifact.id}
+                        version={effectiveVersion}
+                        loaded={loadedKey === frame.key && !renav}
+                        state={
+                          !renav && slideReport?.frame === el
+                            ? slideReport?.state
+                            : undefined
+                        }
+                        reading={readingSlides}
+                        setReading={setReadingSlides}
+                        send={sendSlideCommand}
+                        onInteract={touch}
+                        presenting={presentingSlides}
+                        onPresent={() => {
+                          if (!presentingSlides && slideCanEdit) {
+                            void slidesEditor.flush();
+                          }
+                          togglePresentation();
+                        }}
+                        canPresenter={
+                          can.edit && typeof BroadcastChannel !== "undefined"
+                        }
+                        onOpenPresenter={openPresenter}
+                        presenterError={presenterError}
+                        deckOverride={slidesEditor.deck}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* No src prop: the bridge sets it (loadArtifactFrame). */}
+                    <iframe
+                      key={frame.key}
+                      ref={setEl}
+                      className="oa-vframe"
+                      data-painted={painted ? "" : undefined}
+                      hidden={(slides && readingSlides) || sourceMode}
+                      onLoad={onFrameLoad}
+                      title={artifact.title}
+                      sandbox={SANDBOX}
+                      referrerPolicy="no-referrer"
+                      allow="clipboard-write"
                     />
-                  </Suspense>
+                    {sourceMode && baseCanInlineEdit && canSourceFormat && (
+                      <Suspense
+                        fallback={
+                          <div
+                            className="oa-src-loading"
+                            aria-busy="true"
+                            data-source-loading=""
+                          >
+                            Loading editor…
+                          </div>
+                        }
+                      >
+                        <LazyEditSourcePane
+                          artifactId={artifact.id}
+                          version={effectiveVersion}
+                          format={fmt}
+                          theme={theme}
+                          contentUrl={url}
+                          sandboxAttr={SANDBOX}
+                          getFileUrl={(p) =>
+                            R.versionFile(artifact.id, effectiveVersion, p)
+                          }
+                          files={sourceEdit.files}
+                          activePath={sourceEdit.activePath}
+                          loadedByPath={sourceEdit.loadedByPath}
+                          dirtyPaths={sourceEdit.dirtyPaths}
+                          hasLocalEdits={sourceEdit.hasLocalEdits}
+                          entryText={sourceEdit.entryText}
+                          editedCssFiles={sourceEdit.editedCssFiles}
+                          onSelectPath={sourceEdit.selectPath}
+                          onFileChange={sourceEdit.onFileChange}
+                          onSaveShortcut={() => void sourceEdit.flush()}
+                          onReloadFile={sourceEdit.reloadFile}
+                          onBackToInline={
+                            canDirectInlineFormat
+                              ? () => void exitSourceMode(true)
+                              : undefined
+                          }
+                          flushing={sourceEdit.flushing}
+                        />
+                      </Suspense>
+                    )}
+                    {slides && !gone && (
+                      <SlidesControls
+                        key={`slides-${frame.key}`}
+                        id={artifact.id}
+                        version={version}
+                        loaded={loadedKey === frame.key && !renav}
+                        state={
+                          !renav && slideReport?.frame === el
+                            ? slideReport?.state
+                            : undefined
+                        }
+                        reading={readingSlides}
+                        setReading={setReadingSlides}
+                        send={sendSlideCommand}
+                        onInteract={touch}
+                        presenting={presentingSlides}
+                        onPresent={togglePresentation}
+                        canPresenter={
+                          can.edit && typeof BroadcastChannel !== "undefined"
+                        }
+                        onOpenPresenter={openPresenter}
+                        presenterError={presenterError}
+                      />
+                    )}
+                  </>
                 )}
                 {commentsOn && <PinBeside frame={el} />}
                 <AskSlots
@@ -2370,30 +2795,6 @@ function Viewer({
                   setSize={setAskSlotSize}
                   enabled={authed}
                 />
-                {slides && !gone && (
-                  <SlidesControls
-                    key={`slides-${frame.key}`}
-                    id={artifact.id}
-                    version={version}
-                    loaded={loadedKey === frame.key && !renav}
-                    state={
-                      !renav && slideReport?.frame === el
-                        ? slideReport?.state
-                        : undefined
-                    }
-                    reading={readingSlides}
-                    setReading={setReadingSlides}
-                    send={sendSlideCommand}
-                    onInteract={touch}
-                    presenting={presentingSlides}
-                    onPresent={togglePresentation}
-                    canPresenter={
-                      can.edit && typeof BroadcastChannel !== "undefined"
-                    }
-                    onOpenPresenter={openPresenter}
-                    presenterError={presenterError}
-                  />
-                )}
                 {slides && presentingSlides && slideBlank && (
                   <div
                     className="oa-slide-blank"

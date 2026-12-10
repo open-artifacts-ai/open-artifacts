@@ -113,6 +113,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(calls).toBe(0);
     expect(out).toEqual({
       "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
@@ -638,6 +639,7 @@ describe("GET /api/v1/me flags payload", () => {
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,
