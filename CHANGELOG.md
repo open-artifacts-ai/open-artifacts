@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.416.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.0...v0.416.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **slugs:** route /@handle/slug in the dashboard, stable slugs, PATCH { slug }, handle redirects ([#4296](https://github.com/open-artifacts-ai/open-artifacts/issues/4296) slice 1) ([#4298](https://github.com/open-artifacts-ai/open-artifacts/issues/4298)) ([a0123e4](https://github.com/open-artifacts-ai/open-artifacts/commit/a0123e4f2d1bb86abfe8b7a48ca87bd7d7e072e8))
+
 ## [0.416.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.415.0...v0.416.0) (2026-12-10)
 
 
