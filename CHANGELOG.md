@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.2...v0.411.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** support macOS KERN_PROCARGS2 and Antigravity inside T3 Code ([#2688](https://github.com/open-artifacts-ai/open-artifacts/issues/2688)) ([#4265](https://github.com/open-artifacts-ai/open-artifacts/issues/4265)) ([a6e8f26](https://github.com/open-artifacts-ai/open-artifacts/commit/a6e8f268686eb1b00baf3c72e38a54ec617a4102))
+
 ## [0.411.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.1...v0.411.2) (2026-12-10)
 
 
