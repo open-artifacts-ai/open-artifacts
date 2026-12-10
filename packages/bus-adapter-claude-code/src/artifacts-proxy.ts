@@ -30,6 +30,7 @@ import {
 } from "@oa/bus-ipc";
 import {
   AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
   type AgyConversation,
   agyHello,
   currentAgyConversations,
@@ -66,12 +67,14 @@ import {
   sessionHello,
   statStartTicks,
 } from "./session.ts";
-import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
+import {
+  detectT3CodeThread,
+  hasAntigravityEnv,
+  t3codeHello,
+} from "./t3code.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** Antigravity subagent root conversation id `_meta` key (mirrors server `nativeSessionOf`). */
-const AGY_META_ROOT_CONVERSATION = "antigravity.google/root_conversation_id";
 /** OpenCode session id `_meta` key (mirrors server `nativeSessionOf`). */
 const OPENCODE_META_SESSION = "ai.opencode/sessionID";
 
@@ -830,9 +833,11 @@ export async function resolveArtifactsLinkSession(
         : hasOpencodeMeta
           ? "opencode"
           : env.OA_BUS_ARTIFACTS_PLUGIN ||
-            (discoverFreeHandSession(env, deps.userHome ?? homedir())
-              ? "freehand"
-              : undefined);
+            (hasAntigravityEnv(env)
+              ? "antigravity"
+              : discoverFreeHandSession(env, deps.userHome ?? homedir())
+                ? "freehand"
+                : undefined);
     const hello = t3codeHello({
       threadId: t3.threadId,
       pid,

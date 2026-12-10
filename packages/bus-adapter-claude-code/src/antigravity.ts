@@ -31,7 +31,15 @@ import {
   systemTool,
 } from "@oa/bus-ipc";
 import { procStartOf } from "./session.ts";
-import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
+import {
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
+  detectT3CodeThread,
+  refuseT3AgySubagent,
+  t3codeHello,
+} from "./t3code.ts";
 import { callTool, TOOLS, type ToolResult } from "./tools.ts";
 
 /** The wire's agent_ref rule. */
@@ -764,13 +772,12 @@ export const NOT_UNDER_AGY =
 /** agy started this server, but no conversation of it has joined yet. */
 export const AGY_NOT_JOINED = `oa-bus: this Antigravity session hasn't joined the bus yet. It joins at its first message, through the oa-bus plugin; run \`${BUS_CMD} doctor\` if it doesn't.`;
 
-/** #3593: several conversations of one agy are live and agy named none for this call. */
-export const AGY_UNATTRIBUTED =
-  "oa-bus: this call couldn't be attributed to one conversation: several Antigravity conversations are live and agy sent no conversation id with it. Nothing was done; try again once the others have ended.";
-
-/** Refusal when an Antigravity subagent attempts to speak on the bus. */
-export const AGY_SUBAGENT_REFUSAL =
-  "oa-bus: a subagent is not on the bus; only the main Antigravity conversation can use Open Artifacts bus";
+export {
+  AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
+  AGY_SUBAGENT_REFUSAL,
+  AGY_UNATTRIBUTED,
+};
 
 const refused = (text: string): ToolResult => ({
   content: [{ type: "text", text }],
@@ -789,18 +796,17 @@ export type AntigravityDeps = {
   cwd?: () => string;
 };
 
-/** The `_meta` key agy puts the calling conversation's id under (#3393). */
-export const AGY_META_CONVERSATION = "antigravity.google/conversation_id";
-
-/** The `_meta` key agy puts the root conversation's id under for subagent detection. */
-export const AGY_META_ROOT_CONVERSATION =
-  "antigravity.google/root_conversation_id";
-
 /**
  * The bus tools for agy. Each call finds the agy process above this server,
  * reads the conversation its hook last reported, and says hello for it on a
  * connection of its own, closed after the call. A recorded start time that is
  * not the process's own (a reused pid) is not that process's conversation.
+ *
+ * When running inside T3 Code (`T3CODE_THREAD_ID`), T3 Code isolates the
+ * Antigravity provider config so the global `agy-hello` plugin hook does not
+ * run; bypass `findAgy` + conversation-file lookup, fall back to `process.cwd()`,
+ * keep the `AGY_META_ROOT_CONVERSATION` subagent refusal, and send a `t3code`
+ * hello with `provider: "antigravity"`.
  */
 export function antigravityServer(deps: AntigravityDeps): Server {
   const ppid = deps.ppid ?? process.ppid;
@@ -816,54 +822,48 @@ export function antigravityServer(deps: AntigravityDeps): Server {
     try {
       const env = (deps.env ?? (() => process.env))();
       const t3 = detectT3CodeThread(env);
-      const agy = findAgy(ppid, proc);
-      if (agy === undefined) return refused(NOT_UNDER_AGY);
-      const start = deps.procStart(agy);
       const metaRec =
         req.params._meta &&
         typeof req.params._meta === "object" &&
         !Array.isArray(req.params._meta)
           ? (req.params._meta as Record<string, unknown>)
           : undefined;
-      // #3593: agy names the calling conversation in the call's _meta; that
-      // conversation's own record answers, so a parent and a subagent on one
-      // process each speak as themselves. Without it: the one shown last.
-      const named = metaRec?.[AGY_META_CONVERSATION];
-      // A named conversation of the wrong type or shape is never guessed at.
-      if (named !== undefined && !isAgyConversationId(named))
-        return refused(AGY_UNATTRIBUTED);
-      // Under T3 Code, all calls in the process share one t3code:<threadId>
-      // identity, so refuse Antigravity subagents where root_conversation_id is
-      // present and differs from conversation_id (or where conversation_id is
-      // omitted alongside it). Non-T3 Antigravity keeps its per-conversation
-      // behavior (#3593).
-      if (t3 && metaRec && Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION)) {
-        if (typeof named !== "string") return refused(AGY_UNATTRIBUTED);
-        const root = metaRec[AGY_META_ROOT_CONVERSATION];
-        if (root !== undefined && root !== named)
-          return refused(AGY_SUBAGENT_REFUSAL);
+      let hello: Hello | undefined;
+      if (t3) {
+        const subagentRefusal = refuseT3AgySubagent(metaRec);
+        if (subagentRefusal !== undefined) return refused(subagentRefusal);
+        hello = t3codeHello({
+          threadId: t3.threadId,
+          pid: (deps.pid ?? (() => process.pid))(),
+          cwd: (deps.cwd ?? (() => process.cwd()))(),
+          provider: "antigravity",
+        });
+      } else {
+        const agy = findAgy(ppid, proc);
+        if (agy === undefined) return refused(NOT_UNDER_AGY);
+        const start = deps.procStart(agy);
+        // #3593: agy names the calling conversation in the call's _meta; that
+        // conversation's own record answers, so a parent and a subagent on one
+        // process each speak as themselves. Without it: the one shown last.
+        const named = metaRec?.[AGY_META_CONVERSATION];
+        // A named conversation of the wrong type or shape is never guessed at.
+        if (named !== undefined && !isAgyConversationId(named))
+          return refused(AGY_UNATTRIBUTED);
+        // Named: that conversation's own record. Not named: the one current
+        // record there is; none is not joined, several can't be told apart
+        // (the shown-last one may be a subagent's), so fail closed.
+        let conv: AgyConversation | undefined;
+        if (typeof named === "string")
+          conv = readAgyConversation(deps.busHome(), agy, named);
+        else if (start !== null) {
+          const live = currentAgyConversations(deps.busHome(), agy, start);
+          if (live.length > 1) return refused(AGY_UNATTRIBUTED);
+          conv = live[0];
+        }
+        if (!conv || start === null || conv.procStart !== start)
+          return refused(AGY_NOT_JOINED);
+        hello = agyHello(conv);
       }
-      // Named: that conversation's own record. Not named: the one current
-      // record there is; none is not joined, several can't be told apart
-      // (the shown-last one may be a subagent's), so fail closed.
-      let conv: AgyConversation | undefined;
-      if (typeof named === "string")
-        conv = readAgyConversation(deps.busHome(), agy, named);
-      else if (start !== null) {
-        const live = currentAgyConversations(deps.busHome(), agy, start);
-        if (live.length > 1) return refused(AGY_UNATTRIBUTED);
-        conv = live[0];
-      }
-      if (!conv || start === null || conv.procStart !== start)
-        return refused(AGY_NOT_JOINED);
-      const hello = t3
-        ? t3codeHello({
-            threadId: t3.threadId,
-            pid: (deps.pid ?? (() => process.pid))(),
-            cwd: conv.cwd,
-            provider: "antigravity",
-          })
-        : agyHello(conv);
       if (!hello) return refused(AGY_NOT_JOINED);
       let client: DaemonClient;
       try {

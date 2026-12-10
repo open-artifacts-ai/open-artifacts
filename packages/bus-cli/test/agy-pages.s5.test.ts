@@ -82,8 +82,8 @@ function ownershipProcess(...args: string[]) {
 }
 
 const put = (path: string, text: string) => {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, text);
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(path, text, { mode: 0o600 });
 };
 const read = (path: string) => readFileSync(path, "utf8");
 const entry = (text: string, name = "open-artifacts") =>

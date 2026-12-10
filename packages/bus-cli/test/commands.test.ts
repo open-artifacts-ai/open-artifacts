@@ -37,7 +37,7 @@ import {
 } from "./fake.ts";
 
 function approve(ctx: Fake, mode = 0o600) {
-  mkdirSync(ctx.home, { recursive: true });
+  mkdirSync(ctx.home, { recursive: true, mode: 0o700 });
   const file = join(ctx.home, "machine.json");
   writeFileSync(
     file,

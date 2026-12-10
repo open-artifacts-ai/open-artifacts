@@ -42,13 +42,16 @@ import {
   checkAdapters,
   codexProxyProblem,
   type Harness,
+  hasStandaloneAgy,
+  inspectT3AgyConfigs,
   machineProxyStatus,
   opencodeProxyProblem,
   opencodeV1Configured,
   opencodeV2Configured,
   skippedProxyEntries,
+  t3AgyEntryIo,
 } from "../steps/adapters.ts";
-import { agyPagesState } from "../steps/agy-proof.ts";
+import { agyPagesState, verifyAgyMovedRecord } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import { checkCheckoutDrift } from "../steps/checkout-drift.ts";
@@ -445,28 +448,68 @@ export async function doctor(ctx: Ctx): Promise<number> {
         busHome: ctx.home,
         env: ctx.env,
       });
-      const plugin = agyPluginProblem(ctx.userHome);
+      const standaloneAgy = hasStandaloneAgy({
+        home: ctx.userHome,
+        which: ctx.which,
+      });
+      const t3Agy = inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.(),
+        which: ctx.which,
+      });
+      const plugin = standaloneAgy ? agyPluginProblem(ctx.userHome) : undefined;
       if (bad?.problem === "malformed")
         fail(c.agyMalformed(tilde(ctx, bad.file)));
       else if (plugin?.problem === "foreign")
         fail(c.agyPluginForeign(tilde(ctx, plugin.dir)));
       else if (wiring[h] === "configured") pass(c.wired(h));
       else fail(c.notWired(h));
+      for (const pr of t3Agy.problems) {
+        if (pr.problem === "missing-config")
+          fail([
+            `T3 Code Antigravity provider is missing ${tilde(ctx, pr.file)}. Open Antigravity in T3 Code, then run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "untrusted")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is untrusted (${pr.reason}). Fix its ownership/permissions (chmod 700 on directories, 600 on files) and remove symlinks, then run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "malformed" && bad?.file !== pr.file)
+          fail(c.agyMalformed(tilde(ctx, pr.file)));
+        else if (pr.problem === "disabled")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} has oa_bus disabled (disabled: true). Re-enable it to restore bus tools.`,
+          ]);
+        else if (pr.problem === "missing-oa-bus")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing oa_bus. Run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "missing-proxy")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing the machine MCP proxy entry for ${pr.origin}. Run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "missing-executable")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} entry ${safeText(pr.name)} runs ${tilde(ctx, pr.missing)}, which is missing. Run ${ctx.busCmd} install.`,
+          ]);
+      }
       if (bad?.problem === "disabled" && wiring[h] === "configured")
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
-      if (wired && bad?.problem !== "malformed")
+      const agyDeps = {
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.() ?? [],
+        ...(hub !== undefined ? { hub } : {}),
+      };
+      const agyInspectTargets = targets.length ? targets : agyTargets(agyDeps);
+      if (standaloneAgy && wired && bad?.problem !== "malformed")
         try {
-          const deps = {
-            home: ctx.userHome,
-            busHome: ctx.home,
-            env: ctx.env,
-            busBin: ctx.service.argv?.() ?? [],
-            ...(hub !== undefined ? { hub } : {}),
-          };
-          for (const target of targets.length ? targets : agyTargets(deps)) {
-            const io = agyEntryIo({ ...deps, hub: target.origin });
+          for (const target of agyInspectTargets) {
+            const io = agyEntryIo({ ...agyDeps, hub: target.origin });
             const lines = agyPagesState(io, [target]);
             if (io.machine && !lines.length)
               warn([
@@ -489,11 +532,42 @@ export async function doctor(ctx: Ctx): Promise<number> {
                 );
               else warn(c.agyPagesLeft(l.note));
           }
-        } catch {}
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          fail([
+            `Antigravity: could not inspect Open Artifacts entries (${safeText(msg.replaceAll(ctx.userHome, "~"), 240)}).`,
+          ]);
+        }
+      const malformedT3Agy = new Set(
+        t3Agy.problems
+          .filter((pr) => pr.problem === "malformed")
+          .map((pr) => pr.file),
+      );
+      for (const file of t3Agy.configs) {
+        try {
+          if (malformedT3Agy.has(file)) {
+            verifyAgyMovedRecord(t3AgyEntryIo(agyDeps, file));
+          } else if (agyInspectTargets.length === 0) {
+            agyPagesState(t3AgyEntryIo(agyDeps, file), []);
+          } else {
+            for (const target of agyInspectTargets) {
+              agyPagesState(
+                t3AgyEntryIo({ ...agyDeps, hub: target.origin }, file),
+                [target],
+              );
+            }
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          fail([
+            `T3 Code Antigravity: could not inspect Open Artifacts entries for ${tilde(ctx, file)} (${safeText(msg.replaceAll(ctx.userHome, "~"), 240)}).`,
+          ]);
+        }
+      }
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
       // agy S3: the always-allow rule for exactly the watcher's line.
-      if (wiring[h] === "configured") {
+      if (standaloneAgy && wiring[h] === "configured") {
         const bin = ctx.service.argv?.();
         // agy S2b: the watcher's line pins the home, default too, like the hook.
         const rule = agyRuleState(
@@ -557,8 +631,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
         which: ctx.which,
         fetch: ctx.fetch,
       });
+      const t3Agy = inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.(),
+        which: ctx.which,
+      });
       if (t3.token.state === "ok") {
-        if (t3.mcpAuth?.state !== "unauthorized") {
+        if (t3Agy.problems.length > 0) {
+          fail(c.notWired(h));
+        } else if (t3.mcpAuth?.state !== "unauthorized") {
           pass(c.wired(h));
         }
       } else if (t3.token.state === "open") {

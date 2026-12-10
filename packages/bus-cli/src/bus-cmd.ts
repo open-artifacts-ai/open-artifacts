@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "./context.ts";
 import { copy } from "./copy.ts";
-import { checkAdapters } from "./steps/adapters.ts";
+import { checkAdapters, isAntigravityWired } from "./steps/adapters.ts";
 import { shimState } from "./steps/path-shim.ts";
 import { isDefaultHome } from "./steps/service.ts";
 
@@ -68,15 +68,24 @@ export function installedForm(
 export function wiredTo(ctx: Ctx): boolean {
   if (isDefaultHome(ctx.home, ctx.userHome)) return true;
   try {
-    return Object.values(
-      checkAdapters({
-        home: ctx.userHome,
-        busHome: ctx.home,
-        env: ctx.env,
-        which: ctx.which,
-        codexApp: ctx.codexApp,
-      }),
-    ).includes("configured");
+    if (
+      Object.values(
+        checkAdapters({
+          home: ctx.userHome,
+          busHome: ctx.home,
+          env: ctx.env,
+          which: ctx.which,
+          codexApp: ctx.codexApp,
+        }),
+      ).includes("configured")
+    ) {
+      return true;
+    }
+    return isAntigravityWired({
+      home: ctx.userHome,
+      busHome: ctx.home,
+      env: ctx.env,
+    });
   } catch {
     return false;
   }

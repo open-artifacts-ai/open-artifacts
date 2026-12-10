@@ -6,6 +6,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { endianness } from "node:os";
 import {
   basename,
   dirname,
@@ -206,6 +207,33 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
 const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
 const T3_PS_TIMEOUT_MS = 1500;
 const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
+const DARWIN_CTL_KERN = 1;
+const DARWIN_KERN_PROCARGS2 = 49;
+const DARWIN_PROCARGS2_MAX_ARGC = 65_536;
+const DARWIN_PROCARGS2_MAX_BYTES = 2 * 1024 * 1024;
+
+const DARWIN_PROCARGS2_JXA = [
+  'ObjC["import"]("Foundation");',
+  'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "unsigned long *", "void *", "unsigned long"]]);',
+  "function run(argv) {",
+  '  if (!argv || argv.length < 1) return "";',
+  "  var mib = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);",
+  '  if (!mib || mib.length !== 12) return "";',
+  '  var size = Ref("unsigned long");',
+  "  size[0] = 0;",
+  '  if ($.sysctl(mib.bytes, 3, null, size, null, 0) !== 0) return "";',
+  "  var needed = Number(size[0]);",
+  `  var cap = ${DARWIN_PROCARGS2_MAX_BYTES};`,
+  '  if (!needed || needed <= 0 || needed > cap) return "";',
+  "  var buf = $.NSMutableData.dataWithLength(needed);",
+  '  if (!buf) return "";',
+  "  size[0] = needed;",
+  '  if ($.sysctl(mib.bytes, 3, buf.mutableBytes, size, null, 0) !== 0) return "";',
+  "  var actual = Number(size[0]);",
+  '  if (!actual || actual <= 0 || actual > needed) return "";',
+  "  return ObjC.unwrap(buf.subdataWithRange($.NSMakeRange(0, actual)).base64EncodedStringWithOptions(0));",
+  "}",
+].join("\n");
 
 const DARWIN_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
 
@@ -322,20 +350,123 @@ export function parseDarwinPsEnv(
 }
 
 /**
- * Reads an own-UID process's `T3CODE_THREAD_ID` environment variable on macOS
- * via `ps eww -p <pid> -o args=` (stripped of argv via `ps -ww -p <pid> -o args=`).
+ * Parses a raw macOS `KERN_PROCARGS2` buffer (`sysctl([CTL_KERN=1,
+ * KERN_PROCARGS2=49, pid])`) and extracts ONLY `T3CODE_THREAD_ID`.
+ *
+ * Exact XNU layout:
+ *   - 4-byte signed native-endian `argc` (`0 <= argc <= 65536`)
+ *   - NUL-terminated `exec_path` starting at offset 4 (`buf[execEnd] === 0`)
+ *   - NUL padding up to the pointer-size alignment boundary relative to offset 4:
+ *     `alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize`
+ *   - exactly `argc` NUL-terminated `argv` strings starting at `alignedStart`
+ *     (each may be empty; never skip NUL bytes past `alignedStart`)
+ *   - immediately after `argv[argc - 1]`'s NUL terminator, NUL-terminated
+ *     `KEY=VALUE` `envp` strings. Because XNU `KERN_PROCARGS2` has no `envc`
+ *     count, when `argv+envp` ends on an exact pointer-size boundary, XNU
+ *     trailing `apple[]` startup strings (`ptr_munge=`, `pfz=`, `th_port=`,
+ *     `security_config=`, etc.) can follow immediately with zero NUL gap.
+ *
+ * Restricting extraction to `T3CODE_THREAD_ID` (matching `parseDarwinPsEnv`)
+ * guarantees Apple startup keys never leak into the returned map even on an
+ * exact 8-byte aligned boundary with zero NUL gap. Returns `{}` if absent,
+ * `{ T3CODE_THREAD_ID: value }` if exactly one valid `T3CODE_THREAD_ID`
+ * appears before the first NUL separator, or `null` if the buffer is too
+ * short, `argc` is invalid, padding bytes in `[execEnd, alignedStart)` are
+ * non-zero, `exec_path`/`argv`/`envp` is truncated without a NUL terminator,
+ * any entry before the terminating NUL lacks `=` or has an empty key, or
+ * duplicate `T3CODE_THREAD_ID` keys appear.
+ */
+export function parseDarwinProcargs2(
+  buf: Buffer,
+  endian: "LE" | "BE" = endianness(),
+  ptrSize = 8,
+): Record<string, string> | null {
+  if (buf.length < 8) return null;
+  if (!Number.isSafeInteger(ptrSize) || ptrSize <= 0) return null;
+  const argc = endian === "BE" ? buf.readInt32BE(0) : buf.readInt32LE(0);
+  if (argc < 0 || argc > DARWIN_PROCARGS2_MAX_ARGC) return null;
+
+  // 1. NUL-terminated exec_path starting at offset 4.
+  const execEnd = buf.indexOf(0, 4);
+  if (execEnd === -1) return null;
+
+  // 2. XNU pads exec_path + its NUL terminator with 0x00 bytes ONLY up to the
+  // pointer alignment boundary relative to offset 4. Never skip NULs past
+  // alignedStart because an empty argv[0] begins right at alignedStart.
+  const alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize;
+  if (alignedStart > buf.length) return null;
+  for (let i = execEnd; i < alignedStart; i += 1) {
+    if (buf[i] !== 0) return null;
+  }
+  let offset = alignedStart;
+
+  // 3. Walk exactly argc NUL-terminated argv strings (each may be empty).
+  for (let i = 0; i < argc; i += 1) {
+    if (offset >= buf.length) return null;
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    offset = end + 1;
+  }
+
+  // 4. Immediately after argv[argc - 1]'s NUL terminator, walk envp entries
+  // until the first 0x00 separator (or end of buffer), extracting ONLY
+  // T3CODE_THREAD_ID so trailing XNU apple[] keys (e.g. pfz=, ptr_munge=) on
+  // an exact 8-byte aligned boundary with zero NUL gap never leak into env.
+  const env: Record<string, string> = {};
+  let seenT3ThreadId = false;
+  while (offset < buf.length) {
+    if (buf[offset] === 0) break;
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    const entry = buf.subarray(offset, end).toString("utf8");
+    offset = end + 1;
+    const eq = entry.indexOf("=");
+    if (eq <= 0) return null;
+    const key = entry.slice(0, eq);
+    if (key === "T3CODE_THREAD_ID") {
+      if (seenT3ThreadId) return null;
+      seenT3ThreadId = true;
+      env.T3CODE_THREAD_ID = entry.slice(eq + 1);
+    }
+  }
+  return env;
+}
+
+/**
+ * Reads an own-UID process's exact NUL-delimited `T3CODE_THREAD_ID` env entry
+ * on macOS via `sysctl([CTL_KERN=1, KERN_PROCARGS2=49, pid])` using stock macOS
+ * `/usr/bin/osascript -l JavaScript`. Passes the 12-byte native-endian Int32
+ * MIB base64-encoded as `argv[0]` (never interpolating `pid` into the script).
  * Returns `null` on any failure so callers fail closed.
  */
 export function darwinProcEnv(
   pid: number,
-  runPs?: (args: string[]) => string | null,
+  runOsascript?: (args: string[]) => string | null,
 ): Record<string, string> | null {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const execPs =
-    runPs ??
-    ((args: string[]): string | null => {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null;
+  const mib = Buffer.alloc(12);
+  if (endianness() === "BE") {
+    mib.writeInt32BE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32BE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32BE(pid, 8);
+  } else {
+    mib.writeInt32LE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32LE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32LE(pid, 8);
+  }
+  const args = [
+    "-l",
+    "JavaScript",
+    "-e",
+    DARWIN_PROCARGS2_JXA,
+    "--",
+    mib.toString("base64"),
+  ];
+  const execOsascript =
+    runOsascript ??
+    ((argv: string[]): string | null => {
       try {
-        return execFileSync(systemTool("ps"), args, {
+        return execFileSync(systemTool("osascript"), argv, {
           encoding: "utf8",
           timeout: T3_PS_TIMEOUT_MS,
           maxBuffer: T3_PS_MAX_BUFFER,
@@ -345,11 +476,15 @@ export function darwinProcEnv(
         return null;
       }
     });
-  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "args="]);
-  if (withoutEnv === null) return null;
-  const withEnv = execPs(["eww", "-p", String(pid), "-o", "args="]);
-  if (withEnv === null) return null;
-  return parseDarwinPsEnv(withEnv, withoutEnv);
+  const raw = execOsascript(args);
+  if (raw === null) return null;
+  const b64 = raw.trim();
+  if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    return null;
+  }
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length < 8 || buf.length > DARWIN_PROCARGS2_MAX_BYTES) return null;
+  return parseDarwinProcargs2(buf);
 }
 
 function defaultT3CodeProcEnv(

@@ -154,6 +154,54 @@ export function t3codeHello(input: {
   return parsed.success ? parsed.data : undefined;
 }
 
+/** The `_meta` key agy puts the calling conversation's id under (#3393). */
+export const AGY_META_CONVERSATION = "antigravity.google/conversation_id";
+
+/** The `_meta` key agy puts the root conversation's id under for subagent detection. */
+export const AGY_META_ROOT_CONVERSATION =
+  "antigravity.google/root_conversation_id";
+
+/** #3593: several conversations of one agy are live and agy named none for this call. */
+export const AGY_UNATTRIBUTED =
+  "oa-bus: this call couldn't be attributed to one conversation: several Antigravity conversations are live and agy sent no conversation id with it. Nothing was done; try again once the others have ended.";
+
+/** Refusal when an Antigravity subagent attempts to speak on the bus. */
+export const AGY_SUBAGENT_REFUSAL =
+  "oa-bus: a subagent is not on the bus; only the main Antigravity conversation can use Open Artifacts bus";
+
+/** True when Antigravity runtime environment markers are present. */
+export function hasAntigravityEnv(
+  env: Record<string, string | undefined>,
+): boolean {
+  const agent = env.ANTIGRAVITY_AGENT?.trim();
+  const conv = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+  return Boolean((agent && agent !== "0") || conv);
+}
+
+/**
+ * Checks Antigravity `_meta` keys on a T3 Code tool call and returns a refusal
+ * reason if `conversation_id` is malformed or `root_conversation_id` marks a
+ * subagent (or omits `conversation_id`). Returns `undefined` when allowed.
+ */
+export function refuseT3AgySubagent(
+  metaRec: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!metaRec) return undefined;
+  const named = metaRec[AGY_META_CONVERSATION];
+  if (
+    named !== undefined &&
+    (typeof named !== "string" || !AgentRefSchema.safeParse(named).success)
+  ) {
+    return AGY_UNATTRIBUTED;
+  }
+  if (Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION)) {
+    if (typeof named !== "string") return AGY_UNATTRIBUTED;
+    const root = metaRec[AGY_META_ROOT_CONVERSATION];
+    if (root !== undefined && root !== named) return AGY_SUBAGENT_REFUSAL;
+  }
+  return undefined;
+}
+
 const errorResult = (text: string): ToolResult => ({
   isError: true,
   content: [{ type: "text", text }],
@@ -187,10 +235,29 @@ export function t3codeServer(deps: T3CodeServerDeps): Server {
       );
     }
 
+    const metaRec =
+      req.params._meta &&
+      typeof req.params._meta === "object" &&
+      !Array.isArray(req.params._meta)
+        ? (req.params._meta as Record<string, unknown>)
+        : undefined;
+    const agyRefusal = refuseT3AgySubagent(metaRec);
+    if (agyRefusal !== undefined) {
+      return errorResult(agyRefusal);
+    }
+
+    const hasAgyMeta =
+      metaRec !== undefined &&
+      (Object.hasOwn(metaRec, AGY_META_CONVERSATION) ||
+        Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION));
+    const provider =
+      hasAntigravityEnv(env) || hasAgyMeta ? "antigravity" : undefined;
+
     const hello = t3codeHello({
       threadId: detected.threadId,
       pid: (deps.pid ?? (() => process.pid))(),
       cwd: (deps.cwd ?? (() => process.cwd()))(),
+      ...(provider ? { provider } : {}),
     });
     if (!hello) {
       return errorResult(
