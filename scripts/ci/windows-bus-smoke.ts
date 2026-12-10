@@ -141,7 +141,7 @@ try {
       hub: hubUrl,
       machine_id: "m_win_smoke_01",
       label: "win-ci-smoke",
-      machine_token: `oa_machine_${"a".repeat(64)}`,
+      machine_token: `oa_machine_${"a".repeat(32)}`,
     }),
   );
 
