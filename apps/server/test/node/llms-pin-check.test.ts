@@ -294,6 +294,37 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     expect(both).not.toContain("npx");
   });
 
+  const ANSI_CONTROL_RE =
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI/CSI/OSC terminal control sequences
+    /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g;
+
+  /** Strips ANSI/CSI/OSC control sequences and interactive prompt/continuation echo lines that `pwsh -File -` prints. */
+  const stripPsPromptEcho = (stdout: string) =>
+    stdout
+      .replace(ANSI_CONTROL_RE, "")
+      .split(/\r?\n/)
+      .filter((l) => !/^PS [^>]*>/.test(l) && !/^>>/.test(l))
+      .join("\n");
+
+  it("stripPsPromptEcho strips ANSI/CSI/OSC control sequences and prompt echo lines", () => {
+    const raw = [
+      "\x1b[?1h\x1b=\x1b]0;pwsh\x07\x1b[32;1mPS /home/runner/work>\x1b[0m & {",
+      '\x1b[0m>>   \'const ok = true; console.log(ok?"OK":"MISMATCH")\' | node',
+      "\x1b]9;9;/home/runner/work\x1b\\\x1b[0mOK\x1b[0m",
+      "\x1b[31;1mMISMATCH\x1b[0m",
+      "\x1b[36mINSTALLER RAN install --instance https://artifacts.example.com\x1b[0m",
+      "\x1b[32;1mPS /home/runner/work>\x1b[0m ",
+    ].join("\r\n");
+    const stripped = stripPsPromptEcho(raw);
+    expect(stripped).toMatch(/^OK$/m);
+    expect(stripped).toMatch(/^MISMATCH$/m);
+    expect(stripped).toContain(
+      "INSTALLER RAN install --instance https://artifacts.example.com",
+    );
+    expect(stripped).not.toContain("PS /home/runner");
+    expect(stripped).not.toContain(">>");
+  });
+
   const psExe = (() => {
     const candidates =
       process.platform === "win32"
@@ -390,13 +421,6 @@ exit 0
         return bin;
       }
 
-      /** Strips interactive prompt/continuation echo lines that `pwsh -File -` prints. */
-      const stripPsPromptEcho = (stdout: string) =>
-        stdout
-          .split(/\r?\n/)
-          .filter((l) => !/^PS [^>]*>/.test(l) && !/^>>/.test(l))
-          .join("\n");
-
       const pathDelim = process.platform === "win32" ? ";" : ":";
       const runPs = (
         mode: "file" | "stdin",
@@ -408,6 +432,8 @@ exit 0
           ...process.env,
           ...env,
           ...(process.platform !== "win32" ? { TMPDIR: scratchTmp } : {}),
+          NO_COLOR: "1",
+          TERM: "dumb",
           POWERSHELL_UPDATECHECK: "Off",
           POWERSHELL_TELEMETRY_OPTOUT: "1",
           PATH: `${bin}${pathDelim}${process.env.PATH ?? ""}`,

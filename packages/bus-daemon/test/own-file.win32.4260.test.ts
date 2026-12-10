@@ -22,7 +22,6 @@ import { addProblem, listInstances } from "../src/instances.ts";
 import { readApprovals } from "../src/namespaces.ts";
 import {
   createWinAclChecker,
-  parseIcaclsOutput,
   parseWhoamiUserSid,
   parseWinSddlAcl,
   readOwnFile,
@@ -171,16 +170,22 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       });
     }
 
-    // Plain icacls output without owner must also refuse S-1-3-4 (Owner Rights)
+    // Plain ownerless icacls display text with S-1-3-4 (Owner Rights) fails closed
+    const icaclsOwChecker = createWinAclChecker(
+      (p) =>
+        p === file
+          ? `${file} *S-1-3-4:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files`
+          : safeSddl(p),
+      getCurrentSid,
+    );
     expect(
-      parseIcaclsOutput(
-        `${file} *S-1-3-4:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files`,
-        file,
-        CURRENT_USER_SID,
-      ),
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: icaclsOwChecker,
+      }),
     ).toEqual({
-      ok: false,
-      why: "is writable by *S-1-3-4",
+      state: "unsafe",
+      why: "cannot verify Windows ACL",
     });
 
     // Untrusted owner on file fails closed through readOwnFile
@@ -326,17 +331,32 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     ).toEqual({ state: "unsafe", why: "cannot verify file identity" });
   });
 
-  it("win32 icacls strict SID allowlist fails closed on localized Everyone/Users (Todos, Usuarios) and raw SIDs", () => {
+  it("win32 fails closed on ownerless plain icacls display text and only passes valid SDDL with verified O:<ownerSid>", () => {
     const dir = mkTmp();
     const file = join(dir, "global.json");
     writeFileSync(file, '{"dirs":["/safe"]}');
 
-    // Clean SID-only icacls output with SYSTEM + Administrators + current user SID passes
+    // Even clean SID-only ownerless icacls display text MUST fail closed (no verified O:<ownerSid>)
     const cleanSidIcacls = `${file} *S-1-5-18:(I)(F)\r\n  *S-1-5-32-544:(I)(F)\r\n  *${CURRENT_USER_SID}:(I)(F)\r\nSuccessfully processed 1 files; Failed processing 0 files`;
-    expect(parseIcaclsOutput(cleanSidIcacls, file, CURRENT_USER_SID)).toEqual({
-      ok: true,
+    expect(parseWinSddlAcl(cleanSidIcacls, CURRENT_USER_SID)).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+    const cleanIcaclsChecker = createWinAclChecker(
+      (p) => (p === file ? cleanSidIcacls : safeSddl(p)),
+      getCurrentSid,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: cleanIcaclsChecker,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "cannot verify Windows ACL",
     });
 
+    // Ownerless icacls display text with localized Everyone/Users (Todos, Usuarios) or other SIDs also fails closed
     const badAces = [
       "Todos:(M)",
       "Todos:(F)",
@@ -362,14 +382,37 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
             : safeSddl(p),
         getCurrentSid,
       );
-      const res = readOwnFile(file, undefined, {
-        platform: "win32",
-        checkWinAcl: checker,
+      expect(
+        readOwnFile(file, undefined, {
+          platform: "win32",
+          checkWinAcl: checker,
+        }),
+        ace,
+      ).toEqual({
+        state: "unsafe",
+        why: "cannot verify Windows ACL",
       });
-      expect(res.state, ace).toBe("unsafe");
-      if (res.state === "unsafe") {
-        expect(res.why, ace).toContain("writable by");
-      }
+    }
+
+    // Valid SDDL with verified allowlisted O:<ownerSid> and safe DACL passes
+    for (const owner of [
+      CURRENT_USER_SID,
+      "SY",
+      "S-1-5-18",
+      "BA",
+      "S-1-5-32-544",
+    ]) {
+      const validSddlChecker = createWinAclChecker(
+        (p) => safeSddl(p, owner),
+        getCurrentSid,
+      );
+      expect(
+        readOwnFile(file, undefined, {
+          platform: "win32",
+          checkWinAcl: validSddlChecker,
+        }),
+        owner,
+      ).toEqual({ state: "ok", text: '{"dirs":["/safe"]}' });
     }
   });
 
@@ -456,14 +499,11 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     expect(parseWhoamiUserSid("garbage")).toBeUndefined();
 
     expect(
-      parseIcaclsOutput(
+      parseWinSddlAcl(
         `${p} *${CURRENT_USER_SID}:(F)\r\n  Todos:(I)(RX)\r\n  Todos:(DENY)(W)\r\n`,
-        p,
         CURRENT_USER_SID,
       ),
-    ).toEqual({ ok: true });
-
-    expect(parseIcaclsOutput("", p, CURRENT_USER_SID)).toEqual({
+    ).toEqual({
       ok: false,
       why: "cannot verify Windows ACL",
     });

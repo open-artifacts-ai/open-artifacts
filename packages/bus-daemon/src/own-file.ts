@@ -31,15 +31,13 @@ const WIN_SID_RE = /^S-1-\d+(?:-\d+)+$/i;
  *
  * Owner Rights (`OW` / `S-1-3-4`) is ONLY allowed in an SDDL DACL AFTER the
  * SDDL Owner (`O:<ownerSid>`) has been verified against this exact owner
- * allowlist (`WIN_ALLOWED_SDDL_OWNERS ∪ {currentUserSid}`). Plain `icacls`
- * output omits the object owner, so `S-1-3-4` is never trusted there.
+ * allowlist (`WIN_ALLOWED_SDDL_OWNERS ∪ {currentUserSid}`). Ownerless plain
+ * `icacls` display text is never accepted and always fails closed.
  *
  * Never denylist English principal names (on localized Windows, Everyone is
  * `Todos` / `Jeder`, Users is `Usuarios` / `Benutzer`, etc.): any trustee
  * outside this explicit SID/SDDL allowlist fails closed.
  */
-const WIN_ALLOWED_WELL_KNOWN_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
-
 const WIN_ALLOWED_SDDL_OWNERS = new Set([
   "SY",
   "S-1-5-18",
@@ -73,24 +71,6 @@ const SDDL_READ_ONLY_RIGHTS = new Set(["FR", "FX", "GR", "GX", "RC"]);
 
 /** Explicit SDDL deny ACE types (do not grant write access). */
 const SDDL_DENY_ACE_TYPES = new Set(["D", "OD", "XD"]);
-
-/** Inheritance-only flags in `icacls.exe` output (not access rights). */
-const ICACLS_INHERIT_FLAGS = new Set(["I", "OI", "CI", "IO", "NP"]);
-
-/** `icacls.exe` right tokens that are strictly read/execute/no-access only. */
-const ICACLS_READ_ONLY_RIGHTS = new Set([
-  "R",
-  "RX",
-  "GR",
-  "GE",
-  "RD",
-  "REA",
-  "X",
-  "RA",
-  "RC",
-  "S",
-  "N",
-]);
 
 function normalizeSid(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -248,73 +228,6 @@ export function parseWinSddlAcl(
   return { ok: true };
 }
 
-/**
- * Parses `icacls.exe <targetPath>` output using a strict language-independent
- * SID allowlist: ONLY `S-1-5-18` (SYSTEM), `S-1-5-32-544` (Administrators),
- * and `currentUserSid` (when provided) may hold any non-read-only allow ACE.
- * `S-1-3-4` (Owner Rights) is NOT trusted here because plain `icacls` output
- * does not report the object owner. Localized principal names (such as `Todos`,
- * `Usuarios`, `Everyone`, `BUILTIN\Users`) or unknown principals holding write
- * rights always fail closed.
- */
-export function parseIcaclsOutput(
-  output: string,
-  targetPath: string,
-  currentUserSid?: string,
-): WinAclResult {
-  const allowed = new Set(WIN_ALLOWED_WELL_KNOWN_SIDS);
-  const userSid = normalizeSid(currentUserSid);
-  if (userSid) allowed.add(userSid);
-
-  let parsedAces = 0;
-  const targetLower = targetPath.toLowerCase();
-  for (const rawLine of output.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    if (!line) continue;
-    // The first ACE line starts with the target path followed by whitespace.
-    if (
-      targetLower.length > 0 &&
-      line.toLowerCase().startsWith(targetLower) &&
-      line.length > targetLower.length &&
-      /\s/.test(line[targetLower.length] as string)
-    ) {
-      line = line.slice(targetLower.length).trim();
-    }
-    // Match `<trustee>:(perm1)(perm2)...` (skips the trailing summary line).
-    const m = /^(.+?):((?:\([^)]+\))+)$/.exec(line);
-    if (!m) continue;
-    parsedAces++;
-    const rawTrustee = (m[1] as string).trim();
-    const normalizedTrustee = rawTrustee.replace(/^\*/, "").toUpperCase();
-
-    const groups = [...(m[2] as string).matchAll(/\(([^)]+)\)/g)].map((g) =>
-      (g[1] as string).trim(),
-    );
-    // An explicit DENY ACE does not grant write access.
-    if (groups.some((g) => g.toUpperCase() === "DENY")) continue;
-
-    let grantsWrite = false;
-    for (const group of groups) {
-      for (const token of group.split(",")) {
-        const right = token.trim().toUpperCase();
-        if (!right || ICACLS_INHERIT_FLAGS.has(right)) continue;
-        if (!ICACLS_READ_ONLY_RIGHTS.has(right)) {
-          grantsWrite = true;
-          break;
-        }
-      }
-      if (grantsWrite) break;
-    }
-    if (!grantsWrite) continue;
-
-    if (!allowed.has(normalizedTrustee)) {
-      return { ok: false, why: `is writable by ${rawTrustee}` };
-    }
-  }
-  if (parsedAces === 0) return { ok: false, why: "cannot verify Windows ACL" };
-  return { ok: true };
-}
-
 function winSystemExe(name: string): string {
   const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
   return sysRoot ? join(sysRoot, "System32", name) : name;
@@ -392,10 +305,7 @@ export function createWinAclChecker(
     } catch {
       return { ok: false, why: "cannot verify Windows ACL" };
     }
-    if (/(?:^|\r?\n)\s*(?:O:|G:|D:(?![\\/]))/m.test(output)) {
-      return parseWinSddlAcl(output, userSid as string);
-    }
-    return parseIcaclsOutput(output, targetPath, userSid);
+    return parseWinSddlAcl(output, userSid as string);
   };
 }
 
