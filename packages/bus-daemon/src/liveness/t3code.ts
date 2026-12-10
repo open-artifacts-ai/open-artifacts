@@ -2050,6 +2050,7 @@ export async function callT3CodeMcpTool(opts: {
     const sessionKey = mcpSessionKey(fetchOrigin, opts.token);
 
     let session = store.sessions.get(sessionKey);
+    const usedCachedSession = session !== undefined;
     if (!session) {
       const init = await raceWithSignal(
         startSharedMcpInit({
@@ -2108,7 +2109,7 @@ export async function callT3CodeMcpTool(opts: {
       await discardResponseBody(res);
       shouldRefresh = true;
     } else if (res.status === 400) {
-      if (session.sessionId === undefined) {
+      if (usedCachedSession && session.sessionId === undefined) {
         await discardResponseBody(res);
         shouldRefresh = true;
       } else {

@@ -3752,4 +3752,50 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     expect(r3).toMatchObject({ ok: false, kind: "not_found" });
     expect(seenMethods).toEqual(["tools/call"]);
   });
+
+  it("does not reinitialize when a fresh cold stateless handshake gets an unrelated HTTP 400", async () => {
+    const token = "cold-stateless-unrelated-400-tok";
+    const seenMethods: string[] = [];
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "t3code-cold-400" },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(400, { "content-type": "text/plain" });
+      res.end("invalid tool arguments");
+    });
+
+    const r = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(r).toMatchObject({ ok: false, kind: "http_error", status: 400 });
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
 });
