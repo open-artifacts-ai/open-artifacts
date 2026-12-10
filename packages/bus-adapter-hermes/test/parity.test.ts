@@ -359,12 +359,16 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
 
   it("the daemon socket path, short or long home", () => {
     const short = mkdtempSync(join(tmpdir(), "ob-hm-"));
-    same(
-      [short, join(short, "x".repeat(110)), join(short, "a", "b")].map((h) => [
+    same([
+      ...[short, join(short, "x".repeat(110)), join(short, "a", "b")].map(
+        (h): Case => ["daemonSocketPath", [h]],
+      ),
+      ["daemonSocketPath", [short, "win32"]],
+      [
         "daemonSocketPath",
-        [h],
-      ]),
-    );
+        ["C:\\Users\\Alice\\.oa-bus", "win32", "a".repeat(64)],
+      ],
+    ]);
   });
 
   it("the tools: Pi's names, the MCP tools' descriptions and schemas", () => {

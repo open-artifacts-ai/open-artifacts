@@ -41,12 +41,28 @@ import {
   writeRescue,
 } from "./rescue.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
+import {
+  REVOKED_EXIT,
+  renderWindowsRunner,
+  renderWindowsTaskXml,
+  WINDOWS_TASK,
+  type WindowsTaskXmlOpts,
+  windowsRunnerOf,
+  windowsTaskUserId,
+} from "./windows-service.ts";
+
+export {
+  REVOKED_EXIT,
+  renderWindowsRunner,
+  renderWindowsTaskXml,
+  WINDOWS_TASK,
+  type WindowsTaskXmlOpts,
+  windowsRunnerOf,
+  windowsTaskUserId,
+};
 
 export const LAUNCHD_LABEL = "com.open-artifacts.bus";
 export const SYSTEMD_UNIT = "oa-bus.service";
-export const WINDOWS_TASK = "OpenArtifactsBus";
-/** EX_CONFIG: the daemon's exit on revoke. systemd never restarts it. */
-export const REVOKED_EXIT = 78;
 /** An npx cache or a package's own .bin: never for a long-lived service. */
 const transient = (dir: string) =>
   dir
@@ -163,156 +179,6 @@ StandardError=append:${specifiers(u.err)}
 
 [Install]
 WantedBy=default.target
-`;
-}
-
-/** Per-user runner script under `<home>` that Windows Task Scheduler invokes. */
-export const windowsRunnerOf = (home: string): string =>
-  join(home, "service-runner.mjs");
-
-/** Formats the current Windows account for per-user Task Scheduler XML (`DOMAIN\User` or `User`). */
-export function windowsTaskUserId(
-  user: string,
-  env: Env = {},
-): string | undefined {
-  const u = user.trim();
-  if (!u) return undefined;
-  if (u.includes("\\") || u.includes("@")) return oneLine(u);
-  const domain = (env.USERDOMAIN ?? env.COMPUTERNAME ?? "").trim();
-  return oneLine(domain ? `${domain}\\${u}` : u);
-}
-
-/** Quotes a path for Windows Task Scheduler `<Arguments>`. */
-const winArgQuote = (v: string): string =>
-  `"${oneLine(v).replaceAll('"', '\\"')}"`;
-
-/**
- * Self-contained Node ESM runner executed by Windows Task Scheduler.
- * Applies `u.env`, appends stdout/stderr to `u.out` (so `oa-bus logs` works on
- * Windows), hides the console window, and maps `REVOKED_EXIT` (78) to exit 0
- * so Task Scheduler does not restart a revoked machine.
- */
-export function renderWindowsRunner(u: Unit): string {
-  oneLine(u.node);
-  oneLine(u.entry);
-  oneLine(u.out);
-  oneLine(u.err);
-  for (const [k, v] of Object.entries(u.env)) {
-    oneLine(k);
-    oneLine(v);
-  }
-  const cfg = JSON.stringify({
-    node: u.node,
-    entry: u.entry,
-    env: u.env,
-    out: u.out,
-    err: u.err,
-  });
-  return `// Written by oa-bus install: runs the bus daemon under Windows Task Scheduler.
-import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync } from "node:fs";
-import { dirname } from "node:path";
-
-const cfg = ${cfg};
-mkdirSync(dirname(cfg.out), { recursive: true });
-mkdirSync(dirname(cfg.err), { recursive: true });
-const outFd = openSync(cfg.out, "a");
-const errFd = cfg.err === cfg.out ? outFd : openSync(cfg.err, "a");
-const child = spawn(cfg.node, [cfg.entry, "daemon"], {
-  stdio: ["ignore", outFd, errFd],
-  windowsHide: true,
-  env: { ...process.env, ...cfg.env },
-});
-const forward = () => {
-  try {
-    child.kill("SIGTERM");
-  } catch {}
-};
-process.once("SIGINT", forward);
-process.once("SIGTERM", forward);
-child.once("error", () => {
-  try {
-    closeSync(outFd);
-    if (errFd !== outFd) closeSync(errFd);
-  } catch {}
-  process.exit(1);
-});
-child.once("exit", (code) => {
-  try {
-    closeSync(outFd);
-    if (errFd !== outFd) closeSync(errFd);
-  } catch {}
-  if (code === 0 || code === ${REVOKED_EXIT}) process.exit(0);
-  process.exit(code ?? 1);
-});
-`;
-}
-
-export type WindowsTaskXmlOpts = {
-  node: string;
-  runner: string;
-  workDir: string;
-  userId?: string;
-  description?: string;
-};
-
-/**
- * Windows Task Scheduler v1.2 XML definition for a per-user daemon task that
- * starts at user logon (`LogonTrigger`) and restarts on failure
- * (`RestartOnFailure`) with `LeastPrivilege` (no Administrator elevation).
- */
-export function renderWindowsTaskXml(opts: WindowsTaskXmlOpts): string {
-  const userTag = opts.userId
-    ? `\n      <UserId>${xml(opts.userId)}</UserId>`
-    : "";
-  const desc = opts.description ?? "Open Artifacts bus daemon";
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>${xml(desc)}</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>${userTag}
-    </LogonTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">${userTag}
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>true</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>${xml(opts.node)}</Command>
-      <Arguments>${xml(winArgQuote(opts.runner))}</Arguments>
-      <WorkingDirectory>${xml(opts.workDir)}</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
 `;
 }
 

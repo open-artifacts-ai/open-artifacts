@@ -86,6 +86,7 @@ export {
   parseWinNetTcpJson,
   parseWinProcessJson,
   parseWinProcessListJson,
+  parseWinSid,
   splitWindowsCommandLine,
   WIN_PROC_TIMEOUT_MS,
   type WinExecAsyncDeps,
@@ -94,6 +95,7 @@ export {
   type WinTcpPair,
   winAncestorChain,
   winBasename,
+  winCurrentUserSid,
   windowsPowerShellPath,
   winEstablishedTcp,
   winProcessArgs,
@@ -101,5 +103,6 @@ export {
   winProcessInfo,
   winProcessInfoAsync,
   winProcessListAsync,
+  winProcessOwnerSid,
   winProcessSnapshot,
 } from "./win-process.ts";

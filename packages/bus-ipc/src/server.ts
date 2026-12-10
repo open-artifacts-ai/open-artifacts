@@ -177,8 +177,9 @@ export async function serveDaemon(
   opts: ServeOptions,
   io: ServeIo = {},
 ): Promise<ServedDaemon> {
-  const namedPipe =
-    isNamedPipePath(opts.path) || (io.platform ?? process.platform) === "win32";
+  // Only skip filesystem socket setup when the path actually targets a Windows
+  // named pipe (`\\.\pipe\...` or `\\?\pipe\...`), not for arbitrary paths on win32.
+  const namedPipe = isNamedPipePath(opts.path);
   if (namedPipe) {
     // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
     if (await (io.probe ?? probeLiveSocket)(opts.path))
@@ -266,9 +267,21 @@ function handle(sock: Socket, opts: ServeOptions) {
     sock.write(`${JSON.stringify(f)}\n`);
     return true;
   };
+  const CLOSE_FLUSH_TIMEOUT_MS = 500;
+  const closeAfterFlush = () => {
+    answered = true;
+    sock.pause();
+    if (sock.destroyed) return;
+    const timer = setTimeout(() => {
+      if (!sock.destroyed) sock.destroy();
+    }, CLOSE_FLUSH_TIMEOUT_MS);
+    timer.unref();
+    sock.once("close", () => clearTimeout(timer));
+    if (!sock.writableEnded) sock.end();
+  };
   const fail = (id: string, message: string) => {
     send({ type: "error", id, code: "internal", message });
-    sock.destroy();
+    closeAfterFlush();
   };
 
   /** Frames read while an asynchronous hello is pending, handled once it settles. */
@@ -281,7 +294,7 @@ function handle(sock: Socket, opts: ServeOptions) {
     } catch (e) {
       const code = e instanceof FrameTooLarge ? "frame_too_large" : "bad_frame";
       send({ type: "error", id: "0", code, message: String(e) });
-      sock.destroy();
+      closeAfterFlush();
       return;
     }
     if (backlog) backlog.push(...frames);
@@ -304,7 +317,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "status", id, ...r });
-              if (!helloed) sock.end();
+              if (!helloed) closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -332,7 +345,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           bound,
           ...(reason === undefined ? {} : { reason }),
         });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       const habits =
@@ -345,7 +358,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           rules = opts.onHabits(habits.data);
         } catch {}
         send({ type: "habits", id: habits.data.id, rules });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       if (
@@ -370,7 +383,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "bad_frame",
             message: "invalid waiting state",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         let applied = false;
@@ -378,7 +391,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           applied = opts.onSetWaiting(parsedWaiting.data).applied;
         } catch {}
         send({ type: "waiting_set", id: parsedWaiting.data.id, applied });
-        sock.end();
+        closeAfterFlush();
         return;
       }
       if (
@@ -403,7 +416,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "bad_frame",
             message: "invalid restore_state request",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         const { id } = parsedRestore.data;
@@ -412,7 +425,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "restore_state", id, ...r });
-              sock.end();
+              closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -443,7 +456,7 @@ function handle(sock: Socket, opts: ServeOptions) {
               parsedLaunch.error.issues[0]?.message ??
               "invalid register_launch request",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         const { id } = parsedLaunch.data;
@@ -452,7 +465,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "launch_registered", id, ...r });
-              sock.end();
+              closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -483,7 +496,7 @@ function handle(sock: Socket, opts: ServeOptions) {
               parsedCancel.error.issues[0]?.message ??
               "invalid cancel_launch request",
           });
-          sock.end();
+          closeAfterFlush();
           return;
         }
         const { id } = parsedCancel.data;
@@ -492,7 +505,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           .then(
             (r) => {
               if (r) send({ type: "launch_canceled", id, ...r });
-              sock.end();
+              closeAfterFlush();
             },
             (e: unknown) =>
               fail(id, e instanceof Error ? e.message : String(e)),
@@ -525,7 +538,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "bad_frame",
           message: parsed.error.issues[0]?.message ?? "bad frame",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       const frame = parsed.data;
@@ -537,7 +550,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             code: "unauthorized",
             message: "hello first",
           });
-          sock.destroy();
+          closeAfterFlush();
           return;
         }
         let result: ReturnType<ServeOptions["onHello"]>;
@@ -553,7 +566,7 @@ function handle(sock: Socket, opts: ServeOptions) {
             (r) => {
               const rest = backlog ?? [];
               backlog = undefined;
-              if (sock.destroyed) return;
+              if (sock.destroyed || answered) return;
               if (welcomed(frame, r)) handleFrames(rest);
             },
             (e: unknown) =>
@@ -571,7 +584,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "bad_frame",
           message: "already helloed",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       const one = opts.oneRequest?.(hello) ?? false;
@@ -582,7 +595,7 @@ function handle(sock: Socket, opts: ServeOptions) {
           code: "unauthorized",
           message: "this connection already served its one request",
         });
-        sock.destroy();
+        closeAfterFlush();
         return;
       }
       served = true;
@@ -590,7 +603,7 @@ function handle(sock: Socket, opts: ServeOptions) {
       const reply = one
         ? (f: DaemonFrame): boolean => {
             const ok = push(f);
-            if (f.id === frame.id) sock.end();
+            if (f.id === frame.id) closeAfterFlush();
             return ok;
           }
         : push;
@@ -598,7 +611,10 @@ function handle(sock: Socket, opts: ServeOptions) {
         const replyNow = opts.onFrame(frame, hello, reply);
         if (replyNow) {
           send({ ...replyNow, id: frame.id });
-          if (one) sock.end();
+          if (one) {
+            closeAfterFlush();
+            return;
+          }
         }
       } catch (e) {
         fail(frame.id, e instanceof Error ? e.message : String(e));
@@ -618,7 +634,7 @@ function handle(sock: Socket, opts: ServeOptions) {
         code: "unauthorized",
         message: result.error,
       });
-      sock.destroy();
+      closeAfterFlush();
       return false;
     }
     hello = frame;

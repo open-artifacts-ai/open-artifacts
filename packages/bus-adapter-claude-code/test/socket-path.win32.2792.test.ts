@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -11,8 +15,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   claudeReturnDir,
+  claudeReturnPipePath,
   daemonSocketPath,
   isNamedPipePath,
+  PIPE_SECRET_FILE,
+  pipeSecret,
   shortDirInUse,
   socketDirProblem,
   unsafeSocketDir,
@@ -30,27 +37,86 @@ afterEach(() => {
 });
 
 describe("Windows named-pipe socket-path derivation (#2792, #4260)", () => {
-  it("derives deterministic per-home \\\\.\\pipe\\oa-bus-<24hex> paths on win32", () => {
-    const a = daemonSocketPath("C:\\Users\\Alice\\.oa-bus", "win32");
-    const b = daemonSocketPath("C:\\Users\\Bob\\.oa-bus", "win32");
-    expect(a).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
+  it("persists a 32-byte random pipe-secret and derives \\\\.\\pipe\\oa-bus-<24hex> on win32", () => {
+    const homeA = mkTmp();
+    const homeB = mkTmp();
+    const a1 = daemonSocketPath(homeA, "win32");
+    const a2 = daemonSocketPath(homeA, "win32");
+    const b = daemonSocketPath(homeB, "win32");
+    expect(a1).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
+    expect(a1).toBe(a2);
     expect(b).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
-    expect(a).not.toBe(b);
-    expect(a.length).toBeLessThanOrEqual(64);
-    expect(isNamedPipePath(a)).toBe(true);
+    expect(a1).not.toBe(b);
+    expect(a1.length).toBeLessThanOrEqual(64);
+    expect(isNamedPipePath(a1)).toBe(true);
+
+    const secretFile = join(homeA, PIPE_SECRET_FILE);
+    expect(existsSync(secretFile)).toBe(true);
+    expect(readFileSync(secretFile, "utf8").trim()).toMatch(/^[0-9a-f]{64}$/);
+    if (process.platform !== "win32") {
+      expect(lstatSync(secretFile).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("cannot be derived from the home path alone and changes when pipe-secret changes", () => {
+    const home = mkTmp();
+    const pipe1 = daemonSocketPath(home, "win32");
+    const homeOnlyHash = createHash("sha256")
+      .update(home.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase())
+      .digest("hex")
+      .slice(0, 24);
+    expect(pipe1).not.toBe(`\\\\.\\pipe\\oa-bus-${homeOnlyHash}`);
+
+    const secretFile = join(home, PIPE_SECRET_FILE);
+    const firstSecret = readFileSync(secretFile, "utf8").trim();
+    const rotatedSecret =
+      "a".repeat(64) === firstSecret ? "b".repeat(64) : "a".repeat(64);
+    writeFileSync(secretFile, `${rotatedSecret}\n`, { mode: 0o600 });
+
+    const pipe2 = daemonSocketPath(home, "win32");
+    expect(pipe2).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
+    expect(pipe2).not.toBe(pipe1);
+
+    // Claude return pipe path also depends on the secret and cannot be guessed from path+name alone.
+    const ret1 = claudeReturnPipePath(
+      join(home, "claude-return"),
+      "deadbeef",
+      firstSecret,
+    );
+    const ret2 = claudeReturnPipePath(
+      join(home, "claude-return"),
+      "deadbeef",
+      rotatedSecret,
+    );
+    expect(ret1).toMatch(/^\\\\\.\\pipe\\oa-bus-ret-[0-9a-f]{24}$/);
+    expect(ret2).toMatch(/^\\\\\.\\pipe\\oa-bus-ret-[0-9a-f]{24}$/);
+    expect(ret1).not.toBe(ret2);
+  });
+
+  it("refuses a symlink at pipe-secret", () => {
+    const home = mkTmp();
+    const target = join(home, "other");
+    writeFileSync(target, `${"c".repeat(64)}\n`);
+    symlinkSync(target, join(home, PIPE_SECRET_FILE));
+    expect(() => pipeSecret(home)).toThrow(/not a regular file/);
   });
 
   it("normalizes case, slash direction, and trailing separators on win32", () => {
-    const p1 = daemonSocketPath("C:\\Users\\Alice\\.oa-bus", "win32");
-    const p2 = daemonSocketPath("c:/users/alice/.oa-bus/", "win32");
-    const p3 = daemonSocketPath("C:\\USERS\\ALICE\\.OA-BUS\\\\", "win32");
+    const secret = "1".repeat(64);
+    const p1 = daemonSocketPath("C:\\Users\\Alice\\.oa-bus", "win32", secret);
+    const p2 = daemonSocketPath("c:/users/alice/.oa-bus/", "win32", secret);
+    const p3 = daemonSocketPath(
+      "C:\\USERS\\ALICE\\.OA-BUS\\\\",
+      "win32",
+      secret,
+    );
     expect(p1).toBe(p2);
     expect(p2).toBe(p3);
   });
 
   it("never exceeds Windows pipe limits even for very long homes", () => {
     const longHome = `C:\\Users\\Alice\\${"nested-dir\\".repeat(30)}.oa-bus`;
-    const pipe = daemonSocketPath(longHome, "win32");
+    const pipe = daemonSocketPath(longHome, "win32", "2".repeat(64));
     expect(pipe).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
     expect(pipe.length).toBe(40);
     expect(shortDirInUse(longHome, "win32")).toBe(false);

@@ -4,8 +4,11 @@ Port of the socket-path block in the Pi extension (a test holds the two to the
 same answers). The Pi extension's `procStart` is `ps -o lstart=` in UTC.
 """
 
+import errno
 import hashlib
 import os
+import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -79,14 +82,86 @@ def _fits(p):
     return len(p.encode("utf-8")) <= MAX_SOCKET_PATH
 
 
+PIPE_SECRET_FILE = "pipe-secret"
+_PIPE_SECRET_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _normalize_windows_home(home):
     return canonical_home(home).replace("/", "\\").rstrip("\\").lower()
 
 
-def daemon_socket_path(home, platform=None):
+def _read_pipe_secret(path):
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return None
+        raise
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{path} is not a regular file")
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read().strip()
+    return text if _PIPE_SECRET_RE.match(text) else None
+
+
+def pipe_secret(home):
+    """Loads or atomically generates a 32-byte hex pipe secret under <home>/pipe-secret."""
+    d = canonical_home(home)
+    path = os.path.join(d, PIPE_SECRET_FILE)
+    existing = _read_pipe_secret(path)
+    if existing:
+        return existing
+
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    generated = secrets.token_hex(32)
+    tmp = os.path.join(d, f".{PIPE_SECRET_FILE}.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"{generated}\n")
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+    try:
+        os.link(tmp, path)
+        return generated
+    except OSError as e:
+        if e.errno == errno.EEXIST:
+            raced = _read_pipe_secret(path)
+            if raced:
+                return raced
+            os.replace(tmp, path)
+            return generated
+        if e.errno in (errno.EPERM, errno.ENOTSUP, errno.EXDEV):
+            try:
+                direct_fd = os.open(path, flags, 0o600)
+                with os.fdopen(direct_fd, "w", encoding="utf-8") as f:
+                    f.write(f"{generated}\n")
+                return generated
+            except OSError as direct_err:
+                if direct_err.errno == errno.EEXIST:
+                    raced = _read_pipe_secret(path)
+                    if raced:
+                        return raced
+                raise
+        raise
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def daemon_socket_path(home, platform=None, secret=None):
     plat = sys.platform if platform is None else platform
     if plat.startswith("win32"):
-        digest = hashlib.sha256(_normalize_windows_home(home).encode("utf-8")).hexdigest()[:24]
+        sec = pipe_secret(home) if secret is None else secret
+        digest = hashlib.sha256(f"{sec}\0{_normalize_windows_home(home)}".encode("utf-8")).hexdigest()[:24]
         return f"\\\\.\\pipe\\oa-bus-{digest}"
     plain = os.path.join(canonical_home(home), "daemon.sock")
     return plain if _fits(plain) else os.path.join(short_socket_dir(home), "daemon.sock")

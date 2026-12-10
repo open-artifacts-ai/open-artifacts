@@ -3,13 +3,20 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
+  closeSync,
+  constants,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
+  rmSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
@@ -1079,23 +1086,124 @@ const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 const normalizeWindowsHome = (home: string): string =>
   canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
 
+/** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */
+export const PIPE_SECRET_FILE = "pipe-secret";
+const PIPE_SECRET_RE = /^[0-9a-f]{64}$/;
+
+function readPipeSecret(file: string): string | null {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`${file} is not a regular file`);
+  }
+  const text = readFileSync(file, "utf8").trim();
+  return PIPE_SECRET_RE.test(text) ? text : null;
+}
+
 /**
- * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows, else
- * `<home>/daemon.sock` unless that is too long for a unix socket.
+ * Loads or atomically generates a 32-byte hex pipe secret under `<home>/pipe-secret`
+ * (mode 0600, refusing symlinks). Mixed into Windows named-pipe hashes so other
+ * local users cannot predict and squat on the daemon or Claude return pipes.
+ */
+export function pipeSecret(home: string): string {
+  const dir = canonicalHome(home);
+  const file = join(dir, PIPE_SECRET_FILE);
+  const existing = readPipeSecret(file);
+  if (existing) return existing;
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const generated = randomBytes(32).toString("hex");
+  const tmp = join(
+    dir,
+    `.${PIPE_SECRET_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  const fd = openSync(
+    tmp,
+    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+    0o600,
+  );
+  try {
+    writeFileSync(fd, `${generated}\n`, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    linkSync(tmp, file);
+    return generated;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      const raced = readPipeSecret(file);
+      if (raced) return raced;
+      renameSync(tmp, file);
+      return generated;
+    }
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+      try {
+        const directFd = openSync(
+          file,
+          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+          0o600,
+        );
+        try {
+          writeFileSync(directFd, `${generated}\n`, "utf8");
+        } finally {
+          closeSync(directFd);
+        }
+        return generated;
+      } catch (directErr) {
+        if ((directErr as NodeJS.ErrnoException).code === "EEXIST") {
+          const raced = readPipeSecret(file);
+          if (raced) return raced;
+        }
+        throw directErr;
+      }
+    }
+    throw e;
+  } finally {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+  }
+}
+
+/**
+ * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows (keyed with
+ * `<home>/pipe-secret`), else `<home>/daemon.sock` unless that is too long for a unix socket.
  */
 export function daemonSocketPath(
   home: string,
   platform: string = process.platform,
+  secret?: string,
 ): string {
   if (platform.startsWith("win32")) {
+    const sec = secret ?? pipeSecret(home);
     const hash = createHash("sha256")
-      .update(normalizeWindowsHome(home))
+      .update(`${sec}\0${normalizeWindowsHome(home)}`)
       .digest("hex")
       .slice(0, 24);
     return `\\\\.\\pipe\\oa-bus-${hash}`;
   }
   const plain = join(canonicalHome(home), "daemon.sock");
   return fits(plain) ? plain : join(shortSocketDir(home), "daemon.sock");
+}
+
+/** Windows named-pipe path for a Claude return sink, keyed with the per-user pipe secret. */
+export function claudeReturnPipePath(
+  socketsDir: string,
+  baseName: string,
+  secret: string,
+): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(socketsDir)}\0${baseName}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-ret-${hash}`;
 }
 
 /** Claude's return sockets (`<8 hex>.sock`): under the home, or the short folder when they would not fit. */

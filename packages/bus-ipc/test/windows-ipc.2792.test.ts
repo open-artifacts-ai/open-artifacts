@@ -13,9 +13,11 @@ import {
   parseWinNetTcpJson,
   parseWinProcessJson,
   parseWinProcessListJson,
+  parseWinSid,
   splitWindowsCommandLine,
   winAncestorChain,
   winBasename,
+  winCurrentUserSid,
   windowsPowerShellPath,
   winEstablishedTcp,
   winProcessArgs,
@@ -23,6 +25,7 @@ import {
   winProcessInfo,
   winProcessInfoAsync,
   winProcessListAsync,
+  winProcessOwnerSid,
   winProcessSnapshot,
 } from "../src/win-process.ts";
 
@@ -170,6 +173,37 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
       code: "EADDRINUSE",
       message: `daemon already listening on ${pipePath}`,
     });
+  });
+
+  it("does not skip filesystem setup on win32 when path is not a named pipe", async () => {
+    const mkdirSync = vi.fn();
+    const chmodSync = vi.fn();
+    const lstatSync = vi.fn(() => {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+    const statSync = vi.fn(() => ({ mode: 0o140600, ino: 1, dev: 1 }) as never);
+    const fakeServer = new FakeServer();
+    const served = await serveDaemon(
+      {
+        path: "C:\\Users\\alice\\.oa-bus\\restore.sock",
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      },
+      {
+        platform: "win32",
+        createServer: (() =>
+          fakeServer as unknown as Server) as unknown as typeof import("node:net").createServer,
+        mkdirSync,
+        chmodSync,
+        lstatSync,
+        statSync,
+      },
+    );
+    expect(mkdirSync).toHaveBeenCalledTimes(1);
+    expect(fakeServer.listenedWith).toBe(
+      "C:\\Users\\alice\\.oa-bus\\restore.sock",
+    );
+    await served.close();
   });
 });
 
@@ -375,6 +409,39 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(new ProcStartUnknownError(42).message).toContain("42");
   });
 
+  it("strips mismatched HOME when USERPROFILE is set and queries process/current user SIDs", () => {
+    expect(parseWinSid("s-1-5-21-100-200-300-1001\r\n")).toBe(
+      "S-1-5-21-100-200-300-1001",
+    );
+    expect(parseWinSid("not-a-sid")).toBeNull();
+    expect(parseWinSid("")).toBeNull();
+
+    const execSync = vi.fn(() => "S-1-5-21-111-222-333-1001\r\n");
+    const sid = winCurrentUserSid({
+      execSync,
+      env: {
+        SystemRoot: "C:\\Windows",
+        USERPROFILE: "C:\\Users\\runneradmin",
+        HOME: "C:\\Temp\\sentinel-home",
+      },
+    });
+    expect(sid).toBe("S-1-5-21-111-222-333-1001");
+    expect(execSync).toHaveBeenCalledWith(
+      expect.stringMatching(/powershell\.exe$/i),
+      expect.arrayContaining(["-NoProfile", "-NonInteractive", "-Command"]),
+      expect.objectContaining({
+        env: expect.not.objectContaining({ HOME: expect.anything() }),
+      }),
+    );
+
+    expect(winProcessOwnerSid(0, { execSync })).toBeNull();
+    expect(
+      winProcessOwnerSid(4242, {
+        execSync: () => "S-1-5-21-111-222-333-1001\n",
+      }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+  });
+
   it.skipIf(process.platform !== "win32")(
     "live Windows host: inspects current Node process via Get-CimInstance",
     () => {
@@ -383,6 +450,9 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       expect(info?.pid).toBe(process.pid);
       expect(info?.creationDate).toBeTruthy();
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
+      const mySid = winCurrentUserSid();
+      expect(mySid).toMatch(/^S-1-/);
+      expect(winProcessOwnerSid(process.pid)).toBe(mySid);
     },
   );
 });

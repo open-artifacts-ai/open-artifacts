@@ -27,6 +27,7 @@ import { parseProcNetTcp } from "../presence/attached.ts";
 import { lstartEpoch } from "../presence/opencode.ts";
 import { isRunning } from "./claude.ts";
 import {
+  defaultFreehandCurrentUid,
   defaultFreehandProcUid,
   type FreeHandProcUid,
   freehandUidMatches,
@@ -740,12 +741,14 @@ export function inspectT3CodeRuntime(
   if (!alive) {
     return { state: "dead_pid", runtime, path: runtimeFile };
   }
-  if (expectedUid !== undefined) {
+  const procExpectedUid =
+    deps.uid ?? defaultFreehandCurrentUid({ platform: deps.platform });
+  if (procExpectedUid !== undefined) {
     const pUid = (
       deps.procUid ??
       ((p: number) => defaultFreehandProcUid(p, { platform: deps.platform }))
     )(pid);
-    if (pUid !== null && !freehandUidMatches(pUid, expectedUid)) {
+    if (pUid !== null && !freehandUidMatches(pUid, procExpectedUid)) {
       return {
         state: "invalid",
         reason: `T3 Code server process ${pid} is not owned by the current user`,

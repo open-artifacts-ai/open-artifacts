@@ -1968,6 +1968,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   });
   const claude = new ClaudeTransport({
     socketsDir: returnDir,
+    busHome: home(),
     // A deps.socketsDir is the caller's (tests); ours is re-checked before each bind.
     prepareDir: cl.socketsDir ? undefined : (d) => prepareReturnDir(d),
     heldFile: cl.heldFile ?? join(home(), "claude-held.json"),
@@ -7447,6 +7448,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       `OpenCode ${ocVersion ?? "(version unknown)"} is below ${MIN_PROMPT_ID_VERSION}: a timed-out prompt is never retried`,
     );
   for (const lane of lanes.all()) lane.hub.start();
+  log(`listening on ${listenPath}`);
   ev("daemon_start", { version: deps.version, pid: process.pid });
   // #2552: the self-check after a switch, and the loop (on for a version the instance names).
   const upd = deps.update;

@@ -324,6 +324,12 @@ jobs:
           pnpm --filter @oa/bus-adapter-claude-code exec vitest run test/socket-path.win32.2792.test.ts
           pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts
           pnpm --filter @open-artifacts/bus exec vitest run test/which.4260.test.ts test/logs-win32.4260.test.ts test/windows-service.2792.test.ts test/windows-process.2792.test.ts
+      - name: Run Hermes Windows named-pipe Python tests
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest discover -s packages/bus-adapter-hermes/tests -p test_windows_pipe.py
       - name: Native Windows named-pipe daemon smoke test
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh

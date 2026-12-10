@@ -46,6 +46,7 @@ import {
 import { home as defaultBusHome } from "./config.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  defaultFreehandCurrentUid,
   defaultFreehandProcArgv,
   defaultFreehandProcUid,
   type FreeHandPersistentDeps,
@@ -978,7 +979,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
         return { ok: false, reason: verified.reason };
       }
       if (verified.state === "ok") {
-        const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+        const expectedUid = defaultFreehandCurrentUid(persistentDeps);
         if (
           expectedUid === undefined ||
           !freehandUidMatches(procUid(rec.pid), expectedUid)

@@ -26,6 +26,7 @@ export type WinExecDeps = {
       maxBuffer: number;
       stdio: ["ignore", "pipe", "ignore"];
       windowsHide: boolean;
+      env: NodeJS.ProcessEnv;
     },
   ) => string;
   env?: NodeJS.ProcessEnv;
@@ -42,6 +43,7 @@ export type WinExecAsyncDeps = {
       timeout: number;
       maxBuffer: number;
       windowsHide: boolean;
+      env: NodeJS.ProcessEnv;
     },
   ) => Promise<string>;
   env?: NodeJS.ProcessEnv;
@@ -195,6 +197,35 @@ const ALL_PROCS_SCRIPT =
 const ESTABLISHED_TCP_SCRIPT = (pid: number): string =>
   `Get-NetTCPConnection -OwningProcess ${pid} -State Established -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort | ConvertTo-Json -Compress`;
 
+const CURRENT_USER_SID_SCRIPT =
+  "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value";
+
+const PROCESS_OWNER_SID_SCRIPT = (pid: number): string =>
+  `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $r = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue; if ($r -and $r.ReturnValue -eq 0 -and $r.Sid) { $r.Sid } }`;
+
+const WIN_SID_RE = /^S-1-\d+(?:-\d+)+$/i;
+
+/** Validates and normalizes a Windows SID string (e.g. `S-1-5-21-...-1001`). */
+export function parseWinSid(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().toUpperCase();
+  return WIN_SID_RE.test(s) ? s : null;
+}
+
+/**
+ * Builds the child environment for `powershell.exe` on Windows.
+ * PowerShell 5.1 initializes `%HOME%\\AppData\\Roaming` when `HOME` is set to a
+ * directory different from `USERPROFILE` (such as test home sentinels), so strip
+ * `HOME` when `USERPROFILE` is present.
+ */
+function powerShellEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+  if (base.USERPROFILE && base.HOME && base.HOME !== base.USERPROFILE) {
+    delete base.HOME;
+  }
+  return base;
+}
+
 function runPowerShellSync(
   script: string,
   deps: WinExecDeps = {},
@@ -207,6 +238,7 @@ function runPowerShellSync(
     maxBuffer: WIN_PROC_MAX_BUFFER,
     stdio: ["ignore", "pipe", "ignore"] as ["ignore", "pipe", "ignore"],
     windowsHide: true,
+    env: powerShellEnv(deps.env),
   };
   try {
     return deps.execSync
@@ -234,6 +266,7 @@ function runPowerShellAsync(
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
     maxBuffer: WIN_PROC_MAX_BUFFER,
     windowsHide: true,
+    env: powerShellEnv(deps.env),
   };
   if (deps.exec) {
     return deps.exec(ps, args, opts).catch(() => null);
@@ -360,4 +393,30 @@ export function winEstablishedTcp(
   if (!isValidPid(pid)) return null;
   const out = runPowerShellSync(ESTABLISHED_TCP_SCRIPT(pid), deps);
   return out === null ? null : parseWinNetTcpJson(out);
+}
+
+let cachedCurrentUserSid: string | null | undefined;
+
+/** Returns the current Windows user's SID (cached for default deps), or null on failure. */
+export function winCurrentUserSid(deps: WinExecDeps = {}): string | null {
+  const useCache = !deps.execSync && !deps.env && deps.timeoutMs === undefined;
+  if (useCache && cachedCurrentUserSid !== undefined) {
+    return cachedCurrentUserSid;
+  }
+  const out = runPowerShellSync(CURRENT_USER_SID_SCRIPT, deps);
+  const sid = parseWinSid(out);
+  if (useCache && sid !== null) {
+    cachedCurrentUserSid = sid;
+  }
+  return sid;
+}
+
+/** Returns the owner SID of Windows process `pid` via `Win32_Process.GetOwnerSid()`, or null on failure. */
+export function winProcessOwnerSid(
+  pid: number,
+  deps: WinExecDeps = {},
+): string | null {
+  if (!isValidPid(pid)) return null;
+  const out = runPowerShellSync(PROCESS_OWNER_SID_SCRIPT(pid), deps);
+  return parseWinSid(out);
 }

@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -96,7 +97,7 @@ describe("Windows Task Scheduler XML, runner, and helpers (#2792, #4260)", () =>
     ).toThrow(/line break/);
   });
 
-  it("renders self-contained Windows runner handling REVOKED_EXIT and windowsHide", () => {
+  it("renders self-contained Windows runner handling REVOKED_EXIT, crash backoff, and windowsHide", () => {
     const runner = renderWindowsRunner({
       node: "C:\\Program Files\\nodejs\\node.exe",
       entry: "C:\\Users\\alice\\.oa-bus\\bin\\dist\\index.js",
@@ -105,7 +106,9 @@ describe("Windows Task Scheduler XML, runner, and helpers (#2792, #4260)", () =>
       err: "C:\\Users\\alice\\.oa-bus\\logs\\daemon.log",
     });
     expect(runner).toContain("windowsHide: true");
-    expect(runner).toContain(`code === ${REVOKED_EXIT}`);
+    expect(runner).toContain(`const REVOKED_EXIT = ${REVOKED_EXIT}`);
+    expect(runner).toContain("code === REVOKED_EXIT");
+    expect(runner).toContain("Math.min(backoffMs * 2, MAX_BACKOFF_MS)");
     expect(runner).toContain('"OA_BUS_SERVICE":"1"');
     expect(() =>
       renderWindowsRunner({
@@ -116,6 +119,109 @@ describe("Windows Task Scheduler XML, runner, and helpers (#2792, #4260)", () =>
         err: "C:\\err.log",
       }),
     ).toThrow(/line break/);
+  });
+
+  it("Windows runner supervises non-zero exits with backoff and stops cleanly on exit 0, 78, and SIGTERM", async () => {
+    const root = mkTmp();
+    const runnerPath = join(root, "service-runner.mjs");
+    const fakeEntry = join(root, "fake-daemon.mjs");
+    const counterFile = join(root, "runs.txt");
+    const logFile = join(root, "daemon.log");
+
+    // 1. Crash twice (exit 1), succeed on 3rd run (exit 0).
+    writeFileSync(
+      fakeEntry,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const f = process.env.TEST_COUNTER;
+appendFileSync(f, "run\\n");
+const n = readFileSync(f, "utf8").trim().split("\\n").length;
+console.log("run-" + n);
+process.exit(n < 3 ? 1 : 0);
+`,
+    );
+    writeFileSync(
+      runnerPath,
+      renderWindowsRunner({
+        node: process.execPath,
+        entry: fakeEntry,
+        env: { TEST_COUNTER: counterFile },
+        out: logFile,
+        err: logFile,
+      }),
+    );
+    execFileSync(process.execPath, [runnerPath], {
+      env: {
+        ...process.env,
+        OA_BUS_RUNNER_BACKOFF_MS: "10",
+        OA_BUS_RUNNER_MAX_BACKOFF_MS: "20",
+      },
+      timeout: 10_000,
+    });
+    expect(readFileSync(counterFile, "utf8").trim().split("\n")).toHaveLength(
+      3,
+    );
+    expect(readFileSync(logFile, "utf8")).toContain("run-3");
+
+    // 2. Exit 78 (EX_CONFIG / REVOKED_EXIT) stops immediately with exit 0, no restart.
+    const revokedCounter = join(root, "revoked.txt");
+    writeFileSync(
+      fakeEntry,
+      `import { appendFileSync } from "node:fs";
+appendFileSync(process.env.TEST_COUNTER, "revoked\\n");
+process.exit(${REVOKED_EXIT});
+`,
+    );
+    writeFileSync(
+      runnerPath,
+      renderWindowsRunner({
+        node: process.execPath,
+        entry: fakeEntry,
+        env: { TEST_COUNTER: revokedCounter },
+        out: logFile,
+        err: logFile,
+      }),
+    );
+    execFileSync(process.execPath, [runnerPath], {
+      env: { ...process.env, OA_BUS_RUNNER_BACKOFF_MS: "10" },
+      timeout: 10_000,
+    });
+    expect(
+      readFileSync(revokedCounter, "utf8").trim().split("\n"),
+    ).toHaveLength(1);
+
+    // 3. SIGTERM stops cleanly with exit code 0 (POSIX signals; on win32 child.kill terminates).
+    if (process.platform !== "win32") {
+      const readyFile = join(root, "ready.txt");
+      writeFileSync(
+        fakeEntry,
+        `import { writeFileSync } from "node:fs";
+process.once("SIGTERM", () => process.exit(0));
+writeFileSync(process.env.TEST_READY, "1");
+setInterval(() => {}, 10_000);
+`,
+      );
+      writeFileSync(
+        runnerPath,
+        renderWindowsRunner({
+          node: process.execPath,
+          entry: fakeEntry,
+          env: { TEST_READY: readyFile },
+          out: logFile,
+          err: logFile,
+        }),
+      );
+      const proc = spawn(process.execPath, [runnerPath], {
+        stdio: "ignore",
+      });
+      await vi.waitFor(() => expect(existsSync(readyFile)).toBe(true), {
+        timeout: 5000,
+      });
+      const exitCode = await new Promise<number | null>((resolve) => {
+        proc.once("exit", (code) => resolve(code));
+        proc.kill("SIGTERM");
+      });
+      expect(exitCode).toBe(0);
+    }
   });
 
   it("isOurDaemon recognizes Windows quoted paths, backslashes, and service-runner.mjs", () => {

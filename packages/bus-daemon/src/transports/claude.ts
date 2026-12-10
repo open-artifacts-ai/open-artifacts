@@ -12,10 +12,12 @@ import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  claudeReturnPipePath,
   InjectError,
   inject,
   isNamedPipePath,
   MAX_SOCKET_PATH,
+  pipeSecret,
 } from "@oa/bus-adapter-claude-code";
 import { formatAgeStamp } from "@oa/bus-ipc";
 import { isId, LIMITS, newMsgId } from "@oa/bus-protocol";
@@ -171,11 +173,18 @@ function readReturnIndex(file: string): ReturnIndex {
  * (session, namespace, peer) binds the same path after any restart. One
  * already taken by another key falls back to a random name.
  */
-function returnName(key: string, taken: Set<string>): string {
+export function returnName(
+  key: string,
+  taken: Set<string>,
+  toPath?: (name: string) => string,
+): string {
   const name = createHash("sha256").update(key).digest("hex").slice(0, 8);
-  return [...taken].some((p) => p.endsWith(`/${name}.sock`))
-    ? randomUUID().slice(0, 8)
-    : name;
+  const collides = toPath
+    ? taken.has(toPath(name))
+    : [...taken].some(
+        (p) => p.endsWith(`/${name}.sock`) || p.endsWith(`\\${name}.sock`),
+      );
+  return collides ? randomUUID().slice(0, 8) : name;
 }
 
 /** The return-socket folder failed its check: refuse, never bind in it. */
@@ -191,6 +200,10 @@ const NOTICE_KEY = "\u0000notice";
 export type ClaudeTransportOptions = {
   /** Return sockets live here: 0700, each socket 0600. */
   socketsDir: string;
+  /** Bus home used to load `<busHome>/pipe-secret` on Windows. Defaults to `dirname(socketsDir)`. */
+  busHome?: string;
+  /** Explicit per-user pipe secret override for Windows return pipes (primarily tests). */
+  pipeSecret?: string;
   /** Where to inject for a session right now; null when the session is gone. */
   target: (ref: string) => { socketPath: string; peerToken: string } | null;
   /**
@@ -600,16 +613,19 @@ export class ClaudeTransport {
     revived?: ReturnEntry,
     fromId?: string,
   ) {
+    const usePipe = process.platform === "win32";
+    const sec = usePipe
+      ? (this.opts.pipeSecret ??
+        pipeSecret(this.opts.busHome ?? dirname(this.opts.socketsDir)))
+      : "";
+    const pathFor = (name: string) =>
+      usePipe
+        ? claudeReturnPipePath(this.opts.socketsDir, name, sec)
+        : join(this.opts.socketsDir, `${name}.sock`);
     const baseName = notice
       ? randomUUID().slice(0, 8)
-      : returnName(key, this.#pathsInUse());
-    const usePipe = process.platform === "win32";
-    const path = usePipe
-      ? `\\\\.\\pipe\\oa-bus-ret-${createHash("sha256")
-          .update(`${this.opts.socketsDir}\0${baseName}`)
-          .digest("hex")
-          .slice(0, 24)}`
-      : join(this.opts.socketsDir, `${baseName}.sock`);
+      : returnName(key, this.#pathsInUse(), pathFor);
+    const path = pathFor(baseName);
     if (!usePipe) {
       if (this.opts.prepareDir) {
         const unsafe = this.opts.prepareDir(this.opts.socketsDir);
