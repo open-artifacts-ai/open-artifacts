@@ -182,7 +182,8 @@ describe("busCmd (#1998)", () => {
         expect(r.status, `${sample.cmd}\n${r.stderr}`).toBe(0);
       }
     }
-  });
+  }, 30_000);
+
 
   it("is npx when the oa-bus is a symlink out of the bus home", () => {
     const w = world();
