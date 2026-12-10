@@ -275,6 +275,10 @@ export type LibraryToolbarV2Props = {
   onClearAll: () => void;
   onSort: (s: LibrarySort) => void;
   onView: (v: "grid" | "list") => void;
+  /** #4252: Inline Select / Done toggle beside Filter when manageable items exist. */
+  canSelect?: boolean;
+  selecting?: boolean;
+  onSelectingChange?: (next: boolean) => void;
 };
 
 type ActiveChip = {
@@ -610,6 +614,17 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
         )}
 
         <div className="libv2-toolbar-right">
+          {p.canSelect && p.onSelectingChange && (
+            <button
+              type="button"
+              data-library-select-trigger=""
+              aria-pressed={Boolean(p.selecting)}
+              className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
+              onClick={() => p.onSelectingChange?.(!p.selecting)}
+            >
+              {p.selecting ? "Done" : "Select"}
+            </button>
+          )}
           {isPhone ? (
             <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
               <SheetTrigger asChild>{filterTrigger}</SheetTrigger>

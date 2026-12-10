@@ -873,4 +873,157 @@ describe("Library header v2 flag ON (#4163)", () => {
     ).toEqual(["Alpha Spec", "Beta Spec", "Zeta Spec"]);
     expect(seenSorts.filter(Boolean)).toEqual(["title", "title"]);
   });
+
+  it("#4252: places Select inline in toolbar beside Filter with zero orphaned row below Folders and runs active selection mode", async () => {
+    withHeaderV2({ "folders.enabled": true }, {}, [
+      http.get(`*${R.folders}`, () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: "FldTop0000000001",
+              spaceId: fixtures.me.user.id,
+              parentId: null,
+              name: "Open Artifacts",
+              kind: "normal",
+              depth: 1,
+              createdAt: "2026-12-09T08:00:00Z",
+              updatedAt: "2026-12-09T09:00:00Z",
+              deletedAt: null,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    ]);
+
+    const router = mount("/");
+    const firstTitle = arts[0]?.title ?? "";
+    await screen.findByRole("link", { name: firstTitle });
+    await screen.findByRole("link", { name: "Open Artifacts" });
+
+    // Exactly one Select button exists, sitting inline inside the v2 toolbar beside Filter.
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    expect(toolbar).toBeTruthy();
+    const allSelectBtns = screen.getAllByRole("button", { name: "Select" });
+    expect(allSelectBtns).toHaveLength(1);
+    const selectBtn = within(toolbar).getByRole("button", { name: "Select" });
+    const filterBtn = toolbar.querySelector(
+      "[data-library-filter-trigger]",
+    ) as HTMLElement;
+    expect(filterBtn).toBeTruthy();
+    expect(
+      selectBtn.compareDocumentPosition(filterBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Zero Selection actions bar at rest, and zero Select button inside the tabpanel below Folders.
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    const tabpanel = screen.getByRole("tabpanel");
+    expect(
+      within(tabpanel).queryByRole("button", { name: "Select" }),
+    ).toBeNull();
+
+    // Clicking Select switches toolbar trigger to Done and shows Library selection bar with Move / Archive / Delete / Cancel.
+    fireEvent.click(selectBtn);
+    const doneBtn = within(toolbar).getByRole("button", { name: "Done" });
+    expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+    expect(doneBtn.className).toContain("libv2-btn-accent-soft");
+
+    const bar = screen.getByRole("group", { name: "Selection actions" });
+    expect(bar.className).toContain("libv2-lib-sel-bar");
+    expect(within(bar).getByText("0 selected")).toBeVisible();
+    const moveBtn = within(bar).getByRole("button", { name: "Move" });
+    const archiveBtn = within(bar).getByRole("button", { name: "Archive" });
+    const deleteBtn = within(bar).getByRole("button", { name: "Delete" });
+    const cancelBtn = within(bar).getByRole("button", { name: "Cancel" });
+    expect(moveBtn).toBeDisabled();
+    expect(archiveBtn).toBeDisabled();
+    expect(deleteBtn).toBeDisabled();
+    expect(deleteBtn.className).toContain("libv2-btn-danger-outline");
+
+    // Clicking a card title while selecting toggles selection once without navigating away.
+    const firstCard = document.querySelector(".lib-card") as HTMLElement;
+    fireEvent.click(within(firstCard).getByRole("link"));
+    expect(router.state.location.pathname).toBe("/");
+    expect(within(bar).getByText("1 selected")).toBeVisible();
+    expect(firstCard).toHaveAttribute("data-selected", "true");
+    expect(moveBtn).toBeEnabled();
+    expect(archiveBtn).toBeEnabled();
+    expect(deleteBtn).toBeEnabled();
+
+    // Clicking Cancel exits selection mode and reverts toolbar button to Select.
+    fireEvent.click(cancelBtn);
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    expect(
+      within(toolbar).getByRole("button", { name: "Select" }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    // Re-entering Select starts fresh at 0 selected, and Done exits cleanly.
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+    expect(screen.getByText("0 selected")).toBeVisible();
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Done" }));
+    expect(
+      screen.queryByRole("group", { name: "Selection actions" }),
+    ).toBeNull();
+    expect(
+      within(toolbar).getByRole("button", { name: "Select" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("#4252: hides inline Select when Library is empty", async () => {
+    withHeaderV2({}, {}, [http.get(`*${R.artifacts}`, () => page([], null))]);
+    mount("/");
+    await screen.findByText("No artifacts yet");
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  });
+
+  it("#4252: hides inline Select when all artifacts are read-only", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    const readOnlyArt: ArtifactSummary = {
+      ...base,
+      id: "Ro12345678901234",
+      title: "Read-only Team Spec",
+      access: "viewer",
+      owner: { id: "u_other", name: "Other Owner", email: "other@example.com" },
+    };
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, () => page([readOnlyArt], null)),
+    ]);
+    mount("/");
+    await screen.findByRole("link", { name: "Read-only Team Spec" });
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  });
+
+  it("#4252: exits active selection mode cleanly when a filter changes", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    withHeaderV2();
+    mount("/");
+    await screen.findByRole("link", { name: base.title });
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+    expect(
+      screen.getByRole("group", { name: "Selection actions" }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
+    const pop = await screen.findByLabelText("Filter Library");
+    fireEvent.click(within(pop).getByRole("button", { name: "HTML" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("group", { name: "Selection actions" }),
+      ).toBeNull();
+    });
+  });
 });

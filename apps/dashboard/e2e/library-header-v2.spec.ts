@@ -11,8 +11,11 @@ import { expect, type Page, test } from "@playwright/test";
 
 const FLAG = "flags=library.header_v2";
 const FLAG_WITH_FOLDERS = "flags=library.header_v2,folders.enabled";
-const SHOTS_DIR = process.env.OA_4163_SHOTS_DIR;
-const MOCK_HTML = "/tmp/mock-4163-library.html";
+const SHOTS_DIR =
+  process.env.OA_4252_SHOTS_DIR || process.env.OA_4163_SHOTS_DIR;
+const MOCK_HTML = existsSync("/tmp/dor-4252-v7.html")
+  ? "/tmp/dor-4252-v7.html"
+  : "/tmp/mock-4163-library.html";
 
 async function snap(page: Page, name: string) {
   if (!SHOTS_DIR) return;
@@ -138,7 +141,67 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       ).toHaveCount(0);
       await expect(page.locator("[data-active-filter-chips]")).toHaveCount(0);
       await assertNoHorizontalOverflow(page);
+
+      // #4252: Select sits inline inside toolbar row beside Filter with zero orphaned row below Folders.
+      const toolbar = page.locator("[data-library-toolbar-v2]");
+      await expect(page.getByRole("button", { name: "Select" })).toHaveCount(1);
+      const selectBtn = toolbar.getByRole("button", { name: "Select" });
+      const filterBtn = toolbar.locator("[data-library-filter-trigger]");
+      await expect(selectBtn).toBeVisible();
+      await expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+      await expect(
+        page.getByRole("group", { name: "Selection actions" }),
+      ).toHaveCount(0);
+      const [selectBox, filterBox] = await Promise.all([
+        selectBtn.boundingBox(),
+        filterBtn.boundingBox(),
+      ]);
+      expect(selectBox).not.toBeNull();
+      expect(filterBox).not.toBeNull();
+      expect(
+        Math.abs((selectBox?.y ?? 0) - (filterBox?.y ?? 0)),
+        "desktop Select aligns on same toolbar row as Filter",
+      ).toBeLessThanOrEqual(4);
+      expect(
+        (selectBox?.x ?? 0) + (selectBox?.width ?? 0),
+        "desktop Select sits directly left of Filter",
+      ).toBeLessThanOrEqual((filterBox?.x ?? 0) + 1);
       await snap(page, `solo-default-desktop-1280-${scheme}`);
+
+      // #4252 Active Selection Mode on desktop: Done in toolbar, card checkboxes, Move/Archive/Delete/Cancel bar.
+      await selectBtn.click();
+      const doneBtn = toolbar.getByRole("button", { name: "Done" });
+      await expect(doneBtn).toBeVisible();
+      await expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+      const selBar = page.getByRole("group", { name: "Selection actions" });
+      await expect(selBar).toBeVisible();
+      await expect(selBar.getByText("0 selected")).toBeVisible();
+      await expect(selBar.getByRole("button", { name: "Move" })).toBeDisabled();
+      await expect(
+        selBar.getByRole("button", { name: "Archive" }),
+      ).toBeDisabled();
+      await expect(
+        selBar.getByRole("button", { name: "Delete" }),
+      ).toBeDisabled();
+
+      const firstCard = page.locator(".lib-card").first();
+      await firstCard.getByRole("checkbox").click();
+      await expect(selBar.getByText("1 selected")).toBeVisible();
+      await expect(firstCard).toHaveAttribute("data-selected", "true");
+      await expect(selBar.getByRole("button", { name: "Move" })).toBeEnabled();
+      await expect(
+        selBar.getByRole("button", { name: "Archive" }),
+      ).toBeEnabled();
+      await expect(
+        selBar.getByRole("button", { name: "Delete" }),
+      ).toBeEnabled();
+      await assertNoHorizontalOverflow(page);
+      await snap(page, `select-active-desktop-1280-${scheme}`);
+
+      await doneBtn.click();
+      await expect(selBar).toHaveCount(0);
+      await expect(selectBtn).toBeVisible();
+      await expect(selectBtn).toHaveAttribute("aria-pressed", "false");
 
       // Team plan with 0 teammates + direct `/team` visit must NOT force Team tab.
       await page.addInitScript(() => {
@@ -305,20 +368,131 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
 
 test.describe("library.header_v2 ON: Phone 390px", () => {
   for (const scheme of ["light", "dark"] as const) {
-    test(`mobile 390px ${scheme}: 1-row toolbar, bottom sheet Filter, active chips, zero overflow`, async ({
+    test(`mobile 390px ${scheme}: 1-row toolbar with inline Select beside Filter, scrollable tabs, active selection bar, bottom sheet Filter, zero overflow`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 390, height: 844 });
 
-      await page.goto(`/?hosted=solo&mock=bus&${FLAG_WITH_FOLDERS}`);
+      // Seed 1 teammate so all 4 scope tabs (All / Mine / Shared with me / Team) are present at 390px.
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof Request
+                ? input.url
+                : input.toString();
+          if (url.includes("/api/v1/me/teammates")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  members: [{ id: "u-2", name: "Bob Builder", initials: "BB" }],
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              ),
+            );
+          }
+          return origFetch(input, init);
+        };
+      });
+
+      await page.goto(`/?hosted=plan-team&mock=bus&${FLAG_WITH_FOLDERS}`);
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-      await expect(page.locator("[data-library-toolbar-v2]")).toBeVisible();
+      const toolbar = page.locator("[data-library-toolbar-v2]");
+      await expect(toolbar).toBeVisible();
+
+      // #4252: All 4 scope tabs stay on a single horizontally scrollable line beside Select + Filter with 0px viewport overflow.
+      const tablist = toolbar.getByRole("tablist", { name: "Library scope" });
+      await expect(tablist.getByRole("tab")).toHaveText([
+        "All",
+        "Mine",
+        "Shared with me",
+        "Team",
+      ]);
+      await expect(page.getByRole("button", { name: "Select" })).toHaveCount(1);
+      const mobSelectBtn = toolbar.getByRole("button", { name: "Select" });
+      const mobFilterBtn = toolbar.locator("[data-library-filter-trigger]");
+      await expect(mobSelectBtn).toBeVisible();
+      await expect(mobFilterBtn).toBeVisible();
+      await expect(
+        page.getByRole("group", { name: "Selection actions" }),
+      ).toHaveCount(0);
+
+      const [tabBoxes, mobSelectBox, mobFilterBox] = await Promise.all([
+        tablist
+          .getByRole("tab")
+          .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().y)),
+        mobSelectBtn.boundingBox(),
+        mobFilterBtn.boundingBox(),
+      ]);
+      for (const y of tabBoxes) {
+        expect(
+          Math.abs(y - (tabBoxes[0] ?? 0)),
+          "all 4 scope tabs stay on one single line at 390px",
+        ).toBeLessThanOrEqual(4);
+      }
+      expect(mobSelectBox).not.toBeNull();
+      expect(mobFilterBox).not.toBeNull();
+      expect(
+        Math.abs((mobSelectBox?.y ?? 0) - (mobFilterBox?.y ?? 0)),
+        "390px Select aligns on same toolbar row as Filter",
+      ).toBeLessThanOrEqual(4);
+      expect(
+        (mobSelectBox?.x ?? 0) + (mobSelectBox?.width ?? 0),
+        "390px Select sits directly left of Filter",
+      ).toBeLessThanOrEqual((mobFilterBox?.x ?? 0) + 1);
       await assertNoHorizontalOverflow(page);
       await snap(page, `solo-default-mobile-390-${scheme}`);
 
+      // #4252 Active Selection Mode at 390px: Done toggle + card checkboxes + fixed bottom Move/Archive/Delete bar.
+      await mobSelectBtn.click();
+      const mobDoneBtn = toolbar.getByRole("button", { name: "Done" });
+      await expect(mobDoneBtn).toBeVisible();
+      await expect(mobDoneBtn).toHaveAttribute("aria-pressed", "true");
+      const mobSelBar = page.getByRole("group", { name: "Selection actions" });
+      await expect(mobSelBar).toBeVisible();
+      const mobBarMetrics = await mobSelBar.evaluate((el) => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return { position: s.position, bottom: r.bottom };
+      });
+      expect(mobBarMetrics.position).toBe("fixed");
+      expect(mobBarMetrics.bottom).toBeGreaterThan(760);
+
+      const checkboxes = page.getByRole("checkbox");
+      await checkboxes.nth(0).click();
+      await expect(mobSelBar.getByText("1 selected")).toBeVisible();
+      await expect(
+        mobSelBar.getByRole("button", { name: "Move" }),
+      ).toBeEnabled();
+      await expect(
+        mobSelBar.getByRole("button", { name: "Archive" }),
+      ).toBeEnabled();
+      await expect(
+        mobSelBar.getByRole("button", { name: "Delete" }),
+      ).toBeEnabled();
+      await checkboxes.nth(1).click();
+      await expect(mobSelBar.getByText("2 selected")).toBeVisible();
+      await expect(
+        mobSelBar.getByRole("button", { name: "Archive" }),
+      ).toBeEnabled();
+      await expect(
+        mobSelBar.getByRole("button", { name: "Delete" }),
+      ).toBeEnabled();
+      await assertNoHorizontalOverflow(page);
+      await snap(page, `select-active-mobile-390-${scheme}`);
+
+      await mobDoneBtn.click();
+      await expect(mobSelBar).toHaveCount(0);
+      await expect(mobSelectBtn).toBeVisible();
+
       // Open Filter bottom sheet on phone.
-      await page.locator("[data-library-filter-trigger]").click();
+      await mobFilterBtn.click();
       const sheet = page.locator("[data-library-filter-popover]");
       await expect(sheet).toBeVisible();
       await expect(sheet).toContainText("Filter Library");
