@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.409.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.409.0...v0.409.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **library:** move Select inline into toolbar row beside Filter ([#4252](https://github.com/open-artifacts-ai/open-artifacts/issues/4252)) ([#4255](https://github.com/open-artifacts-ai/open-artifacts/issues/4255)) ([3fced88](https://github.com/open-artifacts-ai/open-artifacts/commit/3fced88a3b83f245036b1dbfe007bfaea9b1b70d))
+
 ## [0.409.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.408.0...v0.409.0) (2026-12-10)
 
 
