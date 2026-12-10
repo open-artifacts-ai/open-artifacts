@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.405.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.405.0...v0.405.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **authz:** deny comments.read for Viewers across policy, SQL, API, WS, MCP, and UI ([#4201](https://github.com/open-artifacts-ai/open-artifacts/issues/4201)) ([#4207](https://github.com/open-artifacts-ai/open-artifacts/issues/4207)) ([141a6ab](https://github.com/open-artifacts-ai/open-artifacts/commit/141a6ab1fa6c1e499d64c2ebddf5560cd986e185))
+
 ## [0.405.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.404.1...v0.405.0) (2026-12-10)
 
 
