@@ -82,10 +82,10 @@ import {
   bodyOk,
   COMMENTS_SCHEMA,
   claimEmail,
-  clearAnswerLock,
   clearDecider,
   deleteExtras,
   finishHeld,
+  getActiveAnswerLock,
   getComment,
   getThread,
   type HeldAgent,
@@ -820,6 +820,18 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "memory_proposal")
       )
         sql.exec("alter table comment_asks add column memory_proposal text");
+      // #1218: comment_answer_locks.option_id, for DOs created before it.
+      if (
+        !sql
+          .exec<{ name: string }>(
+            "select name from pragma_table_info('comment_answer_locks')",
+          )
+          .toArray()
+          .some((c) => c.name === "option_id")
+      )
+        sql.exec(
+          "alter table comment_answer_locks add column option_id text not null default ''",
+        );
       if (!pcols.some((c) => c.name === "removed"))
         sql.exec(
           "alter table comment_participants add column removed integer not null default 0",
@@ -3009,17 +3021,21 @@ export class ArtifactRuntime extends DurableObject<Env> {
         this.sql,
         a.threadId,
         a.commentId,
+        a.optionId,
         now,
         ANSWER_LOCK_TTL_MS,
       );
       if (!lockId) {
         if (a.returnOnLockConflict === true) {
-          return {
-            lockId: "",
-            lockConflict: true,
-            editedAt: r.editedAt,
-            expiresAt: now + ANSWER_LOCK_TTL_MS,
-          };
+          const active = getActiveAnswerLock(this.sql, a.commentId, now);
+          if (active && active.optionId === a.optionId) {
+            return {
+              lockId: "",
+              lockConflict: true,
+              editedAt: r.editedAt,
+              expiresAt: now + ANSWER_LOCK_TTL_MS,
+            };
+          }
         }
         fail("conflict", "This confirmation is already in progress.");
       }
@@ -3090,8 +3106,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
           lockExpired = true;
         }
       } else if (a.allowAlreadyCommitted) {
-        // D1 already durably committed this exact decision; finalize the DO
-        // answer idempotently while still refusing if a different answer was recorded.
+        // D1 already durably committed this exact decision; ONLY allow
+        // idempotent completion when no active reservation holds a DIFFERENT
+        // option on this card. Never bypass or clear another option's lock.
+        const active = getActiveAnswerLock(this.sql, a.commentId, nowMs);
+        if (active && active.optionId !== a.optionId) {
+          fail("conflict", "This confirmation is already in progress.");
+        }
         lockExpired = true;
       } else if (isAnswerLocked(this.sql, a.commentId, nowMs)) {
         fail("conflict", "This confirmation is already in progress.");
@@ -3293,7 +3314,6 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       if (!unchanged) touchThread(this.sql, a.threadId, now);
       if (a.lockId) releaseAnswerLock(this.sql, a.commentId, a.lockId);
-      else if (a.allowAlreadyCommitted) clearAnswerLock(this.sql, a.commentId);
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,

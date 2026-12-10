@@ -47,7 +47,7 @@ export type MemoryAlwaysOnProposalRow = {
   threadId: string;
   commentId: string;
   status: "pending" | "confirmed" | "rejected" | "discarded";
-  discardedArtifact: number;
+  discardedArtifact: number | null;
   revertedVersion: number | null;
   createdAt: number;
   decidedAt: number | null;
@@ -114,7 +114,7 @@ export async function recordMemoryAlwaysOnProposal(
     env.DB.prepare(
       `insert into memory_always_on_proposals
          (id, user_id, artifact_id, version, title, proposed_summary, prior_summary, ask_artifact_id, thread_id, comment_id, status, discarded_artifact, reverted_version, created_at, decided_at)
-       select ?, ?, ?, ?, a.title, ?, ?, ?, ?, ?, 'pending', 0, null, ?, null
+       select ?, ?, ?, ?, a.title, ?, ?, ?, ?, ?, 'pending', null, null, ?, null
          from artifacts a
         where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null
           and a.current_version = ?${titleMatch}${descMatch}
@@ -668,9 +668,40 @@ export async function discardMemoryAlwaysOnProposal(
       .bind(proposal.id)
       .first<{
         status: string;
-        discardedArtifact: number;
+        discardedArtifact: number | null;
         revertedVersion: number | null;
       }>();
+
+  // Finalize an owner-edit/rename no-op (discarded_artifact = 0) ONLY when
+  // softDelete/restoreVersion or live-row inspection cleanly confirms an owner
+  // edit/rename/delete won (never on transient errors), and without overwriting
+  // an already-finalized trash (discarded_artifact = 1) or revert (reverted_version IS NOT NULL).
+  const finalizeNoOp = async (): Promise<{
+    discarded: boolean;
+    reverted?: boolean;
+    version?: number;
+  }> => {
+    await env.DB.prepare(
+      `update memory_always_on_proposals
+          set discarded_artifact = 0
+        where id = ?1 and user_id = ?2 and status = 'discarded'
+          and discarded_artifact is null and reverted_version is null`,
+    )
+      .bind(proposal.id, user.id)
+      .run();
+    const fresh = await readFreshOutcome();
+    if (proposal.version === 1) {
+      return { discarded: fresh?.discardedArtifact === 1 };
+    }
+    if (fresh?.revertedVersion != null) {
+      return {
+        discarded: true,
+        reverted: true,
+        version: fresh.revertedVersion,
+      };
+    }
+    return { discarded: false };
+  };
 
   const claim = await env.DB.prepare(
     `update memory_always_on_proposals
@@ -687,12 +718,15 @@ export async function discardMemoryAlwaysOnProposal(
         "This always-on memory proposal has already been decided.",
       );
     }
-    // Once a D1 proposal row has status = 'discarded', that outcome is FINAL
-    // (even when discarded_artifact = 0 or reverted_version IS NULL because an
-    // owner rename/edit won on the first discard) — NEVER reach softDelete or
-    // restoreVersion again!
-    if (proposal.version === 1) {
-      return { discarded: existing.discardedArtifact === 1 };
+    // 3 exact states once status = 'discarded':
+    // 1. discarded_artifact = 1 (v1) or reverted_version IS NOT NULL (v2+):
+    //    finalized trash/revert -> return immediately without mutating artifact.
+    // 2. discarded_artifact = 0: finalized owner-edit/rename no-op -> return
+    //    immediately without ever re-running softDelete/restoreVersion.
+    // 3. discarded_artifact IS NULL AND reverted_version IS NULL: in-flight or
+    //    interrupted by a transient error -> fall through to retry softDelete/restoreVersion.
+    if (proposal.version === 1 && existing.discardedArtifact === 1) {
+      return { discarded: true };
     }
     if (existing.revertedVersion !== null) {
       return {
@@ -701,7 +735,9 @@ export async function discardMemoryAlwaysOnProposal(
         version: existing.revertedVersion,
       };
     }
-    return { discarded: false };
+    if (existing.discardedArtifact === 0) {
+      return { discarded: false };
+    }
   }
   // page-read-ok: own-rows checks whether the proposed memory revision is still current, unrenamed, and with unchanged summary before discarding or reverting
   const row = await env.DB.prepare(
@@ -717,20 +753,16 @@ export async function discardMemoryAlwaysOnProposal(
       description: string | null;
       deletedAt: number | null;
     }>();
-  if (!row) return { discarded: false };
+  if (!row) return await finalizeNoOp();
   if (proposal.version === 1) {
-    if (row.deletedAt !== null) {
-      const fresh = await readFreshOutcome();
-      return { discarded: fresh?.discardedArtifact === 1 };
-    }
     if (
+      row.deletedAt !== null ||
       row.version !== 1 ||
       row.title !== proposal.title ||
       (proposal.proposedSummary !== null &&
         row.description !== proposal.proposedSummary)
     ) {
-      const fresh = await readFreshOutcome();
-      return { discarded: fresh?.discardedArtifact === 1 };
+      return await finalizeNoOp();
     }
     try {
       await softDelete(env, user, proposal.artifactId, ctx, {
@@ -754,8 +786,7 @@ export async function discardMemoryAlwaysOnProposal(
         e instanceof ApiError &&
         (e.code === "not_found" || e.code === "version_conflict")
       ) {
-        const fresh = await readFreshOutcome();
-        return { discarded: fresh?.discardedArtifact === 1 };
+        return await finalizeNoOp();
       }
       throw e;
     }
@@ -767,15 +798,7 @@ export async function discardMemoryAlwaysOnProposal(
     (proposal.proposedSummary !== null &&
       row.description !== proposal.proposedSummary)
   ) {
-    const fresh = await readFreshOutcome();
-    if (fresh?.revertedVersion != null) {
-      return {
-        discarded: true,
-        reverted: true,
-        version: fresh.revertedVersion,
-      };
-    }
-    return { discarded: false };
+    return await finalizeNoOp();
   }
   try {
     const restored = await restoreVersion(
@@ -813,15 +836,7 @@ export async function discardMemoryAlwaysOnProposal(
       e instanceof ApiError &&
       (e.code === "not_found" || e.code === "version_conflict")
     ) {
-      const fresh = await readFreshOutcome();
-      if (fresh?.revertedVersion != null) {
-        return {
-          discarded: true,
-          reverted: true,
-          version: fresh.revertedVersion,
-        };
-      }
-      return { discarded: false };
+      return await finalizeNoOp();
     }
     throw e;
   }

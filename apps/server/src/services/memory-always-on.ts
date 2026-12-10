@@ -492,21 +492,11 @@ export async function memoryAlwaysOnDecision(
         ) {
           return false;
         }
-        if (fresh.version === 1) {
-          if (fresh.discardedArtifact === 1) return true;
-        } else if (fresh.revertedVersion !== null) {
-          return true;
-        }
-        // If status = 'discarded' without discardedArtifact/revertedVersion yet,
-        // it is ONLY finalized when the live artifact no longer matches the
-        // proposed revision (owner rename/edit/delete won); if the artifact still
-        // matches, the lock-holder's softDelete/restoreVersion is still in flight.
+        // Finalized iff discarded_artifact is non-null (1 = trashed, 0 = owner-edit/rename no-op)
+        // or reverted_version is non-null (v2+ reverted). When both are NULL, the discard is
+        // still in-flight or was interrupted by a transient error — NOT finalized.
         return (
-          state.deletedAt !== null ||
-          state.currentVersion !== fresh.version ||
-          state.currentTitle !== fresh.title ||
-          (fresh.proposedSummary !== null &&
-            state.currentDescription !== fresh.proposedSummary)
+          fresh.discardedArtifact !== null || fresh.revertedVersion !== null
         );
       },
     };

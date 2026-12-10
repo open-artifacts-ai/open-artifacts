@@ -30,7 +30,7 @@ CREATE TABLE memory_always_on_proposals (
   thread_id          TEXT NOT NULL,
   comment_id         TEXT NOT NULL,
   status             TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'rejected', 'discarded')),
-  discarded_artifact INTEGER NOT NULL DEFAULT 0 CHECK (discarded_artifact IN (0, 1)),
+  discarded_artifact INTEGER CHECK (discarded_artifact IS NULL OR discarded_artifact IN (0, 1)),
   reverted_version   INTEGER CHECK (reverted_version IS NULL OR reverted_version >= 1),
   created_at         INTEGER NOT NULL,
   decided_at         INTEGER

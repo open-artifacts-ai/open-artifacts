@@ -1678,7 +1678,7 @@ export const memoryAlwaysOnProposals = sqliteTable(
     threadId: text("thread_id").notNull(),
     commentId: text("comment_id").notNull(),
     status: text("status").notNull().default("pending"),
-    discardedArtifact: integer("discarded_artifact").notNull().default(0),
+    discardedArtifact: integer("discarded_artifact"),
     revertedVersion: integer("reverted_version"),
     createdAt: integer("created_at").notNull(),
     decidedAt: integer("decided_at"),
@@ -1694,7 +1694,7 @@ export const memoryAlwaysOnProposals = sqliteTable(
     check("memory_always_on_proposals_version_check", sql`${t.version} >= 1`),
     check(
       "memory_always_on_proposals_discarded_artifact_check",
-      sql`${t.discardedArtifact} in (0, 1)`,
+      sql`${t.discardedArtifact} is null or ${t.discardedArtifact} in (0, 1)`,
     ),
     check(
       "memory_always_on_proposals_reverted_version_check",

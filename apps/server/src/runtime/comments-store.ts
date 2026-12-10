@@ -79,6 +79,7 @@ create table if not exists comment_reactions (
 create index if not exists comment_reactions_thread_comment on comment_reactions (thread_id, comment_id);
 create table if not exists comment_answer_locks (
   comment_id text primary key, thread_id text not null, lock_id text not null,
+  option_id text not null default '',
   expires_at integer not null
 );
 create index if not exists comment_answer_locks_thread on comment_answer_locks (thread_id);
@@ -2016,6 +2017,7 @@ export function acquireAnswerLock(
   sql: SqlStorage,
   threadId: string,
   commentId: string,
+  optionId: string,
   nowMs: number,
   ttlMs = ANSWER_LOCK_TTL_MS,
 ): string | null {
@@ -2033,16 +2035,37 @@ export function acquireAnswerLock(
   if (existing) return null;
   const lockId = newId();
   sql.exec(
-    "insert into comment_answer_locks (comment_id, thread_id, lock_id, expires_at) values (?, ?, ?, ?)",
+    "insert into comment_answer_locks (comment_id, thread_id, lock_id, option_id, expires_at) values (?, ?, ?, ?, ?)",
     commentId,
     threadId,
     lockId,
+    optionId,
     nowMs + ttlMs,
   );
   return lockId;
 }
 
-/** Releases a previously acquired confirmation lock if `lockId` matches. */
+/** Returns the active confirmation lock token and optionId on `commentId`, or null if unlocked/expired. */
+export function getActiveAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  nowMs: number,
+): { lockId: string; optionId: string } | null {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string; option_id: string }>(
+      "select lock_id, option_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  return row ? { lockId: row.lock_id, optionId: row.option_id } : null;
+}
+
+/** Releases a previously acquired confirmation lock if `lockId` matches. Never deletes another caller's lock. */
 export function releaseAnswerLock(
   sql: SqlStorage,
   commentId: string,
@@ -2053,11 +2076,6 @@ export function releaseAnswerLock(
     commentId,
     lockId,
   );
-}
-
-/** Clears any active confirmation lock on `commentId` once its committed answer has been persisted. */
-export function clearAnswerLock(sql: SqlStorage, commentId: string): void {
-  sql.exec("delete from comment_answer_locks where comment_id = ?", commentId);
 }
 
 /** Whether `lockId` still holds an unexpired confirmation lock on `commentId`. */

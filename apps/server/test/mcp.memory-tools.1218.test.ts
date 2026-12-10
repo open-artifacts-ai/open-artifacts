@@ -6877,10 +6877,11 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       version: 3,
     });
 
-    // 2B: Direct D1 race inside discardMemoryAlwaysOnProposal: once Caller 2 claims
-    // status = 'discarded', a racing Caller 1 MUST NOT reach restoreVersion again (returns
-    // discarded: false immediately), Caller 2 commits restoreVersion + reverted_version = 3,
-    // and any subsequent replay returns reverted: true + version: 3.
+    // 2B: Direct D1 race inside discardMemoryAlwaysOnProposal: while Caller 2 has
+    // claimed status = 'discarded' (with discarded_artifact IS NULL and reverted_version
+    // IS NULL), a racing Caller 1 proceeds through the CAS-guarded restoreVersion,
+    // commits v3 + reverted_version = 3, and Caller 2's CAS-guarded batch conflicts
+    // cleanly and reads back reverted_version = 3 (only ONE revert version created!).
     const baseRace = await saveMemory(
       memEnv(),
       member,
@@ -6948,12 +6949,22 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       p2RaceRow,
     );
     expect(racedOnce).toBe(true);
-    expect(caller1Result).toEqual({ discarded: false });
+    expect(caller1Result).toEqual({
+      discarded: true,
+      reverted: true,
+      version: 3,
+    });
     expect(caller2Result).toEqual({
       discarded: true,
       reverted: true,
       version: 3,
     });
+    const raceArt = await env.DB.prepare(
+      "select current_version as v from artifacts where id = ?1",
+    )
+      .bind(baseRace.id)
+      .first<{ v: number }>();
+    expect(raceArt).toEqual({ v: 3 });
     const replayAfterCommit = await discardMemoryAlwaysOnProposal(
       memEnv(),
       member,
@@ -7719,5 +7730,309 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       false,
       1,
     ]);
+  });
+
+  it("Codex v10 Finding 1: transient restore failure on v2 discard leaves discard unfinalized so retry succeeds with HTTP 200, reverted: true, version: 3, and restores prior description", async () => {
+    const u = await login(`m-v10-f1-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Transient Restore Retry V2",
+        summary: "v1 prior description to restore",
+        body: "v1 prior body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Transient Restore Retry V2",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+
+    const answerUrl = `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`;
+
+    // Inject a transient D1 failure inside restoreVersion's batch AFTER
+    // discardMemoryAlwaysOnProposal has claimed status = 'discarded'.
+    let injectedFailure = false;
+    const failingRestoreEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!injectedFailure) {
+                injectedFailure = true;
+                throw new Error("simulated transient D1 restore failure");
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const failed = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      failingRestoreEnv,
+    );
+    expect(injectedFailure).toBe(true);
+    expect(failed.status).toBe(500);
+
+    // Proposal row MUST be status='discarded' with BOTH discarded_artifact and
+    // reverted_version NULL (interrupted, NOT finalized as no-op!).
+    const midProposal = await env.DB.prepare(
+      `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p2.proposalId)
+      .first<{
+        status: string;
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(midProposal).toEqual({
+      status: "discarded",
+      discardedArtifact: null,
+      revertedVersion: null,
+    });
+
+    // Artifact is still at v2 (not reverted yet) and DO Ask card is still unanswered.
+    const midArt = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(base.id)
+      .first<{ v: number; description: string | null }>();
+    expect(midArt).toEqual({ v: 2, description: "v2 proposed summary" });
+
+    // Retry with healthy env: MUST proceed to restoreVersion and succeed!
+    const retry = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(retry.status).toBe(200);
+    const retryBody = (await retry.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(retryBody.ask?.answer?.optionId).toBe(discardOpt);
+    expect(retryBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base.id,
+      version: 3,
+    });
+
+    const finalArt = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(base.id)
+      .first<{ v: number; description: string | null }>();
+    expect(finalArt).toEqual({
+      v: 3,
+      description: "v1 prior description to restore",
+    });
+
+    const finalProposal = await env.DB.prepare(
+      `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p2.proposalId)
+      .first<{
+        status: string;
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(finalProposal).toEqual({
+      status: "discarded",
+      discardedArtifact: null,
+      revertedVersion: 3,
+    });
+  });
+
+  it("Codex v10 Finding 2: lost DO answer + different option holds active DO reservation -> discard replay returns 409 and preserves that reservation", async () => {
+    const u = await login(`m-v10-f2-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Reservation Isolation Rule",
+        summary: "v1 summary",
+        body: "v1 body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Reservation Isolation Rule",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+
+    const answerUrl = `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`;
+    const confirmOpt = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p2.proposalId}`;
+    const rejectOpt = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${p2.proposalId}`;
+
+    // 1. Finalize the discard in D1 while simulating a lost DO answer write.
+    const row = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!row) throw new Error("expected proposal row");
+    const preDiscard = await discardMemoryAlwaysOnProposal(
+      memEnv(),
+      member,
+      row,
+    );
+    expect(preDiscard).toEqual({ discarded: true, reverted: true, version: 3 });
+
+    // 2. A DIFFERENT option (confirmOpt) acquires an active DO reservation lock.
+    const stub = runtimeStub(memEnv(), p2.artifactId);
+    const confirmReservation = await stub.commentsAnswerReserve({
+      threadId: p2.threadId,
+      commentId: p2.commentId,
+      by: { kind: "user", ref: member.id, typed: true },
+      optionId: confirmOpt,
+      rate: `u:${member.id}`,
+      canDecide: true,
+      requireUnedited: true,
+      requireUnanswered: true,
+      allowIdempotentSameOption: true,
+    });
+    expect(confirmReservation.lockId).toBeTruthy();
+
+    // 3. Replaying discard over HTTP MUST return 409 (NOT bypass the different
+    // option's active reservation and NOT clear it).
+    const replay = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(replay.status).toBe(409);
+
+    // 4. Even a direct DO commentsAnswer with allowAlreadyCommitted: true for
+    // discardOpt MUST refuse with conflict while confirmOpt holds the lock.
+    let directAnswerErr: unknown;
+    try {
+      await stub.commentsAnswer({
+        threadId: p2.threadId,
+        commentId: p2.commentId,
+        by: { kind: "user", ref: member.id, typed: true },
+        optionId: discardOpt,
+        rate: `u:${member.id}`,
+        counted: true,
+        allowAlreadyCommitted: true,
+        canDecide: true,
+        guest: false,
+      });
+    } catch (err) {
+      directAnswerErr = err;
+    }
+    expect(String(directAnswerErr)).toMatch(
+      /oa:conflict:This confirmation is already in progress\./,
+    );
+
+    // 5. Prove confirmOpt's active reservation is STILL preserved in the DO
+    // (a competing reserve for rejectOpt fails with conflict, and a wrong token
+    // cannot release it).
+    let competingReserveErr: unknown;
+    try {
+      await stub.commentsAnswerReserve({
+        threadId: p2.threadId,
+        commentId: p2.commentId,
+        by: { kind: "user", ref: member.id, typed: true },
+        optionId: rejectOpt,
+        rate: `u:${member.id}`,
+        canDecide: true,
+        requireUnedited: false,
+        requireUnanswered: true,
+      });
+    } catch (err) {
+      competingReserveErr = err;
+    }
+    expect(String(competingReserveErr)).toMatch(
+      /oa:conflict:This confirmation is already in progress\./,
+    );
+
+    // Wrong lockId MUST NOT clear confirmReservation's lock.
+    await stub.commentsAnswerRelease({
+      commentId: p2.commentId,
+      lockId: "wrong-lock-token",
+    });
+    const stillLocked = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(stillLocked.status).toBe(409);
+
+    // 6. Once confirmReservation releases its OWN lock token, the discard replay
+    // succeeds idempotently with HTTP 200, reverted: true, version: 3.
+    await stub.commentsAnswerRelease({
+      commentId: p2.commentId,
+      lockId: confirmReservation.lockId,
+    });
+    const afterRelease = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(afterRelease.status).toBe(200);
+    const body = (await afterRelease.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(body.ask?.answer?.optionId).toBe(discardOpt);
+    expect(body.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base.id,
+      version: 3,
+    });
   });
 });
