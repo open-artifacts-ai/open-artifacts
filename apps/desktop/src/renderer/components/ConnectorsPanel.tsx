@@ -1,4 +1,5 @@
 import type { ConnectorId } from "@oa/desktop-core";
+import type { ReactNode } from "react";
 import type { ConnectorItemState, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { UiIcon } from "./Icons.tsx";
@@ -10,11 +11,11 @@ export interface ConnectorsPanelProps {
   onRedetect: () => void;
   onUpdateAll?: () => void;
   onRetryAllFailed?: () => void;
-  onRestartApp: (id: ConnectorId) => void;
-  onCopyManualSnippet: (id: ConnectorId, snippet: string) => void;
-  onAddProjectFolder: () => void;
-  onCopyMcpConfig: () => void;
-  onOpenDocs: (id: ConnectorId | "gemini") => void;
+  onRestartApp?: (id: ConnectorId) => void;
+  onCopyManualSnippet?: (id: ConnectorId, snippet: string) => void;
+  onAddProjectFolder?: () => void;
+  onCopyMcpConfig?: () => void;
+  onOpenDocs?: (id: ConnectorId | "gemini") => void;
 }
 
 function statusPill(item: ConnectorItemState) {
@@ -32,6 +33,23 @@ function statusPill(item: ConnectorItemState) {
     default:
       return <span className="oa-pill">Not installed</span>;
   }
+}
+
+function renderNoteWithCodePath(
+  note: string,
+  configPath: string | null,
+): ReactNode {
+  if (!configPath || !note.includes(configPath)) {
+    return note;
+  }
+  const idx = note.indexOf(configPath);
+  return (
+    <>
+      {note.slice(0, idx)}
+      <code>{configPath}</code>
+      {note.slice(idx + configPath.length)}
+    </>
+  );
 }
 
 /**
@@ -74,7 +92,7 @@ export function ConnectorsPanel({
         }}
       >
         <div>
-          <h2
+          <h1
             style={{
               margin: 0,
               fontSize: 18,
@@ -87,7 +105,7 @@ export function ConnectorsPanel({
           >
             <span>Agents &amp; Connections</span>
             <span className="oa-pill ok">{detected.length} detected</span>
-          </h2>
+          </h1>
           <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
             1-click connect for detected AI apps on this computer
           </div>
@@ -101,6 +119,7 @@ export function ConnectorsPanel({
             <button
               type="button"
               className="oa-btn accent sm"
+              disabled={!onRetryAllFailed}
               onClick={onRetryAllFailed}
             >
               Retry failed ({failedCount})
@@ -109,6 +128,7 @@ export function ConnectorsPanel({
             <button
               type="button"
               className="oa-btn dark sm"
+              disabled={!onUpdateAll}
               onClick={onUpdateAll}
             >
               Update All ({updateCount})
@@ -148,8 +168,9 @@ export function ConnectorsPanel({
                     <button
                       type="button"
                       className="oa-btn sm"
+                      disabled={!onRestartApp || item.id === "gemini"}
                       onClick={() => {
-                        if (item.id !== "gemini") onRestartApp(item.id);
+                        if (item.id !== "gemini") onRestartApp?.(item.id);
                       }}
                     >
                       {shortRestartLabel}
@@ -159,6 +180,7 @@ export function ConnectorsPanel({
                     <button
                       type="button"
                       className="oa-btn accent sm"
+                      disabled={item.id === "gemini"}
                       onClick={() => {
                         if (item.id !== "gemini") onConnect(item.id);
                       }}
@@ -170,6 +192,7 @@ export function ConnectorsPanel({
                     <button
                       type="button"
                       className="oa-btn accent sm"
+                      disabled={item.id === "gemini"}
                       onClick={() => {
                         if (item.id !== "gemini") onConnect(item.id);
                       }}
@@ -181,6 +204,7 @@ export function ConnectorsPanel({
                     <button
                       type="button"
                       className="oa-btn accent sm"
+                      disabled={item.id === "gemini"}
                       onClick={() => {
                         if (item.id !== "gemini") onConnect(item.id);
                       }}
@@ -192,6 +216,7 @@ export function ConnectorsPanel({
                     <button
                       type="button"
                       className="oa-btn sm"
+                      disabled={item.id === "gemini"}
                       onClick={() => {
                         if (item.id !== "gemini") onConnect(item.id);
                       }}
@@ -203,7 +228,8 @@ export function ConnectorsPanel({
                     type="button"
                     className="oa-btn sm icon-only"
                     aria-label={`More options for ${item.displayName}`}
-                    onClick={() => onOpenDocs(item.id)}
+                    disabled={!onOpenDocs}
+                    onClick={() => onOpenDocs?.(item.id)}
                   >
                     <UiIcon name="dots" size={13} />
                   </button>
@@ -212,19 +238,24 @@ export function ConnectorsPanel({
 
               {item.status === "restart_needed" && item.note && (
                 <div className="oa-banner warn" role="status">
-                  <span>{item.note}</span>
+                  <span>
+                    {renderNoteWithCodePath(item.note, item.configPath)}
+                  </span>
                 </div>
               )}
 
               {item.status === "failed" && item.note && (
                 <div className="oa-banner err" role="alert">
-                  <span>{item.note}</span>
+                  <span>
+                    {renderNoteWithCodePath(item.note, item.configPath)}
+                  </span>
                   {item.manualSnippet && item.id !== "gemini" && (
                     <button
                       type="button"
                       className="oa-btn sm"
+                      disabled={!onCopyManualSnippet}
                       onClick={() =>
-                        onCopyManualSnippet(
+                        onCopyManualSnippet?.(
                           item.id as ConnectorId,
                           item.manualSnippet as string,
                         )
@@ -238,7 +269,9 @@ export function ConnectorsPanel({
 
               {item.status === "connected" && item.note && (
                 <div className="oa-banner ok" role="status">
-                  <span>{item.note}</span>
+                  <span>
+                    {renderNoteWithCodePath(item.note, item.configPath)}
+                  </span>
                 </div>
               )}
             </div>
@@ -268,7 +301,8 @@ export function ConnectorsPanel({
                 <button
                   type="button"
                   className="oa-btn sm"
-                  onClick={() => onOpenDocs(item.id)}
+                  disabled={!onOpenDocs}
+                  onClick={() => onOpenDocs?.(item.id)}
                 >
                   Docs
                 </button>
@@ -300,11 +334,17 @@ export function ConnectorsPanel({
           <button
             type="button"
             className="oa-btn sm"
+            disabled={!onAddProjectFolder}
             onClick={onAddProjectFolder}
           >
             Add project folder...
           </button>
-          <button type="button" className="oa-btn sm" onClick={onCopyMcpConfig}>
+          <button
+            type="button"
+            className="oa-btn sm"
+            disabled={!onCopyMcpConfig}
+            onClick={onCopyMcpConfig}
+          >
             Copy MCP config
           </button>
         </div>

@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { type RefObject, useCallback, useRef, useState } from "react";
 import type { TabBarSnapshot } from "../../main/tab-manager.ts";
+import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
 import type { DesktopOs, UpdateBannerState } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
@@ -11,6 +12,7 @@ export interface TitlebarProps {
   liveAgentCount?: number;
   updateState?: UpdateBannerState;
   overflowOpenDefault?: boolean;
+  updateTriggerRef?: RefObject<HTMLButtonElement | null>;
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
@@ -31,6 +33,7 @@ export function Titlebar({
   liveAgentCount = 0,
   updateState = { status: "idle" },
   overflowOpenDefault = false,
+  updateTriggerRef,
   onActivateTab,
   onCloseTab,
   onToggleUpdatePopover,
@@ -39,7 +42,20 @@ export function Titlebar({
   onWindowClose,
 }: TitlebarProps) {
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
+  const overflowPopoverRef = useRef<HTMLDivElement | null>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeOverflow = useCallback(() => setOverflowOpen(false), []);
+
+  const totalArtifactTabs =
+    snapshot.visibleTabs.length + snapshot.overflowTabs.length;
   const homeActive = snapshot.activeTabId === snapshot.homeTab.id;
+
+  useDismissablePopover(
+    overflowOpen && totalArtifactTabs > 0,
+    overflowPopoverRef,
+    closeOverflow,
+    overflowTriggerRef,
+  );
 
   return (
     <header className="oa-titlebar" data-os={os}>
@@ -58,7 +74,8 @@ export function Titlebar({
             onClick={() => onActivateTab(snapshot.homeTab.id)}
           >
             <OaMark size={14} />
-            <span>{snapshot.homeTab.title}</span>
+            <span className="oa-home-desktop">{snapshot.homeTab.title}</span>
+            <span className="oa-home-compact">Open Artifacts</span>
           </button>
 
           {snapshot.visibleTabs.length > 0 && <span className="oa-tab-sep" />}
@@ -97,15 +114,23 @@ export function Titlebar({
             );
           })}
 
-          {snapshot.overflowTabs.length > 0 && (
+          {totalArtifactTabs > 0 && (
             <button
+              ref={overflowTriggerRef}
               type="button"
-              className="oa-tab-more"
+              className={`oa-tab-more${snapshot.overflowTabs.length === 0 ? " oa-more-compact-only" : ""}`}
               aria-expanded={overflowOpen}
               aria-haspopup="dialog"
               onClick={() => setOverflowOpen((prev) => !prev)}
             >
-              +{snapshot.overflowTabs.length} &#9662;
+              {snapshot.overflowTabs.length > 0 && (
+                <span className="oa-more-desktop">
+                  +{snapshot.overflowTabs.length} &#9662;
+                </span>
+              )}
+              <span className="oa-more-compact">
+                +{totalArtifactTabs} &#9662;
+              </span>
             </button>
           )}
         </nav>
@@ -114,6 +139,7 @@ export function Titlebar({
       <div className="oa-tb-right">
         {updateState.status === "ready" ? (
           <button
+            ref={updateTriggerRef}
             type="button"
             className="oa-upd-pill"
             onClick={onToggleUpdatePopover}
@@ -123,6 +149,7 @@ export function Titlebar({
           </button>
         ) : updateState.status === "downloading" ? (
           <button
+            ref={updateTriggerRef}
             type="button"
             className="oa-upd-pill"
             onClick={onToggleUpdatePopover}
@@ -156,6 +183,7 @@ export function Titlebar({
           <button
             type="button"
             aria-label="Minimize window"
+            disabled={!onWindowMinimize}
             onClick={onWindowMinimize}
           >
             &#8722;
@@ -163,6 +191,7 @@ export function Titlebar({
           <button
             type="button"
             aria-label="Maximize window"
+            disabled={!onWindowMaximize}
             onClick={onWindowMaximize}
           >
             &#9633;
@@ -170,6 +199,7 @@ export function Titlebar({
           <button
             type="button"
             aria-label="Close window"
+            disabled={!onWindowClose}
             onClick={onWindowClose}
           >
             &#10005;
@@ -177,14 +207,15 @@ export function Titlebar({
         </div>
       </div>
 
-      {overflowOpen && snapshot.overflowTabs.length > 0 && (
+      {overflowOpen && totalArtifactTabs > 0 && (
         <TabOverflowPopover
+          popoverRef={overflowPopoverRef}
           visibleTabs={snapshot.visibleTabs}
           overflowTabs={snapshot.overflowTabs}
           activeTabId={snapshot.activeTabId}
           onActivateTab={onActivateTab}
           onCloseTab={onCloseTab}
-          onClosePopover={() => setOverflowOpen(false)}
+          onClosePopover={closeOverflow}
         />
       )}
     </header>

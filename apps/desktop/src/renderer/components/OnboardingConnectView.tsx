@@ -355,11 +355,13 @@ export function OnboardingConnectView({
               <button
                 type="button"
                 className="oa-btn ghost sm"
+                disabled={!onUseCustomServer}
                 style={{
                   display: "inline",
                   height: "auto",
                   padding: 0,
                   color: "var(--oa-accent-fg)",
+                  whiteSpace: "nowrap",
                 }}
                 onClick={onUseCustomServer}
               >
@@ -380,7 +382,12 @@ export function OnboardingConnectView({
             borderTop: "1px solid var(--oa-divider)",
           }}
         >
-          <button type="button" className="oa-btn sm" onClick={onImportFiles}>
+          <button
+            type="button"
+            className="oa-btn sm"
+            disabled={!onImportFiles}
+            onClick={onImportFiles}
+          >
             Import existing files or artifacts
           </button>
           <button

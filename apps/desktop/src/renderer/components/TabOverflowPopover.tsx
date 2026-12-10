@@ -1,9 +1,11 @@
+import type { RefObject } from "react";
 import type { DesktopTabSummary } from "../../main/tab-manager.ts";
 
 export interface TabOverflowPopoverProps {
   visibleTabs: readonly DesktopTabSummary[];
   overflowTabs: readonly DesktopTabSummary[];
   activeTabId: string;
+  popoverRef?: RefObject<HTMLDivElement | null>;
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onClosePopover: () => void;
@@ -16,6 +18,7 @@ export function TabOverflowPopover({
   visibleTabs,
   overflowTabs,
   activeTabId,
+  popoverRef,
   onActivateTab,
   onCloseTab,
   onClosePopover,
@@ -64,6 +67,7 @@ export function TabOverflowPopover({
 
   return (
     <div
+      ref={popoverRef}
       className="oa-popover tabs-pop"
       role="dialog"
       aria-label={`Open Tabs (${totalCount})`}

@@ -50,7 +50,7 @@ export function TrayPopover({
   return (
     <div
       className="oa-popover tray-pop"
-      role="menu"
+      role="dialog"
       aria-label="Open Artifacts menu bar"
     >
       <div
@@ -62,8 +62,9 @@ export function TrayPopover({
           justifyContent: "space-between",
         }}
       >
-        <span
+        <h1
           style={{
+            margin: 0,
             display: "inline-flex",
             alignItems: "center",
             gap: 8,
@@ -73,14 +74,14 @@ export function TrayPopover({
         >
           <OaMark size={16} />
           Open Artifacts
-        </span>
+        </h1>
         <span className={statusPillClass(trayState.syncStatus)}>
           <span className="oa-dot" />
           {statusPillLabel(trayState.syncStatus)}
         </span>
       </div>
 
-      <div className="oa-pop-list">
+      <div className="oa-pop-list" role="menu" aria-label="Open Artifacts menu">
         {hasDecisions && decisionItem && (
           <>
             <button

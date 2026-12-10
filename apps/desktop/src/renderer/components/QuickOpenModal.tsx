@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap.ts";
 import type { DesktopOs, QuickOpenItem } from "../types.ts";
 import { UiIcon } from "./Icons.tsx";
 
@@ -10,6 +11,8 @@ export interface QuickOpenModalProps {
   onSelect: (id: string) => void;
   onClose: () => void;
 }
+
+const LISTBOX_ID = "oa-quickopen-list";
 
 /**
  * Spotlight Quick Open palette (`⌘K` / `Ctrl+K`) matching Primary DoR v6 Screen 4.
@@ -24,14 +27,18 @@ export function QuickOpenModal({
 }: QuickOpenModalProps) {
   const [query, setQuery] = useState(initialQuery);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useDialogFocusTrap(dialogRef, open, onClose);
 
   useEffect(() => {
     if (open) {
+      setQuery(initialQuery);
       setSelectedIdx(0);
       inputRef.current?.focus();
     }
-  }, [open]);
+  }, [open, initialQuery]);
 
   if (!open) return null;
 
@@ -45,10 +52,13 @@ export function QuickOpenModal({
     : items;
   const activeIdx =
     filtered.length > 0 ? Math.min(selectedIdx, filtered.length - 1) : -1;
+  const activeDescendantId =
+    activeIdx >= 0 ? `oa-quickopen-opt-${activeIdx}` : undefined;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
       return;
     }
@@ -79,7 +89,13 @@ export function QuickOpenModal({
 
   return (
     <div className="oa-glass-scrim">
-      <div className="oa-spotlight" role="dialog" aria-label="Quick Open">
+      <div
+        ref={dialogRef}
+        className="oa-spotlight"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick Open"
+      >
         <div className="oa-spotlight-input-row">
           <UiIcon
             name="search"
@@ -89,8 +105,13 @@ export function QuickOpenModal({
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
             className="oa-spotlight-input"
             aria-label="Quick Open"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={LISTBOX_ID}
+            aria-activedescendant={activeDescendantId}
             placeholder="Search tabs, folders, and commands..."
             value={query}
             onChange={(e) => {
@@ -102,7 +123,7 @@ export function QuickOpenModal({
           <span className="oa-kbd">{shortcutLabel}</span>
         </div>
 
-        <div>
+        <div id={LISTBOX_ID} role="listbox" aria-label="Quick Open results">
           {filtered.length === 0 ? (
             <div
               className="oa-sp-row"
@@ -124,11 +145,15 @@ export function QuickOpenModal({
                   : item.kind === "folder"
                     ? "var(--oa-success)"
                     : undefined;
+              const isSelected = idx === activeIdx;
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  className={`oa-sp-row${idx === activeIdx ? " hi" : ""}`}
+                  id={`oa-quickopen-opt-${idx}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={isSelected}
+                  className={`oa-sp-row${isSelected ? " hi" : ""}`}
                   style={{
                     width: "100%",
                     borderLeft: 0,
@@ -139,6 +164,12 @@ export function QuickOpenModal({
                   }}
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={() => onSelect(item.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelect(item.id);
+                    }
+                  }}
                 >
                   <span
                     style={{
@@ -166,7 +197,7 @@ export function QuickOpenModal({
                     ) : (
                       <span className="oa-kbd">{item.badge}</span>
                     ))}
-                </button>
+                </div>
               );
             })
           )}

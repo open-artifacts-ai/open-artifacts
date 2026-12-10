@@ -345,7 +345,7 @@ describe("auto-update manifest & SHA-512 artifact verifier", () => {
         try {
           expect(() =>
             verifyDownloadedArtifactSha512(pkgPath, expectedHex, baseOpts),
-          ).toThrow(UpdateVerificationError);
+          ).toThrow(/owned by the current user/);
         } finally {
           uidSpy.mockRestore();
         }

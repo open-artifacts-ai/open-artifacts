@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
   DesktopTabSummary,
@@ -69,16 +69,31 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
       />,
     );
 
-    expect(screen.getByRole("button", { name: "Home" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Home/ })).toBeInTheDocument();
     expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
     expect(screen.getByText("+3 ▾")).toBeInTheDocument();
+    expect(screen.getByText("+8 ▾")).toBeInTheDocument();
     expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
 
-    // Clicking +3 opens overflow popover listing all 8 tabs.
+    // Windows caption controls are disabled when no host callbacks are wired.
+    expect(
+      screen.getByRole("button", { name: "Minimize window" }),
+    ).toBeDisabled();
+
+    // Clicking +3 opens overflow popover listing all 8 tabs, and Escape dismisses it.
     fireEvent.click(screen.getByRole("button", { name: /\+3/ }));
     expect(screen.getByText("Open Tabs (8)")).toBeInTheDocument();
     expect(screen.getByText("Invites DoR")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("Open Tabs (8)")).not.toBeInTheDocument();
 
+    // Outside click dismisses overflow popover too.
+    fireEvent.click(screen.getByRole("button", { name: /\+3/ }));
+    expect(screen.getByText("Open Tabs (8)")).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByText("Open Tabs (8)")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /\+3/ }));
     fireEvent.click(screen.getByText("Invites DoR"));
     expect(onActivateTab).toHaveBeenCalledWith("t6");
 
@@ -125,6 +140,11 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
     );
     expect(screen.getByText("Downloading v1.4.2")).toBeInTheDocument();
     expect(screen.getByText("64%")).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", {
+        name: /Download progress for Open Artifacts 1\.4\.2/,
+      }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -133,7 +153,7 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
     const onSelect = vi.fn();
     const onClose = vi.fn();
 
-    render(
+    const { rerender } = render(
       <QuickOpenModal
         os="mac"
         open={true}
@@ -164,7 +184,8 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
       />,
     );
 
-    const input = screen.getByRole("textbox", { name: "Quick Open" });
+    const input = screen.getByRole("combobox", { name: "Quick Open" });
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
     fireEvent.change(input, { target: { value: "Budget" } });
     expect(screen.getByText("2027 Operating Budget")).toBeInTheDocument();
     expect(screen.queryByText("Q4 Board Summary")).not.toBeInTheDocument();
@@ -174,34 +195,73 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
 
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
 
-  it("renders QuitGuardDialog with dirty tabs and invokes Cancel, Quit anyway, and Wait & save", () => {
-    const onCancel = vi.fn();
-    const onQuitAnyway = vi.fn();
-    const onWaitAndSave = vi.fn();
-
-    render(
-      <QuitGuardDialog
-        dirtyTabs={[makeTab("t1", "Q4 Board Memo", true)]}
-        remainingSeconds={2}
-        onCancel={onCancel}
-        onQuitAnyway={onQuitAnyway}
-        onWaitAndSave={onWaitAndSave}
+    // Reopening QuickOpenModal resets stale search query.
+    rerender(
+      <QuickOpenModal
+        os="mac"
+        open={false}
+        items={[{ id: "doc_q4", title: "Q4 Board Summary", kind: "tab" }]}
+        onSelect={onSelect}
+        onClose={onClose}
       />,
     );
+    rerender(
+      <QuickOpenModal
+        os="mac"
+        open={true}
+        items={[{ id: "doc_q4", title: "Q4 Board Summary", kind: "tab" }]}
+        onSelect={onSelect}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "Quick Open" })).toHaveValue(
+      "",
+    );
+  });
 
-    expect(
-      screen.getByText("Finish saving edits before quitting?"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
+  it("renders QuitGuardDialog with live fake-timer countdown, Escape dismissal, and Cancel/Quit/Wait actions", () => {
+    vi.useFakeTimers();
+    try {
+      const onCancel = vi.fn();
+      const onQuitAnyway = vi.fn();
+      const onWaitAndSave = vi.fn();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
-    expect(onQuitAnyway).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Wait & save (2s)" }));
-    expect(onWaitAndSave).toHaveBeenCalledTimes(1);
+      render(
+        <QuitGuardDialog
+          dirtyTabs={[makeTab("t1", "Q4 Board Memo", true)]}
+          initialRemainingSeconds={3}
+          onCancel={onCancel}
+          onQuitAnyway={onQuitAnyway}
+          onWaitAndSave={onWaitAndSave}
+        />,
+      );
+
+      expect(
+        screen.getByText("Finish saving edits before quitting?"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
+      expect(screen.queryByText(/2s ago/)).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Wait & save (3s)" }),
+      ).toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(
+        screen.getByRole("button", { name: "Wait & save (2s)" }),
+      ).toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
+      expect(onQuitAnyway).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Wait & save (2s)" }));
+      expect(onWaitAndSave).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders TrayPopover directly from buildTrayMenuModel for macOS and Windows 11", () => {

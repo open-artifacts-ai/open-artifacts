@@ -28,6 +28,7 @@ export interface SignInViewProps {
   initialCustomUrl?: string;
   serverError?: string | null;
   onModeChange?: (mode: SignInMode) => void;
+  onClearError?: () => void;
   onStartCloudSignIn: () => void;
   onReopenBrowser: () => void;
   onCancelSignIn: () => void;
@@ -46,6 +47,7 @@ export function SignInView({
   initialCustomUrl = "",
   serverError = null,
   onModeChange,
+  onClearError,
   onStartCloudSignIn,
   onReopenBrowser,
   onCancelSignIn,
@@ -55,6 +57,12 @@ export function SignInView({
   const [localError, setLocalError] = useState<string | null>(null);
   const browserName = os === "mac" ? "Safari" : "Microsoft Edge";
   const activeError = localError ?? serverError;
+
+  const handleSwitchMode = (nextMode: SignInMode) => {
+    setLocalError(null);
+    onClearError?.();
+    onModeChange?.(nextMode);
+  };
 
   const handleCustomSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -118,6 +126,15 @@ export function SignInView({
           >
             Continue in browser
           </button>
+          {serverError && (
+            <div
+              className="oa-banner err"
+              role="alert"
+              style={{ width: "100%", maxWidth: 320, textAlign: "left" }}
+            >
+              <span>{serverError}</span>
+            </div>
+          )}
           <div
             style={{
               display: "flex",
@@ -133,7 +150,7 @@ export function SignInView({
           <button
             type="button"
             className="oa-btn ghost sm"
-            onClick={() => onModeChange?.("custom")}
+            onClick={() => handleSwitchMode("custom")}
           >
             Use a self-hosted server
           </button>
@@ -213,6 +230,7 @@ export function SignInView({
               onChange={(e) => {
                 setCustomUrl(e.target.value);
                 if (localError) setLocalError(null);
+                if (serverError) onClearError?.();
               }}
               placeholder="https://artifacts.company.com"
               aria-invalid={activeError ? "true" : "false"}
@@ -237,7 +255,7 @@ export function SignInView({
             <button
               type="button"
               className="oa-btn ghost sm"
-              onClick={() => onModeChange?.("default")}
+              onClick={() => handleSwitchMode("default")}
             >
               Back to cloud sign-in
             </button>

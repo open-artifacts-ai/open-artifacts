@@ -80,6 +80,8 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Setup failed")).toBeInTheDocument();
+    const errorCode = screen.getByRole("alert").querySelector("code");
+    expect(errorCode?.textContent).toBe("~/.cursor/mcp.json");
     expect(
       screen.getByText(/Not detected \(2\) · pi, OpenCode/),
     ).toBeInTheDocument();
@@ -149,12 +151,26 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
     expect(onReveal).toHaveBeenCalledWith("f_q4");
 
-    // Non-destructive Unlink confirmation dialog
+    // Non-destructive Unlink confirmation dialog closes on Escape and confirms unlink.
     fireEvent.click(screen.getByRole("button", { name: "Stop syncing..." }));
     expect(screen.getByText('Stop syncing "Q4 Board"?')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByText('Stop syncing "Q4 Board"?'),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop syncing..." }));
     expect(screen.getByText(/both stay untouched/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop syncing" }));
     expect(onConfirmUnlink).toHaveBeenCalledWith("f_q4");
+
+    // Unwired optional actions render disabled rather than clickable no-ops.
+    rerender(<SyncedFolderPanel os="mac" folder={baseFolder} />);
+    expect(
+      screen.getByRole("button", { name: "Reveal in Finder" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Stop syncing..." }),
+    ).toBeDisabled();
 
     // Empty folder drop zone on Windows shows "Show in Explorer".
     rerender(

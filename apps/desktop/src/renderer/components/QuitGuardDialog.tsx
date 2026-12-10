@@ -1,8 +1,12 @@
+import { useEffect, useRef, useState } from "react";
 import type { DesktopTabSummary } from "../../main/tab-manager.ts";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap.ts";
 
 export interface QuitGuardDialogProps {
   dirtyTabs: readonly DesktopTabSummary[];
+  initialRemainingSeconds?: number;
   remainingSeconds?: number;
+  autoCountdown?: boolean;
   onCancel: () => void;
   onQuitAnyway: () => void;
   onWaitAndSave: () => void;
@@ -13,14 +17,38 @@ export interface QuitGuardDialogProps {
  */
 export function QuitGuardDialog({
   dirtyTabs,
-  remainingSeconds = 2,
+  initialRemainingSeconds,
+  remainingSeconds,
+  autoCountdown = true,
   onCancel,
   onQuitAnyway,
   onWaitAndSave,
 }: QuitGuardDialogProps) {
+  const startSeconds = Math.max(
+    0,
+    Math.floor(initialRemainingSeconds ?? remainingSeconds ?? 3),
+  );
+  const [remaining, setRemaining] = useState(startSeconds);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogFocusTrap(dialogRef, true, onCancel);
+
+  useEffect(() => {
+    setRemaining(startSeconds);
+  }, [startSeconds]);
+
+  useEffect(() => {
+    if (!autoCountdown || startSeconds <= 0) return;
+    const id = window.setInterval(() => {
+      setRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [autoCountdown, startSeconds]);
+
   return (
     <div className="oa-glass-scrim">
       <div
+        ref={dialogRef}
         className="oa-native-dialog"
         role="dialog"
         aria-modal="true"
@@ -56,7 +84,7 @@ export function QuitGuardDialog({
                 <span className="oa-tab-lbl">{tab.title}</span>
               </span>
               <span style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
-                Syncing ({remainingSeconds}s ago)
+                Syncing...
               </span>
             </div>
           ))}
@@ -80,7 +108,7 @@ export function QuitGuardDialog({
             className="oa-btn accent sm"
             onClick={onWaitAndSave}
           >
-            Wait &amp; save ({remainingSeconds}s)
+            {remaining > 0 ? `Wait & save (${remaining}s)` : "Wait & save"}
           </button>
         </div>
       </div>

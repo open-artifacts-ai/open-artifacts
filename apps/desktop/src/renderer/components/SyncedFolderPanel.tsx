@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap.ts";
 import type { DesktopOs, SyncedFolderState } from "../types.ts";
 import { UiIcon } from "./Icons.tsx";
 
@@ -6,11 +7,11 @@ export interface SyncedFolderPanelProps {
   os: DesktopOs;
   folder: SyncedFolderState;
   unlinkConfirmOpenDefault?: boolean;
-  onReveal: (folderId: string) => void;
-  onNewDoc: (folderId: string) => void;
-  onResume: (folderId: string) => void;
-  onRetryNow: (folderId: string) => void;
-  onConfirmUnlink: (folderId: string) => void;
+  onReveal?: (folderId: string) => void;
+  onNewDoc?: (folderId: string) => void;
+  onResume?: (folderId: string) => void;
+  onRetryNow?: (folderId: string) => void;
+  onConfirmUnlink?: (folderId: string) => void;
 }
 
 /**
@@ -31,8 +32,16 @@ export function SyncedFolderPanel({
   const [confirmingUnlink, setConfirmingUnlink] = useState(
     unlinkConfirmOpenDefault,
   );
+  const unlinkDialogRef = useRef<HTMLDivElement | null>(null);
+  const closeUnlinkDialog = useCallback(() => setConfirmingUnlink(false), []);
+
+  useDialogFocusTrap(unlinkDialogRef, confirmingUnlink, closeUnlinkDialog);
+
   const revealLabel = os === "mac" ? "Reveal in Finder" : "Show in Explorer";
-  const isEmpty = folder.syncedCount === 0 && folder.skippedFiles.length === 0;
+  const skippedFiles = Array.isArray(folder.skippedFiles)
+    ? folder.skippedFiles
+    : [];
+  const isEmpty = folder.syncedCount === 0 && skippedFiles.length === 0;
 
   return (
     <section
@@ -49,7 +58,7 @@ export function SyncedFolderPanel({
         }}
       >
         <div style={{ minWidth: 0 }}>
-          <h2
+          <h1
             style={{
               margin: 0,
               fontSize: 18,
@@ -58,7 +67,7 @@ export function SyncedFolderPanel({
             }}
           >
             {folder.name}
-          </h2>
+          </h1>
           <div style={{ fontSize: 12, color: "var(--oa-text-muted)" }}>
             <code>{folder.localPath}</code> · Docs auto-merge with Yjs; binary
             edits keep Version History
@@ -68,13 +77,15 @@ export function SyncedFolderPanel({
           <button
             type="button"
             className="oa-btn sm"
-            onClick={() => onReveal(folder.id)}
+            disabled={!onReveal}
+            onClick={() => onReveal?.(folder.id)}
           >
             {revealLabel}
           </button>
           <button
             type="button"
             className="oa-btn sm"
+            disabled={!onConfirmUnlink}
             onClick={() => setConfirmingUnlink(true)}
           >
             Stop syncing...
@@ -94,7 +105,8 @@ export function SyncedFolderPanel({
           <button
             type="button"
             className="oa-btn accent sm"
-            onClick={() => onResume(folder.id)}
+            disabled={!onResume}
+            onClick={() => onResume?.(folder.id)}
           >
             Resume sync
           </button>
@@ -114,14 +126,15 @@ export function SyncedFolderPanel({
           <button
             type="button"
             className="oa-btn sm"
-            onClick={() => onRetryNow(folder.id)}
+            disabled={!onRetryNow}
+            onClick={() => onRetryNow?.(folder.id)}
           >
             Retry now
           </button>
         </div>
       )}
 
-      {folder.skippedFiles.length > 0 && (
+      {skippedFiles.length > 0 && (
         <div
           className="oa-banner warn"
           role="status"
@@ -141,7 +154,7 @@ export function SyncedFolderPanel({
             }}
           >
             <strong>
-              {folder.skippedFiles.length} files skipped for safety (your other{" "}
+              {skippedFiles.length} files skipped for safety (your other{" "}
               {folder.syncedCount} files are synced)
             </strong>
             <span className="oa-pill warn">Auto-ignored</span>
@@ -156,7 +169,7 @@ export function SyncedFolderPanel({
               fontSize: 12,
             }}
           >
-            {folder.skippedFiles.map((entry) => (
+            {skippedFiles.map((entry) => (
               <div
                 key={entry.path}
                 style={{
@@ -201,14 +214,16 @@ export function SyncedFolderPanel({
             <button
               type="button"
               className="oa-btn accent"
-              onClick={() => onReveal(folder.id)}
+              disabled={!onReveal}
+              onClick={() => onReveal?.(folder.id)}
             >
               {revealLabel}
             </button>
             <button
               type="button"
               className="oa-btn"
-              onClick={() => onNewDoc(folder.id)}
+              disabled={!onNewDoc}
+              onClick={() => onNewDoc?.(folder.id)}
             >
               New Doc here
             </button>
@@ -219,6 +234,7 @@ export function SyncedFolderPanel({
       {confirmingUnlink && (
         <div className="oa-glass-scrim">
           <div
+            ref={unlinkDialogRef}
             className="oa-native-dialog"
             role="dialog"
             aria-modal="true"
@@ -235,16 +251,17 @@ export function SyncedFolderPanel({
               <button
                 type="button"
                 className="oa-btn"
-                onClick={() => setConfirmingUnlink(false)}
+                onClick={closeUnlinkDialog}
               >
                 Cancel
               </button>
               <button
                 type="button"
                 className="oa-btn danger"
+                disabled={!onConfirmUnlink}
                 onClick={() => {
                   setConfirmingUnlink(false);
-                  onConfirmUnlink(folder.id);
+                  onConfirmUnlink?.(folder.id);
                 }}
               >
                 Stop syncing

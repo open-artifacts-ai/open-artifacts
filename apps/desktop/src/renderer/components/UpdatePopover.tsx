@@ -1,7 +1,9 @@
+import type { RefObject } from "react";
 import type { UpdateBannerState } from "../types.ts";
 
 export interface UpdatePopoverProps {
   updateState: Exclude<UpdateBannerState, { status: "idle" }>;
+  popoverRef?: RefObject<HTMLDivElement | null>;
   onLater: () => void;
   onRestartToUpdate: () => void;
 }
@@ -12,6 +14,7 @@ export interface UpdatePopoverProps {
  */
 export function UpdatePopover({
   updateState,
+  popoverRef,
   onLater,
   onRestartToUpdate,
 }: UpdatePopoverProps) {
@@ -19,6 +22,7 @@ export function UpdatePopover({
     const pct = Math.max(0, Math.min(100, Math.round(updateState.percent)));
     return (
       <div
+        ref={popoverRef}
         className="oa-popover update-pop"
         role="dialog"
         aria-label={`Downloading v${updateState.version}`}
@@ -39,6 +43,7 @@ export function UpdatePopover({
         <div
           className="oa-prog-track"
           role="progressbar"
+          aria-label={`Download progress for Open Artifacts ${updateState.version}`}
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -53,8 +58,13 @@ export function UpdatePopover({
     );
   }
 
+  const notes = Array.isArray(updateState.releaseNotes)
+    ? updateState.releaseNotes
+    : [];
+
   return (
     <div
+      ref={popoverRef}
       className="oa-popover update-pop"
       role="dialog"
       aria-label={`Open Artifacts ${updateState.version} ready`}
@@ -72,7 +82,7 @@ export function UpdatePopover({
         </strong>
         <span className="oa-pill ok">Ready</span>
       </div>
-      {updateState.releaseNotes.length > 0 && (
+      {notes.length > 0 && (
         <ul
           style={{
             margin: 0,
@@ -83,7 +93,7 @@ export function UpdatePopover({
             gap: 3,
           }}
         >
-          {updateState.releaseNotes.map((note) => (
+          {notes.map((note) => (
             <li key={note}>{note}</li>
           ))}
         </ul>

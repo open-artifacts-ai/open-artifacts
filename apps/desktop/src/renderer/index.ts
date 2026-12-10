@@ -3,6 +3,10 @@ export {
   ConnectorsPanel,
   type ConnectorsPanelProps,
 } from "./components/ConnectorsPanel.tsx";
+export {
+  ErrorBoundary,
+  type ErrorBoundaryProps,
+} from "./components/ErrorBoundary.tsx";
 export { OaMark, UiIcon, type UiIconName } from "./components/Icons.tsx";
 export {
   OnboardingConnectView,

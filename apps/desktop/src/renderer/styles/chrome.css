@@ -92,7 +92,7 @@ summary:focus-visible {
 /* Native App Window Container */
 .oa-win {
   width: 100%;
-  min-height: 100%;
+  min-height: 100vh;
   background: var(--oa-chrome);
   display: flex;
   flex-direction: column;
@@ -206,9 +206,15 @@ summary:focus-visible {
   cursor: pointer;
 }
 
-.oa-win-ctl button:hover {
+.oa-win-ctl button:hover:not(:disabled) {
   background: var(--oa-sunken);
   color: var(--oa-text);
+}
+
+.oa-win-ctl button:disabled,
+.oa-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 [data-os="win"] .oa-mac-lights {
@@ -232,23 +238,28 @@ summary:focus-visible {
   height: 28px;
   padding: 0 9px;
   border-radius: 7px;
-  background: transparent;
-  border: 1px solid transparent;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--oa-text-2);
+  color: var(--oa-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   flex: none;
   cursor: pointer;
 }
 
 .oa-tab-home.active {
-  background: var(--oa-surface);
-  border-color: var(--oa-divider);
-  color: var(--oa-text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  border-color: var(--oa-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.oa-home-compact,
+.oa-more-compact,
+.oa-tab-more.oa-more-compact-only {
+  display: none;
 }
 
 .oa-tab-sep {
@@ -410,7 +421,7 @@ summary:focus-visible {
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
-.oa-btn:hover {
+.oa-btn:hover:not(:disabled) {
   background: var(--oa-surface-2);
   border-color: var(--oa-border-strong);
 }
@@ -422,7 +433,7 @@ summary:focus-visible {
   font-weight: 600;
 }
 
-.oa-btn.accent:hover {
+.oa-btn.accent:hover:not(:disabled) {
   filter: brightness(1.06);
 }
 
@@ -447,7 +458,7 @@ summary:focus-visible {
   color: var(--oa-text-2);
 }
 
-.oa-btn.ghost:hover {
+.oa-btn.ghost:hover:not(:disabled) {
   background: var(--oa-sunken);
   color: var(--oa-text);
 }
@@ -946,15 +957,18 @@ summary:focus-visible {
   .oa-tb-left {
     gap: 6px;
   }
-  .oa-tab-home span {
+  .oa-home-desktop,
+  .oa-more-desktop,
+  .oa-tab-sep,
+  .oa-tab {
     display: none;
   }
-  .oa-tab:not(.active) {
-    display: none;
+  .oa-home-compact,
+  .oa-more-compact {
+    display: inline;
   }
-  .oa-tab.active {
-    flex: 1 1 96px;
-    max-width: none;
+  .oa-tab-more.oa-more-compact-only {
+    display: inline-flex;
   }
   .oa-onboard-pad {
     padding: 16px;
