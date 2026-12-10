@@ -1,0 +1,58 @@
+export {
+  type AuthCallbackResult,
+  type AuthHandoff,
+  type CreateAuthHandoffOptions,
+  completeAuthCallback,
+  createAuthHandoff,
+  DEFAULT_AUTH_TTL_MS,
+} from "./auth-handoff.ts";
+export {
+  assertNoPlaintextSecrets,
+  CONNECTOR_IDS,
+  CONNECTOR_REGISTRY,
+  type ConnectorCategory,
+  type ConnectorConfigFormat,
+  type ConnectorDefinition,
+  type ConnectorId,
+  type ConnectorPathEnv,
+  CorruptConfigError,
+  type MergeJsonMcpOptions,
+  mergeJsonMcpConfig,
+  PlaintextSecretError,
+  resolveConnectorConfigPath,
+  SymlinkRefusedError,
+  writeConnectorConfigAtomic,
+} from "./connectors.ts";
+export {
+  DESKTOP_IPC_CHANNELS,
+  type DesktopIpcChannel,
+  IpcValidationError,
+  isAllowedIpcChannel,
+  type ValidateIpcOptions,
+  validateIpcRequest,
+} from "./ipc-contract.ts";
+export {
+  APP_SCHEME,
+  DEEP_LINK_SCHEME,
+  type DesktopZone,
+  decideNavigation,
+  decideWindowOpen,
+  type HardenedWebPreferences,
+  type NavigationDecision,
+  type NavigationInput,
+  type NormalizeOriginOptions,
+  normalizeInstanceOrigin,
+  PARTITION_LOCAL_PAGES,
+  PARTITION_SERVERS,
+  type WindowOpenInput,
+  webPreferencesForZone,
+} from "./origins.ts";
+export {
+  type BusSpawnSpec,
+  type BusSpawnSpecOptions,
+  buildBusSpawnSpec,
+  type ContainedPathOptions,
+  type SanitizeBusEnvOptions,
+  sanitizeBusEnv,
+  verifyContainedPath,
+} from "./runtime-spawn.ts";

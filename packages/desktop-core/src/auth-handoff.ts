@@ -1,0 +1,203 @@
+import {
+  createHash,
+  randomBytes as nodeRandomBytes,
+  timingSafeEqual,
+} from "node:crypto";
+import { DEEP_LINK_SCHEME, normalizeInstanceOrigin } from "./origins.ts";
+
+export const DEFAULT_AUTH_TTL_MS = 5 * 60 * 1000;
+const CALLBACK_PATH = "/auth/callback";
+const AUTHORIZE_PATH = "/auth/desktop/authorize";
+const MIN_LOOPBACK_PORT = 1024;
+const MAX_LOOPBACK_PORT = 65535;
+const SAFE_CODE_RE = /^[A-Za-z0-9._~-]{1,512}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in callback URLs
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export interface CreateAuthHandoffOptions {
+  instanceOrigin: string;
+  redirectUri: string;
+  allowDevHttp?: boolean;
+  now?: () => number;
+  randomBytes?: (size: number) => Uint8Array;
+  ttlMs?: number;
+}
+
+export interface AuthHandoff {
+  readonly instanceOrigin: string;
+  readonly redirectUri: string;
+  readonly authorizeUrl: string;
+  readonly codeVerifier: string;
+  readonly codeChallenge: string;
+  readonly state: string;
+  readonly expiresAt: number;
+  consumed: boolean;
+}
+
+export type AuthCallbackResult =
+  | { ok: true; code: string; codeVerifier: string }
+  | {
+      ok: false;
+      reason:
+        | "invalid_callback"
+        | "expired"
+        | "replayed"
+        | "state_mismatch"
+        | "invalid_code";
+    }
+  | { ok: false; reason: "denied"; error: string };
+
+function validateRedirectUri(raw: string): URL {
+  if (!raw || CONTROL_CHAR_RE.test(raw)) {
+    throw new Error("Invalid redirectUri");
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("Invalid redirectUri URL");
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("redirectUri must not include credentials, query, or hash");
+  }
+
+  if (url.protocol === DEEP_LINK_SCHEME) {
+    if (url.hostname !== "auth" || url.pathname !== "/callback") {
+      throw new Error(
+        `Custom-scheme redirectUri must be ${DEEP_LINK_SCHEME}//auth/callback`,
+      );
+    }
+    return url;
+  }
+
+  if (url.protocol === "http:") {
+    if (url.hostname !== "127.0.0.1") {
+      throw new Error("HTTP redirectUri must use 127.0.0.1 loopback");
+    }
+    const port = Number(url.port);
+    if (
+      !Number.isInteger(port) ||
+      port < MIN_LOOPBACK_PORT ||
+      port > MAX_LOOPBACK_PORT
+    ) {
+      throw new Error("Loopback redirectUri must specify an ephemeral port");
+    }
+    if (url.pathname !== CALLBACK_PATH) {
+      throw new Error(`Loopback redirectUri path must be ${CALLBACK_PATH}`);
+    }
+    return url;
+  }
+
+  throw new Error(`Disallowed redirectUri scheme: ${url.protocol}`);
+}
+
+function sameCallbackEndpoint(expected: URL, actual: URL): boolean {
+  return (
+    actual.protocol === expected.protocol &&
+    actual.hostname === expected.hostname &&
+    actual.port === expected.port &&
+    actual.pathname === expected.pathname
+  );
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Creates a single-use system-browser OAuth/PKCE (S256) handoff for Desktop sign-in.
+ */
+export function createAuthHandoff(opts: CreateAuthHandoffOptions): AuthHandoff {
+  const instanceOrigin = normalizeInstanceOrigin(opts.instanceOrigin, {
+    allowDevHttp: opts.allowDevHttp,
+  });
+  const redirectUrl = validateRedirectUri(opts.redirectUri);
+  const now = opts.now ?? Date.now;
+  const rng = opts.randomBytes ?? ((n: number) => nodeRandomBytes(n));
+  const ttlMs = opts.ttlMs ?? DEFAULT_AUTH_TTL_MS;
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+    throw new Error("ttlMs must be a positive finite number");
+  }
+
+  const codeVerifier = Buffer.from(rng(32)).toString("base64url");
+  const codeChallenge = createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+  const state = Buffer.from(rng(24)).toString("base64url");
+
+  const authorize = new URL(AUTHORIZE_PATH, instanceOrigin);
+  authorize.searchParams.set("response_type", "code");
+  authorize.searchParams.set("code_challenge", codeChallenge);
+  authorize.searchParams.set("code_challenge_method", "S256");
+  authorize.searchParams.set("state", state);
+  authorize.searchParams.set("redirect_uri", redirectUrl.href);
+
+  return {
+    instanceOrigin,
+    redirectUri: redirectUrl.href,
+    authorizeUrl: authorize.href,
+    codeVerifier,
+    codeChallenge,
+    state,
+    expiresAt: now() + ttlMs,
+    consumed: false,
+  };
+}
+
+/**
+ * Validates and consumes a system-browser OAuth callback URL once.
+ */
+export function completeAuthCallback(
+  handoff: AuthHandoff,
+  callbackUrl: string,
+  now: () => number = Date.now,
+): AuthCallbackResult {
+  if (handoff.consumed) {
+    return { ok: false, reason: "replayed" };
+  }
+  if (now() > handoff.expiresAt) {
+    return { ok: false, reason: "expired" };
+  }
+  if (!callbackUrl || CONTROL_CHAR_RE.test(callbackUrl)) {
+    return { ok: false, reason: "invalid_callback" };
+  }
+
+  let parsed: URL;
+  let expected: URL;
+  try {
+    parsed = new URL(callbackUrl);
+    expected = new URL(handoff.redirectUri);
+  } catch {
+    return { ok: false, reason: "invalid_callback" };
+  }
+
+  if (
+    parsed.username ||
+    parsed.password ||
+    !sameCallbackEndpoint(expected, parsed)
+  ) {
+    return { ok: false, reason: "invalid_callback" };
+  }
+
+  const state = parsed.searchParams.get("state") ?? "";
+  if (!state || !constantTimeEquals(state, handoff.state)) {
+    return { ok: false, reason: "state_mismatch" };
+  }
+
+  const err = parsed.searchParams.get("error");
+  if (err) {
+    handoff.consumed = true;
+    return { ok: false, reason: "denied", error: err };
+  }
+
+  const code = parsed.searchParams.get("code") ?? "";
+  if (!SAFE_CODE_RE.test(code)) {
+    return { ok: false, reason: "invalid_code" };
+  }
+
+  handoff.consumed = true;
+  return { ok: true, code, codeVerifier: handoff.codeVerifier };
+}
