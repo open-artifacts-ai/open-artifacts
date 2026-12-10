@@ -8,6 +8,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
@@ -69,6 +70,87 @@ describe("Get started checklist", () => {
     );
     expect(screen.getByText("Waiting for your agent…")).toBeInTheDocument();
     expect(screen.getByText("Publish your first artifact")).toBeInTheDocument();
+  });
+
+  it("renders the v3 4-tab picker, realistic Claude Desktop </> callout, copyable first prompt, and zero Chat Connector jargon", async () => {
+    server.use(...none(), ...noTokens());
+    mount("/");
+    await heading();
+    const tabs = within(
+      screen.getByRole("tablist", { name: "Choose your AI app" }),
+    ).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      "Claude Desktop (</> Code)Rec",
+      "Claude (Web / Mobile Chat)",
+      "ChatGPT",
+      "Claude Code / Cursor",
+    ]);
+    // Tab 1 (default): realistic Claude Desktop </> callout + 2-step visual expanded
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("← Click </> (Code) here")).toBeInTheDocument();
+    expect(
+      screen.getByText("Not the speech-bubble Chat icon"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Folder: Documents/)).toBeInTheDocument();
+    // Collapse & expand the 2-step visual
+    fireEvent.click(screen.getByRole("button", { name: "Hide 2-step visual" }));
+    expect(screen.queryByText("← Click </> (Code) here")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2-step visual" }));
+    expect(screen.getByText("← Click </> (Code) here")).toBeInTheDocument();
+
+    // Tab 2: Claude (Web / Mobile Chat) with /mcp URL + copyable first prompt + zero Chat Connector jargon
+    fireEvent.click(tabs[1] as HTMLElement);
+    expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Connector address")).toHaveValue(
+      fixtures.me.instance.mcpUrl,
+    );
+    expect(screen.getByLabelText("First chat prompt")).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+    expect(document.body.textContent).not.toMatch(/chat connector/i);
+
+    // Tab 3: ChatGPT with /mcp URL + copyable first prompt
+    fireEvent.click(tabs[2] as HTMLElement);
+    expect(tabs[2]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Connector address")).toHaveValue(
+      fixtures.me.instance.mcpUrl,
+    );
+    expect(screen.getByLabelText("First chat prompt")).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+
+    // Tab 4: Claude Code / Cursor
+    fireEvent.click(tabs[3] as HTMLElement);
+    expect(tabs[3]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Setup prompt")).toHaveValue(
+      `Set up Open Artifacts for me: follow ${location.origin}/llms.txt`,
+    );
+    expect(document.body.textContent).not.toMatch(/chat connector/i);
+  });
+
+  it("gives a connected web/mobile chat owner a copyable first prompt in step 2", async () => {
+    server.use(
+      http.get("*/api/v1/artifacts", () => page([], null)),
+      http.get("*/api/v1/members", () =>
+        HttpResponse.json(fixtures.members.filter((m) => m.role === "owner")),
+      ),
+      http.get("*/api/v1/onboarding", () =>
+        HttpResponse.json({
+          dismissed: false,
+          completed: false,
+          firstArtifact: null,
+          busConnected: false,
+        }),
+      ),
+    );
+    mount("/");
+    await heading();
+    expect(
+      screen.getByText("Connected via Claude (web / mobile) or ChatGPT."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("First chat prompt")).toHaveValue(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
   });
 
   it("ticks the connection from a token, then the artifact", async () => {

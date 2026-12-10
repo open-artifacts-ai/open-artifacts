@@ -248,6 +248,7 @@ function AskSlotCard({
   here,
   phase2,
   inline = false,
+  onOpenThread,
   onSize,
 }: {
   slot: AskSlot;
@@ -258,6 +259,8 @@ function AskSlotCard({
   /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
   phase2: boolean;
   inline?: boolean;
+  /** Called before opening a same-page thread (e.g. to close a reference popup and return its trigger for dialog focus return). */
+  onOpenThread?: () => HTMLElement | null | undefined;
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
@@ -289,6 +292,11 @@ function AskSlotCard({
     return () => ro.disconnect();
   }, [key, inline]);
   const thread = askThread(slot);
+  const openInThread = () => {
+    const returnFocusTo = onOpenThread?.() ?? undefined;
+    if (api.openThread) api.openThread(thread.id, { returnFocusTo });
+    else api.onOpen(thread.id);
+  };
   const decided = decisionText(slot, phase2);
   const home = slot.home;
   const who = slot.ask.to.some((a) => a.me) || slot.ask.role !== undefined;
@@ -377,7 +385,7 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-open=""
-              onClick={() => api.onOpen(thread.id)}
+              onClick={openInThread}
               className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
             >
               {body}
@@ -604,7 +612,7 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-open=""
-              onClick={() => api.onOpen(thread.id)}
+              onClick={openInThread}
               className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
               View context in thread
@@ -646,6 +654,7 @@ function LiveAskSurface({
   setSize: (key: string, h: number) => void;
 }) {
   const { marker, frame } = placement;
+  const api = useCommentsApi();
   const list = marker.kind === "list";
   const visit = useId();
   const order = useRef<string[]>([]);
@@ -667,6 +676,7 @@ function LiveAskSurface({
       : null;
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const skipReturnFocus = useRef(false);
   const [opened, setOpened] = useState<string | null>(null);
 
   const closeHidden = useCallback(() => setOpened(null), []);
@@ -705,6 +715,15 @@ function LiveAskSurface({
       here={slot.home.artifactId === artifactId}
       phase2
       inline
+      onOpenThread={
+        list
+          ? undefined
+          : () => {
+              skipReturnFocus.current = true;
+              setOpened(null);
+              return trigger.current;
+            }
+      }
       onSize={setSize}
     />
   );
@@ -791,6 +810,23 @@ function LiveAskSurface({
                       <a
                         className="underline underline-offset-2"
                         href={`${viewerPath(s.home.artifactId)}?thread=${encodeURIComponent(s.threadId)}`}
+                        onClick={
+                          s.home.artifactId === artifactId
+                            ? (e) => {
+                                if (
+                                  e.defaultPrevented ||
+                                  e.button !== 0 ||
+                                  e.metaKey ||
+                                  e.ctrlKey ||
+                                  e.shiftKey ||
+                                  e.altKey
+                                )
+                                  return;
+                                e.preventDefault();
+                                (api.openThread ?? api.onOpen)(s.threadId);
+                              }
+                            : undefined
+                        }
                       >
                         {s.home.title}
                       </a>
@@ -865,6 +901,10 @@ function LiveAskSurface({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              if (skipReturnFocus.current) {
+                skipReturnFocus.current = false;
+                return;
+              }
               trigger.current?.focus({ preventScroll: true });
             }}
             className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
