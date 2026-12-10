@@ -518,9 +518,13 @@ export async function bootElectronDesktop(
     (e as { preventDefault: () => void }).preventDefault();
     void runtime.handleCloseAttempt();
   });
-  app.on("before-quit", () => {
-    quitting = true;
-    runtime.stop();
+  app.on("before-quit", (e) => {
+    if (quitting) {
+      runtime.stop();
+      return;
+    }
+    (e as { preventDefault?: () => void } | undefined)?.preventDefault?.();
+    void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
     runtime.stop();

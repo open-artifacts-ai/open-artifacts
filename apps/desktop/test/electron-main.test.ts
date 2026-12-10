@@ -11,6 +11,12 @@ import {
 describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
   const tempDirs: string[] = [];
 
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
   afterEach(() => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
@@ -236,10 +242,77 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
     expect(preventOpenUrl).toHaveBeenCalledTimes(1);
 
-    // before-quit and will-quit both call idempotent stop without double-closing SQLite.
+    // before-quit (clean) routes through handleCloseAttempt and will-quit stops idempotently.
+    const preventCleanQuit = vi.fn();
     for (const fn of mock.appListeners.get("before-quit") ?? []) {
+      fn({ preventDefault: preventCleanQuit });
+    }
+    await flushMicrotasks();
+    expect(preventCleanQuit).toHaveBeenCalledTimes(1);
+    expect(mock.quit).toHaveBeenCalledTimes(1);
+
+    const preventRuntimeCleanQuit = vi.fn();
+    for (const fn of mock.appListeners.get("before-quit") ?? []) {
+      fn({ preventDefault: preventRuntimeCleanQuit });
+    }
+    expect(preventRuntimeCleanQuit).not.toHaveBeenCalled();
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
     }
+  });
+
+  it("blocks external before-quit (Cmd+Q / Dock Quit) via Quit Guard when tabs are dirty and allows runtime-approved quit", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const booted = await bootElectronDesktop(mock.electron);
+    expect(booted).not.toBeNull();
+    if (!booted) return;
+
+    const dirtyTab = booted.runtime.tabManager.openTab(
+      "https://open-artifacts.app/a/draft-1",
+      "Unsaved Draft",
+    );
+    booted.runtime.tabManager.markTabDirty(dirtyTab.id, true);
+
+    // External Cmd+Q / Dock Quit fires before-quit before windows close.
+    const preventFirstQuit = vi.fn();
+    for (const fn of mock.appListeners.get("before-quit") ?? []) {
+      fn({ preventDefault: preventFirstQuit });
+    }
+    await flushMicrotasks();
+
+    expect(preventFirstQuit).toHaveBeenCalledTimes(1);
+    expect(mock.quit).not.toHaveBeenCalled();
+    expect(mock.webContentsObj.send).toHaveBeenCalledWith("app:quit-guard", {
+      dirtyTabs: [expect.objectContaining({ id: dirtyTab.id, dirty: true })],
+    });
+
+    // Runtime & SQLite remain alive until user confirms quit.
+    const folders = await mock.ipcHandlers.get("folders:list")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      {},
+    );
+    expect(Array.isArray(folders)).toBe(true);
+
+    // User chooses "quit-anyway" in Quit Guard -> runtime initiates app.quit().
+    await mock.ipcHandlers.get("app:quit-decision")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { decision: "quit-anyway" },
+    );
+    expect(mock.quit).toHaveBeenCalledTimes(1);
+
+    // Subsequent runtime-initiated before-quit proceeds without preventDefault().
+    const preventApprovedQuit = vi.fn();
+    for (const fn of mock.appListeners.get("before-quit") ?? []) {
+      fn({ preventDefault: preventApprovedQuit });
+    }
+    expect(preventApprovedQuit).not.toHaveBeenCalled();
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
     }
