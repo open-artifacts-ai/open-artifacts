@@ -94,7 +94,7 @@ describe("transcript parity: the roster", () => {
     const i = block.findIndex((l) => l.includes("Mail to a queued agent"));
     expect(c.queuedFootnote()).toEqual(block.slice(i, i + 2));
     expect(c.rosterMore(7)).toBe(
-      "  [[muted]]and 7 more · npx @open-artifacts/bus status[[/muted]]",
+      "  [[muted]]and 7 more · oa-bus status[[/muted]]",
     );
     expect(c.rosterHeader("ns", 1, 0)).toMatch(/^1 agent in namespace/);
   });
@@ -292,7 +292,7 @@ describe("ago: Design's relative time (C17)", () => {
   });
 });
 
-describe("the npm name: every printed command says npx @open-artifacts/bus (C18)", () => {
+describe("the CLI name: every printed command says oa-bus, never npx (#4260)", () => {
   const root = new URL("../../", import.meta.url);
   const md = readFileSync(
     new URL("bus-cli/design/transcript.md", root),
@@ -321,7 +321,7 @@ describe("the npm name: every printed command says npx @open-artifacts/bus (C18)
     }
   });
 
-  it("no copy string in scope says `npx oa-bus` or a bare `oa-bus <cmd>` to run", () => {
+  it("no copy string in scope says `npx oa-bus` or `npx @open-artifacts/bus`", () => {
     const files = [
       "bus-cli/design/transcript.md",
       "bus-cli/src/copy.ts",
@@ -334,9 +334,12 @@ describe("the npm name: every printed command says npx @open-artifacts/bus (C18)
       "bus-adapter-claude-code/src/main.ts",
     ];
     for (const f of files) {
-      const text = readFileSync(new URL(f, root), "utf8");
-      expect(text, f).not.toMatch(/npx oa-bus/);
-      expect(text, f).not.toMatch(/(run|Run) `?oa-bus /);
+      const code = readFileSync(new URL(f, root), "utf8")
+        .split("\n")
+        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+        .join("\n");
+      expect(code, f).not.toMatch(/npx oa-bus/);
+      expect(code, f).not.toMatch(/npx @open-artifacts\/bus/);
     }
   });
 });

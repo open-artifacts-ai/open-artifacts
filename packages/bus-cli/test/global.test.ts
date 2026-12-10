@@ -1,4 +1,4 @@
-// C19: `npx @open-artifacts/bus global add|rm|list`, and doctor's note for a repo asking for global.
+// C19: `oa-bus global add|rm|list`, and doctor's note for a repo asking for global.
 import {
   mkdirSync,
   readFileSync,

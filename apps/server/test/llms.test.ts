@@ -663,6 +663,26 @@ describe("the bus install step (#2543)", () => {
     expect(step).not.toMatch(/npx @open-artifacts\/bus[ @]install/);
     expect(step).not.toContain("npm pack");
     expect(step).not.toContain(".bin/oa-bus");
+    // Windows PowerShell 5.1+ instructions sit right beside macOS/Linux sh (#4260).
+    expect(step).toContain("macOS and Linux (bash / sh):");
+    expect(step).toContain("Windows (PowerShell 5.1+):");
+    expect(step).toContain("```powershell\n");
+    const psMatch = /```powershell\n([\s\S]*?)```/.exec(step);
+    expect(psMatch?.[1]).toBeTruthy();
+    const ps = psMatch?.[1] ?? "";
+    expect(ps.trimStart().startsWith("& {\n")).toBe(true);
+    expect(ps.endsWith("\n}\n\n")).toBe(true);
+    expect(ps).toContain('$ErrorActionPreference = "Stop"');
+    expect(ps).toContain(
+      `npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${PIN.version}"`,
+    );
+    expect(ps).toContain("npm.cmd audit signatures");
+    expect(ps).toContain(
+      `node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") install --instance ${origin}`,
+    );
+    expect(ps).toContain("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
+    expect(ps).not.toContain("mktemp");
+    expect(ps).not.toContain("node -e '");
   });
 
   it("without a pin: no install line at all, and why", () => {
@@ -735,6 +755,10 @@ describe("the skill step (#2624)", () => {
     expect(step).toContain("This step still applies if the bus step failed");
     expect(step).toContain(`dist/index.js" skill --check --instance ${origin}`);
     expect(step).toContain(`dist/index.js" skill --instance ${origin}`);
+    expect(step).toContain(
+      `dist\\index.js") skill --check --instance ${origin}`,
+    );
+    expect(step).toContain(`dist\\index.js") skill --instance ${origin}`);
     expect(step).toContain("npm audit signatures");
     expect(step).toContain(`save ${origin}/skill.md the way your harness`);
     expect(step).toContain(

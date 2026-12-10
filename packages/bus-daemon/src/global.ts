@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { home } from "./config.ts";
-import { readOwnFile } from "./own-file.ts";
+import { type OwnFileOpts, readOwnFile } from "./own-file.ts";
 
 /**
  * The user's global allowlist, `<OA_BUS_HOME>/global.json`: `{"dirs": [...]}`,
@@ -38,8 +38,11 @@ export const canonicalPath = (path: string): string =>
  * cannot be used) when it is unreadable, malformed, or not safely ours: a
  * symlink, a FIFO, another user's, or writable by others.
  */
-export function readGlobalDirs(file = globalFile()): GlobalDirs {
-  const own = readOwnFile(file);
+export function readGlobalDirs(
+  file = globalFile(),
+  opts?: Pick<OwnFileOpts, "platform" | "checkWinAcl">,
+): GlobalDirs {
+  const own = readOwnFile(file, undefined, opts);
   if (own.state === "none") return { dirs: [] };
   if (own.state === "unsafe") return { dirs: [], error: own.why };
   try {

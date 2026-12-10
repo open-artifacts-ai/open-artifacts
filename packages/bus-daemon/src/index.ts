@@ -7430,7 +7430,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   }, NOTICE_RETRY_MS);
   retry.unref();
 
-  // After the socket is up, so `npx @open-artifacts/bus install` sees the daemon at once.
+  // After the socket is up, so `oa-bus install` sees the daemon at once.
   const ocVersion = await (
     oc.version ?? (() => opencodeVersion(spawnExec(ocSpawn)))
   )().catch(() => undefined);

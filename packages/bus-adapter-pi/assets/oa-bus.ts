@@ -512,7 +512,7 @@ const STATUS_COPY = {
   not_registered:
     "This session is not registered on the bus yet. Try again in a moment.",
   bad_frame:
-    "The hub did not accept that request. Ask the user to run npx @open-artifacts/bus doctor.",
+    "The hub did not accept that request. Ask the user to run oa-bus doctor.",
 };
 
 /** The `set_status` result, the state as its raw token. Design-approved. */
@@ -909,7 +909,7 @@ const TOOLS = [
     name: "oabus_self",
     label: "Open Artifacts bus: who am I",
     description:
-      "Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running `npx @open-artifacts/bus global add <your start dir>`, then restart.",
+      "Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running `oa-bus global add <your start dir>`, then restart.",
     parameters: none,
   },
   {

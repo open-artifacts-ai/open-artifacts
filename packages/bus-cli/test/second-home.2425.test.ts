@@ -198,7 +198,7 @@ describe("not-logged-in errors for a second home (#2425)", () => {
     expect(await statusCmd(ctx)).toBe(1);
     const err = ctx.err().join("\n");
     expect(err).toContain(
-      "Run npx @open-artifacts/bus login --home ~/second-bus --instance <url> to approve it.",
+      "Run oa-bus login --home ~/second-bus --instance <url> to approve it.",
     );
     expect(err).not.toContain("install");
     const lines = [
@@ -214,10 +214,10 @@ describe("not-logged-in errors for a second home (#2425)", () => {
     const ctx = fakeCtx();
     const { copyFor } = await import("../src/bus-cmd.ts");
     expect(copyFor(ctx).revoked().join("\n")).toContain(
-      "npx @open-artifacts/bus install to approve it again.",
+      "oa-bus install to approve it again.",
     );
     expect(copyFor(ctx).notRegistered().join("\n")).toContain(
-      "Run npx @open-artifacts/bus to approve it.",
+      "Run oa-bus to approve it.",
     );
   });
 });

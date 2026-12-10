@@ -261,7 +261,7 @@ describe("oa-bus install and uninstall, OpenCode /mcp entry (#1856)", () => {
   it("says how to undo, and the OAuth note uses Product's wording", async () => {
     const t = setup(doc({ "open-artifacts": TOKEN }));
     const out = await installAdapters(t.deps);
-    expect(out.notes.join("\n")).toMatch(/npx @open-artifacts\/bus uninstall/);
+    expect(out.notes.join("\n")).toMatch(/oa-bus uninstall/);
     const o = setup(doc({ "open-artifacts": OAUTH }));
     const r = await installAdapters(o.deps);
     expect(r.notes).toContain(

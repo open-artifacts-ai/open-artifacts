@@ -8,7 +8,8 @@ import {
 } from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
-import { useBusCmd } from "../bus-cmd.ts";
+import { verifiedInstallHint } from "@oa/bus-protocol";
+import { copyFor, installedForm, useBusCmd } from "../bus-cmd.ts";
 import {
   askDaemon,
   type Ctx,
@@ -169,9 +170,17 @@ export async function loginStep(
   } catch (e) {
     live.clear();
     if (e instanceof LoginFailed) {
-      if (e.kind === "denied") sayErr(ctx, c.denied());
+      // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
+      // never tell a first-run user to run bare `oa-bus`: point to the
+      // verified install command from `/llms.txt` instead (#4260).
+      const retryOrigin =
+        ctx.platform.startsWith("win32") &&
+        !installedForm(ctx.home, ctx.platform)
+          ? originOf(hub)
+          : undefined;
+      if (e.kind === "denied") sayErr(ctx, c.denied(retryOrigin));
       else if (e.kind === "expired")
-        sayErr(ctx, c.expired(e.detail.userCode ?? ""));
+        sayErr(ctx, c.expired(e.detail.userCode ?? "", retryOrigin));
       else
         sayErr(
           ctx,
@@ -203,6 +212,7 @@ async function harnessesStep(
     busBin: ctx.service.cli(),
     assets: readAssets(),
     which: ctx.which,
+    ...(ctx.findOnPath ? { findOnPath: ctx.findOnPath } : {}),
     exec: ctx.exec,
     fetch: ctx.fetch,
     ...(ctx.stdinIsTTY ? { openBrowser: ctx.openBrowser } : {}),
@@ -300,9 +310,13 @@ const skillFailure = new WeakMap<Ctx, string>();
 function reportSkillFailure(ctx: Ctx): boolean {
   const url = skillFailure.get(ctx);
   if (!url) return false;
+  const retry =
+    ctx.platform.startsWith("win32") && !installedForm(ctx.home, ctx.platform)
+      ? `Re-run ${verifiedInstallHint(originOf(url))} to write the skill.`
+      : `Rerun ${ctx.busCmd} install to write the skill.`;
   sayErr(ctx, [
     `Could not fetch the skill from ${url}.`,
-    `The bus tools are set up. Rerun ${ctx.busCmd} install to write the skill.`,
+    `The bus tools are set up. ${retry}`,
   ]);
   return true;
 }
@@ -444,7 +458,16 @@ async function daemonStep(
   const { st, gone } = await waitForDaemon(ctx);
   if (!st) {
     if (gone) {
-      sayErr(ctx, c.daemonTimeout(DAEMON_WAIT_MS / 1000));
+      const installed = installedForm(ctx.home, ctx.platform);
+      const isWin = ctx.platform.startsWith("win32");
+      const doctorCopy = isWin && installed ? copyFor(ctx, installed) : c;
+      sayErr(
+        ctx,
+        doctorCopy.daemonTimeout(
+          DAEMON_WAIT_MS / 1000,
+          isWin && !installed ? (machineOrigin(ctx) ?? "") : undefined,
+        ),
+      );
       return false;
     }
     // Alive but silent: a busy machine. Not a failure.
@@ -601,9 +624,9 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
 }
 
 /** #1626: `oa-bus` on PATH. Never fails the install: a note at most. */
-function reportShim(ctx: Ctx): void {
+function reportShim(ctx: Ctx): ReturnType<typeof installShim> | undefined {
   const argv = ctx.service.argv?.();
-  if (!argv || argv.length !== 2) return;
+  if (!argv || argv.length !== 2) return undefined;
   try {
     const r = installShim({
       userHome: ctx.userHome,
@@ -620,10 +643,12 @@ function reportShim(ctx: Ctx): void {
       say(ctx, ctx.copy.shimOtherHome(tilde(ctx, r.path), tilde(ctx, r.home)));
     else if (r.kind === "foreign")
       say(ctx, ctx.copy.shimForeign(tilde(ctx, r.path)));
+    return r;
   } catch (e) {
     say(ctx, [
       `Could not add the oa-bus command: ${e instanceof Error ? e.message : String(e)}`,
     ]);
+    return undefined;
   }
 }
 
@@ -724,9 +749,15 @@ async function installRun(
   });
   if (ok && second) say(ctx, "", c.secondBus(ctx.home));
   else if (ok) {
-    reportShim(ctx);
-    // The shim now exists: what is printed from here on can name oa-bus.
-    useBusCmd(ctx);
+    const shim = reportShim(ctx);
+    // Switch printed hints to `oa-bus` (or the installed node+entry form) only
+    // when a PATH shim or installed binary actually exists (#4260).
+    if (
+      shim?.kind === "installed" ||
+      installedForm(ctx.home, ctx.platform) !== undefined
+    ) {
+      useBusCmd(ctx);
+    }
   }
   const skillFailed = reportSkillFailure(ctx);
   // Print the moved line even if runSteps failed: the files were already changed.

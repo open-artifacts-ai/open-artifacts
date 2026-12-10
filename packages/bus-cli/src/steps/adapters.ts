@@ -212,6 +212,8 @@ export type AdapterDeps = {
     openclaw?: string;
   };
   which: (cmd: string) => boolean;
+  /** Optional resolved executable path lookup so detected `.cmd`/`.bat` shims carry their exact path. */
+  findOnPath?: (cmd: string) => string | undefined;
   exec: Exec;
   /** Optional HTTP client seam (used by T3 Code token verification & OAuth fallback). */
   fetch?: typeof fetch;
@@ -1218,7 +1220,8 @@ const install: Record<Harness, Step> = {
     if (!deps.which("claude")) return "absent";
     await run(deps, "claude", ["mcp", "remove", "--scope", "user", NAME]);
     const moved = movedHome(deps);
-    const add = await run(deps, "claude", [
+    const claudeBin = deps.findOnPath?.("claude") ?? "claude";
+    const add = await run(deps, claudeBin, [
       "mcp",
       "add",
       "--scope",
@@ -1255,8 +1258,12 @@ const install: Record<Harness, Step> = {
   },
 
   async opencode(deps, notes) {
-    if (!deps.which("opencode")) return "absent";
-    const version = await opencodeVersion(deps.exec);
+    const opencodeBin = deps.findOnPath?.("opencode");
+    if (deps.findOnPath ? !opencodeBin : !deps.which("opencode"))
+      return "absent";
+    const version = await opencodeVersion((cmd, args) =>
+      deps.exec(cmd === "opencode" && opencodeBin ? opencodeBin : cmd, args),
+    );
     // Without a version the config shape is a guess; never write v2 blind.
     if (version === undefined)
       throw new Error(

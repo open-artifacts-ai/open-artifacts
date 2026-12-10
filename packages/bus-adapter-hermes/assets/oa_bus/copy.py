@@ -418,7 +418,7 @@ STATUS_COPY = {
     "rate_limited": "You set your status too often. Wait a minute and try again.",
     "hub_unavailable": "This machine is not connected to the hub right now. Try again in a moment.",
     "not_registered": "This session is not registered on the bus yet. Try again in a moment.",
-    "bad_frame": "The hub did not accept that request. Ask the user to run npx @open-artifacts/bus doctor.",
+    "bad_frame": "The hub did not accept that request. Ask the user to run oa-bus doctor.",
 }
 
 
