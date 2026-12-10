@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.403.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.2...v0.403.0) (2026-12-10)
+
+
+### Features
+
+* **memory:** Shared Memory UI behind memory.enabled ([#3846](https://github.com/open-artifacts-ai/open-artifacts/issues/3846)) ([#4230](https://github.com/open-artifacts-ai/open-artifacts/issues/4230)) ([57166f6](https://github.com/open-artifacts-ai/open-artifacts/commit/57166f63ca3b2860e350e82ad786b64068736d92))
+
+
+### Bug Fixes
+
+* **inbox:** clear read/viewed comment updates from bell popover ([#4220](https://github.com/open-artifacts-ai/open-artifacts/issues/4220)) ([fd479d0](https://github.com/open-artifacts-ai/open-artifacts/commit/fd479d0fd3d28eaee2b3515dd92e7b56c9d5e68b))
+
 ## [0.402.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.1...v0.402.2) (2026-12-10)
 
 
