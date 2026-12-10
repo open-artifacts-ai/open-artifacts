@@ -507,12 +507,59 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       );
       expect(overflow390).toBeLessThanOrEqual(0);
 
-      // Verify Slice 2 visual canvas + left tools + visible Notes label fit cleanly at 390px
+      // Verify Slice 2 visual canvas + single-row floating bottom pill at 390px
+      // (matching /tmp/dor-4232-v3.html Section 3 phone frame: <= 48px tall, all controls on ONE row, visible Notes label, 0px overflow)
       await expect(page.locator("[data-slides-visual-canvas]")).toBeVisible();
-      await expect(page.locator("[data-slides-add-text]")).toBeVisible();
-      await expect(page.locator("[data-slides-add-shape]")).toBeVisible();
-      await expect(page.locator("[data-slides-cycle-color]")).toBeVisible();
-      await expect(page.locator("[data-slides-delete-el]")).toBeVisible();
+      const pill = page.locator("[data-slides-floating-bar]");
+      const addTextBtn = page.locator("[data-slides-add-text]");
+      const addShapeBtn = page.locator("[data-slides-add-shape]");
+      const colorBtn = page.locator("[data-slides-cycle-color]");
+      const deleteBtn = page.locator("[data-slides-delete-el]");
+      const notesBtn = page.locator("[data-slides-notes-toggle]");
+      const sourceBtn = page.locator("[data-slides-source-toggle]");
+      const askBtn = page.locator("[data-slides-ask-trigger]");
+
+      await expect(pill).toBeVisible();
+      await expect(addTextBtn).toBeVisible();
+      await expect(addShapeBtn).toBeVisible();
+      await expect(colorBtn).toBeVisible();
+      await expect(deleteBtn).toBeVisible();
+      await expect(notesBtn).toBeVisible();
+      await expect(sourceBtn).toBeVisible();
+      await expect(askBtn).toBeVisible();
+
+      const pillBox = await pill.boundingBox();
+      const addTextBox = await addTextBtn.boundingBox();
+      const addShapeBox = await addShapeBtn.boundingBox();
+      const notesBtnBox = await notesBtn.boundingBox();
+      const askBtnBox = await askBtn.boundingBox();
+      expect(pillBox).not.toBeNull();
+      expect(addTextBox).not.toBeNull();
+      expect(addShapeBox).not.toBeNull();
+      expect(notesBtnBox).not.toBeNull();
+      expect(askBtnBox).not.toBeNull();
+
+      // Single-row guarantee: compact pill height <= 44px (strictly <= 48px) and Ask Agent on same horizontal row as T / Shape / Notes!
+      expect(pillBox?.height ?? 999).toBeLessThanOrEqual(44);
+      const centerY = (b: { y: number; height: number } | null) =>
+        (b?.y ?? 0) + (b?.height ?? 0) / 2;
+      expect(Math.abs(centerY(askBtnBox) - centerY(addTextBox))).toBeLessThan(
+        4,
+      );
+      expect(Math.abs(centerY(askBtnBox) - centerY(addShapeBox))).toBeLessThan(
+        4,
+      );
+      expect(Math.abs(centerY(askBtnBox) - centerY(notesBtnBox))).toBeLessThan(
+        4,
+      );
+
+      // Zero internal pill horizontal overflow and Ctrl+J shortcut hidden on mobile
+      const pillOverflow = await pill.evaluate(
+        (el) => el.scrollWidth - el.clientWidth,
+      );
+      expect(pillOverflow).toBeLessThanOrEqual(0);
+      await expect(askBtn.locator(".oa-ask-kbd")).toBeHidden();
+
       const notesLbl = page.locator(
         "[data-slides-notes-toggle] .oa-slides-fb-lbl",
       );

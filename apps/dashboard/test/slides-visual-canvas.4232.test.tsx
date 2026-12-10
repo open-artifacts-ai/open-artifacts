@@ -22,12 +22,14 @@ import {
   addCanvasTextElementInDeck,
   cycleCanvasElementColorInDeck,
   deleteCanvasElementInDeck,
+  extractPlainTextWithLineBreaks,
   isAllowedCanvasColor,
   moveCanvasElementInDeck,
   parseSlideCanvas,
   resizeCanvasElementInDeck,
   SLIDE_CANVAS_COLORS,
   sanitizeImageSrc,
+  sanitizeInlineSvgElement,
   setCanvasElementColorInDeck,
   updateCanvasElementTextInDeck,
 } from "../src/viewer/slides/slideCanvasHtml";
@@ -715,7 +717,8 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
       { timeout: FIRST_LOAD_MS },
     );
 
-    // Select Title box -> open Ask Agent (Cmd+J) -> chip shows "Element: Title box" with stable slideId="cover"
+    // Select untouched unstamped Title box -> open Ask Agent (Cmd+J) ->
+    // chip shows "Element: Title box" with stable slideId="cover" and NO synthetic elementId!
     const titleBox = document.querySelector<HTMLElement>(
       '[data-canvas-el-label="Title box"]',
     );
@@ -729,10 +732,7 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     const anchorChip = composer.querySelector("[data-slides-ask-anchor]");
     expect(anchorChip).toHaveTextContent("Element: Title box");
     expect(anchorChip).toHaveAttribute("data-slides-ask-slide-id", "cover");
-    expect(anchorChip).toHaveAttribute(
-      "data-slides-ask-element-id",
-      "cover-el-2",
-    );
+    expect(anchorChip).not.toHaveAttribute("data-slides-ask-element-id");
 
     const askInput = composer.querySelector<HTMLInputElement>(
       "[data-slides-ask-input]",
@@ -744,11 +744,11 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     expect(postedComments[0]?.anchor).toEqual({
       kind: "note",
       slideId: "cover",
-      elementId: "cover-el-2",
     });
     expect(postedComments[0]?.body).toContain(
-      "[slide:cover · Element: Title box (cover-el-2)]",
+      "[slide:cover · Element: Title box]",
     );
+    expect(postedComments[0]?.body).not.toContain("cover-el-2");
 
     // Close Ask composer
     fireEvent.keyDown(composer, { key: "Escape" });
@@ -1349,5 +1349,396 @@ describe("Codex high-effort review regressions (#4249 findings 1-7)", () => {
     expect(
       svgPreview?.querySelector("circle")?.getAttribute("onclick"),
     ).toBeNull();
+  });
+});
+
+describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => {
+  it("Finding 1: editing <h1> (or <h2>) inside a semantic <header> preserves it as slide title in slides.json while keeping .os-chrome/.os-running-hdr/non-heading eyebrow as chrome", () => {
+    const headerTitleHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div class="os-running-hdr"><p>RUNNING DECK META</p></div>
+          <header>
+            <p class="eyebrow">CHAPTER 01</p>
+            <h1>Semantic Header Title</h1>
+          </header>
+          <p>Supporting body copy.</p>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "cover",
+          title: "Semantic Header Title",
+          text: "Supporting body copy.",
+          alt: [],
+        },
+      ],
+    };
+
+    const parsed = parseSlideCanvas(manifest, headerTitleHtml, 0);
+    expect(parsed).not.toBeNull();
+    const h1El = parsed?.elements.find((e) => e.tag === "h1");
+    expect(h1El?.label).toBe("Title box");
+    if (!h1El) throw new Error("Missing h1 inside <header>");
+
+    const edited = updateCanvasElementTextInDeck(
+      manifest,
+      headerTitleHtml,
+      {},
+      0,
+      h1El.id,
+      "Updated Semantic Header Title",
+    );
+    expect(edited).not.toBeNull();
+    expect(edited?.deck.slides[0]?.title).toBe("Updated Semantic Header Title");
+    expect(edited?.deck.slides[0]?.text).toContain("Supporting body copy.");
+
+    // Also verify <h2> inside <header> acts as slide title, while <header class="os-chrome"><h2> stays chrome
+    const h2HeaderHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <header class="os-chrome"><h2>Chrome Banner</h2></header>
+          <header><h2>Real Section Title</h2></header>
+        </main></div>
+      </div></body></html>`;
+    const h2Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Real Section Title", text: "", alt: [] }],
+    };
+    const h2Parsed = parseSlideCanvas(h2Manifest, h2HeaderHtml, 0);
+    const realH2 = h2Parsed?.elements.find(
+      (e) => e.text === "Real Section Title",
+    );
+    const chromeH2 = h2Parsed?.elements.find((e) => e.text === "Chrome Banner");
+    expect(chromeH2?.label).toBe("Running header");
+    expect(realH2?.label).toBe("Headline");
+    if (!realH2) throw new Error("Missing real h2");
+    const editedH2 = updateCanvasElementTextInDeck(
+      h2Manifest,
+      h2HeaderHtml,
+      {},
+      0,
+      realH2.id,
+      "Renamed Section Title",
+    );
+    expect(editedH2?.deck.slides[0]?.title).toBe("Renamed Section Title");
+  });
+
+  it("Finding 2: SVG sanitizer rejects inherited Object.prototype keys (constructor, toString, __proto__) and raw non-color paint strings while allowing valid solid colors", () => {
+    const doc = new DOMParser().parseFromString(
+      `<svg viewBox="0 0 100 100" constructor="evil" toString="evil" __proto__="evil" fill="url(https://evil.test/p)" stroke="not-a-color">
+        <constructor><circle cx="10" cy="10" r="5" /></constructor>
+        <toString><rect x="0" y="0" width="10" height="10" /></toString>
+        <circle cx="50" cy="50" r="40" fill="url(https://evil.test/p)" stroke="var(--evil)" />
+        <rect x="5" y="5" width="20" height="20" fill="none" stroke="currentColor" />
+        <polygon points="10,10 20,20 0,20" fill="transparent" stroke="rgba(255, 107, 74, 0.8)" />
+        <path d="M0 0 L10 10" fill="rebeccapurple" stroke="hsl(210, 80%, 50%)" />
+      </svg>`,
+      "image/svg+xml",
+    );
+    const svgEl = doc.documentElement;
+    const tree = sanitizeInlineSvgElement(svgEl);
+    expect(tree).not.toBeNull();
+    if (!tree) throw new Error("Expected sanitized SVG tree");
+
+    // Inherited prototype attributes & tags are strictly dropped
+    expect(Object.hasOwn(tree.attrs, "constructor")).toBe(false);
+    expect(Object.hasOwn(tree.attrs, "toString")).toBe(false);
+    expect(Object.hasOwn(tree.attrs, "__proto__")).toBe(false);
+    expect(tree.children.map((c) => c.tag)).toEqual([
+      "circle",
+      "rect",
+      "polygon",
+      "path",
+    ]);
+
+    // Unsafe/non-color paint strings dropped (never fall through raw strings)
+    expect(tree.attrs.fill).toBeUndefined();
+    expect(tree.attrs.stroke).toBeUndefined();
+    expect(tree.children[0]?.attrs.fill).toBeUndefined();
+    expect(tree.children[0]?.attrs.stroke).toBeUndefined();
+
+    // Valid paint keywords & strict solid colors preserved
+    expect(tree.children[1]?.attrs.fill).toBe("none");
+    expect(tree.children[1]?.attrs.stroke).toBe("currentColor");
+    expect(tree.children[2]?.attrs.fill).toBe("transparent");
+    expect(tree.children[2]?.attrs.stroke).toBe("rgba(255, 107, 74, 0.8)");
+    expect(tree.children[3]?.attrs.fill).toBe("rebeccapurple");
+    expect(tree.children[3]?.attrs.stroke).toBe("hsl(210, 80%, 50%)");
+  });
+
+  it("Finding 3: preserves paragraphs containing <a> links and inline phrasing tags during edit + Reading mode extraction, and preserves block 10,001 within manifest char budget", () => {
+    const linkHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Color Systems</h1>
+          <p>Read the <a href="https://example.com/spec"><strong>OKLCH</strong> <em>spec</em></a> and <code>clamp()</code> <mark>notes</mark> with <span>inline</span> H<sub>2</sub>O<sup>2</sup>.</p>
+        </main></div>
+      </div></body></html>`;
+    const linkManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Color Systems", text: "", alt: [] }],
+    };
+
+    const parsedLink = parseSlideCanvas(linkManifest, linkHtml, 0);
+    expect(parsedLink?.elements).toHaveLength(2);
+    expect(parsedLink?.elements[1]?.text).toBe(
+      "Read the OKLCH spec and clamp() notes with inline H2O2.",
+    );
+
+    const h1 = parsedLink?.elements[0];
+    if (!h1) throw new Error("Missing h1");
+    const editedSibling = updateCanvasElementTextInDeck(
+      linkManifest,
+      linkHtml,
+      {},
+      0,
+      h1.id,
+      "Updated Color Systems",
+    );
+    expect(editedSibling).not.toBeNull();
+    // Sibling paragraph with <a> link stays intact in deck.html AND extracted into slides.json!
+    expect(editedSibling?.html).toContain(
+      '<a href="https://example.com/spec">',
+    );
+    expect(editedSibling?.deck.slides[0]?.title).toBe("Updated Color Systems");
+    expect(editedSibling?.deck.slides[0]?.text).toContain(
+      "Read the OKLCH spec and clamp() notes with inline H2O2.",
+    );
+
+    // >10,000 tiny text blocks within SLIDES_LIMITS.textChars (48,000) preserves block 10,001!
+    const tinyBlocks = Array.from({ length: 10_000 }, () => "<p>a</p>").join(
+      "",
+    );
+    const massiveHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover">
+          <h1>Many Blocks</h1>
+          ${tinyBlocks}
+          <p>BLOCK-10001-PRESERVED</p>
+        </main></div>
+      </div></body></html>`;
+    const massiveManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Many Blocks", text: "", alt: [] }],
+    };
+    const parsedMassive = parseSlideCanvas(massiveManifest, massiveHtml, 0);
+    const massiveH1 = parsedMassive?.elements[0];
+    if (!massiveH1) throw new Error("Missing massive h1");
+    const editedMassive = updateCanvasElementTextInDeck(
+      massiveManifest,
+      massiveHtml,
+      {},
+      0,
+      massiveH1.id,
+      "Many Blocks Updated",
+    );
+    expect(editedMassive).not.toBeNull();
+    expect(editedMassive?.deck.slides[0]?.text).toContain(
+      "BLOCK-10001-PRESERVED",
+    );
+  });
+
+  it("Finding 4: Chromium contentEditable trailing sentinel <br> produces exact newline count without doubling, and leading/trailing newlines round-trip cleanly on reparse and reopen", () => {
+    const parseCe = (innerHTML: string) => {
+      const div = document.createElement("div");
+      div.innerHTML = innerHTML;
+      return extractPlainTextWithLineBreaks(div, { fromContentEditable: true });
+    };
+
+    // Exact Chromium contentEditable Enter representations (no doubled newlines!)
+    expect(parseCe("A<div><br></div>")).toBe("A\n");
+    expect(parseCe("A<br><br>")).toBe("A\n");
+    expect(parseCe("A<div><br></div><div><br></div>")).toBe("A\n\n");
+    expect(parseCe("<div><br></div>A")).toBe("\nA");
+    expect(parseCe("<div><br></div>A<div><br></div>")).toBe("\nA\n");
+    expect(parseCe("<div><br></div><div>A</div><div><br></div>")).toBe("\nA\n");
+    expect(parseCe("A<div>B</div><div><br></div>")).toBe("A\nB\n");
+    expect(parseCe("<br>")).toBe("");
+
+    // Persist "\nA\n" into deck.html -> "<br>A<br>" (NOT doubled, NOT trimmed!) -> reparse preserves "\nA\n"
+    const initial = parseSlideCanvas(SAMPLE_MANIFEST, RICH_DECK_HTML, 0);
+    const titleEl = initial?.elements[1];
+    if (!titleEl) throw new Error("Missing title element");
+
+    const saved = updateCanvasElementTextInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+      titleEl.id,
+      "\nA\n",
+    );
+    expect(saved).not.toBeNull();
+    if (!saved) throw new Error("Save failed");
+    expect(saved.html).toContain("<br>A<br></h1>");
+    expect(saved.html).not.toContain("A<br><br>");
+
+    const reparsed = parseSlideCanvas(saved.deck, saved.html, 0);
+    const reparsedTitle = reparsed?.elements.find((e) => e.id === titleEl.id);
+    expect(reparsedTitle?.text).toBe("\nA\n");
+
+    // Reopen in SlidesVisualCanvas and blur untouched -> no spurious change; add one more line -> "\nA\n\n"
+    if (!reparsed) throw new Error("Reparse failed");
+    const onEditText = vi.fn();
+    const { container } = render(
+      <SlidesVisualCanvas
+        canvas={reparsed}
+        artifactId={SLIDE_DECK_ID}
+        version={1}
+        selectedElementId={titleEl.id}
+        onSelectElement={vi.fn()}
+        onMoveElement={vi.fn()}
+        onResizeElement={vi.fn()}
+        onEditElementText={onEditText}
+        onDeleteElement={vi.fn()}
+      />,
+    );
+    const elBox = container.querySelector<HTMLElement>(
+      `[data-canvas-el="${titleEl.id}"]`,
+    );
+    if (!elBox) throw new Error("Missing element box");
+
+    // Reopen and blur untouched -> exact "\nA\n" preserved, zero spurious edit callback
+    fireEvent.doubleClick(elBox);
+    const editable1 = elBox.querySelector<HTMLElement>(
+      `[data-canvas-el-text="${titleEl.id}"]`,
+    );
+    if (!editable1) throw new Error("Missing editable 1");
+    expect(
+      extractPlainTextWithLineBreaks(editable1, { fromContentEditable: true }),
+    ).toBe("\nA\n");
+    fireEvent.blur(editable1);
+    expect(onEditText).not.toHaveBeenCalled();
+
+    // Reopen, simulate one more Enter (appending <div><br></div>), blur -> "\nA\n\n"
+    fireEvent.doubleClick(elBox);
+    const editable2 = elBox.querySelector<HTMLElement>(
+      `[data-canvas-el-text="${titleEl.id}"]`,
+    );
+    if (!editable2) throw new Error("Missing editable 2");
+    const extraLine = document.createElement("div");
+    extraLine.appendChild(document.createElement("br"));
+    editable2.appendChild(extraLine);
+    fireEvent.blur(editable2);
+    expect(onEditText).toHaveBeenCalledWith(titleEl.id, "\nA\n\n");
+  });
+
+  it("Finding 5: deleting and re-adding a shape produces a distinct non-reused elementId, and untouched unstamped elements report hasPersistedId=false", () => {
+    const initial = parseSlideCanvas(SAMPLE_MANIFEST, RICH_DECK_HTML, 0);
+    expect(initial?.elements.every((e) => e.hasPersistedId === false)).toBe(
+      true,
+    );
+
+    // Add shape -> delete shape -> add shape again -> MUST NOT reuse first shape's ID!
+    const added1 = addCanvasShapeElementInDeck(
+      SAMPLE_MANIFEST,
+      RICH_DECK_HTML,
+      {},
+      0,
+    );
+    expect(added1?.selectedElementId).toBeTruthy();
+    if (!added1?.selectedElementId) throw new Error("Add shape 1 failed");
+    const firstId = added1.selectedElementId;
+    expect(firstId).toMatch(/^cover-shp-[0-9a-f]{8}$/);
+
+    const parsedAfterAdd1 = parseSlideCanvas(added1.deck, added1.html, 0);
+    expect(
+      parsedAfterAdd1?.elements.find((e) => e.id === firstId)?.hasPersistedId,
+    ).toBe(true);
+
+    const deleted = deleteCanvasElementInDeck(
+      added1.deck,
+      added1.html,
+      {},
+      0,
+      firstId,
+    );
+    expect(deleted).not.toBeNull();
+    if (!deleted) throw new Error("Delete shape failed");
+
+    const added2 = addCanvasShapeElementInDeck(
+      deleted.deck,
+      deleted.html,
+      {},
+      0,
+    );
+    expect(added2?.selectedElementId).toBeTruthy();
+    if (!added2?.selectedElementId) throw new Error("Add shape 2 failed");
+    const secondId = added2.selectedElementId;
+    expect(secondId).toMatch(/^cover-shp-[0-9a-f]{8}$/);
+    expect(secondId).not.toBe(firstId);
+  });
+
+  it("Finding 7: moving a nested element inside a 50%-width positioned container promotes it directly onto the slide root so 40% persists as 40% of the slide (never halved to 20%) and preserves inherited styles", () => {
+    const nestedColHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div class="col-left" style="position:relative;width:50%;height:100%;color:#ff6b4a;font-family:monospace">
+            <h1 style="left:6%;top:10%;width:40%;height:22%">Nested Headline</h1>
+            <p>Nested Copy</p>
+          </div>
+          <div class="col-right" style="position:relative;width:50%;height:100%">
+            <p>Right Column</p>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Nested Headline", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, nestedColHtml, 0);
+    const h1El = parsed?.elements.find((e) => e.tag === "h1");
+    if (!h1El) throw new Error("Missing nested h1");
+
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      nestedColHtml,
+      {},
+      0,
+      h1El.id,
+      40,
+      25,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move failed");
+
+    const savedDoc = new DOMParser().parseFromString(moved.html, "text/html");
+    const slideRoot = savedDoc.querySelector<HTMLElement>(
+      '[data-slide-id="cover"]',
+    );
+    const movedH1 = savedDoc.querySelector<HTMLElement>(
+      `[data-oa-el-id="${h1El.id}"]`,
+    );
+    expect(slideRoot).not.toBeNull();
+    expect(movedH1).not.toBeNull();
+    // Promoted directly onto the 16:9 slide root (NOT trapped inside 50% .col-left!)
+    expect(movedH1?.parentElement).toBe(slideRoot);
+    expect(movedH1?.style.position).toBe("absolute");
+    expect(movedH1?.style.left).toBe("40%");
+    expect(movedH1?.style.top).toBe("25%");
+    // Inherited color & font-family from .col-left preserved!
+    expect(movedH1?.style.color).toBe("rgb(255, 107, 74)");
+    expect(movedH1?.style.fontFamily).toBe("monospace");
+    // Empty wrapper columns pruned cleanly and document order preserved!
+    expect(savedDoc.querySelector(".col-left")).toBeNull();
+    expect(savedDoc.querySelector(".col-right")).toBeNull();
+
+    const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
+    expect(reparsed?.elements.map((e) => e.text)).toEqual([
+      "Nested Headline",
+      "Nested Copy",
+      "Right Column",
+    ]);
+    expect(reparsed?.elements[0]?.x).toBe(40);
+    expect(reparsed?.elements[0]?.y).toBe(25);
   });
 });

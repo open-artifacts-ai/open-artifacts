@@ -4124,25 +4124,37 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   .oa-slides-bottom-dock .oa-float-pill {
     width: 100%;
     max-width: 100%;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     justify-content: space-between;
     border-radius: 12px;
     gap: 2px;
     padding: 4px 5px;
     box-sizing: border-box;
   }
+  .oa-slides-bottom-dock .oa-fb-group {
+    gap: 1px;
+    min-width: 0;
+  }
   .oa-slides-bottom-dock .oa-slides-fb-lbl:not(.oa-slides-fb-lbl-keep),
   .oa-slides-bottom-dock .oa-ask-kbd {
     display: none;
   }
   .oa-slides-bottom-dock .oa-fb-btn {
+    height: 30px;
+    min-height: 30px;
+    min-width: 28px;
     padding: 0 6px;
+    font-size: 11.5px;
   }
   .oa-slides-bottom-dock .oa-fb-sep {
+    height: 14px;
     margin: 0 1px;
   }
   .oa-slides-bottom-dock .oa-ask-trigger {
+    height: 30px;
+    min-height: 30px;
     padding: 0 9px;
+    gap: 4px;
     font-size: 11.5px;
   }
   .oa-slides-notes-drawer {

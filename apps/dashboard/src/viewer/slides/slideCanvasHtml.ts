@@ -72,6 +72,8 @@ export interface SlideCanvasGraphicMeta {
 
 export interface SlideCanvasElement {
   id: string;
+  /** True only when the DOM node already carries a persisted `data-oa-el-id` in `deck.html`. */
+  hasPersistedId: boolean;
   kind: CanvasElementKind;
   label: string;
   tag: string;
@@ -111,7 +113,6 @@ const LIGHT_INK_LUM = 1.0; // #ffffff
 const MIN_EL_W = 12;
 const MIN_EL_H = 8;
 const MAX_ELEMENTS_PER_SLIDE = 80;
-const MAX_TEXT_SCAN_NODES = 10_000;
 const MAX_ELEMENT_TEXT_CHARS = 4_000;
 const MAX_LABEL_CHARS = 48;
 const MAX_SVG_NODES = 500;
@@ -205,10 +206,12 @@ const TRAVERSABLE_CONTAINER_TAGS = new Set([
   "li",
   "dd",
   "dt",
+  "a",
 ]);
 
 /** Safe inline phrasing tags permitted inside a single leaf text block. */
 const INLINE_PHRASING_TAGS = new Set([
+  "a",
   "br",
   "strong",
   "b",
@@ -229,6 +232,12 @@ const INLINE_PHRASING_TAGS = new Set([
   "wbr",
   "del",
   "ins",
+  "bdi",
+  "bdo",
+  "data",
+  "dfn",
+  "samp",
+  "var",
 ]);
 
 const PRIMARY_TEXT_BLOCK_TAGS = new Set([
@@ -246,42 +255,42 @@ const PRIMARY_TEXT_BLOCK_TAGS = new Set([
 
 const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 
-const HEADING_LEVEL: Readonly<Record<string, number>> = {
-  h1: 1,
-  h2: 2,
-  h3: 3,
-  h4: 4,
-  h5: 5,
-  h6: 6,
-};
+const HEADING_LEVEL: ReadonlyMap<string, number> = new Map([
+  ["h1", 1],
+  ["h2", 2],
+  ["h3", 3],
+  ["h4", 4],
+  ["h5", 5],
+  ["h6", 6],
+]);
 
 const RUNNING_CHROME_CLASS_RE =
-  /\b(?:running[-_]?head(?:er)?|running[-_]?foot(?:er)?|slide[-_]?header|slide[-_]?footer|folio|slide[-_]?num(?:ber)?|page[-_]?num(?:ber)?)\b/i;
+  /\b(?:os[-_]?chrome|os[-_]?running[-_]?(?:hdr|ftr|head(?:er)?|foot(?:er)?)|running[-_]?head(?:er)?|running[-_]?foot(?:er)?|slide[-_]?header(?:[-_]?meta)?|slide[-_]?footer(?:[-_]?meta)?|folio|slide[-_]?num(?:ber)?|page[-_]?num(?:ber)?)\b/i;
 const RUNNING_CHROME_LABEL_RE =
   /^(?:running header|running footer|header|footer|folio|slide number|page number)$/i;
 const EYEBROW_CLASS_RE = /\b(?:eyebrow|kicker|overline)\b/i;
 
-const CANONICAL_SVG_TAGS: Readonly<Record<string, AllowedSvgTag>> = {
-  svg: "svg",
-  g: "g",
-  path: "path",
-  circle: "circle",
-  ellipse: "ellipse",
-  rect: "rect",
-  polygon: "polygon",
-  polyline: "polyline",
-  line: "line",
-  defs: "defs",
-  lineargradient: "linearGradient",
-  radialgradient: "radialGradient",
-  stop: "stop",
-  clippath: "clipPath",
-  mask: "mask",
-  title: "title",
-  desc: "desc",
-  text: "text",
-  tspan: "tspan",
-};
+const CANONICAL_SVG_TAGS: ReadonlyMap<string, AllowedSvgTag> = new Map([
+  ["svg", "svg"],
+  ["g", "g"],
+  ["path", "path"],
+  ["circle", "circle"],
+  ["ellipse", "ellipse"],
+  ["rect", "rect"],
+  ["polygon", "polygon"],
+  ["polyline", "polyline"],
+  ["line", "line"],
+  ["defs", "defs"],
+  ["lineargradient", "linearGradient"],
+  ["radialgradient", "radialGradient"],
+  ["stop", "stop"],
+  ["clippath", "clipPath"],
+  ["mask", "mask"],
+  ["title", "title"],
+  ["desc", "desc"],
+  ["text", "text"],
+  ["tspan", "tspan"],
+]);
 
 const DRAWABLE_SVG_TAGS = new Set<AllowedSvgTag>([
   "path",
@@ -295,60 +304,60 @@ const DRAWABLE_SVG_TAGS = new Set<AllowedSvgTag>([
 ]);
 
 /** Lowercase SVG attribute -> React prop name allowlist (no on*, no href/xlink:href, no style). */
-const ALLOWED_SVG_ATTRS: Readonly<Record<string, string>> = {
-  viewbox: "viewBox",
-  preserveaspectratio: "preserveAspectRatio",
-  fill: "fill",
-  "fill-opacity": "fillOpacity",
-  "fill-rule": "fillRule",
-  stroke: "stroke",
-  "stroke-width": "strokeWidth",
-  "stroke-dasharray": "strokeDasharray",
-  "stroke-dashoffset": "strokeDashoffset",
-  "stroke-linecap": "strokeLinecap",
-  "stroke-linejoin": "strokeLinejoin",
-  "stroke-miterlimit": "strokeMiterlimit",
-  "stroke-opacity": "strokeOpacity",
-  opacity: "opacity",
-  d: "d",
-  cx: "cx",
-  cy: "cy",
-  r: "r",
-  rx: "rx",
-  ry: "ry",
-  x: "x",
-  y: "y",
-  x1: "x1",
-  y1: "y1",
-  x2: "x2",
-  y2: "y2",
-  fx: "fx",
-  fy: "fy",
-  width: "width",
-  height: "height",
-  points: "points",
-  transform: "transform",
-  offset: "offset",
-  "stop-color": "stopColor",
-  "stop-opacity": "stopOpacity",
-  gradientunits: "gradientUnits",
-  gradienttransform: "gradientTransform",
-  spreadmethod: "spreadMethod",
-  id: "id",
-  "clip-path": "clipPath",
-  "clip-rule": "clipRule",
-  mask: "mask",
-  "font-size": "fontSize",
-  "font-weight": "fontWeight",
-  "font-family": "fontFamily",
-  "text-anchor": "textAnchor",
-  "dominant-baseline": "dominantBaseline",
-  dx: "dx",
-  dy: "dy",
-  "letter-spacing": "letterSpacing",
-  "aria-label": "aria-label",
-  role: "role",
-};
+const ALLOWED_SVG_ATTRS: ReadonlyMap<string, string> = new Map([
+  ["viewbox", "viewBox"],
+  ["preserveaspectratio", "preserveAspectRatio"],
+  ["fill", "fill"],
+  ["fill-opacity", "fillOpacity"],
+  ["fill-rule", "fillRule"],
+  ["stroke", "stroke"],
+  ["stroke-width", "strokeWidth"],
+  ["stroke-dasharray", "strokeDasharray"],
+  ["stroke-dashoffset", "strokeDashoffset"],
+  ["stroke-linecap", "strokeLinecap"],
+  ["stroke-linejoin", "strokeLinejoin"],
+  ["stroke-miterlimit", "strokeMiterlimit"],
+  ["stroke-opacity", "strokeOpacity"],
+  ["opacity", "opacity"],
+  ["d", "d"],
+  ["cx", "cx"],
+  ["cy", "cy"],
+  ["r", "r"],
+  ["rx", "rx"],
+  ["ry", "ry"],
+  ["x", "x"],
+  ["y", "y"],
+  ["x1", "x1"],
+  ["y1", "y1"],
+  ["x2", "x2"],
+  ["y2", "y2"],
+  ["fx", "fx"],
+  ["fy", "fy"],
+  ["width", "width"],
+  ["height", "height"],
+  ["points", "points"],
+  ["transform", "transform"],
+  ["offset", "offset"],
+  ["stop-color", "stopColor"],
+  ["stop-opacity", "stopOpacity"],
+  ["gradientunits", "gradientUnits"],
+  ["gradienttransform", "gradientTransform"],
+  ["spreadmethod", "spreadMethod"],
+  ["id", "id"],
+  ["clip-path", "clipPath"],
+  ["clip-rule", "clipRule"],
+  ["mask", "mask"],
+  ["font-size", "fontSize"],
+  ["font-weight", "fontWeight"],
+  ["font-family", "fontFamily"],
+  ["text-anchor", "textAnchor"],
+  ["dominant-baseline", "dominantBaseline"],
+  ["dx", "dx"],
+  ["dy", "dy"],
+  ["letter-spacing", "letterSpacing"],
+  ["aria-label", "aria-label"],
+  ["role", "role"],
+]);
 
 const PALETTE_SET = new Set<string>(
   SLIDE_CANVAS_COLORS.map((c) => c.toLowerCase()),
@@ -436,34 +445,50 @@ export function sanitizeCanvasText(raw: string): string {
   return out;
 }
 
-/**
- * Extract plain text from a DOM element while preserving explicit line breaks
- * (`<br>`, `<div>`, `<p>`, and `\n`). Works deterministically in both real
- * browsers and jsdom (unlike `innerText`).
- */
-export function extractPlainTextWithLineBreaks(
-  root: Node,
-  opts?: { fromContentEditable?: boolean },
-): string {
-  const BLOCK_BREAK_TAGS = new Set([
-    "div",
-    "p",
-    "li",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "blockquote",
-    "pre",
-  ]);
-  const fromContentEditable = Boolean(opts?.fromContentEditable);
-  let out = "";
+const BLOCK_BREAK_TAGS = new Set([
+  "div",
+  "p",
+  "li",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "pre",
+]);
 
-  const walk = (node: Node, isRoot: boolean): void => {
+function hasFollowingNonEmptySibling(node: Node): boolean {
+  let sib = node.nextSibling;
+  while (sib) {
+    if (sib.nodeType === 1) return true;
+    if (sib.nodeType === 3 && (sib.nodeValue ?? "").length > 0) return true;
+    sib = sib.nextSibling;
+  }
+  return false;
+}
+
+function extractContentEditableContainer(container: Node): string {
+  const segments: string[] = [];
+  let inlineBuf = "";
+  let hasInline = false;
+
+  const flushInline = (): void => {
+    if (hasInline) {
+      segments.push(inlineBuf);
+      inlineBuf = "";
+      hasInline = false;
+    }
+  };
+
+  const collectInline = (node: Node, isContainerChild: boolean): void => {
     if (node.nodeType === 3) {
-      out += (node.nodeValue ?? "").replace(/\r\n?/g, "\n");
+      const val = (node.nodeValue ?? "").replace(/\r\n?/g, "\n");
+      if (val.length > 0) {
+        inlineBuf += val;
+        hasInline = true;
+      }
       return;
     }
     if (node.nodeType !== 1) return;
@@ -472,22 +497,91 @@ export function extractPlainTextWithLineBreaks(
     if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
 
     if (tag === "br") {
-      if (fromContentEditable && !isRoot) {
-        const prevIsBr =
-          el.previousSibling !== null &&
-          el.previousSibling.nodeType === 1 &&
-          (el.previousSibling as Element).tagName.toLowerCase() === "br";
-        const isTrailingSentinel =
-          el.nextSibling === null && el.previousSibling !== null && !prevIsBr;
-        if (isTrailingSentinel) return;
+      // Chromium inserts a trailing sentinel <br> at the end of a contentEditable
+      // block or root so the caret can sit on an empty trailing line:
+      // - `A<div><br></div>` -> [inline("A"), block("")] -> "A\n"
+      // - `A<br><br>` -> first <br> emits "\n", second is trailing sentinel -> "A\n"
+      // - `<br>` alone -> ""
+      if (isContainerChild && !hasFollowingNonEmptySibling(el)) {
+        return;
       }
-      out += "\n";
+      inlineBuf += "\n";
+      hasInline = true;
+      return;
+    }
+
+    for (const child of Array.from(el.childNodes)) {
+      collectInline(child, false);
+    }
+  };
+
+  for (const child of Array.from(container.childNodes)) {
+    if (
+      child.nodeType === 1 &&
+      BLOCK_BREAK_TAGS.has((child as Element).tagName.toLowerCase())
+    ) {
+      flushInline();
+      segments.push(extractContentEditableContainer(child));
+    } else {
+      collectInline(child, true);
+    }
+  }
+  flushInline();
+
+  return segments.join("\n");
+}
+
+/**
+ * Extract plain text from a DOM element while preserving explicit line breaks
+ * (`<br>`, `<div>`, `<p>`, and `\n`). Works deterministically in both real
+ * browsers and jsdom (unlike `innerText`).
+ *
+ * - When `fromContentEditable` is true, accurately strips Chromium's trailing
+ *   sentinel `<br>` without doubling newlines (`A<div><br></div>` -> `"A\n"`,
+ *   `A<br><br>` -> `"A\n"`) while preserving intentional leading/trailing breaks.
+ * - When reading authored/persisted HTML (`fromContentEditable` is false),
+ *   trims outer HTML source-formatting whitespace on text nodes WITHOUT
+ *   stripping intentional leading or trailing `<br>` line breaks.
+ */
+export function extractPlainTextWithLineBreaks(
+  root: Node,
+  opts?: { fromContentEditable?: boolean },
+): string {
+  if (opts?.fromContentEditable) {
+    return extractContentEditableContainer(root);
+  }
+
+  type TextChunk = { kind: "text" | "br"; value: string };
+  const chunks: TextChunk[] = [];
+
+  const pushBreak = (): void => {
+    chunks.push({ kind: "br", value: "\n" });
+  };
+
+  const endsWithNewline = (): boolean => {
+    const last = chunks[chunks.length - 1];
+    return Boolean(last?.value.endsWith("\n"));
+  };
+
+  const walk = (node: Node, isRoot: boolean): void => {
+    if (node.nodeType === 3) {
+      const val = (node.nodeValue ?? "").replace(/\r\n?/g, "\n");
+      if (val.length > 0) chunks.push({ kind: "text", value: val });
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
+
+    if (tag === "br") {
+      pushBreak();
       return;
     }
 
     const isBlock = !isRoot && BLOCK_BREAK_TAGS.has(tag);
-    if (isBlock && out.length > 0 && !out.endsWith("\n")) {
-      out += "\n";
+    if (isBlock && chunks.length > 0 && !endsWithNewline()) {
+      pushBreak();
     }
     const children = Array.from(el.childNodes);
     if (
@@ -496,19 +590,52 @@ export function extractPlainTextWithLineBreaks(
       children[0]?.nodeType === 1 &&
       (children[0] as Element).tagName.toLowerCase() === "br"
     ) {
-      out += "\n";
+      if (!endsWithNewline()) pushBreak();
       return;
     }
     for (const child of children) {
       walk(child, false);
     }
-    if (isBlock && el.nextSibling !== null && !out.endsWith("\n")) {
-      out += "\n";
+    if (isBlock && el.nextSibling !== null && !endsWithNewline()) {
+      pushBreak();
     }
   };
 
   walk(root, true);
-  return out;
+
+  // Strip HTML source-formatting whitespace at the outer edges of text nodes
+  // while strictly preserving explicit leading/trailing `<br>` chunks.
+  let start = 0;
+  let end = chunks.length;
+  while (start < end) {
+    const first = chunks[start];
+    if (first?.kind === "text" && /^[ \t\r\n]+$/.test(first.value)) {
+      start += 1;
+    } else {
+      break;
+    }
+  }
+  while (end > start) {
+    const last = chunks[end - 1];
+    if (last?.kind === "text" && /^[ \t\r\n]+$/.test(last.value)) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  if (start >= end) return "";
+
+  const sliced = chunks.slice(start, end);
+  const firstChunk = sliced[0];
+  if (firstChunk?.kind === "text") {
+    firstChunk.value = firstChunk.value.replace(/^[ \t\r\n]+/, "");
+  }
+  const lastChunk = sliced[sliced.length - 1];
+  if (lastChunk?.kind === "text") {
+    lastChunk.value = lastChunk.value.replace(/[ \t\r\n]+$/, "");
+  }
+
+  return sliced.map((c) => c.value).join("");
 }
 
 /** Write sanitized plain text with `\n` line breaks as strictly safe Text nodes + `<br>` (zero innerHTML). */
@@ -570,6 +697,18 @@ export function sanitizeImageSrc(
   return norm.ok ? norm.path : undefined;
 }
 
+function sanitizeSvgPaintValue(
+  raw: string,
+  allowNone: boolean,
+): string | undefined {
+  const lower = raw.toLowerCase();
+  if (allowNone && lower === "none") return "none";
+  if (lower === "currentcolor") return "currentColor";
+  if (lower === "transparent") return "transparent";
+  const parsed = parseStrictSolidColor(raw);
+  return parsed ? parsed.css : undefined;
+}
+
 function sanitizeSvgAttrValue(
   attrLower: string,
   raw: string,
@@ -580,12 +719,15 @@ function sanitizeSvgAttrValue(
   if (attrLower === "id") {
     return SAFE_SVG_ID_RE.test(val) ? val : undefined;
   }
-  if (
-    attrLower === "clip-path" ||
-    attrLower === "mask" ||
-    ((attrLower === "fill" || attrLower === "stroke") && /^url\s*\(/i.test(val))
-  ) {
+  if (attrLower === "clip-path" || attrLower === "mask") {
+    if (val.toLowerCase() === "none") return "none";
     return SAFE_SVG_LOCAL_URL_RE.test(val) ? val : undefined;
+  }
+  if (attrLower === "fill" || attrLower === "stroke") {
+    return sanitizeSvgPaintValue(val, true);
+  }
+  if (attrLower === "stop-color") {
+    return sanitizeSvgPaintValue(val, false);
   }
   return val;
 }
@@ -610,7 +752,7 @@ export function sanitizeInlineSvgElement(
   const walk = (el: Element, depth: number): SanitizedSvgNode | null => {
     if (depth > MAX_SVG_DEPTH || count >= MAX_SVG_NODES) return null;
     const lowerTag = el.tagName.toLowerCase();
-    const canonical = CANONICAL_SVG_TAGS[lowerTag];
+    const canonical = CANONICAL_SVG_TAGS.get(lowerTag);
     if (!canonical) return null;
     count += 1;
 
@@ -618,7 +760,7 @@ export function sanitizeInlineSvgElement(
     for (const attr of Array.from(el.attributes)) {
       const attrLower = attr.name.toLowerCase();
       if (attrLower.startsWith("on")) continue;
-      const reactKey = ALLOWED_SVG_ATTRS[attrLower];
+      const reactKey = ALLOWED_SVG_ATTRS.get(attrLower);
       if (!reactKey) continue;
       const safeVal = sanitizeSvgAttrValue(attrLower, attr.value);
       if (safeVal !== undefined) {
@@ -674,6 +816,41 @@ export function sanitizeInlineSvgElement(
   delete tree.attrs.height;
 
   return tree;
+}
+
+function randomElementSuffix(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") {
+    return c.randomUUID().replace(/-/g, "").slice(0, 8);
+  }
+  if (c && typeof c.getRandomValues === "function") {
+    const bytes = new Uint8Array(4);
+    c.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.slice(
+    0,
+    8,
+  );
+}
+
+/** Generate a collision-free unique element ID with a random hex suffix so deleting and re-adding never reuses an old ID. */
+function uniqueRandomCanvasElementId(
+  prefix: string,
+  used: ReadonlySet<string>,
+): string {
+  const cleaned = prefix
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^[^a-zA-Z0-9]+/, "")
+    .slice(0, 52);
+  const stem = cleaned && SLIDE_ELEMENT_ID_RE.test(cleaned) ? cleaned : "el";
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const candidate = `${stem}-${randomElementSuffix()}`.slice(0, 64);
+    if (SLIDE_ELEMENT_ID_RE.test(candidate) && !used.has(candidate)) {
+      return candidate;
+    }
+  }
+  return uniqueCanvasElementId(`${stem}-${Date.now().toString(36)}`, used);
 }
 
 function uniqueCanvasElementId(
@@ -876,9 +1053,11 @@ function hasChildBlockOrGraphic(el: Element): boolean {
  */
 function collectEditableLeafNodes(
   root: HTMLElement,
-  limit = MAX_TEXT_SCAN_NODES,
+  limit = Number.POSITIVE_INFINITY,
+  opts?: { forReadingMode?: boolean },
 ): Element[] {
   const out: Element[] = [];
+  const forReadingMode = Boolean(opts?.forReadingMode);
 
   const visitChildren = (parent: Element): void => {
     for (const child of Array.from(parent.children)) {
@@ -916,7 +1095,7 @@ function collectEditableLeafNodes(
       return;
     }
 
-    if (SAFE_TEXT_TAGS.has(tag)) {
+    if (SAFE_TEXT_TAGS.has(tag) || (forReadingMode && tag === "a")) {
       if (hasChildBlockOrGraphic(el)) {
         visitChildren(el);
         return;
@@ -1022,12 +1201,17 @@ function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
 }
 
 function isInsideRunningChrome(node: Element, root: HTMLElement): boolean {
+  const nodeTag = node.tagName.toLowerCase();
+  const isTitleHeading = nodeTag === "h1" || nodeTag === "h2";
   let cur: Element | null = node.parentElement;
   while (cur && cur !== root) {
     const tag = cur.tagName.toLowerCase();
-    if (tag === "header" || tag === "footer" || tag === "nav") return true;
+    if (tag === "footer" || tag === "nav") return true;
     const cls = cur.getAttribute("class") ?? "";
     if (RUNNING_CHROME_CLASS_RE.test(cls)) return true;
+    // Semantic <header> often wraps the slide's primary <h1>/<h2> title alongside
+    // an eyebrow; only treat non-heading metadata inside plain <header> as chrome.
+    if (tag === "header" && !isTitleHeading) return true;
     cur = cur.parentElement;
   }
   const selfClass = node.getAttribute("class") ?? "";
@@ -1111,8 +1295,11 @@ function resolveSlideCanvasInternal(
     const kind = kinds[i] ?? "text";
 
     const rawId = node.getAttribute("data-oa-el-id")?.trim();
+    const hasPersistedId = Boolean(
+      rawId && SLIDE_ELEMENT_ID_RE.test(rawId) && !usedIds.has(rawId),
+    );
     const id =
-      rawId && SLIDE_ELEMENT_ID_RE.test(rawId) && !usedIds.has(rawId)
+      hasPersistedId && rawId
         ? rawId
         : uniqueCanvasElementId(`${slide.id}-el-${i + 1}`, usedIds);
     usedIds.add(id);
@@ -1132,7 +1319,7 @@ function resolveSlideCanvasInternal(
     const rawText =
       kind === "graphic"
         ? ""
-        : sanitizeCanvasText(extractPlainTextWithLineBreaks(node).trim());
+        : sanitizeCanvasText(extractPlainTextWithLineBreaks(node));
 
     const inChrome = isInsideRunningChrome(node, root);
     const isEyebrow =
@@ -1240,6 +1427,7 @@ function resolveSlideCanvasInternal(
       node,
       element: {
         id,
+        hasPersistedId,
         kind,
         label,
         tag,
@@ -1338,10 +1526,88 @@ function applyElementBoxStyle(
   style.boxSizing = "border-box";
 }
 
+const INHERITED_PROMOTE_PROPS = [
+  "color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "letter-spacing",
+  "line-height",
+  "text-transform",
+  "text-align",
+] as const;
+
+function preserveInheritedInlineStyles(
+  node: Element,
+  container: HTMLElement,
+): void {
+  const style = getInlineStyle(node);
+  if (!style) return;
+  const own = parseInlineDecls(node);
+  let cur: Element | null = node.parentElement;
+  while (cur && cur !== container) {
+    const parentDecls = parseInlineDecls(cur);
+    for (const prop of INHERITED_PROMOTE_PROPS) {
+      if (!own.has(prop)) {
+        const inheritedVal = parentDecls.get(prop);
+        if (inheritedVal) {
+          style.setProperty(prop, inheritedVal);
+          own.set(prop, inheritedVal);
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+  if (node.tagName.toLowerCase() === "li" && !own.has("list-style")) {
+    style.setProperty("list-style", "none");
+  }
+}
+
+/**
+ * Promote a nested canvas element directly onto the slide root (`container`)
+ * so `position: absolute; left/top/width/height: %` coordinates are ALWAYS
+ * slide-relative (never halved/clipped by a positioned sub-container like a
+ * 50% column), while preserving document order and inherited inline styles.
+ */
+function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
+  const oldParent = node.parentElement;
+  if (!oldParent || oldParent === container) return;
+
+  preserveInheritedInlineStyles(node, container);
+
+  let topAncestor: Element = oldParent;
+  while (topAncestor.parentElement && topAncestor.parentElement !== container) {
+    topAncestor = topAncestor.parentElement;
+  }
+  if (topAncestor.parentElement === container) {
+    container.insertBefore(node, topAncestor);
+  } else {
+    container.appendChild(node);
+  }
+
+  let prune: Element | null = oldParent;
+  while (prune && prune !== container) {
+    const nextParent: Element | null = prune.parentElement;
+    const tag = prune.tagName.toLowerCase();
+    if (
+      !RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) &&
+      prune.children.length === 0 &&
+      (prune.textContent ?? "").trim().length === 0
+    ) {
+      prune.remove();
+      prune = nextParent;
+    } else {
+      break;
+    }
+  }
+}
+
 function materializeSlideLayout(ctx: ResolvedSlideCanvasInternal): void {
   applyPositionedCanvasContainer(ctx.container);
   for (const { node, element } of ctx.entries) {
     stampElementIdentity(node, element);
+    promoteNodeToSlideRoot(node, ctx.container);
     applyElementBoxStyle(node, element);
   }
 }
@@ -1378,7 +1644,9 @@ function syncManifestForSlide(
   const existing = deck.slides[slideIndex];
   if (!existing) return deck;
 
-  const allNodes = collectEditableLeafNodes(root, MAX_TEXT_SCAN_NODES);
+  const allNodes = collectEditableLeafNodes(root, Number.POSITIVE_INFINITY, {
+    forReadingMode: true,
+  });
   const textBlocks: SlideTextBlock[] = [];
   for (const node of allNodes) {
     const decls = parseInlineDecls(node);
@@ -1420,7 +1688,8 @@ function syncManifestForSlide(
       for (const candidate of nonChromeHeadings) {
         if (
           best &&
-          (HEADING_LEVEL[candidate.tag] ?? 9) < (HEADING_LEVEL[best.tag] ?? 9)
+          (HEADING_LEVEL.get(candidate.tag) ?? 9) <
+            (HEADING_LEVEL.get(best.tag) ?? 9)
         ) {
           best = candidate;
         }
@@ -1736,7 +2005,7 @@ export function addCanvasTextElementInDeck(
   materializeSlideLayout(ctx);
 
   const usedIds = new Set(ctx.entries.map((e) => e.element.id));
-  const id = uniqueCanvasElementId(`${ctx.parsed.slideId}-txt`, usedIds);
+  const id = uniqueRandomCanvasElementId(`${ctx.parsed.slideId}-txt`, usedIds);
   const label = sanitizeCanvasLabel(opts?.label, "Text box");
   const text = sanitizeCanvasText(opts?.text ?? "New callout text");
   const box = findNonOverlappingSlot(ctx.parsed.elements, {
@@ -1790,7 +2059,7 @@ export function addCanvasShapeElementInDeck(
   materializeSlideLayout(ctx);
 
   const usedIds = new Set(ctx.entries.map((e) => e.element.id));
-  const id = uniqueCanvasElementId(`${ctx.parsed.slideId}-shp`, usedIds);
+  const id = uniqueRandomCanvasElementId(`${ctx.parsed.slideId}-shp`, usedIds);
   const label = sanitizeCanvasLabel(opts?.label, "Card");
   const text = sanitizeCanvasText(opts?.text ?? "New card");
   const fill = normalizeCanvasColor(opts?.fill) ?? "#2350d0";

@@ -119,6 +119,8 @@ export function SlidesVisualCanvas({
   onEditTextRef.current = onEditElementText;
   const onDeleteRef = useRef(onDeleteElement);
   onDeleteRef.current = onDeleteElement;
+  const elementsRef = useRef(canvas.elements);
+  elementsRef.current = canvas.elements;
 
   // Exit editing and cancel any active drag when switching slides.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset strictly on slide change
@@ -138,18 +140,53 @@ export function SlidesVisualCanvas({
     };
   }, []);
 
-  // Focus text node immediately when entering inline text editing.
+  // Populate and focus text node immediately when entering inline text editing.
+  // Uses safe Text / <div> / <br> DOM nodes (never innerHTML) so multi-line
+  // leading/trailing newlines reopen with exact caret placement in Chromium.
   useEffect(() => {
     if (!editingId) return;
     committedEditRef.current = false;
     const node = textNodeRefs.current.get(editingId);
     if (!node) return;
+    const el = elementsRef.current.find((item) => item.id === editingId);
+    const initialText = el?.text ?? "";
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+    const doc = node.ownerDocument;
+    if (initialText.includes("\n")) {
+      const lines = initialText.split("\n");
+      for (const line of lines) {
+        const lineDiv = doc.createElement("div");
+        if (line.length > 0) {
+          lineDiv.appendChild(doc.createTextNode(line));
+        } else {
+          lineDiv.appendChild(doc.createElement("br"));
+        }
+        node.appendChild(lineDiv);
+      }
+    } else if (initialText.length > 0) {
+      node.appendChild(doc.createTextNode(initialText));
+    }
     node.focus();
     const sel = window.getSelection?.();
-    if (sel && document.createRange) {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      range.collapse(false);
+    if (sel && doc.createRange) {
+      const range = doc.createRange();
+      const last = node.lastChild;
+      if (
+        last &&
+        last.nodeType === 1 &&
+        (last as Element).tagName.toLowerCase() === "div" &&
+        last.childNodes.length === 1 &&
+        last.firstChild?.nodeType === 1 &&
+        (last.firstChild as Element).tagName.toLowerCase() === "br"
+      ) {
+        range.setStart(last, 0);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(node);
+        range.collapse(false);
+      }
       sel.removeAllRanges();
       sel.addRange(range);
     }
@@ -507,7 +544,6 @@ export function SlidesVisualCanvas({
                     if (e.key === "Escape") {
                       e.preventDefault();
                       committedEditRef.current = true;
-                      e.currentTarget.textContent = el.text;
                       setEditingId(null);
                       e.currentTarget.blur();
                     } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -532,9 +568,7 @@ export function SlidesVisualCanvas({
                       }),
                     );
                   }}
-                >
-                  {el.text}
-                </div>
+                />
               ) : (
                 <div
                   className="oa-slides-cv-el-text"
