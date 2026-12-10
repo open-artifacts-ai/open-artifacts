@@ -133,7 +133,8 @@ export function Titlebar({
         ) : offline ? (
           <span className="oa-pill warn">
             <span className="oa-dot" />
-            Offline · auto-syncs on reconnect
+            Offline
+            <span className="oa-pill-detail"> · auto-syncs on reconnect</span>
           </span>
         ) : (
           <span className="oa-pill ok">

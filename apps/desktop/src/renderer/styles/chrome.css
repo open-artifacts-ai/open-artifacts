@@ -930,7 +930,14 @@ summary:focus-visible {
   outline: none;
 }
 
-/* Compact 390px Adaptation (Primary DoR v6 #5 + Companion DoR v2 <=560px) */
+/* Compact <= 640px / 390px Adaptation (Primary DoR v6 #5 + Companion DoR v2) */
+@media (max-width: 640px) {
+  .oa-tb-right .oa-pill-agents,
+  .oa-tb-right .oa-pill-detail {
+    display: none;
+  }
+}
+
 @media (max-width: 560px) {
   .oa-titlebar {
     padding: 0 8px;
@@ -948,9 +955,6 @@ summary:focus-visible {
   .oa-tab.active {
     flex: 1 1 96px;
     max-width: none;
-  }
-  .oa-tb-right .oa-pill-agents {
-    display: none;
   }
   .oa-onboard-pad {
     padding: 16px;
