@@ -184,7 +184,6 @@ describe("busCmd (#1998)", () => {
     }
   }, 30_000);
 
-
   it("is npx when the oa-bus is a symlink out of the bus home", () => {
     const w = world();
     mkdirSync(w.local, { recursive: true });
