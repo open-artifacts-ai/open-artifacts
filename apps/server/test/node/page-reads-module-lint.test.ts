@@ -77,6 +77,7 @@ const API = [
   "anyOutsideGrantRaw",
   "applyInlineEdit",
   "applyInlineEditSource",
+  "askExistsInStore",
   "assertInlineEditEligible",
   "assertInlineEditSourceEligible",
   "assignArtifactSlug",

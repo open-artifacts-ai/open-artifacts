@@ -4077,6 +4077,7 @@ export async function answerAsk(
   beforeCommit?: {
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    allowIdempotentSameOption?: boolean;
     run: () => Promise<void>;
   },
 ): Promise<Comment> {
@@ -4105,6 +4106,7 @@ export async function answerAsk(
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
   let lockId: string | undefined;
   let expectedEditedAt: string | null | undefined;
+  let idempotentComment: StoredComment | undefined;
   if (beforeCommit) {
     const addToAnswer = typeof pick === "string" ? undefined : pick.addToAnswer;
     if (
@@ -4118,7 +4120,7 @@ export async function answerAsk(
         "conflict",
         "The original move confirmation card requires your direct approval.",
       );
-    lockId = await reserveAskAnswerLock(
+    const reserved = await reserveAskAnswerLock(
       env,
       artifactId,
       {
@@ -4133,40 +4135,56 @@ export async function answerAsk(
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,
         ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
+        ...(beforeCommit.allowIdempotentSameOption
+          ? { allowIdempotentSameOption: true }
+          : {}),
       },
       beforeCommit.run,
     );
-    expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    if (reserved.alreadyAnswered) {
+      idempotentComment = reserved.comment;
+    } else {
+      lockId = reserved.lockId;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    }
   }
   let answerResult: {
     comment: StoredComment;
     unchanged: boolean;
     decided: boolean;
   };
-  try {
-    answerResult = await call(() =>
-      stub(env, artifactId).commentsAnswer({
-        threadId,
-        commentId,
-        by: actorOf(who),
-        optionId,
-        ...(typeof pick !== "string" && pick.addToAnswer
-          ? { addToAnswer: pick.addToAnswer }
-          : {}),
-        ...(ownWords !== undefined ? { ownWords } : {}),
-        rate: rateKeyOf(who),
-        ...(lockId ? { counted: true, lockId } : {}),
-        ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
-        ...(reason ? { reason } : {}),
-        canDecide: caps.canDecide,
-        guest: caps.guest,
-      }),
-    );
-  } catch (err) {
-    if (lockId) {
-      await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+  if (idempotentComment) {
+    answerResult = {
+      comment: idempotentComment,
+      unchanged: true,
+      decided: true,
+    };
+  } else {
+    try {
+      answerResult = await call(() =>
+        stub(env, artifactId).commentsAnswer({
+          threadId,
+          commentId,
+          by: actorOf(who),
+          optionId,
+          ...(typeof pick !== "string" && pick.addToAnswer
+            ? { addToAnswer: pick.addToAnswer }
+            : {}),
+          ...(ownWords !== undefined ? { ownWords } : {}),
+          rate: rateKeyOf(who),
+          ...(lockId ? { counted: true, lockId } : {}),
+          ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          ...(reason ? { reason } : {}),
+          canDecide: caps.canDecide,
+          guest: caps.guest,
+        }),
+      );
+    } catch (err) {
+      if (lockId) {
+        await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+      }
+      throw err;
     }
-    throw err;
   }
   const { comment: c, unchanged, decided } = answerResult;
   // #2458: a risky decision (a passkey ask, or any option names an action, so

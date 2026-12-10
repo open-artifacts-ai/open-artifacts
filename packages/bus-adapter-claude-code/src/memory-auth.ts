@@ -77,13 +77,21 @@ const isAnyMachineToken = (tok: string): boolean => {
 
 /**
  * Accepts only a single raw non-machine bearer token (OAuth access token or PAT).
- * Rejects JSON objects/arrays (e.g. enrolled `machine.json` / `instances/*.json`),
- * multi-line/whitespace text, and any machine-token field or `oa_machine_` prefix.
+ * Rejects ALL valid JSON payloads (`null`, booleans, numbers, strings, arrays,
+ * objects — e.g. enrolled `machine.json` / `instances/*.json` or `null` sentinel
+ * files), multi-line/whitespace text, and any machine-token field or
+ * `oa_machine_` prefix.
  */
 function isValidRawMemoryToken(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false;
+  try {
+    JSON.parse(trimmed);
+    return false;
+  } catch {
+    // Expected: raw bearer tokens must never parse as valid JSON values.
+  }
   if (
     isAnyMachineToken(trimmed) ||
     trimmed.includes("oa_machine_") ||

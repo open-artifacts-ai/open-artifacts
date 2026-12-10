@@ -2751,6 +2751,10 @@ export async function restoreVersion(
   v: number,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  opts?: {
+    expectedVersion?: number;
+    expectedTitle?: string;
+  },
 ): Promise<PublishResult> {
   const { artifact, sealed } = await authorize(
     env,
@@ -2758,6 +2762,18 @@ export async function restoreVersion(
     id,
     "restore",
   );
+  if (
+    opts?.expectedVersion !== undefined &&
+    artifact.currentVersion !== opts.expectedVersion
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
+  if (
+    opts?.expectedTitle !== undefined &&
+    artifact.title !== opts.expectedTitle
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
   // #2140: a doc restores through its room (unsaved edits saved, one live
   // edit, "Restored v{v}"), never as a whole-content rewrite.
   if (artifact.doc === 1) {
@@ -2803,6 +2819,29 @@ export async function restoreVersion(
   const writtenGuard = versionWrittenGuard(id, user.id, now, {
     manifest: src.manifest,
   });
+  const beforeParts: string[] = [];
+  const beforeArgs: unknown[] = [];
+  const afterParts: string[] = [];
+  const afterArgs: unknown[] = [];
+  if (opts?.expectedVersion !== undefined) {
+    beforeParts.push(" and current_version = ?");
+    beforeArgs.push(opts.expectedVersion);
+    afterParts.push(" and current_version = ?");
+    afterArgs.push(opts.expectedVersion + 1);
+  }
+  if (opts?.expectedTitle !== undefined) {
+    beforeParts.push(" and title = ?");
+    beforeArgs.push(opts.expectedTitle);
+    afterParts.push(" and title = ?");
+    afterArgs.push(opts.expectedTitle);
+  }
+  const cas =
+    beforeParts.length > 0
+      ? {
+          before: [beforeParts.join(""), beforeArgs] as Guard,
+          after: [afterParts.join(""), afterArgs] as Guard,
+        }
+      : null;
   let res: D1Result<{ current_version: number }>[];
   try {
     res = await env.DB.batch<{ current_version: number }>([
@@ -2818,6 +2857,7 @@ export async function restoreVersion(
         language: src.language,
         message: `Restored v${v}`,
         pinLegacy: true,
+        ...(cas ? { cas } : {}),
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
       seedSearchStmt(env.DB, id, writtenGuard),
@@ -2831,7 +2871,12 @@ export async function restoreVersion(
     throw e;
   }
   const version = res[1]?.results[0]?.current_version;
-  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
+  if (version === undefined) {
+    if (cas) {
+      throw versionConflict(opts?.expectedVersion ?? artifact.currentVersion);
+    }
+    throw sealed ? memoryShapeRefusal() : notFound();
+  }
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -3206,6 +3251,7 @@ export async function softDelete(
   ctx?: Ctx,
   opts: {
     expectedVersion?: number;
+    expectedTitle?: string;
     reason?: string;
     /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
     writeGuard?: {
@@ -3221,7 +3267,7 @@ export async function softDelete(
     extraStatements?: (stamp: number) => D1PreparedStatement[];
   } = {},
 ): Promise<void> {
-  const { expectedVersion: ev, reason } = opts;
+  const { expectedVersion: ev, expectedTitle, reason } = opts;
   if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
     throw bad("expectedVersion is a positive whole number.", "expectedVersion");
   if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
@@ -3231,6 +3277,7 @@ export async function softDelete(
     );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
   const cas = ev !== undefined;
+  const hasExpectedTitle = expectedTitle !== undefined;
   const now = Date.now();
   // The authority the check above relied on: who owns it and which space it
   // is in. A transfer or move changes these without bumping current_version,
@@ -3272,8 +3319,15 @@ export async function softDelete(
     env.DB.prepare(
       `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
-      }`,
-    ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
+      }${hasExpectedTitle ? " and title = ?" : ""}`,
+    ).bind(
+      now,
+      id,
+      ...heldArgs,
+      ...canArgs,
+      ...(cas ? [ev] : []),
+      ...(hasExpectedTitle ? [expectedTitle] : []),
+    ),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
     audit(
@@ -3316,7 +3370,8 @@ export async function softDelete(
     )
       .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
-    if (cas) throw row ? versionConflict(row.v) : notFound();
+    if (cas || hasExpectedTitle)
+      throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
     // we no longer hold is not_found.
     const live = await env.DB.prepare(

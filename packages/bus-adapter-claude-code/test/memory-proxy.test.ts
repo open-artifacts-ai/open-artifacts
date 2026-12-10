@@ -722,4 +722,61 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
       else process.env.OA_MEMORY_TOKEN = prevToken;
     }
   });
+
+  it("Codex v6 Finding 2: tokenFile rejects ALL valid JSON payloads (null, booleans, numbers, strings, arrays, objects)", async () => {
+    const home = makeHome();
+    const origin = "https://artifacts.example.com";
+    const jsonPayloads = [
+      "null",
+      "  null\n",
+      "true",
+      "false",
+      "12345",
+      "0",
+      "-1.5",
+      '"oa_pat_quoted_json_string"',
+      "{}",
+      '{"access_token":"oa_pat_from_json"}',
+      "[]",
+      '["oa_pat_from_array"]',
+    ];
+    for (let i = 0; i < jsonPayloads.length; i++) {
+      const payload = jsonPayloads[i] as string;
+      const tokenFile = join(home, `tok-json-${i}.txt`);
+      writeFileSync(tokenFile, payload, { mode: 0o600 });
+      chmodSync(tokenFile, 0o600);
+      const warnings: string[] = [];
+      const store = createMemoryTokenStore({
+        home,
+        origin,
+        tokenFile,
+        env: {},
+        interactiveAuth: false,
+        onWarn: (m) => warnings.push(m),
+      });
+      expect(
+        store.get(),
+        `must reject JSON payload ${payload}`,
+      ).toBeUndefined();
+      expect(
+        warnings.some((w) => w.includes("tokenFile must contain a raw")),
+        `expected warning for JSON payload ${payload}`,
+      ).toBe(true);
+    }
+
+    // Control: a genuine raw PAT / bearer token IS accepted.
+    const validFile = join(home, "tok-valid.txt");
+    writeFileSync(validFile, "oa_pat_valid_raw_memory_token_123\n", {
+      mode: 0o600,
+    });
+    chmodSync(validFile, 0o600);
+    const validStore = createMemoryTokenStore({
+      home,
+      origin,
+      tokenFile: validFile,
+      env: {},
+      interactiveAuth: false,
+    });
+    expect(validStore.get()).toBe("oa_pat_valid_raw_memory_token_123");
+  });
 });

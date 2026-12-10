@@ -991,12 +991,17 @@ export function mountComments(app: AppType): void {
         {
           requireUnedited: commitMemoryAlwaysOn.action === "confirm",
           requireUnanswered: true,
+          allowIdempotentSameOption: true,
           run: async () => {
             memoryAlwaysOn = await commitMemoryAlwaysOn.run();
           },
         },
       );
-      return c.json({ ...out, memoryAlwaysOn });
+      return c.json({
+        ...out,
+        memoryAlwaysOn:
+          memoryAlwaysOn ?? commitMemoryAlwaysOn.idempotentResult(),
+      });
     }
     if (commitFolderMove) {
       // Check editedAt and commit the folder/page move inside answerAsk BEFORE

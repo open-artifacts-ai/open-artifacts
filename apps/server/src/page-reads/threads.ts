@@ -148,12 +148,24 @@ export async function reserveAskAnswerLock(
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    allowIdempotentSameOption?: boolean;
   },
   beforeCommit: () => Promise<void>,
-): Promise<string> {
-  const { lockId, expiresAt } = await storeCall(() =>
+): Promise<
+  | { lockId: string; alreadyAnswered?: false }
+  | { lockId: null; alreadyAnswered: true; comment: StoredComment }
+> {
+  const reserved = await storeCall(() =>
     runtimeStub(env, artifactId).commentsAnswerReserve(a),
   );
+  if (reserved.alreadyAnswered && reserved.comment) {
+    return {
+      lockId: null,
+      alreadyAnswered: true,
+      comment: reserved.comment,
+    };
+  }
+  const { lockId, expiresAt } = reserved;
   let committed = false;
   try {
     if (Date.now() >= expiresAt) {
@@ -164,7 +176,7 @@ export async function reserveAskAnswerLock(
     }
     await beforeCommit();
     committed = true;
-    return lockId;
+    return { lockId };
   } finally {
     if (!committed) {
       await runtimeStub(env, artifactId)
@@ -184,6 +196,29 @@ export async function releaseAskAnswerLock(
   await runtimeStub(env, artifactId)
     .commentsAnswerRelease({ commentId, lockId })
     .catch(() => {});
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` in the DO,
+ * false ONLY when the DO definitively reports `not_found` or the thread lacks
+ * that ask comment, and rethrows transport/5xx errors so callers never mistake
+ * an unreachable DO for an absent card.
+ */
+export async function askExistsInStore(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    return t.comments.some((x) => x.id === commentId && Boolean(x.ask));
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
+  }
 }
 
 /**

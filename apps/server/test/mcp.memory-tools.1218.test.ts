@@ -35,6 +35,7 @@ import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
 import {
   allocateVersion,
   confirmMemoryAlwaysOnProposal,
+  discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   forgetMemory,
   loadAlwaysOnForInstructions,
@@ -73,6 +74,8 @@ import {
   oauthToken,
   pkce,
   register,
+  textOf,
+  tool,
 } from "./mcp-helpers.js";
 
 // #1218 + #3895 + Bitter-Lesson L0/L1/L2: full MCP tool suite over /memory/mcp.
@@ -1045,12 +1048,15 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       ),
     ).rejects.toMatchObject({ code: "not_found" });
 
-    // Main /mcp endpoint does NOT expose memory tools.
+    // Main /mcp endpoint keeps private memory CRUD off /mcp (only on /memory/mcp),
+    // while exposing workspace L2 retrieval (`memory_search`, `memory_read`) gated on memory.enabled.
     const mainC = await connect(patA, { url: MCP_URL, env: memEnv() });
     const mainNames = (await mainC.listTools()).tools.map((t) => t.name);
-    for (const memTool of MEMORY_TOOL_NAMES) {
-      expect(mainNames).not.toContain(memTool);
+    for (const memOnly of ["load_memory", "save_memory", "forget_memory"]) {
+      expect(mainNames).not.toContain(memOnly);
     }
+    expect(mainNames).toContain("memory_search");
+    expect(mainNames).toContain("memory_read");
 
     await close(mainC);
     await close(cA);
@@ -5221,7 +5227,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
       .first<{ deletedAt: number | null }>();
     expect(draftRow?.deletedAt).not.toBeNull();
 
-    // 2. Existing memory updated to v2 with alwaysOn: true -> "Don't save" declines always-on WITHOUT deleting the memory!
+    // 2. Existing memory updated to v2 with alwaysOn: true -> "Don't save" reverts back to prior version v1!
     const base = await saveMemory(
       memEnv(),
       member,
@@ -5263,17 +5269,563 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     );
     expect(discard2.status).toBe(200);
     const d2Body = (await discard2.json()) as {
-      memoryAlwaysOn?: { alwaysOn: boolean; discarded?: boolean };
+      memoryAlwaysOn?: {
+        alwaysOn: boolean;
+        discarded?: boolean;
+        reverted?: boolean;
+        version?: number;
+      };
     };
     expect(d2Body.memoryAlwaysOn).toMatchObject({
       alwaysOn: false,
-      discarded: false,
+      discarded: true,
+      reverted: true,
+      version: 3,
     });
     const keptRow = await env.DB.prepare(
       "select deleted_at as deletedAt, current_version as v from artifacts where id = ?1",
     )
       .bind(base.id)
       .first<{ deletedAt: number | null; v: number }>();
-    expect(keptRow).toEqual({ deletedAt: null, v: 2 });
+    expect(keptRow).toEqual({ deletedAt: null, v: 3 });
+    const readReverted = await memoryRead(memEnv(), mintMcpCaller(member), {
+      kind: "memory",
+      id: base.id,
+    });
+    expect(readReverted.kind).toBe("memory");
+    if (readReverted.kind === "memory") {
+      expect(readReverted.version).toBe(3);
+      expect(readReverted.body).toBe("Keep my history");
+    }
+  });
+});
+
+describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () => {
+  it("Codex v6 Finding 1: main /mcp exposes memory_search & memory_read fail-closed on memory.enabled and reaches workspace L2 when enabled", async () => {
+    const u = await login(`m-v6-f1-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "v6-f1-pat");
+
+    // Seed both a private memory note and a workspace artifact, then index both synchronously.
+    const mem = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "V6 Main MCP Note",
+        summary: "private note",
+        body: "UniqueTokenMainMcpPrivateAlpha",
+        confirmNew: true,
+      },
+      null,
+    );
+    await indexVersionOrThrow(memEnv(), mem.id, 1);
+
+    const art = await publish(
+      memEnv(),
+      member,
+      {
+        title: "V6 Workspace Design Doc",
+        format: "markdown",
+        content: "# Workspace\n\nUniqueTokenMainMcpWorkspaceBeta",
+      },
+      null,
+    );
+    await indexVersionOrThrow(memEnv(), art.id, 1);
+
+    // 1. Flag OFF on real main /mcp -> BOTH tools fail closed with clean disabled error!
+    const offClient = await connect(pat, {
+      env: E({ PLAN: "paid", FEATURES: "spaces" }),
+    });
+    try {
+      const offSearch = await tool(offClient, "memory_search", {
+        q: "UniqueTokenMainMcp",
+      });
+      expect(offSearch.isError).toBe(true);
+      expect(textOf(offSearch)).toMatch(/not_found|disabled|not enabled/i);
+
+      const offRead = await tool(offClient, "memory_read", {
+        kind: "artifact",
+        id: art.id,
+      });
+      expect(offRead.isError).toBe(true);
+      expect(textOf(offRead)).toMatch(/not_found|disabled|not enabled/i);
+    } finally {
+      await offClient.close();
+    }
+
+    // 2. Flag ON on real main /mcp -> memory_search & memory_read reach BOTH private memory AND workspace L2!
+    const onClient = await connect(pat, { env: memEnv() });
+    try {
+      const searchMem = await tool(onClient, "memory_search", {
+        q: "UniqueTokenMainMcpPrivateAlpha",
+        scopes: ["memory"],
+      });
+      expect(searchMem.isError, textOf(searchMem)).toBeFalsy();
+      const memOut =
+        searchMem.structuredContent as unknown as MemorySearchOutput;
+      expect(
+        memOut.hits.some(
+          (h) => h.pointer.kind === "memory" && h.pointer.id === mem.id,
+        ),
+      ).toBe(true);
+
+      const searchWs = await tool(onClient, "memory_search", {
+        q: "UniqueTokenMainMcpWorkspaceBeta",
+        scopes: ["versions"],
+      });
+      expect(searchWs.isError, textOf(searchWs)).toBeFalsy();
+      const wsOut = searchWs.structuredContent as unknown as MemorySearchOutput;
+      expect(
+        wsOut.hits.some(
+          (h) => h.pointer.kind === "artifact" && h.pointer.id === art.id,
+        ),
+      ).toBe(true);
+
+      const readMem = await tool(onClient, "memory_read", {
+        kind: "memory",
+        id: mem.id,
+      });
+      expect(readMem.isError, textOf(readMem)).toBeFalsy();
+      const readMemOut =
+        readMem.structuredContent as unknown as MemoryReadOutput;
+      expect(readMemOut.kind).toBe("memory");
+      if (readMemOut.kind === "memory") {
+        expect(readMemOut.body).toContain("UniqueTokenMainMcpPrivateAlpha");
+      }
+
+      const readWs = await tool(onClient, "memory_read", {
+        kind: "artifact",
+        id: art.id,
+      });
+      expect(readWs.isError, textOf(readWs)).toBeFalsy();
+      const readWsOut = readWs.structuredContent as unknown as MemoryReadOutput;
+      expect(readWsOut.kind).toBe("artifact");
+      if (readWsOut.kind === "artifact") {
+        expect(readWsOut.content).toContain("UniqueTokenMainMcpWorkspaceBeta");
+      }
+    } finally {
+      await onClient.close();
+    }
+  });
+
+  it("Codex v6 Finding 3: ambiguous/transport DO error after commentsAdd commits preserves the D1 binding so the live Ask card is never stranded", async () => {
+    const u = await login(`m-v6-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // Wrap env.RUNTIME so commentsAdd commits to the real DO and then throws a lost-reply transport error.
+    let capturedThreadId = "";
+    let capturedCommentId = "";
+    let lostReplyInjected = false;
+    const baseEnv = memEnv();
+    const flakyRuntimeEnv = {
+      ...baseEnv,
+      ARTIFACT_RUNTIME: new Proxy(baseEnv.ARTIFACT_RUNTIME, {
+        get(target, prop) {
+          if (prop === "get") {
+            return (doId: DurableObjectId) => {
+              const realStub = target.get(doId);
+              return new Proxy(realStub, {
+                get(stubTarget, stubProp) {
+                  if (stubProp === "commentsAdd") {
+                    return async (arg: {
+                      threadId?: string;
+                      commentId?: string;
+                    }) => {
+                      const created = await (
+                        stubTarget as unknown as {
+                          commentsAdd: (a: unknown) => Promise<{
+                            id: string;
+                            comments: { id: string }[];
+                          }>;
+                        }
+                      ).commentsAdd(arg);
+                      capturedThreadId = created.id;
+                      capturedCommentId = created.comments[0]?.id ?? "";
+                      lostReplyInjected = true;
+                      throw new Error(
+                        "Network connection lost after DO commit",
+                      );
+                    };
+                  }
+                  if (stubProp === "then" || typeof stubProp === "symbol") {
+                    return undefined;
+                  }
+                  return (...args: unknown[]) =>
+                    (
+                      stubTarget as unknown as Record<
+                        string,
+                        (...a: unknown[]) => unknown
+                      >
+                    )[stubProp](...args);
+                },
+              });
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      saveMemory(
+        flakyRuntimeEnv,
+        member,
+        {
+          title: "Lost DO Reply Rule",
+          summary: "do commit succeeded before transport drop",
+          body: "Must keep D1 proposal binding alive",
+          alwaysOn: true,
+        },
+        null,
+      ),
+    ).rejects.toThrow(/Network connection lost/);
+    expect(lostReplyInjected).toBe(true);
+    expect(capturedThreadId).not.toBe("");
+    expect(capturedCommentId).not.toBe("");
+
+    // D1 binding MUST still exist (NOT blindly deleted!)
+    const row = await env.DB.prepare(
+      `select id, artifact_id as artifactId, status
+         from memory_always_on_proposals
+        where user_id = ?1 and thread_id = ?2 and comment_id = ?3`,
+    )
+      .bind(member.id, capturedThreadId, capturedCommentId)
+      .first<{ id: string; artifactId: string; status: string }>();
+    expect(row).toMatchObject({ status: "pending" });
+    if (!row) throw new Error("expected preserved proposal row");
+
+    // And the live Ask card in the DO MUST still be answerable by the owner!
+    const confirmRes = await api(
+      app,
+      `/api/v1/artifacts/${row.artifactId}/comments/${capturedThreadId}/comments/${capturedCommentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: { optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${row.id}` },
+      },
+      memEnv(),
+    );
+    expect(confirmRes.status).toBe(200);
+    const meta = await env.DB.prepare(
+      "select always_on as alwaysOn from memory_meta where artifact_id = ?1",
+    )
+      .bind(row.artifactId)
+      .first<{ alwaysOn: number }>();
+    expect(meta?.alwaysOn).toBe(1);
+  });
+
+  it("Codex v6 Finding 4: answering a memory always-on proposal ask card idempotently returns 200 for same user + exact same optionId, and 409 for a different optionId", async () => {
+    const u = await login(`m-v6-f4-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Idempotent Confirm Rule",
+        summary: "retry-safe confirm",
+        body: "Use strict TypeScript settings.",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected proposal");
+
+    const answerPath = `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`;
+    const confirmOpt = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`;
+    const rejectOpt = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${prop.proposalId}`;
+
+    // First answer: HTTP 200
+    const first = await api(
+      app,
+      answerPath,
+      u.cookie,
+      { method: "POST", body: { optionId: confirmOpt } },
+      memEnv(),
+    );
+    expect(first.status).toBe(200);
+    const firstJson = (await first.json()) as {
+      id: string;
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: { alwaysOn: boolean };
+    };
+    expect(firstJson.ask?.answer?.optionId).toBe(confirmOpt);
+    expect(firstJson.memoryAlwaysOn?.alwaysOn).toBe(true);
+
+    // Replay with EXACT same user & optionId: HTTP 200 idempotent (NEVER 409!)
+    const replay = await api(
+      app,
+      answerPath,
+      u.cookie,
+      { method: "POST", body: { optionId: confirmOpt } },
+      memEnv(),
+    );
+    expect(replay.status).toBe(200);
+    const replayJson = (await replay.json()) as {
+      id: string;
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: { alwaysOn: boolean };
+    };
+    expect(replayJson.id).toBe(firstJson.id);
+    expect(replayJson.ask?.answer?.optionId).toBe(confirmOpt);
+    expect(replayJson.memoryAlwaysOn?.alwaysOn).toBe(true);
+
+    // Replay with a DIFFERENT optionId by the same user: STILL 409 conflict!
+    const changed = await api(
+      app,
+      answerPath,
+      u.cookie,
+      { method: "POST", body: { optionId: rejectOpt } },
+      memEnv(),
+    );
+    expect(changed.status).toBe(409);
+  });
+
+  it("Codex v6 Finding 5: confirmMemoryAlwaysOnProposal checks candidate expiry against live SQLite unixepoch('subsec') rather than a stale pre-R2 JS timestamp", async () => {
+    const u = await login(`m-v6-f5-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const cand = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        title: "Stale Clock Candidate",
+        summary: "expires during R2 read",
+        body: "Must be rejected by live SQLite clock",
+        ttl: 3600,
+        confirmNew: true,
+      },
+      null,
+    );
+    const propId = newId();
+    await recordMemoryAlwaysOnProposal(memEnv(), {
+      id: propId,
+      userId: member.id,
+      artifactId: cand.output.id,
+      version: 1,
+      title: "Stale Clock Candidate",
+      askArtifactId: cand.output.id,
+      threadId: `th_${propId}`,
+      commentId: `cm_${propId}`,
+      createdAt: Date.now(),
+    });
+    const prop = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      cand.output.id,
+      `th_${propId}`,
+      `cm_${propId}`,
+    );
+    if (!prop) throw new Error("expected prop");
+
+    // Simulate a JS timestamp captured 10s BEFORE R2 reads while the item's expires_at
+    // is ALREADY in the past relative to live SQLite unixepoch('subsec') * 1000
+    // (expiresAt > staleJsNow, yet expiresAt < live SQLite clock!).
+    const staleJsNow = Date.now() - 10_000;
+    const alreadyExpiredByLiveClock = Date.now() - 500;
+    await env.DB.prepare(
+      "update memory_meta set expires_at = ?1 where artifact_id = ?2",
+    )
+      .bind(alreadyExpiredByLiveClock, cand.output.id)
+      .run();
+
+    await expect(
+      confirmMemoryAlwaysOnProposal(memEnv(), prop, staleJsNow),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    const meta = await env.DB.prepare(
+      "select always_on as alwaysOn from memory_meta where artifact_id = ?1",
+    )
+      .bind(cand.output.id)
+      .first<{ alwaysOn: number }>();
+    expect(meta?.alwaysOn).toBe(0);
+  });
+
+  it("Codex v6 Finding 7: disabling memory.enabled blocks discard (dont_save) on pending cards from trashing v1 drafts or reverting v2 updates", async () => {
+    const u = await login(`m-v6-f7-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // Create a v1 draft proposal while memory.enabled is ON.
+    const v1Draft = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Flag-Off Protected Draft",
+        summary: "v1 draft",
+        body: "Must not be trashed when memory.enabled is off",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1Draft.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    // Switch memory.enabled OFF and try answering with Don't save -> 404 fail-closed!
+    const offEnv = E({ PLAN: "paid", FEATURES: "spaces" }) as Env;
+    const res = await api(
+      app,
+      `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`,
+        },
+      },
+      offEnv,
+    );
+    expect(res.status).toBe(404);
+
+    // Draft MUST remain live (not trashed) and proposal MUST remain pending!
+    const artRow = await env.DB.prepare(
+      "select deleted_at as deletedAt from artifacts where id = ?1",
+    )
+      .bind(v1Draft.id)
+      .first<{ deletedAt: number | null }>();
+    expect(artRow?.deletedAt).toBeNull();
+    const propRow = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p1.proposalId)
+      .first<{ status: string }>();
+    expect(propRow?.status).toBe("pending");
+  });
+
+  it("Codex v6 Finding 8: discard pins BOTH current_version AND title in SQL (blocking concurrent rename on v1 trash and v2 revert)", async () => {
+    const u = await login(`m-v6-f8-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 8A: Concurrent rename on v1 draft right before softDelete's D1 batch -> MUST NOT trash renamed item!
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Original V1 Title",
+        summary: "v1 draft",
+        body: "V1 content",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+    const p1Row = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p1.artifactId,
+      p1.threadId,
+      p1.commentId,
+    );
+    if (!p1Row) throw new Error("expected p1Row");
+
+    let renamedV1MidFlight = false;
+    const renameV1Env = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!renamedV1MidFlight) {
+                renamedV1MidFlight = true;
+                await env.DB.prepare(
+                  "update artifacts set title = ?1 where id = ?2",
+                )
+                  .bind("Concurrently Renamed V1", v1.id)
+                  .run();
+              }
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const r1 = await discardMemoryAlwaysOnProposal(renameV1Env, member, p1Row);
+    expect(renamedV1MidFlight).toBe(true);
+    expect(r1).toEqual({ discarded: false });
+    const v1After = await env.DB.prepare(
+      "select title, deleted_at as deletedAt from artifacts where id = ?1",
+    )
+      .bind(v1.id)
+      .first<{ title: string; deletedAt: number | null }>();
+    expect(v1After).toEqual({
+      title: "Concurrently Renamed V1",
+      deletedAt: null,
+    });
+
+    // 8B: Concurrent rename on v2 update right before restoreVersion's D1 batch -> MUST NOT overwrite renamed item!
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Existing V2 Guard",
+        summary: "v1",
+        body: "Original v1 body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Existing V2 Guard",
+        summary: "v2",
+        body: "Proposed v2 body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const p2Row = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!p2Row) throw new Error("expected p2Row");
+
+    let renamedV2MidFlight = false;
+    const renameV2Env = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!renamedV2MidFlight) {
+                renamedV2MidFlight = true;
+                await env.DB.prepare(
+                  "update artifacts set title = ?1 where id = ?2",
+                )
+                  .bind("Concurrently Renamed V2", base.id)
+                  .run();
+              }
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const r2 = await discardMemoryAlwaysOnProposal(renameV2Env, member, p2Row);
+    expect(renamedV2MidFlight).toBe(true);
+    expect(r2).toEqual({ discarded: false });
+    const v2After = await env.DB.prepare(
+      "select title, current_version as v, deleted_at as deletedAt from artifacts where id = ?1",
+    )
+      .bind(base.id)
+      .first<{ title: string; v: number; deletedAt: number | null }>();
+    expect(v2After).toEqual({
+      title: "Concurrently Renamed V2",
+      v: 2,
+      deletedAt: null,
+    });
   });
 });

@@ -60,6 +60,8 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "github_list_releases",
   "github_get_file",
   "github_get_diff",
+  "memory_search",
+  "memory_read",
   "stream_health",
 ]);
 

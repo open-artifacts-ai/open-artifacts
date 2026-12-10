@@ -2929,7 +2929,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
-  }): { lockId: string; editedAt: string | null; expiresAt: number } {
+    allowIdempotentSameOption?: boolean;
+  }): {
+    lockId: string;
+    alreadyAnswered?: boolean;
+    comment?: StoredComment;
+    editedAt: string | null;
+    expiresAt: number;
+  } {
     this.ensureSchema();
     return this.ctx.storage.transactionSync(() => {
       this.countComment(a.rate, false);
@@ -2968,8 +2975,28 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "conflict",
           "The original move confirmation card requires your direct approval.",
         );
-      if (a.requireUnanswered && r.ask.answer)
+      if (a.requireUnanswered && r.ask.answer) {
+        const sameAnswer =
+          a.allowIdempotentSameOption === true &&
+          r.ask.answer.optionId === a.optionId &&
+          r.ask.answer.ownWords === a.ownWords &&
+          r.ask.answer.by.kind === a.by.kind &&
+          r.ask.answer.by.ref === a.by.ref;
+        if (sameAnswer) {
+          return {
+            lockId: "",
+            alreadyAnswered: true,
+            comment: getComment(
+              this.sql,
+              a.threadId,
+              a.commentId,
+            ) as StoredComment,
+            editedAt: r.editedAt,
+            expiresAt: this.now() + ANSWER_LOCK_TTL_MS,
+          };
+        }
         fail("conflict", "This ask has already been answered.");
+      }
       const now = this.now();
       const lockId = acquireAnswerLock(
         this.sql,

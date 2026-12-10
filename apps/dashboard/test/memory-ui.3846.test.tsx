@@ -867,13 +867,79 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     );
     const alwaysBtn = screen.getByRole("button", { name: /Add to Always-on/i });
     expect(alwaysBtn).toBeDisabled();
+    // 1,460 + 1 newline separator + 98 = 1,559 -> exceeds 1,500 by 59 chars.
     expect(
-      screen.getByText(/Exceeds the 1,500-char limit by 58 chars/),
+      screen.getByText(/Exceeds the 1,500-char limit by 59 chars/),
     ).toBeInTheDocument();
     const regularBtn = screen.getByRole("button", {
       name: /^Save as regular memory/i,
     });
     expect(regularBtn).not.toBeDisabled();
+  });
+
+  it("Codex v6 Finding 6: projected always-on char total includes the +1 newline separator iff currentAlwaysOnChars > 0", () => {
+    // When currentAlwaysOnChars === 0, no newline separator is added: 0 + 1,500 = 1,500 (fits).
+    const first = render(
+      <MemoryAlwaysOnAskCard
+        agentName="Claude Code"
+        ruleText="First always-on rule."
+        ruleChars={1500}
+        currentAlwaysOnChars={0}
+      />,
+    );
+    expect(
+      within(first.container).getByRole("button", {
+        name: /Add to Always-on/i,
+      }),
+    ).not.toBeDisabled();
+    expect(
+      within(first.container).getByText(/0 → 1,500 \/ 1,500 chars/),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    // When currentAlwaysOnChars > 0, joining rules with "\n" adds +1 char:
+    // 1,000 + 1 + 500 = 1,501 -> exceeds 1,500 by 1 char (blocked!).
+    const boundaryOver = render(
+      <MemoryAlwaysOnAskCard
+        agentName="Claude Code"
+        ruleText="Boundary over by 1."
+        ruleChars={500}
+        currentAlwaysOnChars={1000}
+      />,
+    );
+    expect(
+      within(boundaryOver.container).getByRole("button", {
+        name: /Add to Always-on/i,
+      }),
+    ).toBeDisabled();
+    expect(
+      within(boundaryOver.container).getByText(
+        /Exceeds the 1,500-char limit by 1 chars/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(boundaryOver.container).getByText(/1,000 → 1,501 \/ 1,500 chars/),
+    ).toBeInTheDocument();
+    boundaryOver.unmount();
+
+    // 1,000 + 1 + 499 = 1,500 -> fits exact limit (enabled!).
+    const boundaryFit = render(
+      <MemoryAlwaysOnAskCard
+        agentName="Claude Code"
+        ruleText="Boundary exact fit."
+        ruleChars={499}
+        currentAlwaysOnChars={1000}
+      />,
+    );
+    expect(
+      within(boundaryFit.container).getByRole("button", {
+        name: /Add to Always-on/i,
+      }),
+    ).not.toBeDisabled();
+    expect(
+      within(boundaryFit.container).getByText(/1,000 → 1,500 \/ 1,500 chars/),
+    ).toBeInTheDocument();
+    boundaryFit.unmount();
   });
 
   it("isAlwaysOnMemoryAsk matches strictly on structured memoryProposal.kind and never mislabels free-text asks", () => {

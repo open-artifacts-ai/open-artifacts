@@ -6,6 +6,7 @@ import {
   type MemoryAlwaysOnProposalRef,
   type MemorySource,
   newId,
+  STATUS_FOR,
   viewerPath,
 } from "@oa/shared";
 import { authorize, callerOf } from "../auth/authz.js";
@@ -19,6 +20,7 @@ import {
 } from "../mcp/memory-auth.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
+  askExistsInStore,
   confirmMemoryAlwaysOnProposal,
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
@@ -29,6 +31,7 @@ import {
   recordMemoryAlwaysOnProposal,
   rejectMemoryAlwaysOnProposal,
 } from "../page-reads/index.js";
+import { toRuntimeApiError } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { addThread, type CommentWho, withdrawAsk } from "./comments.js";
 
@@ -222,10 +225,40 @@ export async function attachAlwaysOnConfirmCard(args: {
     };
   } catch (error) {
     if (!threadWritten) {
-      try {
-        await deletePendingMemoryAlwaysOnProposal(env, proposalId, user.id);
-      } catch (cleanupError) {
-        logWarn("memory_always_on_d1_rollback_failed", cleanupError, {
+      // Only delete the pre-recorded D1 binding on a definitive 4xx rejection
+      // OR when the DO definitively confirms the Ask card does not exist.
+      // Never blindly delete on ambiguous/transport/5xx errors, which could
+      // follow a committed DO write whose reply was lost and strand a live card.
+      const apiErr =
+        error instanceof ApiError ? error : toRuntimeApiError(error);
+      const httpStatus = apiErr ? (STATUS_FOR[apiErr.code] ?? 500) : 500;
+      let canDeleteBinding = httpStatus >= 400 && httpStatus < 500;
+      if (!canDeleteBinding) {
+        try {
+          canDeleteBinding = !(await askExistsInStore(
+            env,
+            artifactId,
+            threadId,
+            commentId,
+          ));
+        } catch (verifyError) {
+          logWarn("memory_always_on_ask_verify_failed", verifyError, {
+            artifactId,
+            proposalId,
+          });
+        }
+      }
+      if (canDeleteBinding) {
+        try {
+          await deletePendingMemoryAlwaysOnProposal(env, proposalId, user.id);
+        } catch (cleanupError) {
+          logWarn("memory_always_on_d1_rollback_failed", cleanupError, {
+            artifactId,
+            proposalId,
+          });
+        }
+      } else {
+        logWarn("memory_always_on_d1_binding_preserved", error, {
           artifactId,
           proposalId,
         });
@@ -245,16 +278,20 @@ export async function attachAlwaysOnConfirmCard(args: {
   }
 }
 
+export type MemoryAlwaysOnDecisionResult = {
+  alwaysOn: boolean;
+  artifactId: string;
+  version: number;
+  demotedIds?: string[];
+  discarded?: boolean;
+  reverted?: boolean;
+};
+
 export type MemoryAlwaysOnDecisionHandler = {
   proposal: MemoryAlwaysOnProposalRow;
   action: "confirm" | "reject" | "discard";
-  run: () => Promise<{
-    alwaysOn: boolean;
-    artifactId: string;
-    version: number;
-    demotedIds?: string[];
-    discarded?: boolean;
-  }>;
+  run: () => Promise<MemoryAlwaysOnDecisionResult>;
+  idempotentResult: () => MemoryAlwaysOnDecisionResult;
 };
 
 /**
@@ -322,6 +359,12 @@ export async function memoryAlwaysOnDecision(
           demotedIds: res.demotedIds,
         };
       },
+      idempotentResult: () => ({
+        alwaysOn: true,
+        artifactId: proposal.artifactId,
+        version: proposal.version,
+        demotedIds: [],
+      }),
     };
   }
   if (opt === rejectId) {
@@ -336,13 +379,32 @@ export async function memoryAlwaysOnDecision(
           version: proposal.version,
         };
       },
+      idempotentResult: () => ({
+        alwaysOn: false,
+        artifactId: proposal.artifactId,
+        version: proposal.version,
+      }),
     };
   }
   if (opt === discardId) {
+    // #3947: fail closed (allowStale: false) when memory.enabled is off so
+    // disabling the flag blocks pending cards from trashing/reverting drafts.
+    if (!(await isMemoryEnabled(env, ctx, user))) {
+      throw new ApiError(
+        "not_found",
+        "Shared memory is not enabled on this instance.",
+      );
+    }
     return {
       proposal,
       action: "discard",
       run: async () => {
+        if (!(await isMemoryEnabled(env, ctx, user))) {
+          throw new ApiError(
+            "not_found",
+            "Shared memory is not enabled on this instance.",
+          );
+        }
         const res = await discardMemoryAlwaysOnProposal(
           env,
           user,
@@ -352,10 +414,18 @@ export async function memoryAlwaysOnDecision(
         return {
           alwaysOn: false,
           discarded: res.discarded,
+          ...(res.reverted ? { reverted: true } : {}),
           artifactId: proposal.artifactId,
-          version: proposal.version,
+          version: res.version ?? proposal.version,
         };
       },
+      idempotentResult: () => ({
+        alwaysOn: false,
+        discarded: true,
+        ...(proposal.version > 1 ? { reverted: true } : {}),
+        artifactId: proposal.artifactId,
+        version: proposal.version,
+      }),
     };
   }
   throw new ApiError(

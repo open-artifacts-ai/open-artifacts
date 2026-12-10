@@ -145,6 +145,7 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  askExistsInStore,
   type InboxSnoozeAskNoticeTarget,
   isAskUnanswered,
   loadAuditAskThreads,

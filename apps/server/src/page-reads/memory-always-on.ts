@@ -3,7 +3,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
-import { softDelete } from "../services/artifacts.js";
+import { restoreVersion, softDelete } from "../services/artifacts.js";
 import { EFFECTIVE_ALWAYS_ON_SQL, liveMemoryMemberGuard } from "./memory.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -290,10 +290,14 @@ export async function confirmMemoryAlwaysOnProposal(
     }
   }
 
-  // Enforce BOTH exact wording (`a.current_version = p.version AND a.title = p.title`)
-  // AND the 1,500-char L0 instructions budget (`candidateLen + sum(active + 1) <= maxBlockChars`,
+  // Enforce BOTH exact wording (`a.current_version = p.version AND a.title = p.title`),
+  // live SQLite expiry (`mm_cand.expires_at > cast(round(unixepoch('subsec') * 1000) as integer)` —
+  // never a stale JS timestamp captured before R2 reads), AND the 1,500-char L0
+  // instructions budget (`candidateLen + sum(active + 1) <= maxBlockChars`,
   // excluding items atomically demoted in this same batch) INSIDE the confirmation
-  // UPDATE SQL WHERE clause so concurrent approvals can NEVER exceed the L0 budget.
+  // UPDATE SQL WHERE clause so concurrent approvals or mid-flight expiry can
+  // NEVER activate an expired rule or exceed the L0 budget.
+  const liveNowMsSql = "cast(round(unixepoch('subsec') * 1000) as integer)";
   const activeOtherCharsSql = `coalesce((
     select sum(
       coalesce(
@@ -314,14 +318,13 @@ export async function confirmMemoryAlwaysOnProposal(
        and a2.deleted_at is null
        and (coalesce(mm2.always_on, 0) = 1 and mm2.always_on_version = a2.current_version and mm2.always_on_title = a2.title)
        and a2.id <> memory_always_on_proposals.artifact_id
-       and (mm2.expires_at is null or mm2.expires_at > ?1)
+       and (mm2.expires_at is null or mm2.expires_at > ${liveNowMsSql})
        and a2.id not in (select value from json_each(?8))
   ), 0)`;
 
   const confirmedNowGuard = `exists (
     select 1 from memory_always_on_proposals p
       join artifacts a on a.id = p.artifact_id
-      left join memory_meta mm_cand on mm_cand.artifact_id = a.id
      where p.id = ?4
        and p.user_id = ?2
        and p.status = 'confirmed'
@@ -331,7 +334,6 @@ export async function confirmMemoryAlwaysOnProposal(
        and a.deleted_at is null
        and a.current_version = p.version
        and a.title = p.title
-       and (mm_cand.expires_at is null or mm_cand.expires_at > ?3)
   )`;
 
   const stmts: D1PreparedStatement[] = [
@@ -353,7 +355,7 @@ export async function confirmMemoryAlwaysOnProposal(
                and a.deleted_at is null
                and a.current_version = memory_always_on_proposals.version
                and a.title = memory_always_on_proposals.title
-               and (mm_cand.expires_at is null or mm_cand.expires_at > ?1)
+               and (mm_cand.expires_at is null or mm_cand.expires_at > ${liveNowMsSql})
           )
           and (?7 + ${activeOtherCharsSql} <= ?9)`,
     ).bind(
@@ -407,6 +409,7 @@ export async function confirmMemoryAlwaysOnProposal(
     // page-read-ok: own-rows checks live version, title, TTL, and always-on state after atomic confirmation no-op
     const latest = await env.DB.prepare(
       `select a.current_version as version, a.title as title, mm.expires_at as expiresAt,
+              ${liveNowMsSql} as nowMs,
               case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as effectiveAlwaysOn
          from artifacts a
          left join memory_meta mm on mm.artifact_id = a.id
@@ -417,6 +420,7 @@ export async function confirmMemoryAlwaysOnProposal(
         version: number;
         title: string;
         expiresAt: number | null;
+        nowMs: number;
         effectiveAlwaysOn: number;
       }>();
     if (!latest) {
@@ -435,7 +439,10 @@ export async function confirmMemoryAlwaysOnProposal(
         { currentVersion: latest.version, proposedVersion: proposal.version },
       );
     }
-    if (latest.expiresAt !== null && latest.expiresAt <= now) {
+    if (
+      latest.expiresAt !== null &&
+      latest.expiresAt <= Math.max(now, latest.nowMs)
+    ) {
       throw new ApiError(
         "conflict",
         "This memory item has expired, so it cannot be made always-on.",
@@ -518,10 +525,12 @@ export async function rejectMemoryAlwaysOnProposal(
 /**
  * Handles the "Don't save" (`discard`) option on a memory always-on proposal Ask card:
  * rejects the proposal in D1 (idempotent if already rejected, refuses if already
- * confirmed), and when the proposal was for a brand-new unmodified draft memory
- * (`proposal.version === 1`, still at v1 with the proposed title), cleanly
- * soft-deletes the draft memory item. Existing multi-version memories (`version > 1`)
- * or items edited since the proposal only decline always-on without losing history.
+ * confirmed), and atomically pins BOTH `current_version = proposal.version` AND
+ * `title = proposal.title` inside SQL so a concurrent edit or rename can never
+ * trash or overwrite a modified item:
+ * - For a brand-new v1 draft (`proposal.version === 1`), cleanly soft-deletes it.
+ * - For an existing memory update (`proposal.version > 1`), restores the prior
+ *   version (`proposal.version - 1`) so the discarded revision is no longer current.
  */
 export async function discardMemoryAlwaysOnProposal(
   env: Env,
@@ -529,10 +538,9 @@ export async function discardMemoryAlwaysOnProposal(
   proposal: MemoryAlwaysOnProposalRow,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   now = Date.now(),
-): Promise<{ discarded: boolean }> {
+): Promise<{ discarded: boolean; reverted?: boolean; version?: number }> {
   await rejectMemoryAlwaysOnProposal(env, proposal.id, now);
-  if (proposal.version !== 1) return { discarded: false };
-  // page-read-ok: own-rows checks whether the newly proposed v1 draft is still unmodified before discarding
+  // page-read-ok: own-rows checks whether the proposed memory revision is still current and unrenamed before discarding or reverting
   const row = await env.DB.prepare(
     `select a.current_version as version, a.title as title, a.deleted_at as deletedAt
        from artifacts a
@@ -541,21 +549,51 @@ export async function discardMemoryAlwaysOnProposal(
     .bind(proposal.artifactId, user.id)
     .first<{ version: number; title: string; deletedAt: number | null }>();
   if (!row) return { discarded: false };
-  if (row.deletedAt !== null) return { discarded: true };
-  if (row.version !== 1 || row.title !== proposal.title) {
+  if (proposal.version === 1) {
+    if (row.deletedAt !== null) return { discarded: true };
+    if (row.version !== 1 || row.title !== proposal.title) {
+      return { discarded: false };
+    }
+    try {
+      await softDelete(env, user, proposal.artifactId, ctx, {
+        expectedVersion: 1,
+        expectedTitle: proposal.title,
+      });
+      return { discarded: true };
+    } catch (e) {
+      if (
+        e instanceof ApiError &&
+        (e.code === "not_found" || e.code === "version_conflict")
+      ) {
+        return { discarded: e.code === "not_found" };
+      }
+      throw e;
+    }
+  }
+  if (row.deletedAt !== null) return { discarded: false };
+  if (row.version !== proposal.version || row.title !== proposal.title) {
     return { discarded: false };
   }
   try {
-    await softDelete(env, user, proposal.artifactId, ctx, {
-      expectedVersion: 1,
-    });
-    return { discarded: true };
+    const restored = await restoreVersion(
+      env,
+      user,
+      proposal.artifactId,
+      proposal.version - 1,
+      null,
+      ctx,
+      {
+        expectedVersion: proposal.version,
+        expectedTitle: proposal.title,
+      },
+    );
+    return { discarded: true, reverted: true, version: restored.version };
   } catch (e) {
     if (
       e instanceof ApiError &&
       (e.code === "not_found" || e.code === "version_conflict")
     ) {
-      return { discarded: e.code === "not_found" };
+      return { discarded: false };
     }
     throw e;
   }
