@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.408.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.407.0...v0.408.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** add explicit MCP tool annotations to all /mcp and /memory/mcp tools ([#4245](https://github.com/open-artifacts-ai/open-artifacts/issues/4245)) ([89fbbc4](https://github.com/open-artifacts-ai/open-artifacts/commit/89fbbc44ab813e12b9e27aaa34b3eb020049cc02))
+
 ## [0.407.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.406.0...v0.407.0) (2026-12-10)
 
 
