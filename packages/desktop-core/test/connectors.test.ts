@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -110,17 +111,20 @@ describe("model- and harness-independent Connector Registry", () => {
     ).toThrow();
   });
 
-  it("rejects plaintext tokens, PATs, Bearer headers, JWTs, and URL credentials", () => {
+  it("rejects plaintext tokens, PATs, Bearer/Basic headers, cookies, JWTs, and URL credentials without false-positiving max_tokens", () => {
     expect(() =>
       assertNoPlaintextSecrets({
         command: "/Applications/OpenArtifacts/OpenArtifacts",
         args: ["mcp", "claude"],
         env: { ELECTRON_RUN_AS_NODE: "1" },
+        max_tokens: 4096,
       }),
     ).not.toThrow();
 
     const badEntries = [
       { headers: { Authorization: "Bearer secret123" } },
+      { headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } },
+      { headers: { Cookie: "session=abc123" } },
       { env: { OA_API_TOKEN: "anything" } },
       { env: { X_API_KEY: "key-123" } },
       { args: ["--token", "oa_pat_AbCdEf1234567890"] },
@@ -195,7 +199,7 @@ describe("model- and harness-independent Connector Registry", () => {
     });
   });
 
-  it("refuses corrupt JSON or non-object root instead of clobbering user config", () => {
+  it("refuses corrupt JSON, prototype-polluting serverName, or non-object root instead of clobbering user config", () => {
     expect(() =>
       mergeJsonMcpConfig("{ broken json", {
         rootKey: "mcpServers",
@@ -211,9 +215,24 @@ describe("model- and harness-independent Connector Registry", () => {
         entry: { url: "https://artifacts.leourbina.com/mcp" },
       }),
     ).toThrow(CorruptConfigError);
+
+    for (const badName of [
+      "__proto__",
+      "constructor",
+      "prototype",
+      "bad/name",
+    ]) {
+      expect(() =>
+        mergeJsonMcpConfig("{}", {
+          rootKey: "mcpServers",
+          serverName: badName,
+          entry: { url: "https://artifacts.leourbina.com/mcp" },
+        }),
+      ).toThrow();
+    }
   });
 
-  it("writes atomically with backup and refuses symlink targets", () => {
+  it("writes atomically, preserves the original backup across repeated updates, and refuses symlinks and directories", () => {
     const dir = makeTempDir();
     const target = join(dir, "nested", "claude_desktop_config.json");
 
@@ -223,13 +242,27 @@ describe("model- and harness-independent Connector Registry", () => {
       expect(statSync(target).mode & 0o777).toBe(0o600);
     }
 
-    // Second write creates .oa-backup preserving prior content.
+    // Second write creates .oa-backup preserving original content.
     writeConnectorConfigAtomic(target, '{"mcpServers":{"a":{}}}\n');
     expect(readFileSync(target, "utf8")).toBe('{"mcpServers":{"a":{}}}\n');
     expect(existsSync(`${target}.oa-backup`)).toBe(true);
     expect(readFileSync(`${target}.oa-backup`, "utf8")).toBe(
       '{"mcpServers":{}}\n',
     );
+
+    // Third write must NOT overwrite the original pre-OA .oa-backup!
+    writeConnectorConfigAtomic(target, '{"mcpServers":{"a":{},"b":{}}}\n');
+    expect(readFileSync(target, "utf8")).toBe(
+      '{"mcpServers":{"a":{},"b":{}}}\n',
+    );
+    expect(readFileSync(`${target}.oa-backup`, "utf8")).toBe(
+      '{"mcpServers":{}}\n',
+    );
+
+    // Directory target must be refused.
+    const dirTarget = join(dir, "config-dir");
+    mkdirSync(dirTarget);
+    expect(() => writeConnectorConfigAtomic(dirTarget, "{}\n")).toThrow();
 
     // Symlink target must be refused.
     const realTarget = join(dir, "real.json");

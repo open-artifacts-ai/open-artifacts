@@ -21,11 +21,14 @@ export interface NavigationInput {
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
   userGesture?: boolean;
+  /** True when the navigation is an HTTP/client redirect (`will-redirect`). */
+  isRedirect?: boolean;
 }
 
 export interface WindowOpenInput {
   targetUrl: string;
   allowDevHttp?: boolean;
+  /** Must be explicitly `true` to open an external link in the OS browser. */
   userGesture?: boolean;
 }
 
@@ -58,8 +61,9 @@ const BLOCKED_SCHEMES = new Set([
 ]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in URLs and paths
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const WINDOWS_ABS_RE = /^[A-Za-z]:\\/;
-const PRELOAD_EXT_RE = /\.(?:js|cjs|mjs)$/i;
+const WINDOWS_ABS_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+)/;
+// Sandboxed Electron renderers cannot load ESM (.mjs) preload scripts.
+const PRELOAD_EXT_RE = /\.(?:js|cjs)$/i;
 
 function parseSafeUrl(raw: string): URL | null {
   if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
@@ -76,6 +80,16 @@ function isAllowedHttpUrl(url: URL, allowDevHttp: boolean): boolean {
     return LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
   }
   return false;
+}
+
+function isLoopbackPreviewOrigin(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    url.origin !== "null" &&
+    LOOPBACK_HOSTS.has(url.hostname.toLowerCase()) &&
+    !url.username &&
+    !url.password
+  );
 }
 
 /**
@@ -96,12 +110,15 @@ export function normalizeInstanceOrigin(
       `Disallowed instance URL protocol or host: ${url.protocol}`,
     );
   }
-  if (!url.hostname) throw new Error("Instance URL must include a hostname");
+  if (!url.hostname || url.origin === "null") {
+    throw new Error("Instance URL must include a valid hostname");
+  }
   return url.origin;
 }
 
 /**
- * Decides how Electron should handle a navigation event (`will-navigate`) for a given trust zone.
+ * Decides how Electron should handle a navigation (`will-navigate` / `will-redirect`)
+ * for a given trust zone.
  */
 export function decideNavigation(input: NavigationInput): NavigationDecision {
   const url = parseSafeUrl(input.targetUrl.trim());
@@ -115,6 +132,7 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
   }
 
   const allowDevHttp = input.allowDevHttp === true;
+  const isRedirect = input.isRedirect === true;
   const allowedOrigins = new Set<string>();
   for (const origin of input.allowedInstanceOrigins) {
     try {
@@ -127,6 +145,9 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
   if (input.sourceZone === "chrome") {
     if (protocol === APP_SCHEME) {
       return { action: "allow", reason: "chrome_app_route", url: url.href };
+    }
+    if (isRedirect) {
+      return { action: "block", reason: "redirect_off_allowed_origin" };
     }
     if (isAllowedHttpUrl(url, allowDevHttp)) {
       return {
@@ -147,31 +168,39 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
           url: url.href,
         };
       }
-      return {
-        action: "open-external",
-        reason: "server_external_link",
-        url: url.href,
-      };
+      if (isRedirect) {
+        return { action: "block", reason: "redirect_off_allowed_origin" };
+      }
+      if (input.userGesture === true) {
+        return {
+          action: "open-external",
+          reason: "server_external_link",
+          url: url.href,
+        };
+      }
+      return { action: "block", reason: "server_missing_user_gesture" };
     }
     return { action: "block", reason: "server_disallowed_scheme" };
   }
 
   // sourceZone === "local-page"
-  if (allowedOrigins.has(url.origin)) {
+  if (url.origin !== "null" && allowedOrigins.has(url.origin)) {
     return { action: "block", reason: "local_page_cannot_target_instance" };
   }
   if (input.localPreviewOrigin) {
     const previewUrl = parseSafeUrl(input.localPreviewOrigin.trim());
     if (
       previewUrl &&
-      !previewUrl.username &&
-      !previewUrl.password &&
-      !BLOCKED_SCHEMES.has(previewUrl.protocol.toLowerCase()) &&
+      isLoopbackPreviewOrigin(previewUrl) &&
       !allowedOrigins.has(previewUrl.origin) &&
+      url.origin !== "null" &&
       url.origin === previewUrl.origin
     ) {
       return { action: "allow", reason: "local_preview_origin", url: url.href };
     }
+  }
+  if (isRedirect) {
+    return { action: "block", reason: "redirect_off_allowed_origin" };
   }
   if (isAllowedHttpUrl(url, allowDevHttp)) {
     if (input.userGesture === true) {
@@ -187,13 +216,13 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
 }
 
 /**
- * Decides `setWindowOpenHandler`: never spawns Electron popups; opens safe external links
- * in the OS default browser only when triggered by a user gesture.
+ * Decides `setWindowOpenHandler`: never spawns Electron popups; fails closed unless
+ * `userGesture` is explicitly `true` and the target is a safe HTTP(S) URL.
  */
 export function decideWindowOpen(
   input: WindowOpenInput,
 ): Exclude<NavigationDecision, { action: "allow" }> {
-  if (input.userGesture === false) {
+  if (input.userGesture !== true) {
     return { action: "block", reason: "window_open_missing_user_gesture" };
   }
   const url = parseSafeUrl(input.targetUrl.trim());
@@ -228,7 +257,9 @@ function assertValidPreloadPath(preloadPath: string): string {
     throw new Error("Chrome preloadPath must not contain parent traversal");
   }
   if (!PRELOAD_EXT_RE.test(preloadPath)) {
-    throw new Error("Chrome preloadPath must end in .js, .cjs, or .mjs");
+    throw new Error(
+      "Chrome preloadPath must end in .js or .cjs (sandboxed renderers cannot load .mjs)",
+    );
   }
   return preloadPath;
 }

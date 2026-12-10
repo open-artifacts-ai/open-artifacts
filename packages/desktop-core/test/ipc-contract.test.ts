@@ -70,14 +70,35 @@ describe("desktop IPC contract", () => {
     ).toThrow(IpcValidationError);
   });
 
-  it("validates safe HTTPS URLs on tabs:open and auth:start-sign-in", () => {
+  it("restricts tabs:open to allowedInstanceOrigins and enforces chrome sender frame checks", () => {
+    const allowed = ["https://artifacts.leourbina.com"];
     expect(
-      validateIpcRequest("tabs:open", {
-        url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
-      }),
+      validateIpcRequest(
+        "tabs:open",
+        {
+          url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+        },
+        { allowedInstanceOrigins: allowed },
+      ),
     ).toEqual({
       url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
     });
+
+    // Rejects arbitrary HTTPS origins not in allowedInstanceOrigins (prevents loadURL bypass).
+    expect(() =>
+      validateIpcRequest(
+        "tabs:open",
+        { url: "https://evil.example.com/phish" },
+        { allowedInstanceOrigins: allowed },
+      ),
+    ).toThrow(IpcValidationError);
+
+    // Fails closed if allowedInstanceOrigins is omitted for tabs:open.
+    expect(() =>
+      validateIpcRequest("tabs:open", {
+        url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+      }),
+    ).toThrow(IpcValidationError);
 
     for (const badUrl of [
       "file:///etc/passwd",
@@ -85,10 +106,44 @@ describe("desktop IPC contract", () => {
       "https://user:pass@artifacts.leourbina.com/a/1",
       "http://artifacts.leourbina.com/a/1",
     ]) {
-      expect(() => validateIpcRequest("tabs:open", { url: badUrl })).toThrow(
-        IpcValidationError,
-      );
+      expect(() =>
+        validateIpcRequest(
+          "tabs:open",
+          { url: badUrl },
+          { allowedInstanceOrigins: allowed },
+        ),
+      ).toThrow(IpcValidationError);
     }
+
+    // Sender frame verification rejects non-app: or subframe senders.
+    expect(
+      validateIpcRequest(
+        "app:status",
+        {},
+        { sender: { url: "app://desktop/index.html", isMainFrame: true } },
+      ),
+    ).toEqual({});
+
+    expect(() =>
+      validateIpcRequest(
+        "app:status",
+        {},
+        {
+          sender: {
+            url: "https://artifacts.leourbina.com/",
+            isMainFrame: true,
+          },
+        },
+      ),
+    ).toThrow(IpcValidationError);
+
+    expect(() =>
+      validateIpcRequest(
+        "app:status",
+        {},
+        { sender: { url: "app://desktop/index.html", isMainFrame: false } },
+      ),
+    ).toThrow(IpcValidationError);
 
     expect(
       validateIpcRequest(

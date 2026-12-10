@@ -70,6 +70,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
       "http://127.0.0.1:80/auth/callback",
       "http://127.0.0.1:43123/wrong/path",
       "open-artifacts://wrong/path",
+      "open-artifacts://auth:9999/callback",
       "open-artifacts://auth/callback?extra=1",
       "javascript:alert(1)",
     ]) {
@@ -80,6 +81,15 @@ describe("system-browser OAuth/PKCE handoff", () => {
         }),
       ).toThrow();
     }
+
+    // Short RNG output must be rejected.
+    expect(() =>
+      createAuthHandoff({
+        instanceOrigin: "https://artifacts.leourbina.com",
+        redirectUri: "open-artifacts://auth/callback",
+        randomBytes: () => new Uint8Array(4),
+      }),
+    ).toThrow();
   });
 
   it("rejects expired handoffs, mismatched state, wrong callback URI, denial errors, and unsafe codes", () => {
@@ -136,6 +146,45 @@ describe("system-browser OAuth/PKCE handoff", () => {
         () => start + 1_000,
       ),
     ).toEqual({ ok: false, reason: "denied", error: "access_denied" });
+
+    // Unbounded / injected error strings normalize to "unknown_error".
+    const injectedErr = createAuthHandoff({
+      instanceOrigin: "https://artifacts.leourbina.com",
+      redirectUri: "open-artifacts://auth/callback",
+      now: () => start,
+    });
+    expect(
+      completeAuthCallback(
+        injectedErr,
+        `open-artifacts://auth/callback?error=${encodeURIComponent("<script>alert(1)</script>")}&state=${injectedErr.state}`,
+        () => start + 1_000,
+      ),
+    ).toEqual({ ok: false, reason: "denied", error: "unknown_error" });
+
+    // Handoff consumed state is internal (cannot be reset via property mutation).
+    const replayGuard = createAuthHandoff({
+      instanceOrigin: "https://artifacts.leourbina.com",
+      redirectUri: "open-artifacts://auth/callback",
+      now: () => start,
+    });
+    expect(
+      completeAuthCallback(
+        replayGuard,
+        `open-artifacts://auth/callback?code=once_only&state=${replayGuard.state}`,
+        () => start + 1_000,
+      ),
+    ).toMatchObject({ ok: true, code: "once_only" });
+    expect(Object.isFrozen(replayGuard)).toBe(true);
+    expect(() => {
+      (replayGuard as unknown as Record<string, unknown>).consumed = false;
+    }).toThrow(TypeError);
+    expect(
+      completeAuthCallback(
+        replayGuard,
+        `open-artifacts://auth/callback?code=once_only&state=${replayGuard.state}`,
+        () => start + 1_000,
+      ),
+    ).toEqual({ ok: false, reason: "replayed" });
 
     const badCode = createAuthHandoff({
       instanceOrigin: "https://artifacts.leourbina.com",

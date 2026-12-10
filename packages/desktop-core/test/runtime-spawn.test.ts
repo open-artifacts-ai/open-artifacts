@@ -65,10 +65,10 @@ describe("bundled oa-bus runtime spawn spec", () => {
     expect(env.OA_SESSION_SECRET).toBeUndefined();
   });
 
-  it("preserves explicit Windows allowlist keys and strips secrets", () => {
+  it("preserves explicit Windows allowlist keys case-insensitively (Path vs PATH) and strips secrets", () => {
     const env = sanitizeBusEnv(
       {
-        PATH: "C:\\Windows\\System32",
+        Path: "C:\\Windows\\System32",
         PATHEXT: ".COM;.EXE;.BAT",
         USERPROFILE: "C:\\Users\\leo",
         APPDATA: "C:\\Users\\leo\\AppData\\Roaming",
@@ -83,6 +83,7 @@ describe("bundled oa-bus runtime spawn spec", () => {
 
     expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
     expect(env.OA_BUS_HOME).toBe("C:\\Users\\leo\\.oa-bus");
+    expect(env.Path).toBe("C:\\Windows\\System32");
     expect(env.USERPROFILE).toBe("C:\\Users\\leo");
     expect(env.APPDATA).toBe("C:\\Users\\leo\\AppData\\Roaming");
     expect(env.PATHEXT).toBe(".COM;.EXE;.BAT");
@@ -132,12 +133,17 @@ describe("bundled oa-bus runtime spawn spec", () => {
     ).toThrow();
   });
 
-  it("builds a detached ELECTRON_RUN_AS_NODE=1 spawn spec", () => {
+  it("builds a detached ELECTRON_RUN_AS_NODE=1 spawn spec with default symlink check and stdio ignore", () => {
     const root = makeTempDir();
     const resourcesDir = join(root, "resources");
+    const outsideDir = join(root, "outside");
     mkdirSync(join(resourcesDir, "runtime"), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
     const entry = join(resourcesDir, "runtime", "oa-bus.mjs");
     writeFileSync(entry, "export {};\n");
+    const evilFile = join(outsideDir, "evil.mjs");
+    writeFileSync(evilFile, "export {};\n");
+    symlinkSync(evilFile, join(resourcesDir, "runtime", "escape.mjs"));
 
     const spec = buildBusSpawnSpec({
       execPath:
@@ -148,7 +154,6 @@ describe("bundled oa-bus runtime spawn spec", () => {
       args: ["daemon", "--foreground"],
       parentEnv: { PATH: "/usr/bin", HOME: root, NODE_OPTIONS: "--inspect" },
       platform: "darwin",
-      realpath: realpathSync,
     });
 
     expect(spec.command).toBe(
@@ -159,5 +164,31 @@ describe("bundled oa-bus runtime spawn spec", () => {
     expect(spec.env.NODE_OPTIONS).toBeUndefined();
     expect(spec.detached).toBe(true);
     expect(spec.windowsHide).toBe(true);
+    expect(spec.stdio).toBe("ignore");
+
+    // Default realpath check must reject symlink escapes without caller passing realpath.
+    expect(() =>
+      buildBusSpawnSpec({
+        execPath:
+          "/Applications/Open Artifacts.app/Contents/MacOS/Open Artifacts",
+        resourcesDir,
+        entryRelPath: "runtime/escape.mjs",
+        busHome: join(root, ".oa-bus"),
+        parentEnv: { PATH: "/usr/bin", HOME: root },
+        platform: "darwin",
+      }),
+    ).toThrow();
+
+    // Relative execPath or busHome must be rejected.
+    expect(() =>
+      buildBusSpawnSpec({
+        execPath: "relative/electron",
+        resourcesDir,
+        entryRelPath: "runtime/oa-bus.mjs",
+        busHome: join(root, ".oa-bus"),
+        parentEnv: { PATH: "/usr/bin", HOME: root },
+        platform: "darwin",
+      }),
+    ).toThrow();
   });
 });

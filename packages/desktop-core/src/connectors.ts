@@ -1,12 +1,16 @@
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
+  constants as fsConstants,
+  fsyncSync,
   lstatSync,
   mkdirSync,
+  openSync,
   renameSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { dirname, posix, win32 } from "node:path";
 
@@ -158,9 +162,11 @@ export interface ConnectorPathEnv {
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects NUL/control characters in paths
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SAFE_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SECRET_KEY_RE =
-  /^(?:authorization|x[-_]?api[-_]?key|api[-_]?key|.*token.*|.*secret.*|.*password.*)$/i;
-const BEARER_RE = /\bBearer\s+\S+/i;
+  /^(?:(?:proxy[-_])?authorization|x[-_]?api[-_]?key|api[-_]?key|cookie|credential(?:s)?|(?:.*[-_])?(?:access|auth|api|refresh|session|pat|bearer|oa)[-_]?token|token|.*secret.*|.*password.*)$/i;
+const BEARER_OR_BASIC_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/i;
 const OA_PAT_RE = /\boa_pat_[A-Za-z0-9_-]{8,}\b/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/;
 const URL_CRED_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@[^/\s]+/i;
@@ -255,7 +261,7 @@ export function resolveConnectorConfigPath(
 function inspectSecretValue(value: unknown, seen: Set<unknown>): void {
   if (typeof value === "string") {
     if (
-      BEARER_RE.test(value) ||
+      BEARER_OR_BASIC_RE.test(value) ||
       OA_PAT_RE.test(value) ||
       JWT_RE.test(value) ||
       URL_CRED_RE.test(value)
@@ -276,10 +282,7 @@ function inspectSecretValue(value: unknown, seen: Set<unknown>): void {
   }
 
   for (const [k, v] of Object.entries(value)) {
-    if (
-      SECRET_KEY_RE.test(k) &&
-      ((typeof v === "string" && v.trim().length > 0) || typeof v === "number")
-    ) {
+    if (SECRET_KEY_RE.test(k) && typeof v === "string" && v.trim().length > 0) {
       throw new PlaintextSecretError(
         `Refusing to write secret key "${k}" into connector config`,
       );
@@ -289,8 +292,8 @@ function inspectSecretValue(value: unknown, seen: Set<unknown>): void {
 }
 
 /**
- * Throws `PlaintextSecretError` if `value` contains tokens, PATs, Bearer headers,
- * JWTs, secret env/header keys, or embedded URL credentials.
+ * Throws `PlaintextSecretError` if `value` contains tokens, PATs, Bearer/Basic headers,
+ * cookies, JWTs, secret env/header keys, or embedded URL credentials.
  */
 export function assertNoPlaintextSecrets(value: unknown): void {
   inspectSecretValue(value, new Set());
@@ -304,15 +307,18 @@ export interface MergeJsonMcpOptions {
 
 /**
  * Merges a single MCP server entry into an existing JSON config string without clobbering
- * unrelated keys or sibling servers. Rejects corrupt JSON and plaintext secrets.
+ * unrelated keys or sibling servers. Rejects corrupt JSON, unsafe server names, and plaintext secrets.
  */
 export function mergeJsonMcpConfig(
   existingRaw: string | null,
   opts: MergeJsonMcpOptions,
 ): { nextRaw: string; changed: boolean } {
   assertNoPlaintextSecrets(opts.entry);
-  if (!opts.serverName.trim()) {
-    throw new Error("serverName must be non-empty");
+  if (
+    !SAFE_SERVER_NAME_RE.test(opts.serverName) ||
+    RESERVED_KEYS.has(opts.serverName)
+  ) {
+    throw new Error(`Invalid serverName: ${opts.serverName}`);
   }
 
   let root: Record<string, unknown>;
@@ -350,7 +356,9 @@ export function mergeJsonMcpConfig(
   const section: Record<string, unknown> = existingSection
     ? { ...(existingSection as Record<string, unknown>) }
     : {};
-  const previousEntry = section[opts.serverName];
+  const previousEntry = Object.hasOwn(section, opts.serverName)
+    ? section[opts.serverName]
+    : undefined;
   const prevSerialized =
     previousEntry !== undefined ? JSON.stringify(previousEntry) : undefined;
   const nextSerialized = JSON.stringify(opts.entry);
@@ -376,8 +384,9 @@ function lstatOrNull(path: string) {
 }
 
 /**
- * Atomically writes a connector configuration file, creating a `.oa-backup` copy of any
- * existing file first and refusing symlinks at the target or backup path.
+ * Atomically writes a connector configuration file, creating a single one-time `.oa-backup`
+ * preserving the user's original pre-OA config (via `COPYFILE_EXCL`), fsyncing the temp file
+ * created with `O_CREAT | O_EXCL` (`wx`), and refusing symlinks or directories.
  */
 export function writeConnectorConfigAtomic(
   targetPath: string,
@@ -392,6 +401,11 @@ export function writeConnectorConfigAtomic(
       `Refusing to write connector config through symlink: ${targetPath}`,
     );
   }
+  if (targetStat?.isDirectory()) {
+    throw new Error(
+      `Refusing to overwrite directory at connector config path: ${targetPath}`,
+    );
+  }
 
   const parent = dirname(targetPath);
   mkdirSync(parent, {
@@ -404,22 +418,41 @@ export function writeConnectorConfigAtomic(
     const backupStat = lstatOrNull(backupPath);
     if (backupStat?.isSymbolicLink()) {
       throw new SymlinkRefusedError(
-        `Refusing to overwrite backup symlink: ${backupPath}`,
+        `Refusing to use backup symlink: ${backupPath}`,
       );
     }
-    copyFileSync(targetPath, backupPath);
-    if (platform !== "win32") chmodSync(backupPath, 0o600);
+    if (!backupStat) {
+      try {
+        copyFileSync(targetPath, backupPath, fsConstants.COPYFILE_EXCL);
+        if (platform !== "win32") chmodSync(backupPath, 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+    }
   }
 
   const tmpPath = `${targetPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  let fd: number | undefined;
   try {
-    writeFileSync(tmpPath, nextRaw, {
-      encoding: "utf8",
-      ...(platform !== "win32" ? { mode: 0o600 } : {}),
-    });
+    fd = openSync(
+      tmpPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      platform !== "win32" ? 0o600 : 0o666,
+    );
+    writeSync(fd, nextRaw, undefined, "utf8");
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
     renameSync(tmpPath, targetPath);
     if (platform !== "win32") chmodSync(targetPath, 0o600);
   } catch (err) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure when preserving original error.
+      }
+    }
     try {
       unlinkSync(tmpPath);
     } catch {

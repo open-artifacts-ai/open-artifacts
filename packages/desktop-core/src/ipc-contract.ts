@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CONNECTOR_IDS } from "./connectors.ts";
-import { normalizeInstanceOrigin } from "./origins.ts";
+import { APP_SCHEME, normalizeInstanceOrigin } from "./origins.ts";
 
 export const DESKTOP_IPC_CHANNELS = [
   "tabs:list",
@@ -53,15 +53,74 @@ const ConnectorConnectPayload = z
   .object({ connectorId: z.enum(CONNECTOR_IDS) })
   .strict();
 
-function safeTabUrlSchema(allowDevHttp: boolean) {
+export interface IpcSenderFrame {
+  url: string;
+  isMainFrame: boolean;
+}
+
+export interface ValidateIpcOptions {
+  allowDevHttp?: boolean;
+  /** Required when validating `tabs:open`; enforces target URL stays on a configured instance origin. */
+  allowedInstanceOrigins?: readonly string[];
+  /** When provided, verifies the sender is the privileged `app:` main frame. */
+  sender?: IpcSenderFrame;
+}
+
+function assertChromeSender(channel: string, sender: IpcSenderFrame): void {
+  if (!sender.isMainFrame) {
+    throw new IpcValidationError(
+      channel,
+      "IPC sender must be the chrome main frame",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(sender.url);
+  } catch {
+    throw new IpcValidationError(channel, "Invalid IPC sender URL");
+  }
+  if (parsed.protocol !== APP_SCHEME) {
+    throw new IpcValidationError(
+      channel,
+      `IPC sender must use ${APP_SCHEME} scheme`,
+    );
+  }
+}
+
+function safeTabUrlSchema(
+  allowDevHttp: boolean,
+  allowedInstanceOrigins: readonly string[] | undefined,
+) {
   return z
     .object({
       url: z.string().min(1).max(4096),
     })
     .strict()
     .transform((data, ctx) => {
+      if (!allowedInstanceOrigins || allowedInstanceOrigins.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: "allowedInstanceOrigins is required for tabs:open",
+        });
+        return z.NEVER;
+      }
+      const allowed = new Set<string>();
+      for (const origin of allowedInstanceOrigins) {
+        try {
+          allowed.add(normalizeInstanceOrigin(origin, { allowDevHttp }));
+        } catch {
+          // Ignore invalid origins fail-closed.
+        }
+      }
       try {
-        normalizeInstanceOrigin(data.url, { allowDevHttp });
+        const normalized = normalizeInstanceOrigin(data.url, { allowDevHttp });
+        if (!allowed.has(normalized)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Tab URL origin is not in allowedInstanceOrigins",
+          });
+          return z.NEVER;
+        }
         const parsed = new URL(data.url);
         return { url: parsed.href };
       } catch (err) {
@@ -98,13 +157,9 @@ function authStartPayloadSchema(allowDevHttp: boolean) {
     });
 }
 
-export interface ValidateIpcOptions {
-  allowDevHttp?: boolean;
-}
-
 /**
- * Validates an incoming Chrome -> Main IPC request against the strict channel allowlist
- * and payload schema. Throws `IpcValidationError` on any unknown channel or unsafe payload.
+ * Validates an incoming Chrome -> Main IPC request against the strict channel allowlist,
+ * optional sender frame check, and payload schema. Throws `IpcValidationError` on violation.
  */
 export function validateIpcRequest(
   channel: string,
@@ -114,8 +169,15 @@ export function validateIpcRequest(
   if (!isAllowedIpcChannel(channel)) {
     throw new IpcValidationError(channel, `Disallowed IPC channel: ${channel}`);
   }
+  if (opts.sender !== undefined) {
+    assertChromeSender(channel, opts.sender);
+  }
   const allowDevHttp = opts.allowDevHttp === true;
-  const schema = schemaForChannel(channel, allowDevHttp);
+  const schema = schemaForChannel(
+    channel,
+    allowDevHttp,
+    opts.allowedInstanceOrigins,
+  );
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
     throw new IpcValidationError(
@@ -126,7 +188,11 @@ export function validateIpcRequest(
   return parsed.data;
 }
 
-function schemaForChannel(channel: DesktopIpcChannel, allowDevHttp: boolean) {
+function schemaForChannel(
+  channel: DesktopIpcChannel,
+  allowDevHttp: boolean,
+  allowedInstanceOrigins: readonly string[] | undefined,
+) {
   switch (channel) {
     case "tabs:list":
     case "auth:sign-out":
@@ -140,7 +206,7 @@ function schemaForChannel(channel: DesktopIpcChannel, allowDevHttp: boolean) {
     case "app:restart-to-update":
       return EmptyPayload;
     case "tabs:open":
-      return safeTabUrlSchema(allowDevHttp);
+      return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
     case "tabs:close":
     case "tabs:activate":
       return TabIdPayload;

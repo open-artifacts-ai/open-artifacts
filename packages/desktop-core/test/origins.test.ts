@@ -123,7 +123,7 @@ describe("origins & partition security policy", () => {
       });
     });
 
-    it("allows same-origin instance navigation in server zone and rejects lookalike hosts", () => {
+    it("allows same-origin instance navigation in server zone, blocks silent off-instance redirects, and rejects lookalike hosts", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
@@ -132,13 +132,34 @@ describe("origins & partition security policy", () => {
         }).action,
       ).toBe("allow");
 
+      // Off-instance navigation in server zone requires explicit user gesture.
       expect(
         decideNavigation({
           sourceZone: "server",
           targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
           allowedInstanceOrigins: allowed,
         }).action,
+      ).toBe("block");
+
+      expect(
+        decideNavigation({
+          sourceZone: "server",
+          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          allowedInstanceOrigins: allowed,
+          userGesture: true,
+        }).action,
       ).toBe("open-external");
+
+      // Server 302 redirect off an allowed origin must be blocked even with userGesture.
+      expect(
+        decideNavigation({
+          sourceZone: "server",
+          targetUrl: "https://evil.example.com/phish",
+          allowedInstanceOrigins: allowed,
+          userGesture: true,
+          isRedirect: true,
+        }).action,
+      ).toBe("block");
 
       expect(
         decideNavigation({
@@ -149,7 +170,7 @@ describe("origins & partition security policy", () => {
       ).toBe("block");
     });
 
-    it("prevents local-page from navigating to any instance origin or redirecting without user gesture", () => {
+    it("prevents local-page from navigating to any instance origin, null-origin bypasses, non-loopback preview origins, or redirecting without user gesture", () => {
       const localOrigin = "http://127.0.0.1:49152";
       expect(
         decideNavigation({
@@ -159,6 +180,37 @@ describe("origins & partition security policy", () => {
           localPreviewOrigin: localOrigin,
         }).action,
       ).toBe("allow");
+
+      // Non-http(s) localPreviewOrigin has origin "null" and must never allow non-http(s) targets.
+      expect(
+        decideNavigation({
+          sourceZone: "local-page",
+          targetUrl: "open-artifacts://auth/callback?code=stolen",
+          allowedInstanceOrigins: allowed,
+          localPreviewOrigin: "app://desktop",
+          userGesture: true,
+        }).action,
+      ).toBe("block");
+
+      expect(
+        decideNavigation({
+          sourceZone: "local-page",
+          targetUrl: "ms-settings:network",
+          allowedInstanceOrigins: allowed,
+          localPreviewOrigin: "app://desktop",
+          userGesture: true,
+        }).action,
+      ).toBe("block");
+
+      // Non-loopback HTTP localPreviewOrigin must be rejected.
+      expect(
+        decideNavigation({
+          sourceZone: "local-page",
+          targetUrl: "http://remote.example.com/evil.html",
+          allowedInstanceOrigins: allowed,
+          localPreviewOrigin: "http://remote.example.com",
+        }).action,
+      ).toBe("block");
 
       // Never allow local-page to cross into an instance origin even if misconfigured.
       expect(
@@ -196,13 +248,19 @@ describe("origins & partition security policy", () => {
   });
 
   describe("decideWindowOpen", () => {
-    it("never spawns an Electron popup window and opens safe HTTPS externally only with user gesture", () => {
+    it("never spawns an Electron popup window and fails closed unless userGesture is explicitly true", () => {
       expect(
         decideWindowOpen({
           targetUrl: "https://example.com/report",
           userGesture: true,
         }).action,
       ).toBe("open-external");
+
+      expect(
+        decideWindowOpen({
+          targetUrl: "https://example.com/popup",
+        }).action,
+      ).toBe("block");
 
       expect(
         decideWindowOpen({
@@ -221,13 +279,16 @@ describe("origins & partition security policy", () => {
   });
 
   describe("webPreferencesForZone", () => {
-    it("requires a valid absolute preload path for chrome and enforces hardened flags", () => {
+    it("requires a valid absolute CJS/JS preload path for chrome and enforces hardened flags", () => {
       expect(() => webPreferencesForZone("chrome")).toThrow();
       expect(() =>
         webPreferencesForZone("chrome", { preloadPath: "relative/preload.js" }),
       ).toThrow();
       expect(() =>
         webPreferencesForZone("chrome", { preloadPath: "/app/preload.ts" }),
+      ).toThrow();
+      expect(() =>
+        webPreferencesForZone("chrome", { preloadPath: "/app/preload.mjs" }),
       ).toThrow();
 
       const macPrefs = webPreferencesForZone("chrome", {
@@ -248,10 +309,17 @@ describe("origins & partition security policy", () => {
       });
 
       const winPrefs = webPreferencesForZone("chrome", {
-        preloadPath: "C:\\Program Files\\OpenArtifacts\\preload.mjs",
+        preloadPath: "C:\\Program Files\\OpenArtifacts\\preload.cjs",
       });
       expect(winPrefs.preload).toBe(
-        "C:\\Program Files\\OpenArtifacts\\preload.mjs",
+        "C:\\Program Files\\OpenArtifacts\\preload.cjs",
+      );
+
+      const winForwardSlash = webPreferencesForZone("chrome", {
+        preloadPath: "C:/Program Files/OpenArtifacts/preload.js",
+      });
+      expect(winForwardSlash.preload).toBe(
+        "C:/Program Files/OpenArtifacts/preload.js",
       );
     });
 

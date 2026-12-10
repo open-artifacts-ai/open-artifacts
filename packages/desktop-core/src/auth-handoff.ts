@@ -10,9 +10,15 @@ const CALLBACK_PATH = "/auth/callback";
 const AUTHORIZE_PATH = "/auth/desktop/authorize";
 const MIN_LOOPBACK_PORT = 1024;
 const MAX_LOOPBACK_PORT = 65535;
+const VERIFIER_BYTES = 32;
+const STATE_BYTES = 24;
 const SAFE_CODE_RE = /^[A-Za-z0-9._~-]{1,512}$/;
+const SAFE_ERROR_RE = /^[a-z_]{1,64}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in callback URLs
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+/** Internal single-use registry so callers cannot reset consumed state externally. */
+const consumedHandoffs = new WeakSet<AuthHandoff>();
 
 export interface CreateAuthHandoffOptions {
   instanceOrigin: string;
@@ -31,7 +37,6 @@ export interface AuthHandoff {
   readonly codeChallenge: string;
   readonly state: string;
   readonly expiresAt: number;
-  consumed: boolean;
 }
 
 export type AuthCallbackResult =
@@ -62,7 +67,7 @@ function validateRedirectUri(raw: string): URL {
   }
 
   if (url.protocol === DEEP_LINK_SCHEME) {
-    if (url.hostname !== "auth" || url.pathname !== "/callback") {
+    if (url.hostname !== "auth" || url.pathname !== "/callback" || url.port) {
       throw new Error(
         `Custom-scheme redirectUri must be ${DEEP_LINK_SCHEME}//auth/callback`,
       );
@@ -107,6 +112,17 @@ function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+function drawExactBytes(
+  rng: (size: number) => Uint8Array,
+  size: number,
+): Buffer {
+  const bytes = rng(size);
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength !== size) {
+    throw new Error(`RNG must return exactly ${size} bytes`);
+  }
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 /**
  * Creates a single-use system-browser OAuth/PKCE (S256) handoff for Desktop sign-in.
  */
@@ -122,11 +138,13 @@ export function createAuthHandoff(opts: CreateAuthHandoffOptions): AuthHandoff {
     throw new Error("ttlMs must be a positive finite number");
   }
 
-  const codeVerifier = Buffer.from(rng(32)).toString("base64url");
+  const codeVerifier = drawExactBytes(rng, VERIFIER_BYTES).toString(
+    "base64url",
+  );
   const codeChallenge = createHash("sha256")
     .update(codeVerifier)
     .digest("base64url");
-  const state = Buffer.from(rng(24)).toString("base64url");
+  const state = drawExactBytes(rng, STATE_BYTES).toString("base64url");
 
   const authorize = new URL(AUTHORIZE_PATH, instanceOrigin);
   authorize.searchParams.set("response_type", "code");
@@ -135,7 +153,7 @@ export function createAuthHandoff(opts: CreateAuthHandoffOptions): AuthHandoff {
   authorize.searchParams.set("state", state);
   authorize.searchParams.set("redirect_uri", redirectUrl.href);
 
-  return {
+  return Object.freeze({
     instanceOrigin,
     redirectUri: redirectUrl.href,
     authorizeUrl: authorize.href,
@@ -143,8 +161,7 @@ export function createAuthHandoff(opts: CreateAuthHandoffOptions): AuthHandoff {
     codeChallenge,
     state,
     expiresAt: now() + ttlMs,
-    consumed: false,
-  };
+  });
 }
 
 /**
@@ -155,7 +172,7 @@ export function completeAuthCallback(
   callbackUrl: string,
   now: () => number = Date.now,
 ): AuthCallbackResult {
-  if (handoff.consumed) {
+  if (consumedHandoffs.has(handoff)) {
     return { ok: false, reason: "replayed" };
   }
   if (now() > handoff.expiresAt) {
@@ -187,10 +204,11 @@ export function completeAuthCallback(
     return { ok: false, reason: "state_mismatch" };
   }
 
-  const err = parsed.searchParams.get("error");
-  if (err) {
-    handoff.consumed = true;
-    return { ok: false, reason: "denied", error: err };
+  const rawErr = parsed.searchParams.get("error");
+  if (rawErr !== null) {
+    consumedHandoffs.add(handoff);
+    const error = SAFE_ERROR_RE.test(rawErr) ? rawErr : "unknown_error";
+    return { ok: false, reason: "denied", error };
   }
 
   const code = parsed.searchParams.get("code") ?? "";
@@ -198,6 +216,6 @@ export function completeAuthCallback(
     return { ok: false, reason: "invalid_code" };
   }
 
-  handoff.consumed = true;
+  consumedHandoffs.add(handoff);
   return { ok: true, code, codeVerifier: handoff.codeVerifier };
 }

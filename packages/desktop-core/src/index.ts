@@ -26,6 +26,7 @@ export {
 export {
   DESKTOP_IPC_CHANNELS,
   type DesktopIpcChannel,
+  type IpcSenderFrame,
   IpcValidationError,
   isAllowedIpcChannel,
   type ValidateIpcOptions,

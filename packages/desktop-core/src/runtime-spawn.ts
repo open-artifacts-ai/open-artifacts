@@ -1,7 +1,9 @@
+import { realpathSync } from "node:fs";
 import { posix, win32 } from "node:path";
 
 export interface ContainedPathOptions {
   platform?: NodeJS.Platform;
+  /** Defaults to `fs.realpathSync.native` inside `buildBusSpawnSpec`. */
   realpath?: (p: string) => string;
 }
 
@@ -18,6 +20,7 @@ export interface BusSpawnSpecOptions {
   args?: readonly string[];
   parentEnv: Record<string, string | undefined>;
   platform: NodeJS.Platform;
+  /** Defaults to `fs.realpathSync.native` so symlink containment is always enforced. */
   realpath?: (p: string) => string;
 }
 
@@ -26,6 +29,7 @@ export interface BusSpawnSpec {
   args: string[];
   env: Record<string, string>;
   detached: true;
+  stdio: "ignore";
   windowsHide: true;
 }
 
@@ -57,15 +61,31 @@ const WIN32_ENV_KEYS = [
   "LOCALAPPDATA",
   "PATHEXT",
   "SystemRoot",
-  "SYSTEMROOT",
   "ComSpec",
-  "COMSPEC",
   "TEMP",
   "TMP",
   "USERNAME",
   "HOMEDRIVE",
   "HOMEPATH",
 ] as const;
+
+const WIN32_ALLOWED_LOWER = new Set<string>(
+  [...COMMON_ENV_KEYS, ...WIN32_ENV_KEYS].map((k) => k.toLowerCase()),
+);
+
+function assertAbsolutePath(
+  value: string,
+  label: string,
+  platform: NodeJS.Platform,
+): void {
+  if (!value || CONTROL_CHAR_RE.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  const pathApi = platform === "win32" ? win32 : posix;
+  if (!pathApi.isAbsolute(value)) {
+    throw new Error(`${label} must be an absolute path for ${platform}`);
+  }
+}
 
 function isInsideDir(
   rootDir: string,
@@ -93,9 +113,7 @@ export function verifyContainedPath(
   const platform = opts.platform ?? process.platform;
   const pathApi = platform === "win32" ? win32 : posix;
 
-  if (!rootDir || CONTROL_CHAR_RE.test(rootDir)) {
-    throw new Error("Invalid rootDir");
-  }
+  assertAbsolutePath(rootDir, "rootDir", platform);
   if (!relPath || CONTROL_CHAR_RE.test(relPath)) {
     throw new Error("Invalid relative path");
   }
@@ -129,32 +147,42 @@ export function verifyContainedPath(
 /**
  * Builds a strict minimal environment for spawning the detached bundled `oa-bus` runtime
  * under `ELECTRON_RUN_AS_NODE=1`. Strips debuggers, injection vars, and unrelated secrets.
+ * On `win32`, allowlisted keys are matched case-insensitively (e.g. `Path` vs `PATH`).
  */
 export function sanitizeBusEnv(
   parentEnv: Record<string, string | undefined>,
   opts: SanitizeBusEnvOptions,
 ): Record<string, string> {
-  if (!opts.busHome || CONTROL_CHAR_RE.test(opts.busHome)) {
-    throw new Error("Invalid busHome");
-  }
-
-  const allowedKeys: readonly string[] =
-    opts.platform === "win32"
-      ? [...COMMON_ENV_KEYS, ...WIN32_ENV_KEYS]
-      : opts.platform === "darwin"
-        ? [...COMMON_ENV_KEYS, ...DARWIN_ENV_KEYS]
-        : [
-            ...COMMON_ENV_KEYS,
-            "TMPDIR",
-            "USER",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-          ];
+  assertAbsolutePath(opts.busHome, "busHome", opts.platform);
 
   const out: Record<string, string> = {
     ELECTRON_RUN_AS_NODE: "1",
     OA_BUS_HOME: opts.busHome,
   };
+
+  if (opts.platform === "win32") {
+    for (const [key, val] of Object.entries(parentEnv)) {
+      if (
+        typeof val === "string" &&
+        val.length > 0 &&
+        WIN32_ALLOWED_LOWER.has(key.toLowerCase())
+      ) {
+        out[key] = val;
+      }
+    }
+    return out;
+  }
+
+  const allowedKeys: readonly string[] =
+    opts.platform === "darwin"
+      ? [...COMMON_ENV_KEYS, ...DARWIN_ENV_KEYS]
+      : [
+          ...COMMON_ENV_KEYS,
+          "TMPDIR",
+          "USER",
+          "XDG_CONFIG_HOME",
+          "XDG_DATA_HOME",
+        ];
 
   for (const key of allowedKeys) {
     const val = parentEnv[key];
@@ -168,15 +196,17 @@ export function sanitizeBusEnv(
 
 /**
  * Builds a verified detached spawn specification for the bundled `oa-bus` runtime.
+ * Callers must invoke `child.unref()` after spawning so the detached daemon outlives the shell.
  */
 export function buildBusSpawnSpec(opts: BusSpawnSpecOptions): BusSpawnSpec {
-  if (!opts.execPath || CONTROL_CHAR_RE.test(opts.execPath)) {
-    throw new Error("Invalid execPath");
-  }
+  assertAbsolutePath(opts.execPath, "execPath", opts.platform);
   const entryAbsPath = verifyContainedPath(
     opts.resourcesDir,
     opts.entryRelPath ?? "runtime/oa-bus.mjs",
-    { platform: opts.platform, realpath: opts.realpath },
+    {
+      platform: opts.platform,
+      realpath: opts.realpath ?? realpathSync.native,
+    },
   );
   const env = sanitizeBusEnv(opts.parentEnv, {
     busHome: opts.busHome,
@@ -188,6 +218,7 @@ export function buildBusSpawnSpec(opts: BusSpawnSpecOptions): BusSpawnSpec {
     args: [entryAbsPath, ...(opts.args ?? [])],
     env,
     detached: true,
+    stdio: "ignore",
     windowsHide: true,
   };
 }
