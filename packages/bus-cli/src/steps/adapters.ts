@@ -85,6 +85,7 @@ import {
   discoverT3AgyMcpConfigs,
   discoverT3AgyProviders,
   installAgyPlugin,
+  isAgyPluginOwnedBy,
   readRegularFileNonBlocking,
   readRegularNoFollow,
   uninstallAgyPlugin,
@@ -691,6 +692,8 @@ function saveAgy(
   if (next === before) return false;
   if (!ok(parseAgyMcp(next, path)))
     throw new Error(`editing ${path} went wrong; left it untouched`);
+  const dest = target(path);
+  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   writeAtomic(path, next);
   return true;
 }
@@ -860,20 +863,27 @@ function isOurOaBusAgyInvocation(
     const norm = script.replaceAll("\\", "/");
     const scriptBase = basename(norm).toLowerCase();
     const thisHome = resolve(agyHookHome(deps));
+    const defaultHome = resolve(join(deps.home, ".oa-bus"));
+    const matchesBusBinScript =
+      deps.busBin !== undefined &&
+      deps.busBin.length >= 2 &&
+      /^node(\d+)?(\.exe)?$/i.test(basename(deps.busBin[0] ?? "")) &&
+      isAbsolute(script) &&
+      isAbsolute(deps.busBin[1] ?? "") &&
+      resolve(script) === resolve(deps.busBin[1] as string);
     const matchesManagedHome = (homeDir: string) =>
       isAbsolute(script) &&
       (resolve(script) === resolve(join(homeDir, "bin", "dist", "index.js")) ||
         resolve(script) === resolve(join(homeDir, "bin", "oa-bus.js")));
     const isOurScript =
+      matchesBusBinScript ||
       scriptBase === "oa-bus.js" ||
       scriptBase === "oa-bus.mjs" ||
       scriptBase === "oa-bus.cjs" ||
       matchesManagedHome(thisHome) ||
+      matchesManagedHome(defaultHome) ||
       (pinnedHome !== undefined && matchesManagedHome(pinnedHome)) ||
-      /(^|\/)\.oa-bus\/bin\/dist\/index\.js$/i.test(norm) ||
-      /(^|\/)(?:@open-artifacts\/bus|bus-cli)\/(?:dist|src)\/index\.[cm]?[jt]s$/i.test(
-        norm,
-      );
+      /(^|\/)@open-artifacts\/bus\/dist\/index\.[cm]?js$/i.test(norm);
     return isOurScript && isAgyMcpTail(args.slice(1));
   }
   return false;
@@ -887,8 +897,8 @@ function agyEntryIs(
 ): boolean {
   const e = (doc.mcpServers as Doc | undefined)?.[NAME] as Doc | undefined;
   if (e === undefined || typeof e !== "object" || e === null) return false;
-  const env = e.env as Doc | undefined;
-  if (env?.OA_BUS_HOME !== home) return false;
+  const expectedHome = home === undefined ? undefined : resolve(home);
+  if (pinnedEntryHome(e) !== expectedHome) return false;
   if (server !== undefined)
     return (
       e.command === server.command &&
@@ -896,15 +906,29 @@ function agyEntryIs(
       e.url === undefined &&
       e.serverUrl === undefined
     );
-  // The bus's argv unknown: only that it runs `mcp antigravity`.
+  // The bus's argv unknown: only that it runs `mcp antigravity` (with optional `--home`).
   const args = e.args;
-  return (
-    typeof e.command === "string" &&
-    Array.isArray(args) &&
-    isDeepStrictEqual(args.slice(-2), ["mcp", "antigravity"]) &&
-    e.url === undefined &&
-    e.serverUrl === undefined
-  );
+  if (
+    typeof e.command !== "string" ||
+    !Array.isArray(args) ||
+    e.url !== undefined ||
+    e.serverUrl !== undefined
+  ) {
+    return false;
+  }
+  const rest: unknown[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--home" && typeof args[i + 1] === "string") {
+      i++;
+      continue;
+    }
+    if (typeof a === "string" && a.startsWith("--home=")) {
+      continue;
+    }
+    rest.push(a);
+  }
+  return isDeepStrictEqual(rest.slice(-2), ["mcp", "antigravity"]);
 }
 
 /**
@@ -1060,15 +1084,15 @@ export const agyEntryIo = (
     machine: origin ? { origin, busBin: deps.busBin } : undefined,
     file: p.agyMcp,
     fileRoot: dirname(dirname(p.agyMcp)),
-    allowFileAncestorGroupWrite: true,
     createFileParentDir: true,
     settings: agySettingsFile(deps.home),
     moved: p.agyPages,
     movedRoot: p.busDir,
     write: (text) => {
-      target(p.agyMcp);
+      const dest = target(p.agyMcp);
       // Checked as it is read: a file that no longer parses is never written.
       parseAgyMcp(text, p.agyMcp);
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       writeAtomic(p.agyMcp, text);
     },
     writeMoved: (data) => {
@@ -1114,7 +1138,6 @@ export const t3AgyEntryIo = (
       }
       writeRegularNoFollow(moved, data, {
         rootDir: p.busDir,
-        allowRootGroupWrite: true,
       });
     },
     ...(movedHome(deps as AdapterDeps)
@@ -2861,6 +2884,10 @@ export function isAntigravityWired(
       if (hasHomeProxy(map)) return true;
     } catch {}
   }
+
+  // Even if standalone mcp_config.json is missing, unreadable, or a symlink,
+  // a managed Antigravity plugin pinned to this bus home still requires cleanup on uninstall.
+  if (isAgyPluginOwnedBy(deps.home, hookHome)) return true;
 
   const t3Home = resolveT3CodeHome(deps.env, deps.home);
   for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {

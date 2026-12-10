@@ -455,7 +455,7 @@ function make(over: Partial<Ctx> = {}): Fake {
     status: vi.fn(async () => status()),
     ...over,
   });
-  mkdirSync(ctx.home, { recursive: true });
+  mkdirSync(ctx.home, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(ctx.home, "machine.json"),
     JSON.stringify({

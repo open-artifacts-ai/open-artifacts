@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -40,10 +41,10 @@ import {
   restoreAgyEntries,
 } from "../src/steps/agy-proof.ts";
 import {
+  agyPluginDir,
   assertTrustedDir,
   discoverT3AgyMcpConfigs,
   discoverT3AgyProviders,
-  isPrivatePrimaryGroup,
   readRegularNoFollow,
   verifyTrustedDirChain,
   writeRegularNoFollow,
@@ -71,7 +72,7 @@ function setup(opts: { env?: Record<string, string>; onPath?: boolean } = {}): {
 }
 
 const put = (path: string, text: string) => {
-  mkdirSync(join(path, ".."), { recursive: true });
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
   writeFileSync(path, text);
 };
 const read = (path: string) => readFileSync(path, "utf8");
@@ -213,7 +214,7 @@ describe("Antigravity wiring (agy S1b)", () => {
     const { h, deps, file } = setup();
     const real = join(h, "dotfiles/mcp_config.json");
     put(real, THEIRS);
-    mkdirSync(join(file, ".."), { recursive: true });
+    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
     symlinkSync(real, file);
     await installAdapters(deps);
     expect(lstatSync(file).isSymbolicLink()).toBe(true);
@@ -359,19 +360,19 @@ describe("Antigravity wiring (agy S1b)", () => {
     expect(wiredTo(ctx)).toBe(false);
   });
 
-  it("standalone agyEntryIo verifies full ~/.gemini ancestor trust chain and rejects symlinked/world-writable ancestors while allowing 0o775 umask 0002 dirs", () => {
+  it("standalone agyEntryIo verifies full ~/.gemini ancestor trust chain and strictly rejects group/world-writable or symlinked ancestors", () => {
     if (process.platform === "win32") return;
     const { h, deps, file } = setup();
     const busHome = join(h, ".oa-bus");
     const geminiDir = join(h, ".gemini");
     const configDir = join(geminiDir, "config");
 
-    // 1. Standard Linux umask 0002 (0o775) on busHome, ~/.gemini, ~/.gemini/config works cleanly
-    mkdirSync(busHome, { recursive: true });
-    mkdirSync(configDir, { recursive: true });
-    chmodSync(busHome, 0o775);
-    chmodSync(geminiDir, 0o775);
-    chmodSync(configDir, 0o775);
+    // 1. Safe 0o700 permissions on busHome, ~/.gemini, ~/.gemini/config work cleanly
+    mkdirSync(busHome, { recursive: true, mode: 0o700 });
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    chmodSync(busHome, 0o700);
+    chmodSync(geminiDir, 0o700);
+    chmodSync(configDir, 0o700);
     writeFileSync(file, "{}\n", { mode: 0o600 });
 
     const io = agyEntryIo({ ...deps, busHome, hub: HUB });
@@ -381,20 +382,33 @@ describe("Antigravity wiring (agy S1b)", () => {
       serverUrl: `${HUB}/mcp`,
     });
 
-    // 2. Group-writable restore record (0o660) MUST still be rejected
+    // 2. Group-writable restore record (0o660) MUST be rejected
     chmodSync(io.moved, 0o660);
     expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
     chmodSync(io.moved, 0o600);
 
-    // 3. World-writable ~/.gemini ancestor (0o777) MUST be rejected by standalone claim verification
-    chmodSync(geminiDir, 0o777);
-    expect(() => restoreAgyEntries(io)).toThrow(/world-writable/i);
-    chmodSync(geminiDir, 0o775);
+    // 3. Group-writable (0o775) busHome, ~/.gemini, or ~/.gemini/config MUST be strictly rejected
+    chmodSync(busHome, 0o775);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(busHome, 0o700);
 
-    // 4. Clean restore works once ancestor is safe again
+    chmodSync(geminiDir, 0o775);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(geminiDir, 0o700);
+
+    chmodSync(configDir, 0o775);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(configDir, 0o700);
+
+    // 4. World-writable ~/.gemini ancestor (0o777) MUST be rejected by standalone claim verification
+    chmodSync(geminiDir, 0o777);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(geminiDir, 0o700);
+
+    // 5. Clean restore works once ancestors are safe again
     expect(restoreAgyEntries(io).restored).toEqual(["open-artifacts"]);
 
-    // 5. Symlinked ~/.gemini ancestor MUST be rejected on claim creation
+    // 6. Symlinked ~/.gemini ancestor MUST be rejected on claim creation
     const hSym = mkdtempSync(join(tmpdir(), "ob-agy-symroot-"));
     const outsideGemini = join(hSym, "outside-gemini");
     mkdirSync(join(outsideGemini, "config"), { recursive: true, mode: 0o700 });
@@ -1560,85 +1574,51 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     }
   });
 
-  it("rejects group-writable ancestors owned by a different or shared gid even when allowGroupWrite is enabled", () => {
+  it("strictly enforces (mode & 0o022) === 0 on all verified trust-chain directories with zero group-write exception", () => {
     if (process.platform === "win32") return;
-    const h = mkdtempSync(join(tmpdir(), "ob-agy-gid-"));
+    const h = mkdtempSync(join(tmpdir(), "ob-agy-strict-mode-"));
     const uid = process.getuid?.();
-    const gid = process.getgid?.();
-    if (uid === undefined || gid === undefined) return;
+    if (uid === undefined) return;
     const parent = join(h, "parent");
     const child = join(parent, "child");
-    mkdirSync(child, { recursive: true });
-    chmodSync(parent, 0o775);
+    mkdirSync(child, { recursive: true, mode: 0o700 });
+    chmodSync(parent, 0o700);
     chmodSync(child, 0o700);
 
-    const privatePasswd = `alice:x:${uid}:${gid}:Alice:/home/alice:/bin/sh\n`;
-    const privateGroup = `alice:x:${gid}:\n`;
-    const sharedGroupMembers = `alice:x:${gid}:bob\n`;
-    const sharedPasswdPrimary = `${privatePasswd}bob:x:${uid + 1}:${gid}:Bob:/home/bob:/bin/sh\n`;
+    // Safe 0o700 / 0o755 passes
+    expect(() => verifyTrustedDirChain(parent, child, uid)).not.toThrow();
+    chmodSync(parent, 0o755);
+    expect(() => verifyTrustedDirChain(parent, child, uid)).not.toThrow();
 
-    // 1. Different gid (st.gid !== expectedGid) MUST be rejected
-    expect(
-      isPrivatePrimaryGroup(gid, uid, {
-        expectedGid: gid + 1,
-        passwdText: privatePasswd,
-        groupText: privateGroup,
-      }),
-    ).toBe(false);
-    expect(() =>
-      assertTrustedDir(parent, uid, {
-        allowGroupWrite: true,
-        expectedGid: gid + 1,
-        passwdText: privatePasswd,
-        groupText: privateGroup,
-      }),
-    ).toThrow(/group- or world-writable/i);
+    // Group-writable root (0o775) MUST be rejected
+    chmodSync(parent, 0o775);
+    expect(() => assertTrustedDir(parent, uid)).toThrow(
+      /group- or world-writable/i,
+    );
+    expect(() => verifyTrustedDirChain(parent, child, uid)).toThrow(
+      /group- or world-writable/i,
+    );
+    chmodSync(parent, 0o700);
 
-    // 2. Shared group member in /etc/group MUST be rejected
-    expect(() =>
-      assertTrustedDir(parent, uid, {
-        allowGroupWrite: true,
-        expectedGid: gid,
-        passwdText: privatePasswd,
-        groupText: sharedGroupMembers,
-      }),
-    ).toThrow(/group- or world-writable/i);
+    // Group-writable child (0o770) MUST be rejected
+    chmodSync(child, 0o770);
+    expect(() => verifyTrustedDirChain(parent, child, uid)).toThrow(
+      /group- or world-writable/i,
+    );
 
-    // 3. Another user sharing the same primary gid in /etc/passwd MUST be rejected
-    expect(() =>
-      verifyTrustedDirChain(parent, child, uid, {
-        allowRootGroupWrite: true,
-        expectedGid: gid,
-        passwdText: sharedPasswdPrimary,
-        groupText: privateGroup,
-      }),
-    ).toThrow(/group- or world-writable/i);
-
-    // 4. Private primary group IS accepted when allowGroupWrite/allowRootGroupWrite is set,
-    //    but strictly rejected when allowGroupWrite is NOT set (e.g. .oa-bus-claims / T3 dirs).
-    expect(() =>
-      verifyTrustedDirChain(parent, child, uid, {
-        allowRootGroupWrite: true,
-        expectedGid: gid,
-        passwdText: privatePasswd,
-        groupText: privateGroup,
-      }),
-    ).not.toThrow();
-    expect(() =>
-      verifyTrustedDirChain(parent, child, uid, {
-        expectedGid: gid,
-        passwdText: privatePasswd,
-        groupText: privateGroup,
-      }),
-    ).toThrow(/group- or world-writable/i);
+    // World-writable child (0o702) MUST be rejected
+    chmodSync(child, 0o702);
+    expect(() => verifyTrustedDirChain(parent, child, uid)).toThrow(
+      /group- or world-writable/i,
+    );
   });
 
-  it("Antigravity uninstall gives --home precedence over env.OA_BUS_HOME and preserves custom non-oa-bus commands", async () => {
+  it("Antigravity uninstall gives --home precedence over env.OA_BUS_HOME (including wiredTo gate) and preserves unrelated node /other/bus-cli/dist/index.js entries", async () => {
     const { h, deps, file } = setup();
     const busHomeA = join(h, "bus-a");
     const busHomeB = join(h, "bus-b");
 
-    // 1. --home B overrides env.OA_BUS_HOME A (matching main.ts:150)
+    // 1. --home B overrides env.OA_BUS_HOME A (matching main.ts:150), including wiredTo() and uninstall()
     const flagOverridesEnv = `${JSON.stringify(
       {
         mcpServers: {
@@ -1654,14 +1634,56 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     )}\n`;
     put(file, flagOverridesEnv);
 
+    // wiredTo / isAntigravityWired MUST see B (not A) as the owner even when process env has OA_BUS_HOME=A
+    const ctxA = fakeCtx({
+      home: busHomeA,
+      userHome: h,
+      env: { OA_BUS_HOME: busHomeA },
+      which: deps.which,
+      service: {
+        kind: "launchd",
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({})),
+        cli: () => BIN,
+        argv: () => BIN,
+      },
+    });
+    const ctxB = fakeCtx({
+      home: busHomeB,
+      userHome: h,
+      env: { OA_BUS_HOME: busHomeA },
+      which: deps.which,
+      service: {
+        kind: "launchd",
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({})),
+        cli: () => BIN,
+        argv: () => BIN,
+      },
+    });
+    expect(
+      isAntigravityWired({
+        home: h,
+        busHome: busHomeA,
+        env: { OA_BUS_HOME: busHomeA },
+      }),
+    ).toBe(false);
+    expect(wiredTo(ctxA)).toBe(false);
+    expect(
+      isAntigravityWired({
+        home: h,
+        busHome: busHomeB,
+        env: { OA_BUS_HOME: busHomeA },
+      }),
+    ).toBe(true);
+    expect(wiredTo(ctxB)).toBe(true);
+
     // Uninstalling A MUST preserve the entry (effective home is B)
-    const rmA = await uninstallAdapters({ ...deps, busHome: busHomeA });
-    expect(rmA.removed).not.toContain("antigravity");
+    expect(await uninstall({ purge: false }, ctxA)).toBe(0);
     expect(read(file)).toBe(flagOverridesEnv);
 
-    // Uninstalling B MUST remove it
-    const rmB = await uninstallAdapters({ ...deps, busHome: busHomeB });
-    expect(rmB.removed).toContain("antigravity");
+    // Uninstalling B (with process env OA_BUS_HOME=A, --home B) MUST remove the entry
+    expect(await uninstall({ purge: false }, ctxB)).toBe(0);
     expect(JSON.parse(read(file))).toEqual({ mcpServers: {} });
 
     // 2. Arbitrary custom binary with ["mcp", "antigravity"] args MUST be preserved
@@ -1701,6 +1723,25 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     const rmCustomNode = await uninstallAdapters(deps);
     expect(rmCustomNode.removed).not.toContain("antigravity");
     expect(read(file)).toBe(customNode);
+
+    // 4. Unrelated project script ending in bus-cli/dist/index.js MUST NOT be matched or removed
+    const unrelatedBusCli = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            command: "/usr/bin/node",
+            args: ["/other/bus-cli/dist/index.js", "mcp", "antigravity"],
+            env: { OA_BUS_HOME: join(h, ".oa-bus") },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, unrelatedBusCli);
+    const rmUnrelatedBusCli = await uninstallAdapters(deps);
+    expect(rmUnrelatedBusCli.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(unrelatedBusCli);
   });
 
   it("discoverT3AgyProviders emits untrusted (and doctor fails) when explicit T3CODE_HOME triggers ENOTDIR or is a regular file", async () => {
@@ -1757,35 +1798,70 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     expect(docCtx.all().join("\n")).toContain("is untrusted");
   });
 
-  it("checkAdapters(), isAntigravityWired(), and wiredTo() agree and return false on symlinked standalone mcp_config.json", async () => {
+  it("non-default bus home with symlinked standalone mcp_config.json keeps noFollow on config reads while still cleaning up its managed plugin on uninstall", async () => {
     if (process.platform === "win32") return;
     const { h, deps, file } = setup();
     const busHomeA = join(h, "non-default-bus-symlink");
+    const busHomeOther = join(h, "other-non-default-bus");
     const realFile = join(h, "dotfiles", "mcp_config.json");
-    put(realFile, "{}");
+    put(realFile, JSON.stringify({ mcpServers: { oa_bus: ours(busHomeA) } }));
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     symlinkSync(realFile, file);
 
-    // Install writes through the symlink and installs the plugin for busHomeA
-    await installAdapters({ ...deps, busHome: busHomeA });
-    expect(lstatSync(file).isSymbolicLink()).toBe(true);
-
-    // Standalone checkAdapters, isAntigravityWired, and wiredTo MUST NOT follow the symlink
+    // 1. Without a managed plugin, symlinked mcp_config.json alone is NOT followed by any wiring probe
     expect(checkAdapters({ ...deps, busHome: busHomeA }).antigravity).toBe(
       "missing",
     );
     expect(isAntigravityWired({ home: h, busHome: busHomeA, env: {} })).toBe(
       false,
     );
-    const ctx = fakeCtx({
+    const ctxNoPlugin = fakeCtx({
       home: busHomeA,
       userHome: h,
       which: deps.which,
     });
-    expect(wiredTo(ctx)).toBe(false);
+    expect(wiredTo(ctxNoPlugin)).toBe(false);
+
+    // 2. Install writes through the symlink AND installs the managed plugin for busHomeA
+    await installAdapters({ ...deps, busHome: busHomeA });
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(existsSync(agyPluginDir(h))).toBe(true);
+
+    // checkAdapters still refuses to follow symlinked mcp_config.json ("missing"),
+    // while isAntigravityWired / wiredTo recognize the managed plugin owned by busHomeA
+    expect(checkAdapters({ ...deps, busHome: busHomeA }).antigravity).toBe(
+      "missing",
+    );
+    expect(isAntigravityWired({ home: h, busHome: busHomeA, env: {} })).toBe(
+      true,
+    );
+    const ctxOther = fakeCtx({
+      home: busHomeOther,
+      userHome: h,
+      which: deps.which,
+    });
+    expect(wiredTo(ctxOther)).toBe(false);
+
+    const ctxA = fakeCtx({
+      home: busHomeA,
+      userHome: h,
+      which: deps.which,
+      service: {
+        kind: "launchd",
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({})),
+        cli: () => BIN,
+        argv: () => BIN,
+      },
+    });
+    expect(wiredTo(ctxA)).toBe(true);
+
+    // 3. Uninstalling busHomeA cleans up the managed Antigravity plugin!
+    expect(await uninstall({ purge: false }, ctxA)).toBe(0);
+    expect(existsSync(agyPluginDir(h))).toBe(false);
   });
 
-  it("doctor surfaces 0660 T3 provider restore-record trust failure on a T3-only install (no standalone Antigravity)", async () => {
+  it("doctor surfaces 0660 T3 provider restore-record trust failure on a T3-only install (including when mcp_config.json is malformed JSON)", async () => {
     if (process.platform === "win32") return;
     const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-t3only-"));
     const bin = realBin(tmpBinBase);
@@ -1843,5 +1919,23 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     const output = docCtx.all().join("\n");
     expect(output).toContain("could not inspect Open Artifacts entries");
     expect(output).toContain("group- or world-writable");
+
+    // Now corrupt mcp_config.json to malformed JSON while restore record is STILL 0660:
+    // doctor MUST report BOTH the malformed config error AND the restore-record trust failure!
+    writeFileSync(cfg, "{ not valid json", { mode: 0o600 });
+    const docMalformedCtx = fakeCtx({
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: ctx.which,
+      service: ctx.service,
+      status: ctx.status,
+    });
+    expect(await doctor(docMalformedCtx)).toBe(1);
+    const malformedOutput = docMalformedCtx.all().join("\n");
+    expect(malformedOutput).toContain("isn't valid JSON");
+    expect(malformedOutput).toContain(
+      "could not inspect Open Artifacts entries",
+    );
+    expect(malformedOutput).toContain("group- or world-writable");
   });
 });

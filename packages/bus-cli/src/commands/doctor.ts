@@ -51,7 +51,7 @@ import {
   skippedProxyEntries,
   t3AgyEntryIo,
 } from "../steps/adapters.ts";
-import { agyPagesState } from "../steps/agy-proof.ts";
+import { agyPagesState, verifyAgyMovedRecord } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import { checkCheckoutDrift } from "../steps/checkout-drift.ts";
@@ -544,9 +544,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
           .map((pr) => pr.file),
       );
       for (const file of t3Agy.configs) {
-        if (malformedT3Agy.has(file)) continue;
         try {
-          if (agyInspectTargets.length === 0) {
+          if (malformedT3Agy.has(file)) {
+            verifyAgyMovedRecord(t3AgyEntryIo(agyDeps, file));
+          } else if (agyInspectTargets.length === 0) {
             agyPagesState(t3AgyEntryIo(agyDeps, file), []);
           } else {
             for (const target of agyInspectTargets) {

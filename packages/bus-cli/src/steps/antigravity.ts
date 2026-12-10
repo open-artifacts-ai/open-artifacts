@@ -176,7 +176,7 @@ const readOr = (p: string) => {
 /** Atomic: a temp file in the folder, then a rename. Never through a symlink. */
 function put(dir: string, name: string, text: string) {
   const dest = join(dir, name);
-  mkdirSync(dirname(dest), { recursive: true });
+  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   try {
     if (lstatSync(dest).isSymbolicLink())
       throw new Error(`${dest} is a symlink; left it untouched`);
@@ -236,13 +236,31 @@ export function installAgyPlugin(
   if (state === "foreign")
     throw new Error(`${dir} is not oa-bus's; left it untouched`);
   if (state === "current") return false;
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The marker first: a half-written folder is still ours to finish or remove.
   if (!present(join(dir, AGY_PLUGIN_MARKER)))
     put(dir, AGY_PLUGIN_MARKER, MARKER_TEXT);
   for (const [name, text] of Object.entries(files))
     if (readOr(join(dir, name)) !== text) put(dir, name, text);
   return true;
+}
+
+/**
+ * Whether our managed Antigravity plugin folder is installed and its hook is
+ * pinned to `ownerBusHome`.
+ */
+export function isAgyPluginOwnedBy(
+  home: string,
+  ownerBusHome: string,
+): boolean {
+  const dir = agyPluginDir(home);
+  const state = agyPluginState(home, undefined);
+  if (state === "absent" || state === "foreign") return false;
+  const raw = readOr(join(dir, "hooks.json"));
+  const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
+  return Boolean(
+    route && route.home === busHome({ OA_BUS_HOME: ownerBusHome }),
+  );
 }
 
 /**
@@ -258,12 +276,8 @@ export function uninstallAgyPlugin(
   const dir = agyPluginDir(home);
   const state = agyPluginState(home, undefined);
   if (state === "absent" || state === "foreign") return false;
-  if (ownerBusHome !== undefined) {
-    const raw = readOr(join(dir, "hooks.json"));
-    const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
-    if (!route || route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
-      return false;
-    }
+  if (ownerBusHome !== undefined && !isAgyPluginOwnedBy(home, ownerBusHome)) {
+    return false;
   }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
@@ -304,17 +318,6 @@ export type TrustOptions = {
   uid?: number;
   /** Trusted root directory whose full segment chain down to the target must be verified. */
   rootDir?: string;
-  /**
-   * Permit group-writable (e.g. Linux UPG `umask 0002` `0o775`) on the root
-   * directory itself while still rejecting world-writable (`0o002`), symlinks,
-   * foreign ownership, and group/world-writable descendant directories/files.
-   */
-  allowRootGroupWrite?: boolean;
-  /**
-   * Permit group-writable (`0o775`) on verified directory segments while still
-   * rejecting world-writable (`0o002`), symlinks, and foreign ownership.
-   */
-  allowGroupWrite?: boolean;
 };
 
 export type T3AgyProvider =
@@ -358,85 +361,9 @@ function isTrustedFileStat(
   return true;
 }
 
-export type GroupTrustOpts = {
-  /** Override current process primary GID (for unit testing). */
-  expectedGid?: number;
-  /** Override `/etc/group` contents (for unit testing). */
-  groupText?: string;
-  /** Override `/etc/passwd` contents (for unit testing). */
-  passwdText?: string;
-};
-
-/**
- * Returns `true` on POSIX ONLY when `gid` matches the process primary GID
- * AND `/etc/passwd` + `/etc/group` confirm it is a private primary group
- * (no other UID shares `gid` as its primary GID, and no other user is listed
- * in `gid`'s member list in `/etc/group`). Fails closed if unreadable,
- * missing, or shared.
- */
-export function isPrivatePrimaryGroup(
-  gid: number,
-  expectedUid: number,
-  opts?: GroupTrustOpts,
-): boolean {
-  if (process.platform === "win32") return true;
-  const myGid = opts?.expectedGid ?? process.getgid?.();
-  if (myGid === undefined || gid !== myGid) return false;
-  let passwdText: string;
-  let groupText: string;
-  try {
-    passwdText = opts?.passwdText ?? readFileSync("/etc/passwd", "utf8");
-    groupText = opts?.groupText ?? readFileSync("/etc/group", "utf8");
-  } catch {
-    return false;
-  }
-  let currentUser: string | undefined;
-  let userPrimaryGidMatches = false;
-  for (const rawLine of passwdText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const fields = line.split(":");
-    if (fields.length < 4) continue;
-    const name = fields[0]?.trim();
-    const uid = Number(fields[2]);
-    const pgid = Number(fields[3]);
-    if (!name || !Number.isInteger(uid) || !Number.isInteger(pgid)) continue;
-    if (uid === expectedUid) {
-      if (currentUser !== undefined && currentUser !== name) {
-        return false;
-      }
-      currentUser = name;
-      if (pgid === gid) userPrimaryGidMatches = true;
-    } else if (pgid === gid) {
-      return false;
-    }
-  }
-  if (!currentUser || !userPrimaryGidMatches) return false;
-
-  let foundGroup = false;
-  for (const rawLine of groupText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const fields = line.split(":");
-    if (fields.length < 4) continue;
-    const ggid = Number(fields[2]);
-    if (!Number.isInteger(ggid) || ggid !== gid) continue;
-    foundGroup = true;
-    const members = (fields[3] ?? "")
-      .split(",")
-      .map((m) => m.trim())
-      .filter(Boolean);
-    for (const member of members) {
-      if (member !== currentUser) return false;
-    }
-  }
-  return foundGroup;
-}
-
 export function assertTrustedDir(
   dirPath: string,
   expectedUid: number | undefined,
-  opts?: { allowGroupWrite?: boolean } & GroupTrustOpts,
 ): Stats {
   const st = lstatSync(dirPath);
   if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -450,22 +377,10 @@ export function assertTrustedDir(
         `${dirPath} is not owned by the current user; left it untouched`,
       );
     }
-    if ((st.mode & 0o002) !== 0) {
+    if ((st.mode & 0o022) !== 0) {
       throw new Error(
-        opts?.allowGroupWrite
-          ? `${dirPath} is world-writable; left it untouched`
-          : `${dirPath} is group- or world-writable; left it untouched`,
+        `${dirPath} is group- or world-writable; left it untouched`,
       );
-    }
-    if ((st.mode & 0o020) !== 0) {
-      if (
-        !opts?.allowGroupWrite ||
-        !isPrivatePrimaryGroup(st.gid, expectedUid, opts)
-      ) {
-        throw new Error(
-          `${dirPath} is group- or world-writable; left it untouched`,
-        );
-      }
     }
   }
   return st;
@@ -497,21 +412,14 @@ export function assertTrustedFile(
 
 /**
  * Validates EVERY directory segment from `rootDir` down to `targetDir`:
- * non-symlink, directory, owned by current UID on POSIX, and safe permissions
- * (strict `(mode & 0o022) === 0` by default; `allowRootGroupWrite` permits
- * `0o775` only on `rootDir` itself for Linux `umask 0002` parent homes while
- * keeping descendant segments strict; `allowGroupWrite` permits `0o775` on
- * user-managed standalone config ancestors while still rejecting `0o002`).
+ * non-symlink, directory, owned by current UID on POSIX, and strictly not
+ * group- or world-writable (`(mode & 0o022) === 0`).
  * Returns `lstatSync(targetDir)`.
  */
 export function verifyTrustedDirChain(
   rootDir: string,
   targetDir: string,
   uid?: number,
-  opts?: {
-    allowRootGroupWrite?: boolean;
-    allowGroupWrite?: boolean;
-  } & GroupTrustOpts,
 ): Stats {
   const expectedUid = resolvedUid(uid);
   const root = resolve(rootDir);
@@ -522,30 +430,13 @@ export function verifyTrustedDirChain(
       `${target} is outside trusted root ${root}; left it untouched`,
     );
   }
-  const groupOpts: GroupTrustOpts = {
-    ...(opts?.expectedGid !== undefined
-      ? { expectedGid: opts.expectedGid }
-      : {}),
-    ...(opts?.groupText !== undefined ? { groupText: opts.groupText } : {}),
-    ...(opts?.passwdText !== undefined ? { passwdText: opts.passwdText } : {}),
-  };
-  const rootOpts = {
-    ...groupOpts,
-    allowGroupWrite: Boolean(
-      opts?.allowGroupWrite || opts?.allowRootGroupWrite,
-    ),
-  };
-  const childOpts = {
-    ...groupOpts,
-    allowGroupWrite: Boolean(opts?.allowGroupWrite),
-  };
   let cur = root;
-  let lastStat = assertTrustedDir(cur, expectedUid, rootOpts);
+  let lastStat = assertTrustedDir(cur, expectedUid);
   if (rel !== "") {
     for (const segment of rel.split(sep)) {
       if (!segment || segment === ".") continue;
       cur = join(cur, segment);
-      lastStat = assertTrustedDir(cur, expectedUid, childOpts);
+      lastStat = assertTrustedDir(cur, expectedUid);
     }
   }
   return lastStat;
@@ -861,19 +752,10 @@ export function readRegularNoFollow(
 ): string {
   const expectedUid = resolvedUid(opts?.uid);
   const dir = dirname(filePath);
-  const dirOpts =
-    opts?.allowRootGroupWrite || opts?.allowGroupWrite
-      ? {
-          allowRootGroupWrite: opts?.allowRootGroupWrite,
-          allowGroupWrite: opts?.allowGroupWrite,
-        }
-      : undefined;
   if (opts?.rootDir !== undefined) {
-    verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts);
+    verifyTrustedDirChain(opts.rootDir, dir, opts.uid);
   } else {
-    assertTrustedDir(dir, expectedUid, {
-      allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
-    });
+    assertTrustedDir(dir, expectedUid);
   }
   const fd = openSync(
     filePath,
@@ -903,19 +785,10 @@ export function writeRegularNoFollow(
 ): void {
   const expectedUid = resolvedUid(opts?.uid);
   const dir = dirname(filePath);
-  const dirOpts =
-    opts?.allowRootGroupWrite || opts?.allowGroupWrite
-      ? {
-          allowRootGroupWrite: opts?.allowRootGroupWrite,
-          allowGroupWrite: opts?.allowGroupWrite,
-        }
-      : undefined;
   const verifiedDirStat =
     opts?.rootDir !== undefined
-      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts)
-      : assertTrustedDir(dir, expectedUid, {
-          allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
-        });
+      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+      : assertTrustedDir(dir, expectedUid);
   try {
     assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
   } catch (e) {
@@ -946,10 +819,8 @@ export function writeRegularNoFollow(
 
     const recheckDirStat =
       opts?.rootDir !== undefined
-        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts)
-        : assertTrustedDir(dir, expectedUid, {
-            allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
-          });
+        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+        : assertTrustedDir(dir, expectedUid);
     if (
       recheckDirStat.dev !== verifiedDirStat.dev ||
       recheckDirStat.ino !== verifiedDirStat.ino

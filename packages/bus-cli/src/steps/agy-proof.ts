@@ -55,13 +55,6 @@ export type AgyEntryIo = {
   moved: string;
   /** Optional trusted root directory for `file` and its sibling `.oa-bus-claims` directory. */
   fileRoot?: string;
-  /**
-   * Permit Linux UPG `umask 0002` (`0o775`) on standalone `file` ancestor dirs
-   * (e.g. `~/.gemini` and `~/.gemini/config`) while still rejecting symlinks,
-   * foreign ownership, world-writable (`0o002`), and any group/world-writable
-   * `.oa-bus-claims` dir or claim file.
-   */
-  allowFileAncestorGroupWrite?: boolean;
   /** Allow creating missing parent dirs under `fileRoot` after verifying existing ancestors (standalone only). */
   createFileParentDir?: boolean;
   /** Optional trusted root directory for `moved` restore records. */
@@ -105,14 +98,11 @@ function verifyOptionalTrustedDirChain(
   targetDir: string,
   rootDir: string | undefined,
   expectedUid: number | undefined,
-  opts?: { allowRootGroupWrite?: boolean; allowGroupWrite?: boolean },
 ): Stats | undefined {
   const target = resolve(targetDir);
   if (rootDir === undefined) {
     try {
-      return assertTrustedDir(target, expectedUid, {
-        allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
-      });
+      return assertTrustedDir(target, expectedUid);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw e;
@@ -125,17 +115,10 @@ function verifyOptionalTrustedDirChain(
       `${target} is outside trusted root ${root}; left it untouched`,
     );
   }
-  const rootOpts =
-    opts?.allowGroupWrite || opts?.allowRootGroupWrite
-      ? { allowGroupWrite: true }
-      : undefined;
-  const childOpts = opts?.allowGroupWrite
-    ? { allowGroupWrite: true }
-    : undefined;
   let cur = root;
   let lastStat: Stats;
   try {
-    lastStat = assertTrustedDir(cur, expectedUid, rootOpts);
+    lastStat = assertTrustedDir(cur, expectedUid);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw e;
@@ -145,7 +128,7 @@ function verifyOptionalTrustedDirChain(
       if (!segment || segment === ".") continue;
       cur = join(cur, segment);
       try {
-        lastStat = assertTrustedDir(cur, expectedUid, childOpts);
+        lastStat = assertTrustedDir(cur, expectedUid);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
         throw e;
@@ -195,11 +178,7 @@ function readFdRegular(
 
 function readMoved(io: Pick<AgyEntryIo, "moved" | "movedRoot">): Moved[] {
   const uid = currentUid();
-  if (
-    !verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid, {
-      allowRootGroupWrite: true,
-    })
-  ) {
+  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
     return [];
   }
   const raw = readFdRegular(io.moved, true, true);
@@ -221,13 +200,16 @@ function readMoved(io: Pick<AgyEntryIo, "moved" | "movedRoot">): Moved[] {
   }
 }
 
+/** Verifies the restore-record directory chain and file permissions without reading `io.file`. */
+export function verifyAgyMovedRecord(
+  io: Pick<AgyEntryIo, "moved" | "movedRoot">,
+): void {
+  readMoved(io);
+}
+
 function unlinkMovedSafe(io: Pick<AgyEntryIo, "moved" | "movedRoot">): void {
   const uid = currentUid();
-  if (
-    !verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid, {
-      allowRootGroupWrite: true,
-    })
-  ) {
+  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
     return;
   }
   let st: Stats;
@@ -290,24 +272,15 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
   const path = join(dir, mine);
   const uid = currentUid();
 
-  const parentOpts = io.allowFileAncestorGroupWrite
-    ? { allowGroupWrite: true }
-    : undefined;
-
   const verifyParent = (allowMissing: boolean): Stats | undefined => {
     if (io.fileRoot !== undefined) {
       if (allowMissing) {
-        return verifyOptionalTrustedDirChain(
-          parentDir,
-          io.fileRoot,
-          uid,
-          parentOpts,
-        );
+        return verifyOptionalTrustedDirChain(parentDir, io.fileRoot, uid);
       }
-      return verifyTrustedDirChain(io.fileRoot, parentDir, uid, parentOpts);
+      return verifyTrustedDirChain(io.fileRoot, parentDir, uid);
     }
     try {
-      return assertTrustedDir(parentDir, uid, { allowGroupWrite: true });
+      return assertTrustedDir(parentDir, uid);
     } catch (e) {
       if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
         return undefined;

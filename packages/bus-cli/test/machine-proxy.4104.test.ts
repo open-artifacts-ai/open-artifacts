@@ -35,7 +35,7 @@ import {
 import { CODE, fakeCtx, TOKEN } from "./fake.ts";
 
 const put = (path: string, data: string) => {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, data);
 };
 const TEN_HARNESS_BINS = new Set([

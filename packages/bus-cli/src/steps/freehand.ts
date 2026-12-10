@@ -154,6 +154,36 @@ const isBareOaBusBin = (tok: string): boolean => {
   return lower === "oa-bus" || lower === "oa-bus.exe" || lower === "oa-bus.cmd";
 };
 
+const isOaBusBinBase = (tok: string): boolean => {
+  const lower = basename(tok).toLowerCase();
+  return (
+    lower === "oa-bus" ||
+    lower === "oa-bus.exe" ||
+    lower === "oa-bus.cmd" ||
+    lower === "oa-bus.bat"
+  );
+};
+
+const isNpxOaBusPrefix = (prefix: string[]): boolean => {
+  if (prefix.length < 2) return false;
+  const cmdBase = basename(prefix[0] as string).toLowerCase();
+  if (cmdBase !== "npx" && cmdBase !== "npx.cmd" && cmdBase !== "npx.exe") {
+    return false;
+  }
+  let idx = 1;
+  while (
+    idx < prefix.length &&
+    (prefix[idx] === "-y" || prefix[idx] === "--yes")
+  ) {
+    idx += 1;
+  }
+  if (idx !== prefix.length - 1) return false;
+  const pkg = prefix[idx] as string;
+  return (
+    pkg === "@open-artifacts/bus" || pkg.startsWith("@open-artifacts/bus@")
+  );
+};
+
 const isNodeBin = (tok: string): boolean =>
   /^node(\d+)?(\.exe)?$/i.test(basename(tok));
 
@@ -167,18 +197,32 @@ const resolvedBusHome = (opts?: FreeHandOwnershipOpts): string | null => {
   return null;
 };
 
+const isManagedHomeSingleBin = (tok: string, bh: string): boolean => {
+  if (!isAbsolute(tok)) return false;
+  const resolved = resolve(tok);
+  return (
+    resolved === resolve(join(bh, "bin", "oa-bus")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.exe")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.cmd")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.bat"))
+  );
+};
+
+const isManagedHomeEntrypoint = (script: string, bh: string): boolean => {
+  if (!isAbsolute(script)) return false;
+  const resolved = resolve(script);
+  return (
+    resolved === resolve(join(bh, "bin", "dist", "index.js")) ||
+    resolved === resolve(join(bh, "bin", "oa-bus.js"))
+  );
+};
+
 const isManagedBusHomeSingleBin = (
   tok: string,
   opts?: FreeHandOwnershipOpts,
 ): boolean => {
   const bh = resolvedBusHome(opts);
-  if (!bh || !isAbsolute(tok)) return false;
-  const resolved = resolve(tok);
-  return (
-    resolved === resolve(join(bh, "bin", "oa-bus")) ||
-    resolved === resolve(join(bh, "bin", "oa-bus.exe")) ||
-    resolved === resolve(join(bh, "bin", "oa-bus.cmd"))
-  );
+  return bh !== null && isManagedHomeSingleBin(tok, bh);
 };
 
 const isManagedBusHomeEntrypoint = (
@@ -186,8 +230,7 @@ const isManagedBusHomeEntrypoint = (
   opts?: FreeHandOwnershipOpts,
 ): boolean => {
   const bh = resolvedBusHome(opts);
-  if (!bh || !isAbsolute(script)) return false;
-  return resolve(script) === resolve(join(bh, "bin", "dist", "index.js"));
+  return bh !== null && isManagedHomeEntrypoint(script, bh);
 };
 
 const matchesExactSingleBin = (
@@ -229,6 +272,37 @@ const matchesExactNodeEntrypoint = (
   return isManagedBusHomeEntrypoint(script, opts);
 };
 
+const matchesOaBusLauncherPrefix = (
+  prefix: string[],
+  candidateHomes: string[],
+  opts: FreeHandOwnershipOpts | undefined,
+  allowForeignBinPath: boolean,
+): boolean => {
+  if (prefix.length === 0) return false;
+  if (isNpxOaBusPrefix(prefix)) return true;
+  if (prefix.length === 1) {
+    const tok = prefix[0] as string;
+    if (matchesExactSingleBin(tok, opts)) return true;
+    if (candidateHomes.some((bh) => isManagedHomeSingleBin(tok, bh))) {
+      return true;
+    }
+    if (allowForeignBinPath && isOaBusBinBase(tok)) return true;
+    return false;
+  }
+  if (prefix.length === 2 && isNodeBin(prefix[0] as string)) {
+    const script = prefix[1] as string;
+    if (matchesExactNodeEntrypoint(script, opts)) return true;
+    if (candidateHomes.some((bh) => isManagedHomeEntrypoint(script, bh))) {
+      return true;
+    }
+    const norm = script.replaceAll("\\", "/");
+    if (/(^|\/)@open-artifacts\/bus\/dist\/index\.[cm]?js$/i.test(norm)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const hookCommandString = (entry: unknown): string | null => {
   if (typeof entry === "string") return entry;
   if (isPlainObject(entry) && typeof entry.command === "string") {
@@ -237,55 +311,70 @@ const hookCommandString = (entry: unknown): string | null => {
   return null;
 };
 
-function parseOurFreehandHook(
+function parseFreehandHookTokens(
   entry: unknown,
-  opts?: FreeHandOwnershipOpts,
-): { ours: true; pinnedHome?: string } | { ours: false } {
+): { prefix: string[]; pinnedHome?: string } | null {
   const cmd = hookCommandString(entry);
-  if (!cmd) return { ours: false };
+  if (!cmd) return null;
   const tokens = splitShellArgs(cmd.trim());
-  if (!tokens || tokens.length < 2) return { ours: false };
-  let subIdx = -1;
-  if (
-    tokens[1] === "freehand-hello" &&
-    matchesExactSingleBin(tokens[0] as string, opts)
-  ) {
-    subIdx = 1;
-  } else if (
-    tokens.length >= 3 &&
-    tokens[2] === "freehand-hello" &&
-    isNodeBin(tokens[0] as string) &&
-    matchesExactNodeEntrypoint(tokens[1] as string, opts)
-  ) {
-    subIdx = 2;
-  }
-  if (subIdx === -1) return { ours: false };
+  if (!tokens || tokens.length < 2) return null;
+  const subIdx = tokens.indexOf("freehand-hello");
+  if (subIdx < 1) return null;
   const rest = tokens.slice(subIdx + 1);
-  if (rest.length === 0) return { ours: true };
-  if (
+  let pinnedHome: string | undefined;
+  if (rest.length === 0) {
+    pinnedHome = undefined;
+  } else if (
     rest.length === 2 &&
     rest[0] === "--home" &&
     (rest[1] ?? "").trim().length > 0
   ) {
-    return { ours: true, pinnedHome: resolve(rest[1] as string) };
-  }
-  if (
+    pinnedHome = resolve(rest[1] as string);
+  } else if (
     rest.length === 1 &&
     (rest[0] ?? "").startsWith("--home=") &&
     (rest[0] as string).slice(7).trim().length > 0
   ) {
-    return {
-      ours: true,
-      pinnedHome: resolve((rest[0] as string).slice(7)),
-    };
+    pinnedHome = resolve((rest[0] as string).slice(7));
+  } else {
+    return null;
   }
-  return { ours: false };
+  return {
+    prefix: tokens.slice(0, subIdx),
+    ...(pinnedHome !== undefined ? { pinnedHome } : {}),
+  };
+}
+
+function parseOurFreehandHook(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): { ours: true; pinnedHome?: string } | { ours: false } {
+  const parsed = parseFreehandHookTokens(entry);
+  if (!parsed) return { ours: false };
+  const thisHome = resolvedBusHome(opts);
+  if (
+    !matchesOaBusLauncherPrefix(
+      parsed.prefix,
+      thisHome ? [thisHome] : [],
+      opts,
+      false,
+    )
+  ) {
+    return { ours: false };
+  }
+  return {
+    ours: true,
+    ...(parsed.pinnedHome !== undefined
+      ? { pinnedHome: parsed.pinnedHome }
+      : {}),
+  };
 }
 
 /**
  * Whether a hook entry (string or `{ command, timeout_s? }` object) is our
  * managed `oa-bus freehand-hello [--home <dir>]` command. Matches ONLY:
  * - bare `oa-bus` / `oa-bus.exe` / `oa-bus.cmd` command basename, OR
+ * - `npx [-y|--yes] @open-artifacts/bus[@...]`, OR
  * - exact resolved current `oa-bus` binary/entrypoint path (or `opts.busBin`), OR
  * - a managed shim strictly inside `<OA_BUS_HOME>/bin/`.
  * Never matches an arbitrary unrelated script ending in `/bus-cli/dist/index.js`.
@@ -319,15 +408,29 @@ function ownsFreehandHookForUninstall(
   return true;
 }
 
-/** True when a FreeHand hook entry is an oa-bus hook owned by a DIFFERENT bus home. */
+/**
+ * True when a FreeHand hook entry is ANY installed `oa-bus` launcher pattern
+ * owned by a DIFFERENT bus home (e.g. `B/bin/node B/bin/dist/index.js`,
+ * `B/bin/oa-bus`, `/path/to/oa-bus`, `oa-bus`, or `npx @open-artifacts/bus`).
+ */
 function isForeignFreehandHook(
   entry: unknown,
   opts?: FreeHandOwnershipOpts,
 ): boolean {
-  return (
-    parseOurFreehandHook(entry, opts).ours &&
-    !ownsFreehandHookForUninstall(entry, opts)
+  const parsed = parseFreehandHookTokens(entry);
+  if (!parsed) return false;
+  const thisHome = resolvedBusHome(opts);
+  const defaultHome = opts?.home ? resolve(join(opts.home, ".oa-bus")) : null;
+  const isForeignTarget =
+    thisHome !== null &&
+    (parsed.pinnedHome !== undefined
+      ? parsed.pinnedHome !== thisHome
+      : defaultHome !== null && thisHome !== defaultHome);
+  if (!isForeignTarget) return false;
+  const candidateHomes = [parsed.pinnedHome, defaultHome].filter(
+    (h): h is string => h !== null && h !== undefined,
   );
+  return matchesOaBusLauncherPrefix(parsed.prefix, candidateHomes, opts, true);
 }
 
 /**
@@ -357,27 +460,87 @@ export function freehandOaBusEntry(busBin: string[], busHome?: string) {
   return persistentFreehandEntry(busBin, ["mcp", "freehand"], busHome);
 }
 
+function parseFreehandMcpEntry(
+  entry: unknown,
+): { prefix: string[]; pinnedHome?: string } | null {
+  if (!isPlainObject(entry)) return null;
+  const { command, args } = entry;
+  if (typeof command !== "string" || !Array.isArray(args)) return null;
+  if (!args.every((a): a is string => typeof a === "string")) return null;
+  const tokens = [command, ...args];
+  let argHome: string | undefined;
+  const filtered: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i] as string;
+    if (
+      i > 0 &&
+      t === "--home" &&
+      typeof tokens[i + 1] === "string" &&
+      (tokens[i + 1] as string).trim() !== ""
+    ) {
+      argHome = resolve(tokens[i + 1] as string);
+      i += 1;
+    } else if (i > 0 && t.startsWith("--home=") && t.slice(7).trim() !== "") {
+      argHome = resolve(t.slice(7));
+    } else {
+      filtered.push(t);
+    }
+  }
+  if (
+    filtered.length < 3 ||
+    filtered[filtered.length - 2] !== "mcp" ||
+    filtered[filtered.length - 1] !== "freehand"
+  ) {
+    return null;
+  }
+  const envHome =
+    isPlainObject(entry.env) &&
+    typeof entry.env.OA_BUS_HOME === "string" &&
+    entry.env.OA_BUS_HOME.trim() !== ""
+      ? resolve(entry.env.OA_BUS_HOME)
+      : undefined;
+  const pinnedHome = argHome ?? envHome;
+  return {
+    prefix: filtered.slice(0, -2),
+    ...(pinnedHome !== undefined ? { pinnedHome } : {}),
+  };
+}
+
 /** Whether an `mcp_servers.oa_bus` entry belongs to oa-bus. */
 export function isOurFreehandMcp(
   entry: unknown,
   opts?: FreeHandOwnershipOpts,
 ): boolean {
-  if (!isPlainObject(entry)) return false;
-  const { command, args } = entry;
-  if (typeof command !== "string" || !Array.isArray(args)) return false;
-  if (!args.every((a): a is string => typeof a === "string")) return false;
-  if (matchesExactSingleBin(command, opts)) {
-    return args.length === 2 && args[0] === "mcp" && args[1] === "freehand";
-  }
-  if (isNodeBin(command)) {
-    return (
-      args.length === 3 &&
-      matchesExactNodeEntrypoint(args[0] as string, opts) &&
-      args[1] === "mcp" &&
-      args[2] === "freehand"
-    );
-  }
-  return false;
+  const parsed = parseFreehandMcpEntry(entry);
+  if (!parsed) return false;
+  const thisHome = resolvedBusHome(opts);
+  return matchesOaBusLauncherPrefix(
+    parsed.prefix,
+    thisHome ? [thisHome] : [],
+    opts,
+    false,
+  );
+}
+
+/** True when `mcp_servers.oa_bus` is an installed oa-bus launcher owned by a DIFFERENT bus home. */
+function isForeignFreehandMcp(
+  entry: unknown,
+  opts?: FreeHandOwnershipOpts,
+): boolean {
+  const parsed = parseFreehandMcpEntry(entry);
+  if (!parsed) return false;
+  const thisHome = resolvedBusHome(opts);
+  const defaultHome = opts?.home ? resolve(join(opts.home, ".oa-bus")) : null;
+  const isForeignTarget =
+    thisHome !== null &&
+    (parsed.pinnedHome !== undefined
+      ? parsed.pinnedHome !== thisHome
+      : defaultHome !== null && thisHome !== defaultHome);
+  if (!isForeignTarget) return false;
+  const candidateHomes = [parsed.pinnedHome, defaultHome].filter(
+    (h): h is string => h !== null && h !== undefined,
+  );
+  return matchesOaBusLauncherPrefix(parsed.prefix, candidateHomes, opts, true);
 }
 
 export type FreeHandInstallDeps = {
@@ -434,7 +597,7 @@ function isHookPromotedFor(markerPath: string, cfgPath: string): boolean {
 }
 
 function writeHookPromotedMarker(markerPath: string, cfgPath: string): void {
-  mkdirSync(dirname(markerPath), { recursive: true });
+  mkdirSync(dirname(markerPath), { recursive: true, mode: 0o700 });
   writeAtomic(
     markerPath,
     `${JSON.stringify({ configFile: resolve(cfgPath) }, null, 2)}\n`,
@@ -477,7 +640,7 @@ function writeOpenArtifactsMarker(
   markerPath: string,
   marker: OpenArtifactsMarker,
 ): void {
-  mkdirSync(dirname(markerPath), { recursive: true });
+  mkdirSync(dirname(markerPath), { recursive: true, mode: 0o700 });
   writeAtomic(markerPath, `${JSON.stringify(marker, null, 2)}\n`);
 }
 
@@ -778,13 +941,8 @@ export function uninstallFreehand(deps: {
 
     if (isPlainObject(orig.mcp_servers)) {
       const oaEntry = orig.mcp_servers.oa_bus;
-      const oaPinnedHome =
-        isPlainObject(oaEntry) &&
-        isPlainObject(oaEntry.env) &&
-        typeof oaEntry.env.OA_BUS_HOME === "string" &&
-        oaEntry.env.OA_BUS_HOME.trim() !== ""
-          ? resolve(oaEntry.env.OA_BUS_HOME)
-          : undefined;
+      const parsedMcp = parseFreehandMcpEntry(oaEntry);
+      const oaPinnedHome = parsedMcp?.pinnedHome;
       const thisHome = resolvedBusHome(ownership);
       const defaultHome = resolve(join(deps.home, ".oa-bus"));
       const foreignPin =
@@ -792,7 +950,7 @@ export function uninstallFreehand(deps: {
         (oaPinnedHome !== undefined
           ? oaPinnedHome !== thisHome
           : thisHome !== defaultHome);
-      if (foreignPin && isOurFreehandMcp(oaEntry, ownership)) {
+      if (isForeignFreehandMcp(oaEntry, ownership)) {
         hasForeignOwner = true;
       }
       if (!foreignPin && isOurFreehandMcp(oaEntry, ownership)) {

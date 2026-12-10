@@ -56,7 +56,7 @@ const term = (fetch: typeof globalThis.fetch) =>
   fakeCtx({ fetch, stdinIsTTY: true }, true);
 
 const writeMain = (home: string, hub = "https://main.example.com") => {
-  mkdirSync(home, { recursive: true });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(home, "machine.json"),
     JSON.stringify({ hub, label: "m", machine_token: OTHER }),
@@ -390,7 +390,7 @@ describe("oa-bus add: Antigravity's entry (agy S5)", () => {
     );
     writeMain(ctx.home);
     const file = join(ctx.userHome, ".gemini", "config", "mcp_config.json");
-    mkdirSync(join(file, ".."), { recursive: true });
+    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
     if (config) writeFileSync(file, config);
     else {
       const dir = join(ctx.userHome, ".open-artifacts/pats");
