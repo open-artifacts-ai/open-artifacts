@@ -1,11 +1,12 @@
 // #1295 PR A: lasting mailboxes, the hub retention core (no wire change).
 // A closed agent (not revoked, not moved) keeps its name as an `away`
-// reservation and its pending mail for MAILBOX_RETAIN_MS (7 d); a reopen
+// reservation and its pending mail for AWAY_RETAIN_MS (1 h, #4280); a reopen
 // with the same agent_ref gets the mail; per-address caps; send keys of
 // pending mail are never purged by age. Time is BusHub.setTestClock, always
 // ahead of real time and reset after each test.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import {
+  AWAY_RETAIN_MS,
   type ClientFrame,
   HUB_MAILBOX_BYTES_CAP,
   MAILBOX_PENDING_CAP,
@@ -169,13 +170,13 @@ describe("lasting mailboxes (#1295 PR A)", () => {
     p.snd.close();
   });
 
-  it("3: at +7 d the sender is told expired and the name is free", async () => {
+  it("3: at +1 h the sender is told expired and the name is free (#4280)", async () => {
     const t0 = base();
     const p = await pair(t0);
     await close(p.rcv, p.ref);
     const r = await send(p.snd, "snd", p.name);
     expect(r.state).toBe("pending");
-    await setClock(t0 + MAILBOX_RETAIN_MS + 1000);
+    await setClock(t0 + AWAY_RETAIN_MS + 1000);
     await runAlarm();
     const u = await waitFor(p.snd, "receipt_update");
     expect(u).toMatchObject({ msg_id: r.msg_id, state: "expired" });
@@ -246,19 +247,25 @@ describe("lasting mailboxes (#1295 PR A)", () => {
     p.snd.close();
   });
 
-  it("5: a closed agent's row is not purged at 24 h while its name is reserved", async () => {
+  it("5: a closed agent's idle row outlives its 1 h reservation only to the 24 h purge (#4280)", async () => {
     const t0 = base();
     const p = await pair(t0);
     await close(p.rcv, p.ref);
-    await setClock(t0 + 25 * HOUR);
+    await setClock(t0 + 2 * HOUR);
     await runAlarm();
     const rows = await sqlOf(
       "select id from agents where native_ref = ?",
       p.ref,
     );
     expect(rows.length).toBe(1);
-    // Past the reservation the idle row goes.
-    await setClock(t0 + MAILBOX_RETAIN_MS + DAY);
+    expect(
+      await sqlOf(
+        "select 1 from former_names where agent_id = (select id from agents where native_ref = ?)",
+        p.ref,
+      ),
+    ).toEqual([]);
+    // Past CLOSED_AGENT_RETAIN_MS the idle row goes.
+    await setClock(t0 + DAY + HOUR);
     await runAlarm();
     await runAlarm();
     expect(
@@ -322,15 +329,23 @@ describe("lasting mailboxes (#1295 PR A)", () => {
       "select kind, expires_at from former_names where agent_id = (select id from agents where native_ref = ?)",
       p.ref,
     );
-    expect(f).toEqual([{ kind: "away", expires_at: t0 + MAILBOX_RETAIN_MS }]);
-    // The pending mail expires with the reservation, not 7 d after the send.
+    // #4280: the reservation (away_since + 1 h) ended before the reap, so
+    // the reap's own sweep already purged it.
+    expect(f).toEqual([]);
+    // The pending mail expires with the reservation, not 7 d after the send:
+    // capped at away_since + 1 h, it goes on the reap's wake, sender told.
+    await runAlarm();
     const m = await sqlOf<{ state: string; expires_at: number }>(
       "select state, expires_at from receipts where id = ?",
       r.msg_id,
     );
     expect(m[0]).toEqual({
-      state: "pending",
-      expires_at: t0 + MAILBOX_RETAIN_MS,
+      state: "expired",
+      expires_at: t0 + AWAY_RETAIN_MS,
+    });
+    expect(await waitFor(p.snd, "receipt_update")).toMatchObject({
+      msg_id: r.msg_id,
+      state: "expired",
     });
     p.snd.close();
   });
@@ -656,7 +671,7 @@ describe("lasting mailboxes (#1295 PR A)", () => {
     const notice = await send(p.snd, "snd", p.name, big);
     expect([small.state, notice.state]).toEqual(["pending", "pending"]);
     // Past the reservation, alarm not run yet.
-    await setClock(t0 + MAILBOX_RETAIN_MS + 1000);
+    await setClock(t0 + AWAY_RETAIN_MS + 1000);
     p.rcv.send(up(id("u"), p.ref, p.name, p.n));
     await waitFor(p.rcv, "agent_ok");
     p.rcv.send({

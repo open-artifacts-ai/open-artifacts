@@ -115,6 +115,8 @@ const SELF_TIMEOUT_MS = 2_000;
 
 const MAX_COLS = 80;
 const RETAIN = "7 days";
+/** #4280: an away agent's mail ends with its reservation. */
+const AWAY_RETAIN = "1 hour";
 
 /**
  * Cuts `value` in the middle, keeping its end, so no line of `text(value)`
@@ -227,7 +229,7 @@ function receiptText(
       if (r.queued === "away" || r.queued === "offline")
         return fitLine(
           (v) =>
-            `○  Offline: queued for ${v}. Not connected; expires within ${RETAIN}.`,
+            `○  Offline: queued for ${v}. Not connected; expires within ${r.queued === "away" ? AWAY_RETAIN : RETAIN}.`,
           to,
         );
       return fitLine(

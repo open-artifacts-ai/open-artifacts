@@ -711,7 +711,7 @@ const RosterAgent = z.strictObject({
   /**
    * `live`: machine connected. `queued`: machine disconnected but the session
    * was last reported open (mail waits). `away` (#1295, cap-gated): closed,
-   * its mailbox kept for 7 d. Other closed agents are omitted.
+   * its name and mailbox kept for 1 h (#4280). Other closed agents are omitted.
    */
   state: z.enum(["live", "queued", "away"]),
   /**
