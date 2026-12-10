@@ -7,11 +7,13 @@ import {
 import { env } from "cloudflare:workers";
 import { DESKTOP_APP_FLAG, newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import worker from "../src/index.js";
 import { b64urlEncode } from "../src/util/crypto.js";
-import { login } from "./helpers.js";
+import { cachePlan, clearBilling, fakeBilling, H } from "./billing-helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
 
 const APP_ORIGIN = "http://app.localhost";
 
@@ -160,6 +162,9 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
     expect(consentRes.status).toBe(200);
     expect(consentRes.headers.get("cache-control")).toContain("no-store");
     expect(consentRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(consentRes.headers.get("cross-origin-opener-policy")).toBe(
+      "same-origin",
+    );
     expect(consentRes.headers.get("referrer-policy")).toBe("no-referrer");
     const html = await consentRes.text();
     expect(html).toContain("Open Artifacts Desktop");
@@ -409,5 +414,254 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
     expect(((await retryRight.json()) as { error: string }).error).toBe(
       "invalid_grant",
     );
+  });
+
+  it("rejects restricted, suspended, and billing-locked (plan-capped) members across authorize and token exchange", async () => {
+    const redirectUri = "http://127.0.0.1:49201/auth/callback";
+
+    const issueCode = async (
+      cookie: string,
+      doReq: (path: string, init?: RequestInit) => Promise<Response>,
+    ) => {
+      const p = await pkcePair();
+      const q = new URLSearchParams({
+        response_type: "code",
+        code_challenge: p.codeChallenge,
+        code_challenge_method: "S256",
+        state: p.state,
+        redirect_uri: redirectUri,
+      });
+      const getRes = await doReq(`/auth/desktop/authorize?${q.toString()}`, {
+        method: "GET",
+        headers: { cookie },
+      });
+      expect(getRes.status).toBe(200);
+      const html = await getRes.text();
+      const approveRes = await doReq("/auth/desktop/authorize", {
+        method: "POST",
+        headers: {
+          cookie,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          csrf: extractHiddenInput(html, "csrf"),
+          request: extractHiddenInput(html, "request"),
+          decision: "approve",
+        }).toString(),
+      });
+      expect(approveRes.status).toBe(302);
+      const code =
+        new URL(approveRes.headers.get("location") ?? "").searchParams.get(
+          "code",
+        ) ?? "";
+      expect(code.length).toBeGreaterThanOrEqual(32);
+      return { code, codeVerifier: p.codeVerifier, state: p.state };
+    };
+
+    // 1. Restricted member: blocked at GET authorize (403) and at POST token (403 access_denied).
+    const restricted = await login(
+      `desk-restr-${newId().slice(0, 6).toLowerCase()}@example.com`,
+      "member",
+    );
+    const restrictedIssued = await issueCode(restricted.cookie, req);
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(restricted.userId)
+      .run();
+
+    const pRestr = await pkcePair();
+    const restrGet = await req(
+      `/auth/desktop/authorize?${new URLSearchParams({
+        response_type: "code",
+        code_challenge: pRestr.codeChallenge,
+        code_challenge_method: "S256",
+        state: pRestr.state,
+        redirect_uri: redirectUri,
+      }).toString()}`,
+      { method: "GET", headers: { cookie: restricted.cookie } },
+    );
+    expect(restrGet.status).toBe(403);
+
+    const restrToken = await req("/auth/desktop/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: restrictedIssued.code,
+        code_verifier: restrictedIssued.codeVerifier,
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+    expect(restrToken.status).toBe(403);
+    expect(((await restrToken.json()) as { error: string }).error).toBe(
+      "access_denied",
+    );
+
+    // 2. Suspended user: redirected to login on GET authorize (302) and blocked at POST token (403).
+    const suspended = await login(
+      `desk-susp-${newId().slice(0, 6).toLowerCase()}@example.com`,
+      "member",
+    );
+    const suspendedIssued = await issueCode(suspended.cookie, req);
+    await env.DB.prepare("update users set status = 'suspended' where id = ?")
+      .bind(suspended.userId)
+      .run();
+
+    const pSusp = await pkcePair();
+    const suspGet = await req(
+      `/auth/desktop/authorize?${new URLSearchParams({
+        response_type: "code",
+        code_challenge: pSusp.codeChallenge,
+        code_challenge_method: "S256",
+        state: pSusp.state,
+        redirect_uri: redirectUri,
+      }).toString()}`,
+      { method: "GET", headers: { cookie: suspended.cookie } },
+    );
+    expect(suspGet.status).toBe(302);
+    expect(suspGet.headers.get("location")?.startsWith("/auth/login")).toBe(
+      true,
+    );
+
+    const suspToken = await req("/auth/desktop/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: suspendedIssued.code,
+        code_verifier: suspendedIssued.codeVerifier,
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+    expect(suspToken.status).toBe(403);
+    expect(((await suspToken.json()) as { error: string }).error).toBe(
+      "access_denied",
+    );
+
+    // 3. Billing-locked (plan-capped) member: blocked under lapsed & suspended plans on authorize AND token exchange.
+    const app = createApp();
+    const { props } = fakeBilling();
+    const hostedEnv = {
+      ...H,
+      FLAG_OVERRIDES: `${DESKTOP_APP_FLAG}=true`,
+    } as Env;
+    const hostedReq = (path: string, init: RequestInit = {}) =>
+      fetchAndWait(
+        app,
+        new Request(`${APP_ORIGIN}${path}`, init),
+        hostedEnv,
+        props,
+      );
+
+    await login(
+      `desk-owner-${newId().slice(0, 6).toLowerCase()}@example.com`,
+      "owner",
+    );
+    const member = await login(
+      `desk-plan-${newId().slice(0, 6).toLowerCase()}@example.com`,
+      "member",
+    );
+
+    try {
+      await clearBilling();
+      await cachePlan(
+        {
+          tier: "team",
+          status: "lapsed",
+          trialEndsAt: 1,
+          graceUntil: null,
+          version: 3,
+        },
+        Date.now(),
+        hostedEnv,
+      );
+
+      const pLapsed = await pkcePair();
+      const lapsedGet = await hostedReq(
+        `/auth/desktop/authorize?${new URLSearchParams({
+          response_type: "code",
+          code_challenge: pLapsed.codeChallenge,
+          code_challenge_method: "S256",
+          state: pLapsed.state,
+          redirect_uri: redirectUri,
+        }).toString()}`,
+        { method: "GET", headers: { cookie: member.cookie } },
+      );
+      expect(lapsedGet.status).toBe(403);
+
+      await cachePlan(
+        {
+          tier: "team",
+          status: "suspended",
+          trialEndsAt: 1,
+          graceUntil: null,
+          version: 4,
+        },
+        Date.now(),
+        hostedEnv,
+      );
+
+      const pPlanSusp = await pkcePair();
+      const planSuspGet = await hostedReq(
+        `/auth/desktop/authorize?${new URLSearchParams({
+          response_type: "code",
+          code_challenge: pPlanSusp.codeChallenge,
+          code_challenge_method: "S256",
+          state: pPlanSusp.state,
+          redirect_uri: redirectUri,
+        }).toString()}`,
+        { method: "GET", headers: { cookie: member.cookie } },
+      );
+      expect(planSuspGet.status).toBe(403);
+
+      // Issue a valid code while active, then lapse the plan before token exchange -> 403 access_denied.
+      await cachePlan(
+        {
+          tier: "business",
+          status: "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          version: 5,
+        },
+        Date.now(),
+        hostedEnv,
+      );
+      const issuedWhileActive = await issueCode(member.cookie, hostedReq);
+
+      await cachePlan(
+        {
+          tier: "team",
+          status: "lapsed",
+          trialEndsAt: 1,
+          graceUntil: null,
+          version: 6,
+        },
+        Date.now(),
+        hostedEnv,
+      );
+
+      const lapsedToken = await hostedReq("/auth/desktop/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: issuedWhileActive.code,
+          code_verifier: issuedWhileActive.codeVerifier,
+          redirect_uri: redirectUri,
+        }).toString(),
+      });
+      expect(lapsedToken.status).toBe(403);
+      expect(((await lapsedToken.json()) as { error: string }).error).toBe(
+        "access_denied",
+      );
+
+      const mintedCount = await env.DB.prepare(
+        "select count(*) as n from tokens where user_id = ?",
+      )
+        .bind(member.userId)
+        .first<{ n: number }>();
+      expect(mintedCount?.n ?? 0).toBe(0);
+    } finally {
+      await clearBilling();
+    }
   });
 });

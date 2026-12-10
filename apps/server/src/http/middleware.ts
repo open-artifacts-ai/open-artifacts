@@ -105,7 +105,6 @@ export const CONTENT_CSP = `sandbox ${ARTIFACT_SANDBOX_ATTR}`;
  */
 export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   "/oauth/authorize", // GET consent page, POST consent decision
-  "/auth/desktop/authorize", // #4270: Desktop OAuth/PKCE consent page & decision
   "/auth/login",
   "/auth/callback",
   "/auth/dev-login",
@@ -118,7 +117,6 @@ export const COOP_EXEMPT: ReadonlySet<string> = new Set([
   AUTH.callbackGithub,
   AUTH.loginApple,
   AUTH.callbackApple,
-  "/auth/desktop/authorize", // #4270: carries code_challenge, state, redirect_uri
 ]);
 
 /**

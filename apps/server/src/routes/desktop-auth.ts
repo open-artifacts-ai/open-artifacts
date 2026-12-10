@@ -1,6 +1,7 @@
 import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
 import type { Context } from "hono";
-import { callerOf, capOfCaller } from "../auth/authz.js";
+import { canConnect } from "../auth/agents.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { runtimeFlags } from "../flags/index.js";
 import { readCapped } from "../http/body.js";
@@ -133,9 +134,12 @@ async function s256Challenge(verifier: string): Promise<string> {
 function canAuthorizeDesktop(
   user: NonNullable<ReturnType<typeof sessionUser>>,
 ): boolean {
+  const who = callerOf(user);
   return (
-    orgCan(user, "tokens.create") &&
-    capOfCaller(callerOf(user)) !== "restricted"
+    orgCan(user, "tokens.create", {
+      cap: capOfCaller(who),
+      suspended: suspendedMember(user),
+    }) && canConnect(user)
   );
 }
 
