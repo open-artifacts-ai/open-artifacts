@@ -72,7 +72,11 @@ describe("helloed link_proof (#1856)", () => {
         origin,
         instance: "second",
       }),
-    ).toMatchObject({ type: "link_proofed", bound: false });
+    ).toMatchObject({
+      type: "link_proofed",
+      bound: false,
+      reason: "not_added",
+    });
     expect(
       await client.request({
         type: "link_proof",
