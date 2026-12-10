@@ -136,13 +136,17 @@ export function ArtifactRow({
       onPointerCancel={onPointerCancel}
       onClickCapture={onClickCapture}
     >
-      <div className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1">
+      <div
+        className="flex min-w-0 items-center gap-[var(--oa-space-3)] max-[600px]:order-1 max-[600px]:flex-1"
+        data-row-title-cell=""
+      >
+        {selecting && controls}
         <FormatIcon format={displayFormat} decorative={isSlides} />
         {isSlides && <span>Slides</span>}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--oa-space-2)] gap-y-[2px]">
             <AppLink
-              className={`${TITLE_LINK} min-w-0 truncate`}
+              className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
               href={`/a/${a.id}`}
               onClick={
                 selecting
@@ -182,11 +186,17 @@ export function ArtifactRow({
           {relativeTime(a.updatedAt)}
         </time>
       </div>
-      {controlsSlot !== "none" && (
-        <div className="flex items-center justify-end min-[601px]:min-h-8 max-[600px]:order-2">
-          {controls}
-        </div>
-      )}
+      {controlsSlot !== "none" &&
+        (selecting ? (
+          <div
+            className="hidden min-[601px]:block min-[601px]:min-h-8"
+            aria-hidden="true"
+          />
+        ) : (
+          <div className="flex items-center justify-end min-[601px]:min-h-8 max-[600px]:order-2">
+            {controls}
+          </div>
+        ))}
     </article>
   );
 }

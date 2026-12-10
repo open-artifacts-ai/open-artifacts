@@ -353,6 +353,31 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page).toHaveURL(/\/f\/FldQ4Launch00001/);
     await expect(selBar.getByText("1 selected")).toBeVisible();
     await expect(firstGridCard).toHaveAttribute("data-selected", "true");
+    // #4252 P3 (c): FolderView keeps PR-base / v7:606 Delete color-mix border and no mobile Selected cue.
+    await expect(firstGridCard.locator("[data-card-selected-cue]")).toHaveCount(
+      0,
+    );
+    const folderDeleteBorder = await selBar
+      .getByRole("button", { name: "Delete" })
+      .evaluate((el) => {
+        const probeMix = document.createElement("span");
+        probeMix.style.borderColor =
+          "color-mix(in srgb, var(--oa-danger) 40%, var(--oa-border))";
+        const probeFull = document.createElement("span");
+        probeFull.style.borderColor = "var(--oa-danger)";
+        document.body.append(probeMix, probeFull);
+        const expectedMix = getComputedStyle(probeMix).borderTopColor;
+        const fullDanger = getComputedStyle(probeFull).borderTopColor;
+        probeMix.remove();
+        probeFull.remove();
+        return {
+          actual: getComputedStyle(el).borderTopColor,
+          expectedMix,
+          fullDanger,
+        };
+      });
+    expect(folderDeleteBorder.actual).toBe(folderDeleteBorder.expectedMix);
+    expect(folderDeleteBorder.actual).not.toBe(folderDeleteBorder.fullDanger);
     await noOverflow(page);
     await snap(page, `folder-select-desktop-1280-${scheme}`);
 
@@ -394,6 +419,18 @@ for (const scheme of ["light", "dark"] as const) {
     await selectBtn.click();
     await expect(selBar).toBeVisible();
     const firstListRow = page.locator(".lib-row").first();
+    const firstListCell = firstListRow.locator("[data-row-title-cell]");
+    const [listChkBox, listIconBox, listLinkBox] = await Promise.all([
+      firstListCell.getByRole("checkbox").boundingBox(),
+      firstListCell.locator("svg").first().boundingBox(),
+      firstListCell.getByRole("link").boundingBox(),
+    ]);
+    expect((listChkBox?.x ?? 0) + (listChkBox?.width ?? 0)).toBeLessThanOrEqual(
+      (listIconBox?.x ?? 0) + 1,
+    );
+    expect(
+      (listIconBox?.x ?? 0) + (listIconBox?.width ?? 0),
+    ).toBeLessThanOrEqual((listLinkBox?.x ?? 0) + 1);
     await firstListRow.getByRole("link").click();
     await expect(page).toHaveURL(/\/f\/FldQ4Launch00001/);
     await expect(selBar.getByText("1 selected")).toBeVisible();
@@ -580,6 +617,8 @@ for (const scheme of ["light", "dark"] as const) {
     expect(mobBarStyle.bottom).toBeGreaterThan(700);
     await page.getByRole("checkbox").first().click();
     await expect(mobSelBar.getByText("1 selected")).toBeVisible();
+    // #4252 P3 (c): FolderView renders no root-Library mobile Selected cue on 390px phone either.
+    await expect(page.locator("[data-card-selected-cue]")).toHaveCount(0);
     await noOverflow(page);
     await snap(page, `folder-select-mobile-390-${scheme}`);
 

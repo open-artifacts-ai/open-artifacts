@@ -173,6 +173,11 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       const doneBtn = toolbar.getByRole("button", { name: "Done" });
       await expect(doneBtn).toBeVisible();
       await expect(doneBtn).toHaveAttribute("aria-pressed", "true");
+      // #4252 P3 (d): Desktop Done button uses font-weight 500 matching #s-hero.
+      expect(
+        await doneBtn.evaluate((el) => getComputedStyle(el).fontWeight),
+        "desktop Done button font-weight is 500",
+      ).toBe("500");
       const selBar = page.getByRole("group", { name: "Selection actions" });
       await expect(selBar).toBeVisible();
       await expect(selBar.getByText("0 selected")).toBeVisible();
@@ -253,6 +258,47 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await expect(selBar).toHaveCount(0);
       await expect(selectBtn).toBeVisible();
       await expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+
+      // #4252 P2 (b): Desktop List view places 16px selection checkbox BEFORE format icon & title (not at far right).
+      await toolbar.getByRole("button", { name: "List view" }).click();
+      await expect(page.locator(".lib-row").first()).toBeVisible();
+      await toolbar.getByRole("button", { name: "Select" }).click();
+      const listRow = page.locator(".lib-row").first();
+      const listTitleCell = listRow.locator("[data-row-title-cell]");
+      await expect(listRow.getByRole("checkbox")).toHaveCount(1);
+      const listChk = listTitleCell.getByRole("checkbox");
+      const [listRowBox, listChkBox, listIconBox, listLinkBox, listCellBox] =
+        await Promise.all([
+          listRow.boundingBox(),
+          listChk.boundingBox(),
+          listTitleCell.locator("svg").first().boundingBox(),
+          listTitleCell.getByRole("link").boundingBox(),
+          listTitleCell.boundingBox(),
+        ]);
+      expect(listChkBox?.width ?? 0).toBeCloseTo(16, 0);
+      expect(listChkBox?.height ?? 0).toBeCloseTo(16, 0);
+      expect(
+        listChkBox?.x ?? 0,
+        "List checkbox sits at leading edge of row, not far right",
+      ).toBeLessThan((listRowBox?.x ?? 0) + 48);
+      expect(
+        (listChkBox?.x ?? 0) + (listChkBox?.width ?? 0),
+        "List checkbox sits before format icon",
+      ).toBeLessThanOrEqual((listIconBox?.x ?? 0) + 1);
+      expect(
+        (listIconBox?.x ?? 0) + (listIconBox?.width ?? 0),
+        "List format icon sits before title link",
+      ).toBeLessThanOrEqual((listLinkBox?.x ?? 0) + 1);
+      expect(
+        (listLinkBox?.x ?? 0) + (listLinkBox?.width ?? 0),
+        "List title stays strictly inside title column",
+      ).toBeLessThanOrEqual(
+        (listCellBox?.x ?? 0) + (listCellBox?.width ?? 0) + 1,
+      );
+      await assertNoHorizontalOverflow(page);
+      await toolbar.getByRole("button", { name: "Done" }).click();
+      await toolbar.getByRole("button", { name: "Grid view" }).click();
+      await expect(page.locator(".lib-card").first()).toBeVisible();
 
       // Team plan with 0 teammates + direct `/team` visit must NOT force Team tab.
       await page.addInitScript(() => {
@@ -413,6 +459,154 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       });
       await page.getByRole("button", { name: "Try again" }).click();
       await expect(page.locator("[data-library-error-v2]")).toHaveCount(0);
+    });
+  }
+
+  for (const scheme of ["light", "dark"] as const) {
+    test(`desktop grid & list selection long-title containment (0px overflow into adjacent card, ${scheme}) (#4252 P2)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const longTitle =
+        "SuperLongUnbrokenArtifactTitleWithoutSpacesToVerifyZeroOverflowIntoNeighboringCard_2026_Q4_Review";
+      await page.addInitScript((injectedTitle: string) => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof Request
+                ? input.url
+                : input.toString();
+          const res = await origFetch(input, init);
+          if (
+            url.includes("/api/v1/artifacts") &&
+            !url.match(/\/api\/v1\/artifacts\/[^/?]+/)
+          ) {
+            const data = (await res.clone().json()) as {
+              items?: Array<{ title?: string }>;
+            };
+            if (Array.isArray(data.items) && data.items.length >= 2) {
+              if (data.items[0]) data.items[0].title = injectedTitle;
+              if (data.items[1])
+                data.items[1].title =
+                  "Long multi word artifact title that also tests strict card padding containment without spilling into adjacent grid cards";
+              return new Response(JSON.stringify(data), {
+                status: res.status,
+                headers: { "content-type": "application/json" },
+              });
+            }
+          }
+          return res;
+        };
+      }, longTitle);
+
+      await page.goto(`/?hosted=solo&${FLAG_WITH_FOLDERS}&view=grid`);
+      await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+      const firstCard = page.locator(".lib-card").nth(0);
+      const secondCard = page.locator(".lib-card").nth(1);
+      await expect(firstCard).toBeVisible();
+      await expect(secondCard).toBeVisible();
+
+      const assertCardTitleContained = async (phase: string) => {
+        const metrics = await page.evaluate(() => {
+          const cards = [...document.querySelectorAll(".lib-card")];
+          const c0 = cards[0];
+          const c1 = cards[1];
+          if (!c0 || !c1) return null;
+          const r0 = c0.getBoundingClientRect();
+          const r1 = c1.getBoundingClientRect();
+          const padRight0 = Number.parseFloat(
+            getComputedStyle(c0).paddingRight,
+          );
+          const h3 = c0.querySelector("h3");
+          const link = c0.querySelector("a.lib-title");
+          if (!h3 || !link) return null;
+          const rh = h3.getBoundingClientRect();
+          const rl = link.getBoundingClientRect();
+          return {
+            sameRow: Math.abs(r0.top - r1.top) < 4,
+            cardRight: r0.right,
+            cardInnerRight: r0.right - padRight0,
+            adjacentLeft: r1.left,
+            h3Right: rh.right,
+            linkRight: rl.right,
+          };
+        });
+        expect(metrics, `${phase}: grid cards exist`).not.toBeNull();
+        expect(metrics?.sameRow, `${phase}: cards sit side by side`).toBe(true);
+        expect(
+          metrics?.h3Right ?? 0,
+          `${phase}: h3 stays inside card inner padding`,
+        ).toBeLessThanOrEqual((metrics?.cardInnerRight ?? 0) + 0.5);
+        expect(
+          metrics?.linkRight ?? 0,
+          `${phase}: title link stays inside card inner padding`,
+        ).toBeLessThanOrEqual((metrics?.cardInnerRight ?? 0) + 0.5);
+        expect(
+          metrics?.linkRight ?? 0,
+          `${phase}: 0px overflow into neighboring card`,
+        ).toBeLessThan(metrics?.adjacentLeft ?? 0);
+      };
+
+      // Resting mode containment
+      await assertCardTitleContained("resting");
+      await assertNoHorizontalOverflow(page);
+
+      // Active selection mode containment
+      const toolbar = page.locator("[data-library-toolbar-v2]");
+      await toolbar.getByRole("button", { name: "Select" }).click();
+      await expect(
+        firstCard.locator("[data-card-title-row]").getByRole("checkbox"),
+      ).toBeVisible();
+      await assertCardTitleContained("selecting");
+      await assertNoHorizontalOverflow(page);
+
+      // Clicking the card thumbnail coordinates toggles selection (verifies stretched ::after covers card and isn't clipped).
+      await firstCard.scrollIntoViewIfNeeded();
+      const thumbBox = await firstCard.locator(".lib-thumb").boundingBox();
+      expect(thumbBox).not.toBeNull();
+      await page.mouse.click(
+        (thumbBox?.x ?? 0) + (thumbBox?.width ?? 0) / 2,
+        (thumbBox?.y ?? 0) + (thumbBox?.height ?? 0) / 2,
+      );
+      await expect(firstCard).toHaveAttribute("data-selected", "true");
+
+      // List view long-title containment with checkbox before format icon + title.
+      await toolbar.getByRole("button", { name: "List view" }).click();
+      const firstRow = page.locator(".lib-row").first();
+      await expect(firstRow).toBeVisible();
+      const listMetrics = await firstRow.evaluate((row) => {
+        const cell = row.querySelector("[data-row-title-cell]");
+        const chk = cell?.querySelector('input[type="checkbox"]');
+        const icon = cell?.querySelector("svg");
+        const link = cell?.querySelector("a.lib-title");
+        if (!cell || !chk || !icon || !link) return null;
+        const rc = cell.getBoundingClientRect();
+        const rChk = chk.getBoundingClientRect();
+        const rIcon = icon.getBoundingClientRect();
+        const rLink = link.getBoundingClientRect();
+        return {
+          cellRight: rc.right,
+          chkRight: rChk.right,
+          iconLeft: rIcon.left,
+          iconRight: rIcon.right,
+          linkLeft: rLink.left,
+          linkRight: rLink.right,
+        };
+      });
+      expect(listMetrics).not.toBeNull();
+      expect(listMetrics?.chkRight ?? 0).toBeLessThanOrEqual(
+        (listMetrics?.iconLeft ?? 0) + 1,
+      );
+      expect(listMetrics?.iconRight ?? 0).toBeLessThanOrEqual(
+        (listMetrics?.linkLeft ?? 0) + 1,
+      );
+      expect(listMetrics?.linkRight ?? 0).toBeLessThanOrEqual(
+        (listMetrics?.cellRight ?? 0) + 0.5,
+      );
+      await assertNoHorizontalOverflow(page);
     });
   }
 
@@ -584,6 +778,11 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       const mobDoneBtn = toolbar.getByRole("button", { name: "Done" });
       await expect(mobDoneBtn).toBeVisible();
       await expect(mobDoneBtn).toHaveAttribute("aria-pressed", "true");
+      // #4252 P3 (d): 390px mobile Done button uses font-weight 600.
+      expect(
+        await mobDoneBtn.evaluate((el) => getComputedStyle(el).fontWeight),
+        "390px Done button font-weight is 600",
+      ).toBe("600");
       const mobSelBar = page.getByRole("group", { name: "Selection actions" });
       await expect(mobSelBar).toBeVisible();
       const mobBarMetrics = await mobSelBar.evaluate((el) => {

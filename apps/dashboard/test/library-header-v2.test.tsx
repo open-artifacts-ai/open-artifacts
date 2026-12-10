@@ -1157,16 +1157,88 @@ describe("Library header v2 flag ON (#4163)", () => {
     // Unchecking removes the Selected cue cleanly.
     fireEvent.click(checkbox);
     expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+
+    // #4252 P2 (a): card & title enforce strict min-w-0 + overflow-hidden + truncate containment.
+    expect(firstCard.className).toContain("min-w-0");
+    expect(heading.className).toContain("min-w-0");
+    expect(heading.className).toContain("flex-1");
+    expect(heading.className).toContain("overflow-hidden");
+    const titleLink = within(heading).getByRole("link");
+    expect(titleLink.className).toContain("min-w-0");
+    expect(titleLink.className).toContain("truncate");
   });
 
-  it("#4252 P3: selection action bar Delete button uses full var(--oa-danger) border color", () => {
+  it("#4252 P2: List view places 16px selection checkbox before format icon and title with min-w-0 truncation", async () => {
+    const first = arts[0];
+    if (!first) throw new Error("Missing artifact fixture");
+    withHeaderV2();
+    mount("/?view=list");
+    await screen.findByRole("link", { name: first.title });
+
+    const toolbar = document.querySelector(
+      "[data-library-toolbar-v2]",
+    ) as HTMLElement;
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
+
+    const firstRow = document.querySelector(
+      `article.lib-row[data-artifact-id="${first.id}"]`,
+    ) as HTMLElement;
+    expect(firstRow).toBeTruthy();
+
+    const titleCell = firstRow.querySelector(
+      "[data-row-title-cell]",
+    ) as HTMLElement;
+    expect(titleCell).toBeTruthy();
+    expect(within(firstRow).getAllByRole("checkbox")).toHaveLength(1);
+    const checkbox = within(titleCell).getByRole("checkbox");
+    expect(checkbox.className).toBe("libv2-sel-chk");
+    const formatIcon = titleCell.querySelector("svg") as SVGElement;
+    expect(formatIcon).toBeTruthy();
+    const titleLink = within(titleCell).getByRole("link", {
+      name: first.title,
+    });
+    expect(titleLink.className).toContain("min-w-0");
+    expect(titleLink.className).toContain("truncate");
+    expect(
+      checkbox.compareDocumentPosition(formatIcon) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      formatIcon.compareDocumentPosition(titleLink) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("#4252 P3: scopes full var(--oa-danger) Delete border to root Library and desktop Done font-weight 500 vs <=640px 600", () => {
     const css = readFileSync(
       path.resolve(import.meta.dirname, "../src/library/libraryHeaderV2.css"),
       "utf8",
     );
-    const match = css.match(/\.libv2-btn-danger-outline\s*\{([^}]+)\}/);
-    expect(match).not.toBeNull();
-    expect(match?.[1]).toContain("border-color: var(--oa-danger);");
-    expect(match?.[1]).not.toContain("color-mix");
+    // FolderView / base .libv2-btn-danger-outline keeps PR-base / DoR v7:606 color-mix border.
+    const baseDanger = css.match(
+      /(?:^|\n)\.libv2-btn-danger-outline\s*\{([^}]+)\}/,
+    );
+    expect(baseDanger).not.toBeNull();
+    expect(baseDanger?.[1]).toContain(
+      "border-color: color-mix(in srgb, var(--oa-danger) 40%, var(--oa-border));",
+    );
+    // Root Library selection bar scopes full var(--oa-danger) border.
+    const libDanger = css.match(
+      /\.libv2-lib-sel-bar\s+\.libv2-btn-danger-outline\s*\{([^}]+)\}/,
+    );
+    expect(libDanger).not.toBeNull();
+    expect(libDanger?.[1]).toContain("border-color: var(--oa-danger);");
+
+    // Desktop Done button uses font-weight: 500 (#s-hero), while <= 640px mobile Done uses 600.
+    const desktopDone = css.match(/(?:^|\n)\.libv2-select-done\s*\{([^}]+)\}/);
+    expect(desktopDone).not.toBeNull();
+    expect(desktopDone?.[1]).toContain("font-weight: 500;");
+    const mobile640 = css.match(
+      /@media\s*\(max-width:\s*640px\)\s*\{([\s\S]*?)\n\}/,
+    );
+    expect(mobile640).not.toBeNull();
+    expect(mobile640?.[1]).toMatch(
+      /\.libv2-select-done\s*\{[^}]*font-weight:\s*600;/,
+    );
   });
 });

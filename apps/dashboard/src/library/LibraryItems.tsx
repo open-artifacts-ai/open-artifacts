@@ -95,6 +95,7 @@ function InteractiveArtifactItem({
   meId,
   selecting,
   selected,
+  showSelectedCue,
   onToggleSelect,
   draggable,
   dragging,
@@ -112,6 +113,7 @@ function InteractiveArtifactItem({
   meId?: string;
   selecting?: boolean;
   selected?: boolean;
+  showSelectedCue?: boolean;
   onToggleSelect?: (range: boolean) => void;
   draggable: boolean;
   dragging: boolean;
@@ -144,7 +146,7 @@ function InteractiveArtifactItem({
     ...longPress,
   };
   return view === "grid" ? (
-    <ArtifactCard {...props} />
+    <ArtifactCard {...props} showSelectedCue={showSelectedCue} />
   ) : (
     <ArtifactRow {...props} />
   );
@@ -544,6 +546,9 @@ export function LibraryItems({
               meId={meId}
               selecting={controlled ? Boolean(selected) : undefined}
               selected={controlled ? isSelected : undefined}
+              showSelectedCue={
+                controlled ? selectionVariant === "library" : undefined
+              }
               onToggleSelect={
                 controlled && can.delete
                   ? (range: boolean) => toggle(a.id, range)
@@ -655,7 +660,13 @@ export function LibraryItems({
             : {}),
         };
         return view === "grid" ? (
-          <ArtifactCard key={a.id} {...props} />
+          <ArtifactCard
+            key={a.id}
+            {...props}
+            showSelectedCue={
+              controlled ? selectionVariant === "library" : undefined
+            }
+          />
         ) : (
           <ArtifactRow key={a.id} {...props} />
         );

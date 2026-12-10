@@ -103,6 +103,10 @@
 
 .libv2-btn-danger-outline {
   color: var(--oa-danger);
+  border-color: color-mix(in srgb, var(--oa-danger) 40%, var(--oa-border));
+}
+
+.libv2-lib-sel-bar .libv2-btn-danger-outline {
   border-color: var(--oa-danger);
 }
 
@@ -153,7 +157,7 @@
 }
 
 .libv2-select-done {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* #4252: 16px inline card checkbox + title row + mobile Selected cue (DoR v7 #s-hero & #s-mobile). */
@@ -821,6 +825,10 @@
 }
 
 @media (max-width: 640px) {
+  .libv2-select-done {
+    font-weight: 600;
+  }
+
   .libv2-card-selected-cue {
     display: block;
   }
