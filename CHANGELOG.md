@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.404.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.403.0...v0.404.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** add flag-aware format selection habits to skill and instructions ([#4225](https://github.com/open-artifacts-ai/open-artifacts/issues/4225)) ([0e0e0d7](https://github.com/open-artifacts-ai/open-artifacts/commit/0e0e0d7590e2612b0bba1f31d1a23125ecf87db5))
+
 ## [0.403.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.2...v0.403.0) (2026-12-10)
 
 
