@@ -3334,6 +3334,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 /* Keep unlayered viewer inputs and the CodeMirror source editor >= 16px on
    touch / phone viewports so iOS Safari does not auto-zoom on focus. */
 @media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-vt-input,
   .oa-sug-reply-in,
   .oa-ask-input,
   .oa-chip-date-input {

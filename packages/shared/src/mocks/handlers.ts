@@ -1897,8 +1897,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             personal: true,
             dataWriters: a.dataWriters,
           });
+        const refs =
+          !isAnon(request) && opts.flags?.["folders.enabled"]
+            ? folders.folderRefsFor(a.id)
+            : null;
         return HttpResponse.json({
           ...out,
+          ...(refs ? { folder: refs.ref, folderBreadcrumb: refs.trail } : {}),
           ...(isAnon(request)
             ? {}
             : {

@@ -183,15 +183,20 @@ export function useBarStage(
 /** The page h1: Design's 20/600. */
 const H1 =
   "min-w-0 truncate text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+/** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip. */
+const H1_EDITING =
+  "flex min-w-0 flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
 
 function EditableTitle({
   artifact,
   fresh = false,
   onFreshEnter,
+  onEditingChange,
 }: {
   artifact: ArtifactSummary;
   fresh?: boolean;
   onFreshEnter?: () => void;
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const patch = usePatchArtifact(artifact.id);
   const [editing, setEditing] = useState(fresh);
@@ -204,6 +209,11 @@ function EditableTitle({
   const inputRef = useRef<HTMLInputElement>(null);
   // Enter/Escape return focus to the title; a blur elsewhere keeps it there.
   const refocus = useRef(false);
+  const setEditState = (next: boolean) => {
+    setEditing(next);
+    onEditingChange?.(next);
+  };
+  useEffect(() => () => onEditingChange?.(false), [onEditingChange]);
   // A fresh doc opens with its TitleBar title focused and selected, ready to type over.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount only for a fresh doc.
   useEffect(() => {
@@ -228,7 +238,7 @@ function EditableTitle({
     if (wasFresh) clearFresh(artifact.id);
     const moveToBody = wasFresh && keyboard && save && Boolean(onFreshEnter);
     refocus.current = keyboard && !moveToBody;
-    setEditing(false);
+    setEditState(false);
     const opened = openedTitle.current.trim().slice(0, TITLE_MAX);
     const title = draft.trim().slice(0, TITLE_MAX);
     if (
@@ -266,7 +276,7 @@ function EditableTitle({
             dirty.current = false;
             openedTitle.current = artifact.title;
             setDraft(artifact.title);
-            setEditing(true);
+            setEditState(true);
           }}
         >
           {artifact.title}
@@ -274,10 +284,10 @@ function EditableTitle({
       </h1>
     );
   return (
-    <h1 className={H1}>
+    <h1 className={H1_EDITING}>
       <Input
         ref={inputRef}
-        className="oa-vt-input h-8 w-[min(480px,60vw)] text-[length:var(--oa-text-lg)]"
+        className="oa-vt-input h-8 w-full max-w-[480px] min-w-0 text-[length:var(--oa-text-lg)]"
         aria-label="Title"
         value={draft}
         maxLength={TITLE_MAX}
@@ -417,6 +427,7 @@ export function TitleBar({
     phone && waiting && !asks.inPanel && !comments?.selecting;
   const pill = waiting && !asks.inPanel && !phone;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
+  const [editingTitle, setEditingTitle] = useState(freshTitle);
   const stage = useBarStage(
     bar,
     inBetween,
@@ -432,6 +443,7 @@ export function TitleBar({
       !!properties,
       !!docMode,
       !!inlineEdit,
+      editingTitle,
       authed,
     ].join("|"),
   );
@@ -467,6 +479,10 @@ export function TitleBar({
     authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const canDelete = authed && can.delete;
   const canEdit = authed && can.edit && !titleReadOnly;
+  const titleEditing = canEdit && editingTitle;
+  // #4250: on phones (<= 600px), temporarily hide secondary inline pills in the
+  // title row while editing so the rename input gets comfortable full-row width.
+  const hideMobilePills = phone && titleEditing;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;
@@ -519,6 +535,7 @@ export function TitleBar({
       !!properties,
       !!docMode,
       !!inlineEdit,
+      titleEditing,
       authed,
     ].join("|"),
   );
@@ -722,7 +739,8 @@ export function TitleBar({
     >
       <div
         ref={left}
-        className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]"
+        data-editing-title={titleEditing ? "" : undefined}
+        className={`flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]${titleEditing ? " min-[601px]:flex-1" : ""}`}
       >
         {phone && !outsider && (
           <ShButton
@@ -742,12 +760,15 @@ export function TitleBar({
             decorative={iconFormat === "slides"}
           />
         )}
-        {iconFormat === "slides" && <span className="oa-muted">Slides</span>}
+        {!hideMobilePills && iconFormat === "slides" && (
+          <span className="oa-muted">Slides</span>
+        )}
         {canEdit ? (
           <EditableTitle
             artifact={artifact}
             fresh={freshTitle}
             onFreshEnter={onFreshTitleEnter}
+            onEditingChange={setEditingTitle}
           />
         ) : opensSheet ? (
           <h1 className={H1}>
@@ -763,7 +784,8 @@ export function TitleBar({
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
-        {foldersEnabled &&
+        {!hideMobilePills &&
+          foldersEnabled &&
           authed &&
           artifact.folder &&
           (() => {
@@ -815,64 +837,66 @@ export function TitleBar({
               </button>
             );
           })()}
-        {opensSheet ? (
-          <button
-            type="button"
-            data-chip-opens-sheet=""
-            onClick={() => setSheet(true)}
-            className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
-          >
+        {!hideMobilePills &&
+          (opensSheet ? (
+            <button
+              type="button"
+              data-chip-opens-sheet=""
+              onClick={() => setSheet(true)}
+              className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+            >
+              <VisibilityBadge
+                visibility={artifact.visibility}
+                iconOnly={stage >= 2 || phone}
+                org={org}
+              />
+            </button>
+          ) : (
             <VisibilityBadge
               visibility={artifact.visibility}
               iconOnly={stage >= 2 || phone}
               org={org}
             />
-          </button>
-        ) : (
-          <VisibilityBadge
-            visibility={artifact.visibility}
-            iconOnly={stage >= 2 || phone}
-            org={org}
-          />
-        )}
+          ))}
         {/* #2932: one access label. A signed-in person sees their access named
             (Viewer, Commenter, Editor…), in a space or on a page shared with
             them; the owner off a space sees none. "View only" is only for a
             visitor with no role to name (a link visitor) who can't write data.
             The data note rides on the label as a tooltip. */}
-        {(() => {
-          const named =
-            authed && (!!artifact.space || artifact.access !== "owner");
-          if (!named && !viewOnly) return null;
-          const label = named ? ownAccessLabel(artifact) : "View only";
-          return viewOnly ? (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Badge
-                    variant="secondary"
-                    tabIndex={0}
-                    data-access-label=""
-                    className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] max-[600px]:max-w-[30vw] max-[600px]:truncate"
-                  >
-                    {label}
-                  </Badge>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" collisionPadding={8}>
-                  You can view this, but you can't change its data.
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          ) : (
-            <span
-              data-access-label=""
-              className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground max-[600px]:max-w-[30vw] max-[600px]:truncate max-[600px]:text-[length:var(--oa-text-xs)]"
-            >
-              {label}
-            </span>
-          );
-        })()}
-        {publisher && (
+        {!hideMobilePills &&
+          (() => {
+            const named =
+              authed && (!!artifact.space || artifact.access !== "owner");
+            if (!named && !viewOnly) return null;
+            const label = named ? ownAccessLabel(artifact) : "View only";
+            return viewOnly ? (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="secondary"
+                      tabIndex={0}
+                      data-access-label=""
+                      className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] max-[600px]:max-w-[30vw] max-[600px]:truncate"
+                    >
+                      {label}
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" collisionPadding={8}>
+                    You can view this, but you can't change its data.
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <span
+                data-access-label=""
+                className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground max-[600px]:max-w-[30vw] max-[600px]:truncate max-[600px]:text-[length:var(--oa-text-xs)]"
+              >
+                {label}
+              </span>
+            );
+          })()}
+        {!hideMobilePills && publisher && (
           <PublisherLine
             p={publisher}
             first={firstPublisher}
@@ -889,7 +913,7 @@ export function TitleBar({
             }}
           />
         )}
-        {phone && docMode && (
+        {!hideMobilePills && phone && docMode && (
           <div className="ml-auto flex flex-none items-center">{docMode}</div>
         )}
       </div>

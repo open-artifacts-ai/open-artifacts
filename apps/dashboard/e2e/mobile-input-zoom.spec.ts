@@ -246,11 +246,19 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     await assertNoHorizontalOverflow(page, "Library v2 filter");
   });
 
-  test("Viewer comment composer, Ask custom input, Chat composer, and Inbox filter inputs compute >= 16px without clipping or overflow at 390px", async ({
+  test("Viewer title rename, comment composer, Ask custom input, Chat composer, and Inbox filter inputs compute >= 16px without clipping or overflow at 390px", async ({
     page,
   }) => {
-    // Real Viewer Comments + Ask "Something else…" custom input.
+    // Real Viewer TitleBar inline title rename (.oa-vt-input), Comments, and Ask custom input.
     await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
+    await page.getByTitle("Rename").click();
+    await assertMobileField(
+      page.getByRole("textbox", { name: "Title" }),
+      "Viewer TitleBar rename (.oa-vt-input)",
+    );
+    await assertNoHorizontalOverflow(page, "Viewer TitleBar rename");
+    await page.keyboard.press("Escape");
+
     await page.getByRole("button", { name: /asks? for you$/ }).click();
     const commentBox = page.getByRole("textbox", {
       name: "Comment on the whole page",
