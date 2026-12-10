@@ -169,25 +169,13 @@ export function NewDocButton({
   );
 }
 
-/** The note where New doc would work: docs need Workers Paid on a self-host. */
-export function DocsGate({
-  gateRef,
-}: {
-  gateRef: React.RefObject<HTMLElement | null>;
-}) {
+/** Heading shared by the inline DocsGate note and its modal fallback. */
+export const DOCS_GATE_TITLE = "Docs need Cloudflare's Workers Paid plan";
+
+/** Body and links shared by the inline DocsGate note and its modal fallback. */
+export function DocsGateBody() {
   return (
-    <section
-      ref={gateRef}
-      tabIndex={-1}
-      aria-labelledby="docs-gate-title"
-      className="max-w-[640px] rounded-lg border border-border border-l-[3px] border-l-[var(--oa-warning)] bg-card p-[var(--oa-space-3)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
-    >
-      <h2
-        id="docs-gate-title"
-        className="mb-[4px] text-[length:var(--oa-text-md)] font-semibold"
-      >
-        Docs need Cloudflare's Workers Paid plan
-      </h2>
+    <>
       <p className="mb-[8px] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
         Collaborative docs need Cloudflare's Workers Paid plan when you
         self-host. Or use hosted Open Artifacts: Solo is $1 a month.
@@ -208,6 +196,30 @@ export function DocsGate({
           </a>
         </Button>
       </div>
+    </>
+  );
+}
+
+/** The note where New doc would work: docs need Workers Paid on a self-host. */
+export function DocsGate({
+  gateRef,
+}: {
+  gateRef: React.RefObject<HTMLElement | null>;
+}) {
+  return (
+    <section
+      ref={gateRef}
+      tabIndex={-1}
+      aria-labelledby="docs-gate-title"
+      className="max-w-[640px] rounded-lg border border-border border-l-[3px] border-l-[var(--oa-warning)] bg-card p-[var(--oa-space-3)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
+    >
+      <h2
+        id="docs-gate-title"
+        className="mb-[4px] text-[length:var(--oa-text-md)] font-semibold"
+      >
+        {DOCS_GATE_TITLE}
+      </h2>
+      <DocsGateBody />
     </section>
   );
 }

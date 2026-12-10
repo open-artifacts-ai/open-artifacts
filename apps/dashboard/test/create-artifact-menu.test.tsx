@@ -8,7 +8,7 @@ import {
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   calls,
   events,
@@ -25,8 +25,16 @@ const setupMe = (
   mePatch: Partial<Me> = {},
   docs: "on" | "needs_paid" | null = "on",
 ) => {
+  const mergedFlags = {
+    ...DEFAULT_RUNTIME_FLAGS,
+    ...flags,
+  };
   server.use(
-    ...createHandlers({ events, docs: docs ?? undefined }),
+    ...createHandlers({
+      events,
+      docs: docs ?? undefined,
+      flags: mergedFlags,
+    }),
     ...events.handlers,
   );
   server.use(
@@ -39,23 +47,50 @@ const setupMe = (
           ...(docs ? { docs } : { docs: undefined }),
           ...mePatch.instance,
         },
-        flags: {
-          ...DEFAULT_RUNTIME_FLAGS,
-          ...flags,
-        },
+        flags: mergedFlags,
       }),
     ),
     http.get(`*${R.meTeammates}`, () => HttpResponse.json({ members: [] })),
-    http.get(`*${R.folders}`, () =>
-      HttpResponse.json({ items: [], nextCursor: null }),
-    ),
   );
 };
+
+function mockPhoneViewport(width = 390) {
+  const origWidth = window.innerWidth;
+  const origMatchMedia = window.matchMedia;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  window.matchMedia = vi.fn((query: string) => {
+    const maxMatch = /max-width:\s*(\d+)px/.exec(query);
+    const matches = maxMatch ? width <= Number(maxMatch[1]) : false;
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    } as unknown as MediaQueryList;
+  });
+  return () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: origWidth,
+    });
+    window.matchMedia = origMatchMedia;
+  };
+}
 
 describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   describe("Sidebar Library [+] trigger", () => {
     it("opens from Library and from other routes like /inbox with all enabled flags", async () => {
       setupMe({
+        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
         "design.enabled": true,
@@ -91,7 +126,11 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("creates a blank Doc from Sidebar [+] on /inbox and navigates to /a/<id>", async () => {
-      setupMe({ "slides.enabled": true, "folders.enabled": true });
+      setupMe({
+        "library.header_v2": true,
+        "slides.enabled": true,
+        "folders.enabled": true,
+      });
       const router = mount("/inbox");
       const posts = calls("POST");
 
@@ -114,7 +153,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
 
     it("creates a valid native Slides deck from Sidebar [+] when slides.enabled is ON", async () => {
-      setupMe({ "slides.enabled": true });
+      setupMe({ "library.header_v2": true, "slides.enabled": true });
       const router = mount("/");
       const posts = calls("POST");
 
@@ -144,8 +183,64 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       expect(SlidesManifestSchema.safeParse(manifest).success).toBe(true);
     });
 
+    it("creates a native Design via POST /api/v1/design (never HTML) when design.enabled is ON", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "design.enabled": true,
+      });
+      const designPosts: unknown[] = [];
+      server.use(
+        http.post("*/api/v1/design", async ({ request }) => {
+          designPosts.push(await request.json());
+          return HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgStarter000001",
+              version: 1,
+              url: "https://example.test/a/DsgStarter000001",
+            },
+            { status: 201 },
+          );
+        }),
+      );
+      const router = mount("/");
+      const artifactPosts = calls("POST");
+
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/a/DsgStarter000001"),
+      );
+      expect(designPosts).toHaveLength(1);
+      const payload = designPosts[0] as Record<string, unknown>;
+      expect(payload).toMatchObject({
+        title: "Untitled design",
+        template: "blank",
+      });
+      expect(typeof payload.requestId).toBe("string");
+      expect(payload.requestId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+      expect(Object.keys(payload).sort()).toEqual([
+        "requestId",
+        "template",
+        "title",
+      ]);
+      // Must NOT publish an HTML page to /api/v1/artifacts.
+      expect(
+        artifactPosts.filter((p) => p.path === "/api/v1/artifacts"),
+      ).toHaveLength(0);
+    });
+
     it("opens FolderNameDialog and UploadDialog from Sidebar [+] on /inbox", async () => {
-      setupMe({ "folders.enabled": true });
+      setupMe({ "library.header_v2": true, "folders.enabled": true });
       mount("/inbox");
 
       const plusBtn = await screen.findByRole("button", {
@@ -182,6 +277,52 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       });
       fireEvent.change(input, { target: { files: [sample] } });
       expect(await screen.findByDisplayValue("notes")).toBeVisible();
+    });
+
+    it("shows the DocsGate modal cleanly on /inbox when docs=needs_paid instead of referencing a missing note", async () => {
+      setupMe({ "library.header_v2": true }, {}, "needs_paid");
+      mount("/inbox");
+      const posts = calls("POST");
+
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      const docItem = within(menu).getByRole("menuitem", { name: /^Doc\b/ });
+      expect(docItem).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(docItem);
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Docs need Cloudflare's Workers Paid plan",
+      });
+      expect(dialog).toBeVisible();
+      expect(
+        within(dialog).getByRole("link", {
+          name: "How to turn on Workers Paid",
+        }),
+      ).toBeVisible();
+      expect(
+        within(dialog).getByRole("link", { name: "See hosted plans" }),
+      ).toBeVisible();
+      expect(
+        screen.queryByText(
+          "New doc is off on this instance. The note says why.",
+        ),
+      ).toBeNull();
+      expect(posts).toHaveLength(0);
+
+      const closeButtons = within(dialog).getAllByRole("button", {
+        name: "Close",
+      });
+      fireEvent.click(closeButtons[0] as HTMLElement);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", {
+            name: "Docs need Cloudflare's Workers Paid plan",
+          }),
+        ).toBeNull(),
+      );
     });
   });
 
@@ -264,6 +405,27 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
   });
 
   describe("Quonfig fail-closed flag gating", () => {
+    it("leaves Sidebar untouched (no [+] trigger) when library.header_v2 is OFF", async () => {
+      setupMe({
+        "library.header_v2": false,
+        "slides.enabled": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      mount("/");
+
+      await screen.findByRole("heading", { level: 1, name: "Library" });
+      expect(
+        screen.queryByRole("button", { name: "Create new artifact" }),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="sidebar"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="header"]'),
+      ).toBeNull();
+    });
+
     it("omits Slides, Design, and New folder when flags are OFF (prod default)", async () => {
       setupMe({
         "library.header_v2": true,
@@ -335,9 +497,175 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
     });
   });
 
+  describe("FolderView + New shared menu & loading folder guard", () => {
+    it("wires FolderView header + New to shared CreateArtifactMenu scoped to folderId when library.header_v2 is ON", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "slides.enabled": true,
+        "design.enabled": true,
+      });
+      const router = mount("/f/FldQ4Launch00001");
+      const posts = calls("POST");
+
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const headerBtn = (await waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>(
+          '[data-folder-actions] [data-create-artifact-trigger="header"]',
+        );
+        expect(el).not.toBeNull();
+        return el;
+      })) as HTMLButtonElement;
+      expect(headerBtn).toHaveTextContent("New");
+
+      fireEvent.click(headerBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((el) => el.getAttribute("data-create-item")),
+      ).toEqual(["doc", "slides", "design", "upload", "folder"]);
+      expect(within(menu).getByText("Creates in Q4 Launch")).toBeVisible();
+
+      // Creating a Doc from FolderView + New scopes it to the open folderId.
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /^Doc\b/ }));
+      await waitFor(() =>
+        expect(router.state.location.pathname).toMatch(/^\/a\/.+/),
+      );
+      expect(posts[0]?.path).toBe("/api/v1/artifacts");
+      expect(posts[0]?.body).toMatchObject({
+        format: "doc",
+        title: "Untitled",
+        folderId: "FldQ4Launch00001",
+      });
+    });
+
+    it("keeps Sidebar [+] hidden while /f/:folderId permissions are loading and scopes to folder once resolved", async () => {
+      let releaseFolder!: () => void;
+      const folderGate = new Promise<void>((resolve) => {
+        releaseFolder = resolve;
+      });
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "slides.enabled": true,
+      });
+      server.use(
+        http.get(`*${R.folder("FldPending000001")}`, async () => {
+          await folderGate;
+          return HttpResponse.json({
+            id: "FldPending000001",
+            name: "Pending Folder",
+            parentId: null,
+            spaceId: fixtures.me.user.id,
+            kind: "normal",
+            depth: 0,
+            ownerId: fixtures.me.user.id,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            deletedAt: null,
+            access: "owner",
+            breadcrumb: [
+              {
+                id: "FldPending000001",
+                name: "Pending Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: true,
+              move: true,
+              share: true,
+              trash: true,
+              createFolder: true,
+              createPage: true,
+            },
+          });
+        }),
+        http.get(`*${R.folderChildren("FldPending000001")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldPending000001");
+
+      // Folder is loading -> Sidebar [+] MUST stay hidden (never fall back to root creation).
+      await screen.findByLabelText("Loading folder");
+      expect(
+        screen.queryByRole("button", { name: "Create new artifact" }),
+      ).toBeNull();
+
+      // Once folder permissions resolve, Sidebar [+] appears scoped to Pending Folder.
+      releaseFolder();
+      await screen.findByRole("heading", { level: 1, name: "Pending Folder" });
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      expect(within(menu).getByText("Creates in Pending Folder")).toBeVisible();
+    });
+
+    it("keeps Sidebar [+] hidden on a read-only folder where the caller cannot create", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+      });
+      server.use(
+        http.get(`*${R.folder("FldReadOnly00001")}`, () =>
+          HttpResponse.json({
+            id: "FldReadOnly00001",
+            name: "Read Only Folder",
+            parentId: null,
+            spaceId: undefined,
+            kind: "normal",
+            depth: 0,
+            ownerId: "other-owner",
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            deletedAt: null,
+            access: "viewer",
+            breadcrumb: [
+              {
+                id: "FldReadOnly00001",
+                name: "Read Only Folder",
+                parentId: null,
+              },
+            ],
+            can: {
+              rename: false,
+              move: false,
+              share: false,
+              trash: false,
+              createFolder: false,
+              createPage: false,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren("FldReadOnly00001")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldReadOnly00001");
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Read Only Folder",
+      });
+      expect(
+        screen.queryByRole("button", { name: "Create new artifact" }),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="header"]'),
+      ).toBeNull();
+    });
+  });
+
   describe("Keyboard navigation & Escape focus return", () => {
     it("supports ArrowDown/ArrowUp wrapping, Home/End, and Escape focus return on Sidebar [+]", async () => {
       setupMe({
+        "library.header_v2": true,
         "slides.enabled": true,
         "folders.enabled": true,
       });
@@ -410,6 +738,67 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         ).toBeNull(),
       );
       expect(headerBtn).toHaveFocus();
+    });
+
+    it("restores focus directly to mobile drawer [+] trigger on Escape at 390px without unmounting it", async () => {
+      const restoreViewport = mockPhoneViewport(390);
+      try {
+        setupMe({
+          "library.header_v2": true,
+          "slides.enabled": true,
+          "folders.enabled": true,
+        });
+        mount("/inbox");
+
+        const navToggle = await screen.findByRole("button", {
+          name: "Toggle navigation",
+        });
+        fireEvent.click(navToggle);
+
+        const plusBtn = await screen.findByRole("button", {
+          name: "Create new artifact",
+        });
+        expect(plusBtn).toBeVisible();
+        fireEvent.click(plusBtn);
+
+        const menu = await screen.findByRole("menu", {
+          name: "Create artifact",
+        });
+        const items = within(menu).getAllByRole("menuitem");
+        await waitFor(() => expect(items[0]).toHaveFocus());
+        expect(plusBtn).toHaveAttribute("aria-expanded", "true");
+        // Trigger stays mounted behind the sheet so Escape can restore focus cleanly.
+        expect(plusBtn.isConnected).toBe(true);
+
+        fireEvent.keyDown(menu, { key: "Escape" });
+        await waitFor(() =>
+          expect(
+            screen.queryByRole("menu", { name: "Create artifact" }),
+          ).toBeNull(),
+        );
+        await waitFor(() => expect(plusBtn).toHaveFocus());
+        expect(navToggle).not.toHaveFocus();
+        expect(plusBtn).toHaveAttribute("aria-expanded", "false");
+
+        // Selecting an action from the sheet closes both the sheet and the mobile drawer.
+        fireEvent.click(plusBtn);
+        const menu2 = await screen.findByRole("menu", {
+          name: "Create artifact",
+        });
+        fireEvent.click(
+          within(menu2).getByRole("menuitem", { name: /New folder/ }),
+        );
+        expect(
+          await screen.findByRole("dialog", { name: "New folder" }),
+        ).toBeVisible();
+        await waitFor(() =>
+          expect(
+            screen.queryByRole("button", { name: "Create new artifact" }),
+          ).toBeNull(),
+        );
+      } finally {
+        restoreViewport();
+      }
     });
   });
 
@@ -490,7 +879,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeNull();
     });
 
-    it("hides Library + New inside a shared space where the user is a viewer", async () => {
+    it("hides BOTH Sidebar [+] and Library + New inside a shared space where the user is a viewer", async () => {
       mountHosted(
         "/?space=SpEngNpQrSt2uVwX",
         { tier: "team" },
@@ -515,9 +904,15 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       );
 
       await screen.findByText("You're a viewer");
-      // Cannot create inside a read-only space.
+      // Cannot create inside a read-only space from either Library header or Sidebar [+].
       expect(
         document.querySelector('[data-create-artifact-trigger="header"]'),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Create new artifact" }),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="sidebar"]'),
       ).toBeNull();
     });
   });

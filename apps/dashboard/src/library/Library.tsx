@@ -745,7 +745,7 @@ export function Library({ scope }: { scope: Scope }) {
                 docs={docs}
                 spaceId={uploadSpace}
                 canCreateFolder={canCreateFolder}
-                onGate={gate.show}
+                onGate={showDocsGate ? gate.show : undefined}
                 onUploadFiles={() => libraryFilePickerRef.current?.click()}
                 onNewFolder={() => setNewFolderOpen(true)}
               />

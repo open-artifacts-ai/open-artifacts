@@ -1,4 +1,9 @@
-import { type Folder, PublishResultSchema, R } from "@oa/shared";
+import {
+  type Folder,
+  LIBRARY_HEADER_V2_FLAG,
+  PublishResultSchema,
+  R,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -37,6 +42,7 @@ import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
+import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
 import { LibraryItems } from "../library/LibraryItems";
 import { SEARCH_DEBOUNCE_MS } from "../library/SearchBox";
 import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
@@ -153,6 +159,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
+  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as { view?: LibraryView };
@@ -590,7 +597,23 @@ export function FolderView({ folderId }: { folderId: string }) {
             size="sm"
           />
           {hasNewMenu &&
-            (isMobile ? (
+            (headerV2 ? (
+              <CreateArtifactMenu
+                trigger="header"
+                docs={canCreatePage ? docs : undefined}
+                canCreateArtifacts={canCreatePage}
+                spaceId={
+                  folder.spaceId && !isPersonal ? folder.spaceId : undefined
+                }
+                folderId={folder.id}
+                folderName={folder.name}
+                canCreateFolder={canCreateFolder}
+                onUploadFiles={canCreatePage ? triggerUpload : undefined}
+                onNewFolder={
+                  canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
+                }
+              />
+            ) : isMobile ? (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
@@ -1137,8 +1160,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         </Button>
       )}
 
-      {/* Mobile bottom sheet for the New menu (Gap 1) */}
-      {foldersEnabled && mobileNewOpen && hasNewMenu && (
+      {/* Mobile bottom sheet for the New menu (Gap 1; legacy path when library.header_v2 is off) */}
+      {!headerV2 && foldersEnabled && mobileNewOpen && hasNewMenu && (
         <Modal
           onClose={() => setMobileNewOpen(false)}
           title="New"

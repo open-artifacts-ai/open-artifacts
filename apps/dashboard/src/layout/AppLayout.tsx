@@ -1,4 +1,9 @@
-import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
+import {
+  AUTH,
+  LIBRARY_HEADER_V2_FLAG,
+  type Me,
+  SIGN_IN_PAGE,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -47,6 +52,7 @@ import { hasFeature } from "../api/contract";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
+import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
 import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
@@ -69,6 +75,7 @@ import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
+import { useCurrentSpace } from "../spaces/useCurrentSpace";
 import { filterIgnored } from "../upload/collect";
 import { convertHeicPhotos } from "../upload/heic";
 import { UploadDialog } from "../upload/UploadDialog";
@@ -254,18 +261,45 @@ function Layout() {
 
 function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const { setOpenMobile } = useSidebar();
-  const { space } = useSearch({ strict: false }) as { space?: string };
-  const uploadSpace = useUploadSpace(space);
+  const { space: currentSpace } = useCurrentSpace();
+  const { spaces, personalSpaceId, cap } = useHosted();
+  const uploadSpace = useUploadSpace(currentSpace?.id);
+  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const foldersEnabled = useFlag("folders.enabled");
-  const { activeFolder } = useActiveFolderPath(path);
-  const canCreate = canMeCreate(me);
-  const targetFolder =
-    foldersEnabled && activeFolder?.can?.createPage ? activeFolder : undefined;
-  const targetSpaceId = targetFolder?.spaceId ?? uploadSpace;
+  const { activeFolderId, activeFolder } = useActiveFolderPath(path);
+  const baseCanCreate = canMeCreate(me);
+  const inActiveFolder = foldersEnabled && Boolean(activeFolderId);
+  const activeSpaceWritable =
+    currentSpace === null ||
+    (currentSpace.kind === "personal"
+      ? canPublishTo({ kind: "personal", myRole: null }, cap)
+      : Boolean(
+          spaces.find((x) => x.id === currentSpace.id && canPublishTo(x, cap)),
+        ));
+  // Fail closed on /f/:folderId until folder permissions resolve so a quick
+  // selection can never fall back to root creation outside the open folder.
+  const targetFolder = inActiveFolder ? activeFolder : undefined;
+  const canCreateArtifacts =
+    baseCanCreate &&
+    (inActiveFolder
+      ? Boolean(targetFolder?.can?.createPage)
+      : activeSpaceWritable);
   const canCreateFolder =
     foldersEnabled &&
-    canCreate &&
-    (!targetFolder || Boolean(targetFolder.can?.createFolder));
+    baseCanCreate &&
+    (inActiveFolder
+      ? Boolean(targetFolder?.can?.createFolder)
+      : activeSpaceWritable);
+  const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
+  const isPersonalFolder =
+    Boolean(targetFolder?.spaceId) &&
+    (targetFolder?.spaceId === personalSpaceId ||
+      targetFolder?.spaceId === me?.user.id);
+  const targetSpaceId = targetFolder
+    ? targetFolder.spaceId && !isPersonalFolder
+      ? targetFolder.spaceId
+      : undefined
+    : uploadSpace;
 
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -275,15 +309,28 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   } | null>(null);
   const nextBatch = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileCreateTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const triggerUploadFiles = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
 
-  const openMobileCreate = useCallback(() => {
+  const openMobileCreate = useCallback(
+    (triggerEl: HTMLButtonElement | null) => {
+      mobileCreateTriggerRef.current = triggerEl;
+      setMobileCreateOpen(true);
+    },
+    [],
+  );
+
+  const handleMobileCreateActionSelect = useCallback(() => {
     setOpenMobile(false);
-    setMobileCreateOpen(true);
   }, [setOpenMobile]);
+
+  const handleMobileCreateEscapeFocus = useCallback(() => {
+    const trigger = mobileCreateTriggerRef.current;
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
 
   const handleFilesPicked = useCallback((e: ChangeEvent<HTMLInputElement>) => {
     const picked = filterIgnored([...(e.target.files ?? [])]);
@@ -322,10 +369,12 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
         me={me}
         path={path}
         canCreate={canCreate}
+        canCreateArtifacts={canCreateArtifacts}
         canCreateFolder={canCreateFolder}
         createSpaceId={targetSpaceId}
         createFolderId={targetFolder?.id}
         createFolderName={targetFolder?.name}
+        mobileCreateOpen={mobileCreateOpen}
         onUploadFiles={triggerUploadFiles}
         onNewFolder={() => setNewFolderOpen(true)}
         onOpenMobileCreate={openMobileCreate}
@@ -395,20 +444,25 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
           <CreateArtifactSheet
             open={mobileCreateOpen}
             onOpenChange={setMobileCreateOpen}
-            docs={me?.instance.docs}
+            docs={canCreateArtifacts ? me?.instance.docs : undefined}
+            canCreateArtifacts={canCreateArtifacts}
             spaceId={targetSpaceId}
             folderId={targetFolder?.id}
             folderName={targetFolder?.name}
             canCreateFolder={canCreateFolder}
-            onUploadFiles={triggerUploadFiles}
-            onNewFolder={() => setNewFolderOpen(true)}
+            onUploadFiles={canCreateArtifacts ? triggerUploadFiles : undefined}
+            onNewFolder={
+              canCreateFolder ? () => setNewFolderOpen(true) : undefined
+            }
+            onActionSelect={handleMobileCreateActionSelect}
+            onEscapeReturnFocus={handleMobileCreateEscapeFocus}
           />
           {uploadBatch && (
             <UploadDialog
               key={uploadBatch.n}
               files={uploadBatch.files}
               onClose={() => setUploadBatch(null)}
-              spaceId={targetSpaceId}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
               folderId={targetFolder?.id}
               folderName={targetFolder?.name}
             />
@@ -417,7 +471,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
             <FolderNameDialog
               mode="create"
               parentId={targetFolder?.id}
-              spaceId={targetSpaceId}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
               onClose={() => setNewFolderOpen(false)}
             />
           )}
@@ -655,10 +709,12 @@ function Sidebar({
   me,
   path,
   canCreate,
+  canCreateArtifacts,
   canCreateFolder,
   createSpaceId,
   createFolderId,
   createFolderName,
+  mobileCreateOpen,
   onUploadFiles,
   onNewFolder,
   onOpenMobileCreate,
@@ -666,13 +722,15 @@ function Sidebar({
   me: Me | null;
   path: string;
   canCreate: boolean;
+  canCreateArtifacts: boolean;
   canCreateFolder: boolean;
   createSpaceId?: string;
   createFolderId?: string;
   createFolderName?: string;
+  mobileCreateOpen: boolean;
   onUploadFiles: () => void;
   onNewFolder: () => void;
-  onOpenMobileCreate: () => void;
+  onOpenMobileCreate: (triggerEl: HTMLButtonElement | null) => void;
 }) {
   const role = me?.user.role;
   const guest = role === "guest";
@@ -738,14 +796,22 @@ function Sidebar({
                         canCreate ? (
                           <CreateArtifactMenu
                             trigger="sidebar"
-                            docs={me?.instance.docs}
+                            docs={
+                              canCreateArtifacts ? me?.instance.docs : undefined
+                            }
+                            canCreateArtifacts={canCreateArtifacts}
                             spaceId={createSpaceId}
                             folderId={createFolderId}
                             folderName={createFolderName}
                             canCreateFolder={canCreateFolder}
-                            onUploadFiles={onUploadFiles}
-                            onNewFolder={onNewFolder}
+                            onUploadFiles={
+                              canCreateArtifacts ? onUploadFiles : undefined
+                            }
+                            onNewFolder={
+                              canCreateFolder ? onNewFolder : undefined
+                            }
                             onMobileSidebarOpen={onOpenMobileCreate}
+                            mobileSidebarExpanded={mobileCreateOpen}
                           />
                         ) : undefined
                       }

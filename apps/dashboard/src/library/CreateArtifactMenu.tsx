@@ -9,6 +9,7 @@ import {
   type SlidesManifest,
 } from "@oa/shared";
 import {
+  Button,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -28,11 +29,25 @@ import {
   useRef,
   useState,
 } from "react";
+import { z } from "zod";
 import { api } from "../api/client";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
+import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
+import { DOCS_GATE_TITLE, DocsGateBody } from "./NewDoc";
 import "./createArtifactMenu.css";
+
+/** Native Design creation endpoint matching PR #4221 (`DESIGN_CREATE_PATH`). */
+const DESIGN_CREATE_PATH = "/api/v1/design";
+
+/** Native Design creation response matching PR #4221 (`DesignCommitSchema`). */
+const DesignCreateResultSchema = z.object({
+  format: z.literal("design"),
+  id: z.string(),
+  version: z.number().int().positive(),
+  url: z.string(),
+});
 
 const STARTER_SLIDES_MANIFEST: SlidesManifest = {
   schemaVersion: 1,
@@ -70,30 +85,6 @@ const STARTER_SLIDES_HTML = `<!doctype html>
       <p>Add slides or ask an agent to build your deck.</p>
     </section>
   </main>
-</body>
-</html>`;
-
-const STARTER_DESIGN_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Untitled design</title>
-<style>
-  :root { color-scheme: light dark; --bg: #f6f7f9; --fg: #15181c; --muted: #5f6670; --card: #ffffff; --border: #e0e3e8; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #131518; --fg: #e9ebee; --muted: #9097a1; --card: #1c1f23; --border: #2c3037; } }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 24px; }
-  section { max-width: 520px; width: 100%; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 28px; text-align: center; }
-  h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-  p { margin: 0; font-size: 14px; color: var(--muted); }
-</style>
-</head>
-<body>
-  <section>
-    <h1>Untitled design</h1>
-    <p>Ask an agent to iterate on this visual mockup or edit it directly.</p>
-  </section>
 </body>
 </html>`;
 
@@ -237,6 +228,8 @@ type MenuItemDef = {
 export interface CreateArtifactMenuSharedProps {
   /** Instance docs availability from `/me` (`"on"`, `"needs_paid"`, or undefined when off). */
   docs?: "on" | "needs_paid";
+  /** Whether the user is allowed to create new artifacts (Doc, Slides, Design) here. Defaults to `true`. */
+  canCreateArtifacts?: boolean;
   /** Target space when publishing new artifacts. */
   spaceId?: string;
   /** Target folder when creating inside an open folder. */
@@ -245,7 +238,7 @@ export interface CreateArtifactMenuSharedProps {
   folderName?: string;
   /** Whether the user is allowed to create folders (combined with `folders.enabled` flag). */
   canCreateFolder?: boolean;
-  /** Called when `docs === "needs_paid"` and the user picks Doc. */
+  /** Called when `docs === "needs_paid"` and an inline DocsGate note is mounted on the page. */
   onGate?: () => void;
   /** Called when the user picks Upload files. */
   onUploadFiles?: () => void;
@@ -259,15 +252,18 @@ export interface CreateArtifactMenuProps extends CreateArtifactMenuSharedProps {
   /** Entry point variant: inline sidebar `[+]` or Library Header v2 `+ New ▾`. */
   trigger: "sidebar" | "header";
   /**
-   * Mobile sidebar drawer override: closes the drawer and opens a layout-level
-   * bottom sheet so closing the drawer doesn't unmount the sheet.
+   * Mobile sidebar drawer override: opens the layout-level bottom sheet while
+   * keeping the trigger mounted until an item is chosen so Escape can restore
+   * focus directly to the sidebar `[+]` button.
    */
-  onMobileSidebarOpen?: () => void;
+  onMobileSidebarOpen?: (triggerEl: HTMLButtonElement | null) => void;
+  /** Whether the layout-hosted mobile sheet opened from this sidebar trigger is currently open. */
+  mobileSidebarExpanded?: boolean;
 }
 
 function useCreateArtifactItems(
   props: CreateArtifactMenuSharedProps,
-  onClose: () => void,
+  onSelectClose: () => void,
 ) {
   const slidesEnabled = useFlag("slides.enabled");
   const foldersEnabled = useFlag("folders.enabled");
@@ -275,14 +271,20 @@ function useCreateArtifactItems(
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const [docsGateOpen, setDocsGateOpen] = useState(false);
+  const canCreateArtifacts = props.canCreateArtifacts !== false;
 
   const createDoc = useCallback(async () => {
     if (props.docs === "needs_paid") {
-      props.onGate?.();
-      toast({
-        title: "New doc is off on this instance. The note says why.",
-        tone: "warning",
-      });
+      if (props.onGate) {
+        props.onGate();
+        toast({
+          title: "New doc is off on this instance. The note says why.",
+          tone: "warning",
+        });
+      } else {
+        setDocsGateOpen(true);
+      }
       return;
     }
     if (busy) return;
@@ -372,15 +374,14 @@ function useCreateArtifactItems(
     try {
       const made = await api.send(
         "POST",
-        R.artifacts,
+        DESIGN_CREATE_PATH,
         {
-          format: "html",
+          requestId: crypto.randomUUID(),
           title: "Untitled design",
-          content: STARTER_DESIGN_HTML,
+          template: "blank",
           ...(props.spaceId ? { spaceId: props.spaceId } : {}),
-          ...(props.folderId ? { folderId: props.folderId } : {}),
         },
-        PublishResultSchema,
+        DesignCreateResultSchema,
       );
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       if (props.folderId) void qc.invalidateQueries({ queryKey: ["folders"] });
@@ -401,6 +402,7 @@ function useCreateArtifactItems(
   }, [busy, navigate, props, qc]);
 
   const primaryItems = useMemo<MenuItemDef[]>(() => {
+    if (!canCreateArtifacts) return [];
     const list: MenuItemDef[] = [];
     if (props.docs) {
       list.push({
@@ -412,7 +414,7 @@ function useCreateArtifactItems(
         hint: "Write a document or spec",
         ariaDisabled: props.docs === "needs_paid" ? true : undefined,
         onSelect: () => {
-          onClose();
+          onSelectClose();
           void createDoc();
         },
       });
@@ -426,7 +428,7 @@ function useCreateArtifactItems(
         name: "Slides",
         hint: "Build a slide deck",
         onSelect: () => {
-          onClose();
+          onSelectClose();
           void createSlides();
         },
       });
@@ -440,25 +442,26 @@ function useCreateArtifactItems(
         name: "Design",
         hint: "Mockup or visual canvas",
         onSelect: () => {
-          onClose();
+          onSelectClose();
           void createDesign();
         },
       });
     }
     return list;
   }, [
+    canCreateArtifacts,
     createDesign,
     createDoc,
     createSlides,
     designEnabled,
-    onClose,
+    onSelectClose,
     props.docs,
     slidesEnabled,
   ]);
 
   const secondaryItems = useMemo<MenuItemDef[]>(() => {
     const list: MenuItemDef[] = [];
-    if (props.onUploadFiles) {
+    if (canCreateArtifacts && props.onUploadFiles) {
       list.push({
         id: "upload",
         group: "secondary",
@@ -467,7 +470,7 @@ function useCreateArtifactItems(
         name: "Upload files",
         hint: "HTML, PDF, Markdown, images",
         onSelect: () => {
-          onClose();
+          onSelectClose();
           props.onUploadFiles?.();
         },
       });
@@ -485,15 +488,16 @@ function useCreateArtifactItems(
         name: "New folder",
         hint: "Organize artifacts",
         onSelect: () => {
-          onClose();
+          onSelectClose();
           props.onNewFolder?.();
         },
       });
     }
     return list;
   }, [
+    canCreateArtifacts,
     foldersEnabled,
-    onClose,
+    onSelectClose,
     props.canCreateFolder,
     props.onNewFolder,
     props.onUploadFiles,
@@ -505,7 +509,14 @@ function useCreateArtifactItems(
     return `New ${names.join(", ")}...`;
   }, [primaryItems]);
 
-  return { primaryItems, secondaryItems, busy, tooltipTitle };
+  return {
+    primaryItems,
+    secondaryItems,
+    busy,
+    tooltipTitle,
+    docsGateOpen,
+    setDocsGateOpen,
+  };
 }
 
 function CreateArtifactMenuList({
@@ -637,25 +648,64 @@ function CreateArtifactMenuList({
   );
 }
 
+function DocsGateModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <Modal
+      onClose={onClose}
+      title={DOCS_GATE_TITLE}
+      sheetOnPhone
+      footer={
+        <Button type="button" variant="outline" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <DocsGateBody />
+    </Modal>
+  );
+}
+
 /**
  * Standalone mobile bottom sheet for Create Artifact (used when tapping
- * Sidebar `Library [+]` inside the mobile drawer so closing the drawer
- * transitions directly to the bottom sheet).
+ * Sidebar `Library [+]` inside the mobile drawer so the sheet can outlive
+ * closing the drawer when an item is selected while keeping the trigger
+ * mounted for clean Escape focus restoration).
  */
 export function CreateArtifactSheet({
   open,
   onOpenChange,
+  onActionSelect,
+  onEscapeReturnFocus,
   ...sharedProps
 }: CreateArtifactMenuSharedProps & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Called only when the user actually selects an item (used to dismiss the mobile drawer). */
+  onActionSelect?: () => void;
+  /** Called when closing via Escape / dismissal so focus restores to the sidebar `[+]` trigger. */
+  onEscapeReturnFocus?: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-  const { primaryItems, secondaryItems, busy } = useCreateArtifactItems(
-    sharedProps,
-    close,
-  );
+  const returnFocusOnCloseRef = useRef(false);
+  const selectClose = useCallback(() => {
+    returnFocusOnCloseRef.current = false;
+    onOpenChange(false);
+    onActionSelect?.();
+  }, [onActionSelect, onOpenChange]);
+  const escapeClose = useCallback(() => {
+    returnFocusOnCloseRef.current = true;
+    onOpenChange(false);
+    onEscapeReturnFocus?.();
+  }, [onEscapeReturnFocus, onOpenChange]);
+  const { primaryItems, secondaryItems, busy, docsGateOpen, setDocsGateOpen } =
+    useCreateArtifactItems(sharedProps, selectClose);
 
   const focusFirst = useCallback(() => {
     const first = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -669,37 +719,60 @@ export function CreateArtifactSheet({
     focusFirst();
   }, [open, focusFirst]);
 
-  if (primaryItems.length === 0 && secondaryItems.length === 0) return null;
+  if (primaryItems.length === 0 && secondaryItems.length === 0 && !docsGateOpen)
+    return null;
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        showCloseButton={false}
-        className="oa-create-sheet-host border-0 bg-transparent p-0 shadow-none"
-        onOpenAutoFocus={(e) => {
-          e.preventDefault();
-          focusFirst();
-        }}
-      >
-        <div className="oa-create-sheet">
-          <CreateArtifactMenuList
-            primaryItems={primaryItems}
-            secondaryItems={secondaryItems}
-            folderName={sharedProps.folderName}
-            mobile
-            busy={busy}
-            onEscape={close}
-            menuRef={menuRef}
-          />
-        </div>
-      </SheetContent>
-    </Sheet>
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          side="bottom"
+          showCloseButton={false}
+          className="oa-create-sheet-host z-[60] border-0 bg-transparent p-0 shadow-none"
+          onEscapeKeyDown={(e) => {
+            e.preventDefault();
+            escapeClose();
+          }}
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            focusFirst();
+          }}
+          onCloseAutoFocus={(e) => {
+            if (returnFocusOnCloseRef.current) {
+              e.preventDefault();
+              returnFocusOnCloseRef.current = false;
+              onEscapeReturnFocus?.();
+            }
+          }}
+        >
+          <div className="oa-create-sheet">
+            <CreateArtifactMenuList
+              primaryItems={primaryItems}
+              secondaryItems={secondaryItems}
+              folderName={sharedProps.folderName}
+              mobile
+              busy={busy}
+              onEscape={escapeClose}
+              menuRef={menuRef}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
+      <DocsGateModal
+        open={docsGateOpen}
+        onClose={() => setDocsGateOpen(false)}
+      />
+    </>
   );
 }
 
 export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
-  const { trigger, onMobileSidebarOpen, ...sharedProps } = props;
+  const {
+    trigger,
+    onMobileSidebarOpen,
+    mobileSidebarExpanded = false,
+    ...sharedProps
+  } = props;
   const isMobileSidebar = useIsPhoneViewport(767);
   const isPhone = useIsPhoneViewport(520);
   const useSheet = trigger === "header" ? isPhone : isMobileSidebar;
@@ -719,8 +792,14 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
     triggerRef.current?.focus();
   }, []);
 
-  const { primaryItems, secondaryItems, busy, tooltipTitle } =
-    useCreateArtifactItems(sharedProps, closeMenu);
+  const {
+    primaryItems,
+    secondaryItems,
+    busy,
+    tooltipTitle,
+    docsGateOpen,
+    setDocsGateOpen,
+  } = useCreateArtifactItems(sharedProps, closeMenu);
 
   const focusFirst = useCallback(() => {
     const first = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -734,21 +813,22 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
     focusFirst();
   }, [open, focusFirst]);
 
-  if (primaryItems.length === 0 && secondaryItems.length === 0) return null;
+  if (primaryItems.length === 0 && secondaryItems.length === 0 && !docsGateOpen)
+    return null;
 
   const handleTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       if (trigger === "sidebar" && isMobileSidebar && onMobileSidebarOpen) {
-        onMobileSidebarOpen();
+        onMobileSidebarOpen(triggerRef.current);
       } else {
         setOpen(true);
       }
     }
   };
 
-  // Mobile sidebar drawer: tapping Library [+] closes the drawer and opens
-  // the layout-hosted bottom sheet directly.
+  // Mobile sidebar drawer: tapping Library [+] opens the layout-hosted bottom
+  // sheet directly while keeping this button mounted so Escape restores focus.
   if (trigger === "sidebar" && isMobileSidebar && onMobileSidebarOpen) {
     return (
       <button
@@ -759,11 +839,11 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
         data-create-artifact-trigger="sidebar"
         aria-label="Create new artifact"
         aria-haspopup="menu"
-        aria-expanded={false}
+        aria-expanded={mobileSidebarExpanded}
         title={tooltipTitle}
         onClick={(e) => {
           e.stopPropagation();
-          onMobileSidebarOpen();
+          onMobileSidebarOpen(triggerRef.current);
         }}
         onKeyDown={handleTriggerKeyDown}
       >
@@ -809,12 +889,60 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
 
   if (useSheet) {
     return (
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetTrigger asChild>{triggerButton}</SheetTrigger>
-        <SheetContent
-          side="bottom"
-          showCloseButton={false}
-          className="oa-create-sheet-host border-0 bg-transparent p-0 shadow-none"
+      <>
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetTrigger asChild>{triggerButton}</SheetTrigger>
+          <SheetContent
+            side="bottom"
+            showCloseButton={false}
+            className="oa-create-sheet-host border-0 bg-transparent p-0 shadow-none"
+            onEscapeKeyDown={() => {
+              returnFocusOnCloseRef.current = true;
+            }}
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              focusFirst();
+            }}
+            onCloseAutoFocus={(e) => {
+              if (returnFocusOnCloseRef.current) {
+                e.preventDefault();
+                returnFocusOnCloseRef.current = false;
+                triggerRef.current?.focus();
+              }
+            }}
+          >
+            <div className="oa-create-sheet">
+              <CreateArtifactMenuList
+                primaryItems={primaryItems}
+                secondaryItems={secondaryItems}
+                folderName={sharedProps.folderName}
+                mobile
+                busy={busy}
+                onEscape={closeAndReturnFocus}
+                menuRef={menuRef}
+              />
+            </div>
+          </SheetContent>
+        </Sheet>
+        <DocsGateModal
+          open={docsGateOpen}
+          onClose={() => setDocsGateOpen(false)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
+        <PopoverContent
+          side={trigger === "sidebar" ? "right" : "bottom"}
+          align={trigger === "sidebar" ? "start" : "end"}
+          sideOffset={6}
+          alignOffset={trigger === "sidebar" ? -4 : 0}
+          collisionPadding={12}
+          className="oa-create-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
           onEscapeKeyDown={() => {
             returnFocusOnCloseRef.current = true;
           }}
@@ -830,58 +958,22 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
             }
           }}
         >
-          <div className="oa-create-sheet">
+          <div className="oa-create-menu">
             <CreateArtifactMenuList
               primaryItems={primaryItems}
               secondaryItems={secondaryItems}
               folderName={sharedProps.folderName}
-              mobile
               busy={busy}
               onEscape={closeAndReturnFocus}
               menuRef={menuRef}
             />
           </div>
-        </SheetContent>
-      </Sheet>
-    );
-  }
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
-      <PopoverContent
-        side={trigger === "sidebar" ? "right" : "bottom"}
-        align={trigger === "sidebar" ? "start" : "end"}
-        sideOffset={6}
-        alignOffset={trigger === "sidebar" ? -4 : 0}
-        collisionPadding={12}
-        className="oa-create-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
-        onEscapeKeyDown={() => {
-          returnFocusOnCloseRef.current = true;
-        }}
-        onOpenAutoFocus={(e) => {
-          e.preventDefault();
-          focusFirst();
-        }}
-        onCloseAutoFocus={(e) => {
-          if (returnFocusOnCloseRef.current) {
-            e.preventDefault();
-            returnFocusOnCloseRef.current = false;
-            triggerRef.current?.focus();
-          }
-        }}
-      >
-        <div className="oa-create-menu">
-          <CreateArtifactMenuList
-            primaryItems={primaryItems}
-            secondaryItems={secondaryItems}
-            folderName={sharedProps.folderName}
-            busy={busy}
-            onEscape={closeAndReturnFocus}
-            menuRef={menuRef}
-          />
-        </div>
-      </PopoverContent>
-    </Popover>
+        </PopoverContent>
+      </Popover>
+      <DocsGateModal
+        open={docsGateOpen}
+        onClose={() => setDocsGateOpen(false)}
+      />
+    </>
   );
 }
