@@ -1,5 +1,10 @@
 import { displayKind, type StatusFields, statusSaysText } from "@oa/bus-ipc";
-import { type AgentKind, BUS_CMD, BUS_ROUTES } from "@oa/bus-protocol";
+import {
+  type AgentKind,
+  BUS_CMD,
+  BUS_ROUTES,
+  verifiedInstallHint,
+} from "@oa/bus-protocol";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -544,13 +549,21 @@ export function copy(
       p("muted", `Check this machine anytime with ${bus} status.`),
 
     // 3, 4, 6
-    denied: () => [
+    denied: (retryOrigin?: string) => [
       fail("This machine was not approved."),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
-    expired: (code: string) => [
+    expired: (code: string, retryOrigin?: string) => [
       fail(`Code ${code} expired after 10 minutes.`),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
     unreachable: (
       host: string,

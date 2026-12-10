@@ -34,9 +34,17 @@ export function habitsOff(
   const file = installFile(busHome);
   let text: string;
   let fd: number;
+  let lsBefore: ReturnType<typeof lstatSync>;
   try {
-    if (isWin && lstatSync(file).isSymbolicLink()) return false;
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    lsBefore = lstatSync(file);
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+      return false;
+    fd = openSync(
+      file,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
   } catch {
     return false;
   }
@@ -45,8 +53,19 @@ export function habitsOff(
     const uid = process.getuid?.();
     if (
       !st.isFile() ||
+      st.ino === 0 ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino ||
       (!isWin && uid !== undefined && st.uid !== uid) ||
       (!isWin && (st.mode & 0o022) !== 0)
+    )
+      return false;
+    const lsAfter = lstatSync(file);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
     )
       return false;
     text = readFileSync(fd, "utf8");

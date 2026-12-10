@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -7,11 +8,140 @@ import {
   readFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
+import { dirname, join } from "node:path";
 
 export type OwnFile =
   | { state: "ok"; text: string; note?: string }
   | { state: "none" }
   | { state: "unsafe"; why: string };
+
+export type WinAclResult = { ok: true } | { ok: false; why: string };
+export type WinAclChecker = (targetPath: string) => WinAclResult;
+
+/** Broad Windows principals that must never hold write/modify/full-control on access-control files. */
+const UNTRUSTED_WIN_TRUSTEES = new Set([
+  "everyone",
+  "s-1-1-0",
+  "builtin\\users",
+  "s-1-5-32-545",
+  "nt authority\\authenticated users",
+  "authenticated users",
+  "s-1-5-11",
+]);
+
+/** Inheritance-only flags in `icacls.exe` output (not access rights). */
+const ICACLS_INHERIT_FLAGS = new Set(["I", "OI", "CI", "IO", "NP"]);
+
+/** `icacls.exe` access rights that allow modifying, replacing, or altering ACLs/ownership. */
+const WIN_WRITE_RIGHTS = new Set([
+  "F",
+  "M",
+  "W",
+  "D",
+  "WD",
+  "AD",
+  "WEA",
+  "WA",
+  "DC",
+  "DE",
+  "WDAC",
+  "WO",
+  "GW",
+  "GA",
+]);
+
+/**
+ * Parses `icacls.exe <targetPath>` output and fails closed if any ACE grants
+ * Write/Modify/FullControl (or delete/ACL/owner modification) to Everyone
+ * (S-1-1-0), BUILTIN\Users (S-1-5-32-545), or Authenticated Users (S-1-5-11),
+ * or if no valid ACE lines can be parsed.
+ */
+export function parseIcaclsOutput(
+  output: string,
+  targetPath: string,
+): WinAclResult {
+  let parsedAces = 0;
+  const targetLower = targetPath.toLowerCase();
+  for (const rawLine of output.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    // The first ACE line starts with the target path followed by whitespace.
+    if (
+      targetLower.length > 0 &&
+      line.toLowerCase().startsWith(targetLower) &&
+      line.length > targetLower.length &&
+      /\s/.test(line[targetLower.length] as string)
+    ) {
+      line = line.slice(targetLower.length).trim();
+    }
+    // Match `<trustee>:(perm1)(perm2)...` (skips the trailing summary line).
+    const m = /^(.+?):((?:\([^)]+\))+)$/.exec(line);
+    if (!m) continue;
+    parsedAces++;
+    const rawTrustee = (m[1] as string).trim();
+    const normalizedTrustee = rawTrustee.replace(/^\*/, "").toLowerCase();
+    if (!UNTRUSTED_WIN_TRUSTEES.has(normalizedTrustee)) continue;
+
+    const groups = [...(m[2] as string).matchAll(/\(([^)]+)\)/g)].map((g) =>
+      (g[1] as string).trim(),
+    );
+    // An explicit DENY ACE does not grant write access.
+    if (groups.some((g) => g.toUpperCase() === "DENY")) continue;
+
+    for (const group of groups) {
+      for (const token of group.split(",")) {
+        const right = token.trim().toUpperCase();
+        if (!right || ICACLS_INHERIT_FLAGS.has(right)) continue;
+        if (WIN_WRITE_RIGHTS.has(right)) {
+          return { ok: false, why: `is writable by ${rawTrustee}` };
+        }
+      }
+    }
+  }
+  if (parsedAces === 0) return { ok: false, why: "cannot verify Windows ACL" };
+  return { ok: true };
+}
+
+function defaultRunIcacls(targetPath: string): string {
+  const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  const icacls = sysRoot
+    ? join(sysRoot, "System32", "icacls.exe")
+    : "icacls.exe";
+  return execFileSync(icacls, [targetPath], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 5_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/** Builds a fail-closed Windows ACL verifier backed by `icacls.exe` (injectable for tests). */
+export function createWinAclChecker(
+  runIcacls: (targetPath: string) => string = defaultRunIcacls,
+): WinAclChecker {
+  return (targetPath: string): WinAclResult => {
+    let output: string;
+    try {
+      output = runIcacls(targetPath);
+    } catch {
+      return { ok: false, why: "cannot verify Windows ACL" };
+    }
+    return parseIcaclsOutput(output, targetPath);
+  };
+}
+
+const defaultWinAclChecker: WinAclChecker = createWinAclChecker();
+
+export type OwnFileOpts = {
+  allowGroupWrite?: boolean;
+  group?: GroupCheck;
+  /** A larger file is refused unread. */
+  maxBytes?: number;
+  /** Override `process.platform` (for deterministic win32 tests). */
+  platform?: string;
+  /** Override Windows ACL verification (for deterministic win32 tests). */
+  checkWinAcl?: WinAclChecker;
+};
 
 /**
  * Whether `gid` is the user's private group: its /etc/group entry is named
@@ -77,24 +207,19 @@ export const ownGroup = (): GroupCheck => ({
 export function readOwnFile(
   file: string,
   uid: number | undefined = process.getuid?.(),
-  opts: {
-    allowGroupWrite?: boolean;
-    group?: GroupCheck;
-    /** A larger file is refused unread. */
-    maxBytes?: number;
-    /** Override `process.platform` (for deterministic win32 tests). */
-    platform?: string;
-  } = {},
+  opts: OwnFileOpts = {},
 ): OwnFile {
   const isWin = (opts.platform ?? process.platform).startsWith("win32");
+  let lsBefore: ReturnType<typeof lstatSync>;
   let fd: number;
   try {
-    if (isWin) {
-      const ls = lstatSync(file);
-      if (ls.isSymbolicLink()) return { state: "unsafe", why: "is a symlink" };
-      if (!ls.isFile())
-        return { state: "unsafe", why: "is not a regular file" };
-    }
+    lsBefore = lstatSync(file);
+    if (lsBefore.isSymbolicLink())
+      return { state: "unsafe", why: "is a symlink" };
+    if (!lsBefore.isFile())
+      return { state: "unsafe", why: "is not a regular file" };
+    if (lsBefore.ino === 0)
+      return { state: "unsafe", why: "cannot verify file identity" };
     fd = openSync(
       file,
       constants.O_RDONLY |
@@ -112,11 +237,29 @@ export function readOwnFile(
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return { state: "unsafe", why: "is not a regular file" };
+    if (st.ino === 0 || st.dev !== lsBefore.dev || st.ino !== lsBefore.ino)
+      return { state: "unsafe", why: "changed while it was being read" };
+    const lsAfter = lstatSync(file);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return { state: "unsafe", why: "changed while it was being read" };
     if (!isWin && uid !== undefined && st.uid !== uid)
       return { state: "unsafe", why: "belongs to another user" };
     if (opts.maxBytes !== undefined && st.size > opts.maxBytes)
       return { state: "unsafe", why: "is too large" };
-    if (isWin) return { state: "ok", text: readFileSync(fd, "utf8") };
+    if (isWin) {
+      const checkAcl = opts.checkWinAcl ?? defaultWinAclChecker;
+      const fileAcl = checkAcl(file);
+      if (!fileAcl.ok) return { state: "unsafe", why: fileAcl.why };
+      const dirAcl = checkAcl(dirname(file));
+      if (!dirAcl.ok)
+        return { state: "unsafe", why: `parent folder ${dirAcl.why}` };
+      return { state: "ok", text: readFileSync(fd, "utf8") };
+    }
     if (opts.allowGroupWrite) {
       if (st.mode & 0o002)
         return { state: "unsafe", why: "is writable by everyone" };

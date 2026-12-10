@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
-  statSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -205,18 +209,69 @@ export function savedToken(h = home()): string | undefined {
 
 export function readConfig(h: string = home()): Config {
   const file = join(h, "machine.json");
+  const isWin = process.platform === "win32";
   let text: string;
+  let fd: number | undefined;
   try {
-    if (process.platform !== "win32" && statSync(file).mode & 0o077) {
+    const lsBefore = lstatSync(file);
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} must be a regular file, not a link`,
+      );
+    }
+    if (!isWin && lsBefore.mode & 0o077) {
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
       );
     }
-    text = readFileSync(file, "utf8");
+    fd = openSync(
+      file,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+    const st = fstatSync(fd);
+    if (
+      !st.isFile() ||
+      st.ino === 0 ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino
+    ) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read`,
+      );
+    }
+    if (!isWin && st.mode & 0o077) {
+      throw new StartError(
+        "CREDENTIALS_OPEN",
+        `${file} is readable by other users: run \`chmod 600 ${file}\``,
+      );
+    }
+    const lsAfter = lstatSync(file);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    ) {
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read`,
+      );
+    }
+    text = readFileSync(fd, "utf8");
   } catch (e) {
+    if (e instanceof StartError) throw e;
     const code = (e as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw notLoggedIn();
+    if (code === "ELOOP")
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} must be a regular file, not a link`,
+      );
     // Owned by another user (a `sudo oa-bus`): no restart fixes it.
     if (code === "EACCES" || code === "EPERM")
       throw new StartError(
@@ -224,6 +279,8 @@ export function readConfig(h: string = home()): Config {
         `cannot read ${file} (${code}): it must belong to you`,
       );
     throw e;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
   let raw: unknown;
   try {

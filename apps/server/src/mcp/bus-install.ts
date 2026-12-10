@@ -39,8 +39,14 @@ export const busInstallBlock = (
 
 /**
  * Windows PowerShell 5.1+ equivalent of `busInstallBlock` (#4260):
+ * - Wraps the entire sequence in one `& { ... }` script block so pasting
+ *   interactively or piping to `powershell -File -` aborts the whole block on
+ *   any failure and never continues to run the installer.
+ * - Uses `npm.cmd` (not bare `npm`) so Windows PowerShell 5.1's default
+ *   Restricted execution policy never blocks on `npm.ps1`.
  * - Uses `New-Item` + `Join-Path` (no `mktemp`, two-argument `Join-Path` only).
- * - Checks `$LASTEXITCODE` after every native command (no `&&`, unsupported in PS 5.1).
+ * - Checks `$LASTEXITCODE` after every native command (no `&&`, unsupported in
+ *   PS 5.1), and propagates a non-zero exit code from the final `node` CLI call.
  * - Pipes a single-quoted JS string to `node` stdin (avoids PS 5.1's `node -e '...'` quote-stripping bug).
  * - Quotes `@open-artifacts/bus@...` so PS 5.1 does not parse `@` as splatting.
  */
@@ -53,16 +59,19 @@ export const busInstallPowerShellBlock = (
   const check = `'${lockfileCheckScript(pin)}' | node`;
   return [
     "```powershell",
-    '$ErrorActionPreference = "Stop"',
-    '$tmp = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) ("oa-bus-" + [System.Guid]::NewGuid().ToString("N")))).FullName',
-    "Set-Location $tmp",
-    `npm install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${pin.version}"`,
-    'if ($LASTEXITCODE -ne 0) { throw "npm install failed" }',
-    check,
-    'if ($LASTEXITCODE -ne 0) { throw "bus pin check failed" }',
-    "npm audit signatures",
-    'if ($LASTEXITCODE -ne 0) { throw "npm audit signatures failed" }',
-    `node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") ${command}`,
+    "& {",
+    '  $ErrorActionPreference = "Stop"',
+    '  $tmp = (New-Item -ItemType Directory -Path (Join-Path ([System.IO.Path]::GetTempPath()) ("oa-bus-" + [System.Guid]::NewGuid().ToString("N")))).FullName',
+    "  Set-Location $tmp",
+    `  npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${pin.version}"`,
+    '  if ($LASTEXITCODE -ne 0) { throw "npm install failed" }',
+    `  ${check}`,
+    '  if ($LASTEXITCODE -ne 0) { throw "bus pin check failed" }',
+    "  npm.cmd audit signatures",
+    '  if ($LASTEXITCODE -ne 0) { throw "npm audit signatures failed" }',
+    `  node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") ${command}`,
+    "  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "}",
     "```",
   ].join("\n");
 };

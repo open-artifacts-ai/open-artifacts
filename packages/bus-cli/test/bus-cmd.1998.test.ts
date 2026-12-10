@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { describe, expect, it } from "vitest";
-import { busCmd, useBusCmd } from "../src/bus-cmd.ts";
+import { busCmd, installedForm, useBusCmd } from "../src/bus-cmd.ts";
 import { main } from "../src/main.ts";
 import { installShim } from "../src/steps/path-shim.ts";
 import { fakeCtx } from "./fake.ts";
@@ -65,6 +65,17 @@ describe("busCmd (#1998)", () => {
     const w = world();
     install(w);
     expect(busCmd({ ...w, platform: "win32 x64" })).toBe(BUS_CMD);
+  });
+
+  it("installedForm finds node.exe on Windows", () => {
+    const w = world();
+    mkdirSync(join(w.busHome, "bin", "dist"), { recursive: true });
+    writeFileSync(join(w.busHome, "bin", "node.exe"), "bin");
+    writeFileSync(join(w.busHome, "bin", "dist", "index.js"), "cli");
+    expect(installedForm(w.busHome, "win32 x64")).toBe(
+      `${join(w.busHome, "bin", "node.exe")} ${join(w.busHome, "bin", "dist", "index.js")}`,
+    );
+    expect(busCmd({ ...w, platform: "win32 x64" })).toContain("node.exe");
   });
 
   it("is npx when the oa-bus is a symlink out of the bus home", () => {

@@ -1,5 +1,7 @@
 import { execFile, spawn } from "node:child_process";
+import { join } from "node:path";
 import { systemTool } from "@oa/bus-ipc";
+import { findOnPath } from "./which.ts";
 
 export type Deps = {
   fetch: typeof fetch;
@@ -70,6 +72,66 @@ const SYSTEM_TOOLS = new Set(["launchctl", "systemctl"]);
 export const resolveCmd = (cmd: string): string =>
   SYSTEM_TOOLS.has(cmd) ? systemTool(cmd) : cmd;
 
+/** Characters that can inject commands or expand variables in `cmd.exe` / `.cmd` shims. */
+const UNSAFE_WIN_BATCH_CHARS = /[\0\r\n"%!&|<>^]/;
+
+const isWinBatchFile = (file: string): boolean => /\.(?:cmd|bat)$/i.test(file);
+
+const quoteWinBatchArg = (arg: string): string =>
+  `"${arg.replace(/(\\+)$/, "$1$1")}"`;
+
+function winComSpec(env: Record<string, string | undefined>): string {
+  const raw = env.ComSpec ?? env.COMSPEC;
+  if (
+    raw &&
+    /^[A-Za-z]:[\\/].+\.exe$/i.test(raw) &&
+    !UNSAFE_WIN_BATCH_CHARS.test(raw)
+  ) {
+    return raw;
+  }
+  const sysRoot = env.SystemRoot ?? env.WINDIR;
+  return sysRoot ? join(sysRoot, "System32", "cmd.exe") : "cmd.exe";
+}
+
+export type ExecInvocation = {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+};
+
+/**
+ * Resolves `cmd` and `args` into a safe `execFile` invocation.
+ * On Windows, resolves `cmd` via `findOnPath` (PATHEXT-aware) and invokes
+ * `.cmd`/`.bat` shims via `ComSpec /d /s /c` with strict argument validation so
+ * npm-installed shims (like `opencode.cmd`) work safely without shell injection.
+ */
+export function resolveExecInvocation(
+  cmd: string,
+  args: string[],
+  env: Record<string, string | undefined> = process.env,
+  platform: string = process.platform,
+): ExecInvocation {
+  if (SYSTEM_TOOLS.has(cmd)) return { file: systemTool(cmd), args };
+  if (!platform.startsWith("win32")) return { file: cmd, args };
+
+  const resolved = findOnPath(cmd, { platform, env }) ?? cmd;
+  if (!isWinBatchFile(resolved)) return { file: resolved, args };
+
+  for (const part of [resolved, ...args]) {
+    if (UNSAFE_WIN_BATCH_CHARS.test(part)) {
+      throw new Error(
+        "refusing to invoke Windows batch file with unsafe characters",
+      );
+    }
+  }
+  const cmdLine = [resolved, ...args].map(quoteWinBatchArg).join(" ");
+  return {
+    file: winComSpec(env),
+    args: ["/d", "/s", "/c", `"${cmdLine}"`],
+    windowsVerbatimArguments: true,
+  };
+}
+
 /**
  * execFile with a kill at `timeoutMs`; a killed command fails like any other.
  * The timeout is our own timer (not execFile's) so a test can drive it with
@@ -79,7 +141,13 @@ export const resolveCmd = (cmd: string): string =>
  * result back. The output collected so far is returned.
  */
 export const makeExec =
-  (timeoutMs: number): Deps["exec"] =>
+  (
+    timeoutMs: number,
+    defaults: {
+      env?: Record<string, string | undefined>;
+      platform?: string;
+    } = {},
+  ): Deps["exec"] =>
   (cmd, args, opts) =>
     new Promise((resolve) => {
       guardServiceManager(cmd, args);
@@ -98,13 +166,24 @@ export const makeExec =
       }
       let child: ReturnType<typeof execFile>;
       // execFile throws synchronously on input it rejects (a NUL byte in an
-      // argument, say): that fails like any other command, as it always did.
+      // argument, or unsafe characters for a Windows batch file): fails like any other command.
       try {
-        child = execFile(
-          resolveCmd(cmd),
+        const baseEnv = defaults.env ?? process.env;
+        const mergedEnv = opts?.env ? { ...baseEnv, ...opts.env } : baseEnv;
+        const inv = resolveExecInvocation(
+          cmd,
           args,
+          mergedEnv,
+          defaults.platform ?? process.platform,
+        );
+        child = execFile(
+          inv.file,
+          inv.args,
           {
-            ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
+            ...(opts?.env || defaults.env ? { env: mergedEnv } : {}),
+            ...(inv.windowsVerbatimArguments
+              ? { windowsVerbatimArguments: true }
+              : {}),
             maxBuffer: 8 * 1024 * 1024,
             killSignal: "SIGKILL",
           },

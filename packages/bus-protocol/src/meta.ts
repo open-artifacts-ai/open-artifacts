@@ -36,8 +36,20 @@ export function isFallbackName(name: string, kind: string): boolean {
 export const INSTANCE_SENDER_NAME = "open-artifacts";
 
 /**
- * How every hint tells a user to run the CLI. Never `npx @open-artifacts/bus`:
- * llms.txt forbids unverified `npx` downloads (#2543, #4260). The one place to
- * change when the CLI command changes (#1301).
+ * The installed CLI command name when a PATH shim exists (`oa-bus`). Never
+ * `npx @open-artifacts/bus`: llms.txt forbids unverified `npx` downloads
+ * (#2543, #4260). On platforms without a PATH shim (such as Windows first-run
+ * installs, where `path-shim.ts` skips shim creation), recovery hints should
+ * point to `verifiedInstallHint(origin)` instead of telling a user to run bare
+ * `oa-bus`. The one place to change when the CLI command changes (#1301).
  */
 export const BUS_CMD = "oa-bus";
+
+/**
+ * Verified first-install / recovery instruction when no `oa-bus` PATH shim or
+ * installed entry exists (e.g. Windows fresh install). Never recommends `npx`.
+ */
+export const verifiedInstallHint = (origin?: string): string =>
+  origin
+    ? `the verified install command from ${origin.replace(/\/+$/, "")}/llms.txt`
+    : "the verified install command from your instance's /llms.txt";

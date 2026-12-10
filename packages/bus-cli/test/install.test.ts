@@ -576,6 +576,21 @@ describe("install: transcript states 2 to 6", () => {
     expect(b.err()).toEqual(want);
   });
 
+  it("Windows first-install denied/expired points to verified /llms.txt command, never bare oa-bus or npx (#4260)", async () => {
+    for (const status of ["denied", "expired"] as const) {
+      const ctx = fakeCtx({
+        platform: "win32 x64",
+        fetch: hub([{ status }]),
+        ...allHarnesses(),
+      });
+      expect(await run(ctx)).toBe(1);
+      const errText = ctx.err().join("\n");
+      expect(errText).toContain(`/llms.txt`);
+      expect(errText).not.toMatch(/Run oa-bus again/);
+      expect(errText).not.toContain("npx");
+    }
+  });
+
   it("5: already registered", async () => {
     const ctx = fakeCtx(allHarnesses());
     mkdirSync(ctx.home, { recursive: true });

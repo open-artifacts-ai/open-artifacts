@@ -670,11 +670,17 @@ describe("the bus install step (#2543)", () => {
     const psMatch = /```powershell\n([\s\S]*?)```/.exec(step);
     expect(psMatch?.[1]).toBeTruthy();
     const ps = psMatch?.[1] ?? "";
+    expect(ps.trimStart().startsWith("& {\n")).toBe(true);
+    expect(ps.trimEnd().endsWith("\n}")).toBe(true);
     expect(ps).toContain('$ErrorActionPreference = "Stop"');
-    expect(ps).toContain(`"@open-artifacts/bus@${PIN.version}"`);
+    expect(ps).toContain(
+      `npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${PIN.version}"`,
+    );
+    expect(ps).toContain("npm.cmd audit signatures");
     expect(ps).toContain(
       `node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") install --instance ${origin}`,
     );
+    expect(ps).toContain("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
     expect(ps).not.toContain("mktemp");
     expect(ps).not.toContain("node -e '");
   });

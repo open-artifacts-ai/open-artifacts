@@ -34,6 +34,7 @@ export type AgyRenameCandidate = {
 export type AgyRenamedNamesOpts = {
   uid?: number | undefined;
   group?: GroupCheck;
+  platform?: string;
   /**
    * Live/joining conversations to check against pre-conversation `/rename`
    * entries in `history.jsonl` (entries recorded without `conversationId`
@@ -47,7 +48,9 @@ const safeOwnMode = (
   st: { uid: number; gid: number; mode: number },
   uid: number | undefined,
   group?: GroupCheck,
+  platform: string = process.platform,
 ): boolean => {
+  if (platform.startsWith("win32")) return true;
   if (uid !== undefined && st.uid !== uid) return false;
   if (st.mode & 0o002) return false;
   if (st.mode & 0o020) {
@@ -61,11 +64,16 @@ const readOwnRegular = (
   file: string,
   maxBytes: number,
   fromTail: boolean,
-  opts: { uid?: number | undefined; group?: GroupCheck },
+  opts: { uid?: number | undefined; group?: GroupCheck; platform?: string },
 ): string | undefined => {
   const uid = "uid" in opts ? opts.uid : process.getuid?.();
+  const platform = opts.platform ?? process.platform;
+  let lsBefore: ReturnType<typeof lstatSync>;
   let fd: number;
   try {
+    lsBefore = lstatSync(file);
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+      return undefined;
     fd = openSync(
       file,
       constants.O_RDONLY |
@@ -77,7 +85,22 @@ const readOwnRegular = (
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || !safeOwnMode(st, uid, opts.group)) return undefined;
+    if (
+      !st.isFile() ||
+      st.ino === 0 ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino ||
+      !safeOwnMode(st, uid, opts.group, platform)
+    )
+      return undefined;
+    const lsAfter = lstatSync(file);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return undefined;
     if (!fromTail && st.size > maxBytes) return undefined;
     const len = Math.min(st.size, maxBytes);
     const offset = fromTail ? st.size - len : 0;
@@ -213,7 +236,11 @@ function parseProtoTextTitle(text: string): string | undefined {
 export const agyAnnotationTitle = (
   cliHome: string,
   conversationId: string,
-  opts: { uid?: number | undefined; group?: GroupCheck } = {},
+  opts: {
+    uid?: number | undefined;
+    group?: GroupCheck;
+    platform?: string;
+  } = {},
 ): string | undefined => {
   if (
     conversationId === "" ||
@@ -227,7 +254,11 @@ export const agyAnnotationTitle = (
   const annDir = join(cliHome, "annotations");
   try {
     const dirSt = lstatSync(annDir);
-    if (!dirSt.isDirectory() || !safeOwnMode(dirSt, uid, opts.group))
+    if (
+      dirSt.isSymbolicLink() ||
+      !dirSt.isDirectory() ||
+      !safeOwnMode(dirSt, uid, opts.group, opts.platform)
+    )
       return undefined;
   } catch {
     return undefined;
@@ -344,7 +375,11 @@ export const agyRenamedName = (
   cliHome: string,
   conversationId: string,
   cwd?: string,
-  opts: { uid?: number | undefined; group?: GroupCheck } = {},
+  opts: {
+    uid?: number | undefined;
+    group?: GroupCheck;
+    platform?: string;
+  } = {},
 ): string | undefined =>
   agyRenamedNames(cliHome, {
     ...opts,

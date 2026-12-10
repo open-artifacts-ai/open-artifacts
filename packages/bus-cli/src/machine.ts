@@ -1,4 +1,11 @@
-import { readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { revokedFor } from "@oa/bus-daemon";
 import { isMachineToken } from "@oa/bus-protocol";
@@ -22,13 +29,41 @@ export function readMachine(home: string): Machine {
   const file = join(home, "machine.json");
   let text: string;
   let mode: number;
+  let fd: number | undefined;
   try {
-    mode = statSync(file).mode;
-    text = readFileSync(file, "utf8");
+    const lsBefore = lstatSync(file);
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+      return { state: "bad" };
+    fd = openSync(
+      file,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+    const st = fstatSync(fd);
+    if (
+      !st.isFile() ||
+      st.ino === 0 ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino
+    )
+      return { state: "bad" };
+    const lsAfter = lstatSync(file);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return { state: "bad" };
+    mode = st.mode;
+    text = readFileSync(fd, "utf8");
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "ENOENT"
       ? { state: "missing" }
       : { state: "bad" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
   try {
     const m = JSON.parse(text) as Record<string, unknown>;

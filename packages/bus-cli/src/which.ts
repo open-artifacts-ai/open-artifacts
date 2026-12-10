@@ -1,4 +1,11 @@
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
@@ -11,6 +18,9 @@ export type WhichOptions = {
 };
 
 const isWinPlatform = (platform: string) => platform.startsWith("win32");
+
+const isWinAbsolute = (p: string): boolean =>
+  /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\") || p.startsWith("/");
 
 function envLookup(
   env: Record<string, string | undefined>,
@@ -44,6 +54,32 @@ function isPosixExecutableFile(path: string): boolean {
   }
 }
 
+/**
+ * Splits a Windows `PATH` value on unquoted `;` delimiters, keeping literal
+ * semicolons inside double-quoted entries (e.g. `"C:\Work;Tools";C:\Bin`)
+ * intact as a single directory.
+ */
+export function splitWinPath(raw: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] as string;
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ";" && !inQuotes) {
+      const entry = cur.trim();
+      if (entry) out.push(entry);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  const last = cur.trim();
+  if (last) out.push(last);
+  return out;
+}
+
 function parsePathExts(raw: string | undefined): string[] {
   const source = raw?.trim() ? raw : DEFAULT_PATHEXT;
   const out: string[] = [];
@@ -60,28 +96,39 @@ function parsePathExts(raw: string | undefined): string[] {
   return out;
 }
 
+/**
+ * Executable filename candidates for Windows `PATHEXT` resolution.
+ * Never matches an extensionless file or a non-PATHEXT extension (e.g. `.txt`):
+ * only filenames ending in an extension listed in `PATHEXT` (case-insensitive)
+ * are considered executable commands.
+ */
 function winCandidates(cmd: string, exts: string[]): string[] {
   const lower = cmd.toLowerCase();
-  const out: string[] = [cmd];
-  for (const ext of exts) {
-    if (!lower.endsWith(ext.toLowerCase())) {
-      out.push(`${cmd}${ext}`);
-    }
+  if (exts.some((ext) => lower.endsWith(ext.toLowerCase()))) {
+    return [cmd];
   }
-  return out;
+  return exts.map((ext) => `${cmd}${ext}`);
 }
 
 function findInWinDir(dir: string, candidates: string[]): string | undefined {
   if (process.platform === "win32") {
-    // On Windows NTFS, statSync is already case-insensitive; avoid listing large dirs like System32.
+    // On Windows NTFS, statSync is already case-insensitive; avoid listing large
+    // dirs like System32, then preserve the on-disk filename casing via
+    // realpathSync.native (without dereferencing symlinks across directories).
     for (const name of candidates) {
       const candidate = join(dir, name);
-      if (isRegularFile(candidate)) return candidate;
+      if (!isRegularFile(candidate)) continue;
+      try {
+        if (!lstatSync(candidate).isSymbolicLink()) {
+          return join(dir, basename(realpathSync.native(candidate)));
+        }
+      } catch {}
+      return candidate;
     }
     return undefined;
   }
   // On case-sensitive filesystems (e.g. Linux running win32 unit tests), match filenames
-  // case-insensitively while preserving exact PATHEXT precedence.
+  // case-insensitively while preserving exact PATHEXT precedence and on-disk casing.
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -105,18 +152,23 @@ function findInWinDir(dir: string, candidates: string[]): string | undefined {
 /**
  * Resolves `cmd` on PATH without spawning a child process (`which` / `where.exe`).
  *
- * - POSIX (`platform !== "win32"`): splits `PATH` on `:`, checks `statSync(p).isFile()`
- *   and `accessSync(p, X_OK)`.
- * - Windows (`platform === "win32"`): splits `PATH` on `;`, strips surrounding quotes from
- *   entries, checks exact `cmd` and each `PATHEXT` extension (default `.COM;.EXE;.BAT;.CMD`)
- *   case-insensitively, and verifies the match is a file (not a directory).
+ * Security invariants:
+ * - Relative paths containing path separators or `..` (e.g. `./tool`, `../tool`,
+ *   `sub/tool`, `..`) are rejected; explicit path resolution is allowed only for
+ *   absolute paths.
+ * - On POSIX (`platform !== "win32"`), empty `PATH` segments (leading, trailing,
+ *   or `::`) are intentionally skipped and NEVER treated as the current working
+ *   directory (`.`), preventing CWD command hijacking.
+ * - On Windows (`platform === "win32"`), `PATH` is parsed quote-aware so literal
+ *   semicolons inside quotes stay intact, and ONLY files whose extension matches
+ *   `PATHEXT` (default `.COM;.EXE;.BAT;.CMD`, case-insensitive) are accepted.
  */
 export function findOnPath(
   cmd: string,
   opts: WhichOptions = {},
 ): string | undefined {
   const trimmed = cmd.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || trimmed === "." || trimmed === "..") return undefined;
 
   const platform = opts.platform ?? process.platform;
   const env = opts.env ?? process.env;
@@ -124,17 +176,16 @@ export function findOnPath(
 
   if (isWin) {
     const exts = parsePathExts(envLookup(env, "PATHEXT", true));
-    if (/[\\/]/.test(trimmed)) {
+    if (/[\\/]/.test(trimmed) || trimmed.includes(":")) {
+      if (!isWinAbsolute(trimmed)) return undefined;
       const dir = dirname(trimmed);
       const base = basename(trimmed);
-      if (!base) return undefined;
+      if (!base || base === "." || base === "..") return undefined;
       return findInWinDir(dir, winCandidates(base, exts));
     }
     const rawPath = envLookup(env, "PATH", true) ?? "";
     const candidates = winCandidates(trimmed, exts);
-    for (const entry of rawPath.split(";")) {
-      const dir = entry.trim().replace(/^"+|"+$/g, "");
-      if (!dir) continue;
+    for (const dir of splitWinPath(rawPath)) {
       const found = findInWinDir(dir, candidates);
       if (found) return found;
     }
@@ -142,11 +193,13 @@ export function findOnPath(
   }
 
   if (trimmed.includes("/")) {
+    if (!trimmed.startsWith("/")) return undefined;
     return isPosixExecutableFile(trimmed) ? trimmed : undefined;
   }
 
   const rawPath = envLookup(env, "PATH", false) ?? "";
   for (const dir of rawPath.split(":")) {
+    // Intentionally skip empty PATH segments: never search CWD on POSIX.
     if (!dir) continue;
     const candidate = join(dir, trimmed);
     if (isPosixExecutableFile(candidate)) return candidate;

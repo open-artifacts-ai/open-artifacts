@@ -28,6 +28,7 @@ export const checkLogDir = (
     const ls = lstatSync(dir);
     if (ls.isSymbolicLink()) return { ok: false, why: "it is a symlink" };
     if (!ls.isDirectory()) return { ok: false, why: "it is not a folder" };
+    if (ls.ino === 0) return { ok: false, why: "it cannot be opened safely" };
     if (isWin) return { ok: true, dev: ls.dev, ino: ls.ino };
     if (typeof process.getuid === "function" && ls.uid !== process.getuid())
       return { ok: false, why: "it is not owned by you" };
@@ -38,7 +39,7 @@ export const checkLogDir = (
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
     );
     const fs = fstatSync(fd);
-    if (fs.dev !== ls.dev || fs.ino !== ls.ino)
+    if (fs.ino === 0 || fs.dev !== ls.dev || fs.ino !== ls.ino)
       return { ok: false, why: "it changed while it was checked" };
     return { ok: true, dev: fs.dev, ino: fs.ino };
   } catch (e) {
@@ -54,27 +55,43 @@ export const checkLogDir = (
 const tail = (
   path: string,
   dir: { dev: number; ino: number },
-  platform: string = process.platform,
+  _platform: string = process.platform,
 ): string[] | "skipped" | undefined => {
-  const isWin = isWinPlatform(platform);
   let fd: number | undefined;
   try {
-    // On Windows O_NOFOLLOW is not available, so reject symlinks via lstat before opening.
-    if (isWin) {
-      const ls = lstatSync(path);
-      if (ls.isSymbolicLink()) return "skipped";
-    }
+    // Bind lstat (rejecting symlinks and non-regular files) to fstat(fd) on
+    // both POSIX and Windows (where O_NOFOLLOW is absent).
+    const lsBefore = lstatSync(path);
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+      return "skipped";
     fd = openSync(
       path,
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
     );
-    if (!fstatSync(fd).isFile()) return "skipped";
+    const st = fstatSync(fd);
+    if (
+      !st.isFile() ||
+      st.ino === 0 ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino
+    )
+      return "skipped";
+    const lsAfter = lstatSync(path);
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return "skipped";
     // The folder must still be the one that was checked after the file opened.
     const after = lstatSync(dirname(path));
     if (
       after.isSymbolicLink() ||
+      !after.isDirectory() ||
+      after.ino === 0 ||
       after.dev !== dir.dev ||
       after.ino !== dir.ino
     )

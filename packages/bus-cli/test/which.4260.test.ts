@@ -9,7 +9,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_PATHEXT, findOnPath, which } from "../src/which.ts";
+import { resolveExecInvocation } from "../src/deps.ts";
+import { readMachine } from "../src/machine.ts";
+import {
+  DEFAULT_PATHEXT,
+  findOnPath,
+  splitWinPath,
+  which,
+} from "../src/which.ts";
 
 const dirs: string[] = [];
 const mkTmp = () => {
@@ -24,7 +31,7 @@ afterEach(() => {
 
 describe("cross-platform PATH resolver (#4260)", () => {
   describe("win32 PATH x PATHEXT", () => {
-    it("resolves .exe, .cmd, .bat, and .com via default PATHEXT", () => {
+    it("resolves .exe, .cmd, .bat, and .com via default PATHEXT with actual on-disk casing", () => {
       const bin = mkTmp();
       writeFileSync(join(bin, "claude.exe"), "bin");
       writeFileSync(join(bin, "codex.cmd"), "cmd");
@@ -40,16 +47,28 @@ describe("cross-platform PATH resolver (#4260)", () => {
       expect(DEFAULT_PATHEXT).toBe(".COM;.EXE;.BAT;.CMD");
     });
 
-    it("strips surrounding quotes around PATH entries (including paths with spaces)", () => {
+    it("parses quoted PATH entries quote-aware (including spaces and literal semicolons inside quotes)", () => {
       const root = mkTmp();
       const spaced = join(root, "Program Files", "Claude Code");
+      const semi = join(root, "Work;Tools");
       const other = join(root, "other");
       mkdirSync(spaced, { recursive: true });
+      mkdirSync(semi, { recursive: true });
       mkdirSync(other, { recursive: true });
       writeFileSync(join(spaced, "claude.exe"), "bin");
+      writeFileSync(join(semi, "opencode.cmd"), "cmd");
       writeFileSync(join(other, "codex.cmd"), "cmd");
 
-      const env = { Path: `"${spaced}";"${other}"` };
+      expect(splitWinPath(`"${semi}";"${spaced}";${other}`)).toEqual([
+        semi,
+        spaced,
+        other,
+      ]);
+
+      const env = { Path: `"${semi}";"${spaced}";"${other}"` };
+      expect(findOnPath("opencode", { platform: "win32", env })).toBe(
+        join(semi, "opencode.cmd"),
+      );
       expect(findOnPath("claude", { platform: "win32 x64", env })).toBe(
         join(spaced, "claude.exe"),
       );
@@ -80,7 +99,7 @@ describe("cross-platform PATH resolver (#4260)", () => {
         }),
       ).toBe(join(bin, "CLAUDE.CMD"));
 
-      // Exact cmd with extension matches case-insensitively
+      // Exact cmd with PATHEXT extension matches case-insensitively
       expect(
         findOnPath("HERMES.bat", {
           platform: "win32",
@@ -112,16 +131,26 @@ describe("cross-platform PATH resolver (#4260)", () => {
       ).toBeUndefined();
     });
 
-    it("returns undefined for missing binaries, non-PATHEXT files, or empty input", () => {
+    it("NEVER matches extensionless files or non-PATHEXT files like readme.txt", () => {
       const bin = mkTmp();
-      writeFileSync(join(bin, "claude.txt"), "not executable");
+      writeFileSync(join(bin, "claude"), "extensionless");
+      writeFileSync(join(bin, "readme.txt"), "not executable");
       writeFileSync(join(bin, "only-exe.exe"), "exe");
 
       expect(
         findOnPath("claude", { platform: "win32", env: { PATH: bin } }),
       ).toBeUndefined();
       expect(
+        findOnPath("readme.txt", { platform: "win32", env: { PATH: bin } }),
+      ).toBeUndefined();
+      expect(
         findOnPath("only-exe", {
+          platform: "win32",
+          env: { PATH: bin, PATHEXT: ".CMD;.BAT" },
+        }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("only-exe.exe", {
           platform: "win32",
           env: { PATH: bin, PATHEXT: ".CMD;.BAT" },
         }),
@@ -133,18 +162,81 @@ describe("cross-platform PATH resolver (#4260)", () => {
       expect(which("claude", { platform: "win32", env: {} })).toBe(false);
     });
 
-    it("resolves exact file without extension if present and handles explicit paths", () => {
-      const bin = mkTmp();
-      writeFileSync(join(bin, "claude"), "shim");
-      expect(
-        findOnPath("claude", { platform: "win32", env: { PATH: bin } }),
-      ).toBe(join(bin, "claude"));
-
+    it("resolves explicit absolute paths with PATHEXT and rejects relative paths or traversal", () => {
       const direct = mkTmp();
       writeFileSync(join(direct, "mytool.exe"), "bin");
       expect(
         findOnPath(join(direct, "mytool"), { platform: "win32", env: {} }),
       ).toBe(join(direct, "mytool.exe"));
+
+      // Reject relative paths containing separators or ..
+      expect(
+        findOnPath("./mytool", { platform: "win32", env: { PATH: direct } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("../mytool", { platform: "win32", env: { PATH: direct } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("sub\\mytool", { platform: "win32", env: { PATH: direct } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("..", { platform: "win32", env: { PATH: direct } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("C:mytool", { platform: "win32", env: { PATH: direct } }),
+      ).toBeUndefined();
+    });
+  });
+
+  describe("win32 batch (.cmd/.bat) execution helper (#4260)", () => {
+    it("resolves .cmd/.bat shims via ComSpec /d /s /c with verbatim quoting and runs .exe directly", () => {
+      const bin = mkTmp();
+      writeFileSync(join(bin, "opencode.cmd"), "@echo off\r\necho 2.0.0\r\n");
+      writeFileSync(join(bin, "claude.exe"), "exe");
+      const env = {
+        PATH: bin,
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      };
+
+      const oc = resolveExecInvocation("opencode", ["--version"], env, "win32");
+      expect(oc.file).toBe("C:\\Windows\\System32\\cmd.exe");
+      expect(oc.windowsVerbatimArguments).toBe(true);
+      expect(oc.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+      expect(oc.args[3]).toBe(`""${join(bin, "opencode.cmd")}" "--version""`);
+
+      // Direct .exe needs no cmd.exe wrapper
+      const cl = resolveExecInvocation("claude", ["--version"], env, "win32");
+      expect(cl).toEqual({
+        file: join(bin, "claude.exe"),
+        args: ["--version"],
+      });
+
+      // POSIX passes through unchanged
+      expect(
+        resolveExecInvocation("opencode", ["--version"], env, "linux"),
+      ).toEqual({ file: "opencode", args: ["--version"] });
+    });
+
+    it("rejects unsafe cmd.exe metacharacters in arguments to .cmd/.bat shims", () => {
+      const bin = mkTmp();
+      writeFileSync(join(bin, "opencode.cmd"), "@echo off\r\n");
+      const env = { PATH: bin, ComSpec: "C:\\Windows\\System32\\cmd.exe" };
+
+      for (const badArg of [
+        "--version & calc.exe",
+        "%COMSPEC%",
+        'foo" & whoami',
+        "a|b",
+        "a\nb",
+        "a>out",
+        "!VAR!",
+        "a^b",
+      ]) {
+        expect(
+          () => resolveExecInvocation("opencode", [badArg], env, "win32"),
+          badArg,
+        ).toThrow(/unsafe characters/i);
+      }
     });
   });
 
@@ -200,7 +292,7 @@ describe("cross-platform PATH resolver (#4260)", () => {
       expect(findOnPath("broken", opts)).toBeUndefined();
     });
 
-    it("handles missing binaries, empty PATH, and explicit paths", () => {
+    it("handles explicit absolute paths, rejects relative paths, and skips empty PATH segments", () => {
       const bin = mkTmp();
       const explicit = join(bin, "tool");
       writeFileSync(explicit, "#!/bin/sh\n");
@@ -209,10 +301,42 @@ describe("cross-platform PATH resolver (#4260)", () => {
       expect(findOnPath(explicit, { platform: "linux", env: {} })).toBe(
         explicit,
       );
+      expect(
+        findOnPath("./tool", { platform: "linux", env: { PATH: bin } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("../tool", { platform: "linux", env: { PATH: bin } }),
+      ).toBeUndefined();
+      expect(
+        findOnPath("..", { platform: "linux", env: { PATH: bin } }),
+      ).toBeUndefined();
+      // Empty PATH segments must never search CWD
+      expect(
+        findOnPath("package.json", { platform: "linux", env: { PATH: "::" } }),
+      ).toBeUndefined();
       expect(which("missing", { platform: "linux", env: { PATH: bin } })).toBe(
         false,
       );
       expect(which("claude", { platform: "linux", env: {} })).toBe(false);
+    });
+  });
+
+  describe("readMachine symlink rejection (#4260)", () => {
+    it("rejects symlinked machine.json as bad", () => {
+      const targetDir = mkTmp();
+      const target = join(targetDir, "real-machine.json");
+      writeFileSync(
+        target,
+        JSON.stringify({
+          hub: "wss://bus.example.com",
+          label: "dev",
+          machine_token: `oa_machine_${"a".repeat(32)}`,
+        }),
+        { mode: 0o600 },
+      );
+      const home = mkTmp();
+      symlinkSync(target, join(home, "machine.json"));
+      expect(readMachine(home)).toEqual({ state: "bad" });
     });
   });
 });

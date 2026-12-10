@@ -26,18 +26,26 @@ export function busCmd(o: BusCmdOpts): string {
   } catch {
     // fall through
   }
-  return installedForm(o.busHome) ?? BUS_CMD;
+  return installedForm(o.busHome, o.platform) ?? BUS_CMD;
 }
 
 /**
  * Without an `oa-bus` shim on PATH, an installed bus is run by its own files,
- * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js`, absolute.
- * undefined when no bus is installed under `home` (a first run, via npx).
+ * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js` (or
+ * `node.exe` on Windows), absolute. undefined when no bus is installed under
+ * `home` (a first run).
  */
-export function installedForm(home: string): string | undefined {
-  const node = join(home, "bin", "node");
+export function installedForm(
+  home: string,
+  platform: string = process.platform,
+): string | undefined {
+  const isWin = platform.startsWith("win32");
+  const nodeCandidates = isWin
+    ? [join(home, "bin", "node.exe"), join(home, "bin", "node")]
+    : [join(home, "bin", "node")];
+  const node = nodeCandidates.find((p) => existsSync(p));
   const entry = join(home, "bin", "dist", "index.js");
-  if (!existsSync(node) || !existsSync(entry)) return undefined;
+  if (!node || !existsSync(entry)) return undefined;
   const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
   return `${q(node)} ${q(entry)}`;
 }

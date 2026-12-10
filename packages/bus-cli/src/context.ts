@@ -26,11 +26,11 @@ import {
 } from "@oa/bus-ipc";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Copy, copy } from "./copy.ts";
-import { type Deps, realDeps } from "./deps.ts";
+import { type Deps, EXEC_TIMEOUT_MS, makeExec, realDeps } from "./deps.ts";
 import type { TabLaunchSpec, TerminalTarget } from "./launcher.ts";
 import { cliSource, systemService } from "./steps/service.ts";
 import { detectStyle, type Env, type Stream, type Style } from "./term.ts";
-import { which as whichOnPath } from "./which.ts";
+import { findOnPath as resolveOnPath, which as whichOnPath } from "./which.ts";
 
 /** What doctor reports about an installed service that still runs. */
 export type ServiceProblem =
@@ -115,6 +115,8 @@ export type Ctx = Deps & {
   /** OA_BUS_HOME. */
   home: string;
   which: (cmd: string) => boolean;
+  /** Optional resolved executable path lookup (matches `which`, used to carry resolved paths on Windows). */
+  findOnPath?: (cmd: string) => string | undefined;
   service: Service;
   status: (opts: {
     path: string;
@@ -228,6 +230,7 @@ export function realCtx(noColor: boolean): Ctx {
   const style = detectStyle(env, process.stdout, noColor);
   const ctx: Ctx = {
     ...realDeps,
+    exec: makeExec(EXEC_TIMEOUT_MS, { env }),
     print: (line) => process.stdout.write(`${line}\n`),
     stdout: process.stdout,
     stderr: process.stderr,
@@ -237,6 +240,7 @@ export function realCtx(noColor: boolean): Ctx {
     // Absolute: the plist and unit must never carry a relative path.
     home: busHome(env),
     which: (cmd) => whichOnPath(cmd, { env }),
+    findOnPath: (cmd) => resolveOnPath(cmd, { env }),
     service: noService,
     status: daemonStatus,
     version: VERSION,

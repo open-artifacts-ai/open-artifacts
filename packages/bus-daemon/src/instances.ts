@@ -71,25 +71,26 @@ function checkDir(dir: string, fixMode = false): void {
 function readInstanceFile(file: string): string {
   checkDir(dirname(file));
   const st = instanceChecks.lstat(file);
-  if (st.isSymbolicLink() || !st.isFile())
+  if (st.isSymbolicLink() || !st.isFile() || st.ino === 0)
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
       `${file} must be a regular file, not a link`,
     );
-  if (!posix()) return readFileSync(file, "utf8");
-  const uid = instanceChecks.uid();
-  if (uid !== undefined && st.uid !== uid)
-    throw new StartError(
-      "CREDENTIALS_UNREADABLE",
-      `cannot read ${file}: it must belong to you`,
-    );
-  if (st.mode & 0o077)
-    throw new StartError(
-      "CREDENTIALS_OPEN",
-      `${file} is readable by other users: run \`chmod 600 ${file}\``,
-    );
-  // O_NOFOLLOW closes the gap between the check and the read.
-  // O_NONBLOCK keeps a swapped-in FIFO from hanging the open.
+  if (posix()) {
+    const uid = instanceChecks.uid();
+    if (uid !== undefined && st.uid !== uid)
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `cannot read ${file}: it must belong to you`,
+      );
+    if (st.mode & 0o077)
+      throw new StartError(
+        "CREDENTIALS_OPEN",
+        `${file} is readable by other users: run \`chmod 600 ${file}\``,
+      );
+  }
+  // O_NOFOLLOW (POSIX) + handle-identity binding (POSIX + win32) close the gap
+  // between the check and the read. O_NONBLOCK keeps a swapped-in FIFO from hanging.
   const fd = openSync(
     file,
     constants.O_RDONLY |
@@ -101,8 +102,22 @@ function readInstanceFile(file: string): string {
     const owner = instanceChecks.uid();
     if (
       !fs.isFile() ||
-      (owner !== undefined && fs.uid !== owner) ||
-      fs.mode & 0o077
+      fs.ino === 0 ||
+      fs.dev !== st.dev ||
+      fs.ino !== st.ino ||
+      (posix() &&
+        ((owner !== undefined && fs.uid !== owner) || (fs.mode & 0o077) !== 0))
+    )
+      throw new StartError(
+        "CREDENTIALS_UNREADABLE",
+        `${file} changed while it was being read: run \`${BUS_CMD} add\` again`,
+      );
+    const after = instanceChecks.lstat(file);
+    if (
+      after.isSymbolicLink() ||
+      !after.isFile() ||
+      after.dev !== fs.dev ||
+      after.ino !== fs.ino
     )
       throw new StartError(
         "CREDENTIALS_UNREADABLE",

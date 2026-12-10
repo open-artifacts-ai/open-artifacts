@@ -196,8 +196,9 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     PIN,
   );
   const psLines = psBlock.split("\n");
-  const psBody = psLines.filter((l) => !l.startsWith("```")).join("\n");
-  const psScript = /^'(.*)' \| node$/m.exec(psBlock)?.[1] ?? "";
+  const psBodyLines = psLines.filter((l) => !l.startsWith("```"));
+  const psBody = psBodyLines.join("\n");
+  const psScript = /^\s*'(.*)' \| node$/m.exec(psBlock)?.[1] ?? "";
 
   function runStdin(lockText: string | null) {
     const dir = mkdtempSync(join(tmpdir(), "oa-pin-ps-"));
@@ -210,14 +211,24 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     });
   }
 
-  it("is PowerShell 5.1+ compatible (no mktemp, no &&, no single-quoted node -e, quotes @package, checks $LASTEXITCODE)", () => {
+  it("wraps the entire sequence in one invoked script block with npm.cmd and final exit-code propagation", () => {
     expect(psBlock.startsWith("```powershell\n")).toBe(true);
     expect(psBlock.endsWith("\n```")).toBe(true);
+    // One invoked script block so interactive paste and `powershell -File -` abort on any failure.
+    expect(psBodyLines[0]).toBe("& {");
+    expect(psBodyLines.at(-1)).toBe("}");
+    // Every inner statement is inside the single script block (indented).
+    for (const line of psBodyLines.slice(1, -1)) {
+      expect(line.startsWith("  "), line).toBe(true);
+    }
     expect(psBody).toContain('$ErrorActionPreference = "Stop"');
     expect(psBody).toContain("New-Item -ItemType Directory");
+    // Uses npm.cmd (not bare npm) so Windows PS 5.1 default Restricted policy never blocks on npm.ps1.
     expect(psBody).toContain(
-      'npm install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@1.2.3"',
+      'npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@1.2.3"',
     );
+    expect(psBody).toContain("npm.cmd audit signatures");
+    expect(psBody).not.toMatch(/^\s*npm (?:install|audit)\b/m);
     expect(psBody).not.toContain("mktemp");
     expect(psBody).not.toContain("node -e '");
     // No bash-style && chaining between commands (&& inside the JS string is fine)
@@ -225,8 +236,9 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
       if (line.endsWith("| node")) continue;
       expect(line, line).not.toContain("&&");
     }
-    // Every native command before the installer is guarded by a $LASTEXITCODE check
-    expect(psBody.match(/\$LASTEXITCODE -ne 0/g)).toHaveLength(3);
+    // Every native command is guarded: 3 intermediate throws + final exit-code propagation.
+    expect(psBody.match(/\$LASTEXITCODE -ne 0/g)).toHaveLength(4);
+    expect(psBody).toContain("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }");
     expect(psBlock).not.toMatch(/npx|\.bin\/oa-bus|npm pack/);
     expect(psBlock).not.toContain("\u2014");
 
@@ -236,13 +248,17 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
       return idx;
     };
     const order = [
+      "& {",
+      '$ErrorActionPreference = "Stop"',
       "New-Item -ItemType Directory",
-      "npm install --ignore-scripts",
+      "npm.cmd install --ignore-scripts",
       "| node",
-      "npm audit signatures",
+      "npm.cmd audit signatures",
       'Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js"',
+      "exit $LASTEXITCODE",
     ].map(at);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(psLines.indexOf("}")).toBeGreaterThan(order.at(-1) as number);
   });
 
   it("piped lockfile check script prints OK on match and MISMATCH on tamper", () => {
@@ -274,4 +290,162 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     expect(both).toContain("```powershell\n");
     expect(both).not.toContain("npx");
   });
+
+  const psExe = (() => {
+    const candidates =
+      process.platform === "win32" ? ["pwsh", "powershell"] : ["pwsh"];
+    for (const candidate of candidates) {
+      const check = spawnSync(
+        candidate,
+        ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+        { encoding: "utf8" },
+      );
+      if (check.status === 0) return candidate;
+    }
+    return undefined;
+  })();
+
+  describe.runIf(psExe !== undefined)(
+    "live PowerShell execution (script-file and stdin modes)",
+    () => {
+      function fakeWinNpm(
+        lockIntegrity: string,
+        opts: { cliExit?: number; extra?: Record<string, unknown> } = {},
+      ) {
+        const bin = mkdtempSync(join(tmpdir(), "oa-fake-npm-ps-"));
+        const lockText = JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": {},
+            [OURS]: { version: PIN.version, integrity: lockIntegrity },
+            ...(opts.extra ?? {}),
+          },
+        });
+        const cliExit = opts.cliExit ?? 0;
+        const file = join(bin, "npm.cmd");
+        if (process.platform === "win32") {
+          const lockSrc = join(bin, "lock.json");
+          const cliSrc = join(bin, "cli.js");
+          writeFileSync(lockSrc, lockText);
+          writeFileSync(
+            cliSrc,
+            `console.log("INSTALLER RAN " + process.argv.slice(2).join(" "));\nprocess.exit(${cliExit});\n`,
+          );
+          writeFileSync(
+            file,
+            [
+              "@echo off",
+              'if "%~1"=="install" (',
+              "  if defined FAKE_INSTALL_FAIL (echo install failed 1>&2 & exit /b 1)",
+              '  mkdir "node_modules\\@open-artifacts\\bus\\dist" 2>nul',
+              `  copy /y "${cliSrc}" "node_modules\\@open-artifacts\\bus\\dist\\index.js" >nul`,
+              `  copy /y "${lockSrc}" "package-lock.json" >nul`,
+              "  exit /b 0",
+              ")",
+              'if "%~1"=="audit" (',
+              "  if defined FAKE_AUDIT_FAIL (echo audit failed 1>&2 & exit /b 1)",
+              "  exit /b 0",
+              ")",
+              "exit /b 0",
+              "",
+            ].join("\r\n"),
+          );
+        } else {
+          writeFileSync(
+            file,
+            `#!/bin/sh
+case "$1" in
+  install)
+    [ -n "$FAKE_INSTALL_FAIL" ] && { echo "install failed" >&2; exit 1; }
+    mkdir -p node_modules/@open-artifacts/bus/dist
+    cat > node_modules/@open-artifacts/bus/dist/index.js <<'EOF_CLI'
+console.log("INSTALLER RAN " + process.argv.slice(2).join(" "));
+process.exit(${cliExit});
+EOF_CLI
+    cat > package-lock.json <<'EOF2'
+${lockText}
+EOF2
+    ;;
+  audit)
+    [ -n "$FAKE_AUDIT_FAIL" ] && { echo "audit failed" >&2; exit 1; }
+    ;;
+esac
+exit 0
+`,
+          );
+          chmodSync(file, 0o755);
+        }
+        return bin;
+      }
+
+      const pathDelim = process.platform === "win32" ? ";" : ":";
+      const runPs = (
+        mode: "file" | "stdin",
+        bin: string,
+        env: Record<string, string> = {},
+      ) => {
+        const fullEnv = {
+          ...process.env,
+          ...env,
+          PATH: `${bin}${pathDelim}${process.env.PATH ?? ""}`,
+        };
+        if (mode === "file") {
+          const dir = mkdtempSync(join(tmpdir(), "oa-ps-script-"));
+          const scriptPath = join(dir, "install.ps1");
+          writeFileSync(scriptPath, `${psBody}\n`);
+          return spawnSync(
+            psExe as string,
+            ["-NoProfile", "-File", scriptPath],
+            { encoding: "utf8", env: fullEnv },
+          );
+        }
+        return spawnSync(psExe as string, ["-NoProfile", "-File", "-"], {
+          encoding: "utf8",
+          input: `${psBody}\n`,
+          env: fullEnv,
+        });
+      };
+
+      for (const mode of ["file", "stdin"] as const) {
+        it(`${mode}: passing pin reaches installer and exits 0`, () => {
+          const r = runPs(mode, fakeWinNpm(PIN.integrity));
+          expect(r.stdout).toContain(
+            "INSTALLER RAN install --instance https://artifacts.example.com",
+          );
+          expect(r.status).toBe(0);
+        });
+
+        it(`${mode}: wrong pin aborts the whole block before reaching installer`, () => {
+          const r = runPs(mode, fakeWinNpm(`sha512-${"C".repeat(86)}==`));
+          expect(r.stdout).toContain("MISMATCH");
+          expect(r.stdout).not.toContain("INSTALLER RAN");
+          if (mode === "file") expect(r.status).not.toBe(0);
+        });
+
+        it(`${mode}: failing npm install aborts before pin check and installer`, () => {
+          const r = runPs(mode, fakeWinNpm(PIN.integrity), {
+            FAKE_INSTALL_FAIL: "1",
+          });
+          expect(r.stdout).not.toContain("OK");
+          expect(r.stdout).not.toContain("INSTALLER RAN");
+          if (mode === "file") expect(r.status).not.toBe(0);
+        });
+
+        it(`${mode}: failing audit aborts before installer`, () => {
+          const r = runPs(mode, fakeWinNpm(PIN.integrity), {
+            FAKE_AUDIT_FAIL: "1",
+          });
+          expect(r.stdout).toContain("OK");
+          expect(r.stdout).not.toContain("INSTALLER RAN");
+          if (mode === "file") expect(r.status).not.toBe(0);
+        });
+
+        it(`${mode}: propagates non-zero final CLI exit code (e.g. 3 from skill --check)`, () => {
+          const r = runPs(mode, fakeWinNpm(PIN.integrity, { cliExit: 3 }));
+          expect(r.stdout).toContain("INSTALLER RAN");
+          expect(r.status).toBe(3);
+        });
+      }
+    },
+  );
 });
