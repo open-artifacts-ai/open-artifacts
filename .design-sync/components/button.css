@@ -1,0 +1,23 @@
+.oa-kit-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--oa-border);
+  border-radius: var(--oa-radius-md);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: 500 var(--oa-text-sm) / 1 var(--oa-font-sans);
+  white-space: nowrap;
+}
+.oa-kit-button-primary {
+  background: var(--oa-text);
+  border-color: var(--oa-text);
+  color: var(--oa-surface);
+}
+.oa-kit-button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}

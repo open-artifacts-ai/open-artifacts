@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "title": "Traversal",
+  "sourceRepo": "example/repo",
+  "tokens": ["tokens.css"],
+  "components": [{ "id": "bad", "name": "Bad", "html": "../secret.html" }]
+}
