@@ -1,11 +1,10 @@
 export const WELCOME_TITLE = "Welcome";
 // The Welcome artifact a new hosted instance is seeded with (#2287; served by
 // apps/server/src/onboarding/welcome.ts, here so the dashboard's tests and shots
-// can load the same page): a plain
-// html page, light and dark, readable at 390px. `origin` is this instance's app
-// origin, baked in: a sandboxed content frame cannot learn it at runtime. The
-// page asks the shell with openArtifacts.onboarding.get(), which answers for
-// this artifact's owner only. Copy is Product's, final: no em dashes.
+// can load the same page). Ported to Visual Onboarding Instructions v3
+// (Design of Record: yjckoAdbUV3WXQaU): realistic Claude Desktop </> chrome,
+// 4-tab plain-English picker, copyable first prompt, and #connector visible for
+// both owners and members. Light and dark, readable at 390px, no em dashes.
 
 const esc = (s: string) =>
   s
@@ -14,8 +13,12 @@ const esc = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+export const WELCOME_FIRST_CHAT_PROMPT =
+  "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.";
+
 export function welcomePage(origin: string): string {
   const o = esc(origin.replace(/\/+$/, ""));
+  const firstPrompt = esc(WELCOME_FIRST_CHAT_PROMPT);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -23,39 +26,72 @@ export function welcomePage(origin: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Welcome</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--fg:#1b1d21;--muted:#5d6370;--line:#dfe2e8;--soft:#f4f5f8;--accent:#3b5bdb;--accent-soft:#e8edff;--ok:#1a7f4b}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--fg:#e8eaee;--muted:#a0a6b3;--line:#2c3038;--soft:#1e2127;--accent:#8ea2ff;--accent-soft:#252c47;--ok:#4cc38a}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#15171b;--fg:#e8eaee;--muted:#a0a6b3;--line:#2c3038;--soft:#1e2127;--accent:#8ea2ff;--accent-soft:#252c47;--ok:#4cc38a}
+:root{color-scheme:light dark;--bg:#fff;--fg:#15181c;--fg-2:#454c56;--muted:#5f6670;--line:#e0e3e8;--border:#bec4cd;--soft:#f6f7f9;--accent:#2350d0;--accent-fg:#1d45b8;--accent-soft:#e7edfc;--accent-text:#fff;--ok:#157a3a;--ok-soft:#e3f3e8;--ok-border:#9ad7b0}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:640px;margin:0 auto;padding:32px 20px 48px}
-h1{font-size:28px;line-height:1.2;margin:0 0 8px}
-h2{font-size:17px;margin:32px 0 8px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:780px;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:26px;line-height:1.2;margin:0 0 8px}
+h2{font-size:17px;margin:28px 0 8px}
 p{margin:0 0 12px}
-.lead{color:var(--muted);margin-bottom:0}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;overflow-wrap:anywhere}
+.lead{color:var(--fg-2);margin-bottom:0}
 .muted{color:var(--muted)}
-[role=tablist]{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0 8px}
-[role=tab]{font:inherit;font-size:14px;color:var(--muted);background:none;border:1px solid transparent;border-radius:8px;padding:5px 11px;cursor:pointer}
-[role=tab][aria-selected=true]{color:var(--fg);background:var(--soft);border-color:var(--line)}
+[role=tablist]{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 8px}
+[role=tab]{font:inherit;font-size:13px;font-weight:500;color:var(--fg-2);background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:5px 10px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+[role=tab][aria-selected=true]{color:var(--accent-fg);background:var(--accent-soft);border-color:var(--accent);font-weight:600}
 [role=tab]:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.panel{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.pill-rec{display:inline-flex;align-items:center;padding:1px 5px;border-radius:999px;font-size:10px;font-weight:600;background:var(--ok-soft);color:var(--ok);border:1px solid var(--ok-border);line-height:1.3}
+.panel{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:grid;gap:10px;min-width:0}
 .panel[hidden]{display:none}
-.file{font-size:13px;color:var(--muted);margin:0 0 6px}
-pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.note{font-size:13px;color:var(--muted);margin:8px 0 0}
-.copy{margin-top:10px;font:inherit;font-size:14px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 14px;cursor:pointer}
+.panel ol{margin:0;padding-left:18px;display:grid;gap:4px;font-size:13.5px;color:var(--fg-2)}
+.panel li strong{color:var(--fg)}
+.copy-box{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg);min-width:0}
+pre{margin:0;flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--fg)}
+.note{font-size:13px;color:var(--muted);margin:0}
+.copy{font:inherit;font-size:12.5px;font-weight:500;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:5px 11px;cursor:pointer;white-space:nowrap;flex:none}
 .copy:hover{border-color:var(--muted)}
+.copy-primary{background:var(--fg);border-color:var(--fg);color:var(--bg)}
+.cd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.shot-card{border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column;min-width:0}
+.shot-hd{padding:8px 11px;border-bottom:1px solid var(--line);background:var(--soft);font-size:12px;font-weight:600;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.step-badge{width:19px;height:19px;border-radius:50%;background:var(--accent);color:var(--accent-text);font-size:11px;font-weight:700;display:inline-grid;place-items:center;flex:none}
+.cd-win{background:#181817;color:#ecebe7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,152px) minmax(0,1fr);min-height:158px;flex:1}
+.cd-side{background:#1f1f1d;border-right:1px solid #2e2e2b;padding:10px 10px 12px;display:grid;gap:9px;align-content:start;min-width:0}
+.cd-topbar{display:flex;align-items:center;gap:6px;min-width:0}
+.mac-lights{display:flex;align-items:center;gap:5px;flex:none}
+.mac-lights i{width:9px;height:9px;border-radius:50%;display:block}
+.mac-lights .r{background:#ff5f57}.mac-lights .y{background:#febc2e}.mac-lights .g{background:#28c840}
+.cd-toggle{margin-left:auto;display:inline-flex;align-items:center;background:#2a2a28;border:1px solid #3c3c38;border-radius:8px;padding:2px;gap:2px;flex:none}
+.cd-mode-btn{width:28px;height:24px;border-radius:6px;display:grid;place-items:center;color:#9b9a94;position:relative}
+.cd-mode-btn.dim{opacity:0.42}
+.cd-mode-btn.active-code{background:#3a3a37;color:#ffffff;box-shadow:0 0 0 2px #22c55e,0 0 12px rgba(34,197,94,0.45)}
+.cd-new-btn{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:7px;background:#3a3a37;color:#ecebe7;font-size:12px;font-weight:500}
+.cd-side-links{display:grid;gap:5px;padding:0 4px;font-size:11.5px;color:#b8b7b1}
+.cd-side-links span{display:flex;align-items:center;gap:7px}
+.cd-main-pane{padding:10px 12px 12px;display:grid;align-content:start;gap:9px;background:#161615;min-width:0}
+.cd-callout-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;font-size:11px;font-weight:600;width:fit-content;line-height:1}
+.cd-callout-pill.ok{height:30px;background:#123321;color:#4ade80;border:1px solid #22c55e}
+.cd-callout-pill.no{padding:5px 9px;background:#341a18;color:#fca5a5;border:1px solid #7f1d1d}
+.cd-code-pane{background:#181817;color:#ecebe7;padding:12px;flex:1;display:grid;align-content:center;gap:10px;min-width:0}
+.cd-composer{background:#232321;border:1px solid #3c3c38;border-radius:10px;padding:10px 11px;display:grid;gap:9px}
+.cd-composer code{color:#f2f1ed;font-size:11.5px;display:block}
+.cd-comp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid #333330;flex-wrap:wrap}
+.cd-folder-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#1d2b4f;color:#93c5fd;border:1px solid #3b82f6;font-size:11px;font-weight:600}
+.cd-send-btn{width:24px;height:24px;border-radius:6px;background:#d97757;color:#ffffff;display:grid;place-items:center;font-weight:700;font-size:12px}
 ol.steps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .step{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
 .box{flex:none;width:22px;height:22px;margin-top:1px;border:2px solid var(--line);border-radius:50%;display:grid;place-items:center;color:#fff}
 .box svg{width:14px;height:14px;display:none}
 .step[data-done=true] .box{background:var(--ok);border-color:var(--ok)}
 .step[data-done=true] .box svg{display:block}
+.step .label{flex:1;min-width:0}
 .step b{font-weight:600}
 .step .hint{display:block;font-size:14px;color:var(--muted)}
-.step a{color:var(--accent)}
+.step a{color:var(--accent-fg)}
 .done-line{margin-top:12px}
 .done-line[hidden]{display:none}
 .step .stalled{display:block;margin-top:6px;font-size:14px;color:var(--muted)}
@@ -68,40 +104,111 @@ ol.steps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .step a.open{color:var(--fg)}
 .member-done{margin-top:12px}
 .count{margin:12px 0 0;font-size:14px;color:var(--muted)}
-.connect-body{display:block;margin-top:10px}
-.connect-body .panel{background:var(--soft)}
-.connector{margin-top:16px}
-.connector a{color:var(--accent)}
+.connect-body{display:grid;gap:10px;margin-top:10px;min-width:0}
+.connector{margin-top:14px;padding:12px 14px;border-radius:8px;border:1px solid var(--line);background:var(--soft);display:grid;gap:8px;min-width:0}
+.connector strong{color:var(--fg);font-size:13.5px}
+.connector a{color:var(--accent-fg)}
+.chat-prompt-inline{margin-top:8px;display:grid;gap:6px}
 footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
-@media (max-width:420px){main{padding:24px 16px 40px}h1{font-size:24px}}
+@media (max-width:680px){.cd-grid,.cd-win{grid-template-columns:minmax(0,1fr)}.cd-side{border-right:0;border-bottom:1px solid #2e2e2b}}
+@media (max-width:420px){main{padding:24px 14px 40px}h1{font-size:23px}.copy-box{flex-direction:column;align-items:stretch}.copy{width:100%}}
 </style>
 </head>
 <body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+<defs>
+<symbol id="ic-chat-bubbles" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M3.2 12.2a4.8 4.8 0 1 1 8.8-2.4c0 .3 0 .6-.1.9M14.8 14.5l-1.4-.5a3.7 3.7 0 1 1 1.6-3.1c0 .9-.3 1.7-.8 2.3l.6 1.3Z"/></symbol>
+<symbol id="ic-code-toggle" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2 3.2 9l3 2.8M11.8 6.2l3 2.8-3 2.8M10.2 4.6 7.8 13.4"/></symbol>
+<symbol id="ic-plus" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 3.2v9.6M3.2 8h9.6"/></symbol>
+<symbol id="ic-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="m10.3 10.3 3 3"/></symbol>
+<symbol id="ic-folder" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.6h4.8A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/></symbol>
+<symbol id="ic-projects" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="M3 6h10l-.8 7H3.8zM4.5 4h7M6 2.2h4"/></symbol>
+</defs>
+</svg>
 <main>
 <h1 id="title">Welcome</h1>
 <p class="lead" id="lead">This is your Open Artifacts instance. Your agents publish pages here, and you read them, comment, and answer their questions.</p>
 
 <div id="connect-section">
 <h2>Connect your agent</h2>
-<p>Paste this into your agent. It connects to this instance and learns how to publish here.</p>
-<div role="tablist" aria-label="Your agent"><button role="tab" type="button" id="tab-any" aria-controls="panel-any" aria-selected="true" tabindex="0">Any agent</button><button role="tab" type="button" id="tab-claude" aria-controls="panel-claude" aria-selected="false" tabindex="-1">Claude Code</button><button role="tab" type="button" id="tab-codex" aria-controls="panel-codex" aria-selected="false" tabindex="-1">Codex</button><button role="tab" type="button" id="tab-cursor" aria-controls="panel-cursor" aria-selected="false" tabindex="-1">Cursor</button></div>
-<div class="panel" role="tabpanel" id="panel-any" aria-labelledby="tab-any"><pre>Set up Open Artifacts for me: follow ${o}/llms.txt</pre></div><div class="panel" role="tabpanel" id="panel-claude" aria-labelledby="tab-claude" hidden><pre>claude mcp add --transport http -s user open-artifacts ${o}/mcp</pre><p class="note">In a Claude Code session, run \`/mcp\`, pick open-artifacts and sign in with your browser. Claude Code then lists its tools.</p></div><div class="panel" role="tabpanel" id="panel-codex" aria-labelledby="tab-codex" hidden><p class="file">~/.codex/config.toml</p><pre>[mcp_servers.open-artifacts]
-url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artifacts\` to sign in with your browser. Then \`codex mcp list\` shows open-artifacts.</p></div><div class="panel" role="tabpanel" id="panel-cursor" aria-labelledby="tab-cursor" hidden><p class="file">~/.cursor/mcp.json</p><pre>{
-  &quot;mcpServers&quot;: {
-    &quot;open-artifacts&quot;: {
-      &quot;url&quot;: &quot;${o}/mcp&quot;
-    }
-  }
-}</pre><p class="note">Find open-artifacts under Customize in the sidebar. When Cursor asks you to sign in, finish in your browser. Cursor then lists its tools.</p></div>
-<button class="copy" id="copy" type="button">Copy</button>
+<p class="note">Connect your AI app in two minutes so it can publish pages here and hear your comments.</p>
+<div role="tablist" aria-label="Choose your AI app"><button role="tab" type="button" id="tab-code" aria-controls="panel-code" aria-selected="true" tabindex="0">Claude Desktop (&lt;/&gt; Code) <span class="pill-rec">Rec</span></button><button role="tab" type="button" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1">Claude (Web / Mobile Chat)</button><button role="tab" type="button" id="tab-chatgpt" aria-controls="panel-chatgpt" aria-selected="false" tabindex="-1">ChatGPT</button><button role="tab" type="button" id="tab-dev" aria-controls="panel-dev" aria-selected="false" tabindex="-1">Claude Code / Cursor</button></div>
+
+<div class="panel" role="tabpanel" id="panel-code" aria-labelledby="tab-code">
+<div class="cd-grid">
+<div class="shot-card">
+<div class="shot-hd"><span class="step-badge">1</span><span>Click <code>&lt;/&gt;</code> (Code) at top-left of Claude Desktop</span></div>
+<div class="cd-win">
+<div class="cd-side">
+<div class="cd-topbar">
+<div class="mac-lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+<div class="cd-toggle" aria-label="Claude Desktop mode toggle">
+<span class="cd-mode-btn dim"><svg width="14" height="14"><use href="#ic-chat-bubbles"/></svg></span>
+<span class="cd-mode-btn active-code"><svg width="14" height="14"><use href="#ic-code-toggle"/></svg></span>
 </div>
-<div class="connector" id="connector" hidden><p class="note">Using Claude or ChatGPT in a chat? Add Open Artifacts as a custom connector with this address:</p><div class="panel"><pre id="connector-url">${o}/mcp</pre></div><button class="copy" id="connector-copy" type="button" aria-label="Copy connector address">Copy</button><p class="note">Log in when it asks. Your chat sees new comments and answers only when you ask it to look.</p><p class="note"><a href="https://open-artifacts.com/docs/claude-and-chatgpt/" target="_blank" rel="noopener">How to add a connector</a></p></div>
+</div>
+<div class="cd-new-btn"><svg width="13" height="13"><use href="#ic-plus"/></svg><span>New</span></div>
+<div class="cd-side-links">
+<span><svg width="12" height="12"><use href="#ic-search"/></svg>Search</span>
+<span><svg width="12" height="12"><use href="#ic-projects"/></svg>Projects</span>
+</div>
+</div>
+<div class="cd-main-pane">
+<span class="cd-callout-pill ok">← Click &lt;/&gt; here</span>
+<span class="cd-callout-pill no">Not Chat bubbles</span>
+</div>
+</div>
+</div>
+<div class="shot-card">
+<div class="shot-hd"><span class="step-badge">2</span><span>Pick any folder, paste, and press Enter</span></div>
+<div class="cd-code-pane">
+<div class="cd-composer">
+<code>Set up Open Artifacts for me: follow ${o}/llms.txt</code>
+<div class="cd-comp-foot"><span class="cd-folder-chip"><svg width="12" height="12"><use href="#ic-folder"/></svg>Folder: Documents ▾</span><span class="cd-send-btn">↑</span></div>
+</div>
+</div>
+</div>
+</div>
+<div class="copy-box"><pre id="setup-line-pre">Set up Open Artifacts for me: follow ${o}/llms.txt</pre><button class="copy copy-primary" id="copy" type="button">Copy</button></div>
+<p class="note">Logs in through your browser, connects live comment replies, and publishes your first private starter page.</p>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-chat" aria-labelledby="tab-chat" hidden>
+<ol><li>In Claude (web, desktop Chat, or mobile), open <strong>Settings → Connectors</strong> and click <strong>Add custom connector</strong>.</li><li>Name it <strong>Open Artifacts</strong>, paste the address below, click <strong>Connect</strong>, and sign in:</li></ol>
+<div class="copy-box"><pre>${o}/mcp</pre><button class="copy" type="button" data-copy-prev>Copy URL</button></div>
+<ol start="3"><li>Then paste this first message in any chat to create your first page:</li></ol>
+<div class="copy-box"><pre>${firstPrompt}</pre><button class="copy" type="button" data-copy-prev>Copy prompt</button></div>
+<p class="note">No install required. Regular chats do not auto-reply to @comments (ask Claude to check comments when needed).</p>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-chatgpt" aria-labelledby="tab-chatgpt" hidden>
+<ol><li>In ChatGPT on the web, open <strong>Settings → Apps &amp; Connectors → Add custom connector</strong>.</li><li>Name it <strong>Open Artifacts</strong>, choose <strong>OAuth</strong>, and paste:</li></ol>
+<div class="copy-box"><pre>${o}/mcp</pre><button class="copy" type="button" data-copy-prev>Copy URL</button></div>
+<ol start="3"><li>Turn Open Artifacts on in a new chat, then paste this first message to create your first page:</li></ol>
+<div class="copy-box"><pre>${firstPrompt}</pre><button class="copy" type="button" data-copy-prev>Copy prompt</button></div>
+<p class="note">Some ChatGPT plans allow reading pages only.</p>
+</div>
+
+<div class="panel" role="tabpanel" id="panel-dev" aria-labelledby="tab-dev" hidden>
+<p class="note">Paste into <strong>Claude Code</strong>, <strong>Cursor</strong>, <strong>Codex</strong>, <strong>OpenCode</strong>, or <strong>pi</strong>:</p>
+<div class="copy-box"><pre>Set up Open Artifacts for me: follow ${o}/llms.txt</pre><button class="copy" type="button" data-copy-prev>Copy prompt</button></div>
+<p class="note">Connects via browser OAuth, enables live comment notifications, and publishes a private starter page.</p>
+</div>
+</div>
+
+<div class="connector" id="connector">
+<strong>Using Claude on the web / mobile or ChatGPT instead?</strong>
+<p class="note">Open <strong>Settings → Connectors</strong>, add <strong>Open Artifacts</strong> with the address below, sign in, then paste the starter message in any chat:</p>
+<div class="copy-box"><pre id="connector-url">${o}/mcp</pre><button class="copy" id="connector-copy" type="button" aria-label="Copy connector address">Copy URL</button></div>
+<div class="copy-box"><pre id="first-prompt">${firstPrompt}</pre><button class="copy" id="first-prompt-copy" type="button" aria-label="Copy first prompt">Copy prompt</button></div>
+<p class="note">Regular chats see new comments and answers only when you ask them to check. <a href="https://open-artifacts.com/docs/claude-and-chatgpt/" target="_blank" rel="noopener">Step-by-step guide</a></p>
+</div>
 
 <h2>Get started</h2>
 <ol class="steps">
 <li class="step" data-step="connect" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Connect your agent</b></span></li>
 <li class="step" data-step="name" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Name your agent</b><span class="hint">Your agent will suggest a name. It's what you'll type after @ in comments.</span></span></li>
-<li class="step" data-step="publish" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Publish your first artifact</b><span class="hint">Ask your agent: &quot;Publish a page about what you're working on.&quot;</span></span></li>
+<li class="step" data-step="publish" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Publish your first artifact</b><span class="hint">Claude Desktop's &lt;/&gt; mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.</span></span></li>
 <li class="step" data-step="comment" data-done="false" hidden><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Comment on a page</b><span class="hint">Select some text on any page and leave a comment, or reply in a thread. It's how you, your team and your agents work on the same page.</span></span></li>
 <li class="step" data-step="mention" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Mention your agent</b><span class="hint">Open your first page, type @ in a comment and pick your agent. It replies in the thread.</span><span class="stalled" id="stalled" role="status" hidden>No reply yet. Your agent may not be listening. Ask it: &quot;Check the bus.&quot;</span></span></li>
 <li class="step" data-step="ask" data-done="false"><span class="box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="label"><b>Answer your agent's ask</b><span class="hint">Your first page has a question from your agent. Pick an option.</span></span></li>
@@ -112,13 +219,13 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
 
 <footer>You can delete this page any time. Nothing else depends on it.</footer>
 </main>
-<script type="application/json" id="oa-welcome-data">{"host":"${o}","publishHint":"Ask your agent: \\"Publish a page about what you're working on.\\"","commentHint":"Select some text on any page and leave a comment, or reply in a thread. It's how you, your team and your agents work on the same page.","nameHint":"Your agent will suggest a name. It's what you'll type after @ in comments.","mentionHint":"Open your first page, type @ in a comment and pick {name}. It replies in the thread.","askHint":"Your first page has a question from {name}. Pick an option.","fallback":"your agent","member":{"welcome":"Welcome, {first}","lead":"{inviter} added you to {org}. {steps} steps and your agent is working here with you.","leadNoInviter":"{steps} steps and your agent is working here with you.","connectHint":"Paste the line below into your agent.","publishHint":"Your agent publishes one during setup. It's private until you share it.","mentionHint":"Open your first page, type @ in a comment and pick your agent. It replies in the thread.","askHint":"Your first page has a question from your agent. Pick an option.","alsoHint":"See what {org} is working on and leave a comment.","count":"{n} of {t} done","done":"Your agent hears your comments and answers them. Next: see what {org} is working on."}}</script>
+<script type="application/json" id="oa-welcome-data">{"host":"${o}","firstPrompt":"${firstPrompt}","publishHint":"Claude Desktop's </> mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.","publishChatHint":"Web and mobile chats do not publish automatically when you connect. Paste this into any chat to publish your first page:","commentHint":"Select some text on any page and leave a comment, or reply in a thread. It's how you, your team and your agents work on the same page.","nameHint":"Your agent will suggest a name. It's what you'll type after @ in comments.","mentionHint":"Open your first page, type @ in a comment and pick {name}. It replies in the thread.","askHint":"Your first page has a question from {name}. Pick an option.","fallback":"your agent","member":{"welcome":"Welcome, {first}","lead":"{inviter} added you to {org}. {steps} steps and your agent is working here with you.","leadNoInviter":"{steps} steps and your agent is working here with you.","connectHint":"In Claude Desktop, click </> (Code) at top-left, pick any folder, and paste:","publishHint":"Claude Desktop's </> mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.","mentionHint":"Open your first page, type @ in a comment and pick your agent. It replies in the thread.","askHint":"Your first page has a question from your agent. Pick an option.","alsoHint":"See what {org} is working on and leave a comment.","count":"{n} of {t} done","done":"Your agent hears your comments and answers them. Next: see what {org} is working on."}}</script>
 <script>
 (function(){
   var D = JSON.parse(document.getElementById("oa-welcome-data").textContent);
   var oa = window.openArtifacts;
   var tabs = [].slice.call(document.querySelectorAll("[role=tab]"));
-  var panels = [].slice.call(document.querySelectorAll(".panel"));
+  var panels = [].slice.call(document.querySelectorAll("[role=tabpanel]"));
   function pick(i, focus){
     tabs.forEach(function(t, j){
       t.setAttribute("aria-selected", String(i === j));
@@ -126,28 +233,20 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
       panels[j].hidden = i !== j;
     });
     if (focus) tabs[i].focus();
-    copy.textContent = "Copy";
   }
-  var copy = document.getElementById("copy");
   tabs.forEach(function(t, i){
     t.addEventListener("click", function(){ pick(i, false); });
     t.addEventListener("keydown", function(e){
-      var n = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : -1;
-      if (n < 0) return;
+      var next;
+      if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabs.length - 1;
+      else return;
       e.preventDefault();
-      pick((n + tabs.length) % tabs.length, true);
+      pick(next, true);
     });
   });
-  function current(){
-    for (var i = 0; i < tabs.length; i++) if (!panels[i].hidden) return panels[i].querySelector("pre");
-    return null;
-  }
-  var timer;
-  function copied(){
-    copy.textContent = "Copied";
-    clearTimeout(timer);
-    timer = setTimeout(function(){ copy.textContent = "Copy"; }, 2000);
-  }
   function legacy(el){
     var r = document.createRange();
     r.selectNodeContents(el);
@@ -156,27 +255,28 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
     s.addRange(r);
     try { return document.execCommand("copy"); } catch (e) { return false; }
   }
-  copy.addEventListener("click", function(){
-    var el = current();
-    if (!el) return;
-    var text = el.textContent;
-    var ok = function(){ copied(); };
-    var fallback = function(){ if (legacy(el)) copied(); };
-    if (navigator.clipboard && navigator.clipboard.writeText)
-      navigator.clipboard.writeText(text).then(ok, fallback);
-    else fallback();
-  });
-  var connCopy = document.getElementById("connector-copy");
-  connCopy.addEventListener("click", function(){
-    var el = document.getElementById("connector-url");
-    var done = function(){
-      connCopy.textContent = "Copied";
-      setTimeout(function(){ connCopy.textContent = "Copy"; }, 2000);
-    };
-    var fallback = function(){ if (legacy(el)) done(); };
-    if (navigator.clipboard && navigator.clipboard.writeText)
-      navigator.clipboard.writeText(el.textContent).then(done, fallback);
-    else fallback();
+  function bindCopy(btn, el){
+    if (!btn || !el) return;
+    var label = btn.textContent;
+    var timer;
+    btn.addEventListener("click", function(){
+      var done = function(){
+        btn.textContent = "Copied";
+        clearTimeout(timer);
+        timer = setTimeout(function(){ btn.textContent = label; }, 2000);
+      };
+      var fallback = function(){ if (legacy(el)) done(); };
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(el.textContent).then(done, fallback);
+      else fallback();
+    });
+  }
+  var copy = document.getElementById("copy");
+  bindCopy(copy, document.getElementById("setup-line-pre"));
+  bindCopy(document.getElementById("connector-copy"), document.getElementById("connector-url"));
+  bindCopy(document.getElementById("first-prompt-copy"), document.getElementById("first-prompt"));
+  [].slice.call(document.querySelectorAll("[data-copy-prev]")).forEach(function(b){
+    bindCopy(b, b.previousElementSibling);
   });
   pick(0, false);
 
@@ -205,9 +305,26 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
     return l;
   }
   var M = D.member;
-  var memberDone = null, connectBody = null, countLine = null;
+  var memberDone = null, connectBody = null, countLine = null, chatPublishBox = null;
+  function makeChatPublishBox(){
+    var wrap = document.createElement("span");
+    wrap.className = "chat-prompt-inline";
+    var box = document.createElement("span");
+    box.className = "copy-box";
+    var pre = document.createElement("pre");
+    pre.textContent = D.firstPrompt;
+    var btn = document.createElement("button");
+    btn.className = "copy";
+    btn.type = "button";
+    btn.textContent = "Copy prompt";
+    box.appendChild(pre);
+    box.appendChild(btn);
+    bindCopy(btn, pre);
+    wrap.appendChild(box);
+    return wrap;
+  }
   // #2632: a member's own Welcome. The shell says who it's for; the owner's
-  // page is unchanged. The sixth step never counts toward "You're set."
+  // page keeps #connect-section and #connector visible at the top.
   function greet(w, bus, cm){
     if (!memberDone) {
       var tpl = document.getElementById("member-tpl");
@@ -215,11 +332,12 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
       memberDone = document.getElementById("member-done");
     }
     if (!connectBody) {
-      // The member's screen: the line and Copy live in step 1.
+      // The member's screen: the visual guide, setup prompt, and web/mobile chat block live in step 1.
       connectBody = document.createElement("span");
       connectBody.className = "connect-body";
-      connectBody.appendChild(document.getElementById("panel-any"));
-      connectBody.appendChild(copy);
+      var panelCode = document.getElementById("panel-code");
+      panelCode.hidden = false;
+      connectBody.appendChild(panelCode);
       var conn = document.getElementById("connector");
       conn.hidden = false;
       connectBody.appendChild(conn);
@@ -250,11 +368,16 @@ url = &quot;${o}/mcp&quot;</pre><p class="note">Run \`codex mcp login open-artif
     items.name.hidden = !bus;
     items.mention.hidden = !bus;
     items.comment.hidden = !cm;
-    var cl = line(items.connect, p.agentConnected, "Connect your agent", "Agent connected", w ? M.connectHint : "");
-    // Step 1 holds the line until the agent is connected, then is its done row.
+    var cl = line(items.connect, p.agentConnected, "Connect your agent", bus ? "Agent connected" : "Connected via Claude (web / mobile) or ChatGPT", w ? M.connectHint : "");
+    // Step 1 holds the setup visual until connected, then is its done row.
     if (w && !p.agentConnected) cl.appendChild(connectBody);
     line(items.name, !!p.agentNamed, "Name your agent", "Named: " + nm, D.nameHint);
-    var l = line(items.publish, !!p.firstArtifact, "Publish your first artifact", "", w ? M.publishHint : D.publishHint);
+    var needChatPrompt = p.agentConnected && !bus && !p.firstArtifact;
+    var l = line(items.publish, !!p.firstArtifact, "Publish your first artifact", "", needChatPrompt ? D.publishChatHint : (w ? M.publishHint : D.publishHint));
+    if (needChatPrompt) {
+      if (!chatPublishBox) chatPublishBox = makeChatPublishBox();
+      l.appendChild(chatPublishBox);
+    }
     if (p.firstArtifact) {
       var b = l.querySelector("b");
       b.textContent = "Published: ";

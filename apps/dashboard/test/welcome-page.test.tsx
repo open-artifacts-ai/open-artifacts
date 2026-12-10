@@ -226,24 +226,118 @@ describe("Welcome page", () => {
     expect(copy.textContent).toBe("Copy");
   });
 
-  it("tabs switch the panel and Copy follows it", async () => {
+  it("tabs switch across all 4 v3 app panels and copy buttons copy the right text", async () => {
     const writeText = vi.fn(async (_t: string) => {});
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
     await load();
-    (document.getElementById("tab-claude") as HTMLElement).click();
-    expect((document.getElementById("panel-any") as HTMLElement).hidden).toBe(
+    // Tab 1 (default): Claude Desktop (</> Code) with realistic </> callout
+    expect((document.getElementById("panel-code") as HTMLElement).hidden).toBe(
+      false,
+    );
+    expect(document.getElementById("panel-code")?.textContent).toContain(
+      "← Click </> here",
+    );
+    expect(document.getElementById("panel-code")?.textContent).toContain(
+      "Folder: Documents",
+    );
+
+    // Tab 2: Claude (Web / Mobile Chat) with /mcp URL + copyable first prompt
+    (document.getElementById("tab-chat") as HTMLElement).click();
+    expect((document.getElementById("panel-code") as HTMLElement).hidden).toBe(
       true,
     );
-    expect(
-      (document.getElementById("panel-claude") as HTMLElement).hidden,
-    ).toBe(false);
-    (document.getElementById("copy") as HTMLElement).click();
+    const chatPanel = document.getElementById("panel-chat") as HTMLElement;
+    expect(chatPanel.hidden).toBe(false);
+    const chatBtns = chatPanel.querySelectorAll("button[data-copy-prev]");
+    expect(chatBtns).toHaveLength(2);
+    (chatBtns[0] as HTMLButtonElement).click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(writeText.mock.calls[0]?.[0]).toContain("claude mcp add");
-    expect(writeText.mock.calls[0]?.[0]).toContain(`${HOST}/mcp`);
+    expect(writeText).toHaveBeenLastCalledWith(`${HOST}/mcp`);
+    (chatBtns[1] as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+
+    // Tab 3: ChatGPT with /mcp URL + copyable first prompt
+    (document.getElementById("tab-chatgpt") as HTMLElement).click();
+    const gptPanel = document.getElementById("panel-chatgpt") as HTMLElement;
+    expect(gptPanel.hidden).toBe(false);
+    const gptBtns = gptPanel.querySelectorAll("button[data-copy-prev]");
+    expect(gptBtns).toHaveLength(2);
+    (gptBtns[1] as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+
+    // Tab 4: Claude Code / Cursor
+    (document.getElementById("tab-dev") as HTMLElement).click();
+    const devPanel = document.getElementById("panel-dev") as HTMLElement;
+    expect(devPanel.hidden).toBe(false);
+    (
+      devPanel.querySelector("button[data-copy-prev]") as HTMLButtonElement
+    ).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenLastCalledWith(
+      `Set up Open Artifacts for me: follow ${HOST}/llms.txt`,
+    );
+  });
+
+  it("supports keyboard navigation across Welcome tabs: ArrowLeft wraps from first to last, ArrowRight wraps from last to first, Home/End jump cleanly", async () => {
+    await load();
+    const tabCode = document.getElementById("tab-code") as HTMLButtonElement;
+    const tabChat = document.getElementById("tab-chat") as HTMLButtonElement;
+    const tabDev = document.getElementById("tab-dev") as HTMLButtonElement;
+    const panelCode = document.getElementById("panel-code") as HTMLElement;
+    const panelChat = document.getElementById("panel-chat") as HTMLElement;
+    const panelDev = document.getElementById("panel-dev") as HTMLElement;
+
+    // Start on first tab -> ArrowLeft wraps to last tab (tab-dev)
+    tabCode.focus();
+    tabCode.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+    expect(tabDev.getAttribute("aria-selected")).toBe("true");
+    expect(tabCode.getAttribute("aria-selected")).toBe("false");
+    expect(panelDev.hidden).toBe(false);
+    expect(panelCode.hidden).toBe(true);
+    expect(document.activeElement).toBe(tabDev);
+
+    // Last tab -> ArrowRight wraps back to first tab (tab-code)
+    tabDev.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(tabCode.getAttribute("aria-selected")).toBe("true");
+    expect(panelCode.hidden).toBe(false);
+    expect(panelDev.hidden).toBe(true);
+    expect(document.activeElement).toBe(tabCode);
+
+    // First tab -> ArrowRight advances to second tab (tab-chat)
+    tabCode.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    expect(tabChat.getAttribute("aria-selected")).toBe("true");
+    expect(panelChat.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabChat);
+
+    // End jumps to last tab; Home jumps to first tab
+    tabChat.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+    );
+    expect(tabDev.getAttribute("aria-selected")).toBe("true");
+    expect(panelDev.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabDev);
+
+    tabDev.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+    expect(tabCode.getAttribute("aria-selected")).toBe("true");
+    expect(panelCode.hidden).toBe(false);
+    expect(document.activeElement).toBe(tabCode);
   });
 });
 
@@ -275,11 +369,32 @@ describe("a member's Welcome", () => {
     expect(document.getElementById("count")?.textContent).toBe("1 of 5 done");
   });
 
-  it("shows the connector path to a member only, and Copy copies the address", async () => {
+  it("shows #connector to BOTH owners and members, with copyable /mcp URL and first prompt", async () => {
+    const writeText = vi.fn(async (_t: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    // Owner view: #connector MUST be visible (fixes owner-hidden bug)
     await load();
-    expect((document.getElementById("connector") as HTMLElement).hidden).toBe(
-      true,
+    const ownerConn = document.getElementById("connector") as HTMLElement;
+    expect(ownerConn.hidden).toBe(false);
+    expect(ownerConn.textContent).toContain(
+      "Using Claude on the web / mobile or ChatGPT instead?",
     );
+    expect(ownerConn.querySelector("a")?.getAttribute("href")).toBe(
+      "https://open-artifacts.com/docs/claude-and-chatgpt/",
+    );
+    (document.getElementById("connector-copy") as HTMLElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenLastCalledWith(`${HOST}/mcp`);
+    (document.getElementById("first-prompt-copy") as HTMLElement).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenLastCalledWith(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
+
+    // Member view: #connector is also visible inside Step 1
     progress = {
       agentConnected: false,
       firstArtifact: null,
@@ -292,21 +407,38 @@ describe("a member's Welcome", () => {
         teammateCommented: false,
       },
     };
-    const writeText = vi.fn(async (_t: string) => {});
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
     await load();
     const c = document.getElementById("connector") as HTMLElement;
     expect(c.hidden).toBe(false);
-    expect(c.textContent).toContain("Using Claude or ChatGPT in a chat?");
+    expect(c.closest('[data-step="connect"]')).not.toBeNull();
+    expect(c.textContent).toContain(
+      "Using Claude on the web / mobile or ChatGPT instead?",
+    );
     expect(c.querySelector("a")?.getAttribute("href")).toBe(
       "https://open-artifacts.com/docs/claude-and-chatgpt/",
     );
     (document.getElementById("connector-copy") as HTMLElement).click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(writeText.mock.calls[0]?.[0]).toBe(`${HOST}/mcp`);
+    expect(writeText).toHaveBeenLastCalledWith(`${HOST}/mcp`);
+  });
+
+  it("shows copyable first prompt in step 2 when connected via web/mobile chat (busConnected: false)", async () => {
+    progress = {
+      agentConnected: true,
+      firstArtifact: null,
+      commented: false,
+      busConnected: false,
+    };
+    await load();
+    expect(step("connect").textContent).toContain(
+      "Connected via Claude (web / mobile) or ChatGPT",
+    );
+    expect(step("publish").textContent).toContain(
+      "Web and mobile chats do not publish automatically when you connect.",
+    );
+    expect(step("publish").textContent).toContain(
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
+    );
   });
 
   it("shows the shell's shared count when it sends one", async () => {
@@ -495,10 +627,18 @@ describe("welcome.html", () => {
   const raw = welcomeHtml("{{x}}");
   const html = welcomeHtml(HOST);
 
-  it("has Product's copy, verbatim, and no em dashes", () => {
+  it("has the approved v3 copy, realistic </> chrome, zero Chat Connector jargon, and no em dashes", () => {
     for (const t of [
       "This is your Open Artifacts instance. Your agents publish pages here, and you read them, comment, and answer their questions.",
-      "Paste this into your agent. It connects to this instance and learns how to publish here.",
+      "Connect your AI app in two minutes so it can publish pages here and hear your comments.",
+      "Claude Desktop (&lt;/&gt; Code)",
+      "Claude (Web / Mobile Chat)",
+      "ChatGPT",
+      "Claude Code / Cursor",
+      "← Click &lt;/&gt; here",
+      "Folder: Documents",
+      "Using Claude on the web / mobile or ChatGPT instead?",
+      "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
       "Get started",
       "Publish your first artifact",
       "Name your agent",
@@ -511,10 +651,10 @@ describe("welcome.html", () => {
       "You can delete this page any time. Nothing else depends on it.",
       "You're set. Your agent hears your comments and answers them.",
       "Agent connected",
-      "Ask your agent: &quot;Publish a page about what you're working on.&quot;",
     ])
       expect(html).toContain(t);
     expect(raw).not.toContain("\u2014");
+    expect(html).not.toMatch(/chat connector/i);
     expect(html).not.toContain("Leave a comment");
     expect(html).not.toContain("Select this sentence");
   });

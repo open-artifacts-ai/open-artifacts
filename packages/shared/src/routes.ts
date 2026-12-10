@@ -790,6 +790,9 @@ export const AUTH = {
 
 export const MCP_PATH = "/mcp";
 
+/** The memory connection: a second MCP endpoint with its own OAuth resource (#1217). */
+export const MEMORY_MCP_PATH = "/memory/mcp";
+
 export const diffPath = (id: string, from: number, to: number) =>
   `/a/${seg(id)}/diff/${from}/${to}`;
 

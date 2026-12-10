@@ -129,6 +129,7 @@ export function CommentsDialog({
   pinCard = null,
   pinReplies = false,
   onDisplayedThreads,
+  returnFocusTo = null,
 }: {
   textFormat: boolean;
   onClose: () => void;
@@ -137,6 +138,8 @@ export function CommentsDialog({
   /** The open pin has replies: the short sheet takes the half height (#1783). */
   pinReplies?: boolean;
   onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
+  /** Explicit return-focus target when opened from a closing popup (e.g. a LiveAskSurface reference chip). */
+  returnFocusTo?: HTMLElement | null;
 }) {
   const ref = useRef<HTMLElement>(null);
   const api = useCommentsApi();
@@ -172,10 +175,16 @@ export function CommentsDialog({
     return () => document.removeEventListener("keydown", key);
   }, [onClose]);
   const dragged = useRef(false);
-  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const [opener] = useState(
+    () => returnFocusTo ?? (document.activeElement as HTMLElement | null),
+  );
   useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-    return () => opener?.focus?.({ preventScroll: true });
+    if (!ref.current?.contains(document.activeElement)) {
+      ref.current?.focus({ preventScroll: true });
+    }
+    return () => {
+      if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+    };
   }, [opener]);
   return (
     <>

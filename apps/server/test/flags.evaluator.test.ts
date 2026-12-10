@@ -75,6 +75,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.inline_edit": false,
       "library.header_v2": false,
       "library.dnd_context_menu": false,
+      "memory.enabled": false,
     });
   });
 
