@@ -2078,7 +2078,7 @@ export function releaseAnswerLock(
   );
 }
 
-/** Whether `lockId` still holds an unexpired confirmation lock on `commentId` (and matches `optionId` when provided and stored). */
+/** Whether `lockId` still holds an unexpired confirmation lock on `commentId` (and matches `optionId` strictly when provided). */
 export function holdsAnswerLock(
   sql: SqlStorage,
   commentId: string,
@@ -2100,9 +2100,9 @@ export function holdsAnswerLock(
   if (!row || row.lock_id !== lockId) return false;
   if (
     optionId !== undefined &&
-    row.option_id !== null &&
-    row.option_id !== "" &&
-    row.option_id !== optionId
+    (row.option_id === null ||
+      row.option_id === "" ||
+      row.option_id !== optionId)
   ) {
     return false;
   }

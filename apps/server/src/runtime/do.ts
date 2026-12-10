@@ -3112,7 +3112,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
         // idempotent completion when no active reservation holds a DIFFERENT
         // option on this card. Never bypass or clear another option's lock.
         const active = getActiveAnswerLock(this.sql, a.commentId, nowMs);
-        if (active && active.optionId !== a.optionId) {
+        if (
+          active &&
+          (active.optionId === "" || active.optionId !== a.optionId)
+        ) {
           fail("conflict", "This confirmation is already in progress.");
         }
         lockExpired = true;

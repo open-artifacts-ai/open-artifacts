@@ -2880,7 +2880,11 @@ export async function restoreVersion(
   }
   const now = Date.now();
   const writtenGuard = versionWrittenGuard(id, user.id, now, {
+    ...(opts?.expectedVersion !== undefined
+      ? { newVersion: opts.expectedVersion + 1 }
+      : {}),
     manifest: src.manifest,
+    ...(opts?.whereGuard ? { writeGuard: opts.whereGuard } : {}),
   });
   const beforeParts: string[] = [];
   const beforeArgs: unknown[] = [];

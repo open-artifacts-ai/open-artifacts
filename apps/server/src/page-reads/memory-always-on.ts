@@ -835,6 +835,7 @@ export async function discardMemoryAlwaysOnProposal(
             `update memory_always_on_proposals
                 set discarded_artifact = 1
               where id = ?1 and user_id = ?2 and status = 'discarded'
+                and discarded_artifact is null and reverted_version is null
                 and exists (select 1 from artifacts where id = ?3 and deleted_at = ?4 and owner_id is ?2)`,
           ).bind(proposal.id, user.id, proposal.artifactId, stamp),
         ],
@@ -865,6 +866,7 @@ export async function discardMemoryAlwaysOnProposal(
             `update memory_always_on_proposals
                 set reverted_version = (select a.current_version from artifacts a where a.id = ?1)
               where id = ?2 and user_id = ?3 and status = 'discarded'
+                and discarded_artifact is null and reverted_version is null
                 and (${writtenGuard.sql})`,
           ).bind(
             proposal.artifactId,

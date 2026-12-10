@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
@@ -47,8 +48,12 @@ import {
   saveMemoryCore,
 } from "../src/page-reads/index.js";
 import { liveMemoryMemberGuard } from "../src/page-reads/memory.js";
-import { runtimeStub } from "../src/runtime/do.js";
-import { publish } from "../src/services/artifacts.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import {
+  publish,
+  restoreVersion,
+  softDelete,
+} from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
 import {
   createSealedFolder,
@@ -8526,5 +8531,321 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       guest: false,
     });
     expect(matched.comment.ask?.answer?.optionId).toBe(confirmOpt);
+  });
+
+  it("Final tiny fix 1: finalized discarded_artifact=0 cannot be overwritten to 1 or clear always-on metadata even under same-ms timestamp", async () => {
+    const u = await login(`m-same-ms-final-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. v1: same-millisecond delete + finalizeNoOp (discarded_artifact = 0) before stale softDelete batch runs
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "SameMs V1 Guard Rule",
+        summary: "v1 summary",
+        body: "v1 body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+    const row1 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p1.artifactId,
+      p1.threadId,
+      p1.commentId,
+    );
+    if (!row1) throw new Error("expected row1");
+
+    const fixedMs1 = Date.now() + 10_000;
+    const nowSpy1 = vi.spyOn(Date, "now").mockReturnValue(fixedMs1);
+    let racedV1 = false;
+    try {
+      const staleV1Env = {
+        ...memEnv(),
+        DB: new Proxy(env.DB, {
+          get(target, prop) {
+            if (prop === "batch") {
+              return async (stmts: D1PreparedStatement[]) => {
+                if (!racedV1) {
+                  racedV1 = true;
+                  // Delete artifact at the EXACT same millisecond, then finalize discarded_artifact=0.
+                  await softDelete(memEnv(), member, v1.id);
+                  const c2 = await discardMemoryAlwaysOnProposal(
+                    memEnv(),
+                    member,
+                    row1,
+                  );
+                  expect(c2).toEqual({ discarded: false });
+                }
+                return target.batch(stmts);
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === "function" ? val.bind(target) : val;
+          },
+        }),
+      } as unknown as Env;
+
+      const staleV1Out = await discardMemoryAlwaysOnProposal(
+        staleV1Env,
+        member,
+        row1,
+      );
+      expect(racedV1).toBe(true);
+      expect(staleV1Out).toEqual({ discarded: false });
+    } finally {
+      nowSpy1.mockRestore();
+    }
+
+    const v1Prop = await env.DB.prepare(
+      `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p1.proposalId)
+      .first<{
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(v1Prop).toEqual({ discardedArtifact: 0, revertedVersion: null });
+
+    // 2. v2: same-millisecond restore to matching manifest + finalizeNoOp (discarded_artifact = 0)
+    //    + active always-on metadata before stale restoreVersion batch runs
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "SameMs V2 Guard Rule",
+        summary: "v1 prior summary",
+        body: "v1 prior body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "SameMs V2 Guard Rule",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const row2 = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!row2) throw new Error("expected row2");
+
+    const fixedMs2 = fixedMs1 + 1_000;
+    const nowSpy2 = vi.spyOn(Date, "now").mockReturnValue(fixedMs2);
+    let racedV2 = false;
+    try {
+      const staleV2Env = {
+        ...memEnv(),
+        DB: new Proxy(env.DB, {
+          get(target, prop) {
+            if (prop === "batch") {
+              return async (stmts: D1PreparedStatement[]) => {
+                if (!racedV2) {
+                  racedV2 = true;
+                  // Restore v1 -> v3 at the EXACT same millisecond (same manifest & creator),
+                  // finalize discarded_artifact=0, and mark v3 always_on=1 in memory_meta.
+                  const restored = await restoreVersion(
+                    memEnv(),
+                    member,
+                    base.id,
+                    1,
+                    null,
+                  );
+                  expect(restored.version).toBe(3);
+                  const c2 = await discardMemoryAlwaysOnProposal(
+                    memEnv(),
+                    member,
+                    row2,
+                  );
+                  expect(c2).toEqual({ discarded: false });
+                  await env.DB.prepare(
+                    `update memory_meta
+                        set always_on = 1,
+                            always_on_version = 3,
+                            always_on_title = ?2,
+                            always_on_chars = 42
+                      where artifact_id = ?1`,
+                  )
+                    .bind(base.id, row2.title)
+                    .run();
+                }
+                return target.batch(stmts);
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === "function" ? val.bind(target) : val;
+          },
+        }),
+      } as unknown as Env;
+
+      const staleV2Out = await discardMemoryAlwaysOnProposal(
+        staleV2Env,
+        member,
+        row2,
+      );
+      expect(racedV2).toBe(true);
+      expect(staleV2Out).toEqual({ discarded: false });
+    } finally {
+      nowSpy2.mockRestore();
+    }
+
+    // Proposal MUST stay finalized at discarded_artifact=0, reverted_version=null.
+    const v2Prop = await env.DB.prepare(
+      `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
+         from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(p2.proposalId)
+      .first<{
+        discardedArtifact: number | null;
+        revertedVersion: number | null;
+      }>();
+    expect(v2Prop).toEqual({ discardedArtifact: 0, revertedVersion: null });
+
+    // Active always-on metadata on v3 MUST NOT have been cleared by the stale batch.
+    const meta = await env.DB.prepare(
+      `select always_on as alwaysOn, always_on_version as alwaysOnVersion, always_on_title as alwaysOnTitle, always_on_chars as alwaysOnChars
+         from memory_meta where artifact_id = ?1`,
+    )
+      .bind(base.id)
+      .first<{
+        alwaysOn: number;
+        alwaysOnVersion: number | null;
+        alwaysOnTitle: string | null;
+        alwaysOnChars: number | null;
+      }>();
+    expect(meta).toEqual({
+      alwaysOn: 1,
+      alwaysOnVersion: 3,
+      alwaysOnTitle: row2.title,
+      alwaysOnChars: 42,
+    });
+  });
+
+  it("Final tiny fix 2: migrated legacy lock row with option_id='' rejects token-bearing answers with 409 and preserves the lock", async () => {
+    const u = await login(`m-legacy-lock-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Legacy Empty Option Lock Rule",
+        summary: "v1 summary",
+        body: "v1 body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    const confirmOpt = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p1.proposalId}`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`;
+    const stub = runtimeStub(memEnv(), p1.artifactId);
+
+    // 1. Acquire a reservation lock, then mutate its stored option_id to '' to simulate
+    //    a pre-migration DO lock row altered by `add column option_id text not null default ''`.
+    const reservation = await stub.commentsAnswerReserve({
+      threadId: p1.threadId,
+      commentId: p1.commentId,
+      by: { kind: "user", ref: member.id, typed: true },
+      optionId: confirmOpt,
+      rate: `u:${member.id}`,
+      canDecide: true,
+      requireUnedited: true,
+      requireUnanswered: true,
+    });
+    expect(reservation.lockId).toBeTruthy();
+
+    await runInDurableObject(
+      stub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_instance, state) => {
+        state.storage.sql.exec(
+          "update comment_answer_locks set option_id = '' where comment_id = ?",
+          p1.commentId,
+        );
+      },
+    );
+
+    // 2. Token-bearing commentsAnswer with a mismatched option (discardOpt), the original option (confirmOpt),
+    //    or empty optionId + ownWords MUST ALL fail closed with 409 conflict.
+    for (const attempt of [
+      { optionId: discardOpt },
+      { optionId: confirmOpt },
+      { optionId: "", ownWords: "legacy bypass attempt" },
+    ]) {
+      let err: unknown;
+      try {
+        await stub.commentsAnswer({
+          threadId: p1.threadId,
+          commentId: p1.commentId,
+          by: { kind: "user", ref: member.id, typed: true },
+          optionId: attempt.optionId,
+          ...(attempt.ownWords !== undefined
+            ? { ownWords: attempt.ownWords }
+            : {}),
+          rate: `u:${member.id}`,
+          counted: true,
+          lockId: reservation.lockId,
+          canDecide: true,
+          guest: false,
+        });
+      } catch (e) {
+        err = e;
+      }
+      expect(String(err)).toMatch(
+        /oa:conflict:This confirmation is already in progress\./,
+      );
+    }
+
+    // 3. The legacy lock row MUST still be intact (not released) and the card MUST remain unanswered.
+    const lockCount = await runInDurableObject(
+      stub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ n: number }>(
+            "select count(*) as n from comment_answer_locks where comment_id = ? and lock_id = ?",
+            p1.commentId,
+            reservation.lockId,
+          )
+          .toArray()[0]?.n ?? 0,
+    );
+    expect(lockCount).toBe(1);
+
+    // 4. Releasing the legacy lock token allows a clean answer afterward.
+    await stub.commentsAnswerRelease({
+      commentId: p1.commentId,
+      lockId: reservation.lockId,
+    });
+    const afterRelease = await stub.commentsAnswer({
+      threadId: p1.threadId,
+      commentId: p1.commentId,
+      by: { kind: "user", ref: member.id, typed: true },
+      optionId: confirmOpt,
+      rate: `u:${member.id}`,
+      counted: true,
+      canDecide: true,
+      guest: false,
+    });
+    expect(afterRelease.comment.ask?.answer?.optionId).toBe(confirmOpt);
   });
 });
