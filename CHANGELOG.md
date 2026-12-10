@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.413.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.412.0...v0.413.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add @oa/local-sync Yjs CRDT & local folder sync engine (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270), [#4283](https://github.com/open-artifacts-ai/open-artifacts/issues/4283)) ([#4284](https://github.com/open-artifacts-ai/open-artifacts/issues/4284)) ([8b6360c](https://github.com/open-artifacts-ai/open-artifacts/commit/8b6360c843bcb190bec7379b0406e90f058a5166))
+
+
+### Bug Fixes
+
+* **dashboard:** use Lucide Settings gear for sidebar Settings icon ([#4288](https://github.com/open-artifacts-ai/open-artifacts/issues/4288)) ([0ef19e4](https://github.com/open-artifacts-ai/open-artifacts/commit/0ef19e48e8098628a7ee2e41889c0c6a93d1729b))
+
 ## [0.412.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.5...v0.412.0) (2026-12-10)
 
 
