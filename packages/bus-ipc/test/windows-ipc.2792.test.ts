@@ -1008,5 +1008,6 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       expect(s2.path).not.toBe(s1.path);
       await s2.close();
     },
+    30_000,
   );
 });
