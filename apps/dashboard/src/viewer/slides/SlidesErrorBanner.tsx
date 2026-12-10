@@ -6,6 +6,7 @@ export interface SlidesErrorBannerProps {
   onRetry: () => void;
   onKeepMine: () => void;
   onReloadLatest: () => void;
+  onOpenSource?: () => void;
 }
 
 /**
@@ -19,6 +20,7 @@ export function SlidesErrorBanner({
   onRetry,
   onKeepMine,
   onReloadLatest,
+  onOpenSource,
 }: SlidesErrorBannerProps) {
   if (!error) return null;
 
@@ -51,6 +53,19 @@ export function SlidesErrorBanner({
             >
               Reload latest
             </button>
+          </>
+        ) : error.kind === "unsupported_layout" ? (
+          <>
+            {onOpenSource && (
+              <button
+                type="button"
+                className="oa-slides-error-btn primary"
+                data-slides-open-source=""
+                onClick={onOpenSource}
+              >
+                Open Source
+              </button>
+            )}
           </>
         ) : (
           <>

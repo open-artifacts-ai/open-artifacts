@@ -725,6 +725,22 @@ export const SURFACES: readonly Surface[] = [
       (r) => r.status === 403 && r.code === "forbidden",
     ),
   ),
+  // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
+  {
+    ...rest(
+      "rest slides edit",
+      "publish",
+      [`POST ${ARTS}/slides/edit`],
+      exact(
+        "POST",
+        (id) => `${A(id)}/slides/edit`,
+        () => ({ body: {} }),
+        badRequest,
+        (r) => r.status === 403 && r.code === "forbidden",
+      ),
+    ),
+    fixture: "slides",
+  },
   // #4143 Slice 3: real-time multi-editor WebSocket room (interactive Owner/Editor only).
   withReal(
     rest(

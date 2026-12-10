@@ -37,6 +37,14 @@ export const PresenterNotesSchema = z
   });
 export type PresenterNotes = z.infer<typeof PresenterNotesSchema>;
 
+/** Deterministic JSON representation of speaker notes (sorted keys, empty values pruned) for concurrency hashing (#4232). */
+export function canonicalPresenterNotesJson(notes: PresenterNotes): string {
+  const entries = Object.entries(notes)
+    .filter(([, text]) => text.length > 0)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
 export const SlidesManifestSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
@@ -140,6 +148,10 @@ export const SlidesEditInputSchema = z
       .regex(/^[a-zA-Z0-9_-]+$/),
     expectedVersion: z.number().int().positive(),
     expectedContentHash: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    expectedNotesHash: z
       .string()
       .regex(/^[0-9a-f]{64}$/)
       .optional(),

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+  canonicalPresenterNotesJson,
   newId,
   R,
   SLIDES_MANIFEST_PATH,
@@ -202,36 +203,38 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     htmlArtifactId = htmlPub.id;
   });
 
-  it("fails closed with 404 when slides.manual_edit or slides.enabled is off", async () => {
+  it("fails closed with 404 when slides.manual_edit or slides.enabled is off (signed-in AND signed-out)", async () => {
     const body = {
       editSessionId: `sle-off-${tag}`,
       expectedVersion: 1,
       presenterNotes: { cover: "Blocked note" },
     };
 
-    const r1 = await sendReq(
-      BOTH_OFF_ENV,
-      R.slidesEdit(slideArtifactId),
-      owner.cookie,
-      { method: "POST", body },
-    );
-    expect(r1.status).toBe(404);
+    for (const auth of [owner.cookie, null] as const) {
+      const r1 = await sendReq(
+        BOTH_OFF_ENV,
+        R.slidesEdit(slideArtifactId),
+        auth,
+        { method: "POST", body },
+      );
+      expect(r1.status).toBe(404);
 
-    const r2 = await sendReq(
-      SLIDES_ONLY_ENV,
-      R.slidesEdit(slideArtifactId),
-      owner.cookie,
-      { method: "POST", body },
-    );
-    expect(r2.status).toBe(404);
+      const r2 = await sendReq(
+        SLIDES_ONLY_ENV,
+        R.slidesEdit(slideArtifactId),
+        auth,
+        { method: "POST", body },
+      );
+      expect(r2.status).toBe(404);
 
-    const r3 = await sendReq(
-      MANUAL_ONLY_ENV,
-      R.slidesEdit(slideArtifactId),
-      owner.cookie,
-      { method: "POST", body },
-    );
-    expect(r3.status).toBe(404);
+      const r3 = await sendReq(
+        MANUAL_ONLY_ENV,
+        R.slidesEdit(slideArtifactId),
+        auth,
+        { method: "POST", body },
+      );
+      expect(r3.status).toBe(404);
+    }
   });
 
   it("enforces auth, role gating, human session, and slides-only format", async () => {
@@ -429,5 +432,146 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     };
     expect(conflictBody.error?.code).toBe("version_conflict");
     expect(conflictBody.error?.details?.currentVersion).toBe(2);
+
+    // 5. Omitting presenterNotes on a subsequent bundle edit preserves existing notes (never wipes to {}).
+    const preserveRes = await sendReq(
+      BOTH_ON_ENV,
+      R.slidesEdit(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: sessionId,
+          expectedVersion: 2,
+          files: [
+            { path: "deck.html", content: `${updatedHtml}\n<!-- keep -->` },
+          ],
+        },
+      },
+    );
+    expect(preserveRes.status).toBe(200);
+    const preserved = SlidesEditResultSchema.parse(await preserveRes.json());
+    expect(preserved.presenterNotes).toEqual({
+      cover: "Updated cover speaker note.",
+      "slide-3": "New slide talking points.",
+    });
+
+    // 6. Notes-only edit with stale expectedNotesHash after a coalesced notes edit returns 409
+    // even though version (2) and deck.html contentHash did NOT change!
+    const sha256Hex = async (text: string) => {
+      const digest = new Uint8Array(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+      );
+      return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join(
+        "",
+      );
+    };
+    const notesHashBefore = await sha256Hex(
+      canonicalPresenterNotesJson(preserved.presenterNotes),
+    );
+    const coalesceNotesRes = await sendReq(
+      BOTH_ON_ENV,
+      R.slidesEdit(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: sessionId,
+          expectedVersion: 2,
+          expectedContentHash: preserved.contentHash,
+          expectedNotesHash: notesHashBefore,
+          presenterNotes: {
+            cover: "Owner coalesced note v2b.",
+            "slide-3": "New slide talking points.",
+          },
+        },
+      },
+    );
+    expect(coalesceNotesRes.status).toBe(200);
+    const coalescedNotes = SlidesEditResultSchema.parse(
+      await coalesceNotesRes.json(),
+    );
+    expect(coalescedNotes.version).toBe(2);
+    expect(coalescedNotes.contentHash).toBe(preserved.contentHash);
+
+    // Second editor loaded v2 before Owner's coalesced notes edit: same version (2) and same
+    // deck.html contentHash, but stale expectedNotesHash -> MUST return 409!
+    const staleNotesHashRes = await sendReq(
+      BOTH_ON_ENV,
+      R.slidesEdit(slideArtifactId),
+      editor.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: `sle-editor-notes-${tag}`,
+          expectedVersion: 2,
+          expectedContentHash: preserved.contentHash,
+          expectedNotesHash: notesHashBefore,
+          presenterNotes: { cover: "Editor stale overwrite attempt" },
+        },
+      },
+    );
+    expect(staleNotesHashRes.status).toBe(409);
+
+    // 7. Editor saves a new notes-only version (v2 -> v3); Owner's stale expectedVersion: 2
+    // with the unchanged deck.html contentHash MUST return 409 (never bypass 409!).
+    const editorNotesRes = await sendReq(
+      BOTH_ON_ENV,
+      R.slidesEdit(slideArtifactId),
+      editor.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: `sle-editor-v3-${tag}`,
+          expectedVersion: 2,
+          expectedContentHash: preserved.contentHash,
+          presenterNotes: { cover: "Editor v3 note" },
+        },
+      },
+    );
+    expect(editorNotesRes.status).toBe(201);
+    const editorV3 = SlidesEditResultSchema.parse(await editorNotesRes.json());
+    expect(editorV3.version).toBe(3);
+    expect(editorV3.contentHash).toBe(preserved.contentHash);
+
+    const staleOwnerNotesRes = await sendReq(
+      BOTH_ON_ENV,
+      R.slidesEdit(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          editSessionId: sessionId,
+          expectedVersion: 2,
+          expectedContentHash: preserved.contentHash,
+          presenterNotes: { cover: "Owner stale v2 note" },
+        },
+      },
+    );
+    expect(staleOwnerNotesRes.status).toBe(409);
+    const staleOwnerBody = (await staleOwnerNotesRes.json()) as {
+      error?: { code?: string; details?: { currentVersion?: number } };
+    };
+    expect(staleOwnerBody.error?.code).toBe("version_conflict");
+    expect(staleOwnerBody.error?.details?.currentVersion).toBe(3);
+
+    // 8. Slide-ID anchored comment persists stable slideId in anchor.
+    const commentRes = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note", slideId: "cover" },
+          body: "[slide:cover · Cover] Tighten the headline",
+        },
+      },
+    );
+    expect(commentRes.status).toBe(201);
+    const thread = (await commentRes.json()) as {
+      anchor: { kind: string; slideId?: string };
+    };
+    expect(thread.anchor).toEqual({ kind: "note", slideId: "cover" });
   });
 });

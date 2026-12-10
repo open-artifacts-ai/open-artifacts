@@ -6,6 +6,8 @@ export interface SlidesNotesDrawerProps {
   slideId: string;
   slideTitle: string;
   value: string;
+  /** False while speaker notes have not loaded (or failed to load); disables edits to prevent erasing unloaded notes. */
+  notesLoaded?: boolean;
   onChange: (slideId: string, value: string) => void;
 }
 
@@ -20,6 +22,7 @@ export function SlidesNotesDrawer({
   slideId,
   slideTitle,
   value,
+  notesLoaded = true,
   onChange,
 }: SlidesNotesDrawerProps) {
   if (!open) return null;
@@ -44,7 +47,12 @@ export function SlidesNotesDrawer({
         className="oa-slides-notes-input"
         data-slides-notes-input=""
         aria-label={`Speaker notes for slide ${slideIndex + 1}`}
-        placeholder="Add private speaker notes for Presenter Console…"
+        placeholder={
+          notesLoaded
+            ? "Add private speaker notes for Presenter Console…"
+            : "Speaker notes unavailable — reload to edit."
+        }
+        disabled={!notesLoaded}
         value={value}
         maxLength={PRESENTER_NOTES_LIMITS.perSlideChars}
         onChange={(e) => onChange(slideId, e.target.value)}

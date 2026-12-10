@@ -85,23 +85,29 @@ function setupSlidesMock(opts: {
   slidesEnabled?: boolean;
   manualEdit?: boolean;
   access?: "owner" | "editor" | "commenter" | "viewer";
+  role?: "owner" | "admin" | "member" | "guest";
   canEdit?: boolean;
   canComment?: boolean;
+  currentVersion?: number;
   initialManifest?: SlidesManifest;
+  manifestsByVersion?: Record<number, SlidesManifest>;
+  initialHtml?: string;
   initialNotes?: PresenterNotes;
+  notesFail?: boolean;
   onSave?: (body: SlidesEditInput) => Response | undefined;
   onComment?: (body: unknown) => void;
 }) {
   const slidesEnabled = opts.slidesEnabled ?? true;
   const manualEdit = opts.manualEdit ?? true;
   const access = opts.access ?? "owner";
+  const role = opts.role ?? fixtures.me.user.role;
   const canEdit = opts.canEdit ?? (access === "owner" || access === "editor");
   const canComment =
     opts.canComment ??
     (access === "owner" || access === "editor" || access === "commenter");
 
-  let currentVersion = 1;
-  let currentHtml = SAMPLE_DECK_HTML;
+  let currentVersion = opts.currentVersion ?? 1;
+  let currentHtml = opts.initialHtml ?? SAMPLE_DECK_HTML;
   let currentManifest = structuredClone(
     opts.initialManifest ?? SAMPLE_MANIFEST,
   );
@@ -109,6 +115,11 @@ function setupSlidesMock(opts: {
     ...(opts.initialNotes ?? { cover: "Open calmly on the prism graphic." }),
   };
   const savedPayloads: SlidesEditInput[] = [];
+  const requestedVersions = {
+    manifest: [] as number[],
+    html: [] as number[],
+    notes: [] as number[],
+  };
 
   const slideArtifact = {
     ...fixtures.artifacts[0],
@@ -135,6 +146,7 @@ function setupSlidesMock(opts: {
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
         ...fixtures.me,
+        user: { ...fixtures.me.user, role },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           "slides.enabled": slidesEnabled,
@@ -148,6 +160,7 @@ function setupSlidesMock(opts: {
     http.get(`*${R.versions(SLIDE_DECK_ID)}`, () => {
       const list = [];
       for (let v = currentVersion; v >= 1; v -= 1) {
+        const man = opts.manifestsByVersion?.[v] ?? currentManifest;
         list.push({
           version: v,
           entry: "deck.html",
@@ -167,7 +180,7 @@ function setupSlidesMock(opts: {
             },
             {
               path: SLIDES_MANIFEST_PATH,
-              size: JSON.stringify(currentManifest).length,
+              size: JSON.stringify(man).length,
               contentType: "application/json; charset=utf-8",
             },
             {
@@ -180,27 +193,45 @@ function setupSlidesMock(opts: {
       }
       return HttpResponse.json(list);
     }),
-    http.get(`*${R.contentUrl(SLIDE_DECK_ID)}`, () =>
-      HttpResponse.json({
-        url: `https://content.example/p/${SLIDE_DECK_ID}/v${currentVersion}/__view`,
+    http.get(`*${R.contentUrl(SLIDE_DECK_ID)}`, ({ request }) => {
+      const vParam = new URL(request.url).searchParams.get("version");
+      const v = vParam ? Number(vParam) : currentVersion;
+      return HttpResponse.json({
+        url: `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view`,
         expiresAt: null,
-        version: currentVersion,
-      }),
-    ),
+        version: v,
+      });
+    }),
     http.get(
       `*/api/v1/artifacts/${SLIDE_DECK_ID}/versions/:v/files/slides.json`,
-      () => HttpResponse.json(currentManifest),
+      ({ params }) => {
+        const v = Number(params.v);
+        requestedVersions.manifest.push(v);
+        const man = opts.manifestsByVersion?.[v] ?? currentManifest;
+        return HttpResponse.json(man);
+      },
     ),
     http.get(
       `*/api/v1/artifacts/${SLIDE_DECK_ID}/versions/:v/files/deck.html`,
-      () =>
-        new HttpResponse(currentHtml, {
+      ({ params }) => {
+        requestedVersions.html.push(Number(params.v));
+        return new HttpResponse(currentHtml, {
           headers: { "content-type": "text/html; charset=utf-8" },
-        }),
+        });
+      },
     ),
     http.get(
       `*/api/v1/artifacts/${SLIDE_DECK_ID}/versions/:v/presenter-notes`,
-      () => HttpResponse.json({ notes: currentNotes }),
+      ({ params }) => {
+        requestedVersions.notes.push(Number(params.v));
+        if (opts.notesFail) {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Notes unavailable" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({ notes: currentNotes });
+      },
     ),
     http.get(`*${R.artifactAgents(SLIDE_DECK_ID)}`, () =>
       HttpResponse.json([
@@ -284,6 +315,7 @@ function setupSlidesMock(opts: {
 
   return {
     savedPayloads,
+    requestedVersions,
     getNotes: () => currentNotes,
     getManifest: () => currentManifest,
     getHtml: () => currentHtml,
@@ -366,6 +398,27 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
       slides: [{ id: "only", title: "Only Slide", text: "", alt: [] }],
     };
     expect(deleteSlideFromDeck(singleDeck, SAMPLE_DECK_HTML, {}, 0)).toBeNull();
+  });
+
+  it("fails closed (returns null without desync) on unrecognized or mismatched deck.html layouts", () => {
+    const customHtml =
+      "<!doctype html><html><body><div class='custom-canvas'></div></body></html>";
+    expect(addSlideToDeck(SAMPLE_MANIFEST, customHtml, {})).toBeNull();
+    expect(duplicateSlideInDeck(SAMPLE_MANIFEST, customHtml, {}, 0)).toBeNull();
+    expect(
+      reorderSlideInDeck(SAMPLE_MANIFEST, customHtml, {}, 0, 1),
+    ).toBeNull();
+    expect(deleteSlideFromDeck(SAMPLE_MANIFEST, customHtml, {}, 0)).toBeNull();
+
+    // Mismatched node count (2 HTML slides vs 3 manifest slides) also fails closed
+    const mismatchedHtml = `<!doctype html><html><body><div id="os-frame">
+      <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Cover</h1></main></div>
+      <div class="os-page" data-idx="1" hidden><main data-slide-id="trap"><h1>Trap</h1></main></div>
+    </div></body></html>`;
+    expect(addSlideToDeck(SAMPLE_MANIFEST, mismatchedHtml, {})).toBeNull();
+    expect(
+      reorderSlideInDeck(SAMPLE_MANIFEST, mismatchedHtml, {}, 0, 1),
+    ).toBeNull();
   });
 });
 
@@ -624,9 +677,309 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toMatchObject({
-      anchor: { kind: "note" },
-      body: "@Design [Slide 1: The Invisible Architecture of Color.] Tighten this headline",
+      anchor: { kind: "note", slideId: "cover" },
+      body: "@Design [slide:cover · The Invisible Architecture of Color.] Tighten this headline",
     });
+  });
+
+  it("anchors Ask Agent to stable slide.id across slide reorders", async () => {
+    const posted: Array<{
+      anchor: { kind: string; slideId?: string };
+      body: string;
+    }> = [];
+    setupSlidesMock({
+      access: "owner",
+      onComment: (b) =>
+        posted.push(
+          b as { anchor: { kind: string; slideId?: string }; body: string },
+        ),
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    // Move slide 2 ("trap") up to index 0 -> now slide 1 is "trap", slide 2 is "cover".
+    fireEvent.click(screen.getByRole("button", { name: "Move slide 2 up" }));
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: /Select slide/i })[0],
+      ).toHaveTextContent("HSL Trap"),
+    );
+
+    // Select slide 1 ("trap") and post an Ask Agent comment.
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: /Select slide/i,
+      })[0] as HTMLElement,
+    );
+    fireEvent.keyDown(window, { key: "j", metaKey: true });
+    const composer = await screen.findByRole("region", { name: "Ask Agent" });
+    fireEvent.change(within(composer).getByRole("textbox"), {
+      target: { value: "Make this chart clearer" },
+    });
+    fireEvent.click(within(composer).getByRole("button", { name: /Send/i }));
+
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]?.anchor).toEqual({ kind: "note", slideId: "trap" });
+    expect(posted[0]?.body).toContain("[slide:trap");
+    expect(posted[0]?.body).not.toContain("[Slide 1:");
+  });
+
+  it("never erases server-side speaker notes on slide add when presenterNotes fetch failed", async () => {
+    const mock = setupSlidesMock({
+      access: "owner",
+      notesFail: true,
+      initialNotes: { cover: "Pre-existing note that MUST survive." },
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    fireEvent.click(addBtn);
+    await waitFor(() => expect(mock.savedPayloads).toHaveLength(1));
+
+    // Request MUST omit presenterNotes so server preserves existing notes!
+    expect(mock.savedPayloads[0]?.presenterNotes).toBeUndefined();
+    expect(mock.getNotes()).toEqual({
+      cover: "Pre-existing note that MUST survive.",
+    });
+  });
+
+  it("preserves historical /v/1 manifest in Reading Mode and disables editor chrome when v2 is current", async () => {
+    const v1Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "v1-only",
+          title: "Historical V1 Slide",
+          text: "V1 historical slide copy",
+          alt: [],
+        },
+      ],
+    };
+    const v2Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "v2-only",
+          title: "Latest V2 Slide",
+          text: "V2 latest slide copy",
+          alt: [],
+        },
+      ],
+    };
+    const mock = setupSlidesMock({
+      access: "owner",
+      currentVersion: 2,
+      initialManifest: v2Manifest,
+      manifestsByVersion: { 1: v1Manifest, 2: v2Manifest },
+    });
+    mount(`/a/${SLIDE_DECK_ID}/v/1`);
+
+    const readBtn = await screen.findByRole(
+      "button",
+      { name: "Read slide text" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    // No edit chrome on historical /v/1
+    expect(document.querySelector("[data-doc-mode]")).toBeNull();
+    expect(document.querySelector("[data-slides-filmstrip]")).toBeNull();
+    expect(document.querySelector("[data-slides-floating-bar]")).toBeNull();
+    expect(mock.requestedVersions.html).toEqual([]);
+    expect(mock.requestedVersions.notes).toEqual([]);
+
+    // Reading Mode MUST show v1's manifest, NEVER v2's!
+    fireEvent.click(readBtn);
+    expect(await screen.findByText("Historical V1 Slide")).toBeVisible();
+    expect(screen.getByText("V1 historical slide copy")).toBeVisible();
+    expect(screen.queryByText("Latest V2 Slide")).toBeNull();
+  });
+
+  it("fails closed with an explicit Source escape hatch error on unrecognized HTML without saving or desyncing", async () => {
+    const mock = setupSlidesMock({
+      access: "owner",
+      initialHtml:
+        "<!doctype html><html><body><div class='custom-deck'>Custom</div></body></html>",
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    fireEvent.click(addBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/custom HTML layout/i);
+    expect(
+      within(alert).getByRole("button", { name: "Open Source" }),
+    ).toBeVisible();
+    expect(mock.savedPayloads).toHaveLength(0);
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("3");
+  });
+
+  it("shows Suggesting/Viewing mode pill for explicit guest commenters and stays read-only for guest viewers", async () => {
+    setupSlidesMock({
+      access: "commenter",
+      role: "guest",
+      canEdit: false,
+      canComment: true,
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    await screen.findByRole(
+      "button",
+      { name: "Slide mode: Suggesting" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-slides-filmstrip]")).not.toBeNull(),
+    );
+    expect(document.querySelector("[data-slides-ask-trigger]")).not.toBeNull();
+    expect(document.querySelector("[data-slides-add-btn]")).toBeNull();
+  });
+
+  it("keeps Presenter Console BroadcastChannel synced across autosave version bumps (v1 -> v2)", async () => {
+    class FakeChannel {
+      static all: FakeChannel[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        FakeChannel.all.push(this);
+      }
+      postMessage(data: unknown) {
+        for (const peer of FakeChannel.all) {
+          if (!peer.closed && peer !== this && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+
+    let openedUrl = "";
+    const openSpy = vi.spyOn(window, "open").mockImplementation((u) => {
+      openedUrl = String(u ?? "");
+      return { focus: vi.fn() } as unknown as Window;
+    });
+
+    const mock = setupSlidesMock({ access: "owner" });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    // 1. Add a slide so autosave bumps version v1 -> v2 (while URL stays /a/:id).
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+    fireEvent.click(addBtn);
+    await waitFor(() => expect(mock.savedPayloads).toHaveLength(1));
+
+    // Simulate iframe reporting slide state (4 slides after add) so Present button appears.
+    const iframe = document.querySelector(
+      "iframe.oa-vframe",
+    ) as HTMLIFrameElement | null;
+    expect(iframe).not.toBeNull();
+    const { frameLoad } = await import("../src/viewer/frame");
+    await waitFor(() =>
+      expect(frameLoad(iframe as HTMLIFrameElement)).not.toBeNull(),
+    );
+    const nonce = frameLoad(iframe as HTMLIFrameElement)?.nonce;
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: iframe?.contentWindow ?? null,
+          data: {
+            oa: 1,
+            type: "slides.state",
+            protocol: 1,
+            nonce,
+            index: 0,
+            count: 4,
+            step: 0,
+            steps: 0,
+          },
+        }),
+      );
+    });
+
+    // 2. Click Present, then click Presenter view -> opens v2 presenter URL & matches channel!
+    const presentBtn = await screen.findByRole("button", { name: "Present" });
+    fireEvent.click(presentBtn);
+    const presenterBtn = await screen.findByRole("button", {
+      name: "Presenter view",
+    });
+    fireEvent.click(presenterBtn);
+
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    const parsedUrl = new URL(openedUrl);
+    const verMatch = parsedUrl.pathname.match(/\/v\/(\d+)\/presenter$/);
+    const presenterVer = Number(verMatch?.[1]);
+    const token = new URLSearchParams(parsedUrl.hash.slice(1)).get("session");
+    expect(presenterVer).toBe(2);
+    expect(token).toBeTruthy();
+
+    // 3. Connect Presenter Console on that exact version & token and verify live sync!
+    const received: unknown[] = [];
+    const presenter = connectSlidesPresenterChannel(
+      SLIDE_DECK_ID,
+      presenterVer,
+      token as string,
+      "presenter",
+      (sig) => received.push(sig),
+    );
+    act(() => {
+      presenter.send({ type: "ready" });
+    });
+    await waitFor(() =>
+      expect(received).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "state",
+            state: { index: 0, count: 4, step: 0, steps: 0 },
+          }),
+          expect.objectContaining({
+            type: "notes",
+            notes: { cover: "Open calmly on the prism graphic." },
+          }),
+        ]),
+      ),
+    );
+
+    // 4. Blanking command from Presenter Console reaches audience viewer cleanly!
+    act(() => {
+      presenter.send({ type: "blank", color: "black" });
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('.oa-slide-blank[data-color="black"]'),
+      ).not.toBeNull(),
+    );
+
+    presenter.close();
+    openSpy.mockRestore();
   });
 
   it("opens raw Source escape hatch from the floating bottom bar", async () => {

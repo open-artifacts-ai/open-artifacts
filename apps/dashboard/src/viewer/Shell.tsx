@@ -446,8 +446,11 @@ function Viewer({
   const [readingSlides, setReadingSlides] = useState(false);
   const [presentingSlides, setPresentingSlides] = useState(false);
   const [presenterToken, setPresenterToken] = useState<string | null>(null);
+  const [presenterVersion, setPresenterVersion] = useState<number | null>(null);
   const [presenterConnected, setPresenterConnected] = useState(false);
   const presenterTokenRef = useRef<string | null>(null);
+  const presenterVersionRef = useRef<number | null>(null);
+  const latestSlideNotesRef = useRef<Record<string, string> | null>(null);
   const [presenterError, setPresenterError] = useState<string | null>(null);
   const [slideBlank, setSlideBlank] = useState<SlideBlank>(null);
   const presenterChannel = useRef<ReturnType<
@@ -480,6 +483,8 @@ function Viewer({
     setPresentingSlides(false);
     presenterTokenRef.current = null;
     setPresenterToken(null);
+    presenterVersionRef.current = null;
+    setPresenterVersion(null);
     setPresenterConnected(false);
     setPresenterError(null);
     setSlideBlank(null);
@@ -587,12 +592,15 @@ function Viewer({
     };
   }, [slides, presentingSlides, sendSlideCommand, stopPresentation]);
 
+  const presenterChannelVersion =
+    presenterVersion ?? Math.max(version, inlineSessionVer ?? version);
+
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
     let presenterSilence: ReturnType<typeof setTimeout> | undefined;
     const channel = connectSlidesPresenterChannel(
       artifact.id,
-      version,
+      presenterChannelVersion,
       presenterToken,
       "audience",
       (message) => {
@@ -605,6 +613,9 @@ function Viewer({
           }, 3_000);
           const { state, blank } = latestPresenterState.current;
           if (state) channel.send({ type: "state", state, blank });
+          if (latestSlideNotesRef.current) {
+            channel.send({ type: "notes", notes: latestSlideNotesRef.current });
+          }
         } else if (message.type === "command") {
           sendSlideCommand(message.command, message.target);
         } else if (message.type === "blank") {
@@ -624,7 +635,7 @@ function Viewer({
     presentingSlides,
     presenterToken,
     artifact.id,
-    version,
+    presenterChannelVersion,
     sendSlideCommand,
   ]);
 
@@ -648,7 +659,11 @@ function Viewer({
     const token = presenterToken ?? newNonce();
     presenterTokenRef.current = token;
     setPresenterToken(token);
-    const presenterVer = Math.max(version, inlineSessionVer ?? version);
+    const presenterVer =
+      presenterVersionRef.current ??
+      Math.max(version, inlineSessionVer ?? version);
+    presenterVersionRef.current = presenterVer;
+    setPresenterVersion(presenterVer);
     const popup = window.open(
       new URL(
         `${presenterPath(artifact.id, presenterVer)}#session=${token}`,
@@ -659,6 +674,8 @@ function Viewer({
     if (!popup) {
       presenterTokenRef.current = null;
       setPresenterToken(null);
+      presenterVersionRef.current = null;
+      setPresenterVersion(null);
       setPresenterError("Allow pop-ups to open Presenter view.");
       return;
     }
@@ -833,9 +850,9 @@ function Viewer({
     !artifact.folderSealed &&
     viewingLatestForInlineEdit;
   const slideCanEdit = canSlideModeSurface && can.edit && !readOnly;
-  const slideCanComment =
-    canSlideModeSurface && cmt.enabled && cmt.canComment && role !== "guest";
+  const slideCanComment = canSlideModeSurface && cmt.enabled && cmt.canComment;
   const showSlideModeSwitcher = slideCanEdit || slideCanComment;
+  const slidesEditorEnabled = canSlideModeSurface && showSlideModeSwitcher;
   const [pickedSlideMode, setPickedSlideMode] = useState<DocMode | null>(null);
   const effectiveSlideMode: DocMode = !showSlideModeSwitcher
     ? "viewing"
@@ -854,12 +871,12 @@ function Viewer({
 
   const slidesEditor = useSlidesEditor({
     artifactId: artifact.id,
-    version: effectiveVersion,
+    version: viewingLatestForInlineEdit ? effectiveVersion : version,
     currentVersion: effectiveLatest,
     contentHash: versionInfo?.contentHash ?? null,
     entry: versionInfo?.entry,
     files: versionInfo?.files,
-    enabled: slidesManualEditOn && shown && !chromeless && gone === null,
+    enabled: slidesEditorEnabled,
     canEdit: slideCanEdit,
     sourceMode:
       slideSourceMode && slideCanEdit && effectiveSlideMode === "editing",
@@ -886,6 +903,10 @@ function Viewer({
       inlineReloadRef.current(targetVersion);
     },
   });
+  latestSlideNotesRef.current =
+    slidesEditorEnabled && slideCanEdit && slidesEditor.notesLoaded
+      ? slidesEditor.notes
+      : null;
 
   // Keep selectedSlideIdx synced with iframe player state and honor pending goto after deck reload.
   useEffect(() => {
@@ -2519,7 +2540,7 @@ function Viewer({
                     }}
                   />
                 )}
-                {slides && slidesManualEditOn && !gone ? (
+                {slides && slidesEditorEnabled && !gone ? (
                   <div
                     className="oa-slides-workspace"
                     data-slides-workspace=""
@@ -2554,8 +2575,16 @@ function Viewer({
                         onRetry={() => void slidesEditor.retry()}
                         onKeepMine={() => void slidesEditor.keepMine()}
                         onReloadLatest={slidesEditor.reloadLatest}
+                        onOpenSource={
+                          slideCanEdit && effectiveSlideMode === "editing"
+                            ? () => setSlideSourceMode(true)
+                            : undefined
+                        }
                       />
-                      <div className="oa-slides-stage-area">
+                      <div
+                        className="oa-slides-stage-area"
+                        hidden={readingSlides}
+                      >
                         {/* No src prop: the bridge sets it (loadArtifactFrame). */}
                         <iframe
                           key={frame.key}
@@ -2638,7 +2667,7 @@ function Viewer({
                                 const cur = list[safeIdx];
                                 return {
                                   index: safeIdx,
-                                  id: cur?.id ?? `slide-${safeIdx + 1}`,
+                                  id: cur?.id ?? "",
                                   title: cur?.title ?? `Slide ${safeIdx + 1}`,
                                 };
                               })()}
@@ -2680,6 +2709,7 @@ function Viewer({
                               slideId={cur.id}
                               slideTitle={cur.title}
                               value={slidesEditor.notes[cur.id] ?? ""}
+                              notesLoaded={slidesEditor.notesLoaded}
                               onChange={slidesEditor.setSlideNote}
                             />
                           );

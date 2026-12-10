@@ -26,6 +26,9 @@ type EnvFlag = (typeof ENV_FEATURE_FLAGS)[number];
  * - `user`: any signed-in user (401); the handler scopes to the caller's own rows.
  * - `public` / `signed`: no session needed (signed: verified by the handler).
  */
+/** One or more Quonfig runtime flags that must all be enabled for a route (404 when any is off). */
+export type RequiredRuntimeFlags = RuntimeFlagKey | readonly RuntimeFlagKey[];
+
 export type Policy =
   | {
       artifact: PolicyAction;
@@ -39,13 +42,13 @@ export type Policy =
       ctx?: { firstThumbnail?: boolean };
       /** Sharing is free: the billing plan cap doesn't stop this route at the gate (the handler decides). */
       planSharing?: true;
-      /** Quonfig runtime flag required for this route (404 when off, before authz). */
-      runtimeFlag?: RuntimeFlagKey;
+      /** Quonfig runtime flag(s) required for this route (404 when any is off, before authz). */
+      runtimeFlag?: RequiredRuntimeFlags;
     }
-  | { org: OrgAction; offWhen?: EnvFlag; runtimeFlag?: RuntimeFlagKey }
-  | { user: string; runtimeFlag?: RuntimeFlagKey }
-  | { public: string; runtimeFlag?: RuntimeFlagKey }
-  | { signed: string; runtimeFlag?: RuntimeFlagKey };
+  | { org: OrgAction; offWhen?: EnvFlag; runtimeFlag?: RequiredRuntimeFlags }
+  | { user: string; runtimeFlag?: RequiredRuntimeFlags }
+  | { public: string; runtimeFlag?: RequiredRuntimeFlags }
+  | { signed: string; runtimeFlag?: RequiredRuntimeFlags };
 
 const art = (
   action: PolicyAction,
@@ -475,11 +478,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     runtimeFlag: INLINE_EDIT_FLAG,
   }),
   // #4232: manual Slides editing (gated behind slides.enabled + slides.manual_edit).
-  // Floor is view+signedIn so strangers get 404 (no oracle) while signed-in
-  // viewers/commenters/guests get 403 forbidden in authorizeSlidesEdit.
+  // Both flags are checked before signedIn (401) and authz so signed-out callers
+  // get 404 fail-closed when either flag is off. Floor is view+signedIn so strangers
+  // get 404 (no oracle) while signed-in viewers/commenters/guests get 403 forbidden
+  // in authorizeSlidesEdit.
   [`POST ${ARTS}/slides/edit`]: art("view", {
     ...signedIn,
-    runtimeFlag: SLIDES_MANUAL_EDIT_FLAG,
+    runtimeFlag: ["slides.enabled", SLIDES_MANUAL_EDIT_FLAG],
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),

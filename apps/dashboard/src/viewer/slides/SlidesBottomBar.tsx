@@ -1,4 +1,4 @@
-import { type ArtifactAgent, COMMENT_BODY_MAX } from "@oa/shared";
+import { type ArtifactAgent, COMMENT_BODY_MAX, SLIDE_ID_RE } from "@oa/shared";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,7 +42,7 @@ export interface SlideAskAnchor {
   title: string;
 }
 
-/** Build the comment body for a slide-anchored Ask Agent submission. */
+/** Build the comment body for a slide-anchored Ask Agent submission anchored by stable slide ID (#4232). */
 export function buildSlideAskBody(opts: {
   prompt: string;
   slide: SlideAskAnchor;
@@ -50,8 +50,13 @@ export function buildSlideAskBody(opts: {
 }): string {
   const trimmed = opts.prompt.trim();
   if (!trimmed) return "";
-  const title = opts.slide.title.trim() || opts.slide.id;
-  const slideTag = `[Slide ${opts.slide.index + 1}: ${title}]`;
+  const id = opts.slide.id.trim();
+  const title = opts.slide.title.trim();
+  const slideTag = id
+    ? title && title !== id
+      ? `[slide:${id} · ${title}]`
+      : `[slide:${id}]`
+    : `[Slide ${opts.slide.index + 1}: ${title || "Untitled"}]`;
   if (!opts.targetName) {
     return `${slideTag} ${trimmed}`;
   }
@@ -216,9 +221,12 @@ export function SlidesBottomBar({
 
     setSubmitError(null);
     setSubmitNotice(null);
+    const stableSlideId = SLIDE_ID_RE.test(slide.id) ? slide.id : undefined;
     try {
       const created = await createThread.mutateAsync({
-        anchor: { kind: "note" },
+        anchor: stableSlideId
+          ? { kind: "note", slideId: stableSlideId }
+          : { kind: "note" },
         body,
         ...(targetAgent
           ? { mentions: [{ key: targetAgent.key }] }
@@ -266,6 +274,7 @@ export function SlidesBottomBar({
             <span
               className="oa-ask-pill oa-ask-pill-muted"
               data-slides-ask-anchor=""
+              data-slides-ask-slide-id={slide.id || undefined}
               title={anchorLabel}
             >
               {anchorLabel}

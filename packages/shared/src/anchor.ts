@@ -31,10 +31,16 @@ const blockHintResponseSchema = z.object(blockHintShape);
 export const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const suggestionIdSchema = z.string().regex(SUGGESTION_ID_RE);
 
+/** Safe slide ID pairing a comment thread with a slide in `slides.json` (#4232). */
+export const SLIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+export const slideIdSchema = z.string().regex(SLIDE_ID_RE);
+
 const noteAnchorShape = {
   kind: z.literal("note"),
   /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
   suggestionId: suggestionIdSchema.optional(),
+  /** Optional stable slide ID from `slides.json` keeping thread targets intact across reorders (#4232). */
+  slideId: slideIdSchema.optional(),
 };
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 

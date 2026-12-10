@@ -4,6 +4,9 @@ import {
   type SlidesManifest,
 } from "@oa/shared";
 
+export const UNSUPPORTED_DECK_HTML_ERROR =
+  "This deck uses a custom HTML layout that can't be edited from the filmstrip. Open Source to edit deck.html and slides.json directly.";
+
 export interface SlideMutationResult {
   deck: SlidesManifest;
   html: string;
@@ -186,7 +189,16 @@ function updateClonedSlideId(node: HTMLElement, newId: string): void {
   }
 }
 
-/** Insert a clean new slide into both `slides.json` and `deck.html`. */
+/** Returns true only when `deck.html` has a recognized slide structure matching `slides.json` slide count. */
+export function canMutateDeckHtml(deck: SlidesManifest, html: string): boolean {
+  const ctx = parseDeckDocument(html);
+  return (
+    (ctx.kind === "os-page" || ctx.kind === "data-slide-id") &&
+    ctx.nodes.length === deck.slides.length
+  );
+}
+
+/** Insert a clean new slide into both `slides.json` and `deck.html`. Fails closed (returns null) if HTML structure is unrecognized or out of sync. */
 export function addSlideToDeck(
   deck: SlidesManifest,
   html: string,
@@ -194,6 +206,14 @@ export function addSlideToDeck(
   opts?: { afterIndex?: number; title?: string; body?: string },
 ): SlideMutationResult | null {
   if (deck.slides.length >= SLIDES_LIMITS.slides) return null;
+  const ctx = parseDeckDocument(html);
+  if (
+    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
+    ctx.nodes.length !== deck.slides.length
+  ) {
+    return null;
+  }
+
   const existingIds = new Set(deck.slides.map((s) => s.id));
   const nextNumber = deck.slides.length + 1;
   const slideId = uniqueSlideId(`slide-${nextNumber}`, existingIds);
@@ -214,13 +234,12 @@ export function addSlideToDeck(
     alt: [],
   });
 
-  const ctx = parseDeckDocument(html);
   if (ctx.kind === "os-page") {
     const node = buildNewOsPageNode(ctx.doc, slideId, title, body, nextNumber);
     const ref = ctx.nodes[insertAt] ?? null;
     ctx.container.insertBefore(node, ref);
     normalizeOsPages(ctx.doc, ctx.container);
-  } else if (ctx.kind === "data-slide-id") {
+  } else {
     const node = buildNewSectionNode(ctx.doc, slideId, title, body);
     const ref = ctx.nodes[insertAt] ?? null;
     ctx.container.insertBefore(node, ref);
@@ -228,14 +247,14 @@ export function addSlideToDeck(
 
   return {
     deck: { ...deck, slides: nextSlides },
-    html: ctx.kind === "unknown" ? html : serializeDeckDocument(ctx.doc, html),
+    html: serializeDeckDocument(ctx.doc, html),
     notes: { ...notes },
     selectedIndex: insertAt,
     slideId,
   };
 }
 
-/** Duplicate the slide at `index` right after itself, keeping HTML, manifest, and speaker notes synced. */
+/** Duplicate the slide at `index` right after itself, keeping HTML, manifest, and speaker notes synced. Fails closed on unrecognized HTML. */
 export function duplicateSlideInDeck(
   deck: SlidesManifest,
   html: string,
@@ -251,6 +270,16 @@ export function duplicateSlideInDeck(
   }
   const source = deck.slides[index];
   if (!source) return null;
+
+  const ctx = parseDeckDocument(html);
+  if (
+    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
+    ctx.nodes.length !== deck.slides.length
+  ) {
+    return null;
+  }
+  const sourceNode = ctx.nodes[index];
+  if (!sourceNode) return null;
 
   const existingIds = new Set(deck.slides.map((s) => s.id));
   const newId = uniqueSlideId(`${source.id}-copy`, existingIds);
@@ -268,31 +297,22 @@ export function duplicateSlideInDeck(
     nextNotes[newId] = notes[source.id];
   }
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind === "os-page" || ctx.kind === "data-slide-id") &&
-    index < ctx.nodes.length
-  ) {
-    const sourceNode = ctx.nodes[index];
-    if (sourceNode) {
-      const clone = sourceNode.cloneNode(true) as HTMLElement;
-      updateClonedSlideId(clone, newId);
-      const ref = ctx.nodes[insertAt] ?? null;
-      ctx.container.insertBefore(clone, ref);
-      if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
-    }
-  }
+  const clone = sourceNode.cloneNode(true) as HTMLElement;
+  updateClonedSlideId(clone, newId);
+  const ref = ctx.nodes[insertAt] ?? null;
+  ctx.container.insertBefore(clone, ref);
+  if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
 
   return {
     deck: { ...deck, slides: nextSlides },
-    html: ctx.kind === "unknown" ? html : serializeDeckDocument(ctx.doc, html),
+    html: serializeDeckDocument(ctx.doc, html),
     notes: nextNotes,
     selectedIndex: insertAt,
     slideId: newId,
   };
 }
 
-/** Reorder a slide from `fromIndex` to `toIndex` across both `slides.json` and `deck.html`. */
+/** Reorder a slide from `fromIndex` to `toIndex` across both `slides.json` and `deck.html`. Fails closed on unrecognized HTML. */
 export function reorderSlideInDeck(
   deck: SlidesManifest,
   html: string,
@@ -310,41 +330,37 @@ export function reorderSlideInDeck(
     return null;
   }
 
+  const ctx = parseDeckDocument(html);
+  if (
+    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
+    ctx.nodes.length !== deck.slides.length
+  ) {
+    return null;
+  }
+  const movedNode = ctx.nodes[fromIndex];
+  if (!movedNode) return null;
+
   const nextSlides = [...deck.slides];
   const [moved] = nextSlides.splice(fromIndex, 1);
   if (!moved) return null;
   nextSlides.splice(toIndex, 0, moved);
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind === "os-page" || ctx.kind === "data-slide-id") &&
-    fromIndex < ctx.nodes.length &&
-    toIndex < ctx.nodes.length
-  ) {
-    const movedNode = ctx.nodes[fromIndex];
-    if (movedNode) {
-      ctx.container.removeChild(movedNode);
-      const remaining = Array.from(
-        ctx.kind === "os-page"
-          ? ctx.container.querySelectorAll<HTMLElement>(":scope > .os-page")
-          : ctx.container.children,
-      ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-      const ref = remaining[toIndex] ?? null;
-      ctx.container.insertBefore(movedNode, ref);
-      if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
-    }
-  }
+  const remaining = ctx.nodes.filter((n) => n !== movedNode);
+  const ref = remaining[toIndex] ?? null;
+  ctx.container.removeChild(movedNode);
+  ctx.container.insertBefore(movedNode, ref);
+  if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
 
   return {
     deck: { ...deck, slides: nextSlides },
-    html: ctx.kind === "unknown" ? html : serializeDeckDocument(ctx.doc, html),
+    html: serializeDeckDocument(ctx.doc, html),
     notes: { ...notes },
     selectedIndex: toIndex,
     slideId: moved.id,
   };
 }
 
-/** Delete the slide at `index` (guarded when only 1 slide remains), pruning its speaker note. */
+/** Delete the slide at `index` (guarded when only 1 slide remains), pruning its speaker note. Fails closed on unrecognized HTML. */
 export function deleteSlideFromDeck(
   deck: SlidesManifest,
   html: string,
@@ -357,6 +373,16 @@ export function deleteSlideFromDeck(
   const removed = deck.slides[index];
   if (!removed) return null;
 
+  const ctx = parseDeckDocument(html);
+  if (
+    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
+    ctx.nodes.length !== deck.slides.length
+  ) {
+    return null;
+  }
+  const targetNode = ctx.nodes[index];
+  if (!targetNode) return null;
+
   const nextSlides = deck.slides.filter((_, i) => i !== index);
   const nextNotes: PresenterNotes = {};
   for (const [id, text] of Object.entries(notes)) {
@@ -365,23 +391,14 @@ export function deleteSlideFromDeck(
     }
   }
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind === "os-page" || ctx.kind === "data-slide-id") &&
-    index < ctx.nodes.length
-  ) {
-    const targetNode = ctx.nodes[index];
-    if (targetNode) {
-      ctx.container.removeChild(targetNode);
-      if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
-    }
-  }
+  ctx.container.removeChild(targetNode);
+  if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
 
   const nextIndex = Math.min(index, nextSlides.length - 1);
   const nextSlide = nextSlides[nextIndex];
   return {
     deck: { ...deck, slides: nextSlides },
-    html: ctx.kind === "unknown" ? html : serializeDeckDocument(ctx.doc, html),
+    html: serializeDeckDocument(ctx.doc, html),
     notes: nextNotes,
     selectedIndex: nextIndex,
     slideId: nextSlide?.id ?? "",

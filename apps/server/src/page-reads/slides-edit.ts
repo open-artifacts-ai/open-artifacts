@@ -1,5 +1,6 @@
 import {
   bytesHead,
+  canonicalPresenterNotesJson,
   checkEntry,
   contentTypeFor,
   detectBinary,
@@ -315,6 +316,16 @@ export async function applySlidesEdit(
     }
   }
 
+  const currentNotes = parseStoredNotes(cur.presenter_notes);
+  if (input.expectedNotesHash !== undefined) {
+    const liveNotesDigest = await sha256Hex(
+      utf8Encoder.encode(canonicalPresenterNotesJson(currentNotes)),
+    );
+    if (liveNotesDigest !== input.expectedNotesHash) {
+      throw versionConflict(a.currentVersion, expected);
+    }
+  }
+
   const staged = new Map<
     string,
     {
@@ -446,7 +457,6 @@ export async function applySlidesEdit(
   }
 
   const validSlideIds = new Set(nextSlidesManifest.slides.map((s) => s.id));
-  const currentNotes = parseStoredNotes(cur.presenter_notes);
   let nextNotes: PresenterNotes;
   if (input.presenterNotes !== undefined) {
     for (const slideId of Object.keys(input.presenterNotes)) {
@@ -463,6 +473,8 @@ export async function applySlidesEdit(
       if (text.length > 0) nextNotes[slideId] = text;
     }
   } else {
+    // Omitted presenterNotes preserves all existing speaker notes for surviving slides
+    // (never wipes them to {}).
     nextNotes = {};
     for (const [slideId, text] of Object.entries(currentNotes)) {
       if (validSlideIds.has(slideId) && text.length > 0) {
@@ -470,7 +482,7 @@ export async function applySlidesEdit(
       }
     }
   }
-  const nextNotesJson = JSON.stringify(nextNotes);
+  const nextNotesJson = canonicalPresenterNotesJson(nextNotes);
 
   let totalBundleBytes = 0;
   for (const m of entries) {
@@ -554,7 +566,10 @@ export async function applySlidesEdit(
     return m;
   });
   const newManifestJson = JSON.stringify(newManifestEntries);
-  const bundleStateHash = await computeManifestStateHash(newManifestEntries);
+  const rawBundleStateHash = await computeManifestStateHash(newManifestEntries);
+  const bundleStateHash = await sha256Hex(
+    utf8Encoder.encode(`${rawBundleStateHash}:${nextNotesJson}`),
+  );
   const entryStaged = staged.get(cur.entry);
   const contentHash = entryStaged?.digest ?? liveEntryDigest;
   if (!contentHash) {
@@ -585,6 +600,7 @@ export async function applySlidesEdit(
            where artifact_id = ?4
              and version = ?5
              and manifest = ?8
+             and presenter_notes is ?10
              and edit_session_id = ?6
              and created_by = ?7
              and agent_name is null
@@ -616,6 +632,7 @@ export async function applySlidesEdit(
           user.id,
           cur.manifest,
           nextNotesJson,
+          cur.presenter_notes,
         ),
       db
         .prepare(
@@ -631,9 +648,18 @@ export async function applySlidesEdit(
                  and v.edit_session_id = ?4
                  and v.created_by = ?5
                  and v.manifest = ?6
+                 and v.presenter_notes is ?7
              )`,
         )
-        .bind(now, id, expected, input.editSessionId, user.id, newManifestJson),
+        .bind(
+          now,
+          id,
+          expected,
+          input.editSessionId,
+          user.id,
+          newManifestJson,
+          nextNotesJson,
+        ),
     ];
 
     for (const item of staged.values()) {
@@ -700,6 +726,7 @@ export async function applySlidesEdit(
         .prepare(
           `select a.current_version as v,
                   v.manifest as manifest,
+                  v.presenter_notes as presenter_notes,
                   exists (
                     select 1 from signature_requests sr
                     where sr.artifact_id = a.id and sr.version = ?2
@@ -709,9 +736,18 @@ export async function applySlidesEdit(
            where a.id = ?1 and a.deleted_at is null`,
         )
         .bind(id, expected)
-        .first<{ v: number; manifest: string | null; signed: number }>();
+        .first<{
+          v: number;
+          manifest: string | null;
+          presenter_notes: string | null;
+          signed: number;
+        }>();
       if (!live) throw notFound();
-      if (live.v !== expected || live.manifest !== cur.manifest) {
+      if (
+        live.v !== expected ||
+        live.manifest !== cur.manifest ||
+        live.presenter_notes !== cur.presenter_notes
+      ) {
         throw versionConflict(live.v, expected);
       }
       if (live.signed === 0) {
@@ -746,10 +782,11 @@ export async function applySlidesEdit(
              where v.artifact_id = artifacts.id
                and v.version = ?3
                and v.manifest = ?4
+               and v.presenter_notes is ?5
            )
          returning current_version`,
       )
-      .bind(now, id, expected, cur.manifest),
+      .bind(now, id, expected, cur.manifest, cur.presenter_notes),
     db
       .prepare(
         `insert into versions (

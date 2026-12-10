@@ -1,5 +1,6 @@
 import {
   bytesHead,
+  canonicalPresenterNotesJson,
   detectBinary,
   type FileEntry,
   inferLanguage,
@@ -23,9 +24,11 @@ import { fetchSlides } from "../slides";
 import type { LoadedSourceFile, SourceFileMeta } from "../useEditSource";
 import {
   addSlideToDeck,
+  canMutateDeckHtml,
   deleteSlideFromDeck,
   duplicateSlideInDeck,
   reorderSlideInDeck,
+  UNSUPPORTED_DECK_HTML_ERROR,
 } from "./slideDeckHtml";
 
 /** Debounce window for silent auto-save of speaker notes and source edits (#4139). */
@@ -33,6 +36,7 @@ export const SLIDES_AUTOSAVE_DEBOUNCE_MS = 600;
 
 export type SlidesEditError =
   | { kind: "error"; message: string }
+  | { kind: "unsupported_layout"; message: string }
   | { kind: "conflict"; message: string; currentVersion?: number };
 
 export interface UseSlidesEditorOptions {
@@ -58,6 +62,20 @@ export interface UseSlidesEditorOptions {
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const utf8Encoder = new TextEncoder();
+
+async function sha256NotesHex(notes: PresenterNotes): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  try {
+    const bytes = utf8Encoder.encode(canonicalPresenterNotesJson(notes));
+    const digest = new Uint8Array(
+      await globalThis.crypto.subtle.digest("SHA-256", bytes),
+    );
+    return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
 
 function parseConflictVersion(details: unknown): number | undefined {
   if (!details || typeof details !== "object") return undefined;
@@ -161,11 +179,14 @@ export function useSlidesEditor({
   deckHtmlRef.current = deckHtml;
   const notesRef = useRef<PresenterNotes>(notes);
   notesRef.current = notes;
+  const notesLoadedRef = useRef<boolean>(notesLoaded);
+  notesLoadedRef.current = notesLoaded;
+  const baseNotesHashRef = useRef<string | null>(null);
   const loadedRef = useRef(loadedMap);
 
   const sessionIdRef = useRef<string>(`sle-${newNonce()}`);
   const sessionGenRef = useRef(0);
-  const expectedVersionRef = useRef<number>(Math.max(version, currentVersion));
+  const expectedVersionRef = useRef<number>(version);
   const expectedContentHashRef = useRef<string | null>(contentHash ?? null);
   const skipHashCheckRef = useRef(false);
 
@@ -191,10 +212,12 @@ export function useSlidesEditor({
   // Keep expectedVersion fresh when no edits are pending.
   useEffect(() => {
     if (dirtyFilesRef.current.size === 0 && !dirtyNotesRef.current) {
-      expectedVersionRef.current = Math.max(version, currentVersion);
+      expectedVersionRef.current = enabled
+        ? Math.max(version, currentVersion)
+        : version;
       if (contentHash) expectedContentHashRef.current = contentHash;
     }
-  }, [version, currentVersion, contentHash]);
+  }, [enabled, version, currentVersion, contentHash]);
 
   // Reset session when artifact changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset strictly on artifact switch, not on version bumps from our own autosaves
@@ -208,8 +231,16 @@ export function useSlidesEditor({
     dirtyNotesRef.current = false;
     pendingTargetSlideRef.current = undefined;
     skipHashCheckRef.current = false;
-    expectedVersionRef.current = Math.max(version, currentVersion);
+    expectedVersionRef.current = enabled
+      ? Math.max(version, currentVersion)
+      : version;
     expectedContentHashRef.current = contentHash ?? null;
+    notesLoadedRef.current = false;
+    baseNotesHashRef.current = null;
+    setDeck(null);
+    setDeckHtml(null);
+    setNotes({});
+    setNotesLoaded(false);
     setError(null);
     setHasLocalSourceEdits(false);
     setActivePath(entryPath);
@@ -229,14 +260,36 @@ export function useSlidesEditor({
   );
 
   // Load slides.json, entry HTML, and private presenterNotes when enabled.
+  // When disabled (e.g., flag off or viewing a historical /v/N version), clear
+  // editor state and do NOT fetch so historical manifests are never overridden.
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = undefined;
+      dirtyFilesRef.current.clear();
+      dirtyNotesRef.current = false;
+      notesLoadedRef.current = false;
+      baseNotesHashRef.current = null;
+      setDeck(null);
+      setDeckHtml(null);
+      setNotes({});
+      setNotesLoaded(false);
+      setError(null);
+      return;
+    }
     const abort = new AbortController();
-    const fetchVer = Math.max(version, expectedVersionRef.current);
+    const fetchVer =
+      dirtyFilesRef.current.size > 0 || dirtyNotesRef.current
+        ? Math.max(version, expectedVersionRef.current)
+        : version;
 
     void fetchSlides(artifactId, fetchVer, abort.signal).then(
       (manifest) => {
-        if (abort.signal.aborted) return;
+        if (
+          abort.signal.aborted ||
+          dirtyFilesRef.current.has(SLIDES_MANIFEST_PATH)
+        )
+          return;
         setDeck(manifest);
         const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
         updateLoaded((next) => {
@@ -260,7 +313,8 @@ export function useSlidesEditor({
         .then(async (res) => {
           if (!res.ok) return;
           const text = await res.text();
-          if (abort.signal.aborted) return;
+          if (abort.signal.aborted || dirtyFilesRef.current.has(entryPath))
+            return;
           setDeckHtml(text);
           updateLoaded((next) => {
             next.set(entryPath, {
@@ -279,13 +333,25 @@ export function useSlidesEditor({
           abort.signal,
         )
         .then(
-          (res) => {
-            if (abort.signal.aborted) return;
+          async (res) => {
+            if (abort.signal.aborted || dirtyNotesRef.current) return;
+            notesRef.current = res.notes;
             setNotes(res.notes);
+            notesLoadedRef.current = true;
             setNotesLoaded(true);
+            const hash = await sha256NotesHex(res.notes);
+            if (!abort.signal.aborted && !dirtyNotesRef.current) {
+              baseNotesHashRef.current = hash;
+            }
           },
           () => {
-            if (!abort.signal.aborted) setNotesLoaded(true);
+            // Keep notesLoaded false on fetch failure so subsequent slide mutations
+            // omit presenterNotes and never erase existing server-side speaker notes.
+            if (!abort.signal.aborted && !dirtyNotesRef.current) {
+              notesLoadedRef.current = false;
+              baseNotesHashRef.current = null;
+              setNotesLoaded(false);
+            }
           },
         );
     }
@@ -316,7 +382,11 @@ export function useSlidesEditor({
       ([path, content]) => ({ path, content }),
     );
     const notesSnapshot = { ...notesRef.current };
-    const sendNotes = hasDirtyNotes || filesBatch.length > 0;
+    // Only send presenterNotes when notes were actually loaded AND explicitly mutated;
+    // omit presenterNotes on pure deck/source edits or when notes failed/haven't loaded
+    // so the server preserves existing speaker notes (#4232).
+    const sendNotes = hasDirtyNotes && notesLoadedRef.current;
+    if (filesBatch.length === 0 && !sendNotes) return true;
     const targetSlide = pendingTargetSlideRef.current;
     const skipHash = skipHashCheckRef.current;
 
@@ -324,6 +394,7 @@ export function useSlidesEditor({
       editSessionId: string;
       expectedVersion: number;
       expectedContentHash?: string;
+      expectedNotesHash?: string;
       files?: Array<{ path: string; content: string }>;
       presenterNotes?: PresenterNotes;
     } = {
@@ -333,6 +404,9 @@ export function useSlidesEditor({
       ...(sendNotes ? { presenterNotes: notesSnapshot } : {}),
       ...(!skipHash && expectedContentHashRef.current
         ? { expectedContentHash: expectedContentHashRef.current }
+        : {}),
+      ...(!skipHash && sendNotes && baseNotesHashRef.current
+        ? { expectedNotesHash: baseNotesHashRef.current }
         : {}),
     };
 
@@ -366,10 +440,20 @@ export function useSlidesEditor({
         }
       });
 
-      const currentNotesJson = JSON.stringify(notesRef.current);
-      if (currentNotesJson === JSON.stringify(notesSnapshot)) {
-        dirtyNotesRef.current = false;
+      const currentNotesJson = canonicalPresenterNotesJson(notesRef.current);
+      if (
+        !sendNotes ||
+        currentNotesJson === canonicalPresenterNotesJson(notesSnapshot)
+      ) {
+        if (sendNotes) dirtyNotesRef.current = false;
+        if (!dirtyNotesRef.current) {
+          notesRef.current = res.presenterNotes;
+          setNotes(res.presenterNotes);
+          notesLoadedRef.current = true;
+          setNotesLoaded(true);
+        }
       }
+      baseNotesHashRef.current = await sha256NotesHex(res.presenterNotes);
       if (pendingTargetSlideRef.current === targetSlide) {
         pendingTargetSlideRef.current = undefined;
       }
@@ -487,16 +571,25 @@ export function useSlidesEditor({
       selectedIndex: number,
     ) => {
       const manifestText = `${JSON.stringify(nextDeck, null, 2)}\n`;
+      const prevNotesCanonical = canonicalPresenterNotesJson(notesRef.current);
+      const nextNotesCanonical = canonicalPresenterNotesJson(nextNotes);
+      const notesMutated =
+        notesLoadedRef.current && prevNotesCanonical !== nextNotesCanonical;
+
       setDeck(nextDeck);
       setDeckHtml(nextHtml);
-      setNotes(nextNotes);
       deckRef.current = nextDeck;
       deckHtmlRef.current = nextHtml;
-      notesRef.current = nextNotes;
+      if (notesLoadedRef.current) {
+        setNotes(nextNotes);
+        notesRef.current = nextNotes;
+      }
 
       dirtyFilesRef.current.set(entryPath, nextHtml);
       dirtyFilesRef.current.set(SLIDES_MANIFEST_PATH, manifestText);
-      dirtyNotesRef.current = true;
+      if (notesMutated) {
+        dirtyNotesRef.current = true;
+      }
       pendingTargetSlideRef.current = selectedIndex;
 
       updateLoaded((next) => {
@@ -515,7 +608,11 @@ export function useSlidesEditor({
         });
       });
 
-      setError((prev) => (prev?.kind === "error" ? null : prev));
+      setError((prev) =>
+        prev?.kind === "error" || prev?.kind === "unsupported_layout"
+          ? null
+          : prev,
+      );
       void flushRef.current();
     },
     [entryPath, updateLoaded],
@@ -523,6 +620,13 @@ export function useSlidesEditor({
 
   const addSlide = useCallback((): number | null => {
     if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
+      return null;
+    }
+    if (!canMutateDeckHtml(deckRef.current, deckHtmlRef.current)) {
+      setError({
+        kind: "unsupported_layout",
+        message: UNSUPPORTED_DECK_HTML_ERROR,
+      });
       return null;
     }
     const mutated = addSlideToDeck(
@@ -543,6 +647,13 @@ export function useSlidesEditor({
   const duplicateSlide = useCallback(
     (index: number): number | null => {
       if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
+        return null;
+      }
+      if (!canMutateDeckHtml(deckRef.current, deckHtmlRef.current)) {
+        setError({
+          kind: "unsupported_layout",
+          message: UNSUPPORTED_DECK_HTML_ERROR,
+        });
         return null;
       }
       const mutated = duplicateSlideInDeck(
@@ -566,6 +677,13 @@ export function useSlidesEditor({
   const reorderSlide = useCallback(
     (fromIndex: number, toIndex: number): number | null => {
       if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
+        return null;
+      }
+      if (!canMutateDeckHtml(deckRef.current, deckHtmlRef.current)) {
+        setError({
+          kind: "unsupported_layout",
+          message: UNSUPPORTED_DECK_HTML_ERROR,
+        });
         return null;
       }
       const mutated = reorderSlideInDeck(
@@ -592,6 +710,13 @@ export function useSlidesEditor({
       if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
         return null;
       }
+      if (!canMutateDeckHtml(deckRef.current, deckHtmlRef.current)) {
+        setError({
+          kind: "unsupported_layout",
+          message: UNSUPPORTED_DECK_HTML_ERROR,
+        });
+        return null;
+      }
       const mutated = deleteSlideFromDeck(
         deckRef.current,
         deckHtmlRef.current,
@@ -612,7 +737,7 @@ export function useSlidesEditor({
 
   const setSlideNote = useCallback(
     (slideId: string, text: string) => {
-      if (!canEdit) return;
+      if (!canEdit || !notesLoadedRef.current) return;
       const nextNotes: PresenterNotes = { ...notesRef.current };
       if (text.length > 0) {
         nextNotes[slideId] = text;
