@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalManifestPayload,
   UpdateVerificationError,
@@ -338,6 +338,18 @@ describe("auto-update manifest & SHA-512 artifact verifier", () => {
           verifyCodeSignature: () => true,
         }),
       ).toThrow(UpdateVerificationError);
+
+      // Mismatched stagingDir owner UID fails closed on POSIX.
+      if (typeof process.getuid === "function") {
+        const uidSpy = vi.spyOn(process, "getuid").mockReturnValue(999_999);
+        try {
+          expect(() =>
+            verifyDownloadedArtifactSha512(pkgPath, expectedHex, baseOpts),
+          ).toThrow(UpdateVerificationError);
+        } finally {
+          uidSpy.mockRestore();
+        }
+      }
     }
   });
 });
