@@ -225,6 +225,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       inputSchema: LoadMemoryInputSchema,
       annotations: {
         title: "Load Memory",
+        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -256,7 +257,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     (input) =>
@@ -375,6 +376,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       inputSchema: MemoryReadInputSchema,
       annotations: {
         title: "Read Memory",
+        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,

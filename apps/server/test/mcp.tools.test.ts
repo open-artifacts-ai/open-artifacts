@@ -1458,6 +1458,7 @@ describe("MCP tool annotations (#4216)", () => {
       "set_visibility",
       "withdraw_ask",
       "remove_ask_slot",
+      "artifact_data_set",
       "artifact_data_delete",
       "request_signatures",
       "withdraw_signature_request",
@@ -1466,22 +1467,23 @@ describe("MCP tool annotations (#4216)", () => {
       ...GITHUB_TOOLS,
       "share_artifact",
       "request_signatures",
+      "add_comment",
+      "edit_doc",
+      "move_artifact_folder",
+      "move_folder",
     ]);
     const expectedIdempotentWrites = new Set([
+      "design_create",
+      "design_apply",
+      "design_undo",
       "rename_folder",
       "restore_folder",
       "undelete_artifact",
-      "artifact_data_set",
-      "artifact_data_update",
-      "artifact_data_delete",
       "resolve_comment",
-      "edit_comment",
       "react_to_comment",
-      "place_ask",
       "withdraw_ask",
       "remove_ask_slot",
       "unshare_artifact",
-      "set_visibility",
       "withdraw_signature_request",
     ]);
 
@@ -1528,8 +1530,7 @@ describe("MCP tool annotations (#4216)", () => {
 
     const byName = new Map(tools.map((t) => [t.name, t]));
     for (const t of tools) {
-      const a = assertValidAnnotations(t, "/memory/mcp");
-      expect(a.openWorldHint, `${t.name} openWorldHint`).toBe(false);
+      assertValidAnnotations(t, "/memory/mcp");
     }
 
     for (const ro of ["load_memory", "memory_search", "memory_read"]) {
@@ -1544,7 +1545,7 @@ describe("MCP tool annotations (#4216)", () => {
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
     });
     expect(byName.get("forget_memory")?.annotations).toMatchObject({
       readOnlyHint: false,

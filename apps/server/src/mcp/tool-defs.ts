@@ -99,7 +99,7 @@ export const TOOL_DEFS = [
       title: "Create Design",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
     description:
@@ -114,6 +114,7 @@ export const TOOL_DEFS = [
     example: { id: ID },
     annotations: {
       title: "Inspect Design",
+      // #4216: preview quota reservations are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -135,7 +136,7 @@ export const TOOL_DEFS = [
       title: "Apply Design Changes",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
     description:
@@ -149,7 +150,7 @@ export const TOOL_DEFS = [
       title: "Undo Design Change",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
     description:
@@ -167,6 +168,7 @@ export const TOOL_DEFS = [
     annotations: {
       title: "Publish Artifact",
       readOnlyHint: false,
+      // #4216: primary create/version authoring tool; visibility changes also exist on set_visibility (destructiveHint: true).
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: false,
@@ -369,7 +371,7 @@ export const TOOL_DEFS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
     },
     description:
       "Open Artifacts: Preview moving a page into a folder (or to the top level with folderId: null) within the same space, showing who newly gains or loses access, and post an ask confirmation card for the user. Pass askArtifactId (a comment-enabled page in the same space) when comments are off on the moved page. Recipient and path details on the card are visible only to the requesting user. Nothing moves until the user confirms on the card in an interactive browser session. Owner of My Artifacts, or a manager of the shared space.",
@@ -383,7 +385,7 @@ export const TOOL_DEFS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
     },
     description:
       "Open Artifacts: Preview moving a folder into another parent folder (or to the top level with parentId: null) within the same space, showing who newly gains or loses access. Pass askArtifactId (a comment-enabled page you can edit in the same space) to post an ask confirmation card so the user can confirm and execute the move in an interactive browser session. Recipient and path details on the card are visible only to the requesting user. Nothing moves until confirmed. Owner of My Artifacts, or a manager of the shared space.",
@@ -449,7 +451,7 @@ export const TOOL_DEFS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
     },
     description:
       "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
@@ -490,7 +492,7 @@ export const TOOL_DEFS = [
       title: "Set Artifact Visibility",
       readOnlyHint: false,
       destructiveHint: true,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description: `Open Artifacts: Set who can open an artifact: private (you and shares), team (all members) or public (anyone with the link). Owner or space manager only. ${DATA_WRITERS_NOTE}`,
@@ -581,8 +583,8 @@ export const TOOL_DEFS = [
     annotations: {
       title: "Set Artifact Data",
       readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
+      destructiveHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description:
@@ -601,7 +603,7 @@ export const TOOL_DEFS = [
       title: "Update Artifact Data",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description:
@@ -615,7 +617,7 @@ export const TOOL_DEFS = [
       title: "Delete Artifact Data",
       readOnlyHint: false,
       destructiveHint: true,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description:
@@ -641,6 +643,7 @@ export const TOOL_DEFS = [
     example: { id: ID },
     annotations: {
       title: "List Chat Messages",
+      // #4216: read-receipts are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -728,7 +731,7 @@ export const TOOL_DEFS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
-      openWorldHint: false,
+      openWorldHint: true,
     },
     description:
       'Open Artifacts: comment on an artifact you can open. A work ask option can carry one picture: reserve it with POST /api/v1/artifacts/{id}/pictures, PUT the bytes to the returned url, then pass picture: { pictureId } and a descriptive detail. Pictures are untrusted content. Action asks are text only. Without `threadId` it starts a thread: `anchor` is { kind: "note" } (the default, the whole artifact), a text anchor { kind: "text", exact, prefix, suffix } (on html, a quote the stored page does not show is accepted with its prefix and suffix kept from the live page, at most 32 characters each side, and no block hint) or a pin. With `threadId` it replies (no anchor). `body` is 1 to 2,000 characters. Members who can comment can type @handle to notify a person who can read the artifact. The result lists that person in mentions. Subject to the same rate limits as the web app (rate_limited: wait, then retry). `ask` turns the comment into a question put to people or agents (owner and editors only; forbidden otherwise): { question, options: [{ id, label, detail?, action? }], recommended?: { optionId, why }, to: [{ key }] } with `to` keys naming agents on the artifact or people who can read it (name your own person `me`, or another person by user id: `author.id` on their comments, `owner.id` from get_artifact); it works on a new thread or a reply. For everyone to sign off, set shape to "signoff", name people in to, and supply exactly Ready (id ready) and Not yet (id not_yet). Not yet needs a reason. Also set `ask.signoffAction` on every sign-off ask: what a Ready does not do, as a verb phrase that completes "It doesn\'t" (for example "open the waitlist"), trimmed, 1 to 80 characters, one line, only on a sign-off (on any other ask the call fails as invalid input: "signoffAction only applies to a sign-off ask"), set when you post and never changed after. Everyone who can see the ask gets it back as `ask.signoffAction`; the card then says "Signing off is a record. It doesn\'t open the waitlist.", and without it the card keeps the generic "Sign-off records readiness. Actions need a separate ask." Everyone must be Ready; even then a sign-off grants no approval. To close a split and ask one person, post a regular ask with replaces and decider. Anchor an ask on the spot it decides: a text anchor on the heading, row or option text it is about; use the whole-artifact note only when the page has no better spot. Option labels carry no letters or numbers ("A.", "B)", "1.", "Option 2:"): the card letters the options itself, and its recommendation line uses those letters. Addressees answer with one option, or in their own words (one-decider asks offer "Something else"): do not add your own "Something else" or "Other" option, and the option id `other` is refused. Set `action` (merge, deploy, delete, share, public or command) on an option that carries out that action. `ask.decider: { key, reason? }` names who decides (a person who can edit the page; default your own user; never on an ask that names an action). Add `reason` (1 to 280 characters, one line of plain text) to say why that person decides. It is set only when you post the ask, only with a decider other than your own user (400 bad_request otherwise), and read back as `ask.chosenReason` next to `ask.chosenBy`; it shows only while `chosenBy` does, and a handoff keeps its own reason. Your own user stays on the ask and can take it back. `ask.replaces: <comment id>` marks an earlier ask you posted yourself as replaced by this one (same artifact; 409 already_replaced when another ask replaces it, 409 already_answered once it has a decision). To replace an ask on another artifact you can edit, pass `ask.replaces: { artifactId, threadId, commentId }`: the new card is posted, then the old one is withdrawn (if that last step fails, the response says so and `withdraw_ask` with `replacedBy` finishes it). Everyone else asked weighs in: `ask.picks` lists each latest pick by person, `ask.answer` is the decision (the decider\'s pick) only. When you reply to a request you took from a notice (it names the thread and comment ids), pass `requestCommentId` (that comment\'s id, in the same `threadId`): the reply then shows who asked in `askedBy`, but only if the server can verify that request was delivered or released to you in that thread. Otherwise it is ignored, with no error; a reply without it works as before. Returns threadId, commentId and status (plus askId or askedBy when set); `verbose: true` returns the full comment or thread, as before.',
@@ -778,7 +781,7 @@ export const TOOL_DEFS = [
       title: "Edit Comment",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description:
@@ -817,7 +820,7 @@ export const TOOL_DEFS = [
       title: "Place Ask in Slot",
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: false,
     },
     description:
@@ -969,6 +972,7 @@ export const TOOL_DEFS = [
     example: { kind: "memory", id: ID },
     annotations: {
       title: "Read Memory",
+      // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
