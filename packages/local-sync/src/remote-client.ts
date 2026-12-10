@@ -1,0 +1,501 @@
+import { createHash } from "node:crypto";
+import { LIMITS, R } from "@oa/shared";
+import { DEFAULT_ATOMIC_MAX_FILE_BYTES } from "./atomic-write.ts";
+import {
+  classifyLocalPath,
+  LocalSafetyError,
+  parseSafeRelativeSegments,
+  type SyncFileKind,
+} from "./safety.ts";
+import {
+  OfflineSyncError,
+  type RemoteArtifactContent,
+  type RemoteArtifactEntry,
+  type RemotePublishResult,
+  type RemoteSyncClient,
+  VersionConflictError,
+} from "./sync-engine.ts";
+
+export interface HttpRemoteSyncClientOptions {
+  readonly getToken: () => string | null | Promise<string | null>;
+  readonly allowDevHttp?: boolean;
+  readonly maxFileBytes?: number;
+  readonly fetchFn?: typeof fetch;
+  readonly platform?: NodeJS.Platform;
+}
+
+const MAX_LIST_PAGES = 20;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
+
+function normalizeOrigin(raw: string, allowDevHttp: boolean): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error(`Invalid instanceOrigin: ${raw}`);
+  }
+  if (url.username || url.password) {
+    throw new Error("instanceOrigin must not contain credentials");
+  }
+  const isHttps = url.protocol === "https:";
+  const isDevLoopback =
+    allowDevHttp &&
+    url.protocol === "http:" &&
+    LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+  if (!isHttps && !isDevLoopback) {
+    throw new Error(`Disallowed instanceOrigin scheme: ${url.protocol}`);
+  }
+  if (!url.hostname || url.origin === "null") {
+    throw new Error(`Invalid instanceOrigin hostname: ${raw}`);
+  }
+  return url.origin;
+}
+
+function normalizeUploadUrl(
+  raw: string,
+  instanceOrigin: string,
+  allowDevHttp: boolean,
+): string {
+  let url: URL;
+  try {
+    url = new URL(raw, instanceOrigin);
+  } catch {
+    throw new Error("Invalid signed upload URL");
+  }
+  if (url.username || url.password) {
+    throw new Error("Signed upload URL must not include credentials");
+  }
+  const isHttps = url.protocol === "https:";
+  const isSameDevOrigin = allowDevHttp && url.origin === instanceOrigin;
+  if (!isHttps && !isSameDevOrigin) {
+    throw new Error(`Disallowed signed upload URL scheme: ${url.protocol}`);
+  }
+  return url.href;
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function mapFormatToRemote(
+  kind: SyncFileKind,
+): "doc" | "html" | "pdf" | "image" | "code" | "markdown" {
+  switch (kind) {
+    case "doc":
+      return "doc";
+    case "html":
+      return "html";
+    case "pdf":
+      return "pdf";
+    case "image":
+      return "image";
+    case "docx":
+      return "code";
+    case "text":
+      return "code";
+  }
+}
+
+function mapRemoteFormatToKind(
+  format: unknown,
+  relPath: string,
+): SyncFileKind | null {
+  const classified = classifyLocalPath(relPath);
+  if (classified.allowed) return classified.kind;
+  if (format === "doc" || format === "markdown") return "doc";
+  if (format === "html") return "html";
+  if (format === "pdf") return "pdf";
+  if (format === "image") return "image";
+  if (format === "code") return "text";
+  return null;
+}
+
+function isBinaryKind(kind: SyncFileKind): boolean {
+  return kind === "pdf" || kind === "docx" || kind === "image";
+}
+
+function contentTypeForKind(kind: SyncFileKind, relPath: string): string {
+  const lower = relPath.toLowerCase();
+  if (kind === "doc") return "text/markdown; charset=utf-8";
+  if (kind === "html") return "text/html; charset=utf-8";
+  if (kind === "pdf") return "application/pdf";
+  if (kind === "docx") {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (kind === "image") {
+    if (lower.endsWith(".png")) return "image/png";
+    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+    if (lower.endsWith(".webp")) return "image/webp";
+    if (lower.endsWith(".gif")) return "image/gif";
+    if (lower.endsWith(".svg")) return "image/svg+xml";
+    return "application/octet-stream";
+  }
+  return "text/plain; charset=utf-8";
+}
+
+function safeRemoteRelPath(
+  raw: unknown,
+  platform?: NodeJS.Platform,
+): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const segments = parseSafeRelativeSegments(trimmed, { platform });
+  if (!segments) return null;
+  const normalized = segments.join("/");
+  const classified = classifyLocalPath(normalized, { platform });
+  if (!classified.allowed) return null;
+  return normalized;
+}
+
+async function readResponseBytesBounded(
+  res: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const clHeader = res.headers.get("content-length");
+  if (clHeader !== null) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      throw new LocalSafetyError(
+        "oversized",
+        `Remote file (${cl} bytes) exceeds limit (${maxBytes} bytes)`,
+      );
+    }
+  }
+  const ab = await res.arrayBuffer();
+  if (ab.byteLength > maxBytes) {
+    throw new LocalSafetyError(
+      "oversized",
+      `Remote file (${ab.byteLength} bytes) exceeds limit (${maxBytes} bytes)`,
+    );
+  }
+  return new Uint8Array(ab);
+}
+
+/**
+ * Production HTTPS REST adapter implementing `RemoteSyncClient` against an Open Artifacts
+ * server's `/api/v1/artifacts`, `/api/v1/artifacts/:id/versions`, and `/api/v1/uploads` routes.
+ */
+export function createHttpRemoteSyncClient(
+  opts: HttpRemoteSyncClientOptions,
+): RemoteSyncClient {
+  const allowDevHttp = opts.allowDevHttp ?? false;
+  const maxFileBytes = opts.maxFileBytes ?? DEFAULT_ATOMIC_MAX_FILE_BYTES;
+  const doFetch = opts.fetchFn ?? fetch;
+
+  async function requireAuthHeaders(
+    extra: Record<string, string> = {},
+  ): Promise<Record<string, string>> {
+    const token = (await opts.getToken())?.trim();
+    if (!token) {
+      throw new Error("Missing Open Artifacts authentication token");
+    }
+    return {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      ...extra,
+    };
+  }
+
+  async function fetchChecked(
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    let res: Response;
+    try {
+      res = await doFetch(url, {
+        ...init,
+        redirect: "error",
+      });
+    } catch (err) {
+      throw new OfflineSyncError(
+        err instanceof Error ? err.message : "Network request failed",
+      );
+    }
+    if (TRANSIENT_STATUSES.has(res.status)) {
+      throw new OfflineSyncError(
+        `Server temporarily unavailable (${res.status})`,
+        res.status,
+      );
+    }
+    return res;
+  }
+
+  return {
+    async listRemoteFiles({
+      instanceOrigin,
+      remoteFolderId,
+      signal,
+    }): Promise<readonly RemoteArtifactEntry[]> {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      const headers = await requireAuthHeaders();
+      const out: RemoteArtifactEntry[] = [];
+      let cursor: string | null = null;
+
+      for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+        const url = new URL(R.artifacts, origin);
+        url.searchParams.set("limit", "100");
+        if (remoteFolderId) url.searchParams.set("folderId", remoteFolderId);
+        if (cursor) url.searchParams.set("cursor", cursor);
+
+        const res = await fetchChecked(url.href, {
+          method: "GET",
+          headers,
+          signal,
+        });
+        if (!res.ok) {
+          throw new Error(`Failed to list remote artifacts (${res.status})`);
+        }
+        const body = (await res.json()) as {
+          items?: Array<Record<string, unknown>>;
+          nextCursor?: string | null;
+        };
+        const items = Array.isArray(body.items) ? body.items : [];
+        for (const item of items) {
+          const id = typeof item.id === "string" ? item.id : null;
+          const relPath = safeRemoteRelPath(
+            item.relPath ?? item.title,
+            opts.platform,
+          );
+          if (!id || !relPath) continue;
+          const kind = mapRemoteFormatToKind(item.format, relPath);
+          if (!kind) continue;
+          const version =
+            typeof item.latestVersion === "number"
+              ? item.latestVersion
+              : typeof item.version === "number"
+                ? item.version
+                : 1;
+          const contentHash =
+            typeof item.contentHash === "string" && item.contentHash.length > 0
+              ? item.contentHash
+              : `v:${version}`;
+          out.push({
+            artifactId: id,
+            relPath,
+            format: kind,
+            version,
+            contentHash,
+            deleted: item.deletedAt != null ? true : undefined,
+          });
+        }
+
+        if (!body.nextCursor || typeof body.nextCursor !== "string") {
+          break;
+        }
+        cursor = body.nextCursor;
+      }
+
+      return out;
+    },
+
+    async fetchRemoteContent({
+      instanceOrigin,
+      artifactId,
+      version,
+      signal,
+    }): Promise<RemoteArtifactContent> {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      const headers = await requireAuthHeaders();
+
+      const summaryRes = await fetchChecked(
+        new URL(R.artifact(artifactId), origin).href,
+        {
+          method: "GET",
+          headers,
+          signal,
+        },
+      );
+      if (!summaryRes.ok) {
+        throw new Error(
+          `Failed to load remote artifact metadata (${summaryRes.status})`,
+        );
+      }
+      const summary = (await summaryRes.json()) as Record<string, unknown>;
+      const resolvedVersion =
+        version ??
+        (typeof summary.latestVersion === "number"
+          ? summary.latestVersion
+          : typeof summary.version === "number"
+            ? summary.version
+            : 1);
+      const entry =
+        typeof summary.entry === "string" && summary.entry.trim()
+          ? summary.entry.trim()
+          : "index.md";
+
+      const fileRes = await fetchChecked(
+        new URL(R.versionFile(artifactId, resolvedVersion, entry), origin).href,
+        {
+          method: "GET",
+          headers: await requireAuthHeaders({ Accept: "*/*" }),
+          signal,
+        },
+      );
+      if (!fileRes.ok) {
+        throw new Error(
+          `Failed to download remote artifact file (${fileRes.status})`,
+        );
+      }
+      const bytes = await readResponseBytesBounded(fileRes, maxFileBytes);
+      return {
+        artifactId,
+        version: resolvedVersion,
+        contentHash: sha256Hex(bytes),
+        bytes,
+      };
+    },
+
+    async publishFile({
+      instanceOrigin,
+      remoteFolderId,
+      artifactId,
+      relPath,
+      format,
+      bytes,
+      expectedVersion,
+      signal,
+    }): Promise<RemotePublishResult> {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      if (bytes.byteLength > maxFileBytes) {
+        throw new LocalSafetyError(
+          "oversized",
+          `File ${relPath} (${bytes.byteLength} bytes) exceeds limit (${maxFileBytes} bytes)`,
+        );
+      }
+
+      const headers = await requireAuthHeaders({
+        "Content-Type": "application/json",
+      });
+      const remoteFormat = mapFormatToRemote(format);
+      const useUpload =
+        isBinaryKind(format) || bytes.byteLength > LIMITS.inlineBytes;
+
+      let payload: Record<string, unknown>;
+      let targetArtifactId = artifactId;
+
+      if (useUpload) {
+        const entryName =
+          relPath.split("/")[relPath.split("/").length - 1] ?? "file";
+        const uploadRes = await fetchChecked(new URL(R.uploads, origin).href, {
+          method: "POST",
+          headers,
+          signal,
+          body: JSON.stringify({
+            ...(targetArtifactId ? { artifactId: targetArtifactId } : {}),
+            path: entryName,
+            contentType: contentTypeForKind(format, relPath),
+            size: bytes.byteLength,
+            sha256: sha256Hex(bytes),
+          }),
+        });
+        if (!uploadRes.ok) {
+          throw new Error(
+            `Failed to reserve remote upload (${uploadRes.status})`,
+          );
+        }
+        const upload = (await uploadRes.json()) as {
+          uploadId: string;
+          artifactId?: string;
+          url: string;
+        };
+        const putUrl = normalizeUploadUrl(upload.url, origin, allowDevHttp);
+        const putRes = await fetchChecked(putUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": contentTypeForKind(format, relPath),
+          },
+          body: new Uint8Array(bytes),
+          signal,
+        });
+        if (!putRes.ok) {
+          throw new Error(`Failed to PUT remote upload (${putRes.status})`);
+        }
+        if (!targetArtifactId && upload.artifactId) {
+          targetArtifactId = upload.artifactId;
+        }
+        payload = {
+          title: relPath,
+          format: remoteFormat,
+          entry: entryName,
+          files: { [entryName]: { uploadId: upload.uploadId } },
+          ...(remoteFolderId ? { folderId: remoteFolderId } : {}),
+          ...(targetArtifactId && expectedVersion !== null
+            ? { expectedVersion }
+            : {}),
+        };
+      } else {
+        payload = {
+          title: relPath,
+          format: remoteFormat,
+          content: Buffer.from(bytes).toString("utf8"),
+          ...(remoteFolderId ? { folderId: remoteFolderId } : {}),
+          ...(targetArtifactId && expectedVersion !== null
+            ? { expectedVersion }
+            : {}),
+        };
+      }
+
+      const publishPath = targetArtifactId
+        ? R.versions(targetArtifactId)
+        : R.artifacts;
+      const pubRes = await fetchChecked(new URL(publishPath, origin).href, {
+        method: "POST",
+        headers,
+        signal,
+        body: JSON.stringify(payload),
+      });
+
+      if (pubRes.status === 409) {
+        let currentVersion: number | null = null;
+        try {
+          const errBody = (await pubRes.json()) as Record<string, unknown>;
+          if (typeof errBody.currentVersion === "number") {
+            currentVersion = errBody.currentVersion;
+          }
+        } catch {
+          // Ignore non-JSON 409 response body.
+        }
+        throw new VersionConflictError(currentVersion);
+      }
+
+      if (!pubRes.ok) {
+        throw new Error(`Failed to publish remote artifact (${pubRes.status})`);
+      }
+
+      const published = (await pubRes.json()) as {
+        id?: string;
+        version?: number;
+      };
+      const finalId = published.id ?? targetArtifactId;
+      if (!finalId) {
+        throw new Error("Remote publish response omitted artifact id");
+      }
+      return {
+        artifactId: finalId,
+        version: typeof published.version === "number" ? published.version : 1,
+        contentHash: sha256Hex(bytes),
+      };
+    },
+
+    async archiveRemoteFile({
+      instanceOrigin,
+      artifactId,
+      signal,
+    }): Promise<void> {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      const headers = await requireAuthHeaders();
+      const res = await fetchChecked(
+        new URL(R.artifact(artifactId), origin).href,
+        {
+          method: "DELETE",
+          headers,
+          signal,
+        },
+      );
+      if (res.status === 404 || res.ok) return;
+      throw new Error(`Failed to archive remote artifact (${res.status})`);
+    },
+  };
+}
