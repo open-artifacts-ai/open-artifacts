@@ -425,7 +425,24 @@ export function FolderShareDialog({
             {error.link && (
               <>
                 {" "}
-                <AppLink href={error.link.to} className="underline">
+                <AppLink
+                  href={error.link.to}
+                  className="underline"
+                  onClick={(e) => {
+                    // A plain click navigates in place, so close the dialog:
+                    // opened from the Library or sidebar tree it would stay
+                    // up over Settings. A new-tab click leaves it open.
+                    if (
+                      !e.defaultPrevented &&
+                      e.button === 0 &&
+                      !e.metaKey &&
+                      !e.ctrlKey &&
+                      !e.shiftKey &&
+                      !e.altKey
+                    )
+                      onClose();
+                  }}
+                >
                   {error.link.label}
                 </AppLink>
               </>

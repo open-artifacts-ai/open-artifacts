@@ -243,7 +243,9 @@ export const INSTANCE_SETTINGS = "/settings/instance";
 
 /** Who can turn outside sharing on: the owner, uncapped (Settings → Instance's own rule). */
 export const canManageOutsideSharing = (me: Me | null | undefined) =>
-  me?.user.role === "owner" && (me.auth?.cap ?? null) === null;
+  me?.user.role === "owner" &&
+  (me.auth?.cap ?? null) === null &&
+  me.auth?.readOnly !== true;
 
 /**
  * A share refused with `outside_sharing_off` (#4272): what to say, and for

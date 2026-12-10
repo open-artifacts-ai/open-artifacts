@@ -93,6 +93,13 @@ describe("outsideSharingOff", () => {
   it("matches Settings → Instance's own rule for who edits the switch", () => {
     expect(canManageOutsideSharing(as("owner"))).toBe(true);
     expect(canManageOutsideSharing(as("owner", "plan"))).toBe(false);
+    const readOnly = as("owner");
+    expect(
+      canManageOutsideSharing({
+        ...readOnly,
+        auth: { ...readOnly.auth, readOnly: true },
+      } as Me),
+    ).toBe(false);
     expect(canManageOutsideSharing(as("admin"))).toBe(false);
     expect(canManageOutsideSharing(undefined)).toBe(false);
   });
@@ -151,39 +158,94 @@ describe("folder Share dialog", () => {
     server.use(...handlers);
     return handlers;
   };
-  const share = async () => {
-    mount("/f/FldDesignSpecs02");
-    await screen.findByRole("heading", { level: 1, name: "Design Specs" });
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Folder menu" }), {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
-    const dlg = await screen.findByRole("dialog", {
-      name: 'Share "Design Specs"',
-    });
+  const submit = async (name: string) => {
+    const dlg = await screen.findByRole("dialog", { name: `Share "${name}"` });
     fireEvent.change(within(dlg).getByLabelText("Email address"), {
       target: { value: "sam@outside.example" },
     });
     fireEvent.click(within(dlg).getByRole("button", { name: "Share" }));
     return within(dlg).findByRole("alert");
   };
+  const share = async () => {
+    const router = mount("/f/FldDesignSpecs02");
+    await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Folder menu" }), {
+      button: 0,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Share…" }));
+    return { router, alert: await submit("Design Specs") };
+  };
+  /** The Library's folder chip, whose dialog FolderDndProvider owns. */
+  const shareFromLibrary = async () => {
+    const handlers = createHandlers({
+      flags: {
+        ...DEFAULT_RUNTIME_FLAGS,
+        "folders.enabled": true,
+        "library.dnd_context_menu": true,
+      },
+    });
+    server.use(...handlers);
+    server.use(http.put(`*${R.folderShares("FldQ4Launch00001")}`, refused));
+    const router = mount("/");
+    await screen.findByRole("heading", { level: 1, name: "Library" });
+    const chip = await waitFor(() => {
+      const el = document.querySelector(
+        '[data-folder-chip="FldQ4Launch00001"]',
+      );
+      if (!el) throw new Error("Waiting for Q4 Launch chip");
+      return el as HTMLElement;
+    });
+    fireEvent.contextMenu(chip, { clientX: 220, clientY: 160 });
+    const menu = await screen.findByRole("menu", {
+      name: "Actions for Q4 Launch",
+    });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Share…/ }));
+    return { router, alert: await submit("Q4 Launch") };
+  };
+  const dialog = (name: string) =>
+    screen.queryByRole("dialog", { name: `Share "${name}"` });
 
   it("owner: the error links to Settings → Instance", async () => {
     enableFolders();
     server.use(http.put(`*${R.folderShares("FldDesignSpecs02")}`, refused));
-    const alert = await share();
+    const { router, alert } = await share();
     expect(alert).toHaveTextContent(`${OWNER_COPY} ${LINK}`);
-    expect(within(alert).getByRole("link", { name: LINK })).toHaveAttribute(
-      "href",
-      "/settings/instance",
+    const link = within(alert).getByRole("link", { name: LINK });
+    expect(link).toHaveAttribute("href", "/settings/instance");
+    fireEvent.click(link);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/instance"),
     );
+    expect(dialog("Design Specs")).toBeNull();
+  });
+
+  it("owner, from the Library: the link closes the dialog and opens Settings → Instance; a new-tab click leaves it", async () => {
+    const { router, alert } = await shareFromLibrary();
+    const link = within(alert).getByRole("link", { name: LINK });
+    // Keep jsdom from attempting the native new-tab navigation.
+    const stopNative = (e: Event) => e.preventDefault();
+    document.addEventListener("click", stopNative);
+    try {
+      fireEvent.click(link, { ctrlKey: true });
+      fireEvent.click(link, { metaKey: true });
+    } finally {
+      document.removeEventListener("click", stopNative);
+    }
+    expect(dialog("Q4 Launch")).not.toBeNull();
+    expect(router.state.location.pathname).toBe("/");
+
+    fireEvent.click(link);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/instance"),
+    );
+    expect(dialog("Q4 Launch")).toBeNull();
   });
 
   it("member: plain text, no link", async () => {
     asMember(enableFolders());
     server.use(http.put(`*${R.folderShares("FldDesignSpecs02")}`, refused));
-    const alert = await share();
+    const { alert } = await share();
     expect(alert).toHaveTextContent(MEMBER_COPY);
     expect(within(alert).queryByRole("link")).toBeNull();
   });
