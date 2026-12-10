@@ -485,13 +485,24 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
             !url.match(/\/api\/v1\/artifacts\/[^/?]+/)
           ) {
             const data = (await res.clone().json()) as {
-              items?: Array<{ title?: string }>;
+              items?: Array<{
+                title?: string;
+                lastAgent?: { name: string; version?: string | null } | null;
+              }>;
             };
             if (Array.isArray(data.items) && data.items.length >= 2) {
-              if (data.items[0]) data.items[0].title = injectedTitle;
-              if (data.items[1])
+              if (data.items[0]) {
+                data.items[0].title = injectedTitle;
+                data.items[0].lastAgent = {
+                  name: "Claude Code",
+                  version: "2.0",
+                };
+              }
+              if (data.items[1]) {
                 data.items[1].title =
                   "Long multi word artifact title that also tests strict card padding containment without spilling into adjacent grid cards";
+                data.items[1].lastAgent = { name: "Design", version: "1.0" };
+              }
               return new Response(JSON.stringify(data), {
                 status: res.status,
                 headers: { "content-type": "application/json" },
@@ -573,36 +584,66 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       );
       await expect(firstCard).toHaveAttribute("data-selected", "true");
 
-      // List view long-title containment with checkbox before format icon + title.
+      // List view long-title containment + checkbox/icon 0px vertical center offset with title & 7px horizontal gaps above wrapped agent subtitle.
       await toolbar.getByRole("button", { name: "List view" }).click();
       const firstRow = page.locator(".lib-row").first();
       await expect(firstRow).toBeVisible();
       const listMetrics = await firstRow.evaluate((row) => {
         const cell = row.querySelector("[data-row-title-cell]");
-        const chk = cell?.querySelector('input[type="checkbox"]');
-        const icon = cell?.querySelector("svg");
-        const link = cell?.querySelector("a.lib-title");
-        if (!cell || !chk || !icon || !link) return null;
+        const titleLine = cell?.querySelector("[data-row-title-line]");
+        const subtitleLine = cell?.querySelector("[data-row-subtitle-line]");
+        const chk = titleLine?.querySelector('input[type="checkbox"]');
+        const icon = titleLine?.querySelector("svg");
+        const link = titleLine?.querySelector("a.lib-title");
+        if (!cell || !titleLine || !subtitleLine || !chk || !icon || !link)
+          return null;
         const rc = cell.getBoundingClientRect();
+        const rLine = titleLine.getBoundingClientRect();
+        const rSub = subtitleLine.getBoundingClientRect();
         const rChk = chk.getBoundingClientRect();
         const rIcon = icon.getBoundingClientRect();
         const rLink = link.getBoundingClientRect();
         return {
           cellRight: rc.right,
           chkRight: rChk.right,
+          chkCenterY: rChk.top + rChk.height / 2,
           iconLeft: rIcon.left,
           iconRight: rIcon.right,
+          iconCenterY: rIcon.top + rIcon.height / 2,
           linkLeft: rLink.left,
           linkRight: rLink.right,
+          linkCenterY: rLink.top + rLink.height / 2,
+          lineBottom: rLine.bottom,
+          subTop: rSub.top,
+          subText: subtitleLine.textContent?.trim() ?? "",
         };
       });
       expect(listMetrics).not.toBeNull();
-      expect(listMetrics?.chkRight ?? 0).toBeLessThanOrEqual(
-        (listMetrics?.iconLeft ?? 0) + 1,
-      );
-      expect(listMetrics?.iconRight ?? 0).toBeLessThanOrEqual(
-        (listMetrics?.linkLeft ?? 0) + 1,
-      );
+      expect(listMetrics?.subText).toContain("Claude Code");
+      expect(
+        listMetrics?.subTop ?? 0,
+        "agent subtitle renders strictly underneath the top title row",
+      ).toBeGreaterThanOrEqual((listMetrics?.lineBottom ?? 0) - 0.5);
+      expect(
+        Math.abs(
+          (listMetrics?.chkCenterY ?? 0) - (listMetrics?.linkCenterY ?? 0),
+        ),
+        "List checkbox aligns at 0px vertical center offset with title line",
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(
+          (listMetrics?.iconCenterY ?? 0) - (listMetrics?.linkCenterY ?? 0),
+        ),
+        "List format icon aligns at 0px vertical center offset with title line",
+      ).toBeLessThanOrEqual(1);
+      expect(
+        (listMetrics?.iconLeft ?? 0) - (listMetrics?.chkRight ?? 0),
+        "List checkbox -> format icon horizontal gap is 7px",
+      ).toBeCloseTo(7, 0);
+      expect(
+        (listMetrics?.linkLeft ?? 0) - (listMetrics?.iconRight ?? 0),
+        "List format icon -> title horizontal gap is 7px",
+      ).toBeCloseTo(7, 0);
       expect(listMetrics?.linkRight ?? 0).toBeLessThanOrEqual(
         (listMetrics?.cellRight ?? 0) + 0.5,
       );
@@ -801,10 +842,14 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       await expect(firstMobCard.locator(".absolute.top-2.right-2")).toHaveCount(
         0,
       );
-      const [mobChkBox, mobThumbBox] = await Promise.all([
-        firstMobChk.boundingBox(),
-        firstMobThumb.boundingBox(),
-      ]);
+      const [mobRowBox, mobChkBox, mobThumbBox, mobIconBox, mobHeadingBox] =
+        await Promise.all([
+          firstMobTitleRow.boundingBox(),
+          firstMobChk.boundingBox(),
+          firstMobThumb.boundingBox(),
+          firstMobTitleRow.locator("svg").first().boundingBox(),
+          firstMobTitleRow.getByRole("heading", { level: 3 }).boundingBox(),
+        ]);
       expect(mobChkBox?.width ?? 0).toBeCloseTo(16, 0);
       expect(mobChkBox?.height ?? 0).toBeCloseTo(16, 0);
       expect(
@@ -813,6 +858,22 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       ).toBeGreaterThanOrEqual(
         (mobThumbBox?.y ?? 0) + (mobThumbBox?.height ?? 0) - 2,
       );
+      expect(
+        (mobIconBox?.x ?? 0) + (mobIconBox?.width ?? 0),
+        "390px format icon sits before title",
+      ).toBeLessThanOrEqual((mobHeadingBox?.x ?? 0) + 1);
+      expect(
+        (mobHeadingBox?.x ?? 0) + (mobHeadingBox?.width ?? 0),
+        "390px checkbox sits at trailing edge AFTER title",
+      ).toBeLessThanOrEqual((mobChkBox?.x ?? 0) + 1);
+      expect(
+        Math.abs(
+          (mobChkBox?.x ?? 0) +
+            (mobChkBox?.width ?? 0) -
+            ((mobRowBox?.x ?? 0) + (mobRowBox?.width ?? 0)),
+        ),
+        "390px checkbox aligns flush with trailing right edge of title row",
+      ).toBeLessThanOrEqual(1.5);
 
       await firstMobChk.click();
       await expect(mobSelBar.getByText("1 selected")).toBeVisible();
@@ -894,6 +955,132 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       await expect(page.locator("[data-filter-count]")).toHaveText("2");
       await assertNoHorizontalOverflow(page);
       await snap(page, `active-chips-mobile-390-${scheme}`);
+    });
+
+    test(`mobile 390px ${scheme}: selection mode preserves 2-line title clamp (Quarterly review East / West) and trailing right checkbox (#4252 P2/P3)`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof Request
+                ? input.url
+                : input.toString();
+          const res = await origFetch(input, init);
+          if (
+            url.includes("/api/v1/artifacts") &&
+            !url.match(/\/api\/v1\/artifacts\/[^/?]+/)
+          ) {
+            const data = (await res.clone().json()) as {
+              items?: Array<{ title?: string }>;
+            };
+            if (Array.isArray(data.items) && data.items.length >= 2) {
+              if (data.items[0]) data.items[0].title = "Quarterly review East";
+              if (data.items[1]) data.items[1].title = "Quarterly review West";
+              return new Response(JSON.stringify(data), {
+                status: res.status,
+                headers: { "content-type": "application/json" },
+              });
+            }
+          }
+          return res;
+        };
+      });
+
+      await page.goto(`/?hosted=solo&${FLAG_WITH_FOLDERS}&view=grid`);
+      await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
+      const toolbar = page.locator("[data-library-toolbar-v2]");
+      await toolbar.getByRole("button", { name: "Select" }).click();
+
+      const cards = page.locator(".lib-card");
+      await expect(cards.nth(0)).toBeVisible();
+      await expect(cards.nth(1)).toBeVisible();
+
+      for (const [idx, expectedTitle] of [
+        [0, "Quarterly review East"],
+        [1, "Quarterly review West"],
+      ] as const) {
+        const card = cards.nth(idx);
+        const metrics = await card.evaluate((el) => {
+          const row = el.querySelector("[data-card-title-row]");
+          const icon = row?.querySelector("svg");
+          const h3 = row?.querySelector("h3");
+          const link = row?.querySelector("a.lib-title");
+          const chk = row?.querySelector('input[type="checkbox"]');
+          if (!row || !icon || !h3 || !link || !chk) return null;
+          const rCard = el.getBoundingClientRect();
+          const padRight = Number.parseFloat(getComputedStyle(el).paddingRight);
+          const rRow = row.getBoundingClientRect();
+          const rIcon = icon.getBoundingClientRect();
+          const rH3 = h3.getBoundingClientRect();
+          const rLink = link.getBoundingClientRect();
+          const rChk = chk.getBoundingClientRect();
+          const linkStyle = getComputedStyle(link);
+          const lineHeight = Number.parseFloat(linkStyle.lineHeight) || 18;
+          return {
+            text: link.textContent?.trim() ?? "",
+            whiteSpace: linkStyle.whiteSpace,
+            lineClamp: linkStyle.webkitLineClamp,
+            linkHeight: rLink.height,
+            lineHeight,
+            linkRight: rLink.right,
+            cardInnerRight: rCard.right - padRight,
+            iconRight: rIcon.right,
+            h3Left: rH3.left,
+            h3Right: rH3.right,
+            chkLeft: rChk.left,
+            chkRight: rChk.right,
+            chkWidth: rChk.width,
+            chkHeight: rChk.height,
+            rowRight: rRow.right,
+            scrollHeight: link.scrollHeight,
+            clientHeight: link.clientHeight,
+          };
+        });
+        expect(metrics, `card ${idx} title metrics`).not.toBeNull();
+        expect(metrics?.text).toBe(expectedTitle);
+        expect(
+          metrics?.whiteSpace,
+          `card ${idx}: mobile selection allows wrapping (not single-line nowrap)`,
+        ).toBe("normal");
+        expect(
+          metrics?.lineClamp,
+          `card ${idx}: mobile selection uses 2-line clamp`,
+        ).toBe("2");
+        expect(
+          metrics?.linkHeight ?? 0,
+          `card ${idx}: "${expectedTitle}" wraps onto 2 visible lines on 390px card`,
+        ).toBeGreaterThan((metrics?.lineHeight ?? 18) * 1.4);
+        expect(
+          metrics?.scrollHeight ?? 0,
+          `card ${idx}: full 2-line "${expectedTitle}" fits without vertical clipping`,
+        ).toBeLessThanOrEqual((metrics?.clientHeight ?? 0) + 1);
+        expect(metrics?.chkWidth ?? 0).toBeCloseTo(16, 0);
+        expect(metrics?.chkHeight ?? 0).toBeCloseTo(16, 0);
+        expect(
+          metrics?.iconRight ?? 0,
+          `card ${idx}: format icon before title`,
+        ).toBeLessThanOrEqual((metrics?.h3Left ?? 0) + 1);
+        expect(
+          metrics?.h3Right ?? 0,
+          `card ${idx}: trailing checkbox after title`,
+        ).toBeLessThanOrEqual((metrics?.chkLeft ?? 0) + 1);
+        expect(
+          Math.abs((metrics?.chkRight ?? 0) - (metrics?.rowRight ?? 0)),
+          `card ${idx}: checkbox sits flush at trailing right edge of title row`,
+        ).toBeLessThanOrEqual(1.5);
+        expect(
+          metrics?.linkRight ?? 0,
+          `card ${idx}: title stays inside card padding`,
+        ).toBeLessThanOrEqual((metrics?.cardInnerRight ?? 0) + 0.5);
+      }
+
+      await assertNoHorizontalOverflow(page);
     });
   }
 });

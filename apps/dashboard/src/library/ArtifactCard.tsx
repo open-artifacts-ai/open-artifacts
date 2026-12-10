@@ -135,7 +135,14 @@ export function ArtifactCard(p: CardProps) {
       {p.selecting ? (
         <div className="flex min-w-0 flex-col gap-1">
           <div className="libv2-card-title-row" data-card-title-row="">
-            {p.controls}
+            {p.controls && (
+              <span
+                className="flex flex-none items-center max-[600px]:order-last max-[600px]:ml-auto"
+                data-card-select-control=""
+              >
+                {p.controls}
+              </span>
+            )}
             <FormatIcon
               format={displayFormat}
               size={14}
@@ -143,7 +150,7 @@ export function ArtifactCard(p: CardProps) {
             />
             <h3 className="min-w-0 flex-1 overflow-hidden text-[length:var(--oa-text-sm)] font-semibold">
               <AppLink
-                className={`${TITLE_LINK} block min-w-0 truncate`}
+                className={`${TITLE_LINK} block min-w-0 truncate [overflow-wrap:anywhere] max-[600px]:line-clamp-2 max-[600px]:whitespace-normal`}
                 href={`/a/${a.id}`}
                 onClick={(e) => {
                   e.preventDefault();

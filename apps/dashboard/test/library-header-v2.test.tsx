@@ -1122,12 +1122,19 @@ describe("Library header v2 flag ON (#4163)", () => {
     // No top-right thumbnail overlay wrapper while selecting.
     expect(firstCard.querySelector(".absolute.top-2.right-2")).toBeNull();
 
-    // Checkbox sits inline inside [data-card-title-row] BEFORE the format icon and title heading.
+    // Checkbox sits inline inside [data-card-title-row] BEFORE the format icon and title heading
+    // on desktop (> 600px), wrapped in a mobile-trailing control slot (<= 600px order-last ml-auto).
     const titleRow = firstCard.querySelector(
       "[data-card-title-row]",
     ) as HTMLElement;
     expect(titleRow).toBeTruthy();
-    const checkbox = within(titleRow).getByRole("checkbox");
+    const selectControl = titleRow.querySelector(
+      "[data-card-select-control]",
+    ) as HTMLElement;
+    expect(selectControl).toBeTruthy();
+    expect(selectControl.className).toContain("max-[600px]:order-last");
+    expect(selectControl.className).toContain("max-[600px]:ml-auto");
+    const checkbox = within(selectControl).getByRole("checkbox");
     expect(checkbox.className).toBe("libv2-sel-chk");
     const formatIcon = titleRow.querySelector("svg") as SVGElement;
     expect(formatIcon).toBeTruthy();
@@ -1158,7 +1165,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     fireEvent.click(checkbox);
     expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
 
-    // #4252 P2 (a): card & title enforce strict min-w-0 + overflow-hidden + truncate containment.
+    // #4252 P2: card & title enforce strict desktop truncate containment + <= 600px 2-line clamp.
     expect(firstCard.className).toContain("min-w-0");
     expect(heading.className).toContain("min-w-0");
     expect(heading.className).toContain("flex-1");
@@ -1166,14 +1173,23 @@ describe("Library header v2 flag ON (#4163)", () => {
     const titleLink = within(heading).getByRole("link");
     expect(titleLink.className).toContain("min-w-0");
     expect(titleLink.className).toContain("truncate");
+    expect(titleLink.className).toContain("[overflow-wrap:anywhere]");
+    expect(titleLink.className).toContain("max-[600px]:whitespace-normal");
+    expect(titleLink.className).toContain("max-[600px]:line-clamp-2");
   });
 
-  it("#4252 P2: List view places 16px selection checkbox before format icon and title with min-w-0 truncation", async () => {
-    const first = arts[0];
-    if (!first) throw new Error("Missing artifact fixture");
-    withHeaderV2();
+  it("#4252 P2: List view places 16px selection checkbox, format icon, and title in one 7px-gap top row above agent subtitle", async () => {
+    const base = arts[0];
+    if (!base) throw new Error("Missing artifact fixture");
+    const withAgent: ArtifactSummary = {
+      ...base,
+      lastAgent: { name: "Claude Code", version: "2.0" },
+    };
+    withHeaderV2({}, {}, [
+      http.get(`*${R.artifacts}`, () => page([withAgent], null)),
+    ]);
     mount("/?view=list");
-    await screen.findByRole("link", { name: first.title });
+    await screen.findByRole("link", { name: withAgent.title });
 
     const toolbar = document.querySelector(
       "[data-library-toolbar-v2]",
@@ -1181,7 +1197,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     fireEvent.click(within(toolbar).getByRole("button", { name: "Select" }));
 
     const firstRow = document.querySelector(
-      `article.lib-row[data-artifact-id="${first.id}"]`,
+      `article.lib-row[data-artifact-id="${withAgent.id}"]`,
     ) as HTMLElement;
     expect(firstRow).toBeTruthy();
 
@@ -1190,12 +1206,20 @@ describe("Library header v2 flag ON (#4163)", () => {
     ) as HTMLElement;
     expect(titleCell).toBeTruthy();
     expect(within(firstRow).getAllByRole("checkbox")).toHaveLength(1);
-    const checkbox = within(titleCell).getByRole("checkbox");
+    const titleLine = titleCell.querySelector(
+      "[data-row-title-line]",
+    ) as HTMLElement;
+    expect(titleLine).toBeTruthy();
+    expect(titleLine.className).toContain("items-center");
+    expect(titleLine.className).toContain("gap-[7px]");
+    expect(titleLine.className).toContain("min-w-0");
+
+    const checkbox = within(titleLine).getByRole("checkbox");
     expect(checkbox.className).toBe("libv2-sel-chk");
-    const formatIcon = titleCell.querySelector("svg") as SVGElement;
+    const formatIcon = titleLine.querySelector("svg") as SVGElement;
     expect(formatIcon).toBeTruthy();
-    const titleLink = within(titleCell).getByRole("link", {
-      name: first.title,
+    const titleLink = within(titleLine).getByRole("link", {
+      name: withAgent.title,
     });
     expect(titleLink.className).toContain("min-w-0");
     expect(titleLink.className).toContain("truncate");
@@ -1205,6 +1229,17 @@ describe("Library header v2 flag ON (#4163)", () => {
     ).toBeTruthy();
     expect(
       formatIcon.compareDocumentPosition(titleLink) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const subtitleLine = titleCell.querySelector(
+      "[data-row-subtitle-line]",
+    ) as HTMLElement;
+    expect(subtitleLine).toBeTruthy();
+    expect(subtitleLine).toHaveTextContent("Claude Code");
+    expect(titleLine.contains(subtitleLine)).toBe(false);
+    expect(
+      titleLine.compareDocumentPosition(subtitleLine) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
