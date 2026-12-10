@@ -240,6 +240,46 @@ describe("MCP over a PAT", () => {
     }
   });
 
+  it("refuses general write tools targeting sealed memory folders with memory_folder (never sealed_folder)", async () => {
+    const plainFolder = await makeFolder(E, owner.member, {
+      name: "plain-move-src",
+    });
+    const folderCalls: [string, Record<string, unknown>][] = [
+      ["create_folder", { name: "sub", parentId: root }],
+      ["rename_folder", { id: root, name: "Renamed Memory" }],
+      ["trash_folder", { id: root }],
+      ["restore_folder", { id: root }],
+      ["move_artifact_folder", { id: own2, folderId: root }],
+      ["move_folder", { id: plainFolder.id, parentId: root }],
+      [
+        "publish_artifact",
+        {
+          title: "Sneak into memory",
+          format: "markdown",
+          content: "nope",
+          folderId: root,
+        },
+      ],
+    ];
+    for (const [name, args] of folderCalls) {
+      const r = await tool(client, name, args);
+      const t = textOf(r);
+      isErr(r, "memory_folder", `${name}: ${t}`);
+      expect(t, name).toContain("use the memory tools to change memory");
+      expect(t, name).not.toContain("sealed_folder");
+    }
+    // Stranger targeting the owner's sealed folder gets zero memory_folder oracle.
+    const sc = await connect(strangerPat);
+    try {
+      const a = await tool(sc, "rename_folder", { id: root, name: "x" });
+      const b = await tool(sc, "rename_folder", { id: newId(), name: "x" });
+      expect(textOf(a)).not.toContain("memory_folder");
+      expect(textOf(a)).toBe(textOf(b));
+    } finally {
+      await close(sc);
+    }
+  });
+
   it("the same calls on a normal page behave as before (no memory_folder)", async () => {
     for (const [name, args] of [
       ["publish_artifact", { id: normal, content: "new", format: "markdown" }],

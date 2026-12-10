@@ -1,5 +1,6 @@
 import type { Member, SaveMemoryInput, SaveMemoryOutput } from "@oa/shared";
 import type { Env } from "../env.js";
+import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { type RequestCaller, saveMemoryCore } from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { attachAlwaysOnConfirmCard } from "./memory-always-on.js";
@@ -39,15 +40,23 @@ export async function saveMemory(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { caller?: RequestCaller },
+  opts?: {
+    caller?: RequestCaller;
+    credential?: MemoryCredential;
+    writeGuard?: MemoryWriteGuard;
+  },
 ): Promise<SaveMemoryOutput> {
-  const res = await saveMemoryCore(env, user, rawInput, agent, ctx);
+  const res = await saveMemoryCore(env, user, rawInput, agent, ctx, {
+    writeGuard: opts?.writeGuard,
+  });
   if (!res.alwaysOnConfirmNeeded) return res.output;
   const proposal = await attachAlwaysOnConfirmCard({
     env,
     user,
     agent,
     caller: opts?.caller,
+    credential: opts?.credential,
+    writeGuard: opts?.writeGuard,
     ...res.alwaysOnConfirmNeeded,
   });
   return {

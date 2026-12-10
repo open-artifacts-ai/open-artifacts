@@ -177,6 +177,14 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+    // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
+    // before initializing or exposing L0 instructions on /memory/mcp.
+    if (
+      endpoint === MEMORY_MCP_PATH &&
+      !(await isMemoryEnabled(env, ctx, user))
+    ) {
+      return errorJson(404, "not_found", "Not found");
+    }
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
@@ -187,6 +195,10 @@ async function apiFetch(
     const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
       : "never";
+    const forgedOrInvalidProof =
+      endpoint === MEMORY_MCP_PATH &&
+      link.proofAttempted === true &&
+      link.identity === undefined;
     const agent: AgentAttr = {
       name: props?.clientName || "unknown agent",
       version: null,
@@ -194,12 +206,12 @@ async function apiFetch(
       ...(link.late ? { [lateVersion]: link.late } : {}),
       ...(link.identity ? { identity: link.identity } : {}),
       ...(!link.identity && link.why ? { unlinked: link.why } : {}),
-      ...(verdict === "must" ? { mustLink: true } : {}),
+      ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
     const alwaysOn =
       endpoint === MEMORY_MCP_PATH
-        ? await loadPerUserAlwaysOn(env, capped, user.id, ctx)
+        ? await loadPerUserAlwaysOn(env, capped, user, ctx)
         : [];
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).

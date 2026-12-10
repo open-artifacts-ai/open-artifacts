@@ -341,6 +341,18 @@ export async function publish(
      * and in the page's space.
      */
     sealedFolderId?: string;
+    /**
+     * #3895: atomic SQL predicate (`{ sql, params }`) appended to every write
+     * statement in the batch so mid-flight revocation/suspension commits zero rows.
+     */
+    writeGuard?: { sql: string; params: unknown[] };
+    /** #3895: statements prepended to the create batch (e.g. atomic sealed folder creation). */
+    beforeStatements?: D1PreparedStatement[];
+    /** #1218/#3895: statements appended to the batch (e.g. atomic memory_meta updates). */
+    afterStatements?: (args: {
+      id: string;
+      now: number;
+    }) => D1PreparedStatement[];
   } = {},
 ): Promise<PublishResult> {
   if (
@@ -732,15 +744,19 @@ export async function publish(
   // stay reachable through the D1 batch and enqueue awaits below.
   plan.files.length = 0;
 
-  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery).
+  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery),
+  // plus any optional #3895 atomic writeGuard (live member + live credential).
   const n = uploadIds.length;
   const ids = JSON.stringify(uploadIds);
-  const guard = n
-    ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
-    : "";
-  const guardArgs = n ? [ids, n] : [];
+  const wg = opts.writeGuard;
+  const guard = `${
+    n
+      ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
+      : ""
+  }${wg ? ` and (${wg.sql})` : ""}`;
+  const guardArgs = [...(n ? [ids, n] : []), ...(wg ? wg.params : [])];
 
-  const stmts: D1PreparedStatement[] = [];
+  const stmts: D1PreparedStatement[] = [...(opts.beforeStatements ?? [])];
   if (create) {
     const folderIn = opts.sealedFolderId ?? inFolder;
     // A public create into a shared space re-checks the space's public-links
@@ -881,8 +897,13 @@ export async function publish(
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  // #1218: a sealed memory scope's cap is checked in this same batch.
-  stmts.push(seedSearchStmt(db, id), ...scopeCapStatements(db, id));
+  // #1218: a sealed memory scope's cap is checked in this same batch, plus any
+  // atomic post-version statements (e.g. memory_meta always_on=0).
+  stmts.push(
+    seedSearchStmt(db, id),
+    ...scopeCapStatements(db, id),
+    ...(opts.afterStatements?.({ id, now }) ?? []),
+  );
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
   // never writes one.
@@ -929,6 +950,20 @@ export async function publish(
   mark();
   if (version === undefined) {
     await cleanup();
+    // #3895: if an atomic writeGuard failed mid-flight (revoked grant/PAT,
+    // suspended/restricted/demoted member), surface unauthorized cleanly.
+    if (wg) {
+      const okGuard = await db
+        .prepare(`select 1 as ok where (${wg.sql})`)
+        .bind(...wg.params)
+        .first<{ ok: number }>();
+      if (!okGuard) {
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
+      }
+    }
     // A create writes nothing only when its space changed (the public-links
     // re-check) or an upload was used.
     if (create)
@@ -3091,6 +3126,8 @@ export async function softDelete(
   opts: {
     expectedVersion?: number;
     reason?: string;
+    /** #3895: atomic SQL predicate embedded into the delete UPDATE. */
+    writeGuard?: { sql: string; params: unknown[] };
     /**
      * #1218: statements added to the delete's batch, built from this call's
      * stamp. Each must test that the row holds `deleted_at = stamp`, so a
@@ -3129,10 +3166,18 @@ export async function softDelete(
     a.spaceId && a.spaceId !== user.id
       ? roleRankQuery(env, callerOf(user), a.spaceId)
       : null;
+  const wg = opts.writeGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
-  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)`;
-  const canArgs = [...(role ? role.params : []), user.id, user.role];
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
+    wg ? ` and (${wg.sql})` : ""
+  }`;
+  const canArgs = [
+    ...(role ? role.params : []),
+    user.id,
+    user.role,
+    ...(wg ? wg.params : []),
+  ];
   // After the UPDATE, only for the row this call just trashed: deleted_at is
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
@@ -3167,6 +3212,17 @@ export async function softDelete(
     ...(opts.extraStatements?.(now) ?? []),
   ]);
   if (!res[0]?.meta.changes) {
+    if (wg) {
+      const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
+        .bind(...wg.params)
+        .first<{ ok: number }>();
+      if (!okGuard) {
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
+      }
+    }
     // Nothing changed. Read it back with the same authority pin so a caller
     // who lost authority learns nothing (no currentVersion).
     const row = await env.DB.prepare(

@@ -5,6 +5,7 @@ import {
   ForgetMemoryInputSchema,
   LoadMemoryInputSchema,
   MEMORY_LIMITS,
+  MemoryReadInputSchema,
   newId,
   normalizeProjectKey,
   ProjectKeySchema,
@@ -314,5 +315,30 @@ describe("SaveMemoryInputSchema", () => {
       { ...ok, summary: "a\nb" },
     ])
       expect(SaveMemoryInputSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe("MemoryReadInputSchema pointer alignment", () => {
+  const id = newId();
+  it("accepts exact memory_search pointer shapes (id and artifactId) and refuses missing or mismatched ids", () => {
+    for (const good of [
+      { kind: "memory", id, version: 1 },
+      { kind: "artifact", id, version: 2 },
+      { kind: "artifact", artifactId: id, version: 2 },
+      { kind: "thread", artifactId: id, threadId: "t1", commentId: "c1" },
+      { kind: "decision", artifactId: id, threadId: "t1", commentId: "c1" },
+      { kind: "decision", id, threadId: "t1", commentId: "c1" },
+      { kind: "artifact", id, artifactId: id, version: 1 },
+    ]) {
+      expect(MemoryReadInputSchema.safeParse(good).success).toBe(true);
+    }
+    for (const bad of [
+      { kind: "artifact" },
+      { kind: "artifact", id, artifactId: newId() },
+      { kind: "decision", artifactId: id },
+      { kind: "thread", artifactId: id },
+    ]) {
+      expect(MemoryReadInputSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });

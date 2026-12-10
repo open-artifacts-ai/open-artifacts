@@ -41,7 +41,8 @@ export type MemoryPredicate = {
  * fields) holding an artifact id. */
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
-  publish_artifact: { targets: ["id"] },
+  // `folderId` may name a sealed memory folder.
+  publish_artifact: { targets: ["id", "folderId"] },
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },

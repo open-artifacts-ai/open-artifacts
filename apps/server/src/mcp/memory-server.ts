@@ -27,6 +27,7 @@ import {
 import { VERSION } from "../version.gen.js";
 import {
   type MemoryCredential,
+  memoryCredentialGuardSql,
   verifyMemoryWriteCredential,
 } from "./memory-auth.js";
 import {
@@ -35,7 +36,8 @@ import {
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
 import { isMemoryEnabled } from "./oauth-api.js";
-import { MEMORY_READONLY_TOOLS, ok } from "./server.js";
+import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
+import { MEMORY_WRITE_TOOLS } from "./write-tools.js";
 
 export const MEMORY_TOOL_NAMES = [
   "load_memory",
@@ -83,16 +85,19 @@ export async function wantsMemoryInstructions(req: Request): Promise<boolean> {
 
 /**
  * Loads per-user always-on L0 rules for `initialize` / `server/discover`
- * requests on `/memory/mcp`. Never cached at module level or across users.
+ * requests on `/memory/mcp`. Checks `isMemoryEnabled` (allowStale: false) for
+ * the authenticated user before reading or returning L0 rules. Never cached at
+ * module level or across users.
  */
 export async function loadPerUserAlwaysOn(
   env: Env,
   req: Request,
-  userId: string,
+  user: Pick<Member, "id" | "role" | "email">,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<AlwaysOnItem[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
-  return await loadAlwaysOnForInstructions(env, userId, ctx);
+  if (!(await isMemoryEnabled(env, ctx, user))) return [];
+  return await loadAlwaysOnForInstructions(env, user.id, ctx);
 }
 
 function memoryErrorResult(e: unknown): CallToolResult {
@@ -249,19 +254,30 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     (input) =>
       runTool("save_memory", async () => {
         // #3895: verify the caller's grant/token and canConnect are still live
-        // BEFORE any side effect (creating Memory root, memory_projects row, or page).
+        // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(
           ctx.env,
           ctx.user.id,
+          ctx.credential,
+        );
+        // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
+        const agent = agentNow();
+        if (MEMORY_WRITE_TOOLS.has("save_memory")) {
+          const refused = notLinkedWriteRefusal(agent);
+          if (refused) return refused;
+        }
+        const writeGuard = memoryCredentialGuardSql(
+          ctx.env,
+          liveUser.id,
           ctx.credential,
         );
         const res = await saveMemory(
           ctx.env,
           liveUser,
           input,
-          agentNow(),
+          agent,
           ctx.exec,
-          { caller: ctx.caller },
+          { caller: ctx.caller, credential: ctx.credential, writeGuard },
         );
         const summary = res.alwaysOnProposal
           ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`
@@ -286,13 +302,25 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     (input) =>
       runTool("forget_memory", async () => {
         // #3895: verify the caller's grant/token and canConnect are still live
-        // BEFORE any side effect.
+        // BEFORE any side effect, AND pass an atomic SQL writeGuard into the D1 batch.
         const liveUser = await verifyMemoryWriteCredential(
           ctx.env,
           ctx.user.id,
           ctx.credential,
         );
-        const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec);
+        // #3593: enforce bus mustLink / linkUnknown / invalid proof on writes.
+        if (MEMORY_WRITE_TOOLS.has("forget_memory")) {
+          const refused = notLinkedWriteRefusal(agentNow());
+          if (refused) return refused;
+        }
+        const writeGuard = memoryCredentialGuardSql(
+          ctx.env,
+          liveUser.id,
+          ctx.credential,
+        );
+        const res = await forgetMemory(ctx.env, liveUser, input, ctx.exec, {
+          writeGuard,
+        });
         return memoryResult(
           `Forgot memory ${res.id}.`,
           res as unknown as Record<string, unknown>,
@@ -336,7 +364,9 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     },
     (input) =>
       runTool("memory_read", async () => {
-        const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec);
+        const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
+          agent: agentNow(),
+        });
         const summary =
           res.kind === "memory"
             ? `Read memory ${res.id} v${res.version} (${res.scope}, lines ${res.fromLine}-${res.toLine}/${res.totalLines}).`

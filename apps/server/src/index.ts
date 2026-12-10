@@ -137,6 +137,14 @@ async function mcpWithPatUnguarded(
   // same rule as an OAuth grant (canConnect).
   if (!canConnect(user))
     return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+  // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
+  // before initializing or exposing L0 instructions on /memory/mcp.
+  if (
+    endpoint === MEMORY_MCP_PATH &&
+    !(await isMemoryEnabled(env, ctx, user))
+  ) {
+    return errorJson(404, "not_found", "Not found");
+  }
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
@@ -147,6 +155,10 @@ async function mcpWithPatUnguarded(
   }
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
   const verdict = await reportLink(env, user.id, `token:${pat.tokenId}`, link);
+  const forgedOrInvalidProof =
+    endpoint === MEMORY_MCP_PATH &&
+    link.proofAttempted === true &&
+    link.identity === undefined;
   const agent: AgentAttr = {
     name: pat.label,
     version: null,
@@ -154,12 +166,12 @@ async function mcpWithPatUnguarded(
     ...(link.late ? { [lateVersion]: link.late } : {}),
     ...(link.identity ? { identity: link.identity } : {}),
     ...(!link.identity && link.why ? { unlinked: link.why } : {}),
-    ...(verdict === "must" ? { mustLink: true } : {}),
+    ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
   const alwaysOn =
     endpoint === MEMORY_MCP_PATH
-      ? await loadPerUserAlwaysOn(env, link.req, user.id, ctx)
+      ? await loadPerUserAlwaysOn(env, link.req, user, ctx)
       : [];
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
@@ -203,8 +215,9 @@ async function mcpWithPatUnguarded(
 }
 
 /**
- * /mcp and /memory/mcp with `Authorization: Bearer oa_machine_…` (#3995, #1218):
- * the machine's user, attributed to its machine label. Revoking the machine in
+ * /mcp with `Authorization: Bearer oa_machine_…` (#3995, #3847): the machine's
+ * user, attributed to its machine label. Strictly scoped to `/mcp` only so main
+ * `/mcp` machine tokens never cross into `/memory/mcp`. Revoking the machine in
  * Settings > Machines immediately invalidates this token on the very next request.
  */
 function mcpWithMachine(
@@ -212,10 +225,9 @@ function mcpWithMachine(
   env: Env,
   ctx: ExecutionContext,
   token: string,
-  endpoint: McpEndpoint,
 ): Promise<Response> {
   return guardMcpEntry(req, () =>
-    mcpWithMachineUnguarded(req, env, ctx, token, endpoint),
+    mcpWithMachineUnguarded(req, env, ctx, token),
   );
 }
 
@@ -224,17 +236,15 @@ async function mcpWithMachineUnguarded(
   env: Env,
   ctx: ExecutionContext,
   token: string,
-  endpoint: McpEndpoint,
 ): Promise<Response> {
-  if (!busOn(env)) return mcpUnauthorized(env, undefined, endpoint);
+  if (!busOn(env)) return mcpUnauthorized(env);
   const machine = await verifyMachineToken(env, token);
   const row = machine ? await getUserWithEpoch(env, machine.userId) : null;
-  if (!machine || !row) return mcpUnauthorized(env, undefined, endpoint);
+  if (!machine || !row) return mcpUnauthorized(env);
   const { user, sessionEpoch } = row;
   if (!canConnect(user))
-    return mcpUnauthorized(env, "Only members can connect agents", endpoint);
-  if (!(await touchMachine(env, machine, ctx)))
-    return mcpUnauthorized(env, undefined, endpoint);
+    return mcpUnauthorized(env, "Only members can connect agents");
+  if (!(await touchMachine(env, machine, ctx))) return mcpUnauthorized(env);
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
@@ -264,26 +274,9 @@ async function mcpWithMachineUnguarded(
     ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
-  const alwaysOn =
-    endpoint === MEMORY_MCP_PATH
-      ? await loadPerUserAlwaysOn(env, link.req, user.id, ctx)
-      : [];
   return withCred({ kind: "machine", id: machine.id }, () =>
-    mcpHandler(
-      env,
-      () =>
-        endpoint === MEMORY_MCP_PATH
-          ? createMemoryServer({
-              env,
-              user,
-              caller: mintMcpCaller(user),
-              agent,
-              credential: { kind: "machine", machineId: machine.id },
-              exec: ctx,
-              alwaysOn,
-            })
-          : createServer({ env, user, sessionEpoch, agent, exec: ctx }),
-      endpoint,
+    mcpHandler(env, () =>
+      createServer({ env, user, sessionEpoch, agent, exec: ctx }),
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
@@ -374,15 +367,18 @@ async function serve(
         : null;
   const authHeader = req.headers.get("authorization") ?? "";
   const pat = endpoint ? PAT_BEARER.exec(authHeader) : null;
-  const machine = !pat && endpoint ? MACHINE_BEARER.exec(authHeader) : null;
-  // PATs and machine tokens at /mcp and /memory/mcp (when memory.enabled is on);
-  // everything else through the OAuth servers: OAuth bearer at either
+  // #3847: machine tokens (`oa_machine_...`) are enrolled for the bus and /mcp
+  // only — never allow main /mcp machine tokens to cross into /memory/mcp.
+  const machine =
+    !pat && url.pathname === MCP_PATH ? MACHINE_BEARER.exec(authHeader) : null;
+  // PATs at /mcp and /memory/mcp (when memory.enabled is on) and machine tokens
+  // at /mcp; everything else through the OAuth servers: OAuth bearer at either
   // endpoint, the token/register/metadata endpoints, then the app.
   const res =
     pat?.[1] && endpoint
       ? await mcpWithPat(req, env, ctx, pat[1], endpoint)
-      : machine?.[1] && endpoint
-        ? await mcpWithMachine(req, env, ctx, machine[1], endpoint)
+      : machine?.[1]
+        ? await mcpWithMachine(req, env, ctx, machine[1])
         : await serveAppHost(req, env, ctx, app);
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

@@ -14,6 +14,7 @@ import {
   type MemoryCloseMatch,
   type MemorySource,
   MemorySourcesSchema,
+  newId,
   type ProjectKey,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
@@ -26,13 +27,17 @@ import {
   suspendedMember,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import { sealedKindRaw } from "../auth/sealed.js";
 import { planError, refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
+import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import { publish, softDelete } from "../services/artifacts.js";
 import { closeMatchQuery } from "../services/search.js";
 import {
+  buildSealedFolderStmts,
   createSealedFolder,
   createSealedPage,
   type FolderLifecycleRow as FolderRow,
@@ -64,6 +69,25 @@ const bad = (message: string, path?: string) =>
 const notFound = () => new ApiError("not_found", "Not found");
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 const code = (e: unknown) => (e instanceof ApiError ? e.code : "");
+const isUniqueErr = (e: unknown): boolean =>
+  /UNIQUE constraint failed/i.test(String((e as Error)?.message));
+
+/**
+ * #3895: live member eligibility predicate embedded directly inside every
+ * memory write batch (active, non-guest team role, not manually or
+ * sync-restricted), optionally combined with a credential liveness predicate.
+ */
+export function liveMemoryMemberGuard(
+  userId: string,
+  extra?: MemoryWriteGuard,
+): MemoryWriteGuard {
+  const baseSql = `exists (select 1 from users mu where mu.id = ? and mu.status = 'active' and mu.role in ('owner', 'admin', 'member') and mu.restricted_manual = 0 and mu.restricted_sync = 0)`;
+  if (!extra) return { sql: baseSql, params: [userId] };
+  return {
+    sql: `(${baseSql} and (${extra.sql}))`,
+    params: [userId, ...extra.params],
+  };
+}
 
 /**
  * The create gate the normal path applies (route policy artifact.create, then
@@ -449,7 +473,7 @@ export async function loadAlwaysOnForInstructions(
     const body = bodies[idx] as string;
     const lineLen = `- ${it.title}: ${body}`.length;
     const sep = selected.length > 0 ? 1 : 0;
-    if (chars + sep + lineLen > MEMORY_LIMITS.alwaysOnChars) continue;
+    if (chars + sep + lineLen > MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS) continue;
     chars += sep + lineLen;
     selected.push({
       id: it.id,
@@ -596,7 +620,7 @@ export type SaveMemoryCoreResult = {
   };
 };
 
-async function upsertMemoryMeta(
+function buildMemoryMetaStmts(
   env: Env,
   args: {
     artifactId: string;
@@ -605,13 +629,24 @@ async function upsertMemoryMeta(
     sources: string | null;
     expiresAt: number | null;
     now: number;
+    expectedVersion?: number;
     rejectPending?: boolean;
+    guard: MemoryWriteGuard;
   },
-): Promise<void> {
+): D1PreparedStatement[] {
+  const artExists =
+    args.expectedVersion !== undefined
+      ? `exists (select 1 from artifacts ma where ma.id = ? and ma.deleted_at is null and ma.current_version = ?)`
+      : `exists (select 1 from artifacts ma where ma.id = ? and ma.deleted_at is null)`;
+  const artArgs =
+    args.expectedVersion !== undefined
+      ? [args.artifactId, args.expectedVersion]
+      : [args.artifactId];
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
       `insert into memory_meta (artifact_id, user_id, always_on, sources, last_used_at, hit_count, expires_at)
-       values (?1, ?2, ?3, ?4, ?5, 0, ?6)
+       select ?, ?, ?, ?, ?, 0, ?
+        where ${artExists} and (${args.guard.sql})
        on conflict (artifact_id) do update
           set always_on = excluded.always_on,
               sources = excluded.sources,
@@ -624,23 +659,32 @@ async function upsertMemoryMeta(
       args.sources,
       args.now,
       args.expiresAt,
+      ...artArgs,
+      ...args.guard.params,
     ),
   ];
   if (args.rejectPending) {
     stmts.push(
       env.DB.prepare(
         `update memory_always_on_proposals
-            set status = 'rejected', decided_at = ?1
-          where artifact_id = ?2 and user_id = ?3 and status = 'pending'`,
-      ).bind(args.now, args.artifactId, args.userId),
+            set status = 'rejected', decided_at = ?
+          where artifact_id = ? and user_id = ? and status = 'pending'
+            and ${artExists} and (${args.guard.sql})`,
+      ).bind(
+        args.now,
+        args.artifactId,
+        args.userId,
+        ...artArgs,
+        ...args.guard.params,
+      ),
     );
   }
-  await env.DB.batch(stmts);
+  return stmts;
 }
 
 /**
- * Refuses if an always-on candidate exceeds the 1,500-char L0 block cap
- * (individually or combined with existing active always-on rules).
+ * Refuses if an always-on candidate exceeds the L0 block budget that keeps the
+ * complete `/memory/mcp` instructions (preamble + L0 rules) within 1,500 chars.
  */
 async function checkAlwaysOnCap(
   env: Env,
@@ -650,12 +694,13 @@ async function checkAlwaysOnCap(
   replacingId: string | undefined,
   now: number,
 ): Promise<void> {
+  const maxBlockChars = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
   const candidateLen = `- ${candidateTitle}: ${candidateBody}`.length;
-  if (candidateLen > MEMORY_LIMITS.alwaysOnChars) {
+  if (candidateLen > maxBlockChars) {
     throw new ApiError(
       "too_large",
-      `This always-on rule is ${candidateLen} characters; the limit is ${MEMORY_LIMITS.alwaysOnChars}. Shorten it or save it as normal memory.`,
-      { chars: candidateLen, limit: MEMORY_LIMITS.alwaysOnChars },
+      `This always-on rule is ${candidateLen} characters; the limit is ${maxBlockChars}. Shorten it or save it as normal memory.`,
+      { chars: candidateLen, limit: maxBlockChars },
     );
   }
   const active = existingItems.filter(
@@ -678,7 +723,7 @@ async function checkAlwaysOnCap(
     0,
   );
   const totalChars = existingChars + 1 + candidateLen;
-  if (totalChars <= MEMORY_LIMITS.alwaysOnChars) return;
+  if (totalChars <= maxBlockChars) return;
   const coldest = [...measured]
     .sort(
       (a, b) =>
@@ -691,9 +736,141 @@ async function checkAlwaysOnCap(
     .map(({ id, title, chars }) => ({ id, title, chars }));
   throw new ApiError(
     "memory_full",
-    `Always-on memory would be ${totalChars} of ${MEMORY_LIMITS.alwaysOnChars} characters. Demote (alwaysOn: false) or forget one of the coldest always-on rules first.`,
-    { totalChars, limit: MEMORY_LIMITS.alwaysOnChars, coldest },
+    `Always-on memory would be ${totalChars} of ${maxBlockChars} characters. Demote (alwaysOn: false) or forget one of the coldest always-on rules first.`,
+    { totalChars, limit: maxBlockChars, coldest },
   );
+}
+
+/**
+ * Plans the target folder for a new memory item WITHOUT writing any rows yet.
+ * Any missing sealed root or project folder + `memory_projects` row is returned
+ * as guarded D1 statements to run atomically inside `publish`'s single batch
+ * (#3895), so mid-flight revocation/suspension leaves zero rows behind.
+ */
+async function planNewMemoryFolder(
+  env: Env,
+  userId: string,
+  project: ProjectKey | undefined,
+  now: number,
+  guard: MemoryWriteGuard,
+): Promise<{
+  folderId: string;
+  folderExists: boolean;
+  beforeStatements: D1PreparedStatement[];
+}> {
+  const beforeStatements: D1PreparedStatement[] = [];
+  const root = await sealedRoot(env, userId);
+  let rootId: string;
+  if (root) {
+    rootId = root.id;
+  } else {
+    // Check if a normal top-level folder already holds the name "Memory".
+    // page-read-ok: not-page-data checks top-level sibling folder name before atomic sealed root insert
+    const clash = await env.DB.prepare(
+      `select 1 from folders
+        where space_id = ?1 and parent_id is null
+          and name = ?2 collate nocase and deleted_at is null
+          and not ${sealedKindRaw("folders")}`,
+    )
+      .bind(userId, MEMORY_ROOT_NAME)
+      .first();
+    if (clash) {
+      throw new ApiError(
+        "folder_name_taken",
+        `A folder named "${MEMORY_ROOT_NAME}" already exists, so memory cannot be saved until that is resolved. Rename or move that folder, then try again.`,
+      );
+    }
+    rootId = newId();
+    beforeStatements.push(
+      ...buildSealedFolderStmts(env, {
+        id: rootId,
+        spaceId: userId,
+        parentId: null,
+        name: MEMORY_ROOT_NAME,
+        now,
+        guard,
+      }),
+    );
+  }
+
+  if (project === undefined) {
+    return {
+      folderId: rootId,
+      folderExists: root !== null,
+      beforeStatements,
+    };
+  }
+
+  const pf = await projectFolder(env, userId, project);
+  if (pf) {
+    return {
+      folderId: pf.folderId,
+      folderExists: true,
+      beforeStatements: [],
+    };
+  }
+  // If the key is bound to a trashed folder, refuse with project_unbound.
+  // page-read-ok: not-page-data checks whether a trashed folder already holds this project key
+  const trashed = await env.DB.prepare(
+    `select mp.folder_id as folderId
+       from memory_projects mp join folders f on f.id = mp.folder_id
+      where mp.user_id = ?1 and mp.key = ?2 and f.deleted_at is not null`,
+  )
+    .bind(userId, project)
+    .first<{ folderId: string }>();
+  if (trashed) {
+    throw new ApiError(
+      "project_unbound",
+      `Project "${project}" is bound to a trashed memory folder. Restore or remove that folder before saving.`,
+    );
+  }
+
+  // Pick a free folder name under root without writing any folder first.
+  const taken = new Set<string>();
+  if (root) {
+    // page-read-ok: not-page-data lists sibling names under the caller's own Memory root; names no page
+    const { results } = await env.DB.prepare(
+      `select name from folders where space_id = ?1 and parent_id = ?2 and deleted_at is null`,
+    )
+      .bind(userId, root.id)
+      .all<{ name: string }>();
+    const fold = (n: string) => n.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    for (const r of results) taken.add(fold(r.name));
+  }
+  const fold = (n: string) => n.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const freeName = projectFolderNames(project).find(
+    (name) => !taken.has(fold(name)),
+  );
+  if (!freeName) {
+    throw new ApiError(
+      "folder_name_taken",
+      "No free folder name for this project",
+    );
+  }
+
+  const projectFolderId = newId();
+  beforeStatements.push(
+    ...buildSealedFolderStmts(env, {
+      id: projectFolderId,
+      spaceId: userId,
+      parentId: rootId,
+      name: freeName,
+      now,
+      guard,
+    }),
+    env.DB.prepare(
+      `insert into memory_projects (user_id, key, folder_id, created_at)
+       select ?1, ?2, ?3, ?4
+        where exists (select 1 from folders f where f.id = ?3 and f.space_id = ?1 and f.deleted_at is null)
+          and (${guard.sql})`,
+    ).bind(userId, project, projectFolderId, now, ...guard.params),
+  );
+
+  return {
+    folderId: projectFolderId,
+    folderExists: false,
+    beforeStatements,
+  };
 }
 
 export async function saveMemoryCore(
@@ -702,6 +879,7 @@ export async function saveMemoryCore(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
@@ -713,6 +891,7 @@ export async function saveMemoryCore(
       { bytes, limit: MEMORY_LIMITS.itemBytes },
     );
   const now = Date.now();
+  const guard = liveMemoryMemberGuard(user.id, opts?.writeGuard);
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {
@@ -772,24 +951,33 @@ export async function saveMemoryCore(
     const nextExpiresAt =
       ttl === undefined ? it.expiresAt : ttl === null ? null : now + ttl * 1000;
     try {
+      const expectedVersion = input.expectedVersion as number;
+      // Clear always_on = 0 and reject any superseded pending proposal ATOMICALLY
+      // inside publish's single D1 batch (never after publishing new text),
+      // gated by the #3895 live member + credential writeGuard.
       const r = await publish(
         env,
         user,
-        { id, ...content, expectedVersion: input.expectedVersion } as never,
+        { id, ...content, expectedVersion } as never,
         agent,
         ctx,
         "version",
+        {
+          writeGuard: guard,
+          afterStatements: ({ now: batchNow }) =>
+            buildMemoryMetaStmts(env, {
+              artifactId: id,
+              userId: user.id,
+              alwaysOn: 0,
+              sources: nextSources,
+              expiresAt: nextExpiresAt,
+              now: batchNow,
+              expectedVersion: expectedVersion + 1,
+              rejectPending: true,
+              guard,
+            }),
+        },
       );
-      await upsertMemoryMeta(env, {
-        artifactId: id,
-        userId: user.id,
-        // Stays 0 until confirmed on Ask card (or explicitly demoted).
-        alwaysOn: 0,
-        sources: nextSources,
-        expiresAt: nextExpiresAt,
-        now,
-        rejectPending: alwaysOn === false,
-      });
       const parsedSources = parseStoredSources(nextSources);
       return {
         output: {
@@ -841,17 +1029,17 @@ export async function saveMemoryCore(
     }
   }
 
-  // A new item: the right to create comes first, then the folder is made on
-  // the first save of a scope.
+  // A new item: the right to create comes first, then the folder + page + meta
+  // are written atomically in ONE single D1 batch (#3895).
   mayCreate(user);
   if (alwaysOn === true) {
-    // Check single-item L0 cap BEFORE creating any folder!
+    // Check single-item L0 cap BEFORE planning or writing anything!
     const lineLen = `- ${title}: ${body}`.length;
-    if (lineLen > MEMORY_LIMITS.alwaysOnChars) {
+    if (lineLen > MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS) {
       throw new ApiError(
         "too_large",
-        `This always-on rule is ${lineLen} characters; the limit is ${MEMORY_LIMITS.alwaysOnChars}. Shorten it or save it as normal memory.`,
-        { chars: lineLen, limit: MEMORY_LIMITS.alwaysOnChars },
+        `This always-on rule is ${lineLen} characters; the limit is ${MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS}. Shorten it or save it as normal memory.`,
+        { chars: lineLen, limit: MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS },
       );
     }
   }
@@ -864,47 +1052,80 @@ export async function saveMemoryCore(
       );
     }
   }
-  const folderId =
-    project === undefined
-      ? (await ensureMemoryRoot(env, user.id)).id
-      : (await ensureProjectFolder(env, user.id, project)).folderId;
-  const existingItems = await scopeItems(env, user.id, folderId);
-  caps(existingItems);
-  const needsAlwaysOnConfirm = scope === "global" && alwaysOn === true;
-  if (needsAlwaysOnConfirm) {
-    await checkAlwaysOnCap(env, existingItems, title, body, undefined, now);
-  }
-  if (!input.confirmNew) {
-    const m = await closeMatches(env, user.id, folderId, title, summary);
-    if (m.length)
-      throw new ApiError(
-        "similar_exists",
-        "Update one of these with id and expectedVersion, or pass confirmNew: true.",
-        { closeMatches: m },
-      );
-  }
-  let made: Awaited<ReturnType<typeof createSealedPage>>;
-  try {
-    made = await createSealedPage(env, user, folderId, content as never, ctx, {
-      agent,
-    });
-  } catch (e) {
-    if (isScopeCap(e) || code(e) === "memory_full")
-      throw await fullNow(folderId);
-    throw e;
-  }
+
   const storedSources =
     sources && sources.length > 0 ? JSON.stringify(sources) : null;
   const expiresAt = typeof ttl === "number" ? now + ttl * 1000 : null;
-  await upsertMemoryMeta(env, {
-    artifactId: made.id,
-    userId: user.id,
-    // Always 0 until the owner confirms on the Ask card.
-    alwaysOn: 0,
-    sources: storedSources,
-    expiresAt,
-    now,
-  });
+  const needsAlwaysOnConfirm = scope === "global" && alwaysOn === true;
+
+  let folderId = "";
+  let made: Awaited<ReturnType<typeof createSealedPage>> | undefined;
+  // Retry once on a racing folder/project creation unique constraint.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const planned = await planNewMemoryFolder(
+      env,
+      user.id,
+      project,
+      now,
+      guard,
+    );
+    folderId = planned.folderId;
+    const existingItems = planned.folderExists
+      ? await scopeItems(env, user.id, folderId)
+      : [];
+    caps(existingItems);
+    if (needsAlwaysOnConfirm) {
+      await checkAlwaysOnCap(env, existingItems, title, body, undefined, now);
+    }
+    if (!input.confirmNew && planned.folderExists) {
+      const m = await closeMatches(env, user.id, folderId, title, summary);
+      if (m.length)
+        throw new ApiError(
+          "similar_exists",
+          "Update one of these with id and expectedVersion, or pass confirmNew: true.",
+          { closeMatches: m },
+        );
+    }
+    try {
+      made = await createSealedPage(
+        env,
+        user,
+        folderId,
+        content as never,
+        ctx,
+        {
+          agent,
+          writeGuard: guard,
+          beforeStatements: planned.beforeStatements,
+          pendingFolder: !planned.folderExists,
+          afterStatements: ({ id: newArtifactId, now: batchNow }) =>
+            buildMemoryMetaStmts(env, {
+              artifactId: newArtifactId,
+              userId: user.id,
+              // Always 0 until the owner confirms on the Ask card.
+              alwaysOn: 0,
+              sources: storedSources,
+              expiresAt,
+              now: batchNow,
+              guard,
+            }),
+        },
+      );
+      break;
+    } catch (e) {
+      if (isScopeCap(e) || code(e) === "memory_full")
+        throw await fullNow(folderId);
+      if (attempt === 0 && !planned.folderExists && isUniqueErr(e)) continue;
+      if (!planned.folderExists && isUniqueErr(e)) {
+        throw new ApiError(
+          "folder_name_taken",
+          `A folder named "${MEMORY_ROOT_NAME}" already exists, so memory cannot be saved until that is resolved. Rename or move that folder, then try again.`,
+        );
+      }
+      throw e;
+    }
+  }
+  if (!made) throw new ApiError("conflict", "Could not save memory item.");
   const parsedSources = parseStoredSources(storedSources);
   return {
     output: {
@@ -943,8 +1164,9 @@ export async function saveMemory(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<SaveMemoryOutput> {
-  return (await saveMemoryCore(env, user, rawInput, agent, ctx)).output;
+  return (await saveMemoryCore(env, user, rawInput, agent, ctx, opts)).output;
 }
 
 // --------------------------------------------------------------- forget
@@ -954,21 +1176,25 @@ export async function forgetMemory(
   user: Member,
   rawInput: ForgetMemoryInput,
   ctx?: Ctx,
+  opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<ForgetMemoryOutput> {
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
   if (!it) throw notFound();
+  const guard = liveMemoryMemberGuard(user.id, opts?.writeGuard);
   // The reason is the member's own words and may name the very rule being
   // forgotten: it goes to memory_forgets (owner only), never to the org-visible
   // audit log, which keeps the event alone.
   const reason = input.reason?.trim();
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
+    writeGuard: guard,
     extraStatements: (at: number) => [
       env.DB.prepare(
         `update memory_always_on_proposals
             set status = 'rejected', decided_at = ?1
-          where artifact_id = ?2 and user_id = ?3 and status = 'pending'`,
+          where artifact_id = ?2 and user_id = ?3 and status = 'pending'
+            and exists (select 1 from artifacts where id = ?2 and deleted_at = ?1 and owner_id is ?3)`,
       ).bind(at, input.id, user.id),
       ...(reason
         ? [

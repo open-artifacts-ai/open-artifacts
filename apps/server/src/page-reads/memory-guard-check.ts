@@ -88,8 +88,16 @@ export async function refuseMemoryWrite(
     else if (sealed) throw memoryRefusal();
   }
   if (unresolved.length === 0) return;
+  // Check both sealed artifacts AND sealed folders in a single D1 query so
+  // general write tools targeting sealed memory folders return `memory_folder`
+  // instead of falling through to `sealed_folder`, while keeping zero oracle
+  // for another user's ids (`space_id = ?1`).
   const own = await env.DB.prepare(
-    `select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2)) limit 1`,
+    `select 1 from (
+       select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2))
+       union all
+       select 1 from folders f where ${sealedKindRaw("f")} and f.space_id = ?1 and f.id in (select value from json_each(?2))
+     ) limit 1`,
   )
     .bind(callerId, JSON.stringify(unresolved))
     .first();
@@ -97,7 +105,4 @@ export async function refuseMemoryWrite(
 }
 
 const memoryRefusal = () =>
-  new ApiError(
-    "memory_folder",
-    "This page is a memory item. Only the memory connection's save_memory and forget_memory change it.",
-  );
+  new ApiError("memory_folder", "use the memory tools to change memory");

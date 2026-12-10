@@ -1,5 +1,6 @@
 import { normalizeEmail } from "@oa/auth-core";
 import {
+  type Comment,
   type MemoryReadComment,
   type MemoryReadInput,
   MemoryReadInputSchema,
@@ -12,15 +13,22 @@ import {
   type MemorySource,
   type ProjectKey,
 } from "@oa/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
-import { authorize, type Caller } from "../auth/authz.js";
-import { isGuestRole } from "../auth/policy.js";
+import {
+  type Access,
+  authorize,
+  type Caller,
+  canCtx,
+  capOfCaller,
+  meetsLevel,
+} from "../auth/authz.js";
+import { can, capsReads, isGuestRole, isTeamRole } from "../auth/policy.js";
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import type { AgentAttr } from "../services/agent-usage.js";
 import {
   artifactSearch,
   pickSnippet,
@@ -30,8 +38,10 @@ import {
 import { keywords } from "../services/user-word-keywords.js";
 import { levelSql, listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
-import { recheck } from "./guard.js";
+import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
+import { callerNow, callerShareOn, recheck, sameUserSql } from "./guard.js";
 import {
   MEMORY_FILE,
   parseStoredSources,
@@ -55,6 +65,81 @@ const ALL_SCOPES: readonly MemorySearchScope[] = [
 ];
 const MAX_READ_BYTES = 64 * 1024;
 const DEFAULT_MAX_LINES = 400;
+/** Strict upper bound on candidate readable artifacts inspected for historical version messages. */
+export const MAX_VERSION_MSG_ARTIFACTS = 64;
+/** Strict upper bound on recent versions inspected per candidate artifact (via PK range scan). */
+export const MAX_VERSIONS_PER_ARTIFACT = 20;
+
+/**
+ * #4201: Viewer comment-read denial in SQL. Pure Viewers on a private page
+ * (direct or folder `viewer` share only, with no owner/manager/editor level,
+ * no commenter path, and no inherited space/team/public comment access) MUST
+ * NOT search or read comment or decision snippets.
+ */
+function readableMemoryCommentsSql(
+  caller: Extract<Caller, { kind: "user" }>,
+): SQL {
+  const email = caller.user.email ? normalizeEmail(caller.user.email) : null;
+  const level = levelSql(caller);
+  const shareRole = mergedShareRoleSql(email);
+  const commenterPath = commenterPathSql(email);
+  const inherited = inheritedCommentAccessSql(caller);
+  return sql`(${level} is not null and (${level} <> 'viewer' or coalesce(${shareRole}, '') <> 'viewer' or ${commenterPath} = 1 or ${inherited} = 1))`;
+}
+
+/**
+ * #4201: TS twin of `readableMemoryCommentsSql` for `memory_read` on threads
+ * and decisions. Denies pure Viewers on private pages and pages with comments off.
+ */
+function mayReadMemoryComments(
+  caller: Extract<Caller, { kind: "user" }>,
+  access: Pick<
+    Access,
+    "level" | "shareRole" | "commenterPath" | "artifact" | "spaceRank"
+  >,
+): boolean {
+  if (access.artifact.comments !== 1) return false;
+  if (access.level !== "viewer") return true;
+  if (access.shareRole !== "viewer" || access.commenterPath) return true;
+  if (access.spaceRank > 0) return true;
+  if (access.artifact.visibility === "public") return true;
+  if (
+    access.artifact.visibility === "team" &&
+    isTeamRole(caller.user.role) &&
+    !capsReads(capOfCaller(caller))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Post-DO recheck for comment/decision reads: verifies live user status,
+ * `comments = 1`, and #4201 Viewer comment-read eligibility in one statement.
+ */
+async function recheckCommentsRead(
+  env: Env,
+  page: string,
+  was: Caller,
+): Promise<void> {
+  const who = await callerNow(env, was);
+  if (who?.kind !== "user") throw notFound();
+  const [row] = await pageDb(env)
+    .select({ ok: sql<number>`1`.as("memory_l2_comments_recheck") })
+    .from(artifacts)
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(artifacts.id, page),
+        eq(artifacts.comments, 1),
+        readableMemoryCommentsSql(who),
+        sameUserSql(who),
+      ),
+    )
+    .limit(1);
+  if (!row) throw notFound();
+}
 
 const bad = (message: string, path?: string) =>
   new ApiError(
@@ -231,8 +316,9 @@ async function searchWordsScope(
     sql` + `,
   );
 
-  // Strict per-user ACL: caller must currently have read access (`levelSql(caller) is not null`)
-  // on a live, non-sealed, comment-enabled artifact. Never exposes another user's private pages.
+  // Strict per-user ACL + #4201 Viewer comment-read denial: caller must have
+  // comment-read access (not a pure Viewer on a private page) on a live,
+  // non-sealed, comment-enabled artifact. Never exposes another user's private pages.
   const rows = await pageDb(env).all<{
     kind: string;
     artifactId: string;
@@ -262,7 +348,7 @@ async function searchWordsScope(
       and artifacts.deleted_at is null
       and artifacts.comments = 1
       and ${sql.raw(notSealedRaw("artifacts"))}
-      and ${levelSql(caller)} is not null
+      and ${readableMemoryCommentsSql(caller)}
       and (${scoreExpr}) > 0
     order by matchedTerms desc, w.at desc, w.artifact_id desc, w.comment_id desc
     limit ${limit}`);
@@ -375,20 +461,18 @@ async function searchArtifactVersions(
     },
   }));
 
-  // 2) Historical version commit/publish messages on readable, non-sealed artifacts.
+  // 2) Bounded historical version commit/publish messages on readable, non-sealed
+  //    artifacts: strictly capped at MAX_VERSION_MSG_ARTIFACTS (64) recent readable
+  //    artifacts x MAX_VERSIONS_PER_ARTIFACT (20) recent versions each via the
+  //    versions(artifact_id, version) primary key B-tree index (never a full scan).
   const needle = rawQuery.trim().toLowerCase().slice(0, 120);
   if (needle.length >= 2) {
-    const msgRows = await pageDb(env)
+    const recentArtifacts = await pageDb(env)
       .select({
         id: artifacts.id,
-        version: versions.version,
-        title: artifacts.title,
-        description: artifacts.description,
-        createdAt: versions.createdAt,
-        message: versions.message,
+        currentVersion: artifacts.currentVersion,
       })
-      .from(versions)
-      .innerJoin(artifacts, eq(artifacts.id, versions.artifactId))
+      .from(artifacts)
       .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
       .leftJoin(
         shares,
@@ -402,11 +486,50 @@ async function searchArtifactVersions(
           eq(artifacts.archived, 0),
           listFilterSql(caller, "all"),
           notSealedPageSql(),
-          sql`${versions.message} is not null and instr(lower(${versions.message}), ${needle}) > 0`,
         ),
       )
-      .orderBy(sql`${versions.createdAt} desc`, versions.artifactId)
-      .limit(limit);
+      .orderBy(sql`${artifacts.updatedAt} desc`, artifacts.id)
+      .limit(MAX_VERSION_MSG_ARTIFACTS);
+
+    const candMap = new Map<string, number>();
+    for (const r of ftsRows) candMap.set(r.id, r.version);
+    for (const r of recentArtifacts) {
+      if (candMap.size >= MAX_VERSION_MSG_ARTIFACTS) break;
+      if (!candMap.has(r.id)) candMap.set(r.id, r.currentVersion);
+    }
+
+    const msgRows =
+      candMap.size === 0
+        ? []
+        : await pageDb(env).all<{
+            id: string;
+            version: number;
+            title: string;
+            description: string | null;
+            createdAt: number;
+            message: string | null;
+          }>(sql`select artifacts.id as id, versions.version as version,
+                 artifacts.title as title, artifacts.description as description,
+                 versions.created_at as createdAt, versions.message as message
+            from json_each(${JSON.stringify(
+              [...candMap.entries()].map(([id, cur]) => ({
+                id,
+                minV: Math.max(0, cur - MAX_VERSIONS_PER_ARTIFACT),
+              })),
+            )}) cand
+            cross join versions
+              on versions.artifact_id = json_extract(cand.value, '$.id')
+             and versions.version > json_extract(cand.value, '$.minV')
+            join artifacts on artifacts.id = versions.artifact_id
+            left join spaces on spaces.id = artifacts.space_id
+            left join shares on shares.artifact_id = artifacts.id and ${email ? sql`shares.email = ${email}` : sql`0`}
+           where artifacts.archived = 0
+             and ${listFilterSql(caller, "all")}
+             and ${notSealedPageSql()}
+             and versions.message is not null
+             and instr(lower(versions.message), ${needle}) > 0
+           order by versions.created_at desc, versions.artifact_id
+           limit ${limit}`);
 
     const seen = new Set(
       out.map((x) =>
@@ -494,23 +617,17 @@ export async function memorySearch(
 
 // ---------------------------------------------------------------- memory_read
 
-function actorLabel(actor: StoredActor): string {
-  if (actor.kind === "guest") return actor.name || "guest";
-  if (actor.agent?.name) return actor.agent.name;
-  return actor.name || actor.ref;
-}
-
-function toReadComment(c: StoredComment): MemoryReadComment {
+function toReadComment(c: Comment): MemoryReadComment {
   const out: MemoryReadComment = {
     id: c.id,
-    author: actorLabel(c.author),
+    author: c.author.name,
     body: c.body,
     createdAt: c.createdAt,
   };
   if (c.ask) {
     const opts = c.ask.options.map((o) => ({ id: o.id, label: o.label }));
     const ans = c.ask.answer;
-    const pickedOpt = ans
+    const pickedOpt = ans?.optionId
       ? opts.find((o) => o.id === ans.optionId)?.label
       : undefined;
     out.ask = {
@@ -519,11 +636,12 @@ function toReadComment(c: StoredComment): MemoryReadComment {
       ...(ans
         ? {
             answer: {
-              optionId: ans.optionId,
+              optionId: ans.optionId ?? "",
               ...(pickedOpt ? { optionLabel: pickedOpt } : {}),
-              ...(ans.ownWords ? { ownWords: ans.ownWords } : {}),
+              ...(ans.ownWords?.text ? { ownWords: ans.ownWords.text } : {}),
+              ...(c.ask.chosenReason ? { reason: c.ask.chosenReason } : {}),
               answeredAt: ans.at,
-              by: actorLabel(ans.by),
+              by: ans.by.name,
             },
           }
         : {}),
@@ -534,17 +652,21 @@ function toReadComment(c: StoredComment): MemoryReadComment {
 
 /**
  * Verbatim read of a memory page or referenced L2 artifact version / comment
- * thread / decision, strictly enforcing per-user ACLs.
+ * thread / decision, strictly enforcing per-user ACLs, #4201 Viewer comment-read
+ * denial, comment masking (held requests & private agent labels), and post-fetch
+ * live access rechecks.
  */
 export async function memoryRead(
   env: Env,
   caller: RequestCaller,
   rawInput: MemoryReadInput,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts?: { agent?: AgentAttr | null },
 ): Promise<MemoryReadOutput> {
   requestCallerOf(caller);
   const who = requireConnectableUser(caller);
   const input = parse<MemoryReadInput>(MemoryReadInputSchema, rawInput);
+  const targetId = (input.id ?? input.artifactId) as string;
 
   if (input.kind === "memory") {
     // page-read-ok: own-rows caller's own personal sealed memory item only
@@ -566,7 +688,7 @@ export async function memoryRead(
          left join memory_projects mp on mp.folder_id = a.folder_id and mp.user_id = ?2
         where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
     )
-      .bind(input.id, who.user.id)
+      .bind(targetId, who.user.id)
       .first<{
         id: string;
         title: string;
@@ -602,6 +724,8 @@ export async function memoryRead(
     const obj = await env.FILES.get(entry.key);
     if (!obj) throw notFound();
     const rawBody = await obj.text();
+    // Re-verify live access after R2 fetch (catches mid-flight trash/suspension/restriction).
+    await recheck(env, row.id, caller);
     const sliced = sliceLines(rawBody, input.fromLine, input.maxLines);
 
     const now = Date.now();
@@ -631,13 +755,13 @@ export async function memoryRead(
   }
 
   if (input.kind === "artifact") {
-    const { artifact } = await authorize(env, caller, input.id, "view");
+    const { artifact } = await authorize(env, caller, targetId, "view");
     const targetVersion = input.version ?? artifact.currentVersion;
     if (
       input.version !== undefined &&
       input.version !== artifact.currentVersion
     ) {
-      await authorize(env, caller, input.id, "versions");
+      await authorize(env, caller, targetId, "versions");
     }
     // page-read-ok: authorized by authorize(view[/versions]) immediately above
     const ver = await env.DB.prepare(
@@ -683,6 +807,9 @@ export async function memoryRead(
     );
     if (!obj) throw notFound();
     const text = await obj.text();
+    // Re-verify live artifact read access AFTER fetching R2 content so a private
+    // share or membership revoked during fetch never leaks content.
+    await recheck(env, artifact.id, caller);
     const sliced = sliceLines(text, input.fromLine, input.maxLines);
     return {
       kind: "artifact",
@@ -702,21 +829,52 @@ export async function memoryRead(
 
   // kind === "thread" | "decision"
   const threadId = input.threadId as string;
-  const proof = await authorizePage(env, caller, input.id, "comments.read");
-  if (proof.artifact.comments !== 1) throw notFound();
+  const proof = await authorizePage(env, caller, targetId, "comments.read");
+  // #4201: enforce Viewer comment-read denial on private pages and comments-off pages.
+  if (!mayReadMemoryComments(who, proof)) throw notFound();
   const thread = await storeCall(() =>
     runtimeStub(env, proof.page).commentsGet(threadId),
   );
-  // Recheck caller's live access after DO read (matches page-reads/threads.ts invariant).
-  await recheck(env, proof.page, proof.caller);
+  // Recheck live comment-read access BEFORE handing stored comments to the serializer.
+  await recheckCommentsRead(env, proof.page, proof.caller);
   if (
     input.commentId !== undefined &&
     !thread.comments.some((c) => c.id === input.commentId)
   ) {
     throw notFound();
   }
-  const comments = thread.comments.map(toReadComment);
-  await recheck(env, proof.page, proof.caller);
+  // Run stored comments through the server comment masker/serializer (`listThread` / `threadViews`)
+  // so held requests for human approval and other users' private agent labels are masked.
+  const { listThread } = await import("../services/comments.js");
+  const viewer = {
+    agent: opts?.agent ?? null,
+    userId: who.user.id,
+    short: null,
+    guest: isGuestRole(who.user.role),
+    capped: capsReads(capOfCaller(who)),
+    moderator: can(
+      proof.level,
+      "comments.moderate",
+      canCtx(who, proof.artifact),
+    ),
+    owner: meetsLevel(proof.level, "owner"),
+    caller,
+  };
+  const masked = await listThread(
+    env,
+    proof.page,
+    viewer,
+    thread.id,
+    undefined,
+    {
+      rawThread: thread,
+      skipBus: true,
+    },
+  );
+  // Recheck live comment-read access AGAIN before releasing masked comments.
+  await recheckCommentsRead(env, proof.page, proof.caller);
+  const maskedThread = masked.threads[0];
+  const comments = (maskedThread?.comments ?? []).map(toReadComment);
   return {
     kind: input.kind,
     artifactId: proof.page,

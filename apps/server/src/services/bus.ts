@@ -81,7 +81,7 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo } from "../log.js";
 import { lookupUserGrant } from "../mcp/oauth-api.js";
-import { WRITE_TOOLS } from "../mcp/write-tools.js";
+import { MEMORY_WRITE_TOOLS, WRITE_TOOLS } from "../mcp/write-tools.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { VERSION } from "../version.gen.js";
 import {
@@ -1290,7 +1290,8 @@ function bodyHasWriteCall(text: string | undefined): boolean {
       return (
         r.method === "tools/call" &&
         typeof r.params?.name === "string" &&
-        WRITE_TOOLS.has(r.params.name)
+        (WRITE_TOOLS.has(r.params.name) ||
+          MEMORY_WRITE_TOOLS.has(r.params.name))
       );
     });
   } catch {

@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { INSTRUCTIONS_MAX_CHARS } from "../src/mcp/instructions.js";
 import {
   AlwaysOnTooLargeError,
+  MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS,
   MEMORY_ALWAYS_ON_MAX_CHARS,
+  MEMORY_INSTRUCTIONS_MAX_CHARS,
   memoryInstructions,
   memoryPreamble,
   renderAlwaysOn,
+  selectHotAlwaysOn,
 } from "../src/mcp/memory-instructions.js";
 
 const item = (title: string, body: string, createdAt: number) => ({
@@ -43,23 +46,37 @@ describe("memory instructions (#1217)", () => {
     ).toBe("- early: 1\n- late: 2");
   });
 
-  it("a full 1,500-character block with the preamble stays within the instructions cap, even with the 194-character host", () => {
-    // Memory instructions carry no host or Full guide line yet, so the host
-    // only becomes meaningful once that line exists; the margin check below
-    // is the real guard today.
+  it("complete /memory/mcp instructions (preamble + L0 rules) stay strictly within the 1,500-char cap", () => {
     const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     expect(maxHost).toHaveLength(194);
-    const full = lineOf(MEMORY_ALWAYS_ON_MAX_CHARS);
-    expect(renderAlwaysOn([full])).toHaveLength(MEMORY_ALWAYS_ON_MAX_CHARS);
-    // A host-sized title is the longest text a note could carry from a URL.
-    const hosted = item(maxHost, "y".repeat(1300), 2);
+    const full = lineOf(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS);
+    expect(renderAlwaysOn([full])).toHaveLength(
+      MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS,
+    );
+    const hosted = item(
+      maxHost,
+      "y".repeat(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS - maxHost.length - 4),
+      2,
+    );
     for (const items of [[full], [hosted]]) {
       const ins = memoryInstructions({ alwaysOn: items });
+      expect(ins.length).toBeLessThanOrEqual(MEMORY_INSTRUCTIONS_MAX_CHARS);
+      expect(ins.length).toBeLessThanOrEqual(1500);
       expect(ins.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
     }
+    // selectHotAlwaysOn over many large rules never exceeds 1,500 chars total.
+    const many = [
+      lineOf(600, 1),
+      lineOf(600, 2),
+      lineOf(600, 3),
+      lineOf(100, 4),
+    ];
+    const selected = selectHotAlwaysOn(many);
+    const fullSelected = memoryInstructions({ alwaysOn: selected });
+    expect(fullSelected.length).toBeLessThanOrEqual(1500);
   });
 
-  it("refuses, never truncates, past 1,500 characters", () => {
+  it("refuses, never truncates, past the 1,500-char cap", () => {
     expect(() =>
       renderAlwaysOn([lineOf(MEMORY_ALWAYS_ON_MAX_CHARS + 1)]),
     ).toThrow(AlwaysOnTooLargeError);
@@ -70,9 +87,15 @@ describe("memory instructions (#1217)", () => {
     expect(() =>
       renderAlwaysOn([lineOf(750, 1), lineOf(749, 2)]),
     ).not.toThrow();
+    // Complete instructions (preamble + \n\n + block) refuse past 1,500 chars.
     expect(() =>
       memoryInstructions({
-        alwaysOn: [lineOf(MEMORY_ALWAYS_ON_MAX_CHARS + 1)],
+        alwaysOn: [lineOf(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS + 1)],
+      }),
+    ).toThrow(AlwaysOnTooLargeError);
+    expect(() =>
+      memoryInstructions({
+        alwaysOn: [lineOf(MEMORY_ALWAYS_ON_MAX_CHARS)],
       }),
     ).toThrow(AlwaysOnTooLargeError);
   });

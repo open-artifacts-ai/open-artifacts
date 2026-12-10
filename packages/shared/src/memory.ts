@@ -258,7 +258,8 @@ export type MemorySearchInput = z.infer<typeof MemorySearchInputSchema>;
 export const MemoryReadInputSchema = z
   .object({
     kind: z.enum(["memory", "artifact", "thread", "decision"]),
-    id: IdSchema,
+    id: IdSchema.optional(),
+    artifactId: IdSchema.optional(),
     version: z.number().int().min(1).optional(),
     threadId: z.string().min(1).max(128).optional(),
     commentId: z.string().min(1).max(128).optional(),
@@ -266,6 +267,18 @@ export const MemoryReadInputSchema = z
     maxLines: z.number().int().min(1).max(400).optional(),
   })
   .strict()
+  .refine((v) => v.id !== undefined || v.artifactId !== undefined, {
+    message: "id or artifactId is required",
+    path: ["id"],
+  })
+  .refine(
+    (v) =>
+      v.id === undefined || v.artifactId === undefined || v.id === v.artifactId,
+    {
+      message: "id and artifactId must match when both are provided",
+      path: ["artifactId"],
+    },
+  )
   .refine(
     (v) =>
       (v.kind !== "thread" && v.kind !== "decision") ||

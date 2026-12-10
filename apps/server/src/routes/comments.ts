@@ -966,6 +966,7 @@ export function mountComments(app: AppType): void {
       pick,
       c.var.user,
       interactiveSession(c),
+      execCtx(c),
     );
     const caps = {
       canDecide: meetsLevel(level, "editor"),

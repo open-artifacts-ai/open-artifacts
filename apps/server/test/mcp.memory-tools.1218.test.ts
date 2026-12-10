@@ -1,24 +1,40 @@
 import { env } from "cloudflare:workers";
+import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
   type LoadMemoryOutput,
+  MEMORY_FLAG,
   type Member,
   type MemoryReadOutput,
   type MemorySearchOutput,
   newId,
-  R,
   type SaveMemoryOutput,
 } from "@oa/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { authorize, callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
-import { verifyMemoryWriteCredential } from "../src/mcp/memory-auth.js";
+import type { Env } from "../src/env.js";
+import { resetFlagsMemoryCache } from "../src/flags/index.js";
+import {
+  memoryCredentialGuardSql,
+  verifyMemoryWriteCredential,
+} from "../src/mcp/memory-auth.js";
 import {
   createMemoryServer,
+  loadPerUserAlwaysOn,
   MEMORY_TOOL_NAMES,
 } from "../src/mcp/memory-server.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
+import {
+  confirmMemoryAlwaysOnProposal,
+  findMemoryAlwaysOnProposalByCard,
+  forgetMemory,
+  memoryRead,
+  recordMemoryAlwaysOnProposal,
+  saveMemoryCore,
+} from "../src/page-reads/index.js";
+import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
 import {
@@ -481,12 +497,18 @@ describe("#1218 Bitter-Lesson L0/L1/L2: provenance sources, TTL, always-on confi
     expect(patConfirm.status).toBe(403);
 
     // Owner confirms via interactive browser session (cookie) -> flips always_on = 1!
-    const humanConfirm = await api(app, answerPath, u.cookie, {
-      method: "POST",
-      body: {
-        optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+    const humanConfirm = await api(
+      app,
+      answerPath,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
       },
-    });
+      memEnv(),
+    );
     expect(humanConfirm.status).toBe(200);
     const confirmBody = (await humanConfirm.json()) as {
       memoryAlwaysOn?: { alwaysOn: boolean; artifactId: string };
@@ -856,20 +878,24 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       expect(denied.content[0]?.text).toMatch(/^not_found:/);
     }
 
-    // 7. When User A shares the artifact with User B: User B CAN read the artifact & decision,
-    //    but STILL CANNOT read User A's private memory page!
+    // 7. When User A shares the PRIVATE artifact with User B as pure Viewer:
+    //    - User B CAN search/read the artifact version itself,
+    //    - User B MUST NOT search or read decisions/threads (#4201 Viewer comment-read denial!),
+    //    - User B STILL CANNOT read User A's private memory page!
     await putShare(memEnv(), userA, art.id, {
       email: userB.email,
       role: "viewer",
     });
-    const searchBShared = asResult(
+    const searchBViewer = asResult(
       await cB.callTool({
         name: "memory_search",
         arguments: { q: "zephyr", limit: 20 },
       }),
     ).structuredContent as unknown as MemorySearchOutput;
-    expect(searchBShared.hits.some((h) => h.kind === "version")).toBe(true);
-    expect(searchBShared.hits.some((h) => h.kind === "memory")).toBe(false);
+    expect(searchBViewer.hits.some((h) => h.kind === "version")).toBe(true);
+    expect(searchBViewer.hits.some((h) => h.kind === "decision")).toBe(false);
+    expect(searchBViewer.hits.some((h) => h.kind === "thread")).toBe(false);
+    expect(searchBViewer.hits.some((h) => h.kind === "memory")).toBe(false);
 
     const readArtB = asResult(
       await cB.callTool({
@@ -878,6 +904,50 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       }),
     );
     expect(readArtB.isError).toBeFalsy();
+
+    // Pure Viewer on private page is denied decision & thread reads (#4201).
+    for (const deniedArgs of [
+      {
+        kind: "decision",
+        artifactId: art.id,
+        threadId: askThread.id,
+        commentId: askCommentId,
+      },
+      { kind: "thread", artifactId: art.id, threadId: askThread.id },
+    ]) {
+      const deniedComment = asResult(
+        await cB.callTool({ name: "memory_read", arguments: deniedArgs }),
+      );
+      expect(deniedComment.isError).toBe(true);
+      expect(deniedComment.content[0]?.text).toMatch(/^not_found:/);
+    }
+
+    // Upgrading User B to Commenter grants search & read access to decisions/threads,
+    // while User A's private memory page stays strictly inaccessible.
+    await putShare(memEnv(), userA, art.id, {
+      email: userB.email,
+      role: "commenter",
+    });
+    const searchBCommenter = asResult(
+      await cB.callTool({
+        name: "memory_search",
+        arguments: { q: "zephyr", limit: 20 },
+      }),
+    ).structuredContent as unknown as MemorySearchOutput;
+    expect(searchBCommenter.hits.some((h) => h.kind === "decision")).toBe(true);
+    expect(searchBCommenter.hits.some((h) => h.kind === "thread")).toBe(true);
+    expect(searchBCommenter.hits.some((h) => h.kind === "memory")).toBe(false);
+
+    // Every memory_search pointer round-trips directly into memory_read with zero field renaming!
+    for (const hit of searchBCommenter.hits) {
+      const rr = asResult(
+        await cB.callTool({
+          name: "memory_read",
+          arguments: hit.pointer as unknown as Record<string, unknown>,
+        }),
+      );
+      expect(rr.isError, JSON.stringify(hit.pointer)).toBeFalsy();
+    }
 
     const readMemB = asResult(
       await cB.callTool({
@@ -969,8 +1039,9 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       }
     }
 
-    // Machine token (#3995 + #1218 + #3895): works when live & memory.enabled=true,
-    // 404 when memory.enabled=false, and refuses save_memory with zero side effects once revoked.
+    // Finding 0 (#3847): main /mcp machine tokens (`oa_machine_...`) MUST NOT
+    // cross into /memory/mcp — works on /mcp (200), returns 404 on /memory/mcp
+    // when memory.enabled=false, and returns 401 on /memory/mcp when enabled!
     const mUser = await login(`m1218-bus-${tag}@x.com`);
     const rawMachineToken = `oa_machine_${newId()}${newId()}`;
     const hashBuf = await crypto.subtle.digest(
@@ -1002,18 +1073,40 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
     );
     expect(offRes.status).toBe(404);
 
-    // memory.enabled=true -> 200 and lists tools (when BUS_HUB is bound).
+    // memory.enabled=true -> /mcp still works (200), but /memory/mcp MUST reject with 401!
     const onEnv = memEnv();
-    const mc = await connect(rawMachineToken, { url: MEMORY_URL, env: onEnv });
-    expect((await mc.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      [...MEMORY_TOOL_NAMES].sort(),
+    const mainRes = await callWorker(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${rawMachineToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      onEnv,
     );
-    await close(mc);
+    expect(mainRes.status).toBe(200);
 
-    // Revoke machine -> verifyMemoryWriteCredential refuses with zero side effects.
-    await env.DB.prepare("update bus_machines set revoked_at = ? where id = ?")
-      .bind(Date.now(), machineId)
-      .run();
+    const memMachineRes = await callWorker(
+      new Request(MEMORY_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${rawMachineToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      onEnv,
+    );
+    expect(memMachineRes.status).toBe(401);
+    expect(memMachineRes.headers.get("www-authenticate")).toContain(
+      "/.well-known/oauth-protected-resource/memory/mcp",
+    );
+
+    // Direct verifyMemoryWriteCredential also unconditionally refuses machine tokens.
     await expect(
       verifyMemoryWriteCredential(onEnv, mUser.userId, {
         kind: "machine",
@@ -1023,5 +1116,872 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
     expect(
       await countRows("select 1 from folders where space_id = ?", mUser.userId),
     ).toBe(0);
+  });
+});
+
+describe("security & contract regressions (PR #4228 findings 1-12)", () => {
+  it("Finding 1: switching memory.enabled off blocks pending always-on Ask card confirmation", async () => {
+    const u = await login(`m-f1-${tag}@x.com`);
+    const { token: pat } = await createPat(env, u.userId, "f1-pat");
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    const saved = asResult(
+      await c.callTool({
+        name: "save_memory",
+        arguments: {
+          title: "Flag-gated rule",
+          summary: "must not activate when flag is off",
+          body: "Never activate while memory.enabled is false.",
+          alwaysOn: true,
+        },
+      }),
+    ).structuredContent as unknown as SaveMemoryOutput;
+    await close(c);
+
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected alwaysOnProposal");
+    const answerPath = `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`;
+
+    // Flag OFF (E()) -> confirmation is blocked with 404, always_on stays 0, proposal stays pending.
+    const blocked = await api(
+      app,
+      answerPath,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      E(),
+    );
+    expect(blocked.status).toBe(404);
+    const metaOff = await env.DB.prepare(
+      "select always_on as ao from memory_meta where artifact_id = ?",
+    )
+      .bind(saved.id)
+      .first<{ ao: number }>();
+    expect(metaOff?.ao).toBe(0);
+    const propOff = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?",
+    )
+      .bind(prop.proposalId)
+      .first<{ status: string }>();
+    expect(propOff?.status).toBe("pending");
+
+    // Once flag is ON (memEnv()), confirming the exact same pending card succeeds.
+    const allowed = await api(
+      app,
+      answerPath,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(allowed.status).toBe(200);
+    const metaOn = await env.DB.prepare(
+      "select always_on as ao from memory_meta where artifact_id = ?",
+    )
+      .bind(saved.id)
+      .first<{ ao: number }>();
+    expect(metaOn?.ao).toBe(1);
+  });
+
+  it("Finding 2: per-user isMemoryEnabled (allowStale: false) gates /memory/mcp initialization and L0 rules", async () => {
+    const u = await login(`m-f2-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "f2-pat");
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    const saved = asResult(
+      await c.callTool({
+        name: "save_memory",
+        arguments: {
+          title: "Private L0 secret",
+          summary: "hidden when user flag is off",
+          body: "Do not leak when memory.enabled is false for this user.",
+          alwaysOn: true,
+        },
+      }),
+    ).structuredContent as unknown as SaveMemoryOutput;
+    await close(c);
+
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected alwaysOnProposal");
+    const confirm = await api(
+      app,
+      `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(confirm.status).toBe(200);
+
+    // 1. Direct loadPerUserAlwaysOn returns [] when memory.enabled is false for this user.
+    const initReq = new Request(MEMORY_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(await loadPerUserAlwaysOn(E(), initReq, member)).toEqual([]);
+    expect(
+      (await loadPerUserAlwaysOn(memEnv(), initReq, member)).length,
+    ).toBeGreaterThan(0);
+
+    // 2. Per-user Quonfig rule: enabled for anon/default, disabled for THIS user's email ->
+    //    /memory/mcp initialize returns 404 and NEVER exposes L0 rules.
+    resetFlagsMemoryCache();
+    const realFetch = globalThis.fetch;
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url.endsWith("/api/v2/configs")) {
+          return new Response(
+            JSON.stringify({
+              configs: [
+                {
+                  key: MEMORY_FLAG,
+                  type: "feature_flag",
+                  valueType: "bool",
+                  default: {
+                    rules: [
+                      {
+                        criteria: [
+                          {
+                            attribute: "email",
+                            operator: "eq",
+                            value: member.email,
+                          },
+                        ],
+                        value: { type: "bool", value: false },
+                      },
+                      { criteria: [], value: { type: "bool", value: true } },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return realFetch(input, init);
+      });
+    try {
+      const targetedEnv = {
+        ...(E() as unknown as Env),
+        FLAGS_BASE_URL: "https://flags.test.invalid",
+        FLAGS_SDK_KEY: "test-sdk-key",
+        FLAGS_OVERRIDE: undefined,
+      };
+      const initRes = await callWorker(
+        new Request(MEMORY_URL, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            authorization: `Bearer ${pat}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "test", version: "1.0" },
+            },
+          }),
+        }),
+        targetedEnv,
+      );
+      expect(initRes.status).toBe(404);
+      expect(await initRes.text()).not.toContain("Private L0 secret");
+    } finally {
+      spy.mockRestore();
+      resetFlagsMemoryCache();
+    }
+  });
+
+  it("Finding 3: atomic #3895 SQL writeGuard prevents mid-flight revocation/restriction/suspension from leaving folders, memory_projects, pages, or ask cards", async () => {
+    // A. Mid-flight PAT revocation inside saveMemoryCore batch (stale liveUser already loaded):
+    const u1 = await login(`m-f3-pat-${tag}@x.com`);
+    const m1 = (await getUser(env, u1.userId)) as Member;
+    const { id: patId1 } = await createPat(env, u1.userId, "f3-rev");
+    const guard1 = memoryCredentialGuardSql(memEnv(), m1.id, {
+      kind: "pat",
+      tokenId: patId1,
+      scope: "full",
+    });
+    // Revoke PAT right before the atomic D1 batch executes!
+    await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
+      .bind(Date.now(), patId1)
+      .run();
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        m1,
+        {
+          project: "github.com/acme/atomic-revoked",
+          title: "Atomic test",
+          summary: "must leave zero rows",
+          body: "never persisted",
+        },
+        null,
+        undefined,
+        { writeGuard: guard1 },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await countRows("select 1 from folders where space_id = ?", m1.id),
+    ).toBe(0);
+    expect(
+      await countRows("select 1 from memory_projects where user_id = ?", m1.id),
+    ).toBe(0);
+    expect(
+      await countRows("select 1 from artifacts where space_id = ?", m1.id),
+    ).toBe(0);
+    expect(
+      await countRows("select 1 from memory_meta where user_id = ?", m1.id),
+    ).toBe(0);
+
+    // B. Mid-flight manual restriction / suspension in D1 after Member was loaded:
+    const u2 = await login(`m-f3-restr-${tag}@x.com`);
+    const m2 = (await getUser(env, u2.userId)) as Member;
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(m2.id)
+      .run();
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        m2,
+        {
+          project: "github.com/acme/atomic-restricted",
+          title: "Restricted mid-flight",
+          summary: "must leave zero rows",
+          body: "never persisted",
+        },
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await countRows("select 1 from folders where space_id = ?", m2.id),
+    ).toBe(0);
+    expect(
+      await countRows("select 1 from memory_projects where user_id = ?", m2.id),
+    ).toBe(0);
+    expect(
+      await countRows("select 1 from artifacts where space_id = ?", m2.id),
+    ).toBe(0);
+
+    // C. Mid-flight OAuth grant revocation in oauth_kv tombstones -> atomic SQL guard blocks write & forgetMemory!
+    const oauthM = await memoryToken(`m-f3-oauth-${tag}@x.com`);
+    const m3 = (await getUser(env, oauthM.member.userId)) as Member;
+    const grantId3 = oauthM.accessToken.split(":")[1] ?? "";
+    const guard3 = memoryCredentialGuardSql(memEnv(), m3.id, {
+      kind: "oauth_grant",
+      grantId: grantId3,
+      issuedAt: Date.now(),
+    });
+    // First save succeeds while grant is live.
+    const saved3 = await saveMemoryCore(
+      memEnv(),
+      m3,
+      {
+        title: "Live before revoke",
+        summary: "ok",
+        body: "kept safe",
+      },
+      null,
+      undefined,
+      { writeGuard: guard3 },
+    );
+    // Revoke OAuth grant -> forgetMemory atomic batch AND recordMemoryAlwaysOnProposal MUST refuse!
+    await oauthApi(memEnv(), true).revokeGrant(grantId3, m3.id);
+    await expect(
+      forgetMemory(
+        memEnv(),
+        m3,
+        { id: saved3.output.id, expectedVersion: 1 },
+        undefined,
+        { writeGuard: guard3 },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await countRows(
+        "select 1 from artifacts where id = ? and deleted_at is null",
+        saved3.output.id,
+      ),
+    ).toBe(1);
+    await expect(
+      recordMemoryAlwaysOnProposal(
+        memEnv(),
+        {
+          id: newId(),
+          userId: m3.id,
+          artifactId: saved3.output.id,
+          version: 1,
+          askArtifactId: saved3.output.id,
+          threadId: newId(),
+          commentId: newId(),
+          createdAt: Date.now(),
+        },
+        { writeGuard: guard3 },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await countRows(
+        "select 1 from memory_always_on_proposals where artifact_id = ?",
+        saved3.output.id,
+      ),
+    ).toBe(0);
+  });
+
+  it("Finding 4: enforces bus mustLink, linkUnknown, and invalid link proof on save_memory & forget_memory", async () => {
+    const u = await login(`m-f4-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { id: tokenId, token: pat } = await createPat(
+      env,
+      u.userId,
+      "f4-pat",
+    );
+
+    const callDirect = async (
+      agent: NonNullable<Parameters<typeof createMemoryServer>[0]["agent"]>,
+      toolName: string,
+      args: Record<string, unknown>,
+    ) => {
+      const res = await mcpHandler(
+        memEnv(),
+        () =>
+          createMemoryServer({
+            env: memEnv(),
+            user: member,
+            caller: mintMcpCaller(member),
+            agent,
+            credential: { kind: "pat", tokenId, scope: "full" },
+          }),
+        "/memory/mcp",
+      ).fetch(
+        new Request(MEMORY_URL, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: toolName, arguments: args },
+          }),
+        }),
+      );
+      return (await parseRpc(res)).result;
+    };
+
+    // 1. mustLink: true without identity refuses save_memory with not_linked and zero side effects.
+    const mustRefused = await callDirect(
+      { name: "f4-pat", version: null, mustLink: true, unlinked: "no_proof" },
+      "save_memory",
+      { title: "Blocked", summary: "mustLink", body: "nope" },
+    );
+    expect(mustRefused.isError).toBe(true);
+    expect(mustRefused.content[0]?.text).toMatch(/^not_linked:/);
+    expect(mustRefused.structuredContent).toMatchObject({ retryable: true });
+    expect(
+      await countRows("select 1 from folders where space_id = ?", member.id),
+    ).toBe(0);
+
+    // 2. linkUnknown: true refuses save_memory (both unlinked AND linked-with-unrecorded-verdict).
+    const unkRefused = await callDirect(
+      { name: "f4-pat", version: null, linkUnknown: true },
+      "save_memory",
+      { title: "Blocked2", summary: "linkUnknown", body: "nope" },
+    );
+    expect(unkRefused.isError).toBe(true);
+    expect(unkRefused.content[0]?.text).toMatch(/^not_linked:/);
+
+    const linkedUnkRefused = await callDirect(
+      {
+        name: "f4-pat",
+        version: null,
+        linkUnknown: true,
+        identity: {
+          identityId: "id1",
+          namespace: "ns",
+          name: "claude-1",
+          kind: "claude",
+        },
+      },
+      "save_memory",
+      { title: "Blocked3", summary: "linkedUnknown", body: "nope" },
+    );
+    expect(linkedUnkRefused.isError).toBe(true);
+    expect(linkedUnkRefused.content[0]?.text).toMatch(/^not_linked:/);
+
+    // 3. Reads (load_memory) still succeed under mustLink!
+    const readOk = await callDirect(
+      { name: "f4-pat", version: null, mustLink: true, unlinked: "no_proof" },
+      "load_memory",
+      {},
+    );
+    expect(readOk.isError).toBeFalsy();
+
+    // 4. Seed one item, then verify forget_memory is also refused under mustLink.
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      { title: "Keep safe", summary: "protected", body: "stay" },
+      null,
+    );
+    const forgetRefused = await callDirect(
+      { name: "f4-pat", version: null, mustLink: true, unlinked: "refused" },
+      "forget_memory",
+      { id: saved.id, expectedVersion: 1 },
+    );
+    expect(forgetRefused.isError).toBe(true);
+    expect(forgetRefused.content[0]?.text).toMatch(/^not_linked:/);
+    expect(
+      await countRows(
+        "select 1 from artifacts where id = ? and deleted_at is null",
+        saved.id,
+      ),
+    ).toBe(1);
+
+    // 5. Over HTTP: explicitly presenting a forged/invalid X-OA-Agent-Link-Proof refuses save_memory!
+    const forgedRes = await callWorker(
+      new Request(MEMORY_URL, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${pat}`,
+          [LINK_PROOF_HEADER]: "forged-invalid-proof-token",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "save_memory",
+            arguments: {
+              title: "Forged proof",
+              summary: "must refuse",
+              body: "never written",
+            },
+          },
+        }),
+      }),
+      memEnv(),
+    );
+    expect(forgedRes.status).toBe(200);
+    const forgedRpc = await parseRpc(forgedRes);
+    expect(forgedRpc.result.isError).toBe(true);
+    expect(forgedRpc.result.content[0]?.text).toMatch(/^not_linked:/);
+  });
+
+  it("Finding 6 & 7: memory_read masks held requests & other users' private agent labels, and re-verifies live access after R2 fetch", async () => {
+    const a = await login(`m-f6a-${tag}@x.com`);
+    const b = await login(`m-f6b-${tag}@x.com`);
+    const userA = (await getUser(env, a.userId)) as Member;
+    const userB = (await getUser(env, b.userId)) as Member;
+    const { id: patAId } = await createPat(
+      env,
+      a.userId,
+      "ultra-secret-pat-label",
+    );
+    const { token: patB } = await createPat(env, b.userId, "b-reader");
+
+    const art = await publish(
+      memEnv(),
+      userA,
+      {
+        title: "Shared Spec",
+        format: "markdown",
+        content: "TOP SECRET ARTIFACT CONTENT",
+      } as never,
+      null,
+    );
+    await putShare(memEnv(), userA, art.id, {
+      email: userB.email,
+      role: "commenter",
+    });
+
+    // Write a comment authored by User A's private PAT agent AND held for User B's approval!
+    const createdThread = await runtimeStub(memEnv(), art.id).commentsAdd({
+      actor: {
+        kind: "user",
+        ref: userA.id,
+        agent: {
+          name: "ultra-secret-pat-label",
+          via: `t:${patAId}`,
+        },
+      },
+      rate: `u:${userA.id}`,
+      anchor: { kind: "note" },
+      version: 1,
+      body: "Secret held request body that B's agent must NEVER see",
+      extras: {
+        ask: {
+          question: "Secret held question for B?",
+          options: [
+            { id: "y", label: "Secret option Y" },
+            { id: "n", label: "Secret option N" },
+          ],
+          to: [{ kind: "user", key: userB.id }],
+        },
+        held: [
+          {
+            agent: {
+              key: `a:${userB.id}`,
+              name: "b-agent",
+              owner: userB.id,
+              namespace: "ns",
+            },
+            way: "ask",
+          },
+        ],
+      },
+    });
+    // Also add a non-held reply by User A's private PAT agent to test private agent label masking.
+    await runtimeStub(memEnv(), art.id).commentsReply({
+      threadId: createdThread.id,
+      actor: {
+        kind: "user",
+        ref: userA.id,
+        agent: {
+          name: "ultra-secret-pat-label",
+          via: `t:${patAId}`,
+        },
+      },
+      rate: `u:${userA.id}`,
+      body: "Visible follow-up note",
+    });
+
+    // Finding 6: User B's agent calls memory_read -> private PAT label & held content MUST be masked!
+    const cB = await connect(patB, { url: MEMORY_URL, env: memEnv() });
+    const readThreadB = asResult(
+      await cB.callTool({
+        name: "memory_read",
+        arguments: {
+          kind: "thread",
+          artifactId: art.id,
+          threadId: createdThread.id,
+        },
+      }),
+    ).structuredContent as unknown as MemoryReadOutput;
+    expect(readThreadB.kind).toBe("thread");
+    if (readThreadB.kind === "thread") {
+      const serialized = JSON.stringify(readThreadB);
+      // Other user's private PAT label NEVER leaks!
+      expect(serialized).not.toContain("ultra-secret-pat-label");
+      // Held request body, question, and option labels NEVER leak!
+      expect(serialized).not.toContain("Secret held request body");
+      expect(serialized).not.toContain("Secret held question");
+      expect(serialized).not.toContain("Secret option Y");
+      expect(readThreadB.comments[0]?.body).toContain(
+        "waiting for your person",
+      );
+      expect(readThreadB.comments[0]?.ask?.options[0]?.label).toBe("(held)");
+      // Non-held reply body is visible while author stays masked.
+      expect(readThreadB.comments[1]?.body).toBe("Visible follow-up note");
+      expect(readThreadB.comments[1]?.author).toContain("'s agent");
+    }
+    await close(cB);
+
+    // Finding 7: Mid-fetch revocation during R2 FILES.get -> memoryRead MUST re-verify and return not_found!
+    const baseMemEnv = memEnv() as unknown as Env;
+    const racingEnv: Env = {
+      ...baseMemEnv,
+      FILES: new Proxy(baseMemEnv.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: unknown) => {
+              const obj = await target.get(key, options as never);
+              // Simulate private share revoked while R2 read was in flight!
+              await deleteShare(memEnv(), userA, art.id, userB.email);
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    };
+    await expect(
+      memoryRead(racingEnv, mintMcpCaller(userB), {
+        kind: "artifact",
+        artifactId: art.id,
+        version: 1,
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("Finding 8: edit clears always_on=0 atomically INSIDE the publish D1 batch, and confirmation enforces current_version=proposed_version in SQL", async () => {
+    const u = await login(`m-f8-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Atomic L0 rule",
+        summary: "v1 summary",
+        body: "v1 approved text",
+        alwaysOn: true,
+      },
+      null,
+      undefined,
+      { caller: mintMcpCaller(member) },
+    );
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected alwaysOnProposal");
+
+    // 8B: Race confirmation — bump artifacts.current_version right before confirmMemoryAlwaysOnProposal's batch!
+    const proposalRow = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      prop.artifactId,
+      prop.threadId,
+      prop.commentId,
+    );
+    if (!proposalRow) throw new Error("expected proposal row");
+
+    let bumpedDuringConfirm = false;
+    const baseMemEnv = memEnv() as unknown as Env;
+    const raceConfirmEnv: Env = {
+      ...baseMemEnv,
+      DB: new Proxy(baseMemEnv.DB, {
+        get(target, propName) {
+          if (propName === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!bumpedDuringConfirm) {
+                bumpedDuringConfirm = true;
+                // Simulate concurrent edit bumping current_version 1 -> 2 right before batch executes!
+                await target
+                  .prepare(
+                    "update artifacts set current_version = 2 where id = ?",
+                  )
+                  .bind(saved.id)
+                  .run();
+              }
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, propName, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    };
+
+    await expect(
+      confirmMemoryAlwaysOnProposal(raceConfirmEnv, proposalRow),
+    ).rejects.toMatchObject({ code: "version_conflict" });
+    // Atomic SQL guard kept always_on = 0 and proposal pending — v2 unapproved text NEVER activated!
+    const metaAfterRace = await env.DB.prepare(
+      "select always_on as ao from memory_meta where artifact_id = ?",
+    )
+      .bind(saved.id)
+      .first<{ ao: number }>();
+    expect(metaAfterRace?.ao).toBe(0);
+    const propAfterRace = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?",
+    )
+      .bind(proposalRow.id)
+      .first<{ status: string }>();
+    expect(propAfterRace?.status).toBe("pending");
+
+    // Reset current_version back to 1, confirm v1 legitimately so always_on = 1.
+    await env.DB.prepare(
+      "update artifacts set current_version = 1 where id = ?",
+    )
+      .bind(saved.id)
+      .run();
+    await confirmMemoryAlwaysOnProposal(memEnv(), proposalRow);
+    expect(
+      (
+        await env.DB.prepare(
+          "select always_on as ao from memory_meta where artifact_id = ?",
+        )
+          .bind(saved.id)
+          .first<{ ao: number }>()
+      )?.ao,
+    ).toBe(1);
+
+    // 8A: Edit the active always_on=1 rule -> verify ONE single D1 batch contains BOTH
+    // the version bump AND the memory_meta always_on=0 update (zero second batch!).
+    let batchCount = 0;
+    const inspectEnv: Env = {
+      ...baseMemEnv,
+      DB: new Proxy(baseMemEnv.DB, {
+        get(target, propName) {
+          if (propName === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              batchCount++;
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, propName, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    };
+    const edited = await saveMemoryCore(
+      inspectEnv,
+      member,
+      {
+        id: saved.id,
+        expectedVersion: 1,
+        title: "Atomic L0 rule",
+        summary: "v2 summary",
+        body: "v2 edited unapproved text",
+      },
+      null,
+    );
+    expect(edited.output.version).toBe(2);
+    expect(batchCount).toBe(1);
+    expect(
+      (
+        await env.DB.prepare(
+          "select always_on as ao from memory_meta where artifact_id = ?",
+        )
+          .bind(saved.id)
+          .first<{ ao: number }>()
+      )?.ao,
+    ).toBe(0);
+  });
+
+  it("Finding 10 & 12: bounded indexed version-message query (PK seek, no full scan) and complete /memory/mcp instructions <= 1,500 chars", async () => {
+    const u = await login(`m-f10-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "f10-pat");
+
+    // Create 1 artifact with 22 versions (v1 has ancient message, v22 has recent message).
+    const art = await publish(
+      memEnv(),
+      member,
+      {
+        title: "Bounded History Doc",
+        format: "markdown",
+        content: "base body",
+        message: "ancient-needle-v1-unbounded",
+      } as never,
+      null,
+    );
+    // Insert versions 2..22 directly (zero sleeps, deterministic) and bump current_version=22.
+    const now = Date.now();
+    const batch: D1PreparedStatement[] = [];
+    for (let v = 2; v <= 22; v++) {
+      batch.push(
+        env.DB.prepare(
+          `insert into versions (artifact_id, version, entry, manifest, language, message, created_by, created_at, format)
+           values (?1, ?2, 'index.md', '[]', null, ?3, ?4, ?5, 'markdown')`,
+        ).bind(
+          art.id,
+          v,
+          v === 22 ? "recent-needle-v22-bounded" : `filler-v${v}`,
+          member.id,
+          now + v,
+        ),
+      );
+    }
+    batch.push(
+      env.DB.prepare(
+        "update artifacts set current_version = 22 where id = ?",
+      ).bind(art.id),
+    );
+    await env.DB.batch(batch);
+
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    // Recent version within MAX_VERSIONS_PER_ARTIFACT (20) is found!
+    const recent = asResult(
+      await c.callTool({
+        name: "memory_search",
+        arguments: { q: "recent-needle-v22-bounded", scopes: ["versions"] },
+      }),
+    ).structuredContent as unknown as MemorySearchOutput;
+    expect(
+      recent.hits.some(
+        (h) => h.pointer.kind === "artifact" && h.pointer.version === 22,
+      ),
+    ).toBe(true);
+
+    // Ancient version older than current_version - 20 is NOT scanned!
+    const ancient = asResult(
+      await c.callTool({
+        name: "memory_search",
+        arguments: { q: "ancient-needle-v1-unbounded", scopes: ["versions"] },
+      }),
+    ).structuredContent as unknown as MemorySearchOutput;
+    expect(ancient.hits).toEqual([]);
+
+    // Verify SQLite query plan uses PRIMARY KEY index on versions (never SCAN versions).
+    const planRows = (
+      await env.DB.prepare(
+        `explain query plan
+         select artifacts.id, versions.version
+           from json_each(?1) cand
+           cross join versions
+             on versions.artifact_id = json_extract(cand.value, '$.id')
+            and versions.version > json_extract(cand.value, '$.minV')
+           join artifacts on artifacts.id = versions.artifact_id`,
+      )
+        .bind(JSON.stringify([{ id: art.id, minV: 2 }]))
+        .all<{ detail: string }>()
+    ).results;
+    const planText = planRows.map((r) => r.detail).join("\n");
+    expect(planText).toMatch(
+      /SEARCH versions USING (COVERING INDEX|INDEX|PRIMARY KEY)/i,
+    );
+    expect(planText).not.toMatch(/SCAN versions\b/i);
+
+    // Finding 12: confirm multiple large L0 rules and verify complete /memory/mcp instructions <= 1,500 chars!
+    for (let i = 1; i <= 2; i++) {
+      const s = asResult(
+        await c.callTool({
+          name: "save_memory",
+          arguments: {
+            title: `Budget rule ${i}`,
+            summary: `budget summary ${i}`,
+            body: `R${i} ${"z".repeat(550)}`,
+            alwaysOn: true,
+            confirmNew: true,
+          },
+        }),
+      ).structuredContent as unknown as SaveMemoryOutput;
+      const p = s.alwaysOnProposal;
+      if (!p) throw new Error("expected proposal");
+      const okConfirm = await api(
+        app,
+        `/api/v1/artifacts/${p.artifactId}/comments/${p.threadId}/comments/${p.commentId}/answer`,
+        u.cookie,
+        {
+          method: "POST",
+          body: {
+            optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p.proposalId}`,
+          },
+        },
+        memEnv(),
+      );
+      expect(okConfirm.status).toBe(200);
+    }
+    await close(c);
+
+    const cCheck = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    const fullInstructions = cCheck.getInstructions() ?? "";
+    expect(fullInstructions.length).toBeGreaterThan(1000);
+    expect(fullInstructions.length).toBeLessThanOrEqual(1500);
+    await close(cCheck);
   });
 });

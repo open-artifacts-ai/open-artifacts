@@ -12,6 +12,12 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  type MemoryCredential,
+  type MemoryWriteGuard,
+  verifyMemoryWriteCredential,
+} from "../mcp/memory-auth.js";
+import { isMemoryEnabled } from "../mcp/oauth-api.js";
+import {
   confirmMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   type MemoryAlwaysOnProposalRow,
@@ -77,6 +83,8 @@ export async function attachAlwaysOnConfirmCard(args: {
   summary: string;
   body: string;
   sources?: readonly MemorySource[];
+  credential?: MemoryCredential;
+  writeGuard?: MemoryWriteGuard;
 }): Promise<MemoryAlwaysOnProposalRef> {
   const {
     env,
@@ -88,7 +96,13 @@ export async function attachAlwaysOnConfirmCard(args: {
     summary,
     body,
     sources,
+    credential,
+    writeGuard,
   } = args;
+  // #3895: re-verify credential liveness right before posting the Ask card to the DO.
+  if (credential) {
+    await verifyMemoryWriteCredential(env, user.id, credential);
+  }
   const authCaller = args.caller ?? callerOf(user);
   const { artifact } = await authorize(
     env,
@@ -143,16 +157,20 @@ export async function attachAlwaysOnConfirmCard(args: {
     }
     card = { threadId: thread.id, commentId: first.id };
 
-    await recordMemoryAlwaysOnProposal(env, {
-      id: proposalId,
-      userId: user.id,
-      artifactId,
-      version,
-      askArtifactId: artifactId,
-      threadId: card.threadId,
-      commentId: card.commentId,
-      createdAt: Date.now(),
-    });
+    await recordMemoryAlwaysOnProposal(
+      env,
+      {
+        id: proposalId,
+        userId: user.id,
+        artifactId,
+        version,
+        askArtifactId: artifactId,
+        threadId: card.threadId,
+        commentId: card.commentId,
+        createdAt: Date.now(),
+      },
+      { writeGuard },
+    );
 
     return {
       proposalId,
@@ -215,6 +233,7 @@ export async function memoryAlwaysOnDecision(
   pick: string | { ownWords: string },
   user: Member | null | undefined,
   isInteractive: boolean,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<MemoryAlwaysOnDecisionHandler | null> {
   const proposal = await findMemoryAlwaysOnProposalByCard(
     env,
@@ -239,10 +258,24 @@ export async function memoryAlwaysOnDecision(
   const confirmId = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal.id}`;
   const rejectId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal.id}`;
   if (opt === confirmId) {
+    // #3947: fail closed (allowStale: false) when memory.enabled is off so
+    // switching the flag off blocks pending always-on confirmations.
+    if (!(await isMemoryEnabled(env, ctx, user))) {
+      throw new ApiError(
+        "not_found",
+        "Shared memory is not enabled on this instance.",
+      );
+    }
     return {
       proposal,
       action: "confirm",
       run: async () => {
+        if (!(await isMemoryEnabled(env, ctx, user))) {
+          throw new ApiError(
+            "not_found",
+            "Shared memory is not enabled on this instance.",
+          );
+        }
         const res = await confirmMemoryAlwaysOnProposal(env, proposal);
         return {
           alwaysOn: true,

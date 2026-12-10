@@ -512,16 +512,13 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
   );
 };
 /**
- * #3593: a write by a must-link session (its credential has linked before)
- * that carries no link proof this time is refused BEFORE the tool runs, so
- * nothing is written. Reads and never-linked credentials are never refused.
+ * #3593: shared must-link / link-unknown refusal for write tools across both
+ * `/mcp` and `/memory/mcp`. Returns a retryable `not_linked` CallToolResult
+ * when the write must be refused before any side effect, or null if allowed.
  */
-function notLinkedRefusal(
-  name: string | undefined,
-  t: ToolEnv,
+export function notLinkedWriteRefusal(
+  a: AgentAttr | null,
 ): CallToolResult | null {
-  if (!name || !WRITE_TOOLS.has(name)) return null;
-  const a = t.agentNow();
   if (!a) return null;
   // #3593 review: a linked write whose must-link registration did not land
   // (the verdict RPC failed) is refused too, so an acknowledged linked write
@@ -559,6 +556,19 @@ function notLinkedRefusal(
     ],
     structuredContent: { notLinked: line, retryable: true },
   };
+}
+
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  return notLinkedWriteRefusal(t.agentNow());
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;
