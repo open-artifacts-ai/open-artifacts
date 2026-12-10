@@ -337,6 +337,7 @@ export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   deleteTransferredSlugRedirectsStmt,
+  handleChangeStmts,
   isSlugUniqueConflict,
   MAX_SLUG_ATTEMPTS,
   ownerHandleOf,
@@ -345,4 +346,5 @@ export {
   publicOgForPage,
   type ResolvedSlugTarget,
   resolveSlugTarget,
+  setArtifactSlug,
 } from "./slugs.js";

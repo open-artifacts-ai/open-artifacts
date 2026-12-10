@@ -23,7 +23,11 @@ import { z } from "zod";
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
  * cards and the dedicated Decisions sidebar view (#2456).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
- * `/@<handle>/<slug>` with permanent 308 rename redirects (#3997 Slice 2).
+ * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
+ * (#4296), the same for PATCH and publish_artifact: a page gets its slug from
+ * its title once (at creation, or at its first title change if it has none);
+ * later title changes keep it. Only PATCH `{ slug }` moves it, and the old
+ * slug 308s. A changed `@handle` 308s too (`user_handle_redirects`).
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
  * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).

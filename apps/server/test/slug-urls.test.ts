@@ -18,6 +18,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import {
+  assignArtifactSlug,
   makeFolder,
   restoreFolder,
   trashFolder,
@@ -33,7 +34,13 @@ import { putShare } from "../src/services/shares.js";
 import { transferArtifact, transferPersonal } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
 import { fakeAssets } from "./assets-stub.js";
-import { api, fetchAndWait, login, requestCallerFor } from "./helpers.js";
+import {
+  api,
+  errOf,
+  fetchAndWait,
+  login,
+  requestCallerFor,
+} from "./helpers.js";
 
 const app = createApp();
 const INDEX =
@@ -277,46 +284,21 @@ describe("serving & canonical headers at /@:handle/:slug", () => {
   });
 });
 
-describe("rename redirects (308) and loop prevention", () => {
-  it("updates slug on rename via patch and issues 308 from old slug to new slug", async () => {
-    const oldTitle = `Draft Plan ${tag}`;
-    const newTitle = `Final Plan ${tag}`;
-    const oldSlug = slugify(oldTitle);
-    const newSlug = slugify(newTitle);
-
-    const doc = await createArtifact(alice, oldTitle, "public");
-    await patch(ON, alice.user, doc.id, { title: newTitle });
-
-    const rOld = await req(`/@${handleA}/${oldSlug}?tab=comments`, ON);
-    expect(rOld.status).toBe(308);
-    expect(rOld.headers.get("location")).toBe(
-      `/@${handleA}/${newSlug}?tab=comments`,
-    );
-    expect(rOld.headers.get("cache-control")).toBe("no-store");
-
-    const rNew = await req(`/@${handleA}/${newSlug}`, ON);
-    expect(rNew.status).toBe(200);
-
-    // Rename back to original title: must not create a redirect loop!
-    await patch(ON, alice.user, doc.id, { title: oldTitle });
-    const rBack = await req(`/@${handleA}/${oldSlug}`, ON);
-    expect(rBack.status).toBe(200);
-    const rSecondOld = await req(`/@${handleA}/${newSlug}`, ON);
-    expect(rSecondOld.status).toBe(308);
-    expect(rSecondOld.headers.get("location")).toBe(`/@${handleA}/${oldSlug}`);
-  });
-
-  it("also records redirect when renamed via publish() new version", async () => {
-    const v1Title = `Version One ${tag}`;
-    const v2Title = `Version Two ${tag}`;
+describe("#4296: slug stability on title changes (PATCH and publish follow one rule)", () => {
+  it("keeps an assigned slug when the title changes via PATCH or publish()", async () => {
+    const v1Title = `Stable One ${tag}`;
+    const v2Title = `Stable Two ${tag}`;
+    const v3Title = `Stable Three ${tag}`;
+    const slug = slugify(v1Title);
     const doc = await createArtifact(alice, v1Title, "public");
 
+    await patch(ON, alice.user, doc.id, { title: v2Title });
     await publish(
       ON,
       alice.user,
       {
         id: doc.id,
-        title: v2Title,
+        title: v3Title,
         format: "markdown",
         content: "# v2",
       } as never,
@@ -325,11 +307,271 @@ describe("rename redirects (308) and loop prevention", () => {
       "version",
     );
 
-    const rOld = await req(`/@${handleA}/${slugify(v1Title)}`, ON);
+    const row = await env.DB.prepare("select slug from artifacts where id = ?")
+      .bind(doc.id)
+      .first<{ slug: string | null }>();
+    expect(row?.slug).toBe(slug);
+    expect((await req(`/@${handleA}/${slug}`, ON)).status).toBe(200);
+    // The new titles never claimed a slug or a redirect.
+    expect((await req(`/@${handleA}/${slugify(v2Title)}`, ON)).status).toBe(
+      404,
+    );
+    expect((await req(`/@${handleA}/${slugify(v3Title)}`, ON)).status).toBe(
+      404,
+    );
+    const redirects = await env.DB.prepare(
+      "select count(*) as n from artifact_slug_redirects where artifact_id = ?",
+    )
+      .bind(doc.id)
+      .first<{ n: number }>();
+    expect(redirects?.n).toBe(0);
+  });
+
+  it("gives a page made while the flag was off its first slug on the next title change, by either path", async () => {
+    const viaPatch = await createArtifact(
+      alice,
+      `Late Patch ${tag}`,
+      "public",
+      OFF,
+    );
+    const viaPublish = await createArtifact(
+      alice,
+      `Late Publish ${tag}`,
+      "public",
+      OFF,
+    );
+    // Flag still off: a title change assigns nothing.
+    await patch(OFF, alice.user, viaPatch.id, {
+      title: `Late Patch Off ${tag}`,
+    });
+    const offRow = await env.DB.prepare(
+      "select slug from artifacts where id = ?",
+    )
+      .bind(viaPatch.id)
+      .first<{ slug: string | null }>();
+    expect(offRow?.slug).toBeNull();
+
+    await patch(ON, alice.user, viaPatch.id, { title: `Late Patch On ${tag}` });
+    await publish(
+      ON,
+      alice.user,
+      {
+        id: viaPublish.id,
+        title: `Late Publish On ${tag}`,
+        format: "markdown",
+        content: "# v2",
+      } as never,
+      null,
+      undefined,
+      "version",
+    );
+    const rows = await env.DB.prepare(
+      "select id, slug from artifacts where id in (?, ?)",
+    )
+      .bind(viaPatch.id, viaPublish.id)
+      .all<{ id: string; slug: string | null }>();
+    const byId = new Map(rows.results.map((r) => [r.id, r.slug]));
+    expect(byId.get(viaPatch.id)).toBe(slugify(`Late Patch On ${tag}`));
+    expect(byId.get(viaPublish.id)).toBe(slugify(`Late Publish On ${tag}`));
+  });
+});
+
+describe("#4296: explicit PATCH { slug } with 308 redirects", () => {
+  const patchSlug = (
+    id: string,
+    slug: unknown,
+    cookie: string,
+    testEnv: Env = ON,
+  ) =>
+    api(
+      app,
+      R.artifact(id),
+      cookie,
+      { method: "PATCH", body: { slug } },
+      testEnv,
+    );
+
+  it("sets the slug, 308s the old one (keeping the query), and never loops on A -> B -> A", async () => {
+    const title = `Draft Plan ${tag}`;
+    const oldSlug = slugify(title);
+    const newSlug = `final-plan-${tag}`;
+    const doc = await createArtifact(alice, title, "public");
+
+    const r = await patchSlug(doc.id, `  Final-Plan-${tag} `, alice.cookie);
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { slug?: string; slugUrl?: string };
+    expect(body.slug).toBe(newSlug);
+    expect(body.slugUrl).toBe(`/@${handleA}/${newSlug}`);
+
+    const rOld = await req(`/@${handleA}/${oldSlug}?tab=comments&v=1`, ON);
     expect(rOld.status).toBe(308);
     expect(rOld.headers.get("location")).toBe(
-      `/@${handleA}/${slugify(v2Title)}`,
+      `/@${handleA}/${newSlug}?tab=comments&v=1`,
     );
+    expect(rOld.headers.get("cache-control")).toBe("no-store");
+    expect((await req(`/@${handleA}/${newSlug}`, ON)).status).toBe(200);
+
+    // Same slug again: a no-op, no self-redirect.
+    expect((await patchSlug(doc.id, newSlug, alice.cookie)).status).toBe(200);
+
+    // Back to the original: no redirect loop.
+    expect((await patchSlug(doc.id, oldSlug, alice.cookie)).status).toBe(200);
+    expect((await req(`/@${handleA}/${oldSlug}`, ON)).status).toBe(200);
+    const rSecondOld = await req(`/@${handleA}/${newSlug}`, ON);
+    expect(rSecondOld.status).toBe(308);
+    expect(rSecondOld.headers.get("location")).toBe(`/@${handleA}/${oldSlug}`);
+    const self = await env.DB.prepare(
+      "select count(*) as n from artifact_slug_redirects where owner_id = ? and old_slug = ?",
+    )
+      .bind(alice.userId, oldSlug)
+      .first<{ n: number }>();
+    expect(self?.n).toBe(0);
+  });
+
+  it("refuses an invalid, taken or flag-off slug and leaves the rest of the PATCH unapplied", async () => {
+    const a = await createArtifact(alice, `Slug Holder ${tag}`, "public");
+    const b = await createArtifact(alice, `Slug Wanter ${tag}`, "public");
+    const held = slugify(`Slug Holder ${tag}`);
+
+    for (const bad of ["Has Spaces", "a--b", "-lead", "x".repeat(65), ""]) {
+      const r = await patchSlug(b.id, bad, alice.cookie);
+      expect(r.status, bad).toBe(400);
+    }
+
+    // The slug goes in the same batch as every other field, so the unique
+    // index refusing it (no pre-check to race) applies nothing at all.
+    const before = await env.DB.prepare(
+      "select updated_at as at from artifacts where id = ?",
+    )
+      .bind(b.id)
+      .first<{ at: number }>();
+    const taken = await api(
+      app,
+      R.artifact(b.id),
+      alice.cookie,
+      {
+        method: "PATCH",
+        body: {
+          slug: held,
+          title: `Should Not Apply ${tag}`,
+          description: "Should not apply either",
+          visibility: "private",
+        },
+      },
+      ON,
+    );
+    expect(taken.status).toBe(409);
+    const takenErr = await errOf(taken);
+    expect(takenErr.code).toBe("conflict");
+    expect(takenErr.details).toMatchObject({ reason: "slug_taken" });
+    const bRow = await env.DB.prepare(
+      "select title, description, visibility, slug, updated_at as at from artifacts where id = ?",
+    )
+      .bind(b.id)
+      .first<{
+        title: string;
+        description: string | null;
+        visibility: string;
+        slug: string;
+        at: number;
+      }>();
+    expect(bRow?.title).toBe(`Slug Wanter ${tag}`);
+    expect(bRow?.description).toBeNull();
+    expect(bRow?.visibility).toBe("public");
+    expect(bRow?.slug).toBe(slugify(`Slug Wanter ${tag}`));
+    expect(bRow?.at).toBe(before?.at);
+    const leftovers = await env.DB.prepare(
+      `select (select count(*) from artifact_slug_redirects where artifact_id = ?1) as redirects,
+              (select count(*) from audit_events where action = 'artifact.visibility' and target_id = ?1) as audits`,
+    )
+      .bind(b.id)
+      .first<{ redirects: number; audits: number }>();
+    expect(leftovers).toEqual({ redirects: 0, audits: 0 });
+
+    const off = await patchSlug(a.id, `off-${tag}`, alice.cookie, OFF);
+    expect(off.status).toBe(400);
+    expect((await errOf(off)).details).toMatchObject({
+      reason: "slug_urls_off",
+    });
+  });
+
+  it("a slug-only PATCH bumps updated_at", async () => {
+    const doc = await createArtifact(alice, `Bump Slug ${tag}`, "public");
+    await env.DB.prepare("update artifacts set updated_at = 1 where id = ?")
+      .bind(doc.id)
+      .run();
+    expect(
+      (await patchSlug(doc.id, `bumped-${tag}`, alice.cookie)).status,
+    ).toBe(200);
+    const row = await env.DB.prepare(
+      "select slug, updated_at as at from artifacts where id = ?",
+    )
+      .bind(doc.id)
+      .first<{ slug: string; at: number }>();
+    expect(row?.slug).toBe(`bumped-${tag}`);
+    expect(row?.at).toBeGreaterThan(1);
+  });
+
+  it("a first slug from a title change never overwrites a slug set meanwhile", async () => {
+    const doc = await createArtifact(alice, `First Race ${tag}`, "public", OFF);
+    // A concurrent PATCH { slug } landed after this rename read slug = null.
+    await env.DB.prepare("update artifacts set slug = ? where id = ?")
+      .bind(`explicit-${tag}`, doc.id)
+      .run();
+    const got = await assignArtifactSlug(
+      env as Env,
+      alice.userId,
+      doc.id,
+      `Renamed Race ${tag}`,
+      { onlyIfUnset: true },
+    );
+    expect(got).toBeNull();
+    const row = await env.DB.prepare("select slug from artifacts where id = ?")
+      .bind(doc.id)
+      .first<{ slug: string }>();
+    expect(row?.slug).toBe(`explicit-${tag}`);
+  });
+
+  it("lets editors change the slug but not viewers, and another owner's slug never collides", async () => {
+    const doc = await createArtifact(alice, `Team Slug ${tag}`, "private");
+    await putShare(env, alice.user, doc.id, {
+      email: bob.user.email,
+      role: "editor",
+    });
+    await putShare(env, alice.user, doc.id, {
+      email: charlie.user.email,
+      role: "viewer",
+    });
+    const viewer = await patchSlug(doc.id, `viewer-${tag}`, charlie.cookie);
+    expect([403, 404]).toContain(viewer.status);
+
+    // Bob holds the same slug on his own page: no collision across owners.
+    const bobs = await createArtifact(bob, `Bob Only ${tag}`, "public");
+    const shared = slugify(`Bob Only ${tag}`);
+    const editor = await patchSlug(doc.id, shared, bob.cookie);
+    expect(editor.status).toBe(200);
+    const r = await req(
+      `/api/v1/resolve-slug/${handleA}/${shared}`,
+      ON,
+      alice.cookie,
+    );
+    expect(((await r.json()) as { id: string }).id).toBe(doc.id);
+    const rb = await req(`/api/v1/resolve-slug/${handleB}/${shared}`, ON);
+    expect(((await rb.json()) as { id: string }).id).toBe(bobs.id);
+  });
+
+  it("claiming a slug that only lives on as another page's redirect takes it over", async () => {
+    const first = await createArtifact(alice, `Claim First ${tag}`, "public");
+    const second = await createArtifact(alice, `Claim Second ${tag}`, "public");
+    const freed = slugify(`Claim First ${tag}`);
+    await patchSlug(first.id, `claim-moved-${tag}`, alice.cookie);
+    expect((await req(`/@${handleA}/${freed}`, ON)).status).toBe(308);
+
+    expect((await patchSlug(second.id, freed, alice.cookie)).status).toBe(200);
+    const r = await req(`/api/v1/resolve-slug/${handleA}/${freed}`, ON);
+    const body = (await r.json()) as { id: string; redirect: boolean };
+    expect(body.id).toBe(second.id);
+    expect(body.redirect).toBe(false);
   });
 });
 
@@ -341,7 +583,7 @@ describe("SECURITY: strict private-slug non-enumeration", () => {
     const newSlug = slugify(newSecret);
 
     const priv = await createArtifact(alice, oldSecret, "private");
-    await patch(ON, alice.user, priv.id, { title: newSecret });
+    await patch(ON, alice.user, priv.id, { slug: newSlug });
 
     // Authorized owner gets 308 -> new slug, and 200 on new slug.
     const rOwnerOld = await req(`/@${handleA}/${oldSlug}`, ON, alice.cookie);
@@ -568,9 +810,11 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     const renamedTitle = `Handoff Notes Renamed ${tag}`;
     const bobDoc = await createArtifact(bob, renamedTitle, "public");
     const depDoc = await createArtifact(departed, sharedTitle, "public");
-    // Rename departed's doc so it has a redirect row (sharedTitle -> depDoc)
+    // Change departed's slug so it has a redirect row (sharedTitle -> depDoc)
     // AND its live slug collides with bobDoc's slug!
-    await patch(ON, departed.user, depDoc.id, { title: renamedTitle });
+    await patch(ON, departed.user, depDoc.id, {
+      slug: slugify(renamedTitle),
+    });
 
     const beforeRedir = await env.DB.prepare(
       "select count(*) as n from artifact_slug_redirects where owner_id = ? and artifact_id = ?",
@@ -617,7 +861,7 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
     const xferOld = `Xfer Old ${tag}`;
     const xferNew = `Xfer New ${tag}`;
     const xferDoc = await createArtifact(alice, xferOld, "public");
-    await patch(ON, alice.user, xferDoc.id, { title: xferNew });
+    await patch(ON, alice.user, xferDoc.id, { slug: slugify(xferNew) });
     await transferArtifact(env, alice.user, xferDoc.id, bob.userId);
 
     const xferRedir = await env.DB.prepare(
@@ -693,5 +937,197 @@ describe("regression tests: 64-char slugs, restoreFolder, transferPersonal/trans
       expect(resolved.status).toBe(200);
       expect(((await resolved.json()) as { id: string }).id).toBe(artifactId);
     }
+  });
+});
+
+describe("#4296: handle-change redirects (user_handle_redirects)", () => {
+  const setHandle = (cookie: string, handle: string) =>
+    api(app, R.me, cookie, { method: "PATCH", body: { handle } }, ON);
+
+  it("308s /@<old>/<slug> to /@<new>/<current-slug> for authorized callers only", async () => {
+    const l = await login(`slug-h-${tag}@x.com`, "member");
+    const u = await getUser(env, l.userId);
+    if (!u) throw new Error("missing user");
+    const dana: Actor = { ...l, user: u };
+    const oldHandle = `dana-${tag}`;
+    const newHandle = `dana-new-${tag}`;
+    expect((await setHandle(dana.cookie, oldHandle)).status).toBe(200);
+
+    const pub = await createArtifact(dana, `Dana Public ${tag}`, "public");
+    await createArtifact(dana, `Dana Private ${tag}`, "private");
+    const pubSlug = slugify(`Dana Public ${tag}`);
+    const privSlug = slugify(`Dana Private ${tag}`);
+    // A slug that has also moved: one hop, straight to the current slug.
+    const movedSlug = `dana-moved-${tag}`;
+    await patch(ON, dana.user, pub.id, { slug: movedSlug });
+
+    expect((await setHandle(dana.cookie, newHandle)).status).toBe(200);
+    const row = await env.DB.prepare(
+      "select user_id from user_handle_redirects where old_handle = ?",
+    )
+      .bind(oldHandle)
+      .first<{ user_id: string }>();
+    expect(row?.user_id).toBe(dana.userId);
+
+    const rPub = await req(`/@${oldHandle}/${pubSlug}?thread=t1`, ON);
+    expect(rPub.status).toBe(308);
+    expect(rPub.headers.get("location")).toBe(
+      `/@${newHandle}/${movedSlug}?thread=t1`,
+    );
+    const rPubCurrent = await req(`/@${oldHandle}/${movedSlug}`, ON);
+    expect(rPubCurrent.status).toBe(308);
+    expect(rPubCurrent.headers.get("location")).toBe(
+      `/@${newHandle}/${movedSlug}`,
+    );
+    const api308 = await req(
+      `/api/v1/resolve-slug/${oldHandle}/${pubSlug}`,
+      ON,
+    );
+    expect(await api308.json()).toMatchObject({
+      id: pub.id,
+      handle: newHandle,
+      slug: movedSlug,
+      redirect: true,
+    });
+
+    // Private: the owner is redirected; anyone else gets the same 404 as a
+    // handle that never existed (no Location, identical bytes).
+    const rOwner = await req(`/@${oldHandle}/${privSlug}`, ON, dana.cookie);
+    expect(rOwner.status).toBe(308);
+    expect(rOwner.headers.get("location")).toBe(`/@${newHandle}/${privSlug}`);
+    const rAnon = await req(`/@${oldHandle}/${privSlug}`, ON);
+    const rCharlie = await req(
+      `/@${oldHandle}/${privSlug}`,
+      ON,
+      charlie.cookie,
+    );
+    const rNone = await req(`/@nobody-${tag}/${privSlug}`, ON);
+    expect(rAnon.status).toBe(404);
+    expect(rCharlie.status).toBe(404);
+    expect(rAnon.headers.get("location")).toBeNull();
+    const [bAnon, bCharlie, bNone] = await Promise.all([
+      rAnon.text(),
+      rCharlie.text(),
+      rNone.text(),
+    ]);
+    expect(bAnon).toBe(bNone);
+    expect(bCharlie).toBe(bNone);
+    expect(bAnon).not.toContain(newHandle);
+
+    // Flag off: the old handle is a plain 404 too.
+    expect((await req(`/@${oldHandle}/${pubSlug}`, OFF)).status).toBe(404);
+    expect(
+      (await req(`/api/v1/resolve-slug/${oldHandle}/${pubSlug}`, OFF)).status,
+    ).toBe(404);
+  });
+
+  it("lets the live handle win: a user taking back an old handle, or another user claiming it, drops its redirect", async () => {
+    const [l1, l2] = await Promise.all([
+      login(`slug-e-${tag}@x.com`, "member"),
+      login(`slug-f-${tag}@x.com`, "member"),
+    ]);
+    const [u1, u2] = await Promise.all([
+      getUser(env, l1.userId),
+      getUser(env, l2.userId),
+    ]);
+    if (!u1 || !u2) throw new Error("missing users");
+    const erin: Actor = { ...l1, user: u1 };
+    const finn: Actor = { ...l2, user: u2 };
+    const h1 = `erin-${tag}`;
+    const h2 = `erin-two-${tag}`;
+    const count = async (h: string) =>
+      (
+        await env.DB.prepare(
+          "select count(*) as n from user_handle_redirects where old_handle = ?",
+        )
+          .bind(h)
+          .first<{ n: number }>()
+      )?.n;
+
+    await setHandle(erin.cookie, h1);
+    const erinDoc = await createArtifact(erin, `Shared Title ${tag}`, "public");
+    const slug = slugify(`Shared Title ${tag}`);
+
+    // Erin moves h1 -> h2 -> h1: taking h1 back drops its redirect row.
+    await setHandle(erin.cookie, h2);
+    expect(await count(h1)).toBe(1);
+    await setHandle(erin.cookie, h1);
+    expect(await count(h1)).toBe(0);
+    expect(await count(h2)).toBe(1);
+    expect((await req(`/@${h1}/${slug}`, ON)).status).toBe(200);
+    expect((await req(`/@${h2}/${slug}`, ON)).headers.get("location")).toBe(
+      `/@${h1}/${slug}`,
+    );
+
+    // A taken handle is refused and records nothing.
+    const refused = await setHandle(finn.cookie, h1);
+    expect(refused.status).toBe(409);
+    expect(await count(h1)).toBe(0);
+
+    // Erin leaves h1; Finn claims it: Finn's live handle wins.
+    await setHandle(erin.cookie, `erin-three-${tag}`);
+    expect(await count(h1)).toBe(1);
+    expect((await setHandle(finn.cookie, h1)).status).toBe(200);
+    expect(await count(h1)).toBe(0);
+    const finnDoc = await createArtifact(finn, `Shared Title ${tag}`, "public");
+    const r = await req(`/api/v1/resolve-slug/${h1}/${slug}`, ON);
+    expect(((await r.json()) as { id: string }).id).toBe(finnDoc.id);
+    // And Erin's page is still reachable through her other old handle.
+    const viaH2 = await req(`/api/v1/resolve-slug/${h2}/${slug}`, ON);
+    expect(((await viaH2.json()) as { id: string }).id).toBe(erinDoc.id);
+  });
+});
+
+describe("#4296: browser navigations that find nothing get the SPA's Not found", () => {
+  const nav = (path: string, testEnv: Env, cookie?: string) => {
+    const headers = new Headers({
+      "Sec-Fetch-Dest": "document",
+      Accept: "text/html",
+    });
+    if (cookie) headers.set("Cookie", cookie);
+    return fetchAndWait(
+      app,
+      new Request(`http://app.localhost${path}`, { headers }),
+      testEnv,
+    );
+  };
+
+  it("serves the shell with no artifact id as a 404, byte-identical for every refusal", async () => {
+    const pub = await createArtifact(alice, `Nav Public ${tag}`, "public");
+    const priv = await createArtifact(alice, `Nav Private ${tag}`, "private");
+    const pubSlug = slugify(`Nav Public ${tag}`);
+    const privSlug = slugify(`Nav Private ${tag}`);
+
+    const ok = await nav(`/@${handleA}/${pubSlug}`, ON);
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain(
+      `<meta name="oa-artifact-id" content="${pub.id}">`,
+    );
+
+    const refusals = await Promise.all([
+      nav(`/@${handleA}/${pubSlug}`, OFF),
+      nav(`/@${handleA}/${privSlug}`, ON),
+      nav(`/@${handleA}/${privSlug}`, ON, charlie.cookie),
+      nav(`/@${handleA}/missing-${tag}`, ON),
+      nav(`/@nobody-${tag}/${pubSlug}`, ON),
+    ]);
+    const bodies = await Promise.all(refusals.map((r) => r.text()));
+    for (const [i, r] of refusals.entries()) {
+      expect(r.status, `refusal ${i}`).toBe(404);
+      expect(r.headers.get("content-type")).toContain("text/html");
+      expect(r.headers.get("cache-control")).toBe("no-store");
+      expect(r.headers.get("location")).toBeNull();
+      expect(bodies[i]).toContain('<div id="root">');
+      expect(bodies[i]).not.toContain("oa-artifact-id");
+      expect(bodies[i]).not.toContain(priv.id);
+      expect(bodies[i]).toBe(bodies[0]);
+    }
+
+    // The owner still gets the page.
+    const owner = await nav(`/@${handleA}/${privSlug}`, ON, alice.cookie);
+    expect(owner.status).toBe(200);
+    expect(await owner.text()).toContain(
+      `<meta name="oa-artifact-id" content="${priv.id}">`,
+    );
   });
 });

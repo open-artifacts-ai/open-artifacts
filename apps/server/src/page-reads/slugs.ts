@@ -146,7 +146,12 @@ export async function assignArtifactSlug(
   ownerId: string,
   artifactId: string,
   title: string,
-  opts?: { recordRedirect?: boolean; recordRedirectFrom?: string | null },
+  opts?: {
+    recordRedirect?: boolean;
+    recordRedirectFrom?: string | null;
+    /** #4296: only a page that still has no slug (a first slug never overwrites a concurrent explicit one). */
+    onlyIfUnset?: boolean;
+  },
 ): Promise<string | null> {
   const base = slugify(title);
   const recordRedirect =
@@ -176,7 +181,9 @@ export async function assignArtifactSlug(
     stmts.push(
       env.DB.prepare(
         `update artifacts set slug = ?1
-         where id = ?2 and owner_id = ?3 and deleted_at is null`,
+         where id = ?2 and owner_id = ?3 and deleted_at is null${
+           opts?.onlyIfUnset ? " and slug is null" : ""
+         }`,
       ).bind(candidate, artifactId, ownerId),
       clearSlugRedirectIfLiveStmt(env, ownerId, candidate, artifactId),
     );
@@ -220,10 +227,15 @@ export type ResolvedSlugTarget = {
 };
 
 /**
- * Resolve `(handle, slug)` against live artifacts first, then
- * `artifact_slug_redirects`. Never performs authorization: the caller MUST
- * authorize `target.artifactId` BEFORE revealing whether a redirect or page
- * exists (private-slug non-enumeration).
+ * Resolve `(handle, slug)`. The owner is the live `users.handle` first, then
+ * (#4296) `user_handle_redirects` for a handle its user has since changed.
+ * The slug is the owner's live artifact slug first, then
+ * `artifact_slug_redirects`. A match through either redirect table is
+ * `kind: "redirect"` to `/@<current-handle>/<current-slug>`.
+ *
+ * Never performs authorization: the caller MUST authorize `target.artifactId`
+ * BEFORE revealing whether a redirect or page exists (private-slug
+ * non-enumeration).
  */
 export async function resolveSlugTarget(
   env: Env,
@@ -235,12 +247,29 @@ export async function resolveSlugTarget(
   const slug = rawSlug.toLowerCase();
   if (!isValidSlug(slug)) return null;
 
-  const owner = await env.DB.prepare(
+  let viaHandleRedirect = false;
+  let owner = await env.DB.prepare(
     "select id, handle from users where handle = ? and status = 'active' limit 1",
   )
     .bind(parsedHandle.data)
     .first<{ id: string; handle: string }>();
-  if (!owner) return null;
+  if (!owner) {
+    // #4296: a previous handle of a user who still has a live one. A handle
+    // someone else holds live never reaches here (live wins, and claiming a
+    // handle deletes its redirect row).
+    owner = await env.DB.prepare(
+      `select u.id as id, u.handle as handle
+       from user_handle_redirects r
+       join users u on u.id = r.user_id
+       where r.old_handle = ? and u.status = 'active'
+         and u.handle is not null and u.handle <> r.old_handle
+       limit 1`,
+    )
+      .bind(parsedHandle.data)
+      .first<{ id: string; handle: string }>();
+    if (!owner) return null;
+    viaHandleRedirect = true;
+  }
   const ownerHandle = owner.handle.toLowerCase();
 
   const current = await env.DB.prepare(
@@ -252,7 +281,7 @@ export async function resolveSlugTarget(
     .first<{ id: string; slug: string }>();
   if (current) {
     return {
-      kind: "current",
+      kind: viaHandleRedirect ? "redirect" : "current",
       ownerId: owner.id,
       ownerHandle,
       artifactId: current.id,
@@ -275,11 +304,92 @@ export async function resolveSlugTarget(
   if (!redir || !isValidSlug(redir.currentSlug)) return null;
 
   return {
-    kind: redir.currentSlug === slug ? "current" : "redirect",
+    kind:
+      !viaHandleRedirect && redir.currentSlug === slug ? "current" : "redirect",
     ownerId: owner.id,
     ownerHandle,
     artifactId: redir.artifactId,
     currentSlug: redir.currentSlug,
+  };
+}
+
+/**
+ * #4296: statements that move `artifactId` to an explicit, already-validated
+ * `slug` inside the caller's own batch, around the caller's
+ * `update artifacts set slug = ?` (PATCH puts the slug in the same update as
+ * every other field, so a refused slug never leaves the rest half applied).
+ *
+ * `before` records `(owner_id, old_slug) -> artifact_id` from the current DB
+ * state (not a stale pre-read). `after` deletes any stale redirect for the
+ * newly claimed slug (so an A -> B -> A change never loops) and any redirect
+ * left naming the page's own live slug (when the caller's update matched no
+ * row). A slug another live page of the owner holds fails the whole batch on
+ * the unique index (`isSlugUniqueConflict`); a slug that only lives on as
+ * another page's redirect is claimed, and that redirect row goes.
+ */
+export function setArtifactSlug(
+  env: Env,
+  ownerId: string,
+  artifactId: string,
+  slug: string,
+  now = Date.now(),
+): { before: D1PreparedStatement; after: D1PreparedStatement[] } {
+  return {
+    before: env.DB.prepare(
+      `insert into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
+       select owner_id, slug, id, ?1
+       from artifacts
+       where id = ?2 and owner_id = ?3 and deleted_at is null
+         and slug is not null and slug <> ?4
+       on conflict(owner_id, old_slug) do update set
+         artifact_id = excluded.artifact_id,
+         created_at = excluded.created_at`,
+    ).bind(now, artifactId, ownerId, slug),
+    after: [
+      clearSlugRedirectIfLiveStmt(env, ownerId, slug, artifactId),
+      env.DB.prepare(
+        `delete from artifact_slug_redirects
+         where owner_id = ?1 and artifact_id = ?2
+           and old_slug = (
+             select slug from artifacts
+             where id = ?2 and owner_id = ?1 and deleted_at is null
+           )`,
+      ).bind(ownerId, artifactId),
+    ],
+  };
+}
+
+/**
+ * #4296: statements that keep `user_handle_redirects` right when `userId`
+ * moves to `newHandle`, for the caller's batch around its `users` update.
+ *
+ * `before` (runs ahead of the update) records the user's current handle as a
+ * redirect, guarded by the same "not taken" check the update uses, so a
+ * refused change records nothing. `after` deletes any redirect for
+ * `newHandle` once the user holds it live: the live handle always wins, both
+ * for a user taking back an old handle and for anyone else claiming it.
+ */
+export function handleChangeStmts(
+  env: Env,
+  userId: string,
+  newHandle: string,
+  now = Date.now(),
+): { before: D1PreparedStatement; after: D1PreparedStatement } {
+  return {
+    before: env.DB.prepare(
+      `insert into user_handle_redirects (old_handle, user_id, created_at)
+       select handle, id, ?3 from users
+       where id = ?1 and handle is not null and handle <> ?2
+         and not exists (select 1 from users where handle = ?2 and id <> ?1)
+       on conflict(old_handle) do update set
+         user_id = excluded.user_id,
+         created_at = excluded.created_at`,
+    ).bind(userId, newHandle, now),
+    after: env.DB.prepare(
+      `delete from user_handle_redirects
+       where old_handle = ?2
+         and exists (select 1 from users where id = ?1 and handle = ?2)`,
+    ).bind(userId, newHandle),
   };
 }
 

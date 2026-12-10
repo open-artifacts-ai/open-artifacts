@@ -85,7 +85,11 @@ import {
   refuseMemoryShape,
 } from "../services/memory-shape.js";
 import { isSlidesEnabled } from "../services/slides.js";
-import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
+import {
+  assignArtifactSlug,
+  ensureSlugOnRename,
+  isSlugUrlsEnabled,
+} from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
@@ -557,7 +561,7 @@ export async function publishNative(
   let sealedPage = false;
   /** The new artifact's space (create): the caller's personal space by default. */
   let spaceId = user.id;
-  /** Existing owner/title/slug for main rename redirect semantics. */
+  /** Existing owner/title/slug: a title change keeps an assigned slug (#4296). */
   let prevOwnerId = user.id;
   let prevTitle: string | null = null;
   let prevSlug: string | null = null;
@@ -1350,14 +1354,17 @@ export async function publishNative(
     if (await isSlugUrlsEnabled(env, user, ctx)) {
       await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
     }
-  } else if (
-    input.title !== undefined &&
-    input.title !== prevTitle &&
-    (prevSlug || (await isSlugUrlsEnabled(env, user, ctx)))
-  ) {
-    await assignArtifactSlug(env, prevOwnerId, id, input.title, {
-      recordRedirectFrom: prevSlug,
-    });
+  } else if (input.title !== undefined && input.title !== prevTitle) {
+    // #4296: the same rule as PATCH: a title change keeps an assigned slug.
+    await ensureSlugOnRename(
+      env,
+      user,
+      prevOwnerId,
+      id,
+      prevSlug,
+      input.title,
+      ctx,
+    );
   }
   agent?.[lateVersion]?.settle({ artifactId: id, version });
   // Access changed: close first (gone "changed"), awaited, so a socket that

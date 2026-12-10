@@ -19,6 +19,7 @@ import { users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { handleChangeStmts } from "../page-reads/index.js";
 import { publicName, readsAsAgent } from "./agent-display.js";
 import { inviteAcceptAuditDrizzle, signInAuditByEmail } from "./audit.js";
 import { outsiderLoginOff } from "./outside.js";
@@ -644,7 +645,8 @@ export async function setDisplayName(
   id: string,
   patch: { displayName?: string; commentEmail?: boolean; handle?: string },
 ): Promise<{ member: Member; profile: Profile }> {
-  const [row] = await getDb(env)
+  const db = getDb(env);
+  const update = db
     .update(users)
     .set({
       handle: patch.handle,
@@ -664,6 +666,21 @@ export async function setDisplayName(
       ),
     )
     .returning();
+  let row: typeof users.$inferSelect | undefined;
+  if (patch.handle === undefined) [row] = await update;
+  else {
+    // #4296: in the same batch, the old handle becomes a redirect to this
+    // user and any redirect for the new one goes (the live handle wins).
+    const h = handleChangeStmts(env, id, patch.handle);
+    const q = update.toSQL();
+    const [, res] = await env.DB.batch([
+      h.before,
+      env.DB.prepare(q.sql).bind(...q.params),
+      h.after,
+    ]);
+    if (res?.meta.changes)
+      [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  }
   if (!row && patch.handle)
     throw new ApiError(
       "conflict",

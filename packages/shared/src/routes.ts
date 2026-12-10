@@ -64,6 +64,9 @@ export const R = {
   artifacts: A,
   /** GET -> ArtifactSummary; PATCH ArtifactPatch -> ArtifactPatchResult; DELETE soft-delete -> 204 */
   artifact: (id: string) => `${A}/${seg(id)}`,
+  /** GET -> ResolveSlugResult (#3997, #4296): `/@<handle>/<slug>` to its artifact, only with artifacts.slug_urls on and view access; every refusal is the same 404. */
+  resolveSlug: (handle: string, slug: string) =>
+    `/api/v1/resolve-slug/${seg(handle)}/${seg(slug)}`,
   /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
   /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */

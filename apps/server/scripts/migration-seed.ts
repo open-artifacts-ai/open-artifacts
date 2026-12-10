@@ -38,6 +38,7 @@ export const SHAPE = {
   identities: 100_000,
   artifacts: 300_000,
   artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
+  user_handle_redirects: 1_000, // #4296: changed @handle redirects
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -1582,6 +1583,14 @@ export const RULES: Record<string, Rule> = {
         created_at: c.time(),
       };
     },
+  },
+  user_handle_redirects: {
+    rows: (c) => Math.min(c.count("user_handle_redirects"), c.users.length),
+    row: (i, c) => ({
+      old_handle: `old-handle-${i}`,
+      user_id: c.users[i].id,
+      created_at: c.time(),
+    }),
   },
   signature_requests: {
     rows: (c) => c.count("signature_requests"),

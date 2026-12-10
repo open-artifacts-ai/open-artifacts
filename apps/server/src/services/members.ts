@@ -1204,6 +1204,8 @@ const ERASE_WIPES = [
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
   `delete from artifact_ask_slots where placed_by = ?1`,
+  // #4296: an erased user's old @handles no longer lead to them.
+  `delete from user_handle_redirects where user_id = ?1`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);
