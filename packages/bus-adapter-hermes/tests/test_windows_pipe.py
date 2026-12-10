@@ -320,29 +320,35 @@ class WindowsNamedPipeTransportTests(unittest.TestCase):
             opened.append((path, timeout))
             return _InMemoryPipe()
 
+        had_af_unix = hasattr(socket, "AF_UNIX")
+        orig_af_unix = getattr(socket, "AF_UNIX", None)
         with (
             mock.patch.object(link_mod, "daemon_socket_path", return_value=pipe_path),
             mock.patch.object(link_mod, "socket_dir_problem", return_value=None),
             mock.patch.object(link_mod, "_WindowsPipeTransport", side_effect=fake_win_pipe),
-            mock.patch.object(socket, "AF_UNIX", None, create=True),
         ):
             # Simulate CPython on Windows where socket.AF_UNIX does not exist at all.
-            delattr(socket, "AF_UNIX")
-            link = Link(
-                "root-win",
-                r"C:\repo",
-                "hermes-win",
-                None,
-                os.getpid(),
-                lambda *a: None,
-                lambda *a: None,
-                lambda *a: None,
-                home=home,
-            ).open()
-            self.addCleanup(link.close)
-            self.assertEqual(opened[0][0], pipe_path)
-            self.assertEqual(link.welcome["bus_name"], "hermes-win")
-            self.assertEqual(link.request({"type": "list"})["agents"], [])
+            if had_af_unix:
+                delattr(socket, "AF_UNIX")
+            try:
+                link = Link(
+                    "root-win",
+                    r"C:\repo",
+                    "hermes-win",
+                    None,
+                    os.getpid(),
+                    lambda *a: None,
+                    lambda *a: None,
+                    lambda *a: None,
+                    home=home,
+                ).open()
+                self.addCleanup(link.close)
+                self.assertEqual(opened[0][0], pipe_path)
+                self.assertEqual(link.welcome["bus_name"], "hermes-win")
+                self.assertEqual(link.request({"type": "list"})["agents"], [])
+            finally:
+                if had_af_unix:
+                    setattr(socket, "AF_UNIX", orig_af_unix)
 
     def test_unreachable_named_pipe_raises_link_error_not_attribute_error(self):
         home = tempfile.mkdtemp(prefix="oab-win-err-")
