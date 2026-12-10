@@ -5,6 +5,7 @@ import {
   type AgentKind,
   AgentRefSchema,
   type AgentUpFrame,
+  AWAY_RETAIN_MS,
   BUS_CAPS,
   BUS_MAX_CAPS_HEADER,
   type BusCap,
@@ -1343,16 +1344,16 @@ function leaveNames(
     ids,
     now,
   );
-  // #1295: a close reserves the name for MAILBOX_RETAIN_MS (`away`), not the
-  // 1 h `held` a move or flip leaves. A revoke holds nothing
+  // #1295, #4280: a close reserves the name for AWAY_RETAIN_MS (`away`, 1 h)
+  // after the agent went away, beside the 1 h `held` a move or flip leaves. A revoke holds nothing
   // (releaseMachineNames).
   return awayNames(sql, ids, now);
 }
 
 /**
  * #1295: a closed agent's CURRENT name (its agents row, closed just now)
- * becomes an `away` former_names row in its scope, ending MAILBOX_RETAIN_MS
- * after agents.away_since (the close, or for a reaped agent when its machine
+ * becomes an `away` former_names row in its scope, ending AWAY_RETAIN_MS
+ * (#4280: 1 h, was 7 d) after agents.away_since (the close, or for a reaped agent when its machine
  * went offline). Like `held` it reserves the name (nameTaken, putRole) and
  * never resolves as a former name; unlike it, a send to the name reaches
  * the agent's mailbox (awayAgent) and the agent's reopen takes it back
@@ -1373,7 +1374,7 @@ function awayNames(sql: SqlStorage, ids: string, now: number): number | null {
      select id, org_id, name, lower(name), 'away', coalesce(away_since, ?) + ?, namespace, global from agents
       where id in (select value from json_each(?))`,
     now,
-    MAILBOX_RETAIN_MS,
+    AWAY_RETAIN_MS,
     ids,
   );
   return (
@@ -3175,6 +3176,7 @@ function agentList(
   ctx: DurableObjectState,
   namespace?: string,
   withAway = false,
+  now = Date.now(),
 ): BusAgent[] {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -3220,7 +3222,7 @@ function agentList(
        order by a.namespace, lower(a.name), a.name limit ?`,
       OWNER_ORG_ID,
       OWNER_ORG_ID,
-      Date.now(),
+      now,
       cap,
     );
     // Open agents first, then away, together at most `cap` (away rows count).
@@ -4229,7 +4231,8 @@ const GONE_DRAIN_BINDS: readonly [string, string, string] = [
  * daemon re-sends agent_up for every session it still has (bus-daemon
  * onOpen). The close is into `away` (#1295): the agent's name and its
  * queued mail are kept until away_since (the machine's disconnected_at) +
- * MAILBOX_RETAIN_MS, so a reopen within it still gets the mail.
+ * AWAY_RETAIN_MS. #4280: that is 1 h, already past at the reap, so the reap
+ * frees the names and expires the queued mail (senders told).
  */
 export const OFFLINE_REAP_MS = 24 * HOUR_MS;
 /** Active machines that have live agents and an offline time, due first. */
@@ -4956,7 +4959,7 @@ export class BusHub extends DurableObject<Env> {
       .map((m) => m.id);
     return {
       connected,
-      agents: agentList(this.ctx, undefined, opts?.away === true),
+      agents: agentList(this.ctx, undefined, opts?.away === true, this.#now()),
       ...(opts?.roles
         ? {
             roles: listRoles(
@@ -10189,7 +10192,7 @@ export class BusHub extends DurableObject<Env> {
     const msgId = newId();
     if (this.#hubBytes) this.#hubBytes.n += size;
     // #1295: mail lives MAILBOX_RETAIN_MS, but never past an away agent's
-    // reservation (away_since + MAILBOX_RETAIN_MS).
+    // reservation (#4280: away_since + AWAY_RETAIN_MS).
     let expiresAt = now + MAILBOX_RETAIN_MS;
     if (target.live !== 1) {
       const since = one<{ t: number | null }>(
@@ -10198,7 +10201,7 @@ export class BusHub extends DurableObject<Env> {
         target.id,
       )?.t;
       if (since !== null && since !== undefined)
-        expiresAt = Math.min(expiresAt, since + MAILBOX_RETAIN_MS);
+        expiresAt = Math.min(expiresAt, since + AWAY_RETAIN_MS);
     }
     // An away agent has no session to push to: the mail waits for its reopen.
     const socket =
@@ -10544,7 +10547,7 @@ export class BusHub extends DurableObject<Env> {
 
   /**
    * The agents' sessions ended (B11). #1295: their pending mail is KEPT for
-   * the agents' `away` reservation (MAILBOX_RETAIN_MS) instead of expiring as
+   * the agents' `away` reservation (AWAY_RETAIN_MS) instead of expiring as
    * recipient_closed; a reopen with the same agent_ref receives it, and the
    * TTL sweep expires it (sender told) otherwise. Their acked notices lose
    * their bodies: inline and by the drain here, and a reopen that keeps its
@@ -10552,9 +10555,12 @@ export class BusHub extends DurableObject<Env> {
    * the new session never reads them (a reopen past the boundary is also
    * filtered by fetch). The receipts stay (delivered is true).
    *
-   * `capMail` (the offline reap): the agents closed at their machine's
-   * disconnected_at, so mail sent since then ends with the reservation
-   * (expires_at = min(expires_at, away_since + MAILBOX_RETAIN_MS)).
+   * #4280: every close caps the agents' pending mail at the reservation's
+   * end (expires_at = min(expires_at, away_since + AWAY_RETAIN_MS)), so mail
+   * never outlives the name: once the away row ends, the TTL sweep expires
+   * it and tells each sender. `capMail` (the offline reap): the agents
+   * closed at their machine's disconnected_at, so that end may already be
+   * past and the alarm runs at once.
    *
    * Bounded: CLOSE_INLINE_BATCH body deletes inline, for the whole call;
    * every agent whose work may not be done is queued in ONE meta row
@@ -10573,31 +10579,29 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
-    // (`away`), for MAILBOX_RETAIN_MS after the agent went away.
+    // (`away`), for AWAY_RETAIN_MS after the agent went away.
     const heldTo = leaveNames(sql, agentIds, closedAt);
     if (heldTo !== null) this.#arm(heldTo);
-    if (capMail) {
-      const ids = JSON.stringify(agentIds);
-      sql.exec(
-        `update receipts as r set expires_at = (select a.away_since + ? from agents a where a.id = r.to_agent)
-          where r.state = 'pending' and r.to_agent in (select value from json_each(?))
-            and r.expires_at > (select a.away_since + ? from agents a where a.id = r.to_agent)
-            and ${NOT_GONE_QUEUED_SQL}`,
-        MAILBOX_RETAIN_MS,
-        ids,
-        MAILBOX_RETAIN_MS,
-        ...GONE_DRAIN_BINDS,
-      );
-      sql.exec(
-        `update mail set expires_at = (select a.away_since + ? from agents a where a.id = mail.to_agent)
-          where to_agent in (select value from json_each(?))
-            and expires_at > (select a.away_since + ? from agents a where a.id = mail.to_agent)`,
-        MAILBOX_RETAIN_MS,
-        ids,
-        MAILBOX_RETAIN_MS,
-      );
-      this.#arm(closedAt + 1);
-    }
+    const ids = JSON.stringify(agentIds);
+    sql.exec(
+      `update receipts as r set expires_at = (select a.away_since + ? from agents a where a.id = r.to_agent)
+        where r.state = 'pending' and r.to_agent in (select value from json_each(?))
+          and r.expires_at > (select a.away_since + ? from agents a where a.id = r.to_agent)
+          and ${NOT_GONE_QUEUED_SQL}`,
+      AWAY_RETAIN_MS,
+      ids,
+      AWAY_RETAIN_MS,
+      ...GONE_DRAIN_BINDS,
+    );
+    sql.exec(
+      `update mail set expires_at = (select a.away_since + ? from agents a where a.id = mail.to_agent)
+        where to_agent in (select value from json_each(?))
+          and expires_at > (select a.away_since + ? from agents a where a.id = mail.to_agent)`,
+      AWAY_RETAIN_MS,
+      ids,
+      AWAY_RETAIN_MS,
+    );
+    if (capMail) this.#arm(closedAt + 1);
     // M1: the closed rows' purge deadline.
     this.#arm(closedAt + CLOSED_AGENT_RETAIN_MS);
     // Rowid boundary (F3, accepted): relies on receipts rowids never being
@@ -10747,7 +10751,7 @@ export class BusHub extends DurableObject<Env> {
       return true;
     }
     // #1295: every close leaves an `away` reservation, so a machine closing
-    // 1000 sessions in 7 days has no idle row. Evict the oldest away agent
+    // 1000 sessions within AWAY_RETAIN_MS has no idle row. Evict the oldest away agent
     // of this machine: first one with no inbox and nothing owed as a sender,
     // then one with an inbox (its pending mail expires as recipient_closed,
     // senders told), then whatever its outbox holds. An evicted sender's

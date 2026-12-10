@@ -12,6 +12,7 @@
 // once a second session asks for it; the asker gets a suffix and a proposal.
 import { runInDurableObject } from "cloudflare:test";
 import {
+  AWAY_RETAIN_MS,
   BUS_CAPS,
   CLIENT_FRAMES,
   type ClientFrame,
@@ -423,21 +424,21 @@ describe("a global sender's role in one other namespace (#1296 review)", () => {
     d.send({ v: 1, id: id("d"), type: "agent_down", agent_ref: "x" });
     d.send({ v: 1, id: id("l"), type: "list", from_ref: "g" });
     await waitFor(d, "roster");
-    // OpenBus #451, #1295: the close reserves `lead` in A as `away` for 7 d
-    // (nameOutside counts it, as heldElsewhere does), so the send stays
-    // ambiguous...
+    // OpenBus #451, #1295, #4280: the close reserves `lead` in A as `away`
+    // for 1 h (nameOutside counts it, as heldElsewhere does), so the send
+    // stays ambiguous...
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "refused",
       reason: "ambiguous",
     });
-    // ...also past the hour, and once the reservation ends the role is the
+    // ...up to the hour's end, and once the reservation ends the role is the
     // target.
-    await setClock(uid, t0 + GRACE);
+    await setClock(uid, t0 + AWAY_RETAIN_MS - 1);
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "refused",
       reason: "ambiguous",
     });
-    await setClock(uid, t0 + MAILBOX_RETAIN_MS);
+    await setClock(uid, t0 + AWAY_RETAIN_MS);
     expect(await send(d, "g", "lead")).toMatchObject({
       state: "pending",
       to_name: "lead",
@@ -778,7 +779,7 @@ describe("a role whose holder is away (#1349)", () => {
 
   it("the away reservation ending leaves it vacant", async () => {
     const { uid, t0, d } = await awayWorld();
-    await setClock(uid, t0 + MAILBOX_RETAIN_MS + 1);
+    await setClock(uid, t0 + AWAY_RETAIN_MS + 1);
     expect(await send(d, "s", "lead")).toMatchObject({
       state: "refused",
       reason: "role_vacant",
@@ -932,8 +933,8 @@ describe("role names share the agent-name space (#1296)", () => {
     // Another namespace's agent name is fine.
     const other = await reg(d, "o", uniq("other"), ns("x"));
     expect((await put(uid, n, other, aid)).ok).toBe(true);
-    // OpenBus #451, #1295: a closed agent's name is reserved for 7 d (a
-    // global's in every namespace), then free.
+    // OpenBus #451, #1295, #4280: a closed agent's name is reserved for 1 h
+    // (a global's in every namespace), then free.
     d.send({ v: 1, id: id("d"), type: "agent_down", agent_ref: "g" });
     d.send({ v: 1, id: id("l"), type: "list", from_ref: "a" });
     await waitFor(d, "roster");
@@ -941,9 +942,9 @@ describe("role names share the agent-name space (#1296)", () => {
       ok: false,
       reason: "name_taken",
     });
-    await setClock(uid, t0 + GRACE);
+    await setClock(uid, t0 + AWAY_RETAIN_MS - 1);
     expect((await put(uid, n, g, aid)).ok).toBe(false);
-    await setClock(uid, t0 + MAILBOX_RETAIN_MS);
+    await setClock(uid, t0 + AWAY_RETAIN_MS);
     expect((await put(uid, n, g, null)).ok).toBe(true);
     d.close();
   });

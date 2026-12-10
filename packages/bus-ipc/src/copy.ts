@@ -1,4 +1,5 @@
 import {
+  AWAY_RETAIN_MS,
   BAD_NS_CHARS,
   BUS_CMD,
   isFallbackName,
@@ -14,6 +15,8 @@ import {
 /** One terminal line at most; the transcript's "cutting long values" rule. */
 const MAX_COLS = 80;
 const RETAIN = `${MAILBOX_RETAIN_MS / 86_400_000} days`;
+/** #4280: an away agent's mail ends with its reservation. */
+const AWAY_RETAIN = `${AWAY_RETAIN_MS / 3_600_000} hour`;
 const MB = `${LIMITS.maxMessageBytes / (1024 * 1024)} MB`;
 
 /**
@@ -130,7 +133,7 @@ export function receiptText(
       if (r.queued === "away" || r.queued === "offline")
         return fitLine(
           (v) =>
-            `○  Offline: queued for ${v}. Not connected; expires within ${RETAIN}.`,
+            `○  Offline: queued for ${v}. Not connected; expires within ${r.queued === "away" ? AWAY_RETAIN : RETAIN}.`,
           to,
         );
       return fitLine(
