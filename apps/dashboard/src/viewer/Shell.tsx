@@ -432,7 +432,12 @@ function Viewer({
   const slidesOn = useFlag("slides.enabled");
   const slidesManualEditFlag = useFlag(SLIDES_MANUAL_EDIT_FLAG);
   const effectiveSessionVer = Math.max(version, inlineSessionVer ?? version);
-  const versionInfo = useVersionInfo(artifact.id, effectiveSessionVer).data;
+  const loadedVersionInfo = useVersionInfo(artifact.id, version).data;
+  const sessionVersionInfo = useVersionInfo(
+    artifact.id,
+    effectiveSessionVer,
+  ).data;
+  const versionInfo = sessionVersionInfo ?? loadedVersionInfo;
   const vformat = versionInfo?.format;
   const fmt =
     vformat ??
