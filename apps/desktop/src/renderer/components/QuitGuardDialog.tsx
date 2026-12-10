@@ -54,7 +54,7 @@ export function QuitGuardDialog({
         aria-modal="true"
         aria-labelledby="oa-quit-guard-title"
       >
-        <h3 id="oa-quit-guard-title">Finish saving edits before quitting?</h3>
+        <h2 id="oa-quit-guard-title">Finish saving edits before quitting?</h2>
 
         <div style={{ display: "grid", gap: 6 }}>
           {dirtyTabs.map((tab) => (

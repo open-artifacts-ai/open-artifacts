@@ -56,6 +56,7 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
     const onRetryAllFailed = vi.fn();
     const onCopySnippet = vi.fn();
     const onRestartApp = vi.fn();
+    const onOpenDocs = vi.fn();
 
     render(
       <ConnectorsPanel
@@ -68,7 +69,7 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
         onRestartApp={onRestartApp}
         onAddProjectFolder={vi.fn()}
         onCopyMcpConfig={vi.fn()}
-        onOpenDocs={vi.fn()}
+        onOpenDocs={onOpenDocs}
       />,
     );
 
@@ -99,6 +100,17 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
 
     fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
     expect(onRetryAllFailed).toHaveBeenCalledTimes(1);
+
+    // Overflow `···` opens a real role="menu" with connector actions and closes on Escape.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "More options for Claude Desktop & Code",
+      }),
+    );
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "View setup docs" }));
+    expect(onOpenDocs).toHaveBeenCalledWith("claude-desktop");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });
 
@@ -151,9 +163,14 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
     expect(onReveal).toHaveBeenCalledWith("f_q4");
 
-    // Non-destructive Unlink confirmation dialog closes on Escape and confirms unlink.
+    // Non-destructive Unlink confirmation dialog uses h2 (no h1->h3 skip), closes on Escape, and confirms unlink.
     fireEvent.click(screen.getByRole("button", { name: "Stop syncing..." }));
-    expect(screen.getByText('Stop syncing "Q4 Board"?')).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: 'Stop syncing "Q4 Board"?',
+      }),
+    ).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(
       screen.queryByText('Stop syncing "Q4 Board"?'),

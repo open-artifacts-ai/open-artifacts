@@ -33,6 +33,9 @@ export interface SignInViewProps {
   onReopenBrowser: () => void;
   onCancelSignIn: () => void;
   onSubmitCustomOrigin: (origin: string) => void;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowClose?: () => void;
 }
 
 /**
@@ -52,6 +55,9 @@ export function SignInView({
   onReopenBrowser,
   onCancelSignIn,
   onSubmitCustomOrigin,
+  onWindowMinimize,
+  onWindowMaximize,
+  onWindowClose,
 }: SignInViewProps) {
   const [customUrl, setCustomUrl] = useState(initialCustomUrl);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -95,14 +101,29 @@ export function SignInView({
             Open Artifacts
           </span>
         </div>
-        <div className="oa-win-ctl" aria-hidden="true">
-          <button type="button" tabIndex={-1}>
+        <div className="oa-win-ctl">
+          <button
+            type="button"
+            aria-label="Minimize window"
+            disabled={!onWindowMinimize}
+            onClick={onWindowMinimize}
+          >
             &#8722;
           </button>
-          <button type="button" tabIndex={-1}>
+          <button
+            type="button"
+            aria-label="Maximize window"
+            disabled={!onWindowMaximize}
+            onClick={onWindowMaximize}
+          >
             &#9633;
           </button>
-          <button type="button" tabIndex={-1}>
+          <button
+            type="button"
+            aria-label="Close window"
+            disabled={!onWindowClose}
+            onClick={onWindowClose}
+          >
             &#10005;
           </button>
         </div>

@@ -302,48 +302,51 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const refreshState = useCallback(async () => {
-    if (!bridge) return;
-    try {
-      const auth = parseAuthStatus(await bridge.auth.status());
+  const refreshState = useCallback(
+    async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
+      if (!bridge) return;
+      try {
+        const auth = parseAuthStatus(await bridge.auth.status());
 
-      if (auth.instanceOrigin) {
-        setWorkspaceOrigin(auth.instanceOrigin);
-      }
+        if (auth.instanceOrigin) {
+          setWorkspaceOrigin(auth.instanceOrigin);
+        }
 
-      if (!auth.signedIn) {
+        if (!auth.signedIn) {
+          setScreen("signin");
+          return;
+        }
+
+        const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
+          bridge.tabs.list().catch(() => null),
+          bridge.connectors.detect().catch(() => null),
+          bridge.folders.list().catch(() => null),
+          bridge.app.status().catch(() => null),
+        ]);
+
+        const parsedTabs = parseTabBarSnapshot(tabsRaw);
+        if (parsedTabs) {
+          setTabSnapshot(parsedTabs);
+        }
+        setConnectors(parseConnectors(connectorsRaw));
+        setFolders(parseFolders(foldersRaw));
+
+        const appStatus = parseAppStatus(appRaw);
+        if (appStatus.offline !== undefined) setOffline(appStatus.offline);
+        if (appStatus.liveAgentCount !== undefined) {
+          setLiveAgentCount(appStatus.liveAgentCount);
+        }
+        if (appStatus.update !== undefined) {
+          setUpdateState(appStatus.update);
+        }
+
+        setScreen((prev) => (prev === "signin" ? targetAfterSignIn : prev));
+      } catch {
         setScreen("signin");
-        return;
       }
-
-      const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
-        bridge.tabs.list().catch(() => null),
-        bridge.connectors.detect().catch(() => null),
-        bridge.folders.list().catch(() => null),
-        bridge.app.status().catch(() => null),
-      ]);
-
-      const parsedTabs = parseTabBarSnapshot(tabsRaw);
-      if (parsedTabs) {
-        setTabSnapshot(parsedTabs);
-      }
-      setConnectors(parseConnectors(connectorsRaw));
-      setFolders(parseFolders(foldersRaw));
-
-      const appStatus = parseAppStatus(appRaw);
-      if (appStatus.offline !== undefined) setOffline(appStatus.offline);
-      if (appStatus.liveAgentCount !== undefined) {
-        setLiveAgentCount(appStatus.liveAgentCount);
-      }
-      if (appStatus.update !== undefined) {
-        setUpdateState(appStatus.update);
-      }
-
-      setScreen((prev) => (prev === "signin" ? "workspace" : prev));
-    } catch {
-      setScreen("signin");
-    }
-  }, [bridge]);
+    },
+    [bridge],
+  );
 
   useEffect(() => {
     void refreshState();
@@ -365,7 +368,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .startSignIn(origin)
       .then(() => {
         setWorkspaceOrigin(origin);
-        return refreshState();
+        return refreshState("onboarding");
       })
       .catch(() => {
         setSignInMode(fallbackMode);
@@ -419,6 +422,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         badge: "View",
       },
       {
+        id: "nav:onboarding",
+        title: "1-Click Connect Setup",
+        subtitle: "Connect AI apps & folders",
+        kind: "action",
+        badge: "View",
+      },
+      {
         id: "nav:connectors",
         title: "Agents & Connections",
         subtitle: "1-click MCP setup",
@@ -447,6 +457,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     (id: string) => {
       if (id === "nav:workspace") {
         setScreen("workspace");
+        return;
+      }
+      if (id === "nav:onboarding") {
+        setScreen("onboarding");
         return;
       }
       if (id === "nav:connectors") {

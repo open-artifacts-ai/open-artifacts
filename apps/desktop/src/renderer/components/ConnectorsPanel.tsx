@@ -1,5 +1,6 @@
 import type { ConnectorId } from "@oa/desktop-core";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
+import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
 import type { ConnectorItemState, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { UiIcon } from "./Icons.tsx";
@@ -75,6 +76,13 @@ export function ConnectorsPanel({
   const updateCount = detected.filter(
     (c) => c.status === "update_available",
   ).length;
+  const [openMenuId, setOpenMenuId] = useState<ConnectorItemState["id"] | null>(
+    null,
+  );
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const closeMenu = useCallback(() => setOpenMenuId(null), []);
+
+  useDismissablePopover(openMenuId !== null, menuContainerRef, closeMenu);
 
   return (
     <section
@@ -224,15 +232,78 @@ export function ConnectorsPanel({
                       Repair
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="oa-btn sm icon-only"
-                    aria-label={`More options for ${item.displayName}`}
-                    disabled={!onOpenDocs}
-                    onClick={() => onOpenDocs?.(item.id)}
+                  <div
+                    ref={openMenuId === item.id ? menuContainerRef : undefined}
+                    style={{ position: "relative" }}
                   >
-                    <UiIcon name="dots" size={13} />
-                  </button>
+                    <button
+                      type="button"
+                      className="oa-btn sm icon-only"
+                      aria-label={`More options for ${item.displayName}`}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenuId === item.id}
+                      disabled={
+                        item.id === "gemini" && !onCopyMcpConfig && !onOpenDocs
+                      }
+                      onClick={() =>
+                        setOpenMenuId((prev) =>
+                          prev === item.id ? null : item.id,
+                        )
+                      }
+                    >
+                      <UiIcon name="dots" size={13} />
+                    </button>
+                    {openMenuId === item.id && (
+                      <div
+                        className="oa-popover row-menu-pop"
+                        role="menu"
+                        aria-label={`${item.displayName} options`}
+                      >
+                        <div className="oa-pop-list">
+                          {item.id !== "gemini" && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="oa-pop-item"
+                              onClick={() => {
+                                closeMenu();
+                                onConnect(item.id as ConnectorId);
+                              }}
+                            >
+                              {item.status === "connected"
+                                ? "Repair connection"
+                                : "Reconnect"}
+                            </button>
+                          )}
+                          {onCopyMcpConfig && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="oa-pop-item"
+                              onClick={() => {
+                                closeMenu();
+                                onCopyMcpConfig();
+                              }}
+                            >
+                              Copy MCP config
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="oa-pop-item"
+                            disabled={!onOpenDocs}
+                            onClick={() => {
+                              closeMenu();
+                              onOpenDocs?.(item.id);
+                            }}
+                          >
+                            View setup docs
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 

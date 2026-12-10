@@ -75,6 +75,7 @@ export interface DesktopShellProps {
   onCloseTab?: (tabId: string) => void;
   onSelectQuickOpen?: (id: string) => void;
   onRestartToUpdate?: () => void;
+  onCancelQuitGuard?: () => void;
   onQuitAnyway?: () => void;
   onWaitAndSave?: () => void;
   onTrayAction?: (itemId: string) => void;
@@ -134,6 +135,7 @@ export function DesktopShell({
   onCloseTab,
   onSelectQuickOpen,
   onRestartToUpdate,
+  onCancelQuitGuard,
   onQuitAnyway,
   onWaitAndSave,
   onTrayAction,
@@ -164,6 +166,12 @@ export function DesktopShell({
   useEffect(() => {
     setLocalSignInMode(signInMode);
   }, [signInMode]);
+
+  useEffect(() => {
+    setShowQuitGuard(
+      Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
+    );
+  }, [quitGuardDirtyTabs]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -216,6 +224,9 @@ export function DesktopShell({
             onCancelSignIn?.();
           }}
           onSubmitCustomOrigin={(origin) => onSubmitCustomOrigin?.(origin)}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
         />
       </main>
     );
@@ -250,6 +261,9 @@ export function DesktopShell({
             void navigator.clipboard?.writeText(url);
           }}
           onRedetect={() => onRedetectConnectors?.()}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
         />
       </main>
     );
@@ -283,6 +297,7 @@ export function DesktopShell({
       <Titlebar
         os={os}
         snapshot={tabSnapshot}
+        suppressActiveTab={screen !== "workspace"}
         offline={offline}
         liveAgentCount={liveAgentCount}
         updateState={updateState}
@@ -373,9 +388,9 @@ export function DesktopShell({
           ) : (
             <section className="oa-panel-body" aria-label="Synced Folders">
               <div className="oa-empty-drop">
-                <div style={{ fontSize: 16, fontWeight: 700 }}>
+                <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
                   No synced folder linked yet
-                </div>
+                </h1>
                 <div
                   style={{
                     fontSize: 13,
@@ -399,18 +414,21 @@ export function DesktopShell({
           ))}
 
         {screen === "workspace" && (
-          <div
-            data-oa-webview-slot="true"
-            style={{
-              flex: 1,
-              width: "100%",
-              minHeight: 540,
-              margin: 0,
-              borderRadius: 0,
-              border: 0,
-              background: "var(--oa-surface)",
-            }}
-          />
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <div
+              data-oa-webview-slot="true"
+              style={{
+                flex: 1,
+                width: "100%",
+                minHeight: 540,
+                margin: 0,
+                borderRadius: 0,
+                border: 0,
+                background: "var(--oa-surface)",
+              }}
+            />
+          </>
         )}
       </main>
 
@@ -432,7 +450,10 @@ export function DesktopShell({
       {showQuitGuard && quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0 && (
         <QuitGuardDialog
           dirtyTabs={quitGuardDirtyTabs}
-          onCancel={() => setShowQuitGuard(false)}
+          onCancel={() => {
+            setShowQuitGuard(false);
+            onCancelQuitGuard?.();
+          }}
           onQuitAnyway={() => onQuitAnyway?.()}
           onWaitAndSave={() => onWaitAndSave?.()}
         />

@@ -89,6 +89,18 @@ summary:focus-visible {
   outline-offset: 2px;
 }
 
+.oa-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Native App Window Container */
 .oa-win {
   width: 100%;
@@ -447,7 +459,7 @@ summary:focus-visible {
 .oa-btn.danger {
   background: var(--oa-danger);
   border-color: var(--oa-danger);
-  color: #ffffff;
+  color: var(--oa-accent-text);
   font-weight: 600;
 }
 
@@ -815,6 +827,7 @@ summary:focus-visible {
   gap: 12px;
 }
 
+.oa-native-dialog h2,
 .oa-native-dialog h3 {
   margin: 0;
   font-size: 16px;
@@ -868,6 +881,18 @@ summary:focus-visible {
 .oa-popover.tray-pop {
   position: relative;
   width: 298px;
+}
+
+.oa-popover.row-menu-pop {
+  top: calc(100% + 4px);
+  right: 0;
+  width: 196px;
+  z-index: 35;
+}
+
+.oa-pop-item:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 .oa-pop-list {

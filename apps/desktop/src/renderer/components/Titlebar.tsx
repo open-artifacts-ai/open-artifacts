@@ -8,6 +8,7 @@ import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
 export interface TitlebarProps {
   os: DesktopOs;
   snapshot: TabBarSnapshot;
+  suppressActiveTab?: boolean;
   offline: boolean;
   liveAgentCount?: number;
   updateState?: UpdateBannerState;
@@ -29,6 +30,7 @@ export interface TitlebarProps {
 export function Titlebar({
   os,
   snapshot,
+  suppressActiveTab = false,
   offline,
   liveAgentCount = 0,
   updateState = { status: "idle" },
@@ -48,7 +50,8 @@ export function Titlebar({
 
   const totalArtifactTabs =
     snapshot.visibleTabs.length + snapshot.overflowTabs.length;
-  const homeActive = snapshot.activeTabId === snapshot.homeTab.id;
+  const homeActive =
+    !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
   useDismissablePopover(
     overflowOpen && totalArtifactTabs > 0,
@@ -81,7 +84,8 @@ export function Titlebar({
           {snapshot.visibleTabs.length > 0 && <span className="oa-tab-sep" />}
 
           {snapshot.visibleTabs.map((tab) => {
-            const isActive = tab.id === snapshot.activeTabId;
+            const isActive =
+              !suppressActiveTab && tab.id === snapshot.activeTabId;
             return (
               <div
                 key={tab.id}

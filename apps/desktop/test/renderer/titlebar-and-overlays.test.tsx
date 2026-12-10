@@ -238,7 +238,10 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
       );
 
       expect(
-        screen.getByText("Finish saving edits before quitting?"),
+        screen.getByRole("heading", {
+          level: 2,
+          name: "Finish saving edits before quitting?",
+        }),
       ).toBeInTheDocument();
       expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
       expect(screen.queryByText(/2s ago/)).not.toBeInTheDocument();

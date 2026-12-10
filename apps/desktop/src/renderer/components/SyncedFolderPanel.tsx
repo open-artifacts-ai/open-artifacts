@@ -240,7 +240,7 @@ export function SyncedFolderPanel({
             aria-modal="true"
             aria-labelledby="oa-unlink-title"
           >
-            <h3 id="oa-unlink-title">Stop syncing "{folder.name}"?</h3>
+            <h2 id="oa-unlink-title">Stop syncing "{folder.name}"?</h2>
             <p>
               Your local files in <code>{folder.localPath}</code> and your
               artifacts in Open Artifacts will{" "}

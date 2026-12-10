@@ -308,4 +308,157 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       errSpy.mockRestore();
     }
   });
+
+  it("syncs Quit Guard on quitGuardDirtyTabs prop updates, renders workspace h1, suppresses active tab highlight on non-workspace panels, and routes interactive sign-in to Onboarding", async () => {
+    const dirtyTab = {
+      id: "t1",
+      url: "https://open-artifacts.app/a/t1",
+      title: "Draft Memo",
+      zone: "server" as const,
+      pinned: false,
+      dirty: true,
+    };
+    const snapshot = {
+      homeTab: {
+        id: "tab_home",
+        url: "https://open-artifacts.app/",
+        title: "Home",
+        zone: "server" as const,
+        pinned: true,
+        dirty: false,
+      },
+      visibleTabs: [dirtyTab],
+      overflowTabs: [],
+      activeTabId: "t1",
+      dirtyTabIds: ["t1"],
+    };
+
+    const { rerender, unmount } = render(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[]}
+      />,
+    );
+
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "Open Artifacts Workspace",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Updating quitGuardDirtyTabs after mount opens Quit Guard; Cancel closes; a new array re-opens it.
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[dirtyTab]}
+      />,
+    );
+    expect(
+      screen.getByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="workspace"
+        tabSnapshot={snapshot}
+        quitGuardDirtyTabs={[{ ...dirtyTab }]}
+      />,
+    );
+    expect(
+      screen.getByRole("dialog", {
+        name: "Finish saving edits before quitting?",
+      }),
+    ).toBeInTheDocument();
+
+    // Non-workspace panels suppress active artifact tab highlight in Titlebar.
+    rerender(
+      <DesktopShell
+        os="mac"
+        theme="light"
+        screen="connectors"
+        tabSnapshot={snapshot}
+        connectors={[]}
+      />,
+    );
+    expect(
+      screen.getByText("Draft Memo").closest("button"),
+    ).not.toHaveAttribute("aria-current", "page");
+    unmount();
+
+    // Interactive sign-in lands on 1-Click Connect Onboarding and transitions to Workspace.
+    let signedIn = false;
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue(snapshot),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      auth: {
+        startSignIn: vi.fn().mockImplementation(async () => {
+          signedIn = true;
+          return { ok: true };
+        }),
+        signOut: vi.fn(),
+        status: vi.fn().mockImplementation(async () => ({
+          signedIn,
+          instanceOrigin: "https://open-artifacts.app",
+        })),
+      },
+      connectors: {
+        detect: vi.fn().mockResolvedValue([]),
+        connect: vi.fn(),
+        updateAll: vi.fn(),
+      },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn(),
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 0 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText("No desktop AI apps found on this computer"),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
+    expect(screen.getByText("Draft Memo")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByText("1-Click Connect Setup")).toBeInTheDocument();
+  });
 });

@@ -17,6 +17,9 @@ export interface OnboardingConnectViewProps {
   onOpenWorkspace: () => void;
   onCopyMcpUrl: (mcpUrl: string) => void;
   onRedetect: () => void;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowClose?: () => void;
 }
 
 /**
@@ -37,6 +40,9 @@ export function OnboardingConnectView({
   onOpenWorkspace,
   onCopyMcpUrl,
   onRedetect,
+  onWindowMinimize,
+  onWindowMaximize,
+  onWindowClose,
 }: OnboardingConnectViewProps) {
   const detected = connectors.filter((c) => c.detected);
   const connectedCount = detected.filter(
@@ -71,14 +77,29 @@ export function OnboardingConnectView({
               Welcome to Open Artifacts
             </span>
           </div>
-          <div className="oa-win-ctl" aria-hidden="true">
-            <button type="button" tabIndex={-1}>
+          <div className="oa-win-ctl">
+            <button
+              type="button"
+              aria-label="Minimize window"
+              disabled={!onWindowMinimize}
+              onClick={onWindowMinimize}
+            >
               &#8722;
             </button>
-            <button type="button" tabIndex={-1}>
+            <button
+              type="button"
+              aria-label="Maximize window"
+              disabled={!onWindowMaximize}
+              onClick={onWindowMaximize}
+            >
               &#9633;
             </button>
-            <button type="button" tabIndex={-1}>
+            <button
+              type="button"
+              aria-label="Close window"
+              disabled={!onWindowClose}
+              onClick={onWindowClose}
+            >
               &#10005;
             </button>
           </div>
@@ -180,14 +201,29 @@ export function OnboardingConnectView({
             Welcome to Open Artifacts
           </span>
         </div>
-        <div className="oa-win-ctl" aria-hidden="true">
-          <button type="button" tabIndex={-1}>
+        <div className="oa-win-ctl">
+          <button
+            type="button"
+            aria-label="Minimize window"
+            disabled={!onWindowMinimize}
+            onClick={onWindowMinimize}
+          >
             &#8722;
           </button>
-          <button type="button" tabIndex={-1}>
+          <button
+            type="button"
+            aria-label="Maximize window"
+            disabled={!onWindowMaximize}
+            onClick={onWindowMaximize}
+          >
             &#9633;
           </button>
-          <button type="button" tabIndex={-1}>
+          <button
+            type="button"
+            aria-label="Close window"
+            disabled={!onWindowClose}
+            onClick={onWindowClose}
+          >
             &#10005;
           </button>
         </div>

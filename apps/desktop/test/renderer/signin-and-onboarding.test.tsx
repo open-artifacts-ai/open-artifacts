@@ -99,6 +99,46 @@ describe("SignInView (Companion DoR v2 #1)", () => {
     expect(onSubmitCustomOrigin).toHaveBeenCalledWith(
       "https://artifacts.leourbina.com",
     );
+
+    // Windows caption controls wire handlers when provided and disable cleanly when omitted.
+    const onMin = vi.fn();
+    const onMax = vi.fn();
+    const onClose = vi.fn();
+    rerender(
+      <SignInView
+        os="win"
+        theme="light"
+        mode="default"
+        defaultHost="open-artifacts.app"
+        onStartCloudSignIn={onStartCloudSignIn}
+        onReopenBrowser={onStartCloudSignIn}
+        onCancelSignIn={onCancelSignIn}
+        onSubmitCustomOrigin={onSubmitCustomOrigin}
+        onWindowMinimize={onMin}
+        onWindowMaximize={onMax}
+        onWindowClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Minimize window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Maximize window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
+    expect(onMin).toHaveBeenCalledTimes(1);
+    expect(onMax).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SignInView
+        os="win"
+        theme="light"
+        mode="default"
+        defaultHost="open-artifacts.app"
+        onStartCloudSignIn={onStartCloudSignIn}
+        onReopenBrowser={onStartCloudSignIn}
+        onCancelSignIn={onCancelSignIn}
+        onSubmitCustomOrigin={onSubmitCustomOrigin}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Close window" })).toBeDisabled();
   });
 });
 
@@ -200,5 +240,26 @@ describe("OnboardingConnectView (Primary DoR v6 Screen 2 + Companion DoR v2 #2b)
     expect(onRedetect).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
     expect(onOpenWorkspace).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Close window" })).toBeDisabled();
+
+    const onCloseWin = vi.fn();
+    rerender(
+      <OnboardingConnectView
+        os="win"
+        theme="dark"
+        workspaceHost="artifacts.leourbina.com"
+        mcpUrl="https://artifacts.leourbina.com/mcp"
+        selectedFolderPath={null}
+        connectors={sampleConnectors}
+        onConnect={onConnect}
+        onPickFolder={onPickFolder}
+        onOpenWorkspace={onOpenWorkspace}
+        onCopyMcpUrl={onCopyMcpUrl}
+        onRedetect={onRedetect}
+        onWindowClose={onCloseWin}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
+    expect(onCloseWin).toHaveBeenCalledTimes(1);
   });
 });
