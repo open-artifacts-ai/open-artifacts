@@ -1732,13 +1732,9 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     // Inherited color & font-family from .col-left preserved!
     expect(movedH1?.style.color).toBe("rgb(255, 107, 74)");
     expect(movedH1?.style.fontFamily).toBe("monospace");
-    // Untouched sibling elements remain inside their original containers (NEVER lifted!)
-    expect(savedDoc.querySelector(".col-left p")?.textContent).toBe(
-      "Nested Copy",
-    );
-    expect(savedDoc.querySelector(".col-right p")?.textContent).toBe(
-      "Right Column",
-    );
+    // Empty wrapper columns pruned cleanly and untouched siblings keep materialized slide-relative positions
+    expect(savedDoc.querySelector(".col-left")).toBeNull();
+    expect(savedDoc.querySelector(".col-right")).toBeNull();
 
     const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
     expect(reparsed?.elements.map((e) => e.text)).toEqual([
@@ -1748,6 +1744,8 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     ]);
     expect(reparsed?.elements[0]?.x).toBe(40);
     expect(reparsed?.elements[0]?.y).toBe(25);
+    expect(reparsed?.elements[1]?.y).toBe(16);
+    expect(reparsed?.elements[2]?.y).toBe(38);
   });
 });
 
@@ -1812,11 +1810,16 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     const firstEllipse = firstSvgTree.children.find((c) => c.tag === "ellipse");
     const firstPolygon = firstSvgTree.children.find((c) => c.tag === "polygon");
 
-    // Valid same-SVG fragment paint/clip refs survive cleanly
-    expect(firstRect?.attrs.fill).toBe("url(#warm)");
-    expect(firstRect?.attrs.stroke).toBe("url(#halo)");
-    expect(firstRect?.attrs.clipPath).toBe("url(#frame)");
-    expect(firstCircle?.attrs.fill).toBe("url(#dots)");
+    // Valid same-SVG fragment paint/clip refs survive cleanly with per-SVG scoped IDs
+    const firstScope = firstSvgTree.idScope;
+    const secondScope = secondSvgTree.idScope;
+    expect(firstScope).toBeTruthy();
+    expect(secondScope).toBeTruthy();
+    expect(firstScope).not.toBe(secondScope);
+    expect(firstRect?.attrs.fill).toBe(`url(#${firstScope}-warm)`);
+    expect(firstRect?.attrs.stroke).toBe(`url(#${firstScope}-halo)`);
+    expect(firstRect?.attrs.clipPath).toBe(`url(#${firstScope}-frame)`);
+    expect(firstCircle?.attrs.fill).toBe(`url(#${firstScope}-dots)`);
 
     // External URLs, data:/javascript:, missing IDs, cross-SVG IDs, non-paint tags, and smuggled defs are strictly stripped
     expect(firstPath?.attrs.fill).toBeUndefined();
@@ -1827,12 +1830,12 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(firstPolygon?.attrs.fill).toBeUndefined();
     expect(firstPolygon?.attrs.stroke).toBeUndefined();
 
-    // Second SVG cannot reference First SVG's `#warm`, while its own `#otherSvgGrad` is allowed
+    // Second SVG cannot reference First SVG's `#warm`, while its own `#otherSvgGrad` is allowed (and scoped)
     const secondRect = secondSvgTree.children.find((c) => c.tag === "rect");
     expect(secondRect?.attrs.fill).toBeUndefined();
-    expect(secondRect?.attrs.stroke).toBe("url(#otherSvgGrad)");
+    expect(secondRect?.attrs.stroke).toBe(`url(#${secondScope}-otherSvgGrad)`);
 
-    // React preview renders `<linearGradient id="warm">` and `fill="url(#warm)"` cleanly
+    // React preview renders scoped `<linearGradient id="${firstScope}-warm">` and matching `fill` cleanly
     const { container } = render(
       <SlidesVisualCanvas
         canvas={parsed}
@@ -1848,12 +1851,15 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     );
     const previews = container.querySelectorAll("[data-canvas-svg-preview]");
     expect(previews).toHaveLength(2);
-    expect(previews[0]?.querySelector("linearGradient#warm")).not.toBeNull();
+    expect(
+      previews[0]?.querySelector(`linearGradient#${firstScope}-warm`),
+    ).not.toBeNull();
     expect(
       previews[0]?.querySelector(":scope > rect")?.getAttribute("fill"),
-    ).toBe("url(#warm)");
+    ).toBe(`url(#${firstScope}-warm)`);
 
     // Moving the SVG preserves authored `fill="url(#warm)"` on round-trip in deck.html
+    // while stripping dangling/cross-SVG/external paint refs from the modified SVG
     const firstSvgEl = parsed.elements[0];
     if (!firstSvgEl) throw new Error("Missing first SVG element");
     const moved = moveCanvasElementInDeck(
@@ -1866,6 +1872,11 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
       20,
     );
     expect(moved?.html).toContain('fill="url(#warm)"');
+    expect(moved?.html).not.toContain('fill="url(#missing)"');
+    expect(moved?.html).not.toContain(
+      'fill="url(https://evil.test/grad#warm)"',
+    );
+    expect(moved?.html).not.toContain('stroke="url(javascript:alert(1))"');
   });
 
   it("v3 Finding 2: preserves untouched 4,008-char paragraph in Reading mode slides.json without 4,000-char truncation (bounded only by 48,000-char manifest budget)", () => {
@@ -2164,14 +2175,16 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(movedH1?.style.left).toBe("35%");
     expect(movedH1?.style.top).toBe("20%");
 
-    // Untouched sibling <p> remains inside .col-left (NOT promoted, NOT absolute-positioned)
-    const untouchedP = movedDoc.querySelector<HTMLElement>(".col-left > p");
+    // Untouched sibling <p> keeps its original vertical position (46%, NOT shifted to 16%!)
+    const untouchedP = movedDoc.querySelector<HTMLElement>(
+      '[data-slide-id="cover"] > p',
+    );
     expect(untouchedP?.textContent).toBe("Untouched Sibling Paragraph");
-    expect(untouchedP?.style.position).toBe("");
+    expect(untouchedP?.style.top).toBe("46%");
 
     // Untouched sibling <a href="#appendix"><img></a> remains 100% intact inside its anchor!
     const anchor = movedDoc.querySelector<HTMLAnchorElement>(
-      '.col-right > a[href="#appendix"]',
+      '[data-slide-id="cover"] > a[href="#appendix"]',
     );
     expect(anchor).not.toBeNull();
     const anchoredImg = anchor?.querySelector<HTMLImageElement>(
@@ -2179,9 +2192,8 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     );
     expect(anchoredImg).not.toBeNull();
     expect(anchoredImg?.parentElement).toBe(anchor);
-    expect(anchoredImg?.style.position).toBe("");
 
-    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2 and prunes now-empty .solo-wrap, still leaving anchor untouched!
+    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2 and prunes now-empty .solo-wrap, still leaving anchor intact!
     const resized = resizeCanvasElementInDeck(
       moved.deck,
       moved.html,
@@ -2199,7 +2211,7 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(resizedDoc.querySelector(".solo-wrap")).toBeNull();
     expect(
       resizedDoc.querySelector(
-        '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
+        'a[href="#appendix"] > img[src="assets/diagram.png"]',
       ),
     ).not.toBeNull();
 
@@ -2220,5 +2232,351 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
         '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
       ),
     ).not.toBeNull();
+  });
+});
+
+describe("Codex round-4 review regressions (#4249 3 surgical findings)", () => {
+  it("v4 Finding 1: removes mask from SVG def allowlist, scopes duplicate #warm IDs per SVG so two SVGs render distinct gradients, and strips dangling/invalid refs when serializing edited SVGs", () => {
+    const dualSvgHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <svg aria-label="Red Warm SVG" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ff0000" />
+                <stop offset="100%" stop-color="#cc0000" />
+              </linearGradient>
+              <mask id="secretMask"><rect x="0" y="0" width="100" height="100" fill="#ffffff" /></mask>
+              <clipPath id="clipBox"><rect x="0" y="0" width="90" height="90" /></clipPath>
+            </defs>
+            <rect class="swatch" x="0" y="0" width="100" height="100" fill="url(#warm)" mask="url(#secretMask)" clip-path="url(#clipBox)" />
+            <circle class="bad-clip-paint" cx="50" cy="50" r="10" fill="url(#clipBox)" stroke="url(#missing)" />
+          </svg>
+          <svg aria-label="Blue Warm SVG" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#0000ff" />
+                <stop offset="100%" stop-color="#0000cc" />
+              </linearGradient>
+            </defs>
+            <rect class="swatch" x="0" y="0" width="100" height="100" fill="url(#warm)" />
+          </svg>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Dual SVG", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, dualSvgHtml, 0);
+    expect(parsed).not.toBeNull();
+    if (!parsed) throw new Error("Expected parsed canvas");
+    expect(parsed.elements).toHaveLength(2);
+
+    const tree1 = parsed.elements[0]?.graphic?.svgTree;
+    const tree2 = parsed.elements[1]?.graphic?.svgTree;
+    expect(tree1?.idScope).toBeTruthy();
+    expect(tree2?.idScope).toBeTruthy();
+    expect(tree1?.idScope).not.toBe(tree2?.idScope);
+
+    // `mask` tag and attribute are strictly excluded; `clipPath` is NOT accepted as a paint server for `fill`
+    const defs1 = tree1?.children.find((c) => c.tag === "defs");
+    expect(defs1?.children.some((c) => c.tag === ("mask" as string))).toBe(
+      false,
+    );
+    const rect1 = tree1?.children.find((c) => c.tag === "rect");
+    const circle1 = tree1?.children.find((c) => c.tag === "circle");
+    expect(rect1?.attrs.mask).toBeUndefined();
+    expect(rect1?.attrs.fill).toBe(`url(#${tree1?.idScope}-warm)`);
+    expect(rect1?.attrs.clipPath).toBe(`url(#${tree1?.idScope}-clipBox)`);
+    expect(circle1?.attrs.fill).toBeUndefined();
+    expect(circle1?.attrs.stroke).toBeUndefined();
+
+    const rect2 = tree2?.children.find((c) => c.tag === "rect");
+    expect(rect2?.attrs.fill).toBe(`url(#${tree2?.idScope}-warm)`);
+    expect(rect1?.attrs.fill).not.toBe(rect2?.attrs.fill);
+
+    // Render BOTH SVGs in SlidesVisualCanvas -> zero duplicate DOM IDs, each references its own red/blue gradient!
+    const { container } = render(
+      <SlidesVisualCanvas
+        canvas={parsed}
+        artifactId={SLIDE_DECK_ID}
+        version={1}
+        selectedElementId={null}
+        onSelectElement={vi.fn()}
+        onMoveElement={vi.fn()}
+        onResizeElement={vi.fn()}
+        onEditElementText={vi.fn()}
+        onDeleteElement={vi.fn()}
+      />,
+    );
+    const previews = container.querySelectorAll("[data-canvas-svg-preview]");
+    expect(previews).toHaveLength(2);
+    const grad1 = previews[0]?.querySelector("linearGradient");
+    const grad2 = previews[1]?.querySelector("linearGradient");
+    expect(grad1?.id).toBe(`${tree1?.idScope}-warm`);
+    expect(grad2?.id).toBe(`${tree2?.idScope}-warm`);
+    expect(grad1?.id).not.toBe(grad2?.id);
+    expect(
+      previews[0]?.querySelector(":scope > rect")?.getAttribute("fill"),
+    ).toBe(`url(#${grad1?.id})`);
+    expect(
+      previews[1]?.querySelector(":scope > rect")?.getAttribute("fill"),
+    ).toBe(`url(#${grad2?.id})`);
+    expect(grad1?.querySelector("stop")?.getAttribute("stop-color")).toBe(
+      "#ff0000",
+    );
+    expect(grad2?.querySelector("stop")?.getAttribute("stop-color")).toBe(
+      "#0000ff",
+    );
+
+    // Moving the first SVG strips dangling/invalid refs (`#missing`, `mask`, `fill=url(#clipBox)`) in deck.html
+    // while preserving its valid authored `fill="url(#warm)"` and `clip-path="url(#clipBox)"`
+    const firstEl = parsed.elements[0];
+    if (!firstEl) throw new Error("Missing first SVG");
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      dualSvgHtml,
+      {},
+      0,
+      firstEl.id,
+      10,
+      15,
+    );
+    expect(moved).not.toBeNull();
+    const savedDoc = new DOMParser().parseFromString(
+      moved?.html ?? "",
+      "text/html",
+    );
+    const savedSvg1 = savedDoc.querySelector(`[data-oa-el-id="${firstEl.id}"]`);
+    expect(
+      savedSvg1?.querySelector(":scope > rect")?.getAttribute("fill"),
+    ).toBe("url(#warm)");
+    expect(
+      savedSvg1?.querySelector(":scope > rect")?.getAttribute("clip-path"),
+    ).toBe("url(#clipBox)");
+    expect(
+      savedSvg1?.querySelector(":scope > rect")?.getAttribute("mask"),
+    ).toBeNull();
+    expect(savedSvg1?.querySelector("circle")?.getAttribute("fill")).toBeNull();
+    expect(
+      savedSvg1?.querySelector("circle")?.getAttribute("stroke"),
+    ).toBeNull();
+  });
+
+  it("v4 Finding 2: deleting paragraph 80 on an 81-paragraph slide NEVER reassigns cover-el-80 to paragraph 81", () => {
+    const paragraphs = Array.from(
+      { length: 81 },
+      (_, idx) => `<p>Paragraph ${idx + 1}</p>`,
+    ).join("");
+    const html81 = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="dense">
+          ${paragraphs}
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "dense", title: "Dense", text: "", alt: [] }],
+    };
+
+    const initial = parseSlideCanvas(manifest, html81, 0);
+    expect(initial?.elements).toHaveLength(80);
+    const el80 = initial?.elements[79];
+    expect(el80?.id).toBe("dense-el-80");
+    expect(el80?.text).toBe("Paragraph 80");
+    if (!el80) throw new Error("Missing 80th paragraph");
+
+    const deleted = deleteCanvasElementInDeck(manifest, html81, {}, 0, el80.id);
+    expect(deleted).not.toBeNull();
+    if (!deleted) throw new Error("Delete failed");
+
+    const afterDelete = parseSlideCanvas(deleted.deck, deleted.html, 0);
+    expect(afterDelete?.elements).toHaveLength(80);
+    const promoted81 = afterDelete?.elements[79];
+    expect(promoted81?.text).toBe("Paragraph 81");
+    expect(promoted81?.id).not.toBe("dense-el-80");
+    expect(afterDelete?.elements.some((e) => e.id === "dense-el-80")).toBe(
+      false,
+    );
+
+    // Even if `data-oa-el-id` were manually absent on Paragraph 81, passing usedIds skips `dense-el-80`
+    const unstamped81Doc = new DOMParser().parseFromString(
+      deleted.html,
+      "text/html",
+    );
+    const p81Dom = Array.from(unstamped81Doc.querySelectorAll("p")).find(
+      (p) => p.textContent === "Paragraph 81",
+    );
+    p81Dom?.removeAttribute("data-oa-el-id");
+    const unstampedHtml = `<!doctype html>${unstamped81Doc.documentElement.outerHTML}`;
+    const reparsedUnstamped = parseSlideCanvas(deleted.deck, unstampedHtml, 0, {
+      usedIds: new Set(["dense-el-80"]),
+    });
+    const reparsed81 = reparsedUnstamped?.elements[79];
+    expect(reparsed81?.text).toBe("Paragraph 81");
+    expect(reparsed81?.id).not.toBe("dense-el-80");
+  });
+
+  it("v4 Finding 3: moving nested heading keeps sibling subtitle at ~46%, keeps sibling <a href='#appendix'><img></a> intact inside <a>, AND moving middle paragraph preserves Reading mode order (First, Second, Third)", () => {
+    // (a) + (b): Moving nested heading keeps sibling subtitle at 46% AND keeps <a href="#appendix"><img></a> inside <a>
+    const layoutHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div class="col-left" style="position:relative;width:50%;height:100%">
+            <h1>Nested Heading</h1>
+            <p>Untouched Subtitle</p>
+          </div>
+          <div class="col-right" style="position:relative;width:50%;height:100%">
+            <a href="#appendix"><img src="assets/diagram.png" alt="Appendix Diagram" /></a>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const layoutManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: ["assets/diagram.png"],
+      slides: [
+        {
+          id: "cover",
+          title: "Nested Heading",
+          text: "Untouched Subtitle",
+          alt: [],
+        },
+      ],
+    };
+
+    const initialLayout = parseSlideCanvas(layoutManifest, layoutHtml, 0);
+    const heading = initialLayout?.elements.find((e) => e.tag === "h1");
+    const subtitle = initialLayout?.elements.find(
+      (e) => e.text === "Untouched Subtitle",
+    );
+    const linkedImg = initialLayout?.elements.find((e) => e.tag === "img");
+    expect(heading?.y).toBe(16);
+    expect(subtitle?.y).toBe(46);
+    if (!heading || !subtitle || !linkedImg)
+      throw new Error("Missing elements");
+
+    const movedHeading = moveCanvasElementInDeck(
+      layoutManifest,
+      layoutHtml,
+      {},
+      0,
+      heading.id,
+      30,
+      12,
+    );
+    expect(movedHeading).not.toBeNull();
+    if (!movedHeading) throw new Error("Move heading failed");
+
+    const afterMove = parseSlideCanvas(movedHeading.deck, movedHeading.html, 0);
+    const subtitleAfter = afterMove?.elements.find((e) => e.id === subtitle.id);
+    // (a) Subtitle stayed at 46% (NEVER shifted up to 16%!)
+    expect(subtitleAfter?.y).toBe(46);
+
+    // (b) Untouched sibling <a href="#appendix"><img></a> stayed intact inside its <a>!
+    const layoutDoc = new DOMParser().parseFromString(
+      movedHeading.html,
+      "text/html",
+    );
+    const anchor = layoutDoc.querySelector<HTMLAnchorElement>(
+      'a[href="#appendix"]',
+    );
+    const imgInAnchor = anchor?.querySelector<HTMLImageElement>(
+      'img[src="assets/diagram.png"]',
+    );
+    expect(anchor).not.toBeNull();
+    expect(imgInAnchor).not.toBeNull();
+    expect(imgInAnchor?.parentElement).toBe(anchor);
+
+    // Even moving the linked <img> itself keeps it intact inside <a href="#appendix">!
+    const movedLinkedImg = moveCanvasElementInDeck(
+      movedHeading.deck,
+      movedHeading.html,
+      {},
+      0,
+      linkedImg.id,
+      58,
+      24,
+    );
+    expect(movedLinkedImg).not.toBeNull();
+    const afterImgMoveDoc = new DOMParser().parseFromString(
+      movedLinkedImg?.html ?? "",
+      "text/html",
+    );
+    const movedAnchor = afterImgMoveDoc.querySelector<HTMLAnchorElement>(
+      'a[href="#appendix"]',
+    );
+    expect(movedAnchor?.style.left).toBe("58%");
+    expect(movedAnchor?.style.top).toBe("24%");
+    expect(
+      movedAnchor?.querySelector('img[src="assets/diagram.png"]'),
+    ).not.toBeNull();
+
+    // (c) Moving middle paragraph preserves Reading mode order (First, Second, Third) after subsequent text edits!
+    const orderHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="order" style="background:#0b0d12;color:#f6f3ec">
+          <div class="col-left" style="position:relative;width:50%;height:100%">
+            <p>First</p>
+            <p>Second</p>
+            <p>Third</p>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const orderManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "order",
+          title: "First",
+          text: "Second\nThird",
+          alt: [],
+        },
+      ],
+    };
+
+    const parsedOrder = parseSlideCanvas(orderManifest, orderHtml, 0);
+    const secondEl = parsedOrder?.elements.find((e) => e.text === "Second");
+    if (!secondEl) throw new Error("Missing Second paragraph");
+
+    const movedSecond = moveCanvasElementInDeck(
+      orderManifest,
+      orderHtml,
+      {},
+      0,
+      secondEl.id,
+      25,
+      42,
+    );
+    expect(movedSecond).not.toBeNull();
+    if (!movedSecond) throw new Error("Move second failed");
+
+    const editedSecond = updateCanvasElementTextInDeck(
+      movedSecond.deck,
+      movedSecond.html,
+      {},
+      0,
+      secondEl.id,
+      "Second Edited",
+    );
+    expect(editedSecond).not.toBeNull();
+    if (!editedSecond) throw new Error("Edit second failed");
+
+    const slide0 = editedSecond.deck.slides[0];
+    expect(slide0?.title).toBe("First");
+    expect(slide0?.text).toBe("Second Edited\nThird");
+    const reparsedOrder = parseSlideCanvas(
+      editedSecond.deck,
+      editedSecond.html,
+      0,
+    );
+    expect(reparsedOrder?.elements.map((e) => e.text)).toEqual([
+      "First",
+      "Second Edited",
+      "Third",
+    ]);
   });
 });

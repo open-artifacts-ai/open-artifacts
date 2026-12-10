@@ -48,7 +48,6 @@ export type AllowedSvgTag =
   | "pattern"
   | "stop"
   | "clipPath"
-  | "mask"
   | "title"
   | "desc"
   | "text"
@@ -60,6 +59,8 @@ export interface SanitizedSvgNode {
   attrs: Record<string, string>;
   text?: string;
   children: SanitizedSvgNode[];
+  /** Present on the root node once local def IDs and `url(#...)` refs have been uniquely scoped. */
+  idScope?: string;
 }
 
 export interface SlideCanvasGraphicMeta {
@@ -288,7 +289,6 @@ const CANONICAL_SVG_TAGS: ReadonlyMap<string, AllowedSvgTag> = new Map([
   ["pattern", "pattern"],
   ["stop", "stop"],
   ["clippath", "clipPath"],
-  ["mask", "mask"],
   ["title", "title"],
   ["desc", "desc"],
   ["text", "text"],
@@ -354,9 +354,6 @@ const ALLOWED_SVG_ATTRS: ReadonlyMap<string, string> = new Map([
   ["clip-path", "clipPath"],
   ["clippathunits", "clipPathUnits"],
   ["clip-rule", "clipRule"],
-  ["mask", "mask"],
-  ["maskunits", "maskUnits"],
-  ["maskcontentunits", "maskContentUnits"],
   ["font-size", "fontSize"],
   ["font-weight", "fontWeight"],
   ["font-family", "fontFamily"],
@@ -742,7 +739,6 @@ const SVG_PAINT_DEF_TAGS = new Set<AllowedSvgTag>([
   "linearGradient",
   "radialGradient",
   "pattern",
-  "clipPath",
 ]);
 
 function extractLocalSvgUrlId(raw: string): string | null {
@@ -777,7 +773,7 @@ function sanitizeSvgAttrValue(
   if (attrLower === "id") {
     return SAFE_SVG_ID_RE.test(val) ? val : undefined;
   }
-  if (attrLower === "clip-path" || attrLower === "mask") {
+  if (attrLower === "clip-path") {
     if (val.toLowerCase() === "none") return "none";
     const refId = extractLocalSvgUrlId(val);
     return refId ? `url(#${refId})` : undefined;
@@ -791,21 +787,52 @@ function sanitizeSvgAttrValue(
   return val;
 }
 
-function pruneUnresolvedSvgFragmentRefs(tree: SanitizedSvgNode): void {
+/** Build a collision-free SVG preview ID scope prefix from the element ID and slide index. */
+export function makeSvgPreviewScopePrefix(
+  elementId: string,
+  elementIndex: number,
+): string {
+  const safeIdx =
+    Number.isFinite(elementIndex) && elementIndex >= 0
+      ? Math.floor(elementIndex)
+      : 0;
+  const safeId = elementId
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return safeId ? `oa-svg-${safeIdx}-${safeId}` : `oa-svg-${safeIdx}`;
+}
+
+function normalizeSvgScopePrefix(raw: string): string {
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+    .replace(/^[^a-zA-Z_]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 48);
+  return cleaned || "oa-svg";
+}
+
+function collectSanitizedSvgDefIds(tree: SanitizedSvgNode): {
+  paintDefIds: Set<string>;
+  clipDefIds: Set<string>;
+} {
   const paintDefIds = new Set<string>();
   const clipDefIds = new Set<string>();
-  const maskDefIds = new Set<string>();
 
-  const collectDefIds = (node: SanitizedSvgNode): void => {
+  const walk = (node: SanitizedSvgNode): void => {
     const id = node.attrs.id;
     if (id && SAFE_SVG_ID_RE.test(id)) {
       if (SVG_PAINT_DEF_TAGS.has(node.tag)) paintDefIds.add(id);
       if (node.tag === "clipPath") clipDefIds.add(id);
-      if (node.tag === "mask") maskDefIds.add(id);
     }
-    for (const child of node.children) collectDefIds(child);
+    for (const child of node.children) walk(child);
   };
-  collectDefIds(tree);
+  walk(tree);
+  return { paintDefIds, clipDefIds };
+}
+
+function pruneUnresolvedSvgFragmentRefs(tree: SanitizedSvgNode): void {
+  const { paintDefIds, clipDefIds } = collectSanitizedSvgDefIds(tree);
 
   const prune = (node: SanitizedSvgNode): void => {
     for (const prop of ["fill", "stroke"] as const) {
@@ -822,15 +849,159 @@ function pruneUnresolvedSvgFragmentRefs(tree: SanitizedSvgNode): void {
         delete node.attrs.clipPath;
       }
     }
-    if (node.attrs.mask) {
-      const refId = extractLocalSvgUrlId(node.attrs.mask);
-      if (refId !== null && !maskDefIds.has(refId)) {
-        delete node.attrs.mask;
-      }
+    if ("mask" in node.attrs) {
+      delete node.attrs.mask;
     }
     for (const child of node.children) prune(child);
   };
   prune(tree);
+}
+
+/**
+ * Scope all local def IDs and matching same-SVG `url(#id)` references in a
+ * sanitized SVG AST so multiple inline SVGs on the same slide defining the same
+ * local ID (e.g. `id="warm"`) never collide in Chromium's document-wide ID table.
+ */
+export function scopeSanitizedSvgTree(
+  tree: SanitizedSvgNode,
+  scopePrefix: string,
+): SanitizedSvgNode {
+  const safePrefix = normalizeSvgScopePrefix(scopePrefix);
+  const { paintDefIds, clipDefIds } = collectSanitizedSvgDefIds(tree);
+
+  const cloneScoped = (
+    node: SanitizedSvgNode,
+    isRoot: boolean,
+  ): SanitizedSvgNode => {
+    const nextAttrs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(node.attrs)) {
+      if (k === "mask") continue;
+      if (k === "id") {
+        if (SAFE_SVG_ID_RE.test(v)) {
+          nextAttrs.id = `${safePrefix}-${v}`;
+        }
+        continue;
+      }
+      if (k === "fill" || k === "stroke") {
+        const refId = extractLocalSvgUrlId(v);
+        if (refId !== null) {
+          if (paintDefIds.has(refId)) {
+            nextAttrs[k] = `url(#${safePrefix}-${refId})`;
+          }
+          continue;
+        }
+      }
+      if (k === "clipPath") {
+        const refId = extractLocalSvgUrlId(v);
+        if (refId !== null) {
+          if (clipDefIds.has(refId)) {
+            nextAttrs.clipPath = `url(#${safePrefix}-${refId})`;
+          }
+          continue;
+        }
+      }
+      nextAttrs[k] = v;
+    }
+    return {
+      tag: node.tag,
+      attrs: nextAttrs,
+      ...(node.text ? { text: node.text } : {}),
+      children: node.children.map((child) => cloneScoped(child, false)),
+      ...(isRoot ? { idScope: safePrefix } : {}),
+    };
+  };
+
+  return cloneScoped(tree, true);
+}
+
+/**
+ * Strip dangling, cross-SVG, disallowed (`mask`), or external `url(...)` paint
+ * and `clip-path` references from an edited inline `<svg>` DOM subtree before
+ * serializing back to `deck.html`, while preserving valid same-SVG refs.
+ */
+function sanitizeSerializedSvgRefs(node: Element): void {
+  const svgs =
+    node.tagName.toLowerCase() === "svg"
+      ? [node]
+      : Array.from(node.querySelectorAll("svg"));
+
+  for (const svg of svgs) {
+    const paintDefIds = new Set<string>();
+    const clipDefIds = new Set<string>();
+
+    const collectAllowedDefs = (el: Element, depth: number): void => {
+      if (depth > MAX_SVG_DEPTH) return;
+      const canonical = CANONICAL_SVG_TAGS.get(el.tagName.toLowerCase());
+      if (!canonical) return;
+      const id = el.getAttribute("id")?.trim();
+      if (id && SAFE_SVG_ID_RE.test(id)) {
+        if (SVG_PAINT_DEF_TAGS.has(canonical)) paintDefIds.add(id);
+        if (canonical === "clipPath") clipDefIds.add(id);
+      }
+      for (const child of Array.from(el.children)) {
+        collectAllowedDefs(child, depth + 1);
+      }
+    };
+    collectAllowedDefs(svg, 0);
+
+    const guardPaintValue = (
+      raw: string,
+      allowedIds: ReadonlySet<string>,
+    ): boolean => {
+      const val = raw.trim();
+      if (!val) return true;
+      if (UNSAFE_SVG_ATTR_VAL_RE.test(val)) return false;
+      if (/url\s*\(/i.test(val)) {
+        const refId = extractLocalSvgUrlId(val);
+        return refId !== null && allowedIds.has(refId);
+      }
+      return true;
+    };
+
+    const allElements = [svg, ...Array.from(svg.querySelectorAll("*"))];
+    for (const el of allElements) {
+      for (const attr of ["fill", "stroke"] as const) {
+        const raw = el.getAttribute(attr);
+        if (raw !== null && !guardPaintValue(raw, paintDefIds)) {
+          el.removeAttribute(attr);
+        }
+      }
+      const clipAttr = el.getAttribute("clip-path");
+      if (
+        clipAttr !== null &&
+        clipAttr.trim().toLowerCase() !== "none" &&
+        !guardPaintValue(clipAttr, clipDefIds)
+      ) {
+        el.removeAttribute("clip-path");
+      }
+      const maskAttr = el.getAttribute("mask");
+      if (maskAttr !== null && maskAttr.trim().toLowerCase() !== "none") {
+        el.removeAttribute("mask");
+      }
+
+      const style = getInlineStyle(el);
+      if (style) {
+        for (const prop of ["fill", "stroke"] as const) {
+          const val = style.getPropertyValue(prop);
+          if (val && !guardPaintValue(val, paintDefIds)) {
+            style.removeProperty(prop);
+          }
+        }
+        const clipStyle = style.getPropertyValue("clip-path");
+        if (
+          clipStyle &&
+          clipStyle.trim().toLowerCase() !== "none" &&
+          !guardPaintValue(clipStyle, clipDefIds)
+        ) {
+          style.removeProperty("clip-path");
+        }
+        const maskStyle = style.getPropertyValue("mask");
+        if (maskStyle && maskStyle.trim().toLowerCase() !== "none") {
+          style.removeProperty("mask");
+        }
+      }
+    }
+  }
 }
 
 function hasDrawableSvgChild(node: SanitizedSvgNode): boolean {
@@ -845,6 +1016,7 @@ function hasDrawableSvgChild(node: SanitizedSvgNode): boolean {
  */
 export function sanitizeInlineSvgElement(
   svgEl: Element,
+  scopePrefix?: string,
 ): SanitizedSvgNode | null {
   if (svgEl.tagName.toLowerCase() !== "svg") return null;
 
@@ -920,7 +1092,7 @@ export function sanitizeInlineSvgElement(
   delete tree.attrs.width;
   delete tree.attrs.height;
 
-  return tree;
+  return scopePrefix ? scopeSanitizedSvgTree(tree, scopePrefix) : tree;
 }
 
 const UUID_LEN = 36;
@@ -1298,7 +1470,10 @@ function inferElementKind(
   return "text";
 }
 
-function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
+function extractGraphicMeta(
+  node: Element,
+  svgScopePrefix?: string,
+): SlideCanvasGraphicMeta {
   const tag = node.tagName.toLowerCase();
   if (tag === "svg") {
     const titleText = node.querySelector("title")?.textContent;
@@ -1306,7 +1481,7 @@ function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
       node.getAttribute("aria-label") ?? titleText,
       "Vector graphic",
     );
-    const svgTree = sanitizeInlineSvgElement(node);
+    const svgTree = sanitizeInlineSvgElement(node, svgScopePrefix);
     return { type: "svg", alt, ...(svgTree ? { svgTree } : {}) };
   }
   const img =
@@ -1331,7 +1506,7 @@ function extractGraphicMeta(node: Element): SlideCanvasGraphicMeta {
       titleText,
     "Vector graphic",
   );
-  const svgTree = svg ? sanitizeInlineSvgElement(svg) : null;
+  const svgTree = svg ? sanitizeInlineSvgElement(svg, svgScopePrefix) : null;
   return { type: "svg", alt, ...(svgTree ? { svgTree } : {}) };
 }
 
@@ -1388,6 +1563,7 @@ function resolveSlideCanvasInternal(
   deck: SlidesManifest,
   html: string,
   slideIndex: number,
+  extraUsedIds?: ReadonlySet<string>,
 ): ResolvedSlideCanvasInternal | null {
   if (slideIndex < 0 || slideIndex >= deck.slides.length) return null;
   const slide = deck.slides[slideIndex];
@@ -1407,7 +1583,24 @@ function resolveSlideCanvasInternal(
   const foreground = mini?.color ?? DEFAULT_CANVAS_FG;
 
   const nodes = collectEditableLeafNodes(root, MAX_ELEMENTS_PER_SLIDE);
-  const usedIds = new Set<string>();
+  const persistedDomIds = new Set<string>();
+  for (const el of Array.from(root.querySelectorAll("[data-oa-el-id]"))) {
+    const pid = el.getAttribute("data-oa-el-id")?.trim();
+    if (pid && SLIDE_ELEMENT_ID_RE.test(pid)) {
+      persistedDomIds.add(pid);
+    }
+  }
+  const positionalUsedIds = new Set<string>(persistedDomIds);
+  if (extraUsedIds) {
+    for (const uid of extraUsedIds) positionalUsedIds.add(uid);
+  }
+  if (persistedDomIds.size > 0) {
+    const deleted = deletedElementIdsBySlide.get(slide.id);
+    if (deleted) {
+      for (const did of deleted) positionalUsedIds.add(did);
+    }
+  }
+  const assignedIds = new Set<string>();
   const kinds = nodes.map((node) =>
     inferElementKind(node, parseInlineDecls(node)),
   );
@@ -1431,13 +1624,14 @@ function resolveSlideCanvasInternal(
 
     const rawId = node.getAttribute("data-oa-el-id")?.trim();
     const hasPersistedId = Boolean(
-      rawId && SLIDE_ELEMENT_ID_RE.test(rawId) && !usedIds.has(rawId),
+      rawId && SLIDE_ELEMENT_ID_RE.test(rawId) && !assignedIds.has(rawId),
     );
     const id =
       hasPersistedId && rawId
         ? rawId
-        : uniqueCanvasElementId(`${slide.id}-el-${i + 1}`, usedIds);
-    usedIds.add(id);
+        : uniqueCanvasElementId(`${slide.id}-el-${i + 1}`, positionalUsedIds);
+    assignedIds.add(id);
+    positionalUsedIds.add(id);
 
     const parsedColor = parseStrictSolidColor(decls.get("color") ?? "");
     const parsedFill = parseStrictSolidColor(
@@ -1472,7 +1666,7 @@ function resolveSlideCanvasInternal(
     let defaultLabel = "Text box";
     let graphicMeta: SlideCanvasGraphicMeta | undefined;
     if (kind === "graphic") {
-      graphicMeta = extractGraphicMeta(node);
+      graphicMeta = extractGraphicMeta(node, makeSvgPreviewScopePrefix(id, i));
       defaultLabel = graphicMeta.alt;
     } else if (kind === "shape") {
       defaultLabel = "Card";
@@ -1494,10 +1688,29 @@ function resolveSlideCanvasInternal(
       defaultLabel,
     );
 
-    const parsedLeft = parseDimensionPct(decls.get("left"), basis.w);
-    const parsedTop = parseDimensionPct(decls.get("top"), basis.h);
-    const parsedW = parseDimensionPct(decls.get("width"), basis.w);
-    const parsedH = parseDimensionPct(decls.get("height"), basis.h);
+    const layoutWrapper = resolveLayoutWrapper(node, root);
+    const ownLeft = parseDimensionPct(decls.get("left"), basis.w);
+    const ownTop = parseDimensionPct(decls.get("top"), basis.h);
+    const ownW = parseDimensionPct(decls.get("width"), basis.w);
+    const ownH = parseDimensionPct(decls.get("height"), basis.h);
+    const ownHasBox =
+      ownLeft !== null && ownTop !== null && ownW !== null && ownH !== null;
+    const wrapperDecls =
+      !ownHasBox && layoutWrapper !== node
+        ? parseInlineDecls(layoutWrapper)
+        : null;
+    const parsedLeft = wrapperDecls
+      ? parseDimensionPct(wrapperDecls.get("left"), basis.w)
+      : ownLeft;
+    const parsedTop = wrapperDecls
+      ? parseDimensionPct(wrapperDecls.get("top"), basis.h)
+      : ownTop;
+    const parsedW = wrapperDecls
+      ? parseDimensionPct(wrapperDecls.get("width"), basis.w)
+      : ownW;
+    const parsedH = wrapperDecls
+      ? parseDimensionPct(wrapperDecls.get("height"), basis.h)
+      : ownH;
 
     let box: { x: number; y: number; w: number; h: number };
     if (
@@ -1606,9 +1819,15 @@ export function parseSlideCanvas(
   deck: SlidesManifest | null | undefined,
   html: string | null | undefined,
   slideIndex: number,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): ParsedSlideCanvas | null {
   if (!deck || !html) return null;
-  const resolved = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const resolved = resolveSlideCanvasInternal(
+    deck,
+    html,
+    slideIndex,
+    opts?.usedIds,
+  );
   return resolved ? resolved.parsed : null;
 }
 
@@ -1699,21 +1918,63 @@ function preserveInheritedInlineStyles(
   }
 }
 
-function hasPrecedingElementInside(node: Element, ancestor: Element): boolean {
-  let cur: Element | null = node;
-  while (cur && cur !== ancestor) {
-    if (cur.previousElementSibling !== null) return true;
-    cur = cur.parentElement;
+function isSingleChildAnchorWrapper(
+  parent: Element | null,
+  child: Element,
+  container: HTMLElement,
+): parent is HTMLAnchorElement {
+  if (!parent || parent === container) return false;
+  if (parent.tagName.toLowerCase() !== "a") return false;
+  if (parent.children.length !== 1 || parent.firstElementChild !== child) {
+    return false;
   }
-  return false;
+  return !hasDirectNonWhitespaceText(parent);
 }
 
 /**
- * Promote ONLY the moved/resized nested canvas element directly onto the slide
- * root (`container`) so `position: absolute; left/top/width/height: %`
- * coordinates are ALWAYS slide-relative (never halved/clipped by a positioned
- * sub-container like a 50% column), while NEVER touching or lifting untouched
- * sibling elements (such as `<a href="#appendix"><img></a>`).
+ * When a canvas element (e.g. `<img>` or `<svg>`) is the sole child of an
+ * `<a href="...">` link wrapper inside the slide root, return that `<a>` so
+ * promoting/positioning keeps the element intact inside its anchor.
+ */
+function resolveLayoutWrapper(node: Element, container: HTMLElement): Element {
+  let cur: Element = node;
+  while (isSingleChildAnchorWrapper(cur.parentElement, cur, container)) {
+    cur = cur.parentElement;
+  }
+  return cur;
+}
+
+function findClosestAnchorInside(
+  node: Element,
+  container: HTMLElement,
+): HTMLAnchorElement | null {
+  let cur: Element | null = node.parentElement;
+  while (cur && cur !== container) {
+    if (cur.tagName.toLowerCase() === "a") {
+      return cur as HTMLAnchorElement;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function applyAnchorChildFillStyle(node: Element): void {
+  const style = getInlineStyle(node);
+  if (!style) return;
+  const own = parseInlineDecls(node);
+  if (!own.has("width")) style.width = "100%";
+  if (!own.has("height")) style.height = "100%";
+  if (!own.has("display")) style.display = "block";
+  if (node.tagName.toLowerCase() === "img" && !own.has("object-fit")) {
+    style.objectFit = "contain";
+  }
+}
+
+/**
+ * Promote a nested canvas element (or its intact `<a>` wrapper) directly onto
+ * the slide root (`container`) immediately before its top-level ancestor so
+ * `position: absolute; left/top/width/height: %` coordinates are ALWAYS
+ * slide-relative while preserving exact document order and inherited styles.
  */
 function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
   const oldParent = node.parentElement;
@@ -1725,13 +1986,8 @@ function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
   while (topAncestor.parentElement && topAncestor.parentElement !== container) {
     topAncestor = topAncestor.parentElement;
   }
-  const insertAfter = hasPrecedingElementInside(node, topAncestor);
   if (topAncestor.parentElement === container) {
-    if (insertAfter) {
-      container.insertBefore(node, topAncestor.nextSibling);
-    } else {
-      container.insertBefore(node, topAncestor);
-    }
+    container.insertBefore(node, topAncestor);
   } else {
     container.appendChild(node);
   }
@@ -1750,6 +2006,42 @@ function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
     } else {
       break;
     }
+  }
+}
+
+/**
+ * Materialize slide-relative boxes for all canvas elements in document order:
+ * - Preserves untouched sibling vertical positions (e.g. Subtitle stays at ~46%
+ *   when the heading above it moves) and Reading mode order (`First, Second, Third`).
+ * - Preserves `<a href="..."><img></a>` wrappers intact (never unwrapping an
+ *   element out of its `<a>` link).
+ */
+function materializeSlideLayout(ctx: ResolvedSlideCanvasInternal): void {
+  applyPositionedCanvasContainer(ctx.container);
+  const promotedMultiAnchors = new Set<Element>();
+  for (const { node, element } of ctx.entries) {
+    stampElementIdentity(node, element);
+    const layoutNode = resolveLayoutWrapper(node, ctx.container);
+    if (layoutNode !== node) {
+      promoteNodeToSlideRoot(layoutNode, ctx.container);
+      applyElementBoxStyle(layoutNode, element);
+      const anchorStyle = getInlineStyle(layoutNode);
+      if (anchorStyle && !parseInlineDecls(layoutNode).has("display")) {
+        anchorStyle.display = "block";
+      }
+      applyAnchorChildFillStyle(node);
+      continue;
+    }
+    const enclosingAnchor = findClosestAnchorInside(node, ctx.container);
+    if (enclosingAnchor) {
+      if (!promotedMultiAnchors.has(enclosingAnchor)) {
+        promotedMultiAnchors.add(enclosingAnchor);
+        promoteNodeToSlideRoot(enclosingAnchor, ctx.container);
+      }
+      continue;
+    }
+    promoteNodeToSlideRoot(node, ctx.container);
+    applyElementBoxStyle(node, element);
   }
 }
 
@@ -1974,22 +2266,29 @@ export function moveCanvasElementInDeck(
   elementId: string,
   x: number,
   y: number,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  applyPositionedCanvasContainer(ctx.container);
-  stampAllElementIdentities(ctx.entries);
-  promoteNodeToSlideRoot(target.node, ctx.container);
+  materializeSlideLayout(ctx);
   const nextBox = clampCanvasBox({
     x,
     y,
     w: target.element.w,
     h: target.element.h,
   });
-  applyElementBoxStyle(target.node, nextBox);
+  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
+  const anchorToPosition =
+    targetLayoutNode !== target.node
+      ? targetLayoutNode
+      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
+  applyElementBoxStyle(anchorToPosition, nextBox);
+  if (target.element.kind === "graphic") {
+    sanitizeSerializedSvgRefs(target.node);
+  }
 
   return {
     deck: { ...deck, slides: [...deck.slides] },
@@ -2009,17 +2308,24 @@ export function resizeCanvasElementInDeck(
   slideIndex: number,
   elementId: string,
   box: { x: number; y: number; w: number; h: number },
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  applyPositionedCanvasContainer(ctx.container);
-  stampAllElementIdentities(ctx.entries);
-  promoteNodeToSlideRoot(target.node, ctx.container);
+  materializeSlideLayout(ctx);
   const nextBox = clampCanvasBox(box);
-  applyElementBoxStyle(target.node, nextBox);
+  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
+  const anchorToPosition =
+    targetLayoutNode !== target.node
+      ? targetLayoutNode
+      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
+  applyElementBoxStyle(anchorToPosition, nextBox);
+  if (target.element.kind === "graphic") {
+    sanitizeSerializedSvgRefs(target.node);
+  }
 
   return {
     deck: { ...deck, slides: [...deck.slides] },
@@ -2039,8 +2345,9 @@ export function updateCanvasElementTextInDeck(
   slideIndex: number,
   elementId: string,
   nextText: string,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target || target.element.kind === "graphic") return null;
@@ -2087,10 +2394,11 @@ export function setCanvasElementColorInDeck(
   slideIndex: number,
   elementId: string,
   color: string,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
   const validColor = normalizeCanvasColor(color);
   if (!validColor) return null;
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
@@ -2103,6 +2411,9 @@ export function setCanvasElementColorInDeck(
     style.color = contrastingInkForFill(validColor);
   } else {
     style.color = validColor;
+  }
+  if (target.element.kind === "graphic") {
+    sanitizeSerializedSvgRefs(target.node);
   }
 
   return {
@@ -2122,8 +2433,9 @@ export function cycleCanvasElementColorInDeck(
   notes: PresenterNotes,
   slideIndex: number,
   elementId: string,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
@@ -2139,6 +2451,7 @@ export function cycleCanvasElementColorInDeck(
     slideIndex,
     elementId,
     next,
+    opts,
   );
 }
 
@@ -2167,7 +2480,7 @@ export function addCanvasTextElementInDeck(
   slideIndex: number,
   opts?: { text?: string; label?: string; usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx || ctx.entries.length >= MAX_ELEMENTS_PER_SLIDE) return null;
 
   applyPositionedCanvasContainer(ctx.container);
@@ -2227,7 +2540,7 @@ export function addCanvasShapeElementInDeck(
     usedIds?: ReadonlySet<string>;
   },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx || ctx.entries.length >= MAX_ELEMENTS_PER_SLIDE) return null;
 
   applyPositionedCanvasContainer(ctx.container);
@@ -2283,8 +2596,9 @@ export function deleteCanvasElementInDeck(
   notes: PresenterNotes,
   slideIndex: number,
   elementId: string,
+  opts?: { usedIds?: ReadonlySet<string> },
 ): SlideCanvasMutationResult | null {
-  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex);
+  const ctx = resolveSlideCanvasInternal(deck, html, slideIndex, opts?.usedIds);
   if (!ctx) return null;
   const targetIdx = ctx.entries.findIndex((e) => e.element.id === elementId);
   if (targetIdx < 0) return null;
@@ -2299,7 +2613,27 @@ export function deleteCanvasElementInDeck(
   const nextSelected = survivor?.element.id ?? null;
 
   recordDeletedCanvasElementId(ctx.parsed.slideId, target.element.id);
-  target.node.remove();
+  const usedIds = collectSlideUsedElementIds(ctx, opts?.usedIds);
+  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
+  targetLayoutNode.remove();
+
+  // If removing this element promotes an unstamped element past the 80-element
+  // cap into the visible canvas window (e.g. paragraph 81 on an 81-paragraph
+  // slide), persist a non-reused ID on it immediately so even a full reload
+  // never reassigns the deleted element's positional ID (e.g. cover-el-80).
+  const afterNodes = collectEditableLeafNodes(ctx.root, MAX_ELEMENTS_PER_SLIDE);
+  for (let i = 0; i < afterNodes.length; i += 1) {
+    const node = afterNodes[i];
+    if (!node) continue;
+    const existingId = node.getAttribute("data-oa-el-id")?.trim();
+    if (existingId && SLIDE_ELEMENT_ID_RE.test(existingId)) continue;
+    const nextId = uniqueCanvasElementId(
+      `${ctx.parsed.slideId}-el-${i + 1}`,
+      usedIds,
+    );
+    usedIds.add(nextId);
+    node.setAttribute("data-oa-el-id", nextId);
+  }
 
   const nextDeck = syncManifestForSlide(deck, slideIndex, ctx.root, ctx.basis, {
     deletedPreviousText:

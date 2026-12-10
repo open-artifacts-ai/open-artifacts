@@ -1172,9 +1172,16 @@ function Viewer({
             slidesEditor.deck,
             slidesEditor.deckHtml,
             safeSlideIdx,
+            { usedIds: slidesEditor.usedElementIds },
           )
         : null,
-    [showVisualCanvas, slidesEditor.deck, slidesEditor.deckHtml, safeSlideIdx],
+    [
+      showVisualCanvas,
+      slidesEditor.deck,
+      slidesEditor.deckHtml,
+      slidesEditor.usedElementIds,
+      safeSlideIdx,
+    ],
   );
   const visualCanvasActive = showVisualCanvas && currentSlideCanvas !== null;
   const selectedCanvasElement = useMemo(

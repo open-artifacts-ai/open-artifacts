@@ -797,13 +797,16 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
     const canvas = page.locator("[data-slides-visual-canvas]");
     await expect(canvas).toBeVisible();
 
-    // 1. Same-SVG url(#warm) survives preview while external url(https://...) is stripped
+    // 1. Same-SVG url(#warm) survives preview with scoped ID while external url(https://...) is stripped
     const svgPreview = canvas.locator("[data-canvas-svg-preview]");
     await expect(svgPreview).toBeVisible();
-    await expect(svgPreview.locator("linearGradient#warm")).toHaveCount(1);
+    const scopedWarmId = await svgPreview
+      .locator("linearGradient")
+      .getAttribute("id");
+    expect(scopedWarmId).toMatch(/^oa-svg-\d+-.*-warm$/);
     await expect(svgPreview.locator("rect")).toHaveAttribute(
       "fill",
-      "url(#warm)",
+      `url(#${scopedWarmId})`,
     );
     expect(await svgPreview.locator("circle").getAttribute("fill")).toBeNull();
 
@@ -894,7 +897,7 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
           .__oaSlidesState?.html ?? "";
       const doc = new DOMParser().parseFromString(html, "text/html");
       const img = doc.querySelector(
-        '.col-right > a[href="#appendix"] > img[src="https://cdn.example.com/appendix.png"]',
+        'a[href="#appendix"] > img[src="https://cdn.example.com/appendix.png"]',
       );
       return Boolean(img);
     });
@@ -919,5 +922,318 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       /^cover-shp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
     expect(secondCardId).not.toBe(firstCardId);
+  });
+
+  test("Codex v4 regressions: dual #warm SVGs render distinct red/blue gradients, deleting #80 on 81-paragraph slide never reuses cover-el-80, and nested moves preserve subtitle Y (~46%), <a><img></a>, and Reading order", async ({
+    page,
+  }) => {
+    const denseParagraphs = Array.from(
+      { length: 81 },
+      (_, i) => `<p>Paragraph ${i + 1}</p>`,
+    ).join("");
+    const v4Html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>V4 Regressions</title></head>
+<body>
+<div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
+  <div class="os-page" data-idx="0"><main data-slide-id="dual-svg" style="background:#0b0d12;color:#f6f3ec">
+    <svg aria-label="Red Gradient Graphic" viewBox="0 0 100 100" style="position:absolute;left:5%;top:15%;width:40%;height:70%">
+      <defs>
+        <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#ff0000" />
+          <stop offset="100%" stop-color="#ff0000" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="100" height="100" fill="url(#warm)" />
+    </svg>
+    <svg aria-label="Blue Gradient Graphic" viewBox="0 0 100 100" style="position:absolute;left:55%;top:15%;width:40%;height:70%">
+      <defs>
+        <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#0000ff" />
+          <stop offset="100%" stop-color="#0000ff" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="100" height="100" fill="url(#warm)" />
+    </svg>
+  </main></div>
+  <div class="os-page" data-idx="1" hidden><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+    ${denseParagraphs}
+  </main></div>
+  <div class="os-page" data-idx="2" hidden><main data-slide-id="layout" style="background:#0b0d12;color:#f6f3ec">
+    <div class="col-left" style="position:relative;width:50%;height:100%">
+      <h1>Nested Heading</h1>
+      <p>Untouched Subtitle</p>
+    </div>
+    <div class="col-right" style="position:relative;width:50%;height:100%">
+      <a href="#appendix"><img src="https://cdn.example.com/appendix.png" alt="Appendix Diagram" /></a>
+    </div>
+  </main></div>
+  <div class="os-page" data-idx="3" hidden><main data-slide-id="order" style="background:#0b0d12;color:#f6f3ec">
+    <div class="col-left" style="position:relative;width:50%;height:100%">
+      <p>First</p>
+      <p>Second</p>
+      <p>Third</p>
+    </div>
+  </main></div>
+</div></div>
+</body>
+</html>`;
+    const v4Manifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        { id: "dual-svg", title: "Dual SVG", text: "", alt: [] },
+        { id: "cover", title: "Dense 81", text: "", alt: [] },
+        {
+          id: "layout",
+          title: "Nested Heading",
+          text: "Untouched Subtitle",
+          alt: [],
+        },
+        { id: "order", title: "First", text: "Second\nThird", alt: [] },
+      ],
+    };
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await wireSlidesMock(page, {
+      manualEdit: true,
+      theme: "dark",
+      html: v4Html,
+      manifest: v4Manifest,
+    });
+    await page.goto(`/a/${DECK_ID}`);
+
+    const canvas = page.locator("[data-slides-visual-canvas]");
+    await expect(canvas).toBeVisible();
+
+    // 1. Two SVGs both defining id="warm" get distinct scoped IDs and rasterize as distinct RED vs BLUE pixels in Chromium!
+    const svgPreviews = canvas.locator("[data-canvas-svg-preview]");
+    await expect(svgPreviews).toHaveCount(2);
+    const svg1 = svgPreviews.nth(0);
+    const svg2 = svgPreviews.nth(1);
+    const gradId1 = await svg1.locator("linearGradient").getAttribute("id");
+    const gradId2 = await svg2.locator("linearGradient").getAttribute("id");
+    expect(gradId1).toMatch(/^oa-svg-0-.*-warm$/);
+    expect(gradId2).toMatch(/^oa-svg-1-.*-warm$/);
+    expect(gradId1).not.toBe(gradId2);
+    await expect(svg1.locator("rect")).toHaveAttribute(
+      "fill",
+      `url(#${gradId1})`,
+    );
+    await expect(svg2.locator("rect")).toHaveAttribute(
+      "fill",
+      `url(#${gradId2})`,
+    );
+
+    const png1 = await svg1.locator("rect").screenshot();
+    const png2 = await svg2.locator("rect").screenshot();
+    const [rgb1, rgb2] = await page.evaluate(
+      async ([b1, b2]) => {
+        const sampleCenter = async (bytes: number[]) => {
+          const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+          const bmp = await createImageBitmap(blob);
+          const c = document.createElement("canvas");
+          c.width = bmp.width;
+          c.height = bmp.height;
+          const ctx = c.getContext("2d");
+          if (!ctx) throw new Error("No 2d context");
+          ctx.drawImage(bmp, 0, 0);
+          const data = ctx.getImageData(
+            Math.floor(bmp.width / 2),
+            Math.floor(bmp.height / 2),
+            1,
+            1,
+          ).data;
+          return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0] as const;
+        };
+        return [await sampleCenter(b1), await sampleCenter(b2)] as const;
+      },
+      [Array.from(png1), Array.from(png2)],
+    );
+    // SVG 1 paints RED (#ff0000), SVG 2 paints BLUE (#0000ff) — ZERO gradient ID collision!
+    expect(rgb1[0]).toBeGreaterThan(200);
+    expect(rgb1[2]).toBeLessThan(50);
+    expect(rgb2[2]).toBeGreaterThan(200);
+    expect(rgb2[0]).toBeLessThan(50);
+
+    // 2. Slide 2 (81 paragraphs): deleting cover-el-80 NEVER reassigns cover-el-80 to Paragraph 81!
+    await page.locator('[data-slide-select="1"]').click();
+    const el80 = canvas.locator('[data-canvas-el="cover-el-80"]');
+    await expect(el80).toBeVisible();
+    await expect(el80).toContainText("Paragraph 80");
+
+    const savesBeforeDelete80 = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    // Select cover-el-80 via click (pointerdown) and delete via bottom bar delete button
+    await el80.dispatchEvent("pointerdown", {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+      bubbles: true,
+    });
+    await page.locator("[data-slides-delete-el]").click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeDelete80);
+
+    await expect(canvas.locator('[data-canvas-el="cover-el-80"]')).toHaveCount(
+      0,
+    );
+    const promoted81 = canvas.locator("[data-canvas-el]").filter({
+      hasText: "Paragraph 81",
+    });
+    await expect(promoted81).toHaveCount(1);
+    const promoted81Id = await promoted81.getAttribute("data-canvas-el");
+    expect(promoted81Id).toBeTruthy();
+    expect(promoted81Id).not.toBe("cover-el-80");
+
+    // 3a + 3b. Slide 3: moving nested heading keeps sibling subtitle at ~46% AND keeps <a href="#appendix"><img></a> intact!
+    await page.locator('[data-slide-select="2"]').click();
+    const nestedHeading = canvas.locator('[data-canvas-el-label="Title box"]');
+    const siblingSubtitle = canvas.locator('[data-canvas-el-label="Subtitle"]');
+    await expect(nestedHeading).toBeVisible();
+    await expect(siblingSubtitle).toBeVisible();
+    const subtitleTopBefore = await siblingSubtitle.evaluate(
+      (el) => (el as HTMLElement).style.top,
+    );
+    expect(subtitleTopBefore).toBe("46%");
+
+    const headingBox = await nestedHeading.boundingBox();
+    expect(headingBox).not.toBeNull();
+    if (!headingBox) throw new Error("Missing heading box");
+    const savesBeforeMoveHeading = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(
+      headingBox.x + headingBox.width / 2,
+      headingBox.y + headingBox.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      headingBox.x + headingBox.width / 2 + 70,
+      headingBox.y + headingBox.height / 2 + 24,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeMoveHeading);
+
+    // Subtitle stayed at 46% (NOT shifted to 16%!) AND <a href="#appendix"><img></a> remained intact!
+    const subtitleTopAfter = await siblingSubtitle.evaluate(
+      (el) => (el as HTMLElement).style.top,
+    );
+    expect(subtitleTopAfter).toBe("46%");
+    const layoutChecks = await page.evaluate(() => {
+      const html =
+        (window as unknown as { __oaSlidesState?: { html: string } })
+          .__oaSlidesState?.html ?? "";
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const slide = doc.querySelector('[data-slide-id="layout"]');
+      const imgInAnchor = slide?.querySelector(
+        'a[href="#appendix"] > img[src="https://cdn.example.com/appendix.png"]',
+      );
+      const subtitleP = slide?.querySelector<HTMLElement>("p");
+      return {
+        anchorIntact: Boolean(imgInAnchor),
+        subtitleTop: subtitleP?.style.top ?? "",
+      };
+    });
+    expect(layoutChecks.anchorIntact).toBe(true);
+    expect(layoutChecks.subtitleTop).toBe("46%");
+
+    // 3c. Slide 4: moving middle paragraph preserves Reading mode order (First, Second, Third) after text edit!
+    await page.locator('[data-slide-select="3"]').click();
+    const secondPara = canvas.locator('[data-canvas-el="order-el-2"]');
+    await expect(secondPara).toBeVisible();
+    await expect(secondPara.locator("[data-canvas-el-text]")).toHaveText(
+      "Second",
+    );
+    const secondBox = await secondPara.boundingBox();
+    expect(secondBox).not.toBeNull();
+    if (!secondBox) throw new Error("Missing second paragraph box");
+
+    const savesBeforeMoveSecond = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(
+      secondBox.x + secondBox.width / 2,
+      secondBox.y + secondBox.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      secondBox.x + secondBox.width / 2 + 60,
+      secondBox.y + secondBox.height / 2 + 16,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeMoveSecond);
+
+    const savesBeforeTextEdit = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await secondPara.dblclick();
+    const editable = secondPara.locator("[data-canvas-el-text]");
+    await expect(editable).toHaveAttribute("contenteditable", "true");
+    await editable.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await page.keyboard.type("Second Edited");
+    await editable.blur();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeTextEdit);
+
+    const orderSlide = await page.evaluate(() => {
+      const state = (
+        window as unknown as {
+          __oaSlidesState?: {
+            manifest: { slides: Array<{ title: string; text: string }> };
+          };
+        }
+      ).__oaSlidesState;
+      return state?.manifest.slides[3] ?? null;
+    });
+    expect(orderSlide?.title).toBe("First");
+    expect(orderSlide?.text).toBe("Second Edited\nThird");
   });
 });

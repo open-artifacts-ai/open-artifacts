@@ -4,10 +4,12 @@ import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import {
   clampCanvasBox,
   extractPlainTextWithLineBreaks,
+  makeSvgPreviewScopePrefix,
   type ParsedSlideCanvas,
   type SanitizedSvgNode,
   type SlideCanvasElement,
   sanitizeCanvasText,
+  scopeSanitizedSvgTree,
 } from "./slideCanvasHtml";
 
 type HandleCorner = "tl" | "tr" | "bl" | "br";
@@ -36,16 +38,21 @@ function renderSanitizedSvgNode(
   node: SanitizedSvgNode,
   key: string,
   rootLabel?: string,
+  scopePrefix?: string,
 ): React.ReactElement {
+  const resolvedNode =
+    scopePrefix && !node.idScope
+      ? scopeSanitizedSvgTree(node, scopePrefix)
+      : node;
   const props: Record<string, unknown> = {
-    ...node.attrs,
+    ...resolvedNode.attrs,
     key,
   };
-  if (rootLabel !== undefined && node.tag === "svg") {
+  if (rootLabel !== undefined && resolvedNode.tag === "svg") {
     props.className = "oa-slides-cv-graphic-svg";
     props["data-canvas-svg-preview"] = "";
     props.role = "img";
-    props["aria-label"] = node.attrs["aria-label"] ?? rootLabel;
+    props["aria-label"] = resolvedNode.attrs["aria-label"] ?? rootLabel;
     props.style = {
       width: "100%",
       height: "100%",
@@ -54,14 +61,14 @@ function renderSanitizedSvgNode(
     };
   }
   const children: React.ReactNode[] = [];
-  if (node.text) children.push(node.text);
-  for (let i = 0; i < node.children.length; i += 1) {
-    const child = node.children[i];
+  if (resolvedNode.text) children.push(resolvedNode.text);
+  for (let i = 0; i < resolvedNode.children.length; i += 1) {
+    const child = resolvedNode.children[i];
     if (child) {
       children.push(renderSanitizedSvgNode(child, `${key}-${i}`));
     }
   }
-  return createElement(node.tag, props, ...children);
+  return createElement(resolvedNode.tag, props, ...children);
 }
 
 export interface SlidesVisualCanvasProps {
@@ -402,7 +409,7 @@ export function SlidesVisualCanvas({
           aria-hidden="true"
         />
 
-        {canvas.elements.map((el) => {
+        {canvas.elements.map((el, elIdx) => {
           const activeDraft = dragDraft?.id === el.id ? dragDraft : null;
           const x = activeDraft?.x ?? el.x;
           const y = activeDraft?.y ?? el.y;
@@ -478,6 +485,7 @@ export function SlidesVisualCanvas({
                     el.graphic.svgTree,
                     el.id,
                     el.graphic.alt || el.label,
+                    makeSvgPreviewScopePrefix(el.id, elIdx),
                   )
                 ) : (
                   <div
