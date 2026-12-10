@@ -1,6 +1,7 @@
 // agy S1b: `oa-bus install` wires Antigravity (agy).
 // A fake agy on PATH (deps.which) and a scratch HOME only: no real agy runs.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
   realpathSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +19,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { jsoncValue } from "@oa/bus-adapter-mcp-json";
 import { writeT3CodeToken } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
+import { wiredTo } from "../src/bus-cmd.ts";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
 import { uninstall } from "../src/commands/uninstall.ts";
@@ -27,6 +30,7 @@ import {
   checkAdapters,
   inspectT3AgyConfigs,
   installAdapters,
+  isAntigravityWired,
   t3AgyEntryIo,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
@@ -244,6 +248,29 @@ describe("Antigravity wiring (agy S1b)", () => {
     expect(read(file)).toBe(THEIRS);
     expect((await uninstallAdapters(deps)).removed).toEqual([]);
   });
+
+  it("uninstall for bus home A preserves standalone ~/.gemini/config/mcp_config.json oa_bus pinned to bus home B", async () => {
+    const { h, deps, file } = setup();
+    const busHomeA = join(h, "bus-home-a");
+    const busHomeB = join(h, "bus-home-b");
+    put(file, THEIRS);
+
+    await installAdapters({ ...deps, busHome: busHomeB });
+    const installedByB = read(file);
+    expect(jsoncValue(installedByB, ["mcpServers", "oa_bus"])).toEqual(
+      ours(busHomeB),
+    );
+
+    // Uninstalling bus home A MUST leave bus home B's standalone oa_bus entry untouched
+    const uninstA = await uninstallAdapters({ ...deps, busHome: busHomeA });
+    expect(uninstA.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(installedByB);
+
+    // Uninstalling bus home B removes its own entry cleanly
+    const uninstB = await uninstallAdapters({ ...deps, busHome: busHomeB });
+    expect(uninstB.removed).toContain("antigravity");
+    expect(read(file)).toBe(THEIRS);
+  });
 });
 
 /** A ctx with agy on PATH, approved on HUB. */
@@ -262,7 +289,7 @@ function make(second = false, over: Partial<Ctx> = {}): Fake {
     ...over,
   });
   if (second) ctx.home = join(ctx.userHome, "second-bus");
-  mkdirSync(ctx.home, { recursive: true });
+  mkdirSync(ctx.home, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(ctx.home, "machine.json"),
     JSON.stringify({
@@ -661,6 +688,118 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     );
   });
 
+  it("rejects group-writable restore records and symlinked or world-writable .oa-bus-claims directories", () => {
+    if (process.platform === "win32") return;
+    const { h, deps } = setup({ onPath: false });
+    const bin = realBin(h);
+    const t3Deps: AdapterDeps = { ...deps, busBin: bin };
+    const busHome = join(h, ".oa-bus");
+    mkdirSync(busHome, { recursive: true, mode: 0o700 });
+    const t3Home = join(h, ".t3");
+    const cfg = t3AgyPath(t3Home, "hash-claims-guard");
+    putT3(t3Home, cfg, "{}\n");
+
+    // 1. Group-writable restore record (io.moved) MUST be rejected by readMoved
+    const io = t3AgyEntryIo({ ...t3Deps, busHome, hub: HUB }, cfg);
+    mkdirTrusted(busHome, dirname(io.moved));
+    writeFileSync(
+      io.moved,
+      JSON.stringify({
+        entries: [
+          {
+            name: "open-artifacts",
+            origin: HUB,
+            original: null,
+            createdDigest: "0".repeat(64),
+            native: true,
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(io.moved, 0o660);
+    expect(() => installAgyEntries(io, [{ origin: HUB }])).toThrow(
+      /group- or world-writable/i,
+    );
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+
+    // 2. Group-writable restore record ancestor directory MUST be rejected
+    chmodSync(io.moved, 0o600);
+    chmodSync(dirname(io.moved), 0o770);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(dirname(io.moved), 0o700);
+
+    // 3. Symlinked .oa-bus-claims directory MUST be rejected without writing/removing inside target
+    const outsideClaimsTarget = join(h, "outside-claims-target");
+    mkdirSync(outsideClaimsTarget, { recursive: true, mode: 0o700 });
+    const claimsDir = `${cfg}.oa-bus-claims`;
+    // Remove valid moved file first so native install runs cleanly up to claim.add()
+    putT3(t3Home, cfg, "{}\n");
+    const nativeIo = t3AgyEntryIo({ ...t3Deps, busHome }, cfg);
+    writeFileSync(nativeIo.moved, JSON.stringify({ entries: [] }), {
+      mode: 0o600,
+    });
+    symlinkSync(outsideClaimsTarget, claimsDir);
+    expect(() => installAgyEntries(nativeIo, [{ origin: HUB }])).toThrow(
+      /symlink/i,
+    );
+    expect(lstatSync(claimsDir).isSymbolicLink()).toBe(true);
+    // Re-check restore with a native moved record pointing at symlinked .oa-bus-claims
+    putT3(
+      t3Home,
+      cfg,
+      `${JSON.stringify(
+        { mcpServers: { "open-artifacts": { serverUrl: `${HUB}/mcp` } } },
+        null,
+        2,
+      )}\n`,
+    );
+    const entryMatch = read(cfg).match(/"open-artifacts":\s*(\{[\s\S]*?\})/);
+    expect(entryMatch?.[1]).toBeTruthy();
+    // Write a moved record whose native claim will be checked during restoreAgyEntries
+    const entryHash = createHash("sha256")
+      .update(entryMatch?.[1] ?? "")
+      .digest("hex");
+    writeFileSync(
+      nativeIo.moved,
+      JSON.stringify({
+        entries: [
+          {
+            name: "open-artifacts",
+            origin: HUB,
+            original: null,
+            createdDigest: entryHash,
+            native: true,
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    expect(() => restoreAgyEntries(nativeIo)).toThrow(/symlink/i);
+
+    // 4. World-writable (0777) and group-writable (0775) .oa-bus-claims directory MUST be rejected
+    unlinkSync(claimsDir);
+    mkdirSync(claimsDir, { mode: 0o700 });
+    chmodSync(claimsDir, 0o777);
+    expect(() => restoreAgyEntries(nativeIo)).toThrow(
+      /group- or world-writable/i,
+    );
+    chmodSync(claimsDir, 0o775);
+    expect(() => restoreAgyEntries(nativeIo)).toThrow(
+      /group- or world-writable/i,
+    );
+
+    // Clean installAgyEntries with world-writable .oa-bus-claims also throws
+    putT3(t3Home, cfg, "{}\n");
+    writeFileSync(nativeIo.moved, JSON.stringify({ entries: [] }), {
+      mode: 0o600,
+    });
+    chmodSync(claimsDir, 0o777);
+    expect(() => installAgyEntries(nativeIo, [{ origin: HUB }])).toThrow(
+      /group- or world-writable/i,
+    );
+  });
+
   it("uninstall preserves pre-existing oa_bus and mcp-artifacts entries pointing to another bus home", async () => {
     const { h, deps } = setup({ onPath: false });
     const bin = realBin(h);
@@ -944,5 +1083,170 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     const outBadServerBin = docBadServerBin.all().join("\n");
     expect(outBadServerBin).not.toContain("Antigravity wired");
     expect(outBadServerBin).not.toContain("T3 Code wired");
+
+    // Case (d): Empty command ("") in an enrolled proxy MUST fail the executable check
+    putT3(
+      t3Home,
+      t3Cfg,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            oa_bus: wiredDoc.mcpServers.oa_bus,
+            "open-artifacts": {
+              command: "",
+              args: ["mcp-artifacts", "--instance", HUB],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    expect(
+      inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        busBin: bin,
+        which: ctx.which,
+      }).problems,
+    ).toContainEqual({
+      file: t3Cfg,
+      problem: "missing-executable",
+      name: "open-artifacts",
+      missing: "(empty command)",
+    });
+    const docEmptyCmd = makeWithRealBin({
+      home: ctx.home,
+      userHome: ctx.userHome,
+    });
+    expect(await doctor(docEmptyCmd)).toBe(1);
+    const outEmptyCmd = docEmptyCmd.all().join("\n");
+    expect(outEmptyCmd).not.toContain("Antigravity wired");
+    expect(outEmptyCmd).not.toContain("T3 Code wired");
+    expect(outEmptyCmd).toContain("(empty command)");
+
+    // Case (e): Group/world-writable T3 provider file alongside a healthy sibling MUST NOT produce green
+    if (process.platform !== "win32") {
+      // Restore t3Cfg to healthy wired state first
+      putT3(t3Home, t3Cfg, `${JSON.stringify(wiredDoc, null, 2)}\n`);
+      expect(
+        inspectT3AgyConfigs({
+          home: ctx.userHome,
+          busHome: ctx.home,
+          busBin: bin,
+          which: ctx.which,
+        }).problems,
+      ).toEqual([]);
+
+      const writableCfg = t3AgyPath(t3Home, "hash-group-writable-doc");
+      putT3(t3Home, writableCfg, `${JSON.stringify(wiredDoc, null, 2)}\n`);
+      chmodSync(writableCfg, 0o660);
+
+      expect(discoverT3AgyMcpConfigs(ctx.userHome)).not.toContain(writableCfg);
+      expect(
+        inspectT3AgyConfigs({
+          home: ctx.userHome,
+          busHome: ctx.home,
+          busBin: bin,
+          which: ctx.which,
+        }).problems,
+      ).toContainEqual({
+        file: writableCfg,
+        problem: "untrusted",
+        reason: expect.stringMatching(/group- or world-writable/i),
+      });
+      const docWritable = makeWithRealBin({
+        home: ctx.home,
+        userHome: ctx.userHome,
+      });
+      expect(await doctor(docWritable)).toBe(1);
+      const outWritable = docWritable.all().join("\n");
+      expect(outWritable).not.toContain("Antigravity wired");
+      expect(outWritable).not.toContain("T3 Code wired");
+      expect(outWritable).toContain("is untrusted");
+      expect(outWritable).toContain("group- or world-writable");
+    }
+  });
+
+  it("full uninstall() for a non-default bus home cleans a healthy wired T3 provider even alongside a corrupt sibling", async () => {
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-bin-"));
+    const bin = realBin(tmpBinBase);
+    const ctx = make(true, {
+      which: () => false,
+      service: {
+        kind: "launchd" as const,
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({ unit: "launchd" as const })),
+        cli: () => bin,
+        argv: () => bin,
+      },
+    });
+    const t3Home = join(ctx.userHome, ".t3");
+    const corruptCfg = t3AgyPath(t3Home, "hash-1-corrupt");
+    const healthyCfg = t3AgyPath(t3Home, "hash-2-healthy");
+    const corruptBody = "{ not valid json";
+    putT3(t3Home, corruptCfg, corruptBody);
+    putT3(t3Home, healthyCfg, "");
+
+    // Install with non-default bus home wires the healthy sibling and records a note for the corrupt one
+    expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
+    const healthyDoc = JSON.parse(read(healthyCfg));
+    expect(healthyDoc.mcpServers.oa_bus).toEqual(oursFor(bin, ctx.home));
+    expect(healthyDoc.mcpServers["open-artifacts"]).toEqual({
+      command: bin[0],
+      args: [bin[1], "mcp-artifacts", "--instance", HUB],
+      env: { OA_BUS_HOME: ctx.home },
+    });
+
+    // checkAdapters reports missing because of the corrupt sibling (so doctor flags it),
+    // yet isAntigravityWired() and wiredTo(ctx) MUST be true so uninstall() still unwires!
+    expect(
+      checkAdapters({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: bin,
+        which: ctx.which,
+      }).antigravity,
+    ).toBe("missing");
+    expect(
+      isAntigravityWired({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+      }),
+    ).toBe(true);
+    expect(wiredTo(ctx)).toBe(true);
+
+    // An unrelated non-default bus home MUST still see wiredTo() === false
+    const otherCtx = fakeCtx({
+      home: join(ctx.userHome, "third-bus"),
+      userHome: ctx.userHome,
+      which: () => false,
+    });
+    expect(wiredTo(otherCtx)).toBe(false);
+
+    // Doctor still reports the corrupt sibling as a problem
+    const docCtx = fakeCtx({
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: () => false,
+      service: ctx.service,
+      status: ctx.status,
+    });
+    expect(await doctor(docCtx)).toBe(1);
+    expect(docCtx.all().join("\n")).not.toContain("Antigravity wired");
+
+    // Full uninstall() MUST run unwire() and clean the healthy provider while leaving the corrupt one intact
+    const uninstCtx = fakeCtx({
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: () => false,
+      service: ctx.service,
+      status: ctx.status,
+    });
+    expect(await uninstall({ purge: false }, uninstCtx)).toBe(0);
+    expect(JSON.parse(read(healthyCfg))).toEqual({});
+    expect(read(corruptCfg)).toBe(corruptBody);
   });
 });

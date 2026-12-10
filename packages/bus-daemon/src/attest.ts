@@ -351,7 +351,7 @@ export function parseDarwinPsEnv(
 
 /**
  * Parses a raw macOS `KERN_PROCARGS2` buffer (`sysctl([CTL_KERN=1,
- * KERN_PROCARGS2=49, pid])`) into exact NUL-delimited environment entries.
+ * KERN_PROCARGS2=49, pid])`) and extracts ONLY `T3CODE_THREAD_ID`.
  *
  * Exact XNU layout:
  *   - 4-byte signed native-endian `argc` (`0 <= argc <= 65536`)
@@ -361,13 +361,20 @@ export function parseDarwinPsEnv(
  *   - exactly `argc` NUL-terminated `argv` strings starting at `alignedStart`
  *     (each may be empty; never skip NUL bytes past `alignedStart`)
  *   - immediately after `argv[argc - 1]`'s NUL terminator, NUL-terminated
- *     `KEY=VALUE` `envp` strings terminated by the first empty NUL entry
- *     (which separates `envp` from XNU trailing `apple[]` strings)
+ *     `KEY=VALUE` `envp` strings. Because XNU `KERN_PROCARGS2` has no `envc`
+ *     count, when `argv+envp` ends on an exact pointer-size boundary, XNU
+ *     trailing `apple[]` startup strings (`ptr_munge=`, `pfz=`, `th_port=`,
+ *     `security_config=`, etc.) can follow immediately with zero NUL gap.
  *
- * Fails closed (`null`) if the buffer is too short, `argc` is invalid, padding
- * bytes in `[execEnd, alignedStart)` are non-zero, `exec_path`/`argv`/`envp` is
- * truncated without a NUL terminator, any `envp` entry before the terminating
- * NUL lacks `=` or has an empty key, or duplicate `T3CODE_THREAD_ID` keys appear.
+ * Restricting extraction to `T3CODE_THREAD_ID` (matching `parseDarwinPsEnv`)
+ * guarantees Apple startup keys never leak into the returned map even on an
+ * exact 8-byte aligned boundary with zero NUL gap. Returns `{}` if absent,
+ * `{ T3CODE_THREAD_ID: value }` if exactly one valid `T3CODE_THREAD_ID`
+ * appears before the first NUL separator, or `null` if the buffer is too
+ * short, `argc` is invalid, padding bytes in `[execEnd, alignedStart)` are
+ * non-zero, `exec_path`/`argv`/`envp` is truncated without a NUL terminator,
+ * any entry before the terminating NUL lacks `=` or has an empty key, or
+ * duplicate `T3CODE_THREAD_ID` keys appear.
  */
 export function parseDarwinProcargs2(
   buf: Buffer,
@@ -401,9 +408,10 @@ export function parseDarwinProcargs2(
     offset = end + 1;
   }
 
-  // 4. Immediately after argv[argc - 1]'s NUL terminator, walk envp entries.
-  // Stop immediately on the first 0x00 byte at the start of an entry (exact
-  // end of envp before XNU trailing apple[] strings).
+  // 4. Immediately after argv[argc - 1]'s NUL terminator, walk envp entries
+  // until the first 0x00 separator (or end of buffer), extracting ONLY
+  // T3CODE_THREAD_ID so trailing XNU apple[] keys (e.g. pfz=, ptr_munge=) on
+  // an exact 8-byte aligned boundary with zero NUL gap never leak into env.
   const env: Record<string, string> = {};
   let seenT3ThreadId = false;
   while (offset < buf.length) {
@@ -415,20 +423,18 @@ export function parseDarwinProcargs2(
     const eq = entry.indexOf("=");
     if (eq <= 0) return null;
     const key = entry.slice(0, eq);
-    const value = entry.slice(eq + 1);
     if (key === "T3CODE_THREAD_ID") {
       if (seenT3ThreadId) return null;
       seenT3ThreadId = true;
+      env.T3CODE_THREAD_ID = entry.slice(eq + 1);
     }
-    if (key === "__proto__") continue;
-    env[key] = value;
   }
   return env;
 }
 
 /**
- * Reads an own-UID process's exact NUL-delimited environment on macOS via
- * `sysctl([CTL_KERN=1, KERN_PROCARGS2=49, pid])` using stock macOS
+ * Reads an own-UID process's exact NUL-delimited `T3CODE_THREAD_ID` env entry
+ * on macOS via `sysctl([CTL_KERN=1, KERN_PROCARGS2=49, pid])` using stock macOS
  * `/usr/bin/osascript -l JavaScript`. Passes the 12-byte native-endian Int32
  * MIB base64-encoded as `argv[0]` (never interpolating `pid` into the script).
  * Returns `null` on any failure so callers fail closed.

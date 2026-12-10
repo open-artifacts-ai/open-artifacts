@@ -849,11 +849,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       trailingNuls: 4,
     });
     expect(parseDarwinProcargs2(realMacBuf, "LE")).toEqual({
-      HOME: "/Users/leo",
-      T3_ACP_MCP_AUTHORIZATION: "Bearer tok_secret_12345",
-      T3_APP_PATH: "/Applications/T3 Code (Beta).app/Contents/Resources/app",
       T3CODE_THREAD_ID: "thr-mac-real-2688",
-      SHELL: "/bin/zsh",
     });
 
     // Exact alignment boundary checks: exec_path lengths 7 (0 pad), 8 (7 pad), and 62 (1 pad)
@@ -911,18 +907,53 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
         "security_config=1",
       ],
     });
-    expect(parseDarwinProcargs2(appleSmuggleNoReal, "LE")).toEqual({
-      HOME: "/Users/leo",
-      SHELL: "/bin/zsh",
-    });
+    expect(parseDarwinProcargs2(appleSmuggleNoReal, "LE")).toEqual({});
     const appleSmuggleWithReal = buildProcargs2({
       argv: ["/bin/node", "mcp"],
       envp: ["HOME=/Users/leo", "T3CODE_THREAD_ID=thr-real"],
       apple: ["executable_path=/bin/node", "T3CODE_THREAD_ID=fake"],
     });
     expect(parseDarwinProcargs2(appleSmuggleWithReal, "LE")).toEqual({
-      HOME: "/Users/leo",
       T3CODE_THREAD_ID: "thr-real",
+    });
+
+    // Exact 8-byte aligned argv+envp boundary with ZERO extra NUL gap before apple[] strings:
+    // XNU KERN_PROCARGS2 has no envc count, so apple[] keys like pfz=0x1 / ptr_munge=0x1
+    // follow immediately with zero NUL gap. They MUST NEVER leak into the returned env map.
+    // Layout check: execPath="/bin/sh" (len 7 + NUL = 8 -> alignedStart=12),
+    // argv=["ab"] (len 2 + NUL = 3), envp=["XX=1"] (len 4 + NUL = 5) => argv+envp = 8 bytes (exact 8-byte boundary!).
+    const alignedNoGapNoThread = Buffer.concat([
+      buildProcargs2({
+        execPath: "/bin/sh",
+        argv: ["ab"],
+        envp: ["XX=1"],
+      }),
+      Buffer.from("pfz=0x1\0ptr_munge=0xdeadbeef\0", "utf8"),
+    ]);
+    // Verify exact 8-byte alignment right before "pfz=0x1\0" (offset 4 + 8 + 3 + 5 = 20; 20 - 4 = 16, divisible by 8).
+    const pfzIdx1 = alignedNoGapNoThread.indexOf("pfz=0x1");
+    expect((pfzIdx1 - 4) % 8).toBe(0);
+    expect(alignedNoGapNoThread[pfzIdx1 - 1]).toBe(0);
+    expect(alignedNoGapNoThread[pfzIdx1 - 2]).not.toBe(0);
+    expect(parseDarwinProcargs2(alignedNoGapNoThread, "LE")).toEqual({});
+
+    // Exact 8-byte aligned fixture with T3CODE_THREAD_ID followed immediately by pfz=0x1\0 (zero NUL gap):
+    // argv=["a"] (2 bytes), envp=["T3CODE_THREAD_ID=thr-1"] (22 + NUL = 23 -> 2 + 23 = 25; use "T3CODE_THREAD_ID=thr-12" = 24 -> 2 + 24 = 26 -> use argv=["abc"] (4) + 20 = 24!)
+    // "T3CODE_THREAD_ID=t1\0" is 20 bytes; argv=["abc"] is 4 bytes -> 4 + 20 = 24 (exact 8-byte boundary!).
+    const alignedNoGapWithThread = Buffer.concat([
+      buildProcargs2({
+        execPath: "/bin/sh",
+        argv: ["abc"],
+        envp: ["T3CODE_THREAD_ID=t1"],
+      }),
+      Buffer.from("pfz=0x1\0main_stack=0x7ff\0", "utf8"),
+    ]);
+    const pfzIdx2 = alignedNoGapWithThread.indexOf("pfz=0x1");
+    expect((pfzIdx2 - 4) % 8).toBe(0);
+    expect(alignedNoGapWithThread[pfzIdx2 - 1]).toBe(0);
+    expect(alignedNoGapWithThread[pfzIdx2 - 2]).not.toBe(0);
+    expect(parseDarwinProcargs2(alignedNoGapWithThread, "LE")).toEqual({
+      T3CODE_THREAD_ID: "t1",
     });
 
     // Non-zero padding byte in [execEnd, alignedStart) -> fail closed (null)
@@ -958,11 +989,10 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
 
     // Values containing "=" preserve everything after the first "="
     const eqBuf = buildProcargs2({
-      envp: ["OPTS=a=1 b=2", "T3CODE_THREAD_ID=thr-eq-1"],
+      envp: ["OPTS=a=1 b=2", "T3CODE_THREAD_ID=thr=eq=1"],
     });
     expect(parseDarwinProcargs2(eqBuf, "LE")).toEqual({
-      OPTS: "a=1 b=2",
-      T3CODE_THREAD_ID: "thr-eq-1",
+      T3CODE_THREAD_ID: "thr=eq=1",
     });
 
     // Anti-smuggling: T3CODE_THREAD_ID=victim inside another var's value is NOT a T3CODE_THREAD_ID key
@@ -975,11 +1005,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       ],
     });
     const smuggledEnv = parseDarwinProcargs2(smuggledBuf, "LE");
-    expect(smuggledEnv).toEqual({
-      FOO: "bar T3CODE_THREAD_ID=thr-victim",
-      OTHER_T3CODE_THREAD_ID: "thr-victim",
-      SHELL: "/bin/zsh",
-    });
+    expect(smuggledEnv).toEqual({});
     expect(smuggledEnv?.T3CODE_THREAD_ID).toBeUndefined();
 
     // Anti-smuggling: duplicate T3CODE_THREAD_ID entries -> fail closed (null)

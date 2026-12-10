@@ -2,16 +2,18 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
+  fchmodSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   rmdirSync,
-  rmSync,
-  writeFileSync,
+  type Stats,
+  unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { mcpUrl } from "@oa/bus-adapter-claude-code";
 import {
@@ -24,6 +26,11 @@ import {
   setAgyEntryText,
 } from "@oa/bus-adapter-mcp-json";
 import { setAgyPageGrants } from "./agy-rule.ts";
+import {
+  assertTrustedDir,
+  assertTrustedFile,
+  verifyTrustedDirChain,
+} from "./antigravity.ts";
 import { isProxy, proxyCommand } from "./machine-proxy.ts";
 
 /** Antigravity supplies the conversation identity in MCP metadata. The
@@ -46,6 +53,10 @@ export type AgyEntryIo = {
   settings?: string;
   /** Where installer-owned entries (and any legacy swapped originals) are recorded (0600). */
   moved: string;
+  /** Optional trusted root directory for `file` and its sibling `.oa-bus-claims` directory. */
+  fileRoot?: string;
+  /** Optional trusted root directory for `moved` restore records. */
+  movedRoot?: string;
   /** Optional custom reader (e.g. strict trust-chain + O_NOFOLLOW for T3 provider configs). */
   read?: () => string;
   write: (text: string) => void;
@@ -70,7 +81,66 @@ type Moved = {
 const isRecord = (v: unknown): v is Doc =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-function readFdRegular(path: string, noFollow: boolean): string | undefined {
+function currentUid(): number | undefined {
+  if (process.platform === "win32") return undefined;
+  return process.getuid?.();
+}
+
+/**
+ * Verifies every directory segment from `rootDir` down to `targetDir` when
+ * `rootDir` is given (or `targetDir` itself otherwise). Returns `false` if any
+ * segment does not yet exist (`ENOENT`); throws if any existing segment is a
+ * symlink, non-directory, foreign-owned, or group/world-writable.
+ */
+function verifyOptionalTrustedDirChain(
+  targetDir: string,
+  rootDir: string | undefined,
+  expectedUid: number | undefined,
+): boolean {
+  const target = resolve(targetDir);
+  if (rootDir === undefined) {
+    try {
+      assertTrustedDir(target, expectedUid);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw e;
+    }
+  }
+  const root = resolve(rootDir);
+  const rel = relative(root, target);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(
+      `${target} is outside trusted root ${root}; left it untouched`,
+    );
+  }
+  let cur = root;
+  try {
+    assertTrustedDir(cur, expectedUid);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw e;
+  }
+  if (rel !== "") {
+    for (const segment of rel.split(sep)) {
+      if (!segment || segment === ".") continue;
+      cur = join(cur, segment);
+      try {
+        assertTrustedDir(cur, expectedUid);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw e;
+      }
+    }
+  }
+  return true;
+}
+
+function readFdRegular(
+  path: string,
+  noFollow: boolean,
+  strictPerms = false,
+): string | undefined {
   let fd: number;
   try {
     fd = openSync(
@@ -85,17 +155,18 @@ function readFdRegular(path: string, noFollow: boolean): string | undefined {
   }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) {
-      throw new Error(`${path} is not a regular file; left it untouched`);
-    }
-    if (
-      process.platform !== "win32" &&
-      typeof process.getuid === "function" &&
-      st.uid !== process.getuid()
-    ) {
-      throw new Error(
-        `${path} is not owned by the current user; left it untouched`,
-      );
+    if (strictPerms) {
+      assertTrustedFile(path, st, currentUid());
+    } else {
+      if (!st.isFile()) {
+        throw new Error(`${path} is not a regular file; left it untouched`);
+      }
+      const uid = currentUid();
+      if (uid !== undefined && st.uid !== uid) {
+        throw new Error(
+          `${path} is not owned by the current user; left it untouched`,
+        );
+      }
     }
     return readFileSync(fd, "utf8");
   } finally {
@@ -103,8 +174,12 @@ function readFdRegular(path: string, noFollow: boolean): string | undefined {
   }
 }
 
-function readMoved(path: string): Moved[] {
-  const raw = readFdRegular(path, true);
+function readMoved(io: Pick<AgyEntryIo, "moved" | "movedRoot">): Moved[] {
+  const uid = currentUid();
+  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
+    return [];
+  }
+  const raw = readFdRegular(io.moved, true, true);
   if (raw === undefined) return [];
   try {
     const v: unknown = JSON.parse(raw);
@@ -123,6 +198,53 @@ function readMoved(path: string): Moved[] {
   }
 }
 
+function unlinkMovedSafe(io: Pick<AgyEntryIo, "moved" | "movedRoot">): void {
+  const uid = currentUid();
+  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
+    return;
+  }
+  let st: Stats;
+  try {
+    st = lstatSync(io.moved);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw e;
+  }
+  assertTrustedFile(io.moved, st, uid);
+  try {
+    unlinkSync(io.moved);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
+function verifyClaimFile(
+  claimPath: string,
+  expectedUid: number | undefined,
+  allowMissing = false,
+): boolean {
+  let fd: number;
+  try {
+    fd = openSync(
+      claimPath,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
+  } catch (e) {
+    if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw e;
+  }
+  try {
+    assertTrustedFile(claimPath, fstatSync(fd), expectedUid);
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const digest = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 
@@ -135,33 +257,130 @@ const entryDigest = (text: string, name: string) => {
 // the raw entry digest scopes claims to the exact installer-created value.
 function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
   const dir = `${io.file}.oa-bus-claims`;
+  const parentDir = dirname(io.file);
   const prefix = `${digest(JSON.stringify([name, fingerprint]))}.`;
   const mine = prefix + digest(io.moved);
   const path = join(dir, mine);
-  const owners = () => {
+  const uid = currentUid();
+
+  const verifyParent = (allowMissing: boolean): boolean => {
+    if (io.fileRoot !== undefined) {
+      if (allowMissing) {
+        return verifyOptionalTrustedDirChain(parentDir, io.fileRoot, uid);
+      }
+      verifyTrustedDirChain(io.fileRoot, parentDir, uid);
+      return true;
+    }
+    let st: Stats;
     try {
-      return readdirSync(dir).filter(
-        (f) =>
-          f.startsWith(prefix) && /^[a-f0-9]{64}$/.test(f.slice(prefix.length)),
-      );
+      st = lstatSync(parentDir);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
+        return false;
+      }
+      throw e;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(
+        `${parentDir} is a symlink or not a directory; left it untouched`,
+      );
+    }
+    if (uid !== undefined && st.uid !== uid) {
+      throw new Error(
+        `${parentDir} is not owned by the current user; left it untouched`,
+      );
+    }
+    return true;
+  };
+
+  const verifyClaimsDir = (allowMissing: boolean): Stats | undefined => {
+    if (!verifyParent(allowMissing)) return undefined;
+    try {
+      return assertTrustedDir(dir, uid);
+    } catch (e) {
+      if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
       throw e;
     }
   };
+
+  const assertSameDir = (expected: Stats) => {
+    const cur = assertTrustedDir(dir, uid);
+    if (cur.dev !== expected.dev || cur.ino !== expected.ino) {
+      throw new Error(`${dir} changed during operation; left it untouched`);
+    }
+  };
+
+  const owners = () => {
+    const dirStat = verifyClaimsDir(true);
+    if (!dirStat) return [];
+    const matched = readdirSync(dir).filter(
+      (f) =>
+        f.startsWith(prefix) && /^[a-f0-9]{64}$/.test(f.slice(prefix.length)),
+    );
+    const verified: string[] = [];
+    for (const f of matched) {
+      if (verifyClaimFile(join(dir, f), uid, true)) {
+        verified.push(f);
+      }
+    }
+    assertSameDir(dirStat);
+    return verified;
+  };
+
   return {
     mine,
     owners,
     add() {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (io.fileRoot === undefined) {
+        if (!verifyParent(true)) {
+          mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+        }
+      }
+      verifyParent(false);
       try {
-        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+        mkdirSync(dir, { mode: 0o700 });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       }
+      const dirStat = verifyClaimsDir(false);
+      if (!dirStat) {
+        throw new Error(`${dir} is missing; left it untouched`);
+      }
+      try {
+        const fd = openSync(
+          path,
+          constants.O_CREAT |
+            constants.O_EXCL |
+            constants.O_WRONLY |
+            (constants.O_NOFOLLOW ?? 0) |
+            (constants.O_NONBLOCK ?? 0),
+          0o600,
+        );
+        try {
+          if (process.platform !== "win32") fchmodSync(fd, 0o600);
+        } finally {
+          closeSync(fd);
+        }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        verifyClaimFile(path, uid);
+      }
+      assertSameDir(dirStat);
     },
     release() {
-      rmSync(path, { force: true });
+      const dirStat = verifyClaimsDir(true);
+      if (!dirStat) return;
+      if (verifyClaimFile(path, uid, true)) {
+        assertSameDir(dirStat);
+        try {
+          unlinkSync(path);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        }
+      }
+      assertSameDir(dirStat);
       try {
         rmdirSync(dir);
       } catch (e) {
@@ -422,7 +641,7 @@ export function installAgyEntries(
   const out: AgyOutcome = { notes: [], changed: [] };
   const before = readConfig(io);
   let text = before;
-  const moved = readMoved(io.moved);
+  const moved = readMoved(io);
   let keep = [...moved];
   const releasedGrants: { name: string; digest?: string }[] = [];
 
@@ -617,7 +836,7 @@ export function installAgyEntries(
 
   if (!isDeepStrictEqual(keep, moved)) {
     if (keep.length > 0) io.writeMoved(movedText(keep));
-    else rmSync(io.moved, { force: true });
+    else unlinkMovedSafe(io);
   }
   // Persist intent and claims before publishing the entry to another home.
   for (const m of keep) {
@@ -656,10 +875,10 @@ export function restoreAgyEntries(io: AgyEntryIo): {
   restored: string[];
   notes: string[];
 } {
-  const moved = readMoved(io.moved);
+  const moved = readMoved(io);
   const res = { restored: [] as string[], notes: [] as string[] };
   if (moved.length === 0) {
-    rmSync(io.moved, { force: true });
+    unlinkMovedSafe(io);
     return res;
   }
   const before = readConfig(io);
@@ -759,7 +978,7 @@ export function restoreAgyEntries(io: AgyEntryIo): {
       nativeClaim(io, m.name, m.createdDigest).release();
   }
   if (stay.length > 0) io.writeMoved(movedText(stay));
-  else rmSync(io.moved, { force: true });
+  else unlinkMovedSafe(io);
   return res;
 }
 
@@ -781,7 +1000,7 @@ export function agyPagesState(
   const text = readConfig(io);
   if (text.trim() === "") return [];
   const doc = parseAgyMcp(text, io.file);
-  const moved = readMoved(io.moved);
+  const moved = readMoved(io);
   const out: AgyPagesLine[] = [];
   for (const t of targets) {
     for (const [name, e] of Object.entries(servers(doc))) {

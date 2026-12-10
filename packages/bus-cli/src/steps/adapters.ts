@@ -564,7 +564,10 @@ function target(path: string): string {
 /** Temp + rename beside the real file (through a symlink), keeping its mode. */
 function writeAtomic(path: string, data: string, mode?: number) {
   const dest = target(path);
-  mkdirSync(dirname(dest), { recursive: true });
+  mkdirSync(dirname(dest), {
+    recursive: true,
+    ...(mode === 0o600 ? { mode: 0o700 } : {}),
+  });
   let m = mode ?? 0o644;
   if (mode === undefined)
     try {
@@ -865,13 +868,17 @@ export const agyEntryIo = (
     file: p.agyMcp,
     settings: agySettingsFile(deps.home),
     moved: p.agyPages,
+    movedRoot: p.busDir,
     write: (text) => {
       target(p.agyMcp);
       // Checked as it is read: a file that no longer parses is never written.
       parseAgyMcp(text, p.agyMcp);
       writeAtomic(p.agyMcp, text);
     },
-    writeMoved: (data) => writeAtomic(p.agyPages, data, 0o600),
+    writeMoved: (data) => {
+      mkdirSync(p.busDir, { recursive: true, mode: 0o700 });
+      writeAtomic(p.agyPages, data, 0o600);
+    },
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
@@ -891,7 +898,9 @@ export const t3AgyEntryIo = (
   return {
     machine: origin ? { origin, busBin: deps.busBin } : undefined,
     file,
+    fileRoot: t3Home,
     moved,
+    movedRoot: p.busDir,
     read: () => readT3Agy(file, t3Home),
     write: (text) => {
       parseT3AgyMcp(text, file);
@@ -907,7 +916,7 @@ export const t3AgyEntryIo = (
           }
         } catch {}
       }
-      writeRegularNoFollow(moved, data);
+      writeRegularNoFollow(moved, data, { rootDir: p.busDir });
     },
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
@@ -1852,27 +1861,38 @@ const uninstall: Record<Harness, Step> = {
         agyWatchCommand(deps.busBin, agyHookHome(deps)),
       );
       const plugin = folder || rule;
+      const hookHome = agyHookHome(deps);
       let saved = false;
       if (present(p.agyMcp)) {
         const before = readAgy(p.agyMcp);
+        const doc = parseAgyMcp(before, p.agyMcp);
         const record = readRecord(p.record);
-        const next = (record[p.agyMcp] ?? []).reduce(
-          removeAgyIfEmpty,
-          removeAgyMcp(before, NAME),
-        );
-        saved = saveAgy(
-          p.agyMcp,
-          before,
-          next,
-          (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
-        );
-        if (record[p.agyMcp] !== undefined) {
+        if (agyEntryIs(doc, undefined, hookHome)) {
+          const next = (record[p.agyMcp] ?? []).reduce(
+            removeAgyIfEmpty,
+            removeAgyMcp(before, NAME),
+          );
+          saved = saveAgy(
+            p.agyMcp,
+            before,
+            next,
+            (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
+          );
+          if (record[p.agyMcp] !== undefined) {
+            const { [p.agyMcp]: _, ...left } = record;
+            writeRecord(p.record, record, left);
+          }
+        } else if (put && record[p.agyMcp] !== undefined) {
+          const next = (record[p.agyMcp] ?? []).reduce(
+            removeAgyIfEmpty,
+            before,
+          );
+          saved = saveAgy(p.agyMcp, before, next, () => true);
           const { [p.agyMcp]: _, ...left } = record;
           writeRecord(p.record, record, left);
         }
       }
       const t3Home = resolveT3CodeHome(deps.env, deps.home);
-      const hookHome = agyHookHome(deps);
       let t3Changed = false;
       const t3Errors: string[] = [];
       for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {
@@ -2346,6 +2366,7 @@ export function checkAdapters(
 
 export type T3AgyConfigProblem =
   | { file: string; problem: "missing-config" }
+  | { file: string; problem: "untrusted"; reason: string }
   | { file: string; problem: "malformed" }
   | { file: string; problem: "disabled" }
   | { file: string; problem: "missing-oa-bus" }
@@ -2362,6 +2383,7 @@ function t3ExecutableExists(
   isPrimaryCommand: boolean,
   which?: (cmd: string) => boolean,
 ): boolean {
+  if (part.trim() === "") return false;
   if (isAbsolute(part)) {
     try {
       const st = statSync(part);
@@ -2382,7 +2404,9 @@ function t3EntryMissingExecutable(
   subcommandIdx: number,
   which?: (cmd: string) => boolean,
 ): string | undefined {
-  if (typeof entry.command !== "string" || !entry.command) return undefined;
+  if (typeof entry.command !== "string" || entry.command.trim() === "") {
+    return "(empty command)";
+  }
   if (!t3ExecutableExists(entry.command, true, which)) return entry.command;
   const args = Array.isArray(entry.args) ? (entry.args as unknown[]) : [];
   for (const part of args.slice(0, subcommandIdx)) {
@@ -2419,6 +2443,14 @@ export function inspectT3AgyConfigs(
   for (const provider of providers) {
     if (provider.status === "missing-config") {
       problems.push({ file: provider.mcpFile, problem: "missing-config" });
+      continue;
+    }
+    if (provider.status === "untrusted") {
+      problems.push({
+        file: provider.mcpFile,
+        problem: "untrusted",
+        reason: provider.reason,
+      });
       continue;
     }
     const file = provider.mcpFile;
@@ -2468,8 +2500,7 @@ export function inspectT3AgyConfigs(
       }
     }
     for (const [name, e] of Object.entries(map)) {
-      if (!isObj(e) || e.disabled === true || typeof e.command !== "string")
-        continue;
+      if (!isObj(e) || e.disabled === true) continue;
       if (!Array.isArray(e.args)) continue;
       const args = e.args as unknown[];
       const proxyIdx = Math.max(
@@ -2511,6 +2542,54 @@ function t3AgyConfigsConfigured(
 ): boolean {
   const { problems } = inspectT3AgyConfigs(deps);
   return problems.length === 0;
+}
+
+/**
+ * Returns `true` when standalone Antigravity or ANY discovered trusted T3 Code
+ * Antigravity provider config is wired to this bus home (even if a sibling
+ * provider config is corrupt, untrusted, or unwired). Used by `wiredTo()` so
+ * `uninstall()` still runs `unwire()` and cleans healthy providers while
+ * `doctor` continues reporting every broken sibling via `inspectT3AgyConfigs`.
+ */
+export function isAntigravityWired(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env">,
+): boolean {
+  const p = paths(deps as AdapterDeps);
+  const hookHome = agyHookHome(deps);
+  const moved = movedHome(deps);
+  const targets = enrolledProxyTargets(p.busDir);
+  const hasHomeProxy = (map: Doc) =>
+    targets.some((t) =>
+      Object.values(map).some(
+        (e) =>
+          isObj(e) &&
+          isProxy(e, t.origin) &&
+          (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === moved,
+      ),
+    );
+
+  if (present(p.agyMcp)) {
+    try {
+      const doc = parseAgyMcp(readFileSync(p.agyMcp, "utf8"), p.agyMcp);
+      if (agyEntryIs(doc, undefined, hookHome)) return true;
+      const map = isObj(doc.mcpServers) ? doc.mcpServers : {};
+      if (hasHomeProxy(map)) return true;
+    } catch {}
+  }
+
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
+  for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {
+    try {
+      const doc = parseT3AgyMcp(
+        readRegularNoFollow(file, { rootDir: t3Home }),
+        file,
+      );
+      if (agyEntryIs(doc, undefined, hookHome)) return true;
+      const map = isObj(doc.mcpServers) ? doc.mcpServers : {};
+      if (hasHomeProxy(map)) return true;
+    } catch {}
+  }
+  return false;
 }
 
 /**

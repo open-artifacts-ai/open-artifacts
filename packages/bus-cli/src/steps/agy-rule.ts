@@ -298,7 +298,7 @@ export function installAgyRule(
     out = setJsoncValue(out, ["permissions", "allow", next++], grant);
     owned.add(grant);
   }
-  mkdirSync(busDir, { recursive: true });
+  mkdirSync(busDir, { recursive: true, mode: 0o700 });
   const rec: Recorded = { file, rule, toolRules: [...owned], made };
   // Until settings are atomically replaced, either watcher's rule may be on disk.
   const pending = previousRules.size

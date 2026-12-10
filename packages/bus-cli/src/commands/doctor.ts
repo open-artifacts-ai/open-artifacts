@@ -466,6 +466,10 @@ export async function doctor(ctx: Ctx): Promise<number> {
           fail([
             `T3 Code Antigravity provider is missing ${tilde(ctx, pr.file)}. Open Antigravity in T3 Code, then run ${ctx.busCmd} install.`,
           ]);
+        else if (pr.problem === "untrusted")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is untrusted (${pr.reason}). Fix its ownership/permissions (chmod 700 on directories, 600 on files) and remove symlinks, then run ${ctx.busCmd} install.`,
+          ]);
         else if (pr.problem === "malformed" && bad?.file !== pr.file)
           fail(c.agyMalformed(tilde(ctx, pr.file)));
         else if (pr.problem === "disabled")

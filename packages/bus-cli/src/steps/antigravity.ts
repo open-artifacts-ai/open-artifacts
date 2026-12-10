@@ -306,12 +306,20 @@ export type TrustOptions = {
   rootDir?: string;
 };
 
-export type T3AgyProvider = {
-  providerDir: string;
-  configDir: string;
-  mcpFile: string;
-  status: "present" | "missing-config";
-};
+export type T3AgyProvider =
+  | {
+      providerDir: string;
+      configDir: string;
+      mcpFile: string;
+      status: "present" | "missing-config";
+    }
+  | {
+      providerDir: string;
+      configDir: string;
+      mcpFile: string;
+      status: "untrusted";
+      reason: string;
+    };
 
 function resolvedUid(uid?: number): number | undefined {
   if (process.platform === "win32") return undefined;
@@ -339,7 +347,7 @@ function isTrustedFileStat(
   return true;
 }
 
-function assertTrustedDir(
+export function assertTrustedDir(
   dirPath: string,
   expectedUid: number | undefined,
 ): Stats {
@@ -364,7 +372,7 @@ function assertTrustedDir(
   return st;
 }
 
-function assertTrustedFile(
+export function assertTrustedFile(
   filePath: string,
   st: Stats,
   expectedUid: number | undefined,
@@ -419,8 +427,44 @@ export function verifyTrustedDirChain(
   return lastStat;
 }
 
+function describeUntrustedDir(
+  dirPath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): string {
+  if (st.isSymbolicLink()) return `${dirPath} is a symlink`;
+  if (!st.isDirectory()) return `${dirPath} is not a directory`;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      return `${dirPath} is not owned by the current user`;
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return `${dirPath} is group- or world-writable`;
+    }
+  }
+  return `${dirPath} is untrusted`;
+}
+
+function describeUntrustedFile(
+  filePath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): string {
+  if (st.isSymbolicLink()) return `${filePath} is a symlink`;
+  if (!st.isFile()) return `${filePath} is not a regular file`;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      return `${filePath} is not owned by the current user`;
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return `${filePath} is group- or world-writable`;
+    }
+  }
+  return `${filePath} is untrusted`;
+}
+
 /**
- * Discovers trusted T3 Code Antigravity provider directories at
+ * Discovers T3 Code Antigravity provider directories at
  * `<T3CODE_HOME>/userdata/providers/antigravity/<hash>`.
  * Validates EVERY directory segment from `T3CODE_HOME` down through
  * `userdata/providers/antigravity/<hash>/config` and `mcp_config.json`:
@@ -428,8 +472,10 @@ export function verifyTrustedDirChain(
  * not group/world-writable (`(mode & 0o022) === 0`).
  *
  * Includes trusted provider directories whose `config` or
- * `config/mcp_config.json` is missing (`status: "missing-config"`) so doctor
- * can report them explicitly instead of producing a false green.
+ * `config/mcp_config.json` is missing (`status: "missing-config"`) as well as
+ * untrusted/unsafe-permissions providers (`status: "untrusted"`) so doctor
+ * reports them explicitly instead of silently discarding them and producing a
+ * false green. `discoverT3AgyMcpConfigs` filters strictly to `status: "present"`.
  */
 export function discoverT3AgyProviders(
   home: string,
@@ -439,10 +485,45 @@ export function discoverT3AgyProviders(
   const expectedUid = resolvedUid(opts?.uid);
   const t3Home = resolveT3CodeHome(env, home);
   const agyDir = join(t3Home, "userdata", "providers", "antigravity");
-  try {
-    verifyTrustedDirChain(t3Home, agyDir, opts?.uid);
-  } catch {
-    return [];
+  const chain = [
+    t3Home,
+    join(t3Home, "userdata"),
+    join(t3Home, "userdata", "providers"),
+    agyDir,
+  ];
+  let untrustedRootReason: string | undefined;
+  for (const seg of chain) {
+    let st: Stats;
+    try {
+      st = lstatSync(seg);
+    } catch {
+      return [];
+    }
+    if (st.isSymbolicLink()) {
+      untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+      break;
+    }
+    if (!st.isDirectory()) {
+      if (seg === agyDir) {
+        untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+        break;
+      }
+      return [];
+    }
+    if (!isTrustedDirStat(st, expectedUid)) {
+      untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+    }
+  }
+  if (untrustedRootReason !== undefined) {
+    return [
+      {
+        providerDir: agyDir,
+        configDir: agyDir,
+        mcpFile: agyDir,
+        status: "untrusted",
+        reason: untrustedRootReason,
+      },
+    ];
   }
   let entries: string[];
   try {
@@ -462,16 +543,36 @@ export function discoverT3AgyProviders(
       continue;
     }
     const providerDir = join(agyDir, entry);
+    const configDir = join(providerDir, "config");
+    const mcpFile = join(configDir, "mcp_config.json");
     let providerStat: Stats;
     try {
       providerStat = lstatSync(providerDir);
     } catch {
       continue;
     }
-    if (!isTrustedDirStat(providerStat, expectedUid)) continue;
+    if (!providerStat.isSymbolicLink() && !providerStat.isDirectory()) {
+      if (entry.startsWith(".")) continue;
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(providerDir, providerStat, expectedUid),
+      });
+      continue;
+    }
+    if (!isTrustedDirStat(providerStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(providerDir, providerStat, expectedUid),
+      });
+      continue;
+    }
 
-    const configDir = join(providerDir, "config");
-    const mcpFile = join(configDir, "mcp_config.json");
     let configStat: Stats;
     try {
       configStat = lstatSync(configDir);
@@ -486,7 +587,16 @@ export function discoverT3AgyProviders(
       }
       continue;
     }
-    if (!isTrustedDirStat(configStat, expectedUid)) continue;
+    if (!isTrustedDirStat(configStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(configDir, configStat, expectedUid),
+      });
+      continue;
+    }
 
     let mcpStat: Stats;
     try {
@@ -502,7 +612,16 @@ export function discoverT3AgyProviders(
       }
       continue;
     }
-    if (!isTrustedFileStat(mcpStat, expectedUid)) continue;
+    if (!isTrustedFileStat(mcpStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedFile(mcpFile, mcpStat, expectedUid),
+      });
+      continue;
+    }
 
     found.push({
       providerDir,
